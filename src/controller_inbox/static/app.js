@@ -78,6 +78,8 @@
     returnFocus = trigger || document.activeElement;
     openId = id;
     drawer.hidden = false;
+    // Keep Ask beside the email it will use. The preview covers the page header.
+    $(".drawer-close", drawer).before(chatToggle);
     backdrop.hidden = false;
     document.body.classList.add("drawer-open");
     $(".drawer-full", drawer).href = "/inbox/" + encodeURIComponent(id);
@@ -99,6 +101,7 @@
   function closePreview() {
     if (!drawer || drawer.hidden) return false;
     drawer.hidden = true;
+    $(".top-tools").append(chatToggle);
     backdrop.hidden = true;
     document.body.classList.remove("drawer-open");
     openId = null;
@@ -211,6 +214,7 @@
 
   const chat = $("#chat");
   const chatToggle = $("#chat-toggle");
+  let chatOpener = null;
   const chatLog = $("#chat .chat-log");
   const chatForm = $("#chat .chat-form");
   const chatInput = $("#chat textarea");
@@ -456,6 +460,7 @@
 
   function openChat(focusInput = true) {
     if (!chat) return;
+    if (chat.hidden) chatOpener = document.activeElement;
     chat.hidden = false;
     if (chatToggle) {
       chatToggle.setAttribute("aria-expanded", "true");
@@ -472,7 +477,9 @@
     chat.hidden = true;
     chatToggle.setAttribute("aria-expanded", "false");
     chatToggle.classList.remove("hidden-fab");
-    chatToggle.focus({ preventScroll: true });
+    const opener = chatOpener?.closest("button, a");
+    (opener?.getClientRects().length ? opener : chatToggle).focus();
+    chatOpener = null;
     return true;
   }
 
@@ -1145,7 +1152,8 @@
 
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape") {
-      if (closeHistory() || closePreview() || (!chatWindow && closeChat())) event.preventDefault();
+      const inChat = !chatWindow && chat?.contains(event.target);
+      if (closeHistory() || (inChat && closeChat()) || closePreview() || (!chatWindow && closeChat())) event.preventDefault();
       return;
     }
     if (event.key === "/" && !isTyping(event.target) && !event.metaKey && !event.ctrlKey) {

@@ -4,7 +4,7 @@
 
 import { $, h, icon, replace, toast, plural, isTyping, keepTabIn, reducedMotion, skeletonList, skeletonReader } from "./dom.js";
 import { getJSON, inSentence, postJSON } from "./api.js";
-import { MAIL_PAGE, listSpec, loadList, rowEl } from "./lists.js";
+import { MAIL_PAGE, listSpec, loadList, needsReview, rowEl } from "./lists.js";
 import { emailView, fileView, errorView, closeTip } from "./reader.js";
 import { todayView, todayBrief, fraudView, codingView, digestView, emptyReader } from "./pages.js";
 import { createSettings } from "./settings.js";
@@ -1193,6 +1193,7 @@ function setTask(actionId, status, item = null) {
 }
 
 function doneItem(item) {
+  if (needsReview(item)) return navigate(mailUrl(item.emailId));
   const spec = S.list.spec;
   if (item.kind === "task") return setTask(item.data.id, item.done ? "open" : "done", item);
   if (item.kind === "focus") return item.data.action_id ? setTask(item.data.action_id, "done", item) : setEmailDone(item.emailId, true, item);
@@ -1649,6 +1650,8 @@ document.addEventListener("keydown", (event) => {
     }
     return;
   }
+  // A chat button still receives letter keys. Don't let them change mail behind the chat.
+  if (chatCovers() || $("#chat").contains(event.target)) return;
   if (isTyping(event.target) || event.metaKey || event.ctrlKey || event.altKey) return;
   if (goPending) {
     clearTimeout(goPending);

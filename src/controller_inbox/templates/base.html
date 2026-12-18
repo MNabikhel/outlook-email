@@ -17,23 +17,24 @@
           <em>Focus digest</em>
         </span>
       </a>
-      <nav>
-        <a href="/" class="{{ 'on' if page == 'home' else '' }}">Today</a>
-        <a href="/digest" class="{{ 'on' if page == 'digest' else '' }}">Daily digest</a>
-        <a href="/digests" class="{{ 'on' if page == 'digests' else '' }}">Past digests</a>
+      <button class="menu-toggle" type="button" aria-expanded="false" aria-controls="rail-nav rail-info" hidden>Menu</button>
+      <nav id="rail-nav" aria-label="Main">
+        <a href="/" class="{{ 'on' if page == 'home' else '' }}" data-icon="today">Today</a>
+        <a href="/digest" class="{{ 'on' if page == 'digest' else '' }}" data-icon="digest">Daily digest</a>
+        <a href="/digests" class="{{ 'on' if page == 'digests' else '' }}" data-icon="history">Past digests</a>
         <span class="nav-label">Folders</span>
-        <a href="/folder/important" class="{{ 'on' if page == 'important' else '' }}">Important <i>{{ counts.important }}</i></a>
-        <a href="/actions" class="{{ 'on' if page == 'actions' else '' }}">Action items <i>{{ counts.open_actions }}</i></a>
-        <a href="/folder/informational" class="{{ 'on' if page == 'informational' else '' }}">Informational <i>{{ counts.informational }}</i></a>
-        <a href="/folder/reference" class="{{ 'on' if page == 'reference' else '' }}">Reference <i>{{ counts.reference }}</i></a>
+        <a href="/folder/important" class="{{ 'on' if page == 'important' else '' }}" data-icon="important">Important <i>{{ counts.important }}</i></a>
+        <a href="/actions" class="{{ 'on' if page == 'actions' else '' }}" data-icon="tasks">Action items <i>{{ counts.open_actions }}</i></a>
+        <a href="/folder/informational" class="{{ 'on' if page == 'informational' else '' }}" data-icon="informational">Informational <i>{{ counts.informational }}</i></a>
+        <a href="/folder/reference" class="{{ 'on' if page == 'reference' else '' }}" data-icon="reference">Reference <i>{{ counts.reference }}</i></a>
         <span class="nav-label">Everything</span>
-        <a href="/inbox" class="{{ 'on' if page == 'inbox' else '' }}">All mail</a>
-        <a href="/attachments" class="{{ 'on' if page == 'attachments' else '' }}">Attachments</a>
-        <a href="/coding" class="{{ 'on' if page == 'coding' else '' }}">AP coding{% if coding_counts.review %} <i>{{ coding_counts.review }}</i>{% endif %}</a>
-        <a href="/fraud" class="{{ 'on' if page == 'fraud' else '' }}">Fraud check{% if counts.fraud_alerts %} <i>{{ counts.fraud_alerts }}</i>{% endif %}</a>
-        <a href="/settings" class="{{ 'on' if page == 'settings' else '' }}">Setup</a>
+        <a href="/inbox" class="{{ 'on' if page == 'inbox' else '' }}" data-icon="all">All mail</a>
+        <a href="/attachments" class="{{ 'on' if page == 'attachments' else '' }}" data-icon="clip">Attachments</a>
+        <a href="/coding" class="{{ 'on' if page == 'coding' else '' }}" data-icon="coding">AP coding{% if coding_counts.review %} <i>{{ coding_counts.review }}</i>{% endif %}</a>
+        <a href="/fraud" class="{{ 'on' if page == 'fraud' else '' }}" data-icon="fraud">Fraud check{% if counts.fraud_alerts %} <i>{{ counts.fraud_alerts }}</i>{% endif %}</a>
+        <a href="/settings" class="{{ 'on' if page == 'settings' else '' }}" data-icon="settings">Setup</a>
       </nav>
-      <div class="rail-foot">
+      <div class="rail-foot" id="rail-info">
         <a class="model-chip {{ 'on' if model.active else 'off' }}" href="/settings" title="{{ model.describe() }}">
           <span>Local model</span>
           <b>{{ model.model if model.active else ('off' if model.mode == 'off' else 'not running') }}</b>
@@ -54,22 +55,27 @@
     </aside>
     <div class="main">
       <header class="top">
-        <div>
-          <p class="kicker">{{ today_long }}</p>
+        <div class="page-heading">
           <h1>{% block heading %}Inbox{% endblock %}</h1>
+          <p class="page-date">{{ today_long }}</p>
           {% if finance %}
           <p class="sub">Month-end {{ close_date }} · {{ days_to_close }} day{{ '' if days_to_close == 1 else 's' }} left</p>
           {% else %}
           <p class="sub">{{ counts.emails }} email{{ '' if counts.emails == 1 else 's' }} sorted{% if last_run %} · last processed {{ last_run | shortdt }}{% endif %}</p>
           {% endif %}
         </div>
-        <form class="top-search" method="get" action="/inbox" role="search">
-          <input type="search" name="q" value="{{ query }}" placeholder="Search all mail" aria-label="Search all mail" autocomplete="off"/>
-          <kbd title="Press / to search">/</kbd>
-        </form>
+        <div class="top-tools">
+          <form class="top-search" data-icon="search" method="get" action="/inbox" role="search">
+            <input type="search" name="q" value="{{ query }}" placeholder="Search all mail" aria-label="Search all mail" autocomplete="off"/>
+            <kbd title="Press / to search">/</kbd>
+          </form>
+          <button type="button" class="chat-fab" id="chat-toggle" aria-controls="chat" aria-expanded="false" title="{{ 'Ask CloseDesk: local model running' if model.active else 'Ask CloseDesk: no local model running' }}">
+            <span class="dot {{ 'on' if model.active else 'off' }}"></span> <span>Ask CloseDesk</span>
+          </button>
+        </div>
         <div class="kpis">
-          <div><span>Needs you</span><b>{{ counts.important }}</b></div>
-          <div><span>Open tasks</span><b>{{ counts.open_actions }}</b></div>
+          <a class="kpi-link" href="/folder/important"><span>Needs you</span><b>{{ counts.important }}</b></a>
+          <a class="kpi-link" href="/actions"><span>Open tasks</span><b>{{ counts.open_actions }}</b></a>
           {% if model.active %}
           <div><span>Waiting on model</span><b>{{ counts.waiting_on_bionic }}</b></div>
           {% else %}
