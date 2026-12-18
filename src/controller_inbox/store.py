@@ -1309,6 +1309,22 @@ class Store:
             )
             return cur.rowcount > 0
 
+    def attachment_previews(self, *, document_type: str | None, limit: int, offset: int) -> list[dict[str, Any]]:
+        """One page for Attachments. Keep full extracts and held text out of the page data."""
+        held = _held_sql("e")
+        sql = f"""
+            SELECT a.email_id, a.filename, a.content_type, a.document_type, a.document_confidence,
+                   e.subject, e.sender_name, e.sender_email, e.received_at, {held} AS held,
+                   CASE WHEN {held} THEN NULL ELSE substr(a.extracted_text, 1, 280) END AS extracted_text
+            FROM attachments a JOIN emails e ON e.id = a.email_id
+            {"WHERE a.document_type = ?" if document_type else ""}
+            ORDER BY e.received_at DESC, e.id, a.id
+            LIMIT ? OFFSET ?
+        """
+        params = (document_type, limit, offset) if document_type else (limit, offset)
+        with self.connect() as conn:
+            return [dict(row) for row in conn.execute(sql, params)]
+
     def list_attachments(self, *, document_type: str | None = None) -> list[dict[str, Any]]:
         clauses = ["1=1"]
         params: list[Any] = []
@@ -1668,8 +1684,11 @@ class Store:
         with self._use(conn) as conn:
             return conn.execute("SELECT 1 FROM outlook_items WHERE email_id = ? LIMIT 1", (email_id,)).fetchone() is not None
 
-    def save_outlook_item(self, item: dict) -> None:
+    def save_outlook_item(self, item: dict, *, replaces: str | None = None) -> None:
+        """On a move, retire the old tracking ID only if its replacement commits."""
         with self.connect() as conn:
+            if replaces is not None:
+                self.forget_outlook_item(replaces, conn=conn)
             conn.execute(
                 """INSERT OR REPLACE INTO outlook_items
                    (entry_id, store_id, email_id, folder, message_id, unread, flagged, received_at, owned)

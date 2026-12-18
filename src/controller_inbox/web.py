@@ -354,7 +354,12 @@ class ProcessJob:
             self.note, self.result, self.error, self.about = "", None, "", about
             self._since = self.clock()
             self._stop.clear()
-        threading.Thread(target=self._run, args=(target,), daemon=True).start()
+        try:
+            threading.Thread(target=self._run, args=(target,), daemon=True).start()
+        except Exception as exc:
+            # No worker to finish the job. Leave it available for a retry.
+            self._finish("error", None, str(exc))
+            raise
         return True
 
     def progress(self, stage: str, done: int, total: int, note: str) -> None:
@@ -369,6 +374,9 @@ class ProcessJob:
                 result, state, error = target(self.progress), "done", ""
         except Exception as exc:  # the page shows the error instead of a dead spinner
             result, state, error = None, "error", str(exc)
+        self._finish(state, result, error)
+
+    def _finish(self, state: str, result: dict | None, error: str) -> None:
         with self._lock:  # all at once: a page that sees the job done also sees when it finished
             self.state, self.result, self.error = state, result, error
             self.finished_at = datetime.now(timezone.utc).isoformat()
@@ -1124,9 +1132,18 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         return RedirectResponse(_local_path(next, "/actions?status=done"), status_code=303)
 
     @app.get("/attachments", response_class=HTMLResponse)
-    def attachments_page(request: Request, type: str = ""):
-        rows = store.list_attachments(document_type=type or None)
+    def attachments_page(request: Request, type: str = "", page: int = 1):
         type_counts = store.attachment_type_counts()
+        total = type_counts.get(type, 0) if type else sum(type_counts.values())
+        size = 200
+        page = max(1, min(page, (total + size - 1) // size))
+        offset = (page - 1) * size
+        rows = store.attachment_previews(document_type=type or None, limit=size, offset=offset)
+
+        def page_url(number: int) -> str:
+            query = {"type": type} if type else {}
+            return "/attachments?" + urlencode({**query, "page": number})
+
         return render(
             request,
             "attachments.html",
@@ -1134,6 +1151,11 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             rows=rows,
             type_counts=type_counts,
             selected_type=type,
+            total=total,
+            offset=offset,
+            page_size=size,
+            previous_url=page_url(page - 1) if page > 1 else "",
+            more_url=page_url(page + 1) if offset + size < total else "",
         )
 
     @app.get("/digest", response_class=HTMLResponse)

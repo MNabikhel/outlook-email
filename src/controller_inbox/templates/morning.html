@@ -5,21 +5,22 @@
 {% block body %}
 {% include "_job.html" %}
 <section class="today-head">
-  <p class="headline">{{ payload.headline }}</p>
+  <div>
+    <p class="headline">{{ payload.headline }}</p>
+    <p class="today-note">
+      {% if counts.waiting_on_bionic and model.active %}
+      {{ counts.waiting_on_bionic }} message{{ '' if counts.waiting_on_bionic == 1 else 's' }} still waiting on the local model. Click <b>Process new mail</b> and it reads the most important first.
+      {% elif counts.waiting_on_bionic %}
+      Filed by the fast scripts. Start LM Studio's server and click <b>Process new mail</b> for the model's one-line summaries.
+      {% else %}
+      Everything has been read. Work down the list; mark a task done and it drops off.
+      {% endif %}
+    </p>
+  </div>
   <form method="post" action="/process">
-    <button type="submit" {{ 'disabled' if job.state == 'running' else '' }}>Process new mail</button>
+    <button type="submit" data-icon="refresh" {{ 'disabled' if job.state == 'running' else '' }}>Process new mail</button>
   </form>
 </section>
-<p class="lede">
-  {% if counts.waiting_on_bionic and model.active %}
-  {{ counts.waiting_on_bionic }} message{{ '' if counts.waiting_on_bionic == 1 else 's' }} still waiting on the local model. Click <b>Process new mail</b> and it reads the most important first.
-  {% elif counts.waiting_on_bionic %}
-  Filed by the fast scripts. Start LM Studio's server and click <b>Process new mail</b> for the model's one-line summaries.
-  {% else %}
-  Everything has been read. Work down the list; mark a task done and it drops off.
-  {% endif %}
-</p>
-
 {% if model_tip %}
 <div class="model-tip" id="model-tip">
   <p>{{ model_tip.message }}</p>
@@ -30,7 +31,7 @@
 
 {% if payload.critical_alerts %}
 <section class="panel alert">
-  <h2>Do not process — verify by phone</h2>
+  <h2 data-icon="fraud">Do not process — verify by phone</h2>
   <ul>
     {% for item in payload.critical_alerts %}
     <li>
@@ -58,16 +59,20 @@
         <p>{{ row.summary or row.subject }}</p>
         <small>
           {{ row.sender }}{% if row.title != row.subject %} · {{ row.subject }}{% endif %}
-          {% if row.amount %} · {{ row.amount | money }}{% endif %}
           {% if row.more_tasks %} · +{{ row.more_tasks }} more task{{ '' if row.more_tasks == 1 else 's' }}{% endif %}
           {% if row.model_status == 'bionic' %} · <span class="ai">read by local model</span>{% endif %}
         </small>
       </div>
-      {% if row.action_id %}
-      <form method="post" action="/actions/{{ row.action_id }}/complete?next=/">
-        <button class="tiny ghost" type="submit" title="Mark this task done">Done</button>
-      </form>
-      {% endif %}
+      <div class="focus-action">
+        {% if row.amount is not none %}<strong>{{ row.amount | money }}</strong>{% endif %}
+        {% if row.locked or row.kind == 'fraud' %}
+        <a data-full href="/inbox/{{ row.email_id }}#fraud" class="review-warning">Review warning</a>
+        {% elif row.action_id %}
+        <form method="post" action="/actions/{{ row.action_id }}/complete?next=/">
+          <button class="tiny ghost" type="submit" data-icon="check" aria-label="Done — {{ row.title }}" title="Mark this task done">Done</button>
+        </form>
+        {% endif %}
+      </div>
     </li>
     {% else %}
     <li class="focus-empty">Nothing needs you right now.</li>

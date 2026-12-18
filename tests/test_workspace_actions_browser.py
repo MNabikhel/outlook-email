@@ -1,0 +1,62 @@
+"""Mail actions from the keyboard, a screen reader or a touch screen."""
+
+import pytest
+
+PHONE = {"width": 390, "height": 844}
+
+
+@pytest.mark.parametrize("width", [390, 1280])
+def test_chat_buttons_do_not_pass_shortcuts_to_the_mail_list(site, page, width):
+    page.set_viewport_size({"width": width, "height": 844})
+    page.goto(f"{site}/app/all")
+    page.locator("#list .items").focus()
+    page.keyboard.press("j")  # Skip the held payment warning.
+    selected = page.locator("#list .item.is-sel:not(.is-locked)")
+    key = selected.get_attribute("data-key")
+    page.click("#chat-btn")
+    page.get_by_role("button", name="Close Ask CloseDesk").focus()
+    page.keyboard.press("e")
+    assert selected.locator(".item-done.undo").count() == 0
+    page.keyboard.press("j")
+    assert selected.get_attribute("data-key") == key
+    page.keyboard.press("Escape")
+    page.wait_for_selector("#chat", state="hidden")
+    page.locator("#list .items").focus()
+    with page.expect_response(f"{site}/api/mail/{key}/done") as response:
+        page.keyboard.press("e")
+    assert response.value.ok
+    selected.locator(".item-done.undo").wait_for()
+
+
+@pytest.mark.parametrize("path", ["/app/all", "/app/tasks", "/app"])
+def test_done_buttons_name_their_mail_or_task(site, page, path):
+    page.goto(f"{site}{path}")
+    row = page.locator("#list .item").first
+    title = row.locator(".item-subj").inner_text()
+    assert title and row.get_by_role("button", name=title).count() == 1
+
+
+def test_touch_screen_shows_done_before_selecting_mail(site, browser):
+    with browser.new_context(viewport=PHONE, has_touch=True) as context:
+        page = context.new_page()
+        page.goto(f"{site}/app/all")
+        row = page.locator("#list .item:not(.is-sel):not(.is-locked)").first
+        button = row.locator(".item-done")
+        assert button.evaluate("el => getComputedStyle(el).opacity") == "1"
+        box = button.bounding_box()
+        assert min(box["width"], box["height"]) >= 40
+        key = row.get_attribute("data-key")
+        with page.expect_response(f"{site}/api/mail/{key}/done") as response:
+            button.tap()
+        assert response.value.ok
+        page.locator(f'#list .item[data-key="{key}"] .item-done.undo').wait_for()
+
+
+def test_touching_held_mail_opens_it_for_review(site, browser):
+    with browser.new_context(viewport=PHONE, has_touch=True) as context:
+        page = context.new_page()
+        page.goto(f"{site}/app/all")
+        row = page.locator(".kind-mail.is-locked").first
+        assert "Review warning" in row.get_by_role("button").get_attribute("aria-label")
+        row.get_by_role("button").tap()
+        page.wait_for_url("**/app/mail/demo-bec-wire**")

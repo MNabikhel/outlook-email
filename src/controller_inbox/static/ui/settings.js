@@ -9,7 +9,7 @@ import { getJSON, inSentence, postJSON, unanswered } from "./api.js";
 const SHORTCUTS = [
   ["j / k", "Next / previous in the list"],
   ["Enter or o", "Open the selected email"],
-  ["e", "Mark done (Undo in the message that appears)"],
+  ["e", "Mark done (Undo in the message that appears) or review a payment warning"],
   ["/", "Search"],
   ["Ctrl K or ⌘ K", "Jump to a folder or email, or ask a question"],
   ["c", "Show or hide Ask CloseDesk"],

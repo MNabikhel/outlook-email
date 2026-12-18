@@ -286,7 +286,12 @@ function codingRow(d) {
 
 const ROWS = { mail: mailRow, focus: focusRow, task: taskRow, fraud: fraudRow, coding: codingRow };
 
-/** Can this row be marked done from the list (e, or its check button)? */
+// A quick action on a payment warning should open it for review. Undo remains available.
+export function needsReview(item) {
+  if (item.kind === "mail") return item.data.locked && !item.done;
+  return item.kind === "focus" && (item.data.locked || item.data.kind === "fraud");
+}
+
 function doneLabel(item, spec) {
   if (item.kind === "task") return item.done ? "Reopen task" : "Mark task done";
   if (item.kind === "focus") return item.data.action_id ? "Mark task done" : "Mark email done";
@@ -298,7 +303,8 @@ export function rowEl(item, spec, { selected, open, onDone }) {
   const d = item.data;
   const importance = d.importance || d.priority || "";
   const href = `/app/mail/${enc(item.emailId)}?in=${enc(spec.key)}`;
-  const label = doneLabel(item, spec);
+  const review = needsReview(item);
+  const label = review ? "Review warning" : doneLabel(item, spec);
   const undoing = label === "Put back in the list" || label === "Reopen task";
   const li = h(
     "li",
@@ -315,16 +321,16 @@ export function rowEl(item, spec, { selected, open, onDone }) {
           "button",
           {
             type: "button",
-            class: `item-done${undoing ? " undo" : ""}`,
+            class: `item-done${review ? " review" : undoing ? " undo" : ""}`,
             title: `${label} (e)`,
-            "aria-label": label,
+            "aria-label": [label, d.title || d.subject, d.sender].filter(Boolean).join(", "),
             onclick: (event) => {
               event.preventDefault();
               event.stopPropagation();
               onDone(item);
             },
           },
-          icon(undoing ? "undo" : "check", 15)
+          icon(review ? "fraud" : undoing ? "undo" : "check", 16)
         )
       : null
   );

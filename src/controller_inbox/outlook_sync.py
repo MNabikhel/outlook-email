@@ -19,6 +19,7 @@ import hashlib
 import json
 import logging
 import shutil
+import tempfile
 from collections.abc import Callable
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -266,10 +267,9 @@ def sync(store: Store, settings: Settings, session, *, now: datetime | None = No
             # Received at the same time: a move keeps that, while another message reusing the Message-ID (a scanner
             # gives every scan the same one) doesn't.
             if old is not None and old["entry_id"] not in current and _same_time(old["received_at"], item.received):
-                store.forget_outlook_item(old["entry_id"])
-                tracked.pop(old["entry_id"], None)
                 row = {**old, "entry_id": item.entry_id, "store_id": item.store_id}
-                store.save_outlook_item(row)
+                store.save_outlook_item(row, replaces=old["entry_id"])
+                tracked.pop(old["entry_id"], None)
                 tracked[item.entry_id] = row
         if row is None:
             fresh.append(item)
@@ -343,8 +343,10 @@ def sync(store: Store, settings: Settings, session, *, now: datetime | None = No
             except Exception:
                 continue  # Outlook couldn't say: ask again next sync
             if moved is not None:
-                store.forget_outlook_item(row["entry_id"])
-                store.save_outlook_item({**row, "entry_id": moved.entry_id, "store_id": moved.store_id, "folder": moved.folder})
+                store.save_outlook_item(
+                    {**row, "entry_id": moved.entry_id, "store_id": moved.store_id, "folder": moved.folder},
+                    replaces=row["entry_id"],
+                )
                 report["moved"] += 1
                 continue
         elif where not in trash:
@@ -505,7 +507,10 @@ def _copy_in(store: Store, settings: Settings, session, item: Seen, *, now: date
         existing = find_existing(store, raw)
         if existing is not None:
             # Already here: dropped in by hand, read from Microsoft 365, or the same message in two synced folders.
-            # Kept as it is, so the tasks and corrections on it stay.
+            # A previous sync can have stored the email but failed to file the original or record its path.
+            # Finish just that step on retry so the tasks and corrections on it stay.
+            if existing.source == "outlook" and not existing.source_path:
+                _file_copy(store, settings, staging, existing.id, retry=True)
             return existing.id, existing.source == "outlook", False
         cleared = 0
         if not store.real_mail_count():
@@ -520,13 +525,23 @@ def _copy_in(store: Store, settings: Settings, session, item: Seen, *, now: date
             if cleared:
                 restore_sample(store, settings, report, now)  # a message that couldn't be read never empties the board
             raise
-        dest = copy_path(settings, record.id)
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(staging), dest)
-        store.set_source_path(record.id, str(dest))
+        _file_copy(store, settings, staging, record.id)
         return record.id, True, True
     finally:
         staging.unlink(missing_ok=True)
+
+
+def _file_copy(store: Store, settings: Settings, staging: Path, email_id: str, *, retry: bool = False) -> None:
+    dest = copy_path(settings, email_id)
+    # The archive may already be complete if only saving its path failed. Keep that original.
+    # Move through the destination volume so even a cross-drive copy can't leave a partial .msg there.
+    if not (retry and dest.is_file()):
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=dest.parent) as folder:
+            pending = Path(folder) / "copy.part"
+            shutil.move(str(staging), pending)
+            pending.replace(dest)
+    store.set_source_path(email_id, str(dest))
 
 
 def copy_path(settings: Settings, email_id: str) -> Path:

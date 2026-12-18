@@ -407,16 +407,18 @@ def _add_files(
     for record in records:
         # Read with what the sender's earlier files were taught, as a file on a new email is.
         _read_as_taught(store, raw.sender_email, record, anchor)
-    email = store.get_email(email.id) or email
-    held = {att.id for att in email.attachments}
-    for record in records:
-        if record.id in held:
-            continue
-        email.attachments.append(record)
-        email.extracted = email.extracted.merged_with(_email_fields(record, record.document_type))
-    email.has_attachments = True
-    email.flags = [flag for flag in email.flags if flag != "missing_attachment"]
-    store.upsert_email(email)
+    # Keep dashboard edits from landing between this last read and the attachment merge.
+    with store.transaction() as conn:
+        email = store.get_email(email.id, conn=conn) or email
+        held = {att.id for att in email.attachments}
+        for record in records:
+            if record.id in held:
+                continue
+            email.attachments.append(record)
+            email.extracted = email.extracted.merged_with(_email_fields(record, record.document_type))
+        email.has_attachments = True
+        email.flags = [flag for flag in email.flags if flag != "missing_attachment"]
+        store.upsert_email(email, conn=conn)
     reassess_email(store, settings, email, now=now)
     from controller_inbox import cost_codes
 
@@ -510,8 +512,10 @@ def ingest_mailbox(
     if cursor and covered:
         started = started.astimezone(timezone.utc)
         mark = min([started, *held]).isoformat()
-        store.set_state(cursor, mark)
-        store.set_state(retry_key, json.dumps({"cursor": mark, "until": started.isoformat(), "tries": failed}) if failed else "")
+        retry_state = json.dumps({"cursor": mark, "until": started.isoformat(), "tries": failed}) if failed else ""
+        with store.transaction() as conn:
+            store.set_state(cursor, mark, conn=conn)
+            store.set_state(retry_key, retry_state, conn=conn)
     return processed
 
 

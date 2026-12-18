@@ -10,7 +10,7 @@ const mailLink = (id, text, listKey) => h("a", { href: `/app/mail/${enc(id)}${li
 
 function kpi(label, value, tone = "", href = "") {
   const inner = [h("span", null, label), h("b", null, String(value))];
-  return href ? h("a", { class: `kpi ${tone}`, href, dataset: { nav: "" } }, inner) : h("div", { class: `kpi ${tone}` }, inner);
+  return href ? h("a", { class: `kpi ${tone}`, href, dataset: { nav: "" } }, inner, icon("right", 13)) : h("div", { class: `kpi ${tone}` }, inner);
 }
 
 function card(title, ...children) {
@@ -102,9 +102,9 @@ export function todayView(data, meta, actions) {
     { class: "page" },
     h(
       "div",
-      { class: "page-inner" },
-      h("p", { class: "kicker" }, meta.today_long, meta.finance ? ` · ${plural(meta.days_to_close, "day")} to month-end` : ""),
+      { class: "page-inner today-overview" },
       h("h1", { class: "page-title" }, data.headline),
+      meta.finance ? h("p", { class: "lede" }, `${plural(meta.days_to_close, "day")} to month-end`) : null,
       h(
         "div",
         { class: "kpis" },
@@ -140,7 +140,7 @@ export function todayView(data, meta, actions) {
           h("p", { class: "muted small" }, `${plural(meta.counts.emails, "email")} in all · `, h("a", { href: "/app/digest", dataset: { nav: "" } }, "the daily digest"), " is this page as a file to print or forward.")
         )
       ),
-      h("p", { class: "muted small keys" }, "Work down the focus list: ", h("kbd", null, "j"), "/", h("kbd", null, "k"), " to move, ", h("kbd", null, "Enter"), " to open, ", h("kbd", null, "e"), " to mark done.")
+      h("p", { class: "muted small keys" }, "Work down the focus list: ", h("kbd", null, "j"), "/", h("kbd", null, "k"), " to move, ", h("kbd", null, "Enter"), " to open, ", h("kbd", null, "e"), " to mark done or review a payment warning.")
     )
   );
 }
