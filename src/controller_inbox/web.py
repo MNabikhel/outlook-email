@@ -543,20 +543,22 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             model_tip=model_choice.recommendation(settings, store),
         )
 
-    def more_link(request: Request, shown: int, total: int, limit: int) -> dict:
-        """What the page says when a long list stops short, and the link that shows another 200."""
-        if total <= shown:
+    def more_link(request: Request, emails: list, total: int, limit: int) -> dict:
+        """What the page says when a long list stops short, and the link that shows another 200, from the last row shown
+        on."""
+        if total <= len(emails):
             return {}
-        query = dict(request.query_params)
+        query = {key: value for key, value in request.query_params.items() if key not in _SAID}
         query["limit"] = str(limit + 200)
-        return {"total": total, "more_url": f"{request.url.path}?{urlencode(query)}" if limit < MAX_PAGE_ROWS else ""}
+        more = f"{request.url.path}?{urlencode(query)}" + (f"#mail-{quote(emails[-1].id, safe='')}" if emails else "")
+        return {"total": total, "more_url": more if limit < MAX_PAGE_ROWS else ""}
 
     def page_links(request: Request, page: int, total: int, size: int) -> dict:
         """One page of a long list, for ``_pages.html`` to say which rows it shows and link the ones around it, with the
         list's filters kept. A page past the last (its rows were dealt with meanwhile) is the last."""
         page = max(1, min(page, (total + size - 1) // size))
         offset = (page - 1) * size
-        query = {key: value for key, value in request.query_params.items() if key not in ("page", "notice")}
+        query = {key: value for key, value in request.query_params.items() if key not in ("page", *_SAID)}
 
         def link(number: int) -> str:
             wanted = {**query, "page": number} if number > 1 else query
@@ -591,14 +593,16 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             folder_name=name,
             showing_done=bool(done),
             done_count=store.done_count(name),
-            **more_link(request, len(emails), store.count_emails(folder=name, done=bool(done)), limit),
+            **more_link(request, emails, store.count_emails(folder=name, done=bool(done)), limit),
         )
 
     @app.post("/inbox/{email_id}/done")
     def mark_done(email_id: str, undo: int = 0, next: str = Query("/")):
         with service_errors(back=lambda why: _with_notice(next, "/", why)):
-            services.mark_done(store, email_id, not undo)
-        return RedirectResponse(_local_path(next, "/"), status_code=303)
+            tasks = services.mark_done(store, email_id, not undo)
+        # How many of its tasks were closed with it goes along, for the page to say (app.js).
+        back = _with_notice(next, "/", str(tasks), said="closed") if tasks and not undo else _local_path(next, "/")
+        return RedirectResponse(back, status_code=303)
 
     @app.post("/inbox/{email_id}/later")
     def put_away(email_id: str, until: str = Form(""), next: str = Form("/")):
@@ -641,7 +645,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             filter_category=category,
             query=q,
             heading="Filtered mail" if any([importance, category, flag, q]) else "All mail",
-            **more_link(request, len(emails), store.count_emails(**filters), limit),
+            **more_link(request, emails, store.count_emails(**filters), limit),
         )
 
     @app.get("/inbox/{email_id}", response_class=HTMLResponse)
@@ -1157,8 +1161,9 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         return JSONResponse({"files": chats.file_cards(store, chat_id)})
 
     @app.get("/chat/window", response_class=HTMLResponse)
-    def chat_window(request: Request):
-        return render(request, "chat_window.html", page="chat")
+    def chat_window(request: Request, email: str = ""):
+        # The email that was open where the chat was popped out: "it" in a question is still that one.
+        return render(request, "chat_window.html", page="chat", email=store.get_email(email) if email else None)
 
     @app.post("/inbox/{email_id}/correct")
     def correct_category(email_id: str, category: str = Form(...), reason: str = Form(""), next: str = Form("")):
@@ -1774,10 +1779,14 @@ def _from_header(name: str, sender: str) -> str:
         return sender
 
 
-def _with_notice(next_path: str, fallback: str, notice: str, anchor: str = "") -> str:
+# What an address says of the action just done: a notice's name, and how many tasks were closed with an email.
+_SAID = ("notice", "closed")
+
+
+def _with_notice(next_path: str, fallback: str, notice: str, anchor: str = "", *, said: str = "notice") -> str:
     """The page a form goes back to, saying ``notice``, at its ``anchor`` (or the one the form asked for)."""
     path, mark, rest = _local_path(next_path, fallback).partition("#")
-    return path + ("&" if "?" in path else "?") + f"notice={notice}" + (f"#{anchor}" if anchor else mark + rest)
+    return path + ("&" if "?" in path else "?") + f"{said}={notice}" + (f"#{anchor}" if anchor else mark + rest)
 
 
 def _local_path(value: str, fallback: str) -> str:
@@ -1787,5 +1796,5 @@ def _local_path(value: str, fallback: str) -> str:
         return fallback
     path, mark, anchor = value.partition("#")
     path, _, query = path.partition("?")
-    query = "&".join(part for part in query.split("&") if part and part.split("=", 1)[0] != "notice")
+    query = "&".join(part for part in query.split("&") if part and part.split("=", 1)[0] not in _SAID)
     return path + (f"?{query}" if query else "") + mark + anchor

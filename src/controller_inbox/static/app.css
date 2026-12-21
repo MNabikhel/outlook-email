@@ -483,6 +483,9 @@ button.icon { display: inline-grid; place-items: center; width: 30px; height: 30
 body.chat-window { overflow: hidden; }
 body.chat-window .chat { inset: 0; width: 100%; height: 100%; max-width: none; max-height: none; border: 0; border-radius: 0; box-shadow: none; }
 body.chat-window .msg { max-width: min(88%, 760px); }
+.chat-about { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 0; padding: 8px 14px; border-bottom: 1px solid var(--line); font-size: 13px; color: var(--muted); }
+.chat-about span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-about button { flex: none; }
 .chat-log { flex: 1; overflow: auto; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
 .msg { max-width: 88%; padding: 9px 12px; border-radius: 14px; font-size: 14px; line-height: 1.45; overflow-wrap: anywhere; }
 .msg.user { align-self: flex-end; background: var(--navy); color: #fff; border-bottom-right-radius: 4px; white-space: pre-wrap; }
@@ -513,7 +516,14 @@ body.chat-window .msg { max-width: min(88%, 760px); }
 .chat-form textarea { flex: 1; resize: none; font: 14px/1.4 var(--sans); padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; }
 .chat-hint { flex: none; margin: 0; padding: 0 14px 8px; max-height: 84px; overflow-y: auto; font-size: 12px; color: var(--muted); }
 .chat-hint:empty { padding: 0; }
-.toast { position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%); background: var(--navy-2); color: #fff; padding: 10px 16px; border-radius: 10px; z-index: 70; box-shadow: 0 8px 24px rgba(18, 36, 63, 0.3); max-width: 90vw; }
+.toast { position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%); background: var(--navy-2); color: #fff; padding: 10px 16px; border-radius: 10px; z-index: 70; box-shadow: 0 8px 24px rgba(18, 36, 63, 0.3); width: max-content; max-width: min(90vw, 640px); }
+.toast:not([hidden]) { display: flex; align-items: center; gap: 12px; }
+.toast span { min-width: 0; overflow-wrap: anywhere; }
+/* "Marked done: <subject>", with Undo: a long subject in two lines at most. */
+.toast:has(button) span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.toast button { flex: none; pointer-events: auto; background: transparent; color: inherit; border: 1px solid rgba(255, 255, 255, 0.55); padding: 4px 12px; font-weight: 600; }
+.toast button + button { border-color: transparent; padding: 4px 6px; margin-left: -6px; }
+.toast button:hover { background: rgba(255, 255, 255, 0.16); }
 /* While the chat is open, at the top: at the bottom it covered the box the next question is typed in. */
 .chat:not([hidden]) ~ .toast { top: 14px; bottom: auto; pointer-events: none; }
 @media (max-width: 980px) {

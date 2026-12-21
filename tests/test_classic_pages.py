@@ -35,6 +35,52 @@ def _statuses(store, email_id):
     return [action.status.value for action in store.get_email(email_id).actions]
 
 
+# Done, and what Undo puts back ----------------------------------------------------------------------------------
+
+
+def test_done_goes_back_saying_how_many_tasks_were_closed_with_the_email(client, loaded):
+    tasks = _statuses(loaded, "demo-tax").count("open")
+    assert tasks > 1
+    done = client.post("/inbox/demo-tax/done?next=/folder/important%3Flimit%3D400%23mail-demo-pbc")
+    assert done.headers["location"] == f"/folder/important?limit=400&closed={tasks}#mail-demo-pbc"
+    # Said once: a form on the page that says it doesn't carry it on, and undoing it says nothing of the kind.
+    page = client.get(f"/folder/important?closed={tasks}").text
+    assert "closed=" not in page
+    undone = client.post(f"/inbox/demo-tax/done?undo=1&next=/folder/important%3Fclosed%3D{tasks}")
+    assert undone.headers["location"] == "/folder/important"
+    assert client.post("/inbox/demo-newsletter/done?next=/").headers["location"] == "/", "it had no open task"
+
+
+def test_undo_puts_an_email_back_where_done_took_it_from(client, loaded):
+    # Put away until a day, then marked done from Bills to pay or its own page: Undo puts it away again.
+    later.put_away(loaded, "demo-tax", "2026-09-28", TODAY)
+    before = _statuses(loaded, "demo-tax")
+    client.post("/inbox/demo-tax/done?next=/bills")
+    assert loaded.later_day("demo-tax") == "" and set(_statuses(loaded, "demo-tax")) == {"done"}
+    client.post("/inbox/demo-tax/done?undo=1&next=/bills")
+    assert not loaded.is_done("demo-tax") and loaded.later_day("demo-tax") == "2026-09-28"
+    assert _statuses(loaded, "demo-tax") == before
+    # One that had come back says so on Today again, and one that was never put away isn't.
+    loaded.set_later("demo-tax", "", back="2026-09-22")
+    loaded.set_done("demo-tax", True)
+    loaded.set_done("demo-tax", False)
+    assert loaded.back_days()["demo-tax"] == "2026-09-22" and loaded.later_day("demo-tax") == ""
+    loaded.set_done("demo-pbc", True)
+    loaded.set_done("demo-pbc", False)
+    assert loaded.later_day("demo-pbc") == "" and "demo-pbc" not in loaded.back_days()
+
+
+def test_show_200_more_goes_on_from_the_last_row_shown(client, loaded):
+    base = replace(loaded.get_email("demo-newsletter"), folder="important", attachments=[], actions=[])
+    for i in range(230):
+        loaded.upsert_email(replace(base, id=f"row-{i:03}", subject=f"Row {i:03}", importance_score=99 - i // 3))
+    page = client.get("/folder/important?notice=corrected").text
+    last = re.findall(r'<tr [^>]*id="(mail-[^"]+)"', page)[-1]
+    more = re.search(r'<a href="([^"]+)">Show 200 more', page).group(1)
+    assert more == f"/folder/important?limit=400#{last}"
+    assert f'id="{last}"' in client.get("/folder/important?limit=400").text
+
+
 # Find in this file --------------------------------------------------------------------------------------------------
 
 

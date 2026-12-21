@@ -7,7 +7,7 @@
   <link rel="icon" href="/static/icon.svg" type="image/svg+xml"/>
   <link rel="stylesheet" href="/static/app.css?v={{ static_version }}"/>
 </head>
-<body class="chat-window"{% if display_tz %} data-tz="{{ display_tz.key }}"{% endif %}>
+<body class="chat-window"{% if email %} data-email-id="{{ email.id }}"{% endif %}{% if display_tz %} data-tz="{{ display_tz.key }}"{% endif %}>
   {% include "_chat.html" %}
   <div class="toast" id="toast" role="status" hidden></div>
   {% include "_scripts.html" %}
