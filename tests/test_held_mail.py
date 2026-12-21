@@ -415,7 +415,7 @@ def test_reporting_a_sender_locks_an_email_marked_not_fraud_before(store, settin
     assert set(opens.values()) == {False}, opens
     email = store.get_email(first)
     assert "fraud_cleared" not in email.flags and store.fraud_check(first)["level"] == "high"
-    assert [task.title for task in email.actions] == ["Verify payment-instruction change by phone before doing anything"]
+    assert [task.title for task in email.actions] == ["Don't pay or reply: you reported this sender as fraud"]
 
 
 def test_not_fraud_after_reporting_the_sender_lets_that_one_email_go(store, settings, model):

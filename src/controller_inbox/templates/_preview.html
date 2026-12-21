@@ -6,7 +6,7 @@
   <h2>{{ email.subject }}</h2>
   <p class="muted">{{ email.sender_name or email.sender_email }}{% if email.sender_name and email.sender_email %} &lt;{{ email.sender_email }}&gt;{% endif %} · {{ email.received_at | shortdt }}</p>
   {% if locked %}
-  <p class="warn-box">Payment details may have changed. Verify by phone using a number you already have. Don't pay, and don't reply with account details.{% if email.attachments %} Its files are locked until you mark it safe.{% endif %}</p>
+  <p class="warn-box">Held as possible payment fraud. Verify by phone using a number you already have. Don't pay, and don't reply with account details.{% if email.attachments %} Its files are locked until you mark it safe.{% endif %}</p>
   {% elif 'payment_caution' in email.flags %}
   <p class="note">Worth a second look before any money moves. <a data-full href="/inbox/{{ email.id }}#fraud">See why</a></p>
   {% endif %}

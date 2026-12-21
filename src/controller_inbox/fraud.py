@@ -89,7 +89,8 @@ CALL_FIRST = {"bank_change_told", "payment_route"}
 CONTEXT = CORE | SOFT_BANK | CALL_FIRST | {"account_numbers", "payment_request", "lookalike_domain", "display_name_spoof", "reported"}
 LEARNABLE = {key for key, points in POINTS.items() if points > 0 and key != "reported"}
 
-CAUTION_FLAGS = {"payment_caution", "bank_change_caution"}
+# What a check puts on an email besides the hold itself: all of it goes when the check comes out otherwise.
+CAUTION_FLAGS = {"payment_caution", "bank_change_caution", "gift_card_request", "reported_sender"}
 
 HIGH_AT = 50
 CAUTION_AT = 20
@@ -344,7 +345,11 @@ class FraudCheck:
     @property
     def flags(self) -> list[str]:
         if self.level == "high":
-            return ["fraud_risk", "do_not_process"]
+            # What it is held for, when that isn't changed bank details, so the summary and the task say so
+            # (actions.held_words).
+            keys = {item.key for item in self.signals}
+            why = "reported_sender" if "reported" in keys else "gift_card_request" if "gift_cards" in keys and "bank_change" not in keys else ""
+            return ["fraud_risk", "do_not_process", *([why] if why else [])]
         if self.level == "caution":
             # "bank_change_caution" says the caution is about changed bank details, so the summary and tasks say so.
             bank = {item.key for item in self.signals} & ({"bank_change"} | SOFT_BANK | CALL_FIRST)
@@ -1248,14 +1253,23 @@ def save_check(store: "Store", email: "EmailRecord", check: FraudCheck, *, now: 
 
 def reassess_email(store: "Store", settings: "Settings", email: "EmailRecord", *, ctx: TrustContext | None = None,
                    now: datetime | None = None, event: str = "") -> tuple["EmailRecord", FraudCheck]:
-    """Run the check again on a stored email and refile it when its fraud level changed."""
+    """Run the check again on a stored email and refile it when it is held now or no longer, or when what the check
+    says about it changed: its summary and tasks say why it is held, or what to call about."""
+    from controller_inbox.actions import held_words
     from controller_inbox.pipeline import rescore_stored
 
     ctx = ctx or trust_context(store, settings)
     check = assess_email(store, ctx, email)
-    was_high = "fraud_risk" in email.flags
+    held = check.level == "high"
     was_caution = "payment_caution" in email.flags
-    if (check.level == "high") != was_high:
+    said = CAUTION_FLAGS - {"payment_caution"}
+    kept = [flag for flag in email.flags if flag not in CAUTION_FLAGS]
+    if (
+        held != ("fraud_risk" in email.flags)
+        or said & set(email.flags) != said & set(check.flags)
+        # Marked as fraud when it was held already: it says so now.
+        or (held and email.model_status == "script_draft" and email.summary != held_words([*kept, *check.flags]).summary)
+    ):
         email = rescore_stored(store, settings, email, check, now=now)
     elif (check.level == "caution") != was_caution:
         email.flags = [flag for flag in email.flags if flag not in CAUTION_FLAGS] + check.flags

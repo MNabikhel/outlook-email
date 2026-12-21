@@ -400,7 +400,7 @@ CONTROLLER_INBOX_MAILBOX=controller@yourco.com
 
 ## Daily digest
 
-The digest is the thing to read with coffee. It opens with one sentence — for example *"4 of 13 emails since Mon Sep 21 need you. 1 payment-change warning."* — and then:
+The digest is the thing to read with coffee. It opens with one sentence — for example *"4 of 13 emails since Mon Sep 21 need you. 1 email held as possible payment fraud."* — and then:
 
 - **Do not process — verify by phone** for payment-instruction changes (carried over until the verify task is done)
 - **Your focus today**: up to seven items, ranked — fraud, overdue, due today, due in the next few days, new decisions — one row per email with its one-line summary

@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Protocol
 
-from controller_inbox.actions import extract_actions, keep_task_status, received_day
+from controller_inbox.actions import extract_actions, held_words, keep_task_status, received_day
 from controller_inbox.classify import Classification, classify_document, classify_email, is_data_file, own_words
 from controller_inbox.clock import aware_utc, parse_stamp
 from controller_inbox.config import Settings
@@ -179,8 +179,9 @@ def process_message(
         has_attachments=bool(att_records) or raw.has_attachments,
         fraud=check.level,
         invitation=invitation,
+        cleared="fraud_cleared" in verdicts,
     )
-    classified_email.flags.extend(verdicts + _bank_caution(check))
+    _say_what_for(classified_email, check, verdicts)
 
     # If Graph said there were attachments but we still have none after fetch.
     has_files = bool(att_records)
@@ -611,8 +612,10 @@ def _classify(
     holders: list[str] | None = None,
     me=None,
     invitation: str = "",
+    cleared: bool = False,
 ) -> Classification:
-    """Script classification, then any correction the user saved for this sender or subject.
+    """Script classification, then any correction the user saved for this sender or subject. An email marked Not fraud
+    (``cleared``) isn't held for a payment-instruction change they taught: that is their later word on it.
 
     The model is the parser when it is enabled. That happens after the
     script draft is built, so it can see amounts and dates. A correction
@@ -651,7 +654,8 @@ def _classify(
         colleague=_colleague(me),
     )
     learned = match_correction(store, sender_email=sender_email, subject=subject, email_id=email_id)
-    if learned and trusted_since(store, learned, sender_email=sender_email):
+    taught_change = bool(learned) and learned.get("corrected_category") == DocumentType.PAYMENT_INSTRUCTION_CHANGE.value
+    if learned and (trusted_since(store, learned, sender_email=sender_email) or (cleared and taught_change)):
         learned = None
     return apply_learned(classified, learned) if learned else classified
 
@@ -827,9 +831,15 @@ def _refile_others(store: Store, settings: Settings, email_ids: list[str], *, no
             refile_checked(store, settings, stored, ctx=ctx, now=now, settle=False)
 
 
-def _bank_caution(check) -> list[str]:
-    """The flag that says a caution is about changed bank details (see ``FraudCheck.flags``)."""
-    return [flag for flag in getattr(check, "flags", []) if flag == "bank_change_caution"]
+def _say_what_for(classified: Classification, check, verdicts: list[str]) -> None:
+    """Add the flags that say what the check found (``FraudCheck.flags``: a caution about changed bank details, a hold
+    for gift cards or a sender you reported), and give a held email that reason instead of a payment change."""
+    said = {"fraud_risk", "do_not_process", "payment_caution"}
+    classified.flags = list(dict.fromkeys([*classified.flags, *verdicts, *(flag for flag in getattr(check, "flags", []) if flag not in said)]))
+    reason = held_words(classified.flags).reason if "fraud_risk" in classified.flags else ""
+    if reason:
+        rest = [item for item in classified.importance_reasons if not item.startswith("Possible payment-instruction")]
+        classified.importance_reasons = [reason, *rest]
 
 
 def rescore_stored(
@@ -894,14 +904,16 @@ def rescore_stored(
         has_attachments=email.has_attachments,
         fraud=check.level,
         invitation=invitation,
+        cleared="fraud_cleared" in email.flags,
     )
     kept = [flag for flag in email.flags if flag in VERDICT_FLAGS | {"model_said_bank_change"}]
+    _say_what_for(classified, check, kept)
     email.category = classified.document_type
     email.category_confidence = classified.confidence
     email.importance = classified.importance
     email.importance_score = classified.importance_score
     email.importance_reasons = classified.importance_reasons
-    email.flags = list(dict.fromkeys(classified.flags + _bank_caution(check) + kept))
+    email.flags = classified.flags
     fresh = extract_actions(
         email_id=email.id,
         subject=email.subject,

@@ -191,7 +191,7 @@ def test_run_command_end_to_end(settings, monkeypatch, capsys):
     )
     assert main(["run", "--no-serve"]) == 0
     out = capsys.readouterr().out
-    assert "payment-change warning" in out
+    assert "held as possible payment fraud" in out
     assert "Digest:" in out
 
     assert main(["digest", "--history", "--json"]) == 0
