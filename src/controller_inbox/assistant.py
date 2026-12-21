@@ -684,7 +684,7 @@ HELP_TEXT = (
     "Ask me things like *what's urgent today*, *emails from Maya*, or *invoice 10482*."
 )
 
-FRAUD_WARNING = "One of these emails asks to change payment details. Verify by phone before doing anything."
+FRAUD_WARNING = "One of these emails is held as possible payment fraud. Verify by phone before doing anything."
 
 DRAFT_SYSTEM = (
     "You write short, polite email replies for a busy professional. Plain text only, no subject line. "

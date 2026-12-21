@@ -301,7 +301,7 @@ def _headline(kpis: dict[str, int], since: str) -> str:
         parts.append(f"{kpis['overdue_actions']} task{'s' if kpis['overdue_actions'] != 1 else ''} overdue")
     if kpis["fraud_alerts"]:
         parts.append(
-            f"{kpis['fraud_alerts']} payment-change warning{'s' if kpis['fraud_alerts'] != 1 else ''}"
+            f"{kpis['fraud_alerts']} email{'s' if kpis['fraud_alerts'] != 1 else ''} held as possible payment fraud"
         )
     return ". ".join(parts) + "."
 
