@@ -2705,6 +2705,20 @@ class Store:
                 (received_at,),
             )
 
+    def account_mail_before(self, received_at: str, *, exclude: str = "", sender: str = "", domain: str = "", limit: int = 30) -> list[str]:
+        """The latest emails sent before then by an address, or by anyone at a domain, that name an account's last
+        digits in their text or in a file, the latest first."""
+        who = f"lower(e.sender_email) {_LIKE}" if domain else "lower(e.sender_email) = ?"
+        with self.connect() as conn:
+            rows = conn.execute(
+                f"""SELECT e.id FROM emails e WHERE {who} AND e.received_at < ? AND e.id != ?
+                      AND (e.body_text LIKE '%**%' OR e.body_text LIKE '%ending%' OR EXISTS (
+                           SELECT 1 FROM attachments a WHERE a.email_id = e.id AND (a.extracted_text LIKE '%**%' OR a.extracted_text LIKE '%ending%')))
+                    ORDER BY e.received_at DESC, e.id LIMIT ?""",
+                (f"%@{_like_escape(domain.lower())}" if domain else sender.lower(), received_at, exclude, limit),
+            ).fetchall()
+        return [row["id"] for row in rows]
+
     def passing_on_held(self) -> list[str]:
         """The emails filed as passing on, or quoting, one held as possible payment fraud."""
         with self.connect() as conn:

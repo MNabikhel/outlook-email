@@ -73,9 +73,8 @@ def test_an_older_days_page_doesnt_ask_to_enter_what_is_held_now(store, settings
     from datetime import timedelta
 
     _olsen(store, settings)
-    before = day - timedelta(days=0)
-    services.write_digest(store, settings, before, NOW.astimezone(settings.tz))
-    row = store.get_digest(before.isoformat())
+    services.write_digest(store, settings, day, NOW.astimezone(settings.tz))
+    row = store.get_digest(day.isoformat())
     earlier = (day - timedelta(days=3)).isoformat()  # the same page, saved three days ago
     store.save_digest(earlier, row["generated_at"], row["markdown"], row["html"], json.loads(row["payload"]) if isinstance(row["payload"], str) else row["payload"])
     services.fraud_verdict(store, settings, "o1", "fraud", now=NOW)

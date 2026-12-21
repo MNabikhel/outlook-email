@@ -20,6 +20,7 @@ from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from typing import TYPE_CHECKING
 
+from controller_inbox import pay_accounts
 from controller_inbox.held_text import HeldText, begins, carried, held_texts
 from controller_inbox.classify import (
     AUTOMATED_SENDERS,
@@ -56,6 +57,7 @@ POINTS = {
     "first_contact": 10,
     "model_said_bank_change": 12,
     "carries_held": 20,
+    "account_changed": 20,
     "reported": 60,
     "automated_sender": -20,
     "trusted_domain": -30,
@@ -79,6 +81,7 @@ LABELS = {
     "first_contact": "First email from this address",
     "model_said_bank_change": "The local model read a bank-detail change",
     "carries_held": "Passes on an email held as possible payment fraud",
+    "account_changed": "Gives another account to pay than this sender did before",
     "reported": "You reported this sender as fraud",
     "automated_sender": "Automated sender",
     "trusted_domain": "Trusted domain",
@@ -92,7 +95,7 @@ SOFT_BANK = {"bank_change_quoted", "bank_change_attachment", "model_said_bank_ch
 # Worth a phone call before paying, from anyone and whatever the score: never enough to hold an email.
 CALL_FIRST = {"bank_change_told", "payment_route"}
 CONTEXT = CORE | SOFT_BANK | CALL_FIRST | {"account_numbers", "payment_request", "lookalike_domain", "display_name_spoof", "reported"}
-LEARNABLE = {key for key, points in POINTS.items() if points > 0 and key not in {"reported", "carries_held"}}
+LEARNABLE = {key for key, points in POINTS.items() if points > 0 and key not in {"reported", "carries_held", "account_changed"}}
 
 # What a check puts on an email besides the hold itself: all of it goes when the check comes out otherwise.
 CAUTION_FLAGS = {"payment_caution", "bank_change_caution", "gift_card_request", "reported_sender", "carries_held_mail", "quotes_held_mail"}
@@ -365,7 +368,7 @@ class FraudCheck:
             return ["fraud_risk", "do_not_process", *([why] if why else [])]
         if self.level == "caution":
             # "bank_change_caution" says the caution is about changed bank details, so the summary and tasks say so.
-            bank = {item.key for item in self.signals} & ({"bank_change"} | SOFT_BANK | CALL_FIRST)
+            bank = {item.key for item in self.signals} & ({"bank_change", "account_changed"} | SOFT_BANK | CALL_FIRST)
             return ["payment_caution", *(["bank_change_caution"] if bank else []), *passed_on]
         return passed_on
 
@@ -925,6 +928,15 @@ def assess_email(store: "Store", ctx: TrustContext, email: "EmailRecord") -> Fra
         told = check.trust and DISAVOW_RE.search(strip_notices(own_words(normalize_text(carried.own(email.body_text)))))
         if check.level == "none" and check.verdict != "safe" and not told:
             check.level = "caution"
+    if check.verdict != "safe":
+        # Not one the wording gives away: a vendor's invoice that looks as it always did, with another account on it.
+        another = pay_accounts.changed(store, email, leave_out=carried.files,
+                                       own=dropped_file_body(email.id, email.sender_email, own_words(carried.own(email.body_text)), files))
+        if another:
+            check.signals.append(Signal("account_changed", POINTS["account_changed"], another))
+            check.score += POINTS["account_changed"]
+            if check.level == "none":
+                check.level = "caution"
     return check
 
 
@@ -1514,6 +1526,10 @@ def record_fraud_verdict(
 
     ctx = trust_context(store, settings)
     targets = [email.id]
+    if verdict == "safe" and domain:
+        # An account the user says is right is known from now on: later mail cautioned for giving it is checked again.
+        targets += [row["email_id"] for row in store.flagged(limit=1000)
+                    if domain_of(row["sender_email"]) == domain and any(item.get("key") == "account_changed" for item in row["signals"] or [])]
     if scope == "sender":
         targets += store.email_ids_from(sender=sender)
     elif scope == "domain":

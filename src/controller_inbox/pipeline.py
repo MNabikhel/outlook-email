@@ -916,6 +916,10 @@ def _say_what_for(classified: Classification, check, verdicts: list[str]) -> Non
     if getattr(check, "passes_on", False) and "carries_held_mail" in check.flags:
         classified.flags = [flag for flag in classified.flags if flag != "duplicate_invoice"]  # of the one it passes on
     classified.flags = list(dict.fromkeys([*classified.flags, *verdicts, *(flag for flag in getattr(check, "flags", []) if flag not in said)]))
+    if "fraud_risk" not in classified.flags:
+        another = next((signal.detail for signal in getattr(check, "signals", []) if signal.key == "account_changed"), "")
+        if another:
+            classified.importance_reasons = [another, *classified.importance_reasons]
     reason = held_words(classified.flags).reason if "fraud_risk" in classified.flags else ""
     if reason:
         rest = [item for item in classified.importance_reasons if not item.startswith("Possible payment-instruction")]
