@@ -60,7 +60,7 @@ def test_flag_filter_still_applies(loaded: Store):
 def _old_counts(store: Store) -> dict[str, int]:
     with store.connect() as conn:
         one = lambda sql, *args: conn.execute(sql, args).fetchone()[0]  # noqa: E731
-        folder = "SELECT COUNT(*) FROM emails WHERE folder = ? AND COALESCE(done_at, '') = ''"
+        folder = "SELECT COUNT(*) FROM emails WHERE folder = ? AND COALESCE(done_at, '') = '' AND COALESCE(later_until, '') = ''"
         return {
             "emails": one("SELECT COUNT(*) FROM emails"),
             "high_importance": one("SELECT COUNT(*) FROM emails WHERE importance IN ('critical','high')"),
@@ -70,6 +70,7 @@ def _old_counts(store: Store) -> dict[str, int]:
             "important": one(folder, "important"),
             "informational": one(folder, "informational"),
             "reference": one(folder, "reference"),
+            "later": one("SELECT COUNT(*) FROM emails WHERE COALESCE(later_until, '') != ''"),
             "waiting_on_bionic": one(
                 "SELECT COUNT(*) FROM emails WHERE model_status = 'script_draft' AND NOT ((flags LIKE '%\"fraud_risk\"%' "
                 "OR category = 'payment_instruction_change') AND flags NOT LIKE '%\"fraud_cleared\"%')"
@@ -81,10 +82,11 @@ def _old_counts(store: Store) -> dict[str, int]:
 def test_counts_match_the_separate_queries(store: Store, loaded: Store):
     first = loaded.list_emails(folder="important", limit=1)[0]
     loaded.set_done(first.id, True)
+    loaded.set_later(loaded.list_emails(folder="informational", limit=1)[0].id, "2026-12-31")
     counts = loaded.counts()
     assert counts == _old_counts(loaded)
     assert list(counts) == list(_old_counts(loaded))
-    assert counts["fraud_alerts"] and counts["important"]
+    assert counts["fraud_alerts"] and counts["important"] and counts["later"] == 1
 
 
 def test_counts_of_an_empty_store(store: Store):
