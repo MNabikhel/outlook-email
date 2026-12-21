@@ -344,13 +344,19 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "status":
+        from controller_inbox import outlook_sync
         from controller_inbox.local_llm import check_model
 
         counts = store.counts()
         model = check_model(settings, use_cache=False)
+        routes = outlook_sync.routes(store, settings)
+        synced = {"classic": store.get_state(outlook_sync.LAST_SYNC_KEY), "graph": store.get_state("last_sync_at")}
         info = {
             "database": str(settings.db_path),
             "drop_folder": str(settings.inbox_incoming),
+            "outlook_connected": bool(routes),
+            "outlook_through": routes,
+            "outlook_last_sync": synced["classic"],
             "graph_configured": settings.graph_configured,
             "local_model": model.to_dict(),
             "last_sync": store.get_state("last_sync_at"),
@@ -363,7 +369,12 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         print(f"Database: {info['database']}")
         print(f"Drop folder: {info['drop_folder']}")
-        print(f"Outlook connected: {settings.graph_configured}")
+        for route in routes:
+            last = parse_stamp(synced[route])
+            when = f"last synced {last.astimezone(settings.tz):%Y-%m-%d %H:%M}" if last else "not synced yet"
+            print(f"Outlook connected: yes, {OUTLOOK_ROUTES[route]} ({when})")
+        if not routes:
+            print("Outlook connected: no")
         print(model.describe())
         print(f"Last run: {info['last_run'] or 'never'}")
         for key, value in counts.items():
@@ -872,25 +883,38 @@ def _link_stored_mail(settings: Settings, store: Store) -> None:
         log.warning("Couldn't read the stored invitations yet", exc_info=True)
 
 
+# How Outlook can be connected (outlook_sync.routes), as the commands say it.
+OUTLOOK_ROUTES = {"classic": "classic Outlook on this computer", "graph": "Microsoft 365 sign-in"}
+
+
 def watch_tick(settings: Settings, store: Store, *, force_digest: bool = False, now: datetime | None = None) -> dict:
     """One watch cycle. Never touches the sample mailbox.
+
+    A connected classic Outlook is read as Settings → Sync inbox says: only once the user agreed, with automatic sync
+    on, and as often as chosen there (``force_digest``, a single check: now). It is only read, and never started.
 
     After the digest hour, today's digest is (re)built when there is none yet or new mail came in, even if
     another run already saved one.
     """
+    from controller_inbox import outlook_sync
     from controller_inbox.folder_mail import ingest_folder
-    from controller_inbox.overnight import read_queue, run_lock
+    from controller_inbox.overnight import _sync_outlook, read_queue, run_lock
 
     records = []
+    outlook: dict = {}
     reading: dict = {"read_ids": []}
     graph_note = ""
     with run_lock(settings) as locked:
         if locked:
+            at = now or datetime.now(timezone.utc)
+            if force_digest or outlook_sync.due(store, at):
+                outlook = _sync_outlook(store, settings, None, at, None, start=False)
+                records = [email for email in map(store.get_email, outlook.get("new_ids") or []) if email]
             if settings.graph_configured:
                 try:
                     last = store.get_state("last_sync_at")
                     after = parse_stamp(last) or datetime.now(timezone.utc) - timedelta(hours=settings.lookback_hours)
-                    records = ingest_mailbox(_graph_mailbox(settings), store, settings, received_after=after)
+                    records.extend(ingest_mailbox(_graph_mailbox(settings), store, settings, received_after=after))
                 except Exception as exc:  # Outlook being down must not stop the drop folder or the digest
                     log.warning("Outlook sync failed", exc_info=True)
                     graph_note = str(exc)[:300]
@@ -901,7 +925,7 @@ def watch_tick(settings: Settings, store: Store, *, force_digest: bool = False, 
     as_of = local_today(settings.tz, now)
     wrote = None
     if now.hour >= settings.digest_hour:
-        changed = bool(records or reading["read_ids"])
+        changed = bool(records or reading["read_ids"]) or outlook_sync.changed(outlook)
         if force_digest or changed or not store.get_digest(as_of.isoformat()):
             payload = make_digest(store, settings, as_of=as_of, now=now)
             write_digest_files(payload, settings.digest_dir, as_of.isoformat())
@@ -912,14 +936,22 @@ def watch_tick(settings: Settings, store: Store, *, force_digest: bool = False, 
         "digest": wrote,
         "busy": not locked,
         "graph_note": graph_note,
+        "outlook_note": outlook.get("note") or "",
     }
 
 
 def _watch(settings: Settings, store: Store, *, once: bool) -> int:
-    source = "Outlook and the drop folder" if settings.graph_configured else f"the drop folder {settings.inbox_incoming}"
+    from controller_inbox import outlook_sync
+
+    # A connected Outlook that Settings doesn't keep up to date by itself isn't read here either.
+    reads = [route for route in outlook_sync.routes(store, settings) if route != "classic" or outlook_sync.config(store)["auto"]]
+    names = {"classic": "classic Outlook", "graph": "Outlook (Microsoft 365)"}
+    source = " and ".join([*(names[route] for route in reads), f"the drop folder {settings.inbox_incoming}"])
     print(f"Watching {source}. Digest at {settings.digest_hour}:00 each day. Ctrl+C to stop.")
+    said = ""  # why classic Outlook couldn't be read, said once and not at every check while it is closed
 
     def tick() -> bool:
+        nonlocal said
         stamp = datetime.now(settings.tz).isoformat(timespec="seconds")
         try:
             result = watch_tick(settings, store, force_digest=once)
@@ -929,6 +961,10 @@ def _watch(settings: Settings, store: Store, *, once: bool) -> int:
                 print(f"{stamp} read {len(result['records'])} message(s); model read {result['read']}")
             if result.get("graph_note"):
                 print(f"{stamp} Outlook could not be read ({result['graph_note']}); the drop folder was still read.", flush=True)
+            note = result.get("outlook_note") or ""
+            if note and note != said:
+                print(f"{stamp} {note} The drop folder was still read.", flush=True)
+            said = note
             payload = result["digest"]
             if payload:
                 print(f"Digest {payload['date']} written: {payload['headline']}")

@@ -380,7 +380,7 @@ Leave it running in the background:
 python -m controller_inbox watch
 ```
 
-That command polls Graph on `CONTROLLER_INBOX_POLL_SECONDS` (default 2 minutes) and writes the daily digest at `CONTROLLER_INBOX_DIGEST_HOUR` (default 7:00 local), rebuilding it when new mail arrives later that day. A failed check (network, Outlook) is logged and retried on the next poll. Only one run reads the drop folder at a time (`overnight`, `run`, `watch`, and the dashboard's **Process new mail** share a lock in the data folder); a second one skips with a message. A cron equivalent if you prefer not to keep a process up:
+That command polls Graph on `CONTROLLER_INBOX_POLL_SECONDS` (default 2 minutes), reads a connected classic Outlook as often as Settings → Sync inbox says (only with automatic sync on, and only while Outlook is open: it never starts it), and writes the daily digest at `CONTROLLER_INBOX_DIGEST_HOUR` (default 7:00 local), rebuilding it when new mail arrives later that day. A failed check (network, Outlook) is logged and retried on the next poll. Only one run reads the drop folder at a time (`overnight`, `run`, `watch`, and the dashboard's **Process new mail** share a lock in the data folder); a second one skips with a message. A cron equivalent if you prefer not to keep a process up:
 
 ```cron
 */15 * * * * cd /path/to/outlook-email && .venv/bin/python -m controller_inbox sync

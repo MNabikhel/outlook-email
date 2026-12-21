@@ -36,8 +36,8 @@ from fastapi.templating import Jinja2Templates
 from starlette.concurrency import run_in_threadpool
 
 from controller_inbox import (
-    agent, appearance, bills, chats, cost_codes, documents, fraud, later, links, local_llm, model_choice, model_fit, model_roles, ocr, semantic,
-    services, shortcut, updates, version, vision,
+    agent, appearance, bills, chats, cost_codes, documents, fraud, later, links, local_llm, model_choice, model_fit, model_roles, ocr,
+    outlook_sync, semantic, services, shortcut, updates, version, vision,
 )
 from controller_inbox.actions import local_today
 from controller_inbox.assistant import answer_stream, draft_reply
@@ -438,6 +438,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             "counts": counts,
             **services.today_fields(board_date(sample), sample=sample),
             "graph_configured": settings.graph_configured,
+            "outlook_connected": bool(outlook_sync.routes(store, settings)),
             "model": check_model(settings),
             "job": base_job,
             "inbox_incoming": str(settings.inbox_incoming),
