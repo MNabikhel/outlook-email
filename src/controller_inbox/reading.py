@@ -17,6 +17,7 @@ from datetime import date, datetime, timedelta, timezone, tzinfo
 from controller_inbox import documents
 from controller_inbox.actions import received_day
 from controller_inbox.classify import QUOTE_START_RE
+from controller_inbox.clock import day_words
 from controller_inbox.fraud import attachments_locked
 from controller_inbox.models import (
     DOCUMENT_LABELS,
@@ -115,7 +116,7 @@ def script_summary(email: EmailRecord) -> str:
     if amount is not None:
         bits.append(email.extracted.primary_amount_text)
     if email.extracted.primary_due:
-        bits.append(f"due {email.extracted.primary_due}")
+        bits.append(f"due {day_words(email.extracted.primary_due)}")
     line = " · ".join(bits)
     if email.folder == "informational":
         return f"{line}. Nothing required unless you want it."
@@ -335,7 +336,7 @@ def overlay_reading(
             if email.importance == Importance.LOW:
                 email.importance = Importance.MEDIUM
                 email.importance_score = _score(Importance.MEDIUM, False)
-            guard_notes.append(f"Kept in Important: “{pressing[0].title}” is due {pressing[0].due_date}.")
+            guard_notes.append(f"Kept in Important: “{pressing[0].title}” is due {day_words(pressing[0].due_date)}.")
     if fraud and not _warns(email.summary):
         email.summary = FRAUD_SUMMARY
         guard_notes.append("Replaced the model's summary with a fraud warning: it did not warn about the bank change.")

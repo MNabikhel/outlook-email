@@ -36,7 +36,7 @@ from controller_inbox import (
 from controller_inbox.local_llm import check_model
 from controller_inbox.models import DOCUMENT_LABELS, FOLDER_LABELS, IMPORTANCE_LABELS, ActionStatus, EmailRecord
 from controller_inbox.profile import active_profile, set_profile
-from controller_inbox.clock import effective_timezone, format_when, offset_label, on_daylight_time, set_timezone, zone_name
+from controller_inbox.clock import day_words, effective_timezone, format_when, offset_label, on_daylight_time, set_timezone, zone_name
 from controller_inbox.config import PROFILES
 from controller_inbox.services import Invalid, Missing
 from controller_inbox.web_common import (
@@ -181,6 +181,7 @@ def mail_card(email: EmailRecord, tz, today: date, *, done: bool | None = None, 
         "amount_label": email.extracted.primary_amount_text,
         "invoice": email.extracted.primary_invoice or "",
         "due": email.extracted.primary_due or "",
+        "due_label": day_words(email.extracted.primary_due, today),
         "files": len(email.attachments),
         "open_tasks": sum(1 for action in email.actions if action.status == ActionStatus.OPEN),
         "caution": "payment_caution" in email.flags,
@@ -551,6 +552,7 @@ def register_workspace(
                 "pos": fields.po_numbers,
                 "amounts": [fields.amount_text(amount) for amount in fields.amounts],
                 "due_dates": fields.due_dates,
+                "due_labels": {due: day_words(due, today) for due in fields.due_dates},
                 "vendors": fields.vendor_candidates,
                 "accounts": [f"••{last4}" for last4 in fields.account_last4],
                 "bank_details": fields.mentions_routing_or_account,

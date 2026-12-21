@@ -368,3 +368,30 @@ def test_the_filter_just_clicked_can_be_read_under_the_mouse(site, browser, sche
         colors = "el => { const s = getComputedStyle(el); return [s.color, s.backgroundColor].map((c) => c.match(/\\d+/g).slice(0, 3).map(Number)); }"
         text, back = page.locator('#list .fchip[data-filter="high"]').evaluate(colors)
         assert sum(abs(a - b) for a, b in zip(text, back)) > 300, (text, back)
+
+
+# ---------- The top bar, and how a day is written ----------
+
+
+@pytest.mark.parametrize("width", [1040, 1000, 980, 960, 940])
+def test_opening_an_email_keeps_the_top_bars_buttons_in_the_window(site, browser, width):
+    """The way back to the list came into the bar once it had been fitted, and pushed "Ask CloseDesk" off its edge."""
+    page = browser.new_page(viewport={"width": width, "height": 700})
+    _ready(page, f"{site}/app/all")
+    _rows(page).first.click()
+    page.wait_for_selector(".rd-subject")
+    page.locator(".top-back").wait_for()
+    ask = page.locator(".top-tools [data-cmd='chat']").bounding_box()
+    assert ask["x"] + ask["width"] <= width
+    page.close()
+
+
+def test_a_due_date_is_written_as_a_day_in_the_list_and_the_email(site, page):
+    """The list and the email said "Due 2026-10-01" where Today and Bills to pay say "Thu Oct 1"."""
+    _ready(page, f"{site}/app/all")
+    row = _rows(page).filter(has_text="Harbor Packaging").first
+    assert "Due Thu Oct 1" in row.inner_text() and "2026-10-01" not in row.inner_text()
+    row.click()
+    page.wait_for_selector(".rd-subject")
+    facts = page.locator("#reader").inner_text()
+    assert "Thu Oct 1" in facts and "2026-10-01" not in facts

@@ -29,6 +29,7 @@ from urllib.parse import quote
 import httpx
 
 from controller_inbox import agent, answer_check, chats, documents, memo, model_fit, semantic, table_lookup, vision
+from controller_inbox.clock import day_words
 from controller_inbox.config import Settings
 from controller_inbox.fraud import as_model_reads, attachments_locked, left_out_held, rows_as_model_reads
 from controller_inbox.local_llm import (
@@ -1051,7 +1052,7 @@ def _source_block(number: int, email: EmailRecord, limit: int, *, on_screen: boo
     if open_tasks and not brief:
         bits.append(
             "Open tasks: "
-            + "; ".join(a.title + (f" (due {a.due_date})" if a.due_date else "") for a in open_tasks)
+            + "; ".join(a.title + (f" (due {day_words(a.due_date)})" if a.due_date else "") for a in open_tasks)
         )
     if is_fraud(email):
         bits.append("Warning: payment-detail change — verify by phone.")
@@ -1318,7 +1319,7 @@ def offline_answer(
                 continue
             summary = f" — {email.summary}" if email.summary else ""
             due = sorted(a.due_date for a in email.actions if a.status == ActionStatus.OPEN and a.due_date)
-            when = f" · task due {due[0]}" if due else ""
+            when = f" · task due {day_words(due[0])}" if due else ""
             lines.append(
                 f"- **{email.subject}** · {email.sender_name or email.sender_email}{when}{summary} [{index}]"
             )

@@ -30,7 +30,7 @@
       <div><span>Category</span><b>{{ email.category.value | label_doc }}</b> <a class="tiny-link" href="#correct">Wrong?</a></div>
       <div><span>Invoice</span><b>{{ email.extracted.primary_invoice or '—' }}</b></div>
       <div><span>Amount</span><b>{{ email.extracted.primary_amount_text or '—' }}</b></div>
-      <div><span>Due</span><b>{{ email.extracted.primary_due or '—' }}</b></div>
+      <div><span>Due</span><b>{{ email.extracted.primary_due | shortday or '—' }}</b></div>
       {% if coding %}
       <div><span>Cost code</span><b>{{ coding.codes | map(attribute='code') | join(', ') or '—' }}</b> <a class="tiny-link" href="#coding">{{ 'Confirmed' if coding.status == 'confirmed' else 'Review' }}</a></div>
       {% endif %}
@@ -73,7 +73,7 @@
         <li>
           <div>
             <strong>{{ action.title }}</strong>
-            <small>{{ action.priority.value | label_imp }} · due {{ action.due_date or 'unspecified' }} · {{ action.status.value }}</small>
+            <small>{{ action.priority.value | label_imp }} · due {{ action.due_date | shortday or 'unspecified' }} · {{ action.status.value }}</small>
             <p>{{ action.detail }}</p>
           </div>
           {% if action.status.value != 'done' %}

@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from functools import lru_cache
 
+from controller_inbox.clock import day_words
 from controller_inbox.models import DocumentType, ExtractedFields, Importance
 
 
@@ -1374,7 +1375,7 @@ def _importance(
             days = (due - as_of).days
             if days < 0:
                 score += 25
-                reasons.append(f"Past due ({due.isoformat()})")
+                reasons.append(f"Past due ({day_words(due.isoformat())})")
                 flags.append("overdue")
             elif days == 0:
                 score += 22

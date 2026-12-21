@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
@@ -7,7 +8,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from controller_inbox.actions import received_day
-from controller_inbox.clock import aware_utc, format_when, parse_stamp
+from controller_inbox.clock import aware_utc, day_words, format_when, parse_stamp
 from controller_inbox.pipeline import sent_date
 
 EASTERN = timezone(timedelta(hours=-4))
@@ -92,3 +93,21 @@ def test_received_day_falls_back(received):
     fallback = date(2026, 1, 5)
     assert received_day(received, NEW_YORK, fallback=fallback) == fallback
     assert sent_date(received, SimpleNamespace(tz=NEW_YORK), fallback=fallback) == fallback
+
+
+def test_a_day_is_written_as_people_write_it():
+    today = date(2026, 12, 21)
+    assert day_words("2026-12-28", today) == "Mon Dec 28"
+    assert day_words("2027-01-13", today) == "Wed Jan 13, 2027"
+    assert day_words("2026-12-28") == "Dec 28, 2026"  # kept with the email, and read on other days
+    assert day_words("soon", today) == "soon" and day_words("", today) == "" and day_words(None) == ""
+
+
+def test_no_classic_page_writes_a_due_date_as_a_code(client, loaded):
+    """The email page, its preview, Action items and Later said "due 2026-10-01"."""
+    email = next(email for email in loaded.list_emails(limit=200) if email.extracted.primary_due == "2026-10-01")
+    client.post(f"/inbox/{email.id}/later", data={"until": "2026-09-28"})
+    for path in (f"/inbox/{email.id}", f"/inbox/{email.id}/preview", "/actions?status=all", "/later", "/digest", "/"):
+        text = client.get(path).text
+        shown = re.sub(r"<(script|style).*?</\1>|<[^>]+>", " ", text, flags=re.S)
+        assert not re.search(r"20\d\d-\d\d-\d\d", shown), (path, re.search(r".{40}20\d\d-\d\d-\d\d.{20}", shown, re.S))

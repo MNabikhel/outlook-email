@@ -15,7 +15,7 @@ from datetime import date, datetime, time, timedelta, timezone, tzinfo
 from typing import Any
 
 from controller_inbox.classify import month_end
-from controller_inbox.clock import aware_utc
+from controller_inbox.clock import aware_utc, day_words
 from controller_inbox.fraud import attachments_locked
 from controller_inbox.models import (
     DOCUMENT_LABELS,
@@ -415,7 +415,7 @@ def render_markdown(payload: dict[str, Any]) -> str:
             lines.append(f"### {heading}")
             for item in rows:
                 amount = f" · {_amount(item)}" if item["amount"] is not None else ""
-                due = f" · due {item['due']}" if item["due"] else ""
+                due = f" · due {day_words(item['due'])}" if item["due"] else ""
                 lines.append(f"- {item['invoice'] or item['subject']}{amount}{due}")
             lines.append("")
     lines += [
@@ -437,7 +437,7 @@ def _amount(item: dict[str, Any]) -> str:
 def _md_actions(items: list[dict[str, Any]], empty: str) -> list[str]:
     if not items:
         return [f"- {empty}"]
-    return [f"- **{item['title']}** — due {item['due_label'] or item['due_date']} · {item['subject']}" for item in items]
+    return [f"- **{item['title']}** — due {item['due_label'] or day_words(item['due_date'])} · {item['subject']}" for item in items]
 
 
 # The tags' and the alert's colors: the classic pages' (static/app.css), written out, as a page pasted into an email
@@ -474,7 +474,7 @@ def render_html(payload: dict[str, Any]) -> str:
             title = item.get("title") or item.get("subject")
             meta = [item.get("sender") or ""]
             if item.get("due_label") or item.get("due"):
-                meta.append("due " + str(item.get("due_label") or item.get("due")))
+                meta.append("due " + str(item.get("due_label") or day_words(item.get("due"))))
             if item.get("amount") is not None:
                 meta.append(_amount(item))
             text = item.get("summary") if summary else ""

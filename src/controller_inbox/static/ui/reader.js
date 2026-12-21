@@ -125,14 +125,15 @@ function facts(d) {
   const f = d.fields;
   const coding = d.coding;
   const taught = f.taught || {};
-  const shown = (key, rest) => (taught[key] ? [taught[key].shown, ...rest.filter((v) => v !== taught[key].shown && v !== taught[key].value)].join(", ") : rest.join(", "));
+  const shown = (key, rest, say = (v) => v) =>
+    (taught[key] ? [say(taught[key].shown), ...rest.filter((v) => v !== taught[key].shown && v !== taught[key].value).map(say)] : rest.map(say)).join(", ");
   const rows = [
     ["Invoice", shown("invoice_number", f.invoices)],
     ["PO", shown("po_number", f.pos)],
     taught.total ? ["Total", taught.total.shown] : null,
     ["Amount", f.amounts.slice(0, 4).join(", ") + (f.amounts.length > 4 ? ` +${f.amounts.length - 4}` : "")],
     ["Invoice date", taught.invoice_date ? taught.invoice_date.shown : ""],
-    ["Due", shown("due_date", f.due_dates)],
+    ["Due", shown("due_date", f.due_dates, (day) => f.due_labels[day] || day)],
     ["Vendor", shown("vendor", f.vendors.slice(0, 3))],
     ["Account", f.accounts.join(", ")],
     ["Cost code", coding && coding.codes.length ? coding.codes.map((c) => c.code).join(", ") : ""],

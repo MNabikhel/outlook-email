@@ -13,7 +13,7 @@
         <a href="/inbox/{{ item.email_id or item.id }}">{{ item.title or item.subject }}</a>
         <small>
           {{ item.sender or item.priority or '' }}
-          {% if item.due_label or item.due_date or item.due %} · due {{ item.due_label or item.due_date or item.due }}{% endif %}
+          {% if item.due_label or item.due_date or item.due %} · due {{ item.due_label or (item.due_date or item.due) | shortday }}{% endif %}
           {% if item.amount %} · {{ item.amount_label or (item.amount | money) }}{% endif %}
         </small>
         {% if show_summary and item.summary %}<p class="summary">{{ item.summary }}</p>{% endif %}

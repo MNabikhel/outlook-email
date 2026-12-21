@@ -437,3 +437,43 @@ def test_a_vendor_statements_task_has_no_due_date():
     )
     statement = next(item for item in made if item.source == "vendor_statement")
     assert statement.due_date is None and statement.priority == Importance.MEDIUM
+
+
+# ---------- "Please process." is no task of its own ----------
+
+BILL = "Invoice INV-7781 for October. Amount due $1,980.00, due January 8, 2027."
+
+
+@pytest.mark.parametrize(
+    "ask",
+    ["Please process.", "Please process payment.", "Kindly process the attached invoice.", "Please pay this invoice at your earliest convenience.",
+     "Can you please process it for payment?", "Please review and pay."],
+)
+def test_a_bare_please_process_adds_no_second_task(drop, ask):
+    """The bill had "Code and enter invoice INV-7781 ($1,980.00)", and a task that said "Please process."."""
+    # (An ask that speaks of an attachment, with none there, has the task to ask for it, as before.)
+    titles = [action.title for action in drop("Invoice INV-7781", f"{BILL} {ask}").actions if action.source != "missing_attachment"]
+    if ask == "Please review and pay.":  # asks for something else too
+        assert len(titles) == 2
+    else:
+        assert titles == ["Code and enter invoice INV-7781 ($1,980.00)"]
+
+
+@pytest.mark.parametrize(
+    "ask",
+    ["Please process by December 22.", "Please code it to 6100.", "Please pay the Dayton entity's share only.", "Please approve the attached invoice."],
+)
+def test_an_ask_that_says_more_stays_a_task(drop, ask):
+    # (An ask that speaks of an attachment, with none there, has the task to ask for it, as before.)
+    titles = [action.title for action in drop("Invoice INV-7781", f"{BILL} {ask}").actions if action.source != "missing_attachment"]
+    assert len(titles) == 2 and ask in titles
+
+
+def test_please_process_is_a_task_where_nothing_else_says_what_to_do(drop):
+    email = drop("Vendor set-up form", "Hi Dana,\n\nThe vendor set-up form for Lakeside is done. Please process.\n\nThanks", sender="Maya Chen <maya@harborpointgroup.com>")
+    assert any("Please process" in action.title for action in email.actions)
+
+
+def test_a_date_in_a_tasks_note_is_written_as_people_write_it(drop):
+    email = drop("Invoice INV-7781", BILL)
+    assert "Due Jan 8, 2027." in email.actions[0].detail and "due Jan 8, 2027" in email.summary

@@ -233,6 +233,19 @@ def parse_stamp(text) -> datetime | None:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
+def day_words(value: str | None, today: date | None = None) -> str:
+    """A date kept as 2026-12-28, as people write it: "Mon Dec 28", with its year when that isn't ``today``'s, or
+    "Dec 28, 2026" where the text is kept and read on other days. Anything that isn't a date is left as it is."""
+    try:
+        day = date.fromisoformat(value or "")
+    except ValueError:
+        return value or ""
+    if today is None:
+        return f"{day:%b} {day.day}, {day.year}"
+    said = f"{day:%a} {day:%b} {day.day}"
+    return said if day.year == today.year else f"{said}, {day.year}"
+
+
 def format_when(value: str, zone: ZoneInfo | None = None, today: date | None = None) -> str:
     """``Sep 22 · 16:00`` in ``zone``, or ``Dec 22, 2025 · 15:09`` when it is of another year than ``today`` (the
     day it is there when none is given). A stamp with no offset is UTC, which is how mail is stored."""

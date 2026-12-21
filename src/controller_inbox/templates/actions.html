@@ -41,7 +41,7 @@
           {% endif %}
         </td>
         <td><span class="pill {{ action.priority.value }}">{{ action.priority.value | label_imp }}</span></td>
-        <td class="nowrap">{{ action.due_date or '—' }}</td>
+        <td class="nowrap">{{ action.due_date | shortday or '—' }}</td>
         <td class="words long">
           <strong>{{ action.title }}</strong>
           <small class="why">{{ action.detail }}</small>

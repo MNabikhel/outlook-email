@@ -7,7 +7,7 @@ from datetime import date, datetime, timezone, tzinfo
 from zoneinfo import ZoneInfo
 
 from controller_inbox.classify import own_words
-from controller_inbox.clock import aware_utc, parse_stamp
+from controller_inbox.clock import aware_utc, day_words, parse_stamp
 from controller_inbox.extract import asked_by
 from controller_inbox.models import (
     ActionItem,
@@ -33,6 +33,14 @@ ACTION_RE = re.compile(
 
 # A sentence about moving the money, which on an email with changed bank details waits for the phone call.
 PAYING_RE = re.compile(r"\b(?:wire|pay(?:ment|ing)?|process|remit\w*|transfer|ach|account|bank(?:ing)?)\b", re.IGNORECASE)
+
+# "Please process.", "Kindly pay the attached invoice": on a bill, the task to enter it says as much, with its number.
+BARE_ASK_RE = re.compile(
+    r"\W*(?:(?:please|kindly|(?:can|could)\s+you)\s+)+(?:process|pay|enter|code|post)"
+    r"(?:\s+(?:and|process|pay|enter|code|post|it|this|the|our|attached|enclosed|above|invoice|bill|payment|for|to|accordingly|"
+    r"promptly|asap|soon|when|you|can|at|your|earliest|convenience|thanks?|thank))*\W*",
+    re.IGNORECASE,
+)
 
 # A sentence ends at ".", "!" or "?", but not at a month's short form: "by Oct. 15, 2026" is one date.
 SENTENCE_SPLIT = re.compile(
@@ -140,7 +148,7 @@ def extract_actions(
         title = _named("Code and enter", "invoice", invoice, subject)
         if amount is not None:
             title += f" ({amount_txt})"
-        add(title, f"Vendor invoice ready for AP. Due {due or 'unspecified'}.", due, _due_priority(due, as_of, importance), "invoice")
+        add(title, f"Vendor invoice ready for AP. Due {day_words(due) or 'unspecified'}.", due, _due_priority(due, as_of, importance), "invoice")
     elif category == DocumentType.CREDIT_MEMO:
         add(
             _named("Enter", "credit memo", fields.credit_number or (f"for invoice {invoice}" if invoice else None), subject),
@@ -204,6 +212,8 @@ def extract_actions(
                 # "Process the wire today" waits for the phone call above; the payment is its own task after it.
                 continue
             sent_due = asked_by(sentence, as_of=received_on or as_of)
+            if sent_due in (None, due) and BARE_ASK_RE.fullmatch(sentence) and any(item.source in ("invoice", "wire") for item in items):
+                continue
             add(
                 _title_from_sentence(sentence),
                 sentence.strip(),

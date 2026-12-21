@@ -262,7 +262,7 @@ function mailRow(d) {
       d.later ? chip(`Back ${d.later}`, "chip-later", "later") : null,
       d.locked ? heldChip(d) : d.caution ? chip("Check before paying", "chip-warn", "alert") : null,
       d.amount_label ? chip(d.amount_label, "chip-num") : null,
-      d.due ? chip(`Due ${d.due}`) : null,
+      d.due ? chip(`Due ${d.due_label}`) : null,
       d.files ? chip(String(d.files), "", "clip") : null,
       d.open_tasks ? chip(plural(d.open_tasks, "task"), "", "tasks") : null,
       h("span", { class: "item-cat" }, d.category_label)

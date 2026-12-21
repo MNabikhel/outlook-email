@@ -49,6 +49,7 @@ from controller_inbox.clock import (
     AUTO,
     apply_saved_timezone,
     computer_timezone,
+    day_words,
     effective_timezone,
     format_when,
     offset_label,
@@ -97,6 +98,16 @@ def _shortdt(context, value) -> str:
 
 
 templates.env.filters["shortdt"] = _shortdt
+
+
+@pass_context
+def _shortday(context, value) -> str:
+    """A due date as the workspace says it: "Mon Dec 28", with its year when it isn't the page's own."""
+    today = context.get("today")
+    return day_words(value, date.fromisoformat(today) if today else None)
+
+
+templates.env.filters["shortday"] = _shortday
 
 
 @pass_context

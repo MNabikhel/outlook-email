@@ -1125,6 +1125,7 @@ async function sync() {
   ws.classList.toggle("wide", Boolean(route.file));
   ws.classList.toggle("reading", Boolean(route.emailId) || doc);
   $(".top-back").hidden = !(route.emailId || doc);
+  fitTop(); // the way back takes room from the rest
   if (doc) {
     S.email = null;
     chat.setScope(null);
