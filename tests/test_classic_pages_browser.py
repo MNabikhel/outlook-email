@@ -498,6 +498,29 @@ def test_done_on_an_email_says_which_with_an_undo(desk, page, path, row, width):
     assert [a.id for a in desk.store.get_email(id).actions if a.status.value == "open"] == open_before
 
 
+def test_not_a_bill_says_which_with_an_undo(desk, page):
+    page.goto(f"{desk.url}/bills")
+    page.wait_for_timeout(600)
+    rows = page.locator("table.bills tbody tr").count()
+    row = "tr[data-email='demo-inv-10482']"
+    with page.expect_navigation():
+        page.locator(f"{row} button:has-text('Not a bill')").click()
+    page.wait_for_selector("#toast button")
+    assert _toast(page) == "Taken off, not a bill: INV-10482" and not page.locator(".main > .notice").count()
+    assert page.url == f"{desk.url}/bills" and page.locator("#bills-off tbody tr").count() == 1
+    with page.expect_navigation():
+        page.click("#toast button:has-text('Undo')")
+    page.wait_for_selector("#toast:not([hidden])")
+    assert _toast(page) == "Put back: INV-10482" and not page.locator(".main > .notice").count()
+    assert page.locator("#bills-off").count() == 0 and page.locator("table.bills tbody tr").count() == rows
+    # Refused (its files were read again meanwhile): only the reason is said.
+    page.evaluate(f"document.querySelector(\"{row} input[name=bill]\").value = 'gone'")
+    with page.expect_navigation():
+        page.locator(f"{row} button:has-text('Done')").click()
+    page.wait_for_timeout(300)
+    assert "read again since" in page.inner_text(".main > .notice") and not page.locator("#toast button").count()
+
+
 @pytest.mark.parametrize("path, row", [("/", ".focus-item:has(form[action*='/complete'])"), ("/actions", "tbody tr:has(form[action*='/complete'])")])
 def test_done_on_a_task_says_which_with_an_undo_for_that_task_alone(desk, page, path, row):
     page.goto(desk.url + path)

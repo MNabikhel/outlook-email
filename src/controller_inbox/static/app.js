@@ -76,7 +76,7 @@
 
   /* What an action did ("Category corrected…") is said once: the notice's name goes from the address, so a reload, Back
      or the next action doesn't say it again. */
-  const noticed = new URLSearchParams(location.search).has("notice");
+  const noticed = new URLSearchParams(location.search).get("notice");
   const closed = Number(new URLSearchParams(location.search).get("closed")) || 0; // tasks done with their email
   if (noticed || closed) {
     const query = location.search.slice(1).split("&").filter((part) => !["notice", "closed"].includes(part.split("=")[0])).join("&");
@@ -109,13 +109,20 @@
   let pointer = {};
   document.addEventListener("click", (event) => (pointer = event.detail ? { x: event.clientX, y: event.clientY } : {}), true);
 
+  // One row of Bills to pay: the notice its page says without this script, and what is said here instead, with an Undo.
+  const BILL_SAID = { done: "bill-done", not_bill: "bill-off", "": "bill-back" };
+
   /* What Done marked (or Undo and Reopen put back), as its row names it, and the address that takes a Done back. */
-  function doneBy(form, action) {
-    const [, item, how] = action.pathname.match(/^(\/(?:inbox|actions)\/[^/]+)\/(done|complete|reopen)$/) || [];
+  function doneBy(form, action, button) {
+    const [, item, how] = action.pathname.match(/^(\/(?:inbox|actions|bills)\/[^/]+)\/(done|complete|reopen|mark)$/) || [];
     const row = form.closest("tr, li");
     const named = row ? $(".subj, .focus-top a, strong", row) : $("h2", form.closest(".preview, .detail") || main);
     const what = form.dataset.what || named?.textContent.trim();
     if (!item || !what) return null;
+    if (how === "mark") {
+      const mark = (button?.name === "mark" ? button : form.elements.mark)?.value || "";
+      return { what, mark, undo: mark && `${item}/mark`, bill: form.elements.bill.value };
+    }
     const back = how === "reopen" || action.searchParams.has("undo");
     return { what, undo: back ? "" : how === "done" ? `${item}/done?undo=1` : `${item}/reopen` };
   }
@@ -125,7 +132,7 @@
     if (event.defaultPrevented || !main || form.getAttribute("method") !== "post") return;
     const action = new URL(form.getAttribute("action") || "", location.href);
     try {
-      sessionStorage.setItem(PLACE_KEY, JSON.stringify({ ...placeNow(), ...pointer, done: doneBy(form, action) }));
+      sessionStorage.setItem(PLACE_KEY, JSON.stringify({ ...placeNow(), ...pointer, done: doneBy(form, action, event.submitter) }));
     } catch (error) {
       return; // no storage here: the row in the form's address does
     }
@@ -136,13 +143,18 @@
   }
 
   /* "Marked done: <subject>", with Undo for a few seconds: a slip on the wrong row is put back from where it was made. */
-  function sayDone({ what, undo }) {
+  function sayDone({ what, undo, mark, bill }) {
     if (!undo) return toast(`Put back: ${what}`);
     const tasks = closed ? `, with its ${closed === 1 ? "open task" : `${closed} open tasks`}` : "";
-    toast(`Marked done${tasks}: ${what}`, 8000, () => {
+    toast(mark === "not_bill" ? `Taken off, not a bill: ${what}` : `Marked done${tasks}: ${what}`, 8000, () => {
       const form = document.createElement("form");
       form.method = "post";
       form.action = `${undo}${undo.includes("?") ? "&" : "?"}next=${encodeURIComponent(here())}`;
+      for (const [name, value] of mark ? [["bill", bill], ["mark", ""]] : []) {
+        const field = document.createElement("input");
+        Object.assign(field, { type: "hidden", name, value });
+        form.append(field);
+      }
       form.dataset.what = what;
       form.hidden = true;
       document.body.append(form);
@@ -160,10 +172,12 @@
     }
     if (!place || !main) return;
     // Only on the page the form's answer sent the browser to: a form CloseDesk never got did nothing.
-    if (place.done && arrived.redirectCount && !noticed) sayDone(place.done);
+    const aBill = Boolean(place.done) && place.done.mark !== undefined && noticed === BILL_SAID[place.done.mark];
+    if (place.done && arrived.redirectCount && (!noticed || aBill)) sayDone(place.done);
+    if (aBill) forgetNotice(); // said once, with the bill's name
     // An address that points at a part of this page goes there: what happened is said in it.
     if (place.at !== here() || document.getElementById(decodeURIComponent(location.hash.slice(1)))) return;
-    const said = noticed && document.body.dataset.said;
+    const said = noticed && !aBill && document.body.dataset.said;
     const notice = said && $$(".main > .notice").find((el) => el.textContent.trim() === said);
     // The notice at the top of the page pushes the rest down by its own height.
     goTo(place, notice ? notice.nextElementSibling.offsetTop - notice.offsetTop : 0);
