@@ -801,8 +801,9 @@
     const same = own === saved.turns.length && chatFiles.length === saved.files.length && stillAnswering(saved) === own < turns.length;
     if (same && saved.answering) return lookLater(id, LOOK_AGAIN_MS); // nothing new yet
     const top = chatLog.scrollHeight - chatLog.scrollTop - chatLog.clientHeight < 80 ? null : chatLog.scrollTop;
+    // "Not sent yet: the answer above is still being written": not any more.
+    if (!stillAnswering(saved) && turns.some((turn) => turn.elsewhere)) chatHint.textContent = "";
     showSaved(saved);
-    if (!stillAnswering(saved)) chatHint.textContent = "";
     renderChat();
     if (top !== null) chatLog.scrollTop = top;
   }

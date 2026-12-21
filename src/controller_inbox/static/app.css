@@ -849,10 +849,12 @@ body[data-updating] :is(.rail, .top, .chat-fab) { opacity: 0.55; }
 .bill-held h3 { color: var(--danger); }
 table.bills { table-layout: fixed; }
 /* The day, amount, cost code and buttons take what they need at any width; the names share the rest. */
-table.bills th:nth-child(1) { width: 118px; } table.bills th:nth-child(4) { width: 118px; }
-table.bills th:nth-child(5) { width: 142px; } table.bills th:nth-child(6) { width: 142px; }
+table.bills th:nth-child(1) { width: 140px; } table.bills th:nth-child(4) { width: 118px; }
+table.bills th:nth-child(5) { width: 122px; } table.bills th:nth-child(6) { width: 166px; }
 table.bills .cost-code { overflow-wrap: anywhere; }
 table.bills .review-warning { display: inline-block; white-space: nowrap; }
+table.bills td:last-child form { display: inline-block; margin: 0 6px 4px 0; }
+table.bills td:last-child button { white-space: nowrap; }
 table.bills .num { text-align: right; font-variant-numeric: tabular-nums; }
 table.bills td.num { font-weight: 600; }
 table.bills td small { display: block; overflow-wrap: anywhere; }
@@ -862,6 +864,7 @@ table.bills .uncounted td.num { text-decoration: line-through; color: var(--mute
 @media (max-width: 1100px) {
   table.bills th:nth-child(1), table.bills th:nth-child(4) { width: 108px; }
   table.bills th:nth-child(6) { width: 116px; }
+  table.bills td:nth-child(1) { white-space: normal; }
   table.bills .review-warning { white-space: normal; }
 }
 @media screen and (max-width: 760px) {

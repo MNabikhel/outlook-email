@@ -70,13 +70,11 @@ from controller_inbox.web_common import (
     MAIL_FILES,
     NOTICES,
     attachment_or_404,
-    flags_shown,
     host_name,
     json_body,
     nearest_step,
     no_text_said,
     original_downloads,
-    reason_shown,
     require_page,
     same_origin,
 )
@@ -125,8 +123,6 @@ templates.env.globals["ui_import_map"] = ui_import_map()
 templates.env.globals["coding_choices"] = cost_codes.choices
 templates.env.filters["money"] = lambda value: "" if value is None else f"${value:,.2f}"
 templates.env.filters["files_read"] = files_read_said
-templates.env.filters["flags_shown"] = flags_shown
-templates.env.filters["reason_shown"] = reason_shown
 templates.env.tests["held"] = fraud.attachments_locked
 templates.env.filters["label_doc"] = lambda value: DOCUMENT_LABELS.get(
     value if isinstance(value, DocumentType) else DocumentType(value), value
@@ -1168,6 +1164,14 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     @app.get("/bills", response_class=HTMLResponse)
     def bills_page(request: Request):
         return render(request, "bills.html", page="bills", found=bills.board(store, settings, board_date()), warned=bills.WARNED)
+
+    @app.post("/bills/{email_id}/mark")
+    def mark_bill(email_id: str, bill: str = Form(""), mark: str = Form("")):
+        """Done, Not a bill or Put back, on one row."""
+        notice = {"done": "bill-done", "not_bill": "bill-off"}.get(mark, "bill-back")
+        with service_errors(back=lambda why: _with_notice("/bills", "/bills", why)):
+            services.mark_bill(store, settings, email_id, bill, mark, board_date())
+        return RedirectResponse(_with_notice("/bills", "/bills", notice), status_code=303)
 
     @app.post("/bills/old/done")
     def old_bills_done():

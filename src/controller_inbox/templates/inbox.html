@@ -55,7 +55,7 @@
         </td>
         <td class="words long">
           <a class="subj" href="/inbox/{{ email.id }}">{{ email.subject }}</a>
-          {% set flags = email.flags | flags_shown %}
+          {% set flags = email.flags | reject('equalto', 'needs_model') | list %}
           {% if flags %}
           <div class="flags">
             {% for flag in flags %}
@@ -66,7 +66,7 @@
           {% if email.summary %}
           <small class="summary">{{ email.summary }}</small>
           {% elif email.importance_reasons %}
-          <small class="why">{{ email.importance_reasons[0] | reason_shown }}</small>
+          <small class="why">{{ email.importance_reasons[0] }}</small>
           {% endif %}
           {# On a line of its own with room above it, not against the summary's last line. A held email is no draft for
              the model to finish: it never reads it. #}

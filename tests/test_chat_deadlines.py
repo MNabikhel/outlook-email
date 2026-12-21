@@ -77,7 +77,7 @@ def test_an_answer_says_the_days_it_covers(loaded, settings):
 
 def test_what_is_overdue_already_is_said_beside_what_is_due_by_a_day(loaded, settings):
     with loaded.connect() as conn:
-        conn.execute("UPDATE action_items SET due_date = '2026-09-18' WHERE email_id = 'demo-question'")
+        conn.execute("UPDATE action_items SET due_date = '2026-09-18' WHERE email_id = 'demo-payroll'")
     said = _said(_events(loaded, settings, "what's due by Friday?"))
     assert "1 more is already overdue" in said, said
     assert "overdue" not in _said(_events(loaded, settings, "what's due Friday?")), "asked about that day alone"

@@ -43,6 +43,11 @@ NOTICES = {
     "later-back": "It is back: on Today, and in its folder.",
     "later-day": "Pick a day after today, within a year.",
     "later-held": "This email is held as possible payment fraud, so it stays in sight. Check it by phone first.",
+    "bill-done": "Marked done.",
+    "bill-off": "Taken off: not a bill. It is at the end of this page, where you can put it back.",
+    "bill-back": "Put back with the bills to pay.",
+    "bill-held": "This one is held as possible payment fraud. Open its warning and check it by phone first.",
+    "bill-changed": "This email was read again since the page was opened. Its bills are as they are now: try again.",
     "bills-cleared": "Marked done: the bills due more than 30 days ago. They are in their folder under Done.",
     "corrected": "Category corrected. Mail from this sender follows it, and the example is saved for the local model.",
     "findings-cleared": "Notes cleared. Ask CloseDesk reads the files fresh next time.",
@@ -80,24 +85,6 @@ DOWNLOADABLE = {
 }
 # Only mail files are handed to the OS; anything else dropped in the inbox could be a program.
 MAIL_FILES = {".msg", ".eml"}
-
-
-# Marks CloseDesk keeps for itself on an email: whether the model has read it is said in words beside them.
-OWN_FLAGS = {"bionic", "needs_model"}
-
-
-def flags_shown(flags: list[str]) -> list[str]:
-    """An email's flags for a page to show."""
-    return [flag for flag in flags if flag not in OWN_FLAGS]
-
-
-def reason_shown(reason: str) -> str:
-    """A reason an email was flagged for, in words that say who gave it: the store keeps "Bionic:" for the local model
-    and "Guard:" for what CloseDesk's checks changed in the model's reading."""
-    for kept, said in (("Bionic: ", "Local model: "), ("Guard: ", "CloseDesk's check of it: ")):
-        if reason.startswith(kept):
-            return said + reason[len(kept):]
-    return reason
 
 
 def original_downloads(path: Path | None) -> bool:

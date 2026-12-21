@@ -54,7 +54,8 @@ def test_chat_without_a_model_lists_the_focus_and_links_emails(settings: Setting
     events = list(answer_stream(loaded, settings, "What's urgent today?", focus=focus, today="2026-09-22"))
     assert events[0]["type"] == "sources" and events[0]["mode"] == "lookup"
     assert events[0]["sources"][0]["id"] == "demo-bec-wire"
-    assert "verify" in events[0]["warning"].lower()
+    # The answer names the held email: the red warning comes before its words (tests/test_chat_warning.py).
+    assert "verify" in next(event for event in events if event["type"] == "warning")["text"].lower()
     text = _answer(events)
     assert "local model isn't running" in text
     assert "Verify the change [1]" in text
@@ -169,7 +170,7 @@ def test_preview_fragment_and_safe_next(client: TestClient):
     assert "next=/folder/important" in preview.text
     evil = client.get("/inbox/demo-question/preview", params={"next": "//evil.example"}).text
     assert "evil.example" not in evil
-    assert "payment details may have changed" in client.get("/inbox/demo-bec-wire/preview").text.lower()
+    assert "held as possible payment fraud" in client.get("/inbox/demo-bec-wire/preview").text.lower()
     assert client.get("/inbox/nope/preview").status_code == 404
 
 

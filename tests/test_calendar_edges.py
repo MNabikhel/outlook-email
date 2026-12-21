@@ -88,7 +88,7 @@ def test_an_invitation_stored_cut_off_is_read_again_from_its_kept_file(store, se
     folder = settings.inbox_extracted / "m1"
     folder.mkdir(parents=True, exist_ok=True)
     (folder / safe_filename("invite.ics")).write_bytes(data)
-    found = cal._kept_invitations(store.get_email("m1"), settings, NOW)
+    found = cal._kept_invitations(store, store.get_email("m1"), settings, NOW)
     assert found and found[0].subject == "Weekly close sync"
 
 

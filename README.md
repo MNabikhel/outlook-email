@@ -26,7 +26,7 @@ Drag emails out of Outlook into a folder and open **CloseDesk**. You get a ranke
 - **Read an attachment:** on the email page, **Read text** shows every page, sheet, or slide; **Summarize** and **Ask…** send it to the chat.
 - **Fraud check:** a flagged email says why, with points per signal. Answer **Not fraud**, **Trust** the sender or their domain, or **This is fraud**; it learns from that, and everything is logged on the **Fraud check** page.
 - **Later:** puts an email away until a day you pick (tomorrow, next week, after the month closes, the day before it is due, or any date). It leaves Today, its folder and the open tasks, and is back on Today by itself on that day. Mail held as possible payment fraud can't be put away.
-- **Bills to pay:** the invoices vendors sent you, by the week they are due, with what each week adds up to. Another copy of a bill is counted once, currencies are added up separately, and mail held as possible payment fraud is never counted. CloseDesk can't see what has been paid, so mark a bill done once it is. **Download as a spreadsheet** gives the list as a CSV file.
+- **Bills to pay:** the invoices vendors sent you, by the week they are due, with what each week adds up to. Another copy of a bill is counted once, currencies are added up separately, and mail held as possible payment fraud is never counted. CloseDesk can't see what has been paid, so mark a bill done once it is. Every invoice of an email has its own row. **Not a bill** takes a receipt, a quote or your own invoice off the list; it can be put back. **Download as a spreadsheet** gives the list as a CSV file.
 - **Search:** press `/` to search everything.
 - **Draft a reply:** open an email and click **Draft a reply**.
 - **Choose your inbox type:** **Setup** → *General* or *Finance*.
@@ -454,6 +454,7 @@ src/controller_inbox/
   held_text.py      Finds a held email's own sentences in another email that passes it on
   pay_accounts.py   The account a sender is paid to, by its last four digits, and whether an email gives another
   cost_codes.py     AP invoice cost coding against your own workbook of JDE codes
+  invoices.py       The invoices an email brings: each one's number, amount, day due by its terms, and vendor
   bills.py          Bills to pay: the invoices not marked done, by when they are due, added up a week at a time
   later.py          Emails put away until a day, and brought back on it
   documents.py      Attachments to navigable text (pages, sheets, slides), search, exact cells, formula tracing
@@ -476,6 +477,8 @@ src/controller_inbox/
   model_fit.py      The context CloseDesk asks for each chat model and how long it waits for it, from its size and measured speed
   agent.py          Ask CloseDesk's read-only tools, notepad, and context budget
   assistant.py      Ask CloseDesk chat and reply drafts (local model, or lookups without one)
+  asked.py          The days and amounts a question names: "by Friday", "over $5,000", "in the next 7 days"
+  answers.py        An answer being written: it goes on when its page is left, and Stop ends it
   answer_check.py   Checks a finished answer's figures and citations against what was read
   chats.py          Ask CloseDesk conversations kept with their files, to reopen and to inform later answers
   file_summaries.py Overnight summaries of long attachments, checked against the file

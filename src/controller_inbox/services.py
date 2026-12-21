@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from datetime import date, datetime
 
 from controller_inbox import cost_codes, fraud, vision
@@ -17,7 +18,8 @@ from controller_inbox.actions import held_words, local_today
 from controller_inbox.classify import month_end
 from controller_inbox.config import Settings
 from controller_inbox.digest import build_digest
-from controller_inbox.models import IMPORTANCE_LABELS, DocumentType
+from controller_inbox.invoices import WHOLE_EMAIL
+from controller_inbox.models import IMPORTANCE_LABELS, ActionStatus, DocumentType, EmailRecord
 from controller_inbox.profile import is_finance
 from controller_inbox.store import Store
 
@@ -201,17 +203,96 @@ def mark_done(store: Store, email_id: str, done: bool) -> int:
     return store.set_done(email_id, done)
 
 
-def clear_old_bills(store: Store, settings: Settings, today: date) -> list[str]:
-    """Mark done the bills due too long ago to be still owed (``bills.OLD_DAYS``), as the Bills page offers: the
-    emails, so Undo can put them back. An email with another bill that isn't old stays."""
+def mark_bill(store: Store, settings: Settings, email_id: str, bill: str, mark: str, today: date) -> dict:
+    """One bill of Bills to pay marked "done" or "not_bill" (a receipt, a quote, an invoice of our own), or put back
+    (""). ``bill`` is which of the email's (its ``key``; "" when it has one).
+
+    It closes that bill's own task and no other. The email is marked done with its last bill, once none is left to pay
+    and one of them was marked done; an email with one bill is marked done with it, as from anywhere else. Not a bill
+    says nothing about the sender: nothing is learnt from it. Putting one back opens its task again, and the email when
+    it had been marked done with it; its other bills stay as they were marked."""
     from controller_inbox import bills
 
-    groups = {group["key"]: {bill["id"] for bill in group["bills"]} for group in bills.board(store, settings, today)["groups"]}
-    old = groups.pop("old")
-    ids = sorted(old - set().union(*groups.values()))
-    for email_id in ids:
-        store.set_done(email_id, True)
-    return ids
+    if mark not in ("", *bills.MARKS):
+        raise Invalid("A bill is to pay, done, or not a bill.")
+    email = store.get_email(email_id)
+    if email is None:
+        raise Missing(email_id)
+    if fraud.attachments_locked(email) and mark:
+        raise Invalid(notice="bill-held")
+    found = {one.key: one for one in bills.of_email(store, settings, email, today)}
+    bill = bill or (next(iter(found)) if len(found) == 1 else "")
+
+    def close(key: str, how: str) -> int:
+        return store.mark_bill(email_id, key, how, tasks=_tasks_to_enter(email, found[key], alone=len(found) == 1))
+
+    marks = store.bill_marks([email_id]).get(email_id, {})
+    if WHOLE_EMAIL in marks and WHOLE_EMAIL not in found:  # marked before its files were read as invoices
+        store.unmark_bill(email_id, WHOLE_EMAIL)
+        email = store.get_email(email_id) or email
+        for key in found:
+            if key not in marks:
+                close(key, marks[WHOLE_EMAIL]["mark"])
+        marks = store.bill_marks([email_id]).get(email_id, {})
+    if bill not in found and not (bill in marks and not mark):
+        raise Invalid(notice="bill-changed")  # its files were read again since the page was opened
+    others = [key for key in found if key != bill]
+    if not mark:
+        tasks = 0
+        if store.is_done(email_id):
+            tasks = store.set_done(email_id, False)
+            email = store.get_email(email_id) or email
+            for key in others:
+                if key not in marks:
+                    close(key, "done")  # marked done with the email: only this one is to pay again
+        tasks += store.unmark_bill(email_id, bill)
+        return {"mark": "", "email_done": False, "tasks": tasks, "left": 0}
+    left = [key for key in others if key not in marks]
+    finished = not left and (mark == "done" or any(marks[key]["mark"] == "done" for key in others))
+    tasks = close(bill, mark) if left or mark == "not_bill" else 0
+    if finished:
+        if mark == "done":
+            store.unmark_bill(email_id, bill)  # done with its email, and put back with it
+        tasks += store.set_done(email_id, True)
+    return {"mark": mark, "email_done": finished, "tasks": tasks, "left": len(left)}
+
+
+def _tasks_to_enter(email: EmailRecord, invoice, *, alone: bool) -> list[str]:
+    """The email's tasks to enter one of its invoices. One written before a task said which invoice it is for, or by
+    the local model, is known by the invoice's number, or by what it asks when the email has only one."""
+    def its(task) -> bool:
+        if task.bill:
+            return task.bill == invoice.key
+        if task.source == "invoice" and alone:
+            return True
+        if task.source not in ("invoice", "bionic"):
+            return False
+        named = bool(invoice.number) and re.search(rf"(?<![\w-]){re.escape(invoice.number)}(?![\w-])", task.title, re.I) is not None
+        asks = re.search(r"(?i)^(?:please\s+)?(?:code|enter|post|process|record|pay|book)\b", task.title) is not None
+        return asks and (named or (alone and re.search(r"(?i)\b(?:invoice|bill)\b", task.title) is not None))
+
+    return [task.id for task in email.actions if task.status != ActionStatus.DONE and its(task)]
+
+
+def clear_old_bills(store: Store, settings: Settings, today: date) -> list[dict[str, str]]:
+    """Mark done the bills due too long ago to be still owed (``bills.OLD_DAYS``), as the Bills page offers. Which
+    they were, so Undo can put them back; another bill of the same email that isn't old stays."""
+    from controller_inbox import bills
+
+    old = next(group["bills"] for group in bills.board(store, settings, today)["groups"] if group["key"] == "old")
+    for bill in old:
+        mark_bill(store, settings, bill["id"], bill["key"], "done", today)
+    return [{"id": bill["id"], "bill": bill["key"]} for bill in old]
+
+
+def restore_bills(store: Store, settings: Settings, marked: list, today: date) -> None:
+    """Undo of ``clear_old_bills``: put back the bills it marked done, as far as they are still here."""
+    for one in reversed(marked):
+        one = one if isinstance(one, dict) else {"id": one}
+        try:
+            mark_bill(store, settings, str(one.get("id") or ""), str(one.get("bill") or ""), "", today)
+        except (Missing, Invalid):
+            continue
 
 
 def set_task_status(store: Store, action_id: str, status: str) -> None:
