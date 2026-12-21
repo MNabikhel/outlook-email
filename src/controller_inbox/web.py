@@ -70,13 +70,11 @@ from controller_inbox.web_common import (
     MAIL_FILES,
     NOTICES,
     attachment_or_404,
-    flags_shown,
     host_name,
     json_body,
     nearest_step,
     no_text_said,
     original_downloads,
-    reason_shown,
     require_page,
     same_origin,
 )
@@ -125,8 +123,6 @@ templates.env.globals["ui_import_map"] = ui_import_map()
 templates.env.globals["coding_choices"] = cost_codes.choices
 templates.env.filters["money"] = lambda value: "" if value is None else f"${value:,.2f}"
 templates.env.filters["files_read"] = files_read_said
-templates.env.filters["flags_shown"] = flags_shown
-templates.env.filters["reason_shown"] = reason_shown
 templates.env.tests["held"] = fraud.attachments_locked
 templates.env.filters["label_doc"] = lambda value: DOCUMENT_LABELS.get(
     value if isinstance(value, DocumentType) else DocumentType(value), value
