@@ -375,6 +375,7 @@ a.rail-chip:hover { background: var(--surface-3); text-decoration: none; }
 .btn-danger-quiet { color: var(--danger); border-color: var(--danger-line); }
 .btn-sm { height: 27px; padding: 0 9px; font-size: 12.5px; }
 .btn-chat { border-color: var(--border-strong); }
+.process-icon { display: none; }
 .btn-chat .ic { color: var(--muted); }
 .btn-chat.on .ic { color: var(--accent); }
 .btn-chat.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
@@ -504,7 +505,7 @@ a.rail-chip:hover { background: var(--surface-3); text-decoration: none; }
   color: var(--text-2);
   cursor: pointer;
 }
-.fchip:hover:not(:disabled) { background: var(--surface-3); }
+.fchip:hover:not(:disabled):not(.on) { background: var(--surface-3); }
 .fchip.on { background: var(--text); color: var(--surface); border-color: var(--text); }
 a.fchip { text-decoration: none; }
 a.fchip:hover { text-decoration: none; }
@@ -1470,6 +1471,7 @@ a.kpi:hover { border-color: var(--border-strong); text-decoration: none; }
    stay on screen. */
 @media (max-width: 640px) {
   .palette-btn { min-width: 0; width: 32px; padding: 0; justify-content: center; flex: none; }
+  .top-tools [data-cmd="help"] { display: none; } /* room for what a run is doing, and its Stop */
 }
 
 @media (max-width: 1180px) {
@@ -1495,7 +1497,9 @@ a.kpi:hover { border-color: var(--border-strong); text-decoration: none; }
   .page { padding: 18px 16px 48px; }
   .btn-chat .chat-label, .btn-chat .dot { display: none; }
   .btn-chat { width: 30px; padding: 0; justify-content: center; }
-  #process-btn { display: none; }
+  .process-label { display: none; }
+  .process-icon { display: inline-flex; }
+  #process-btn { width: 32px; padding: 0; justify-content: center; flex: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1731,6 +1735,9 @@ dialog.update-ask progress { width: 100%; }
 @media (max-width: 900px) {
   .list-brief { display: flex; flex-direction: column; gap: 10px; padding: 12px 12px 4px; }
   .list-brief .card { margin: 0; }
+  /* No mail yet: the way to begin stands here, in place of "Nothing needs you right now." */
+  .list-brief .page { padding: 6px 4px 18px; }
+  .list-brief:has(.get-started) + .list-empty { display: none; }
 }
 /* A Windows contrast theme (high contrast) puts the computer's own colors on the page and drops fills and shadows: the
    colored edges took the background's color, so nothing marked a Critical, High or held email, and a word lost the box

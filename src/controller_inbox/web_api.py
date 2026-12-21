@@ -43,6 +43,7 @@ from controller_inbox.web_common import (
     DOWNLOADABLE, NOTICES, attachment_or_404, json_body, nearest_step, original_downloads, require_page, same_origin,
 )
 from controller_inbox import sheet_preview, teach  # noqa: E402 - the Preview tab and teaching a field
+from controller_inbox.store import QUICK_FILTERS  # noqa: E402
 
 log = logging.getLogger(__name__)
 
@@ -311,9 +312,9 @@ def register_workspace(
             "categories": [{"value": key.value, "label": label} for key, label in DOCUMENT_LABELS.items()],
             # The colors and importance words chosen in Settings, so a page left open follows a change made elsewhere.
             "appearance": appearance.current(store),
-            # Changes whenever a count does, so the page knows when its lists are out of date.
+            # Changes whenever a count or what is in a list does, so the page knows when its lists are out of date.
             "version": hashlib.sha256(
-                json.dumps([counts, coding, last_run, snapshot["finished_at"], tip and [tip["current"], tip["suggested"]]], sort_keys=True).encode()
+                json.dumps([counts, coding, store.marker(), last_run, snapshot["finished_at"], tip and [tip["current"], tip["suggested"]]], sort_keys=True).encode()
             ).hexdigest()[:12],
         }
 
@@ -420,28 +421,36 @@ def register_workspace(
 
     @api.get("/mail")
     def mail(
-        folder: str = "", q: str = "", importance: str = "", category: str = "", flag: str = "", done: int = 0, limit: int = 200, offset: int = 0
+        folder: str = "", q: str = "", importance: str = "", category: str = "", flag: str = "", done: int = 0, limit: int = 200, offset: int = 0,
+        only: str = "",
     ):
-        # ``total`` is how many match; the page asks again with ``offset`` for the next ones.
+        # ``total`` is how many match; the page asks again with ``offset`` for the next ones. ``only``: one of the
+        # page's quick filters, for a list longer than the page has been sent (``filters`` in the reply counts each).
         limit = max(1, min(limit, 500))
         offset = max(0, offset)
         today = board_date()
+        if only not in QUICK_FILTERS:
+            only = ""
+
+        def counted(filters: dict, sent: int) -> dict[str, Any]:
+            total = store.count_emails(**filters)
+            return {"total": total, **({"filters": store.quick_counts(**filters)} if only or offset + sent < total else {})}
+
         if folder:
             if folder not in FOLDER_LABELS:
                 raise HTTPException(status_code=404, detail="Unknown folder")
-            filters = dict(folder=folder, done=bool(done), q=q or None)
+            filters = dict(folder=folder, done=bool(done), q=q or None, only=only or None)
             emails = store.list_emails(**filters, order="score", limit=limit, offset=offset)
             items = [mail_card(email, settings.tz, today, done=bool(done)) for email in emails]
-            total = store.count_emails(**filters)
-            return {"items": items, "total": total, "done_count": store.done_count(folder), "title": FOLDER_LABELS[folder]}
+            return {"items": items, **counted(filters, len(items)), "done_count": store.done_count(folder), "title": FOLDER_LABELS[folder]}
         if q:
             cost_codes.refresh_if_changed(store, settings)
-        filters = dict(importance=importance or None, category=category or None, flag=flag or None, q=q[:200] or None)
+        filters = dict(importance=importance or None, category=category or None, flag=flag or None, q=q[:200] or None, only=only or None)
         emails = store.list_emails(**filters, limit=limit, offset=offset)
         done_ids = store.done_ids() if emails else set()
         away = store.later_days() if emails else {}
         items = [mail_card(email, settings.tz, today, done=email.id in done_ids, back_on=away.get(email.id, "")) for email in emails]
-        return {"items": items, "total": store.count_emails(**filters), "title": "Search results" if q else "All mail"}
+        return {"items": items, **counted(filters, len(items)), "title": "Search results" if q else "All mail"}
 
     @api.get("/later")
     def put_away_mail():
@@ -988,7 +997,7 @@ def register_workspace(
     @api.get("/fraud")
     def fraud_overview():
         today = board_date()
-        checked = store.flagged(limit=100)
+        checked = store.flagged(limit=500)
         # Each email's importance, and whether it is held: a Caution email that is Critical or High has the edge of
         # its importance, and its word when Settings → Appearance asks, as in the mail lists.
         emails = store.get_emails([row["email_id"] for row in checked])
@@ -1023,6 +1032,7 @@ def register_workspace(
         trust = store.trust_entries()
         return {
             "flagged": flagged,
+            "counts": store.flagged_counts(),
             "log": log,
             "high_at": fraud.HIGH_AT,
             "caution_at": fraud.CAUTION_AT,

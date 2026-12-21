@@ -1107,6 +1107,7 @@ class Store:
         received_from: str | None = None,
         received_before: str | None = None,
         held: bool | None = None,
+        only: str | None = None,
         order: str | None = None,
         limit: int = 200,
         offset: int = 0,
@@ -1117,11 +1118,11 @@ class Store:
         first), or ``queue`` (the order the local model should read: Important
         first, then by score, oldest first within a tie). ``offset`` skips that
         many for the next page; ``count_emails`` gives the total. ``held=False`` leaves out mail held as possible
-        payment fraud (``held=True`` gives only that).
+        payment fraud (``held=True`` gives only that). ``only`` keeps one quick filter's mail (``QUICK_FILTERS``).
         """
         clauses, params = self._email_filters(
             importance=importance, category=category, flag=flag, q=q, folder=folder, model_status=model_status,
-            done=done, received_from=received_from, received_before=received_before, held=held,
+            done=done, received_from=received_from, received_before=received_before, held=held, only=only,
         )
         order = order or ("oldest" if oldest_first else "newest")
         order_sql = {
@@ -1159,9 +1160,12 @@ class Store:
         received_from: str | None = None,
         received_before: str | None = None,
         held: bool | None = None,
+        only: str | None = None,
     ) -> tuple[list[str], list[Any]]:
         clauses = ["1=1"]
         params: list[Any] = []
+        if only:  # one of the workspace's quick filters
+            clauses.append(QUICK_FILTERS[only])
         if held is not None:
             clauses.append(_HELD_SQL if held else f"NOT {_HELD_SQL}")
         if received_from:
@@ -1190,14 +1194,38 @@ class Store:
             clauses.append(f"flags {_LIKE}")
             params.append(_json_contains(flag))
         for word in (q or "").split()[:8]:
-            clauses.append(_MATCH_ANY)
-            params.extend([_contains(_fold(word)[:_TERM_CHARS])] * _MATCH_ANY.count("?"))
+            spellings = amount_spellings(_fold(word)[:_TERM_CHARS])
+            clauses.append(f"({' OR '.join([_MATCH_ANY] * len(spellings))})")
+            for spelling in spellings:
+                params.extend([_contains(spelling)] * _MATCH_ANY.count("?"))
         return clauses, params
+
+    def quick_counts(self, **filters: Any) -> dict[str, int]:
+        """How many of the messages ``list_emails`` would give with these filters each quick filter keeps."""
+        filters.pop("only", None)
+        clauses, params = self._email_filters(**filters)
+        kept = ", ".join(f"COALESCE(SUM(CASE WHEN {condition} THEN 1 ELSE 0 END), 0) AS {name}" for name, condition in QUICK_FILTERS.items())
+        with self.connect() as conn:
+            row = conn.execute(f"SELECT COUNT(*) AS every, {kept} FROM emails WHERE {' AND '.join(clauses)}", params).fetchone()
+        return {"all": row["every"], **{name: row[name] for name in QUICK_FILTERS}}
+
+    def marker(self) -> str:
+        """Changes whenever an email is filed, marked done, put away or read again, or a task is ticked, also when one
+        change makes up for another in the counts (one task done and another reopened)."""
+        with self.connect() as conn:
+            mail = conn.execute(
+                "SELECT total(rowid * (1 + (COALESCE(done_at, '') != ''))), total(rowid * COALESCE(julianday(NULLIF(later_until, '')), 0)),"
+                " total(rowid * importance_score), total(rowid * (length(COALESCE(category, '')) + length(COALESCE(folder, '')))),"
+                " total(rowid * (length(COALESCE(flags, '')) + length(COALESCE(model_status, '')) + length(COALESCE(summary, '')))) FROM emails"
+            ).fetchone()
+            tasks = conn.execute("SELECT status, COUNT(*), total(rowid) FROM action_items GROUP BY status ORDER BY status").fetchall()
+        return repr([tuple(mail), [tuple(row) for row in tasks]])
 
     def search_ranked(self, terms: list[str], *, limit: int = 6, received_from: str = "", received_before: str = "") -> list[EmailRecord]:
         """Emails that mention the most of ``terms``; subject and sender hits count more. ``received_from`` /
         ``received_before`` (ISO times) keep the search to mail received between them, in the query itself."""
         terms = [t for t in dict.fromkeys(_fold(t)[:_TERM_CHARS] for t in terms if t.strip())][:10]
+        terms = list(dict.fromkeys(spelling for term in terms for spelling in amount_spellings(term)))
         if not terms:
             return []
         parts, params = [], []
@@ -2398,15 +2426,28 @@ class Store:
             return None
         return {**dict(row), "signals": _loads(row["signals"], [])}
 
+    def flagged_counts(self) -> dict[str, int]:
+        """Of the emails whose latest check is caution or high: how many are held, how many have a caution, and how
+        many the user has cleared since."""
+        with self.connect() as conn:
+            row = conn.execute(
+                """
+                SELECT COUNT(*) AS every, COALESCE(SUM(e.flags LIKE '%"fraud_cleared"%'), 0) AS cleared,
+                       COALESCE(SUM(c.level = 'high' AND e.flags NOT LIKE '%"fraud_cleared"%'), 0) AS held
+                FROM fraud_checks c JOIN emails e ON e.id = c.email_id WHERE c.level IN ('high', 'caution')
+                """
+            ).fetchone()
+        return {"held": row["held"], "caution": row["every"] - row["held"] - row["cleared"], "cleared": row["cleared"], "all": row["every"]}
+
     def flagged(self, *, limit: int = 100) -> list[dict[str, Any]]:
-        """Emails whose latest check is caution or high, highest score first."""
+        """Emails whose latest check is caution or high: those the user cleared last, then the highest score first."""
         with self.connect() as conn:
             rows = conn.execute(
                 """
                 SELECT c.email_id, c.level, c.score, c.signals, e.subject, e.sender_name, e.sender_email, e.received_at, e.flags
                 FROM fraud_checks c JOIN emails e ON e.id = c.email_id
                 WHERE c.level IN ('high', 'caution')
-                ORDER BY CASE c.level WHEN 'high' THEN 0 ELSE 1 END, c.score DESC, e.received_at DESC LIMIT ?
+                ORDER BY e.flags LIKE '%"fraud_cleared"%', CASE c.level WHEN 'high' THEN 0 ELSE 1 END, c.score DESC, e.received_at DESC LIMIT ?
                 """,
                 (limit,),
             ).fetchall()
@@ -2791,6 +2832,16 @@ _HELD_SQL = (
     "((flags LIKE '%\"fraud_risk\"%' OR category = 'payment_instruction_change') AND flags NOT LIKE '%\"fraud_cleared\"%')"
 )
 
+# The quick filters above the workspace's mail lists (static/ui/lists.js, ``mailFilters``), for a list too long to be
+# sent whole: what each keeps, as the page decides it for the rows it has.
+QUICK_FILTERS = {
+    "high": "importance IN ('critical', 'high')",
+    "files": "EXISTS (SELECT 1 FROM attachments a WHERE a.email_id = emails.id)",
+    "money": "json_valid(extracted) AND (json_array_length(extracted, '$.amounts') > 0 OR json_extract(extracted, '$.taught.total.value') IS NOT NULL)",
+    "tasks": "EXISTS (SELECT 1 FROM action_items t WHERE t.email_id = emails.id AND t.status = 'open')",
+    "flagged": f"({_HELD_SQL} OR flags LIKE '%\"payment_caution\"%')",
+}
+
 # Mail still to deal with: not marked done, and not put away until later (later.py).
 _TO_DO_SQL = "COALESCE(done_at, '') = '' AND COALESCE(later_until, '') = ''"
 
@@ -3057,6 +3108,20 @@ _MATCH_ANY = (
 def _fold(text: str | None) -> str | None:
     """Case-folded text for search, so "MÜLLER" finds "Müller" (SQLite folds only A-Z). Registered as fold()."""
     return text.casefold() if isinstance(text, str) else text
+
+
+_AMOUNT_TYPED = re.compile(r"[$€£]?([1-9]\d{0,2}(?:,\d{3})+|[1-9]\d{3,11})(\.\d{1,2})?")
+
+
+def amount_spellings(word: str) -> list[str]:
+    """What to look for when an amount is typed: "8400", "8,400", "$8400.00" and "8,400.00" each find "$8,400.00" and
+    "8400". Any other word, or an invoice number, is looked for as typed (static/ui/lists.js does the same)."""
+    match = _AMOUNT_TYPED.fullmatch(word)
+    if not match:
+        return [word]
+    whole = match[1].replace(",", "")
+    cents = "" if (match[2] or "").strip(".0") == "" else match[2]
+    return list(dict.fromkeys([whole + cents, f"{int(whole):,}{cents}"]))
 
 
 def invoice_key(text: str | None) -> str | None:

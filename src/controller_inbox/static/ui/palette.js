@@ -2,6 +2,7 @@
 
 import { h, icon, keepTabIn, replace } from "./dom.js";
 import { getJSON } from "./api.js";
+import { hasWords } from "./lists.js";
 
 const SHORTCUTS = [
   ["Moving", [["j", "Next in the list"], ["k", "Previous in the list"], ["Enter", "Open the selected email"], ["u", "Back to the list"], ["Esc", "Close what's open"]]],
@@ -50,6 +51,7 @@ export function createOverlays({ overlay, commands, localMail, ask, openMail }) 
     let results = [];
     let index = 0;
     let remote = [];
+    let remoteFor = ""; // the words they were found for
     let timer = 0;
     let controller = null;
 
@@ -63,7 +65,9 @@ export function createOverlays({ overlay, commands, localMail, ask, openMail }) 
       if (cmds.length) out.push({ group: "Go to and do" }, ...cmds.slice(0, words.length ? 6 : 12));
       const seen = new Set();
       const mail = [];
-      for (const item of [...localMail(words), ...remote]) {
+      // What was found for the words typed a moment ago stays only while it still matches what is typed now.
+      const found = remoteFor === q ? remote : remote.filter((item) => hasWords(`${item.subject} ${item.sender}`.toLowerCase(), words));
+      for (const item of [...localMail(words), ...found]) {
         if (seen.has(item.id)) continue;
         seen.add(item.id);
         mail.push({ label: item.subject, hint: item.sender, icon: item.locked ? "lock" : "mail", run: () => openMail(item.id) });
@@ -121,29 +125,45 @@ export function createOverlays({ overlay, commands, localMail, ask, openMail }) 
       else if (q) ask(q);
     }
 
+    async function search(q) {
+      clearTimeout(timer);
+      if (controller) controller.abort();
+      controller = new AbortController();
+      try {
+        const data = await getJSON(`/api/mail?q=${encodeURIComponent(q)}&limit=8`, { signal: controller.signal });
+        if (input.value.trim() !== q) return;
+        remote = data.items;
+        remoteFor = q;
+        compute();
+      } catch (error) {
+        /* typing on, or the search failed: local matches stay */
+      }
+    }
+
     input.addEventListener("input", () => {
       index = 0;
-      compute();
       clearTimeout(timer);
       const q = input.value.trim();
       if (q.length < 2) {
-        remote = [];
-        return;
-      }
-      timer = setTimeout(async () => {
         if (controller) controller.abort();
-        controller = new AbortController();
-        try {
-          const data = await getJSON(`/api/mail?q=${encodeURIComponent(q)}&limit=8`, { signal: controller.signal });
-          if (input.value.trim() === q) {
-            remote = data.items;
-            compute();
-          }
-        } catch (error) {
-          /* typing on, or the search failed: local matches stay */
-        }
-      }, 180);
+        remote = [];
+        remoteFor = "";
+      }
+      compute();
+      if (q.length >= 2) timer = setTimeout(() => search(q), 180);
     });
+
+    /** Enter: what is chosen. Pressed before the mail has been searched, with only "Ask" to choose, it waits for the
+        search: a name typed quickly opens its email, as it does typed slowly. */
+    async function enter() {
+      const picked = results.filter((r) => !r.group)[index];
+      const q = input.value.trim();
+      if ((!picked || picked.ask) && index === 0 && q.length >= 2 && remoteFor !== q) {
+        await search(q);
+        if (!input.isConnected || input.value.trim() !== q) return;
+      }
+      choose(index);
+    }
     input.addEventListener("keydown", (event) => {
       // The palette owns these keys while it is open; the page's own shortcuts never see them.
       event.stopPropagation();
@@ -165,7 +185,7 @@ export function createOverlays({ overlay, commands, localMail, ask, openMail }) 
           const q = input.value.trim();
           hide();
           if (q) ask(q);
-        } else choose(index);
+        } else enter();
       } else if (event.key === "Escape") {
         event.preventDefault();
         hide();
@@ -197,6 +217,7 @@ export function createOverlays({ overlay, commands, localMail, ask, openMail }) 
     );
     panel.addEventListener("keydown", (event) => {
       event.stopPropagation();
+      if (event.key === "Tab") keepTabIn(panel, event);
       if (event.key === "Escape" || event.key === "?") {
         event.preventDefault();
         hide();

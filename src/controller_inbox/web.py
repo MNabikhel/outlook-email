@@ -758,7 +758,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
                 {"key": key, "label": fraud.LABELS.get(key, key), "points": fraud.POINTS[key], "weight": weights.get(key, 1.0)}
                 for key in sorted(fraud.LEARNABLE, key=lambda item: -fraud.POINTS[item])
             ],
-            flagged=store.flagged(limit=100),
+            flagged=store.flagged(limit=500),
+            flagged_counts=store.flagged_counts(),
             log=store.fraud_log(limit=60),
             high_at=fraud.HIGH_AT,
             caution_at=fraud.CAUTION_AT,
