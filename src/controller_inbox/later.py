@@ -2,8 +2,9 @@
 on that day it is back by itself, on Today with "Back today", until it is dealt with or put away again.
 
 An email put away keeps the day in ``emails.later_until``, and its open tasks are ``snoozed`` meanwhile (every count and
-list of open tasks leaves those out), as are those a new reading gives it (``Store._put_tasks``). Bringing back what is due (``Store.wake_later``) runs whenever a page or the digest
-asks what day it is, so nothing has to be running on the day itself.
+list of open tasks leaves those out), as are those a new reading gives it (``Store._put_tasks``). Bringing back what is
+due (``Store.wake_later``) runs whenever a page or the digest asks what day it is, so nothing has to be running on the
+day itself.
 
 Mail held as possible payment fraud can't be put away, and one that is held later (reported as fraud, or found out by a
 file that came after) is brought back at once: a warning isn't something to see next week.

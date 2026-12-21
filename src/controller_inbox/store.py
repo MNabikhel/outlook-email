@@ -484,13 +484,18 @@ def _text(value: str | None) -> str:
     return (value or "").replace("\x00", "")
 
 
-def _filed_as(category: str | None, flags: str | None, model_status: str | None, extracted: str | None) -> bytes:
-    """A mark of how an email is filed, from its row: another one after a verdict, a correction, a field taught or a
-    reading by the model. A digest, so a copy of the email made without what is held in it doesn't carry it here."""
-    return hashlib.blake2b("\0".join(item or "" for item in (category, flags, model_status, extracted)).encode(errors="replace"), digest_size=16).digest()
+def _filed_as(row: sqlite3.Row, files: Iterable[sqlite3.Row]) -> bytes:
+    """A mark of how an email is filed, from its row and its files': another one after a verdict, a correction, a field
+    taught, a reading by the model or a file added. A digest, so a copy of the email made without what is held in it
+    doesn't carry it here."""
+    held = [row["category"], row["flags"], _col(row, "model_status", ""), row["extracted"], *sorted(f"{file['id']} {len(file['extracted_text'] or '')}" for file in files)]
+    return hashlib.blake2b("\0".join(item or "" for item in held).encode(errors="replace"), digest_size=16).digest()
 
 
-_FILED_COLUMNS = "category, flags, model_status, extracted"
+def _filed_now(conn: sqlite3.Connection, email_id: str) -> bytes | None:
+    """The mark of an email as it is filed at this moment; None when it is gone."""
+    row = conn.execute("SELECT category, flags, model_status, extracted FROM emails WHERE id = ?", (email_id,)).fetchone()
+    return _filed_as(row, conn.execute("SELECT id, extracted_text FROM attachments WHERE email_id = ?", (email_id,)).fetchall()) if row else None
 
 
 class Store:
@@ -573,10 +578,10 @@ class Store:
             with self.transaction() as conn:
                 return self.upsert_email(email, conn=conn, unless_changed=unless_changed)
         filed = conn.execute(
-            f"SELECT {_FILED_COLUMNS}, COALESCE(done_at, '') AS done_at, COALESCE(later_until, '') AS later_until FROM emails WHERE id = ?",
+            "SELECT category, flags, COALESCE(done_at, '') AS done_at, COALESCE(later_until, '') AS later_until FROM emails WHERE id = ?",
             (email.id,),
         ).fetchone()
-        if unless_changed and email.read_as and (filed is None or _filed_as(*tuple(filed)[:4]) != email.read_as):
+        if unless_changed and email.read_as and _filed_now(conn, email.id) != email.read_as:
             raise Changed(email.id)
         conn.execute(
             """
@@ -673,7 +678,7 @@ class Store:
         self._put_tasks(conn, email, filed)
         self._file_keys(conn, email)
         if email.read_as:
-            email.read_as = _filed_as(email.category.value, _dumps(email.flags), email.model_status or "script_draft", _dumps(email.extracted.to_dict()))
+            email.read_as = _filed_now(conn, email.id) or b""
 
     def _put_tasks(self, conn: sqlite3.Connection, email: EmailRecord, filed: sqlite3.Row | None) -> None:
         """Save an email's tasks as it is filed now. A task it had keeps the status it has here: ticked, reopened, put
@@ -1703,9 +1708,9 @@ class Store:
         email isn't filed any more as it was when it was read for it (``read_as``, ``EmailRecord.read_as``): it may be
         held by now. Whether it was saved."""
         with self.transaction() as conn:
-            filed = conn.execute(f"SELECT {_FILED_COLUMNS}, sender_email FROM emails WHERE id = ?", (email_id,)).fetchone()
-            if read_as and (filed is None or _filed_as(*tuple(filed)[:4]) != read_as):
+            if read_as and _filed_now(conn, email_id) != read_as:
                 return False
+            filed = conn.execute("SELECT sender_email FROM emails WHERE id = ?", (email_id,)).fetchone()
             return conn.execute(
                 """
                 INSERT INTO cost_codings(email_id, status, codes, others, unlisted, signature, decided_at, checked_at, sender_email)
@@ -3459,7 +3464,7 @@ def _email_from_rows(
         actions=[_action_from_row(item) for item in action_rows],
         away=bool(_col(row, "later_until", "")),
         done_with=tuple(_ids(_col(row, "done_tasks", ""))) if _col(row, "done_at", "") else (),
-        read_as=_filed_as(row["category"], row["flags"], _col(row, "model_status", ""), row["extracted"]),
+        read_as=_filed_as(row, attachment_rows),
     )
 
 
