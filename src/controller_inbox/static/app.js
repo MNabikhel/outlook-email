@@ -111,11 +111,17 @@
 
   /* What Done marked (or Undo and Reopen put back), as its row names it, and the address that takes a Done back. */
   function doneBy(form, action) {
+    const bill = /^\/bills\/[^/]+\/mark$/.test(action.pathname);
     const [, item, how] = action.pathname.match(/^(\/(?:inbox|actions)\/[^/]+)\/(done|complete|reopen)$/) || [];
     const row = form.closest("tr, li");
     const named = row ? $(".subj, .focus-top a, strong", row) : $("h2", form.closest(".preview, .detail") || main);
     const what = form.dataset.what || named?.textContent.trim();
-    if (!item || !what) return null;
+    if (!(item || bill) || !what) return null;
+    if (bill) {
+      // One bill of Bills to pay: done, not a bill, or ("") to pay again.
+      const mark = action.searchParams.get("mark");
+      return { what, off: mark === "not_bill", undo: mark ? `${action.pathname}?bill=${encodeURIComponent(action.searchParams.get("bill"))}&mark=` : "" };
+    }
     const back = how === "reopen" || action.searchParams.has("undo");
     return { what, undo: back ? "" : how === "done" ? `${item}/done?undo=1` : `${item}/reopen` };
   }
@@ -136,10 +142,10 @@
   }
 
   /* "Marked done: <subject>", with Undo for a few seconds: a slip on the wrong row is put back from where it was made. */
-  function sayDone({ what, undo }) {
+  function sayDone({ what, undo, off }) {
     if (!undo) return toast(`Put back: ${what}`);
     const tasks = closed ? `, with its ${closed === 1 ? "open task" : `${closed} open tasks`}` : "";
-    toast(`Marked done${tasks}: ${what}`, 8000, () => {
+    toast(`${off ? "Taken off, not a bill" : "Marked done"}${tasks}: ${what}`, 8000, () => {
       const form = document.createElement("form");
       form.method = "post";
       form.action = `${undo}${undo.includes("?") ? "&" : "?"}next=${encodeURIComponent(here())}`;

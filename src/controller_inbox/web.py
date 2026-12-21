@@ -1166,12 +1166,14 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         return render(request, "bills.html", page="bills", found=bills.board(store, settings, board_date()), warned=bills.WARNED)
 
     @app.post("/bills/{email_id}/mark")
-    def mark_bill(email_id: str, bill: str = Form(""), mark: str = Form("")):
-        """Done, Not a bill or Put back, on one row."""
-        notice = {"done": "bill-done", "not_bill": "bill-off"}.get(mark, "bill-back")
-        with service_errors(back=lambda why: _with_notice("/bills", "/bills", why)):
-            services.mark_bill(store, settings, email_id, bill, mark, board_date())
-        return RedirectResponse(_with_notice("/bills", "/bills", notice), status_code=303)
+    def mark_bill(email_id: str, bill: str = "", mark: str = ""):
+        """Done, Not a bill or Put back, on one row. The page says which, with Undo (app.js), as for an email."""
+        try:
+            with service_errors(back=lambda why: _with_notice("/bills", "/bills", why)):
+                tasks = services.mark_bill(store, settings, email_id, bill, mark, board_date())["tasks"]
+        except Invalid as exc:
+            return RedirectResponse(_with_notice("/bills", "/bills", exc.notice or "bill-changed"), status_code=303)
+        return RedirectResponse(_with_notice("/bills", "/bills", str(tasks), said="closed") if tasks and mark else "/bills", status_code=303)
 
     @app.post("/bills/old/done")
     def old_bills_done():
