@@ -20,7 +20,7 @@ import logging
 import re
 import time
 from collections.abc import Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -722,6 +722,15 @@ def answered_here(email: EmailRecord, question: str) -> bool:
     return len(found) >= 2 and bool(named) and all(term in found for term in named)
 
 
+def _about_added(files: EmailRecord, question: str) -> bool:
+    """"What is overdue on this statement?" after files were added to the chat: about those files alone, not about mail
+    too. Not when it names someone or something they don't have, or asks about other mail."""
+    if _ELSEWHERE.search(question) or _missing(_named_terms(asked.without_amount(asked.without_due(question))), [files]):
+        return False
+    pointed = _ON_SCREEN.search(question) or agent.asks_summary(question)
+    return bool(agent.named_files(files.attachments, question) or asked.on_a_document(question) or (pointed and on_screen_question(question)))
+
+
 def asks_for_help(question: str, found: set[str], screen: EmailRecord | None) -> bool:
     """"How do I set up the local model?": help with CloseDesk. Not when the mail answers it: the search found
     emails with its words, or the email on screen has them ("the Clearwater vendor setup form") or the question
@@ -780,8 +789,8 @@ _DAYS = "monday tuesday wednesday thursday friday saturday sunday".split()
 
 
 def _found_in(email: EmailRecord, terms: list[str]) -> list[str]:
-    """The terms in this email or its files; a month also as a sheet heads it ("August" as "Aug" or "Aug-26")."""
-    pieces = (email.subject, email.body_text or "", *(att.extracted_text or "" for att in email.attachments))
+    """The terms in this email, its files or their names; a month also as a sheet heads it ("August" as "Aug" or "Aug-26")."""
+    pieces = (email.subject, email.body_text or "", *(att.filename for att in email.attachments), *(att.extracted_text or "" for att in email.attachments))
     text = _FOUND_TEXT.get_or(pieces, lambda: _spaced(" ".join(pieces)))
     return [term for term in terms if _has_term(text, term) or (term in _MONTHS and re.search(rf"\b{term[:3]}t?\b", text))]
 
@@ -1449,6 +1458,7 @@ def offline_answer(
     unlinked: bool = False,
     listed: Listed | None = None,
     follows: bool = False,
+    added: bool = False,
     calendar_empty: str = "",
 ) -> str:
     """The answer with no model: the emails, lines and file passages that match, as a list.
@@ -1458,8 +1468,9 @@ def offline_answer(
     its conversation among ``sources``, for a question their words answer. ``unlinked``: the open email has no mail
     linked to it. ``listed``: the mail that falls due when the question asks, or whose amount is what it asks, which
     ``sources`` is then. ``meeting``: the meeting asked about (as ``calendar_events.shown`` gives it), whose mail
-    ``sources`` are. ``follows``: a question about the last answer's emails, ``found``. ``calendar_empty``: what to say
-    to a question for a calendar with no meetings."""
+    ``sources`` are. ``follows``: a question about the last answer's emails, ``found``. ``added``: a question about the
+    files added to the chat, ``sources``' only entry. ``calendar_empty``: what to say to a question for a calendar with
+    no meetings."""
     found = found or set()
     current = next((email for email in sources if email.id == current_id), None)
     numbers = {email.id: index for index, email in enumerate(sources, start=1)}
@@ -1471,8 +1482,12 @@ def offline_answer(
     calendar = next((email for email in sources if email.source == "calendar"), None)
     if calendar is not None:
         return f"{note} " + _meetings_for(question, calendar.body_text, today, f" [{numbers[calendar.id]}]")
+    if added and current is not None:
+        return _added_answer(note, question, current, numbers, today, tz)
     if listed is not None:
-        return _listed_answer(note, listed, sources, numbers, current_id)
+        aside = "" if current is None or current.source != "chat" else (
+            "\nThis looks at your mail, not at the files you added: ask *what is overdue on this statement?*, for one, to look there.")
+        return _listed_answer(note, listed, sources, numbers, current_id) + aside
     if follows:
         return _follow_up_answer(note, question, [email for email in sources if email.id in found], numbers, today, tz)
     if current is not None and not found and not about_today:
@@ -1560,6 +1575,57 @@ def offline_answer(
     # A model that failed runs: the note above the answer says what went wrong.
     start = "" if model_failed else "\nStart LM Studio's server for written answers; Settings shows the model status."
     return f"I couldn't find emails about that. Try a person's name, a company, or an invoice number.{start}"
+
+
+# A file's own lines about what is due: a due date, "past due", "31-60" days in an aging.
+_DUE_LINE = re.compile(r"\b(?:over|past[ -]?)?due\b|\blate\b|\b(?:0|1)\s?[-–]\s?30\b|\b31\s?[-–]\s?60\b|\b61\s?[-–]\s?90\b|\b(?:over|>)\s?(?:30|60|90)\b|\b90\s?\+", re.I)
+_ASKS_LATE = re.compile(r"\b(?:late|past[ -]?due|overdue|owing|delinquent|behind)\b", re.I)
+_CELL_REF = re.compile(r"\b[A-Z]{1,3}\d+ \(([^)]*)\): ")
+MAX_DUE_LINES = 10
+
+
+def _due_lines(att: AttachmentRecord) -> list[str]:
+    """The lines of a file that say when something is due or how late it is, as it has them. A table on a page has its
+    headings on a line of their own: the rows under them follow it."""
+    lines = [" ".join(line.split()) for line in (att.extracted_text or "").splitlines()]
+    lines = [line for line in lines if line and not documents.LAYOUT_MARK_RE.match(line) and not re.match(r"A1: |\(\d[\d,]* rows? with data\)", line)]
+    hits = [index for index, line in enumerate(lines) if _DUE_LINE.search(line)]
+    if len(hits) == 1:
+        hits = [index for index in range(hits[0], len(lines)) if index == hits[0] or re.search(r"\d", lines[index])]
+    return [_CELL_REF.sub(r"\1: ", lines[index]).replace(" | ", " · ") for index in hits]
+
+
+def _added_answer(note: str, question: str, files: EmailRecord, numbers: dict, today: str, tz) -> str:
+    """The answer about the files added to the chat, with no model: their own lines on the question."""
+    ref = f"[{numbers[files.id]}]"
+    asked_of = agent.named_files(files.attachments, question) or files.attachments
+    lines = [f"{note} From the {'file' if len(asked_of) == 1 else 'files'} you added {ref}:"]
+    late = _ASKS_LATE.search(question)
+    about_due = bool(late or re.search(r"\bdue\b", question, re.I))
+    late_said = False
+    for att in asked_of:
+        said: list[str] = []
+        if not (att.extracted_text or "").strip():
+            said = ["no text could be read from it"]
+        elif about_due and (due := _due_lines(att)):
+            late_said = True
+            said = [line if len(line) <= 240 else line[:240].rsplit(" ", 1)[0] + " …" for line in due[:MAX_DUE_LINES]]
+            if len(due) > MAX_DUE_LINES:
+                said.append(f"and {len(due) - MAX_DUE_LINES} more lines, in the file itself")
+        elif not about_due and (rows := table_lookup.answer(att.extracted_text or "", question)):
+            lines += [_from_table(att.filename, rows), *table_lookup.render(rows).splitlines()[1:]]
+            continue
+        elif past := _past_the_rows_read(att, question):
+            said = [past]
+        else:
+            lines += [f"- {line}" for line in agent.file_matches(replace(files, attachments=[att]), question, tz=tz)]
+            continue
+        lines += [f"In {att.filename}:", *(f"- {line}" for line in said)]
+    if about_due:
+        day = f"on {day_words(today, date.fromisoformat(today))}" if today else "today"
+        what = f"What is late {day}" if late else "What falls due then"
+        lines.append(f"{what} can't be worked out without the local model" + (": these are the file's own lines about it." if late_said else "."))
+    return "\n".join(lines)
 
 
 def _follow_up_answer(note: str, question: str, emails: list[EmailRecord], numbers: dict, today: str, tz) -> str:
@@ -1799,6 +1865,9 @@ def answer_stream(
         )
         if follows:
             sources = sources + [uploads]
+        elif not about_screen and _about_added(uploads, question):
+            sources, email_id, about_today, searched = [uploads], uploads.id, False, {"added": True}
+            found = set()
         elif not about_screen:
             sources, email_id = [uploads] + sources, uploads.id
         else:
@@ -1843,7 +1912,8 @@ def answer_stream(
         "about_today": about_today, "focus": focus, "found": found, "current_id": email_id, "today": today, "tz": settings.tz,
         "thread": searched.get("thread"), "meeting": _shown(meeting, settings) if meeting is not None else None, "held": searched.get("held", 0),
         "conversation": searched.get("conversation"), "unlinked": searched.get("unlinked", False),
-        "listed": searched.get("listed"), "follows": bool(follows), "calendar_empty": _calendar_empty(store) if for_calendar and calendar is None else "",
+        "listed": searched.get("listed"), "follows": bool(follows), "added": searched.get("added", False),
+        "calendar_empty": _calendar_empty(store) if for_calendar and calendar is None else "",
     }
     if not use_model:
         yield {"type": "delta", "text": offline_answer(question, sources, **lookup)}

@@ -3,7 +3,6 @@ order, and never about a held email it wasn't about. The sample's today is Tuesd
 
 from __future__ import annotations
 
-import re
 
 import pytest
 from fastapi.testclient import TestClient
