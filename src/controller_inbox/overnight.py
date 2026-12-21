@@ -13,7 +13,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
-from controller_inbox import calendar_events, cost_codes, link_judge, links, model_choice
+from controller_inbox import backups, calendar_events, cost_codes, link_judge, links, model_choice
 from controller_inbox.actions import local_today
 from controller_inbox.clock import parse_stamp
 from controller_inbox.config import Settings
@@ -216,11 +216,13 @@ def run_overnight(
     with run_lock(settings) as locked:
         if not locked:
             raise RunBusy()
-        return _run_overnight(
+        result = _run_overnight(
             store, settings, now=now, limit=limit, sync_graph=sync_graph, sync_outlook=sync_outlook, reader=reader,
             on_progress=on_progress, vision_minutes=vision_minutes, should_stop=should_stop, start_outlook=start_outlook,
             before_reading=before_reading,
         )
+        backups.daily(store, settings)  # after the day's first run: with what it read
+        return result
 
 
 def outlook_run(
@@ -237,6 +239,8 @@ def outlook_run(
         from controller_inbox import outlook_sync
 
         report = _sync_outlook(store, settings, True, now, on_progress, start=not auto)
+        # CloseDesk left open overnight makes the day's copy here. Before the model reads: that can take long.
+        backups.daily(store, settings)
         result = {"kind": "outlook", "outlook": report, "message": _outlook_message(report)}
         note = report.get("note") or ""
         said_before = store.get_state(OUTLOOK_NOTE_KEY) or ""

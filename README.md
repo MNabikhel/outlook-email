@@ -482,6 +482,8 @@ src/controller_inbox/
   appearance.py     How the pages look: the colors for color blindness and the importance on each email, Settings → Appearance
   services.py       What a button does, the same from the classic pages and the workspace
   doctor.py         The self-check: `controller_inbox doctor`, or `CloseDesk --check`
+  backups.py        A copy of the database once a day (the newest 7, in data/backups), Settings → Backups → Back up now,
+                    and putting a copy back when the database is damaged
   version.py        Which version this copy is: its date-based number (2026.11.16) and commit, and the one an open
                     CloseDesk started as (what it says and compares, whatever CloseDesk-Update puts in its folder); and
                     whose it is (its folder's and user's fingerprints, in /health): only your own is shown instead of a
@@ -519,7 +521,7 @@ tests/launcher_smoke.py             The launchers run as a person runs them (CI)
 tests/stand_in_window/              A stand-in for pywebview, for the window's check on Linux, where no window opens
 ```
 
-Data lives in `data/closedesk.db` (gitignored). Tokens live in `data/msal_token_cache.bin`.
+Data lives in `data/closedesk.db` (gitignored). Tokens live in `data/msal_token_cache.bin`. The first start or run of a day copies the database to `data/backups/closedesk-YYYY-MM-DD.db` (the newest 7 are kept, and only files with exactly such a name are ever removed). When the database is damaged, a start from the launcher asks whether to put the newest copy in order back, and keeps the damaged file as `data/closedesk-damaged-….db`; `docs/SETUP.md` has the steps by hand.
 
 ## Tests
 
@@ -565,6 +567,7 @@ The suite classifies the demo mailbox end-to-end (including the fraud wire and d
 ## Privacy notes
 
 - Mail is processed on the machine that runs CloseDesk and stored in local SQLite.
+- The daily copies of that database stay on the same computer, in `data/backups`, and hold what it held: mail held as possible payment fraud stays held in them, and an email or conversation deleted since stays in the copies made before, for as long as they are kept (the newest 7). Deleting the data folder deletes them too. Settings → Backups → **Back up now** makes a zip of the database, `.env` (with any keys in it) and the AP cost codes, and hands it to the browser as a download; nothing is sent anywhere.
 - Routing / account / IBAN values are redacted in stored bodies; only last-4 is kept for matching.
 - Outlook and Microsoft 365 are only read: CloseDesk asks Microsoft only to sign in and read mail, and never changes, files, flags or sends anything in the mailbox.
 - When CloseDesk opens, and once a day while it is open, a downloaded copy asks `api.github.com` for the newest version's number (one request; nothing about your mail is in it), so its first page can ask whether to update and Settings can say when an update is out. `CONTROLLER_INBOX_UPDATE_CHECK=false` in `.env` turns it off.

@@ -32,6 +32,7 @@ import json
 import os
 import platform as _platform
 import socket
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -128,6 +129,10 @@ STOPPED = "CloseDesk stopped unexpectedly. What went wrong is written in {log}. 
 NOT_OPEN = "CloseDesk didn't open in time. What went wrong is written in {log}. Close this window and open CloseDesk again."
 NO_PORT = "CloseDesk can't open: port {port} and the twenty after it are all in use. Set CONTROLLER_INBOX_PORT in the .env file in CloseDesk's folder to a free port."
 CANT_START = "CloseDesk can't start yet:\n\n{problems}\n\nThis is also written in {log}."
+DAMAGED = (
+    "CloseDesk's database is damaged, and there is a copy of it from {day} that is in order.\n\nCloseDesk opens in its "
+    "other window now, which asks whether to put that copy back. The damaged database is kept too."
+)
 NO_LAUNCHER = "CloseDesk couldn't open {launcher}. Double-click it in the CloseDesk folder ({folder})."
 
 # How long the window waits: for its first page to show (WebView2 that fails to start leaves it empty), for CloseDesk
@@ -1484,7 +1489,33 @@ def prepare(args, webview) -> App | None:
     if not port:
         tell(NO_PORT.format(port=wanted))
         return None
+    if not running and _database_damaged(settings):
+        return None
     return App(webview, url=url_for(host, port), port=port, owned=not running, log=log_path(), host=args.host)
+
+
+def _database_damaged(settings) -> bool:
+    """Whether the database is damaged and that was said. The window has no way to ask, so where there is a copy to put
+    back, the double-click launcher is opened, which asks in its window (doctor.main)."""
+    from controller_inbox import backups
+
+    try:
+        backups.look_if_noted(settings)
+        backups.opens(settings)
+    except (sqlite3.Error, OSError) as exc:
+        if not backups.is_damage(exc):
+            return False  # in use, say: CloseDesk's own start waits for it, or says so
+        copy = backups.newest_good(settings)
+        if copy is not None:
+            print(f"The database is damaged ({exc}): the double-click launcher asks whether to put {copy} back.", flush=True)
+            tell(DAMAGED.format(day=backups.said_day(copy)))
+            open_launcher()
+            return True
+        if isinstance(exc, backups.Damaged):
+            return False  # damaged in part, and nothing to put back: it opens as it is
+        tell(_cant_start(exc))
+        return True
+    return False
 
 
 def _cant_start(exc: BaseException) -> str:

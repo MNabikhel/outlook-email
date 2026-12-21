@@ -33,10 +33,11 @@ from fastapi.responses import (
 )
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
 from controller_inbox import (
-    agent, appearance, bills, chats, cost_codes, documents, fraud, later, links, local_llm, model_choice, model_fit, model_roles, ocr,
+    agent, appearance, backups, bills, chats, cost_codes, documents, fraud, later, links, local_llm, model_choice, model_fit, model_roles, ocr,
     outlook_sync, semantic, services, shortcut, updates, version, vision,
 )
 from controller_inbox.actions import local_today
@@ -1270,6 +1271,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             wait_problem=wait_problem["said"] if request.query_params.get("notice") == "model-wait-refused" else "",
             step_back_said=step_back_said["said"] if request.query_params.get("notice") in ("step-back", "step-back-refused") else "",
             shortcut=shortcut.offer(),
+            backup=backups.describe(store, settings),
             shortcut_said=shortcut_said if request.query_params.get("notice") == "shortcut" else None,
             vision_setup=vision_setup(model),
             search=semantic.coverage(store, settings),
@@ -1491,6 +1493,20 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             media_type="text/csv; charset=utf-8",
             headers={"Content-Disposition": "attachment; filename=closedesk-actions.csv"},
         )
+
+    @app.get("/backup.zip")
+    def backup_zip(request: Request, file: str = ""):
+        """Settings → Backups → Back up now. ``file``: the zip the workspace had made just now (POST /api/backup), else
+        one is made here. It is removed once it was sent."""
+        if not same_origin(dict(request.scope["headers"]), request.headers.get("host", "")):
+            raise HTTPException(status_code=403, detail="Use the CloseDesk page for this.")
+        path = backups.made_zip(settings, file) if file else None
+        if path is None:
+            try:
+                path, _said = backups.make_zip(store, settings)
+            except RuntimeError as exc:  # said in Settings too: the browser shows only that the download failed
+                raise HTTPException(status_code=507, detail=str(exc)) from None
+        return FileResponse(path, media_type="application/zip", filename=path.name, background=BackgroundTask(path.unlink, missing_ok=True))
 
     @app.get("/health")
     def health():

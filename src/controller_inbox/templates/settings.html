@@ -355,4 +355,13 @@
     {% endif %}
   </article>
 </section>
+<section class="panel" id="backups">
+  <h3>Backups</h3>
+  <p>Once a day CloseDesk copies its database: your mail as filed, tasks, corrections and settings. If the database is ever damaged, CloseDesk says so and asks whether to put the newest copy back.</p>
+  <p>Last copy: <b>{{ backup.last or 'none yet (the first is made once your own mail is in)' }}</b>. The newest {{ backup.keep }}, one a day, are kept in <code>{{ backup.folder }}</code>.</p>
+  {% if backup.problem %}<p class="notice" role="status">{{ backup.problem }}</p>{% endif %}
+  <p><b>Back up now</b> downloads one zip to keep somewhere else: the database, your settings file (<code>.env</code>, with any keys in it) and your AP cost codes. It holds your mail, so keep it where you would keep your mail. The messages and attachments themselves stay in the <code>inbox</code> folder and aren't in it.</p>
+  <p class="muted">Mail held as possible payment fraud stays held in a copy. An email or conversation deleted since stays in the copies made before, until newer ones replace them.</p>
+  <p class="coding-buttons"><a class="ghost" href="/backup.zip" download>Back up now</a></p>
+</section>
 {% endblock %}

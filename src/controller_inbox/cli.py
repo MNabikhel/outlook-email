@@ -157,17 +157,24 @@ def main(argv: list[str] | None = None) -> int:
         from controller_inbox import app_window
 
         return app_window.main(args)
+    opens = args.cmd in ("run", "serve")
     try:
-        settings = load_settings()
-        store = Store(settings.db_path)
-    except (ValueError, OSError, sqlite3.Error):
+        settings, store = _open_database(look=opens)
+    except (ValueError, OSError, sqlite3.Error) as exc:
         # A line in .env that isn't valid, a folder that can't be written, a database that can't be read: said in
-        # plain words with what to do, not as a traceback.
-        from controller_inbox import doctor
+        # plain words with what to do, not as a traceback. A damaged database can be put back from a copy there: then
+        # it opens after all. One damaged only in part opens as it is when the person leaves it so.
+        from controller_inbox import backups, doctor
 
         print("CloseDesk can't start yet:\n")
-        doctor.main()
-        return 1
+        doctor.main(ask=opens)
+        if not opens or not backups.is_damage(exc):
+            return 1
+        try:
+            settings, store = _open_database()
+        except (ValueError, OSError, sqlite3.Error):
+            return 1
+        print("\nCloseDesk opens now.\n")
     apply_saved_timezone(settings, store)
     apply_saved_mode(settings, store)
     local_llm.remember_thinking(store)
@@ -193,6 +200,10 @@ def main(argv: list[str] | None = None) -> int:
             print(exc)
             return 2
         _print_run_summary(records, payload)
+        from controller_inbox import backups
+
+        if backups.copies(settings):
+            print(f"\nCopies of the database from before are still in {backups.folder(settings)}, with the mail that was in it: delete that folder to be rid of them.")
         if args.serve:
             return _serve(settings, store, host=args.host, port=args.port)
         print("\nNext: python -m controller_inbox serve")
@@ -426,6 +437,17 @@ def make_digest(store: Store, settings: Settings, *, as_of, now: datetime) -> di
         lookback_days=settings.digest_lookback_days,
         finance=is_finance(settings, store),
     )
+
+
+def _open_database(*, look: bool = False) -> tuple[Settings, Store]:
+    """The settings and the database. ``look``: the whole of it is looked over first when the last copy found it damaged
+    (backups.py): SQLite opens a database damaged in part, and says so only once that part is read."""
+    settings = load_settings()
+    if look:
+        from controller_inbox import backups
+
+        backups.look_if_noted(settings)
+    return settings, Store(settings.db_path)
 
 
 def load_sample(store: Store, settings: Settings):
@@ -761,6 +783,10 @@ def _serve(settings: Settings, store: Store, host: str | None, port: int | None,
     # Mail stored by an older version is linked to its conversations, and its invitations put on the calendar, in the
     # background, once.
     threading.Thread(target=_link_stored_mail, args=(settings, store), name="link-mail", daemon=True).start()
+    # Today's copy of the database (Settings → Backups), beside the start.
+    from controller_inbox import backups
+
+    threading.Thread(target=backups.daily, args=(store, settings), name="daily-copy", daemon=True).start()
     if not is_loopback(settings.host):
         names = ", ".join(sorted(allowed_hosts(settings.host, settings.allowed_hosts)))
         print(
@@ -904,7 +930,7 @@ def watch_tick(settings: Settings, store: Store, *, force_digest: bool = False, 
     After the digest hour, today's digest is (re)built when there is none yet or new mail came in, even if
     another run already saved one.
     """
-    from controller_inbox import outlook_sync
+    from controller_inbox import backups, outlook_sync
     from controller_inbox.folder_mail import ingest_folder
     from controller_inbox.overnight import _sync_outlook, read_queue, run_lock
 
@@ -927,6 +953,7 @@ def watch_tick(settings: Settings, store: Store, *, force_digest: bool = False, 
                     log.warning("Outlook sync failed", exc_info=True)
                     graph_note = str(exc)[:300]
             records.extend(ingest_folder(store, settings))
+            backups.daily(store, settings)
             if records or store.counts()["waiting_on_bionic"]:
                 reading = read_queue(store, settings)
     now = now or datetime.now(settings.tz)

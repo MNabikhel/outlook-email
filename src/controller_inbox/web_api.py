@@ -29,7 +29,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from controller_inbox import (
-    agent, appearance, bills, calendar_events, cost_codes, documents, fixes, fraud, later, link_judge, links, local_llm, model_choice, model_fit, model_roles, ocr, outlook_desktop, outlook_sync, page_details, page_view,
+    agent, appearance, backups, bills, calendar_events, cost_codes, documents, fixes, fraud, later, link_judge, links, local_llm, model_choice, model_fit, model_roles, ocr, outlook_desktop, outlook_sync, page_details, page_view,
     semantic, services, shortcut, table_lookup, updates, version, vision,
 )
 from controller_inbox.extract import extraction_failed
@@ -1234,6 +1234,7 @@ def register_workspace(
                 "can_load": not (counts["emails"] and store.real_mail_count()),
             },
             "job": {**snapshot, "stage_label": STAGES.get(snapshot["stage"], snapshot["stage"])},
+            "backups": backups.describe(store, settings),
             "about": {
                 "version": version.label(), "python": platform.python_version(), "folder": str(version.ROOT),
                 # "Add the CloseDesk shortcut again" (Windows and macOS).
@@ -1293,6 +1294,15 @@ def register_workspace(
         if not said.ok:
             raise HTTPException(status_code=409, detail=said.message)
         return {"ok": True, "message": said.message}
+
+    @api.post("/backup")
+    def back_up():
+        """Settings' "Back up now": the zip is made, then downloaded from ``download`` (what went wrong is said here)."""
+        try:
+            path, said = backups.make_zip(store, settings)
+        except RuntimeError as exc:
+            raise HTTPException(status_code=507, detail=str(exc)) from None
+        return {"ok": True, "message": said, "download": f"/backup.zip?file={path.name}"}
 
     @api.get("/settings/check")
     def settings_check():
