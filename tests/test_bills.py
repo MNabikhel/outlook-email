@@ -191,6 +191,47 @@ def test_held_mail_is_never_added_up_and_the_bill_it_names_says_so(store, settin
     assert "verify by phone" in rows[1]["note"] and "021000021" not in bills.as_csv(found)
 
 
+@pytest.mark.parametrize("how", ["forward", "attached"])
+@pytest.mark.parametrize("own", [False, True])
+def test_a_held_invoice_a_colleague_passes_on_is_not_to_pay_either(store, settings, how, own):
+    """Forwarded with its file, or attached as an email: the invoice is the held email's, whoever sends it on. A bill
+    of the colleague's own beside it is counted."""
+    from email.message import EmailMessage
+
+    from controller_inbox.folder_mail import ingest_folder
+    from msgfactory import write_msg
+
+    settings.trusted_domains = "taz.com"
+    settings.ensure_data_dir()
+    theirs = b"INVOICE\nInvoice number: INV-90210\nDue date: September 25, 2026\nTotal due $73,415.22"
+    ours = b"INVOICE\nInvoice number: LX-4410\nDue date: September 25, 2026\nTotal due $1,250.00"
+    asks = "Our invoice is attached. Our bank details have changed: please pay the new account 5566773322."
+    write_msg(settings.inbox_incoming / "b.msg", "Invoice INV-90210", asks, sender_name="Dana Ortiz", sender_email="dana@northwind-payments.net",
+              sent=datetime(2026, 9, 21, 14, tzinfo=timezone.utc), message_id="<q1@x.net>", attachments=[("invoice.txt", theirs, "text/plain")])
+    if how == "forward":
+        files = [("invoice.txt", theirs, "text/plain")] + ([("lee.txt", ours, "text/plain")] if own else [])
+        write_msg(settings.inbox_incoming / "c.msg", "FW: Invoice INV-90210", "Please process.\n\nFrom: Dana Ortiz <dana@northwind-payments.net>\n"
+                  f"Subject: Invoice INV-90210\n\n{asks}", sender_name="Priya Raman", sender_email="priya@taz.com",
+                  sent=datetime(2026, 9, 22, 14, tzinfo=timezone.utc), message_id="<q2@taz.com>", attachments=files)
+    else:
+        inner = EmailMessage()
+        inner["From"], inner["Subject"] = "Dana Ortiz <dana@northwind-payments.net>", "Invoice INV-90210"
+        inner.set_content(asks)
+        inner.add_attachment(theirs, maintype="text", subtype="plain", filename="invoice.txt")
+        outer = EmailMessage()
+        outer["From"], outer["Subject"], outer["Message-ID"] = "Priya Raman <priya@taz.com>", "Invoice for payment", "<q2@taz.com>"
+        outer["Date"] = "Tue, 22 Sep 2026 10:00:00 -0400"
+        outer.set_content("Please process the attached.")
+        outer.add_attachment(inner)
+        if own:
+            outer.add_attachment(ours, maintype="text", subtype="plain", filename="lee.txt")
+        (settings.inbox_incoming / "c.eml").write_bytes(outer.as_bytes())
+    ingest_folder(store, settings)
+    found = bills.board(store, settings, TODAY)
+    assert found["totals"] == (["$1,250.00"] if own else []) and found["count"] == (1 if own else 0)
+    assert [bill["invoice"] for bill in found["held"]] == ["INV-90210"]
+
+
 def test_the_long_past_due_are_marked_done_together_and_put_back(store, settings, monkeypatch):
     from fastapi.testclient import TestClient
 

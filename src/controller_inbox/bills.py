@@ -69,6 +69,7 @@ def board(store: Store, settings: Settings, today: date) -> dict[str, Any]:
     done = store.done_ids()
     bills: list[dict[str, Any]] = []
     held = [_bill(email, None, email.extracted, "", today, today) for email in warnings]
+    near = fraud.held_neighbours(store)
     for email in emails.values():
         received = received_day(email.received_at, settings.tz, fallback=today)
         if fraud.attachments_locked(email):
@@ -77,8 +78,12 @@ def board(store: Store, settings: Settings, today: date) -> dict[str, Any]:
         own_file = any(att.document_type == DocumentType.AP_INVOICE for att in email.attachments)
         if not own_file and entered_elsewhere(store, email):
             continue  # a reply about an invoice that has its own email
-        for file, fields, text in _invoices_in(email):
-            bill = _bill(email, file, fields, text, received, today)
+        # A held email's invoice that a colleague forwards is still the held email's: only their own is to pay.
+        own = fraud.as_model_reads(store, email, near=near)
+        for file, fields, text in _invoices_in(own):
+            if own is not email and fields.primary_amount is None:
+                continue
+            bill = _bill(own, file, fields, text, received, today)
             bill["later"] = day_label(date.fromisoformat(away[email.id]), today) if email.id in away else ""
             bill["codes"] = [item.get("code", "") for item in coded.get(email.id, {}).get("codes", [])]
             bills.append(bill)
