@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import base64
+import io
 import logging
 import mimetypes
 import quopri
 import re
 import shutil
 import time
+import zipfile
 from collections.abc import Callable
 from datetime import datetime, timezone
 from email import policy
@@ -27,8 +29,9 @@ from controller_inbox.pipeline import attachment_text, process_message
 from controller_inbox.store import Store
 
 
-# extract-msg logs every Outlook property it doesn't know; the file still reads fine.
-logging.getLogger("extract_msg").setLevel(logging.ERROR)
+# extract-msg logs every Outlook property it doesn't know, and every attachment it can't make out (``_msg_attachments``
+# says which those are); the email still reads fine.
+logging.getLogger("extract_msg").setLevel(logging.CRITICAL)
 log = logging.getLogger(__name__)
 
 MESSAGE_SUFFIXES = {".msg", ".eml"}
@@ -509,13 +512,20 @@ def _forward_stem(filename: str, subject: str) -> str:
     return re.sub(r"[\\/]", "_", stem).strip()[:80] or "forwarded message"
 
 
-def parse_msg(path: Path) -> RawMessage:
+def open_msg(source: str | bytes):
+    """An Outlook .msg, by its path or its bytes. A part of it that extract-msg can't make out (a file shared as a link,
+    an embedded Excel object, a damaged entry) is then left for ``_msg_attachments`` to say, instead of failing the
+    whole email."""
     try:
         import extract_msg
+        from extract_msg.enums import ErrorBehavior
     except ImportError as exc:
         raise RuntimeError("Reading .msg files requires the extract-msg package.") from exc
+    return extract_msg.Message(source, errorBehavior=ErrorBehavior.SUPPRESS_ALL)
 
-    message = extract_msg.Message(str(path))
+
+def parse_msg(path: Path) -> RawMessage:
+    message = open_msg(str(path))
     try:
         subject = message.subject or ""
         sender_name, sender_email = _split_address(message.sender or "")
@@ -649,34 +659,90 @@ def _decode_with(data: bytes, charset: str | None) -> str:
 
 
 def _msg_attachments(message, prefix: str = "", depth: int = 0) -> list[RawAttachment]:
-    """Files on a .msg, and the files inside any email attached to it (named "forwarded › file.pdf")."""
+    """Files on a .msg, and the files inside any email attached to it (named "forwarded › file.pdf"). One that can't be
+    read is listed as a note that says so (``_not_read``): it never fails the email, and is never left out unsaid."""
     html = _msg_html(message)
     found: list[RawAttachment] = []
-    for att in getattr(message, "attachments", None) or []:
-        filename = att.longFilename or att.shortFilename or getattr(att, "displayName", None) or "attachment"
-        payload = att.data if att.data is not None else b""
-        if isinstance(payload, str):
-            payload = payload.encode("utf-8", errors="replace")
-        if isinstance(payload, (bytes, bytearray)):
-            content_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
-            mail = mail_file_attachments(filename, content_type, bytes(payload), prefix, depth)
-            if mail is not None:
-                found.extend(mail)
-                continue
-            cid = str(getattr(att, "cid", None) or getattr(att, "contentId", None) or "")
-            inline = bool(getattr(att, "hidden", False)) or bool(cid and cid.strip("<>") in html)
-            if inline_picture(content_type, filename, len(payload), inline):
-                continue
-            found.append(_attachment(prefix + filename, content_type, bytes(payload)))
-            continue
-        # A forwarded email attached as an item: keep its text, then the files it carried.
-        stem = _forward_stem(filename, "")
-        inner = getattr(payload, "attachments", None) or []
-        text = _embedded_message_text(payload, [a.longFilename or a.shortFilename or "" for a in inner])
-        found.append(_attachment(f"{prefix}{stem}.txt", "text/plain", text.encode("utf-8")))
-        if depth < MAX_NESTING:
-            found.extend(_msg_attachments(payload, f"{prefix}{stem} › ", depth + 1))
+    for att in _msg_files(message):
+        try:
+            found.extend(_msg_attachment(message, att, html, prefix, depth))
+        except Exception:
+            log.warning("Couldn't read an attachment of a .msg file", exc_info=True)
+            found.append(_not_read(att, prefix))
     return found
+
+
+def _msg_files(message) -> list:
+    """The attachments extract-msg lists for a .msg, [] when it can't list them (which is logged)."""
+    return list(_msg_property(message, "attachments") or [])
+
+
+def _msg_name(att) -> str:
+    return tidy(att.longFilename or att.shortFilename or getattr(att, "displayName", None))
+
+
+def _msg_attachment(message, att, html: str, prefix: str, depth: int) -> list[RawAttachment]:
+    """One attachment of a .msg: the file, [] for a picture that is only decoration, or an attached email's text and
+    files."""
+    filename = _msg_name(att) or "attachment"
+    held = "__substg1.0_3701000D"  # where a .msg keeps an attached item or an embedded object
+    try:
+        payload = att.data
+    except NotImplementedError:  # a link shared from OneDrive or SharePoint
+        payload = None
+    if payload is None and att.exists(f"{held}/__properties_version1.0"):
+        payload = _attached_item(message, att, held)
+    if payload is None and att.exists(f"{held}/Package"):
+        payload = att.getStream(f"{held}/Package")  # an Excel sheet or Word page put in the email: its own file
+    if payload is None:
+        return [_not_read(att, prefix)]
+    if isinstance(payload, str):
+        payload = payload.encode("utf-8", errors="replace")
+    if isinstance(payload, (bytes, bytearray)):
+        payload = bytes(payload)
+        filename = typed_name(filename, "", payload)
+        content_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+        mail = mail_file_attachments(filename, content_type, payload, prefix, depth)
+        if mail is not None:
+            return mail
+        cid = str(getattr(att, "cid", None) or getattr(att, "contentId", None) or "")
+        inline = bool(getattr(att, "hidden", False)) or bool(cid and cid.strip("<>") in html)
+        if inline_picture(content_type, filename, len(payload), inline):
+            return []
+        return [_attachment(prefix + filename, content_type, payload)]
+    # A forwarded email attached as an item: keep its text, then the files it carried.
+    stem = _forward_stem(filename, "")
+    text = _embedded_message_text(payload, [_msg_name(inner) for inner in _msg_files(payload)])
+    found = [_attachment(f"{prefix}{stem}.txt", "text/plain", text.encode("utf-8"))]
+    if depth < MAX_NESTING:
+        found.extend(_msg_attachments(payload, f"{prefix}{stem} › ", depth + 1))
+    return found
+
+
+def _attached_item(message, att, held: str):
+    """An Outlook item attached to a .msg of a kind extract-msg has no reader for (a shared calendar, a posted file, a
+    recall), opened as the message it is."""
+    return type(message)(message.path, prefix=message.prefix / att.dir / held, parentMsg=message, treePath=att.treePath, **message.kwargs)
+
+
+def _not_read(att, prefix: str) -> RawAttachment:
+    where = tidy(_msg_property(att, "longPathname"))
+    return not_read_note(_msg_name(att), where, link=where.lower().startswith(("http://", "https://")), prefix=prefix)
+
+
+def not_read_note(name: str, where: str = "", *, link: bool = False, prefix: str = "") -> RawAttachment:
+    """A note in the place of an attachment CloseDesk couldn't read: its name, and where it is kept when the email says.
+    ``link``: the email only links to it (shared from OneDrive or SharePoint)."""
+    name = name or "attachment"
+    if link:
+        title = f"Link to {name}"
+        said = f"This email has a link to a file, not the file itself, so CloseDesk couldn't read it. Open it from the email in Outlook.\nFile: {name}"
+        said += f"\nLink: {where}" if where else ""
+    else:
+        title = f"{name} (not read)"
+        said = f"CloseDesk couldn't read this file: the email doesn't hold it, or holds it in a form only Outlook opens. Open the email in Outlook to see it.\nFile: {name}"
+        said += f"\nKept at: {where}" if where and where != name else ""
+    return _attachment(f"{prefix}{title}.txt", "text/plain", said.encode("utf-8"))
 
 
 _OLE_SIGNATURE = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
@@ -697,13 +763,10 @@ def mail_file_attachments(
         return None
     try:
         if (lower.endswith(".msg") or ctype == "application/vnd.ms-outlook") and data.startswith(_OLE_SIGNATURE):
-            import extract_msg
-
-            message = extract_msg.Message(data)
+            message = open_msg(data)
             try:
                 stem = _forward_stem(filename, tidy(_msg_property(message, "subject")))
-                inner = getattr(message, "attachments", None) or []
-                text = _embedded_message_text(message, [a.longFilename or a.shortFilename or "" for a in inner])
+                text = _embedded_message_text(message, [_msg_name(inner) for inner in _msg_files(message)])
                 found = [_attachment(f"{prefix}{stem}.txt", "text/plain", text.encode("utf-8"))]
                 found.extend(_msg_attachments(message, f"{prefix}{stem} › ", depth + 1))
                 return found
@@ -731,6 +794,42 @@ def mail_file_attachments(
     except Exception:
         log.warning("Couldn't read the email %s attached as a file", filename, exc_info=True)
     return None
+
+
+# The endings of the kinds of file mail carries. Not ``mimetypes.guess_extension`` alone: on Windows that reads the
+# computer's own list, where a program can have put anything.
+_ENDINGS = {
+    "application/pdf": ".pdf", "image/png": ".png", "image/jpeg": ".jpg", "image/jpg": ".jpg", "image/gif": ".gif", "image/tiff": ".tif",
+    "image/bmp": ".bmp", "image/webp": ".webp", "image/heic": ".heic", "text/plain": ".txt", "text/csv": ".csv", "text/html": ".html",
+    "text/calendar": ".ics", "application/zip": ".zip", "application/x-zip-compressed": ".zip", "application/rtf": ".rtf", "text/rtf": ".rtf",
+    "application/msword": ".doc", "application/vnd.ms-excel": ".xls", "application/vnd.ms-outlook": ".msg", "message/rfc822": ".eml",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ".xlsx",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation": ".pptx",
+    "application/xml": ".xml", "text/xml": ".xml", "application/json": ".json",
+}
+_FIRST_BYTES = {b"%PDF-": ".pdf", b"\x89PNG\r\n": ".png", b"\xff\xd8\xff": ".jpg", b"GIF8": ".gif", b"II*\x00": ".tif", b"MM\x00*": ".tif"}
+
+
+def typed_name(filename: str, content_type: str, data: bytes) -> str:
+    """A file's name with the ending of what it is ("Invoice" that is a PDF is "Invoice.pdf"), so it is read, shown and
+    opened as one. A name that ends as some kind of file already is left alone."""
+    if mimetypes.guess_type(filename)[0] or _split_suffix(filename)[1].lower() in {".msg", ".eml", ".dat", ".p7m", ".p7s", ".asc"}:
+        return filename
+    ending = next((suffix for first, suffix in _FIRST_BYTES.items() if data.startswith(first)), "")
+    if not ending and data.startswith(b"PK\x03\x04"):
+        ending = _office_ending(data)
+    return filename + (ending or ("" if _split_suffix(filename)[1] else _ENDINGS.get((content_type or "").lower(), "")))
+
+
+def _office_ending(data: bytes) -> str:
+    """What a file that is a zip inside is: a workbook, a document, slides, or a zip."""
+    try:
+        names = zipfile.ZipFile(io.BytesIO(data)).namelist()
+    except Exception:
+        return ""
+    kinds = {"xl/": ".xlsx", "word/": ".docx", "ppt/": ".pptx"}
+    return next((ending for folder, ending in kinds.items() if any(name.startswith(folder) for name in names)), ".zip")
 
 
 def _attachment(filename: str, content_type: str, payload: bytes) -> RawAttachment:
