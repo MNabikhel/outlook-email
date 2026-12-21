@@ -599,19 +599,15 @@ def test_clear_sample_removes_every_trace_of_sample_mail(loaded: Store):
         assert conn.execute("SELECT COUNT(*) FROM fraud_log WHERE email_id = ?", (email.id,)).fetchone()[0] == 0
 
 
-# A browser that goes away mid-answer: the answer so far is saved, and the model stops writing it.
-def test_an_answer_the_browser_left_is_saved_and_the_model_stops(settings: Settings, loaded: Store, monkeypatch):
-    stopped = threading.Event()
+# A browser that goes away mid-answer: the answer is written to its end, and its conversation has it.
+def test_an_answer_the_browser_left_is_written_to_its_end(settings: Settings, loaded: Store, monkeypatch):
     written: list[int] = []
 
     def slow_model(*_args, **_kwargs):
-        try:
-            for i in range(300):
-                written.append(i)
-                yield f"part{i} "
-                time.sleep(0.02)
-        finally:
-            stopped.set()
+        for i in range(60):
+            written.append(i)
+            yield f"part{i} "
+            time.sleep(0.02)
 
     monkeypatch.setattr(assistant, "llm_active", lambda _s: True)
     monkeypatch.setattr(assistant, "needs_more_context", lambda _s: False)
@@ -624,18 +620,13 @@ def test_an_answer_the_browser_left_is_saved_and_the_model_stops(settings: Setti
             while deltas < 3:
                 deltas += json.loads(next(lines))["type"] == "delta"
         # Leaving the block drops the connection, as closing the tab does.
-        assert stopped.wait(10), "the model stops when the browser goes away"
-        deadline = time.monotonic() + 10
+        assert len(written) < 60, "it was left while it was being written"
+        deadline = time.monotonic() + 20
         while len(loaded.chat_turns(chat_id)) < 2 and time.monotonic() < deadline:
             time.sleep(0.05)
-    assert len(written) < 300
     asked, answer = loaded.chat_turns(chat_id)
     assert asked["text"] == "What needs a reply?" and answer["role"] == "assistant"
-    # The three parts the browser had (the answer kept is trimmed, so no space after the third when the model stopped
-    # straight after it; on a quicker or slower machine it may have written more first).
-    assert answer["text"].startswith("part0 part1 part2")
-    assert answer["text"].endswith("(Stopped before the answer finished.)")
-    assert answer["failed"], "an answer cut short isn't learned from"
+    assert answer["text"].split() == [f"part{i}" for i in range(60)] and not answer.get("failed")
 
 
 # The actions export keeps a spreadsheet from running a subject or sender as a formula.
