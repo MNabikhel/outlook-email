@@ -704,3 +704,88 @@ def test_the_workspaces_find_says_when_the_file_wasnt_read_to_its_end(desk, page
     page.fill("input[aria-label='Find in this file']", "12850.00")
     page.wait_for_function("() => document.querySelector('.find').innerText.includes('21 sections of 30')")
     assert "wasn't read to its end" in page.inner_text(".find-note") and page.locator(".part mark").count() == 21
+
+
+# The look of it ---------------------------------------------------------------------------------------------------
+
+BROKEN = """() => {
+  const out = [];
+  for (const el of document.querySelectorAll('.bill-totals b, table.bills td.num')) {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    if (new Set([...range.getClientRects()].map((r) => Math.round(r.top))).size > 1) out.push('in two lines: ' + el.textContent);
+  }
+  for (const el of document.querySelectorAll('table.bills code, table.bills .review-warning')) {
+    const cell = el.closest('td').getBoundingClientRect(), box = el.getBoundingClientRect(), wrap = el.closest('.table-wrap').getBoundingClientRect();
+    if (box.right > cell.right || box.right > wrap.right) out.push('past its cell: ' + el.textContent);
+  }
+  return out;
+}"""
+
+
+@pytest.mark.parametrize("width", [700, 768, 1000, 1024, 1100, 1280])
+def test_bills_fit_their_columns(desk, page, monkeypatch, width):
+    from controller_inbox import bills
+
+    real = bills.board
+
+    def board(*args):
+        found = real(*args)
+        for group in found["groups"]:
+            group["totals"] = ["$1,176,740.01"]
+            for bill in group["bills"]:
+                bill.update(amount_label="$1,176,740.01", codes=["1100.6110.100"])
+        found["held"] = [dict(bill) for group in found["groups"] for bill in group["bills"]][:1]
+        return found
+
+    monkeypatch.setattr(bills, "board", board)
+    page.set_viewport_size({"width": width, "height": 800})
+    page.goto(f"{desk.url}/bills")
+    assert page.locator(".review-warning").count() and page.locator("table.bills code").count()
+    assert page.evaluate(BROKEN) == []
+
+
+# A sheet's width inside its margins, in CSS pixels: Letter and A4 with a browser's own margins, and Letter with an inch.
+@pytest.mark.parametrize("paper", [739, 717, 624])
+def test_every_list_fits_the_paper_with_all_its_columns(desk, page, paper):
+    _long_mail(desk.store)
+    page.set_viewport_size({"width": paper, "height": 900})
+    page.emulate_media(media="print")
+    for path in ("/", "/digest", "/digests", "/folder/important", "/actions", "/later", "/inbox", "/attachments", "/coding?status=all", "/bills", "/fraud", "/inbox/long-words"):
+        page.goto(desk.url + path)
+        wide = page.evaluate(
+            "() => [...document.querySelectorAll('.main *')].filter((el) => el.checkVisibility() && el.getBoundingClientRect().right > innerWidth + 1).map((el) => el.tagName + '.' + el.className)"
+        )
+        assert wide == [], path
+        for hidden in (".rail", ".top-search", "#chat-toggle", ".toolbar input", "table.mail button", ".today-note", ".written-hint", "a[download]"):
+            assert not page.locator(hidden).filter(visible=True).count(), (path, hidden)
+        heads = page.locator("table.mail thead th").all_inner_texts()
+        assert all(page.locator("table.mail thead").nth(i).is_visible() for i in range(page.locator("table.mail thead").count())), (path, heads)
+
+
+def test_a_printed_list_has_its_amounts(desk, page):
+    import io
+
+    from pypdf import PdfReader
+
+    page.goto(f"{desk.url}/folder/important")
+    for paper in ("Letter", "A4"):
+        margin = {side: "0.4in" for side in ("top", "bottom", "left", "right")}
+        text = "".join(sheet.extract_text() for sheet in PdfReader(io.BytesIO(page.pdf(format=paper, margin=margin))).pages)
+        assert "$48,500.00" in text and "FILES" in text.upper() and "Search all mail" not in text, paper
+
+
+def test_the_box_for_why_a_category_was_wrong_looks_like_the_others(desk, page):
+    page.goto(f"{desk.url}/inbox/demo-newsletter")
+    look = "el => { const s = getComputedStyle(el); return [s.fontFamily, s.borderTopColor, s.borderTopWidth]; }"
+    assert page.locator(".correct textarea").evaluate(look) == page.locator(".correct select").evaluate(look)
+
+
+def test_a_phones_rows_name_their_figures(desk, page):
+    page.set_viewport_size({"width": 390, "height": 800})
+    page.goto(f"{desk.url}/folder/important")
+    cell = page.locator("td[data-label='Files']:not(.empty)").first
+    assert cell.is_visible() and "Files" in cell.evaluate("el => getComputedStyle(el, '::before').content")
+    assert not page.locator("td.empty").filter(visible=True).count(), "a count of nothing isn't shown"
+    page.set_viewport_size({"width": 1280, "height": 800})
+    assert cell.evaluate("el => getComputedStyle(el, '::before').content") == "none"

@@ -106,7 +106,7 @@ code { font-size: 0.92em; background: var(--chip); padding: 0.05em 0.35em; }
 .panel { background: var(--card); border: 1px solid var(--line); padding: 16px 18px; border-radius: 12px; box-shadow: 0 1px 0 rgba(27, 36, 22, 0.03); }
 table.mail tr:hover td { background: #fbf8f1; }
 .correct textarea, .correct select { width: 100%; margin-top: 6px; border-radius: 8px; }
-.correct textarea { min-height: 88px; resize: vertical; }
+.correct textarea { font: inherit; padding: 8px 10px; border: 1px solid var(--line); min-height: 88px; resize: vertical; }
 .correct label { display: block; font-size: 13px; margin: 10px 0; }
 .note { background: #f3ecda; border-left: 3px solid var(--gold); padding: 8px 10px; margin: 8px 0 0; }
 .panel h2, .panel h3 { font-family: var(--serif); margin: 0 0 10px; font-size: 18px; font-weight: 600; }
@@ -138,7 +138,7 @@ table.mail td { padding: 10px; border-bottom: 1px solid #eee6d8; vertical-align:
 /* Names, subjects and file names: a long link in one breaks onto the next line instead of widening the whole list, which
    took every row's buttons out of sight. The least width keeps ordinary words whole beside one, and the most is all a
    column asks for of the room there is: one long link doesn't take it from the others. */
-@media (min-width: 641px) {
+@media screen and (min-width: 641px) {
   table.mail td.words { min-width: 11em; max-width: 20em; overflow-wrap: anywhere; }
   table.mail td.words.long { min-width: 15em; max-width: 36em; }
 }
@@ -761,7 +761,7 @@ form.step-back { border: 0; padding: 0; margin-top: 6px; }
   .tz-form select { min-width: 0; width: 100%; }
   .main code { overflow-wrap: anywhere; }
 }
-@media (max-width: 640px) {
+@media screen and (max-width: 640px) {
   .main { padding: 16px 16px 48px; }
   .rail-foot { flex-wrap: wrap; }
   .model-chip { min-width: 9em; }
@@ -773,6 +773,10 @@ form.step-back { border: 0; padding: 0; margin-top: 6px; }
   table.mail td { display: block; padding: 0; border: 0; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
   table.mail td.nowrap { white-space: normal; }
   table.mail td:has(> .subj) { flex-basis: 100%; }
+  /* The column names aren't in sight: a figure that means nothing without one brings it along, and an empty cell or a
+     count of nothing goes. */
+  table.mail td[data-label]::before { content: attr(data-label) " "; font-size: 12px; font-weight: 400; color: var(--muted); }
+  table.mail td.empty, table.mail td:empty { display: none; }
 }
 /* Later: put an email away until a day. The menu opens over what is below it. */
 details.later { position: relative; }
@@ -830,10 +834,10 @@ body[data-updating] :is(.rail, .top, .chat-fab) { opacity: 0.55; }
 
 /* Bills to pay (bills.html): what each week adds up to, then a table for each. */
 .bill-totals { display: flex; flex-wrap: wrap; border-block: 1px solid var(--line); margin: 14px 0 20px; }
-.bill-totals a { flex: 1 1 140px; display: grid; align-content: start; gap: 2px; padding: 12px 16px; color: var(--muted); font-size: 13px; }
+.bill-totals a { flex: 1 1 170px; display: grid; align-content: start; gap: 2px; padding: 12px 16px; color: var(--muted); font-size: 13px; }
 .bill-totals a + a { border-left: 1px solid var(--line); }
 .bill-totals a:hover { text-decoration: none; background: var(--card); }
-.bill-totals b { font-size: 19px; font-weight: 650; color: var(--ink); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.bill-totals b { font-size: 19px; font-weight: 650; color: var(--ink); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .bill-totals .late b { color: var(--danger); }
 .bill-group { margin-top: 22px; }
 .bill-group h3 { font-family: var(--serif); font-size: 18px; font-weight: 600; margin: 0 0 8px; }
@@ -844,8 +848,10 @@ body[data-updating] :is(.rail, .top, .chat-fab) { opacity: 0.55; }
 .bill-held { border-left: 3px solid var(--danger); }
 .bill-held h3 { color: var(--danger); }
 table.bills { table-layout: fixed; }
-table.bills th:nth-child(1) { width: 15%; } table.bills th:nth-child(2) { width: 22%; } table.bills th:nth-child(4) { width: 15%; }
-table.bills th:nth-child(5) { width: 15%; } table.bills th:nth-child(6) { width: 13%; }
+/* The day, amount, cost code and buttons take what they need at any width; the names share the rest. */
+table.bills th:nth-child(1) { width: 118px; } table.bills th:nth-child(4) { width: 118px; }
+table.bills th:nth-child(5) { width: 142px; } table.bills th:nth-child(6) { width: 142px; }
+table.bills .cost-code { overflow-wrap: anywhere; }
 table.bills .review-warning { display: inline-block; white-space: nowrap; }
 table.bills .num { text-align: right; font-variant-numeric: tabular-nums; }
 table.bills td.num { font-weight: 600; }
@@ -853,8 +859,48 @@ table.bills td small { display: block; overflow-wrap: anywhere; }
 table.bills .bill-note { color: var(--warn); font-weight: 600; }
 table.bills .bill-note.bad { color: var(--danger); }
 table.bills .uncounted td.num { text-decoration: line-through; color: var(--muted); font-weight: normal; }
-@media (max-width: 760px) {
-  .bill-totals a { flex-basis: 45%; }
+@media (max-width: 1100px) {
+  table.bills th:nth-child(1), table.bills th:nth-child(4) { width: 108px; }
+  table.bills th:nth-child(6) { width: 116px; }
+  table.bills .review-warning { white-space: normal; }
+}
+@media screen and (max-width: 760px) {
+  .bill-totals a { flex-basis: 45%; padding-inline: 10px; }
   .bill-totals a + a { border-left: 0; }
-  table.bills td.empty { display: none; }
+}
+
+/* On paper: the page's heading and what it lists, whole, over as many sheets as it takes. The menu, the search and the
+   buttons do nothing there. A browser prints no fills unless "Background graphics" is ticked, so white words on a fill
+   would come out pale grey: every tag is dark words in a box. */
+@media print {
+  html, body { background: #fff; color: #000; }
+  .shell, .shell > .main { display: block; height: auto; overflow: visible; padding: 0; margin: 0; }
+  .rail, .top-tools, .kpis, .drawer, .drawer-backdrop, .chat, .toast, .job, .mail-tools, .draft-box, .list-more a, .model-tip,
+  .correct, .file-nav, details.later, a.review-warning, a[download], .today-note, .written-hint, .main button, .main form, .main .notice { display: none !important; }
+  .toolbar .tabs a:not(.on), .toolbar .chips a:not(.on), .toolbar .ghost { display: none; }
+  .tabs a.on, .chips a.on { background: none; color: #000; border: 0; padding: 0; font-weight: 600; }
+  .panel, .table-wrap { overflow: visible; box-shadow: none; background: none; }
+  .panel, .table-wrap, .bill-totals a { border-radius: 0; }
+  .bill-totals { flex-wrap: nowrap; }
+  .bill-totals a { flex: 1 1 0; padding-inline: 8px; }
+  .bill-totals b { font-size: 13px; }
+  .table-wrap { border-width: 1px 0 0; }
+  pre.body, .vision-columns pre, .vision-reading { max-height: none; overflow: visible; }
+  pre.clip { overflow: hidden; max-height: 90px; }
+  a { color: #000; }
+  .pill, .flag, .tag, .cost-code, .coding-state, .search-state, .panel.alert { background: none !important; color: #000 !important; }
+  .pill, .flag, .tag { border: 1px solid #777; box-shadow: none; white-space: nowrap; }
+  .panel.alert { border: 2px solid var(--danger); }
+  .panel.alert :is(a, small, .muted, .summary, h2) { color: #000 !important; }
+  table.mail { font-size: 11px; table-layout: auto; }
+  table.mail thead { display: table-header-group; }
+  table.mail th { background: none; font-size: 9px; padding: 5px 6px; }
+  table.mail td { padding: 5px 6px; overflow-wrap: anywhere; }
+  table.mail td.words { min-width: 7em; }
+  table.mail td.words.long { min-width: 11em; }
+  table.mail small, table.mail .flag, table.mail .pill { font-size: 9px; }
+  table.mail tr, .focus-item, .stack li, .file-card, .bill-totals { break-inside: avoid; }
+  h2, h3, .section-title { break-after: avoid; }
+  /* The column of buttons. */
+  table.bills th:nth-child(6), table.bills td:nth-child(6) { display: none; }
 }
