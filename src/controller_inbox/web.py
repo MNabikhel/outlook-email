@@ -1169,9 +1169,9 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     def mark_bill(email_id: str, bill: str = Form(""), mark: str = Form("")):
         """Done, Not a bill or Put back, on one row."""
         notice = {"done": "bill-done", "not_bill": "bill-off"}.get(mark, "bill-back")
-        with service_errors(back=lambda why: _with_notice("/bills", "/bills", why)):
-            services.mark_bill(store, settings, email_id, bill, mark, board_date())
-        return RedirectResponse(_with_notice("/bills", "/bills", notice), status_code=303)
+        with service_errors(invalid=400, back=lambda why: _with_notice("/bills", "/bills", why)):
+            tasks = services.mark_bill(store, settings, email_id, bill, mark, board_date())["tasks"]
+        return RedirectResponse(f"/bills?notice={notice}" + (f"&closed={tasks}" if mark == "done" and tasks else ""), status_code=303)
 
     @app.post("/bills/old/done")
     def old_bills_done():

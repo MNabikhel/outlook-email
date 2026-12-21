@@ -58,7 +58,7 @@
 {% endfor %}
 {% if found.off %}
 <section class="bill-group" id="bills-off">
-  <details>
+  <details id="bills-off-list">
     <summary><h3>Taken off this list <small>{{ found.off | length }}</small></h3></summary>
     <p class="muted">What you marked not a bill, and the bills marked done of an email that has another to pay. None is in the totals.</p>
     {{ bill_table(found.off) }}
