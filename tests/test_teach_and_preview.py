@@ -220,7 +220,7 @@ def test_a_locked_files_preview_isnt_shown(client, store, mail, monkeypatch):
 
 def test_teaching_fields_fixes_this_email_and_reads_the_vendors_next_invoice(client, store, settings, mail):
     email = mail["Your Keystone invoice"]
-    assert store.get_email(email.id).extracted.primary_amount == 10000.0, "the scripts take the largest amount"
+    assert store.get_email(email.id).extracted.primary_amount is None, "the scripts can't tell its total from the account ceiling above it"
 
     reply = _teach(client, email, "invoice_number", "KP-55120")
     assert reply["message"].startswith("Invoice number set to KP-55120. Learned for Keystone Paper: their next files are read after “Ref #”.")
@@ -262,7 +262,7 @@ def test_taking_a_taught_field_back(client, store, mail):
     undone = client.post(f"/api/mail/{email.id}/files/1/pages/1/fixes/{reply['id']}/undo", headers=PAGE)
     assert undone.status_code == 200 and "isn't learnt" in undone.json()["message"]
     stored = store.get_email(email.id)
-    assert stored.extracted.primary_amount == 10000.0 and "total" not in stored.extracted.taught
+    assert stored.extracted.primary_amount is None and "total" not in stored.extracted.taught
     assert teach.templates(store, SENDER) == []
 
 

@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Protocol
 
+from controller_inbox import invoices
 from controller_inbox.actions import extract_actions, keep_task_status, received_day
 from controller_inbox.classify import Classification, classify_document, classify_email, is_data_file, own_words
 from controller_inbox.clock import aware_utc, parse_stamp
@@ -124,7 +125,8 @@ def process_message(
         _read_as_taught(store, raw.sender_email, record, anchor)
         att_records.append(record)
         att_classifications.append(classified)
-    merged_fields = merged_files(merged_fields, [(att, c.document_type) for att, c in zip(att_records, att_classifications)])
+    filed = [(att, c.document_type) for att, c in zip(att_records, att_classifications)]
+    merged_fields = merged_files(merged_fields, filed, sent=anchor)
 
     body_text = clean.body_text
     verdicts = [flag for flag in (existing.flags if existing else []) if flag in VERDICT_FLAGS]
@@ -200,6 +202,7 @@ def process_message(
         category=classified_email.document_type,
         importance=classified_email.importance,
         fields=merged_fields,
+        bills=invoices.of(filed, merged_fields, body_text, anchor),
         flags=classified_email.flags,
         as_of=as_of,
         now=now,
@@ -356,6 +359,7 @@ def _file_record(raw: RawMessage, raw_att, anchor) -> tuple[AttachmentRecord, Cl
         extracted_fields=fields,
         classification_reasons=classified.reasons,
     )
+    record.extracted_fields = invoices.of_file(record, anchor)
     return record, classified
 
 
@@ -381,17 +385,25 @@ def _email_fields(att: AttachmentRecord, document_type: DocumentType) -> Extract
     return replace(fields, payable=None)
 
 
-def merged_files(fields: ExtractedFields, files: list[tuple[AttachmentRecord, DocumentType]]) -> ExtractedFields:
+def merged_files(
+    fields: ExtractedFields, files: invoices.Files, *, before: list[AttachmentRecord] | None = None, sent=None
+) -> ExtractedFields:
     """An email's fields: what its own text says (``fields``) and what each file adds, with the number it goes by
-    first. A credit memo goes by its own number, unless it came with an invoice."""
+    first. A credit memo goes by its own number, unless it came with an invoice. The amount is what its invoice files
+    come to (``invoices.sum_up``); ``before`` are the files that ``fields`` hold already."""
+    every = [*((att, att.document_type) for att in before or []), *files]
+    billed = any(document_type == DocumentType.AP_INVOICE for _att, document_type in every)
     for att, document_type in files:
-        fields = fields.merged_with(_email_fields(att, document_type))
+        added = _email_fields(att, document_type)
+        if billed and document_type != DocumentType.AP_INVOICE and added.payable is not None:
+            added = replace(added, payable=None, payable_in_file=False)  # the credit memo beside an invoice, say
+        fields = fields.merged_with(added)
     credit = fields.credit_number
     if credit and credit in fields.invoice_numbers:
         others = [number for number in fields.invoice_numbers if number != credit]
         invoice = any(document_type == DocumentType.AP_INVOICE for _att, document_type in files)
         fields.invoice_numbers = [*others, credit] if invoice else [credit, *others]
-    return fields
+    return invoices.sum_up(fields, every, sent)
 
 
 def _classify_file(raw: RawMessage, filename: str, content_type: str, text: str, size: int) -> Classification:
@@ -436,8 +448,9 @@ def _add_files(
         email = store.get_email(email.id, conn=conn) or email
         held = {att.id for att in email.attachments}
         added = [record for record in records if record.id not in held]
+        earlier = list(email.attachments)
         email.attachments.extend(added)
-        email.extracted = merged_files(email.extracted, [(record, record.document_type) for record in added])
+        email.extracted = merged_files(email.extracted, [(record, record.document_type) for record in added], before=earlier, sent=anchor)
         email.has_attachments = True
         email.flags = [flag for flag in email.flags if flag != "missing_attachment"]
         store.upsert_email(email, conn=conn)
@@ -779,18 +792,22 @@ def _entered_elsewhere(store: Store, me, holders: list[str], conversation: set[s
     return False
 
 
-def entered_elsewhere(store: Store, email: EmailRecord) -> bool:
+def entered_elsewhere(store: Store, email: EmailRecord, *, head=None) -> bool:
     """``_entered_elsewhere`` for a stored email filed as it is now (the category and flags the user just corrected
-    it to), with its conversation and invoice as reading it would find them."""
+    it to), with its conversation and invoice as reading it would find them. ``head`` is its ``email_heads`` row, when
+    it has been looked up with others'."""
     from controller_inbox.links import conversation_members
 
-    heads = store.email_heads([email.id])
+    heads = [head] if head is not None else store.email_heads([email.id])
     if not heads:
         return False
     me = heads[0]
+    if me.invoice_file or not _talk(me):
+        return False
     me.category, me.flags = email.category, list(email.flags)
     conversation = conversation_members(store, email.id, email.threading, email.internet_message_id, email.conversation_id)
-    return _entered_elsewhere(store, me, _holders(store, email.extracted.primary_invoice), conversation, own_file=me.invoice_file)
+    # Only its conversation's emails can be the invoice: every other holder of the number needn't be looked for.
+    return _entered_elsewhere(store, me, list(conversation), conversation, own_file=False)
 
 
 def _settle_conversation(store: Store, settings: Settings, record: EmailRecord, conversation: set[str], *, now: datetime | None) -> None:
@@ -878,6 +895,9 @@ def rescore_stored(
                                                 invoice_key=invoice_key(email.extracted.primary_invoice))
     me.invoice_file = any(c.document_type == DocumentType.AP_INVOICE for c in attachments)
     me.flags = []  # judged under ``check``, the level it is filed again under
+    sent = sent_date(email.received_at, settings, fallback=as_of)
+    filed = [(att, att.document_type) for att in email.attachments]
+    email.extracted = invoices.sum_up(email.extracted, filed, sent)  # a total you showed on one of its files counts in it
     holders = _holders(store, email.extracted.primary_invoice)
     # What its invitation is: its .ics file, else the meetings saved from it (an Outlook meeting request has no file).
     meetings = store.email_meetings(email.id)
@@ -914,6 +934,7 @@ def rescore_stored(
         category=email.category,
         importance=email.importance,
         fields=email.extracted,
+        bills=invoices.of(filed, email.extracted, email.body_text or "", sent),
         flags=email.flags,
         as_of=as_of,
         now=now,
@@ -921,7 +942,7 @@ def rescore_stored(
         has_invite=any(att.filename.lower().endswith(".ics") for att in email.attachments),
         invitation=invitation,
         meeting_over=all_over(meetings, now or datetime.now(timezone.utc)),
-        received_on=sent_date(email.received_at, settings, fallback=as_of),
+        received_on=sent,
         entered_elsewhere=_entered_elsewhere(store, me, holders, conversation, own_file=me.invoice_file, fraud=check.level),
     )
     # As when the email is read again: the new reading's tasks, keeping what the user did with each.

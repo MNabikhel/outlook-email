@@ -979,7 +979,7 @@ def rows_as_model_reads(store: "Store", rows: list[dict], *, near: HeldNear | No
             "due": due,
             "amount": fields.primary_amount,
             "amount_label": fields.primary_amount_text,
-            "invoice": fields.primary_invoice,
+            "invoice": fields.invoice_label,
             "why": "",
             "reasons": [],
         }
@@ -994,6 +994,7 @@ def _without_held(email: "EmailRecord", mine: str) -> "EmailRecord":
     cut down to what its own words (``mine``), subject and the files kept give."""
     from dataclasses import replace
 
+    from controller_inbox import invoices
     from controller_inbox.actions import extract_actions
     from controller_inbox.classify import normalize_text as plain
     from controller_inbox.extract import extract_fields
@@ -1033,11 +1034,14 @@ def _without_held(email: "EmailRecord", mine: str) -> "EmailRecord":
     )
     fields = replace(fields, currencies={amount: code for amount, code in stored.currencies.items()
                                          if amount in {f"{value:.2f}" for value in [*fields.amounts, *fields.as_read.get("total", [])]}})
+    # What its own invoice files come to, without the held ones.
+    fields = invoices.sum_up(fields, [(att, att.document_type) for att in email.attachments], sent)
     email = replace(email, extracted=fields)
     # A task is kept when these words give it too; one that named the quote's figures is said without them.
     given = extract_actions(
         email_id=email.id, subject=email.subject, body=mine, category=email.category, importance=email.importance,
         fields=fields, flags=email.flags, as_of=sent, received_on=sent, sender=email.sender_name or email.sender_email,
+        bills=invoices.of([(att, att.document_type) for att in email.attachments], fields, mine, sent),
     )
     by_title = {task.title.strip().lower(): task for task in given}
     dropped_days = set(stored.due_dates) - set(fields.due_dates)

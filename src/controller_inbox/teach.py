@@ -14,6 +14,7 @@ sender's other emails that learnt it, go back to what was read, or to what their
 
 from __future__ import annotations
 
+import copy
 import math
 import re
 from dataclasses import replace
@@ -25,7 +26,7 @@ from controller_inbox.money import fmt_money, parse_amount
 from controller_inbox.models import TAUGHT_LISTS, ActionItem, ActionStatus, ExtractedFields
 
 if TYPE_CHECKING:
-    from controller_inbox.models import EmailRecord
+    from controller_inbox.models import AttachmentRecord, EmailRecord
     from controller_inbox.store import Store
 
 FIELDS = {
@@ -443,12 +444,23 @@ def read_fixed(store: Store, settings, email: EmailRecord, n: int, *, as_of: dat
     is as loaded after the fix (or after Undo). The fields are read from the file's first reading with the user's fixes laid over
     it, as they were read from the first reading when it came, never from a vision model's reading of its pages.
     Returns the email and whether its file's fields changed."""
-    from controller_inbox import fixes
-    from controller_inbox.extract import extract_fields
-    from controller_inbox.pipeline import merged_files, sent_date
+    from controller_inbox.pipeline import sent_date
 
     att = email.attachments[n - 1]
     anchor = sent_date(email.received_at, settings, fallback=as_of)
+    fresh = _file_read_again(store, email, att, anchor)
+    if fresh.to_dict() == att.extracted_fields.to_dict():
+        return email, False
+    att.extracted_fields = fresh
+    email.extracted = _email_read_again(email, anchor)
+    return refile(store, settings, email), True
+
+
+def _file_read_again(store: Store, email: EmailRecord, att: AttachmentRecord, anchor: date) -> ExtractedFields:
+    """One of the email's files' fields, read from its text again (``read_fixed``)."""
+    from controller_inbox import fixes, invoices
+    from controller_inbox.extract import extract_fields
+
     vendor = email.sender_name if email.sender_email else ""
     old = att.extracted_fields
     first = store.stored_text(att.id)
@@ -464,12 +476,18 @@ def read_fixed(store: Store, settings, email: EmailRecord, n: int, *, as_of: dat
     for field, got in read_with(text, learnt, as_of=anchor).items():
         if (fresh.taught.get(field) or {}).get("by") != "you":
             fresh = with_taught(fresh, field, got["value"], by="learnt", label=got["label"])
-    if fresh.to_dict() == old.to_dict():
-        return email, False
-    att.extracted_fields = fresh
+    return invoices.of_file(replace(att, extracted_text=text, extracted_fields=fresh), anchor)
+
+
+def _email_read_again(email: EmailRecord, anchor: date) -> ExtractedFields:
+    """The email's fields: its own text's, read again, with its files'."""
+    from controller_inbox.extract import extract_fields
+    from controller_inbox.pipeline import merged_files
+
+    vendor = email.sender_name if email.sender_email else ""
     before = email.extracted
     merged = extract_fields(f"{email.subject}\n{email.body_text}", as_of=anchor, extra_vendor=vendor)
-    merged = merged_files(merged, [(other, other.document_type) for other in email.attachments])
+    merged = merged_files(merged, [(other, other.document_type) for other in email.attachments], sent=anchor)
     merged.account_last4 = list(dict.fromkeys([*before.account_last4, *merged.account_last4]))
     merged.mentions_routing_or_account = before.mentions_routing_or_account or merged.mentions_routing_or_account
     merged.mentions_attachment = before.mentions_attachment or merged.mentions_attachment
@@ -477,8 +495,69 @@ def read_fixed(store: Store, settings, email: EmailRecord, n: int, *, as_of: dat
     for field, entry in dict(merged.taught).items():
         if entry.get("value"):
             merged = with_taught(merged, field, str(entry["value"]), by=entry.get("by", "you"), label=entry.get("label", ""))
-    email.extracted = merged
-    return refile(store, settings, email), True
+    return merged
+
+
+# Changed whenever a bill's number, total or day due is read differently, so stored bills are read again.
+FIGURES_VERSION = "1"
+
+
+def bills_read_again(store: Store, settings, *, batch: int = 50) -> int:
+    """Bills stored by an older version get their numbers, totals and days due as this one reads them, from the text
+    kept, ``batch`` at a time, oldest first; resumes where the last call stopped. Their tasks to enter them and their
+    summary say the same. How they were filed, and everything you did with them, stays; one held as possible payment
+    fraud is left as it is. Returns how many emails were looked at."""
+    from controller_inbox import fraud
+
+    version, _, after = (store.get_state("figures_read") or "").partition(":")
+    if after == "all" and version == FIGURES_VERSION:
+        return 0
+    with store.connect() as conn:
+        rows = conn.execute(
+            "SELECT e.rowid, e.id FROM emails e WHERE e.rowid > ? AND (e.category = 'ap_invoice' OR EXISTS ("
+            "SELECT 1 FROM attachments a WHERE a.email_id = e.id AND a.document_type = 'ap_invoice')) ORDER BY e.rowid LIMIT ?",
+            (int(after) if version == FIGURES_VERSION and after.isdigit() else 0, batch),
+        ).fetchall()
+    for _rowid, email_id in rows:
+        for _again in range(3):  # you may be marking it done meanwhile
+            stored = store.get_email(email_id)
+            if stored is None or fraud.attachments_locked(stored):
+                break
+            email = _bill_read_again(store, settings, copy.deepcopy(stored))
+            if email == stored:
+                break
+            with store.transaction() as conn:
+                if store.get_emails([email_id], conn=conn).get(email_id) == stored:
+                    store.upsert_email(email, conn=conn)
+                    break
+    store.set_state("figures_read", f"{FIGURES_VERSION}:{rows[-1][0] if rows else 'all'}")
+    return len(rows)
+
+
+def _bill_read_again(store: Store, settings, email: EmailRecord) -> EmailRecord:
+    from controller_inbox import invoices
+    from controller_inbox.actions import extract_actions, keep_task_status, local_today
+    from controller_inbox.pipeline import sent_date
+    from controller_inbox.reading import script_summary
+
+    today = local_today(settings.tz)
+    anchor = sent_date(email.received_at, settings, fallback=today)
+    before = email.extracted.to_dict()
+    for att in email.attachments:
+        att.extracted_fields = _file_read_again(store, email, att, anchor)
+    email.extracted = _email_read_again(email, anchor)
+    old = [item for item in email.actions if item.source == "invoice"]
+    if old:
+        fresh = extract_actions(
+            email_id=email.id, subject=email.subject, body=email.body_text, category=email.category, importance=email.importance,
+            fields=email.extracted, flags=email.flags, as_of=today, received_on=anchor, bills=invoices.of_email(email, anchor),
+        )
+        at = email.actions.index(old[0])
+        rest = [item for item in email.actions if item.source != "invoice"]
+        email.actions = [*rest[:at], *keep_task_status([item for item in fresh if item.source == "invoice"], old), *rest[at:]]
+    if email.extracted.to_dict() != before and email.model_status in ("script_draft", "corrected"):
+        email.summary = script_summary(email)
+    return email
 
 
 def teach_file(store: Store, settings, email: EmailRecord, n: int, field: str, value: str, *, label: str) -> EmailRecord:

@@ -12,6 +12,7 @@ import uuid
 from dataclasses import replace
 from datetime import datetime, timezone
 
+from controller_inbox import invoices
 from controller_inbox.actions import extract_actions, keep_task_status, local_today, received_day
 from controller_inbox.calendar_events import all_over, invitation_method
 from controller_inbox.classify import _INVOICE_TYPES as INVOICE_TYPES
@@ -216,6 +217,7 @@ def record_correction(
         category=email.category,
         importance=email.importance,
         fields=email.extracted,
+        bills=invoices.of_email(email, received_on),
         flags=email.flags,
         as_of=today,
         received_on=received_on,

@@ -484,3 +484,282 @@ def test_the_figures_in_a_table_of_an_html_mail_are_read(rows, number, due, amou
     page = "<p>Hello,</p><table>" + "".join("<tr>" + "".join(f"<td>{cell}</td>" for cell in row) + "</tr>" for row in rows) + "</table><p>Thank you</p>"
     fields = read(html_to_text(page))
     assert (fields.primary_invoice, fields.primary_due, fields.primary_amount) == (number, due, amount)
+
+
+# When it is due by its terms ---------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "text, day, said",
+    [
+        ("Invoice date: 12/14/2026\nTerms: Net 30", "2027-01-13", "Net 30 from Dec 14"),
+        ("Invoice Date: 12/14/2026\nPayment is due within 30 days of the invoice date.", "2027-01-13", "Net 30 from Dec 14"),
+        ("Document number / date | 9003318821 / 12/15/2026\nTerms of payment | Within 30 days | Due net", "2027-01-14", "Net 30 from Dec 15"),
+        ("Invoice date | 12/14/2026\nTerms: Net 15 days from invoice date", "2026-12-29", "Net 15 from Dec 14"),
+        ("December 14, 2026\n\nFor professional services rendered.\nTotal $2,748.70\nPayment is due within thirty (30) days.", "2027-01-13", "Net 30 from Dec 14"),
+        ("Dated: Dec 1, 2026\nPayable 45 days after the date of the invoice.", "2027-01-15", "Net 45 from Dec 1"),
+        ("Issued 12/01/2026\nTerms: 60 days", "2027-01-30", "Net 60 from Dec 1"),
+        ("Invoice date: 12/10/2026\nTerms n/30", "2027-01-09", "Net 30 from Dec 10"),
+        ("Invoice date: 12/10/2026\n2% 10, net 30", "2027-01-09", "Net 30 from Dec 10"),
+        ("Invoice date: 12/10/2026\nTerms: 30 days net", "2027-01-09", "Net 30 from Dec 10"),
+        ("Invoice date: 12/10/2026\nNet 30 EOM", "2027-01-30", "Net 30 from Dec 31"),
+        ("Please pay within 14 days.", "2027-01-01", "Net 14 from Dec 18"),  # no date of its own: the day it came
+        ("Due on receipt", "2026-12-18", "Due on receipt"),
+        ("Terms: payable upon receipt of invoice", "2026-12-18", "Due on receipt"),
+    ],
+)
+def test_terms_give_the_day_an_invoice_is_due(text, day, said):
+    from controller_inbox.invoices import terms_due
+
+    due, note = terms_due(text, AS_OF, "9003318821")
+    assert (due.isoformat() if due else "", note) == (day, said)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Weight net 30 kg",
+        "Net 118.40 after discount",
+        "Net 30 or net 45 with approval",  # which one, it doesn't say
+        "Report any shortage within 30 days of delivery.",
+        "Disputed charges must be reported in writing within 30 days.",
+        "Invoices not paid within 30 days bear interest at 1.5%.",
+        "A 2% discount applies if paid within 10 days.",
+        "Your account is 30 days past due.",
+        "We received your payment 30 days late.",
+        "This quote is valid for 30 days.",
+        "Returns are accepted within 30 days with a receipt.",
+        "Delivery within 14 days of payment received; warranty 90 days",
+        "Order 30 days before you need the parts. PO 30-4410",
+        "Current 1,200.00 | 30 days 340.00 | 60 days 0.00",
+    ],
+)
+def test_other_days_and_figures_are_no_terms(text):
+    from controller_inbox.invoices import terms_due
+
+    assert terms_due(f"Invoice date: 12/14/2026\n{text}", AS_OF) == (None, "")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Date | Description | Hours\n11/04/26 | Review of lease | 1.5\n11/09/26 | Call with counsel | 0.5\nTerms: Net 30",
+        "Service date: 11/02/2026\nTerms: Net 30",
+        "Ship date 11/20/2026 | Order date 11/01/2026\nTerms: Net 30",
+        "Due from prior invoice dated 9/1/2025\nTerms: Net 30",
+    ],
+)
+def test_a_date_of_the_work_is_not_the_invoices_own(text):
+    from controller_inbox.invoices import terms_due
+
+    assert terms_due(text, AS_OF)[0] == date(2027, 1, 17), "counted from the day it came"
+
+
+# What an invoice comes to --------------------------------------------------------------------------------------
+
+
+def _file(name: str, text: str):
+    from controller_inbox.models import RawAttachment
+
+    return RawAttachment(id=name, filename=name, content_type="text/plain", size_bytes=len(text), content=text.encode())
+
+
+def _mail(store, settings, subject: str, body: str, *files, sender="ar@quill.example", name="Quill Supply", to="ap@acme.example", mid="1"):
+    from datetime import datetime, timezone
+
+    from controller_inbox.models import RawMessage
+    from controller_inbox.pipeline import process_message
+
+    now = datetime(2026, 12, 18, 15, 0, tzinfo=timezone.utc)
+    raw = RawMessage(id=f"m-{mid}", subject=subject, sender_name=name, sender_email=sender, received_at=now, body_text=body, body_preview="",
+                     has_attachments=bool(files), attachments=list(files), internet_message_id=f"<{mid}@x>", threading={"to": [to]})
+    return process_message(raw, store, settings, now=now)
+
+
+def _invoice(number: str, *lines: str, vendor: str = "Quill Supply LLC") -> str:
+    head = [vendor, "INVOICE", "Bill to: Acme Builders"]
+    return "\n".join([*head, *([f"Invoice number: {number}"] if number else []), "Invoice date: 12/10/2026", *lines, "Please remit payment to the address above."])
+
+
+def _tasks(email):
+    return [(task.title, task.due_date) for task in email.actions if task.source == "invoice"]
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        ("Subcontract.txt", "SUBCONTRACT AGREEMENT\nThis agreement is made between Acme Builders and Quill Supply LLC.\nContract sum: $1,250,000.00"),
+        ("Costs to date.csv", "Cost code,Budget,Actual\n03-300,98000.00,91250.00\nTotal,98000.00,91250.00\n"),
+        ("Amendment 2.txt", "AMENDMENT TO SUBCONTRACT\nThe contract is increased by $88,000.00 to $340,000.00, signed by both parties."),
+        ("Statement.txt", "STATEMENT OF ACCOUNT\nAccount: Acme Builders\nCurrent 21,800.00\n30 days 65,000.00\nTotal balance $86,800.00"),
+    ],
+)
+@pytest.mark.parametrize(
+    "total",
+    [
+        "Total due: $21,800.00",
+        "Description | Qty | Unit price | Amount\nDescription: Steel | Qty: 2 | Unit price: $10,900.00 | Amount: $21,800.00\nDescription: not listed | Qty: not listed | Unit price: Total | Amount: $21,800.00",
+        "Steel for level 2\n$21,800.00",  # no total said: its only figure
+    ],
+)
+def test_a_larger_figure_in_another_file_is_not_the_invoices(store, settings, total, other):
+    email = _mail(store, settings, "Invoice IS-9001", "Invoice attached, with the papers behind it.", _file("IS-9001.txt", _invoice("IS-9001", total)), _file(*other))
+    assert email.extracted.primary_amount_text == "$21,800.00"
+    assert _tasks(email)[0][0] == "Code and enter invoice IS-9001 ($21,800.00)"
+
+
+@pytest.mark.parametrize(
+    "lines, amount",
+    [
+        # No total said, and nothing to tell which figure it is.
+        (["Original contract $340,000.00", "This period $21,800.00", "Retainage $1,090.00"], None),
+        (["Your budget $90,000.00", "Work in December $12,500.00", "Work in November $11,000.00"], None),
+        # Borne out: its only figure, the sum of its lines, a subtotal with its tax, or printed twice.
+        (["Drain cleaning $275.50"], 275.5),
+        (["Valve $100.00", "Labor $250.00", "$350.00"], 350.0),
+        (["Goods 200.00", "Goods $400.00", "Goods before tax $600.00", "Sales tax $49.50", "$649.50"], 649.5),
+        (["Please pay $410.00", "Water $300.00", "Sewer $80.00", "$410.00"], 410.0),
+    ],
+)
+def test_the_largest_figure_is_the_amount_only_when_the_invoice_bears_it_out(store, settings, lines, amount):
+    email = _mail(store, settings, "Invoice IS-9001", "Attached.", _file("IS-9001.txt", _invoice("IS-9001", *lines)))
+    assert email.extracted.primary_amount == amount
+    assert (_tasks(email)[0][0] == "Code and enter invoice IS-9001") is (amount is None)
+
+
+def test_the_emails_own_words_give_the_amount_of_a_file_that_cannot_be_read(store, settings):
+    from controller_inbox.models import DocumentType
+
+    email = _mail(store, settings, "Invoice for December", "Our invoice is attached. It comes to $980.00.", _file("invoice.txt", "INVOICE\nBill to Acme\nRemit to Quill\nInvoice number: Q-77"))
+    assert email.attachments[0].document_type == DocumentType.AP_INVOICE and email.extracted.primary_amount == 980.0
+
+
+# Several invoices in one email -----------------------------------------------------------------------------------
+
+THREE = [("LS-7701", "612.00", "January 2, 2027"), ("LS-7702", "1,044.50", "January 9, 2027"), ("LS-7703", "238.75", "January 16, 2027")]
+
+
+def _of(email):
+    return [(task.title, task.due_date) for task in email.actions if task.source == "invoice"]
+
+
+@pytest.mark.parametrize("together", ["a file each", "a page each", "in a zip"])
+def test_every_invoice_of_an_email_has_a_task_with_its_own_amount(store, settings, together):
+    texts = [_invoice(number, f"Total due: ${amount}", f"Due date: {day}") for number, amount, day in THREE]
+    if together == "a page each":
+        files = [_file("December invoices.txt", "\n\n".join(f"[page {n}]\n{text}" for n, text in enumerate(texts, 1)))]
+    elif together == "in a zip":
+        import io
+        import zipfile
+
+        from controller_inbox.models import RawAttachment
+
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, "w") as zipped:
+            for (number, *_rest), text in zip(THREE, texts):
+                zipped.writestr(f"{number}.txt", text)
+        files = [RawAttachment(id="z", filename="scans.zip", content_type="application/zip", size_bytes=len(out.getvalue()), content=out.getvalue())]
+    else:
+        files = [_file(f"{number}.txt", text) for (number, *_rest), text in zip(THREE, texts)]
+    email = _mail(store, settings, "December invoices", "Three invoices attached.", *files)
+    assert _of(email) == [
+        ("Code and enter invoice LS-7701 ($612.00)", "2027-01-02"),
+        ("Code and enter invoice LS-7702 ($1,044.50)", "2027-01-09"),
+        ("Code and enter invoice LS-7703 ($238.75)", "2027-01-16"),
+    ]
+    assert email.summary == "3 invoices · $1,895.25 · first due Jan 2, 2027"
+
+
+def test_invoices_without_a_number_are_told_apart_by_what_they_come_to(store, settings):
+    email = _mail(
+        store, settings, "Water bills", "Two bills attached.",
+        _file("Main St.txt", _invoice("", "Amount due: $410.00")), _file("Oak St.txt", _invoice("", "Amount due: $275.50")), _file("Main St copy.txt", _invoice("", "Amount due: $410.00") + "\nCOPY"),
+    )
+    assert sorted(title for title, _due in _of(email)) == ["Code and enter invoice: Main St.txt ($410.00)", "Code and enter invoice: Oak St.txt ($275.50)"]
+    assert email.summary.startswith("2 invoices · $685.50")
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        # The invoice with its backup behind it, a page or a file each: receipts, another vendor's bill it passes on.
+        [("a.txt", "[page 1]\n" + _invoice("LS-7701", "Drill rental $300.00", "Saw rental $312.00", "Total due: $612.00") + "\n\n[page 2]\nReceipt\nInvoice number: HD-88120\nDrill rental\nTotal $300.00")],
+        [("LS-7701.txt", _invoice("LS-7701", "Total due: $612.00")), ("LS-7701.csv", "Invoice,Item,Amount\nLS-7701,Drill,300.00\nLS-7701,Saw,312.00\n")],
+        # A list of invoices is none itself.
+        [("LS-7701.txt", _invoice("LS-7701", "Total due: $612.00")), ("Open invoices.csv", "Invoice,Amount\nLS-7600,90.00\nLS-7601,95.00\nLS-7701,612.00\n")],
+        # Its second page names the last one.
+        [("a.txt", "[page 1]\n" + _invoice("LS-7701", "Total due: $612.00") + "\n\n[page 2]\nInvoice LS-7701, continued\nThank you.")],
+        # The same invoice twice.
+        [("LS-7701.txt", _invoice("LS-7701", "Total due: $612.00")), ("LS-7701 signed.txt", _invoice("LS-7701", "Total due: $612.00", "Signed: M. Chen"))],
+    ],
+)
+def test_backup_lists_and_copies_are_no_more_invoices(store, settings, files):
+    email = _mail(store, settings, "Invoice LS-7701", "Our invoice is attached.", *(_file(*one) for one in files))
+    assert [title for title, _due in _of(email)] == ["Code and enter invoice LS-7701 ($612.00)"]
+    assert email.extracted.several == 0 and email.extracted.primary_amount == 612.0
+
+
+def test_a_task_keeps_what_was_done_with_it_when_its_amount_is_read_differently():
+    from controller_inbox.actions import keep_task_status
+    from controller_inbox.models import ActionItem, ActionStatus, Importance
+
+    def task(name, title, bill="", status=ActionStatus.OPEN):
+        return ActionItem(id=name, email_id="e", title=title, detail="", due_date=None, priority=Importance.MEDIUM, status=status, source="invoice", created_at="", bill=bill)
+
+    # As an older version wrote it: one task, with the largest of the three amounts.
+    stored = [task("old", "Code and enter invoice LS-7702 ($9,999.00)", status=ActionStatus.DONE)]
+    fresh = [task(f"n{n}", f"Code and enter invoice {number} (${amount})", bill=f"file{n}") for n, (number, amount, _day) in enumerate(THREE)]
+    kept = keep_task_status(fresh, stored)
+    assert [(item.id, item.status.value, item.title) for item in kept] == [
+        ("n0", "open", "Code and enter invoice LS-7701 ($612.00)"), ("old", "done", "Code and enter invoice LS-7702 ($1,044.50)"), ("n2", "open", "Code and enter invoice LS-7703 ($238.75)"),
+    ]
+    again = keep_task_status([task("x", "Code and enter invoice LS-7702 (€12.00)", bill="file1"), task("y", "Code and enter invoice LS-7703 ($1.00)", bill="file2")], kept)
+    assert [item.id for item in again if item.status == ActionStatus.OPEN] == ["n2"] and again[0].id == "old"
+
+
+def test_the_models_tasks_leave_no_invoice_out(store, settings):
+    from datetime import datetime
+
+    from controller_inbox.reading import _actions_from_model, _with_user_tasks
+
+    email = _mail(store, settings, "December invoices", "Three invoices attached.", *(_file(f"{number}.txt", _invoice(number, f"Total due: ${amount}")) for number, amount, _day in THREE))
+    model = _actions_from_model(email.id, [{"title": "Pay invoice LS-7702"}, {"title": "Thank Quill"}], AS_OF, datetime(2026, 12, 18))
+    titles = [item.title for item in _with_user_tasks(email.actions, model)]
+    assert titles == ["Pay invoice LS-7702", "Thank Quill", "Code and enter invoice LS-7701 ($612.00)", "Code and enter invoice LS-7703 ($238.75)"]
+
+
+def test_the_task_and_the_page_have_the_day_the_terms_come_to(store, settings):
+    from controller_inbox import bills
+
+    email = _mail(store, settings, "Invoice LS-7701", "Attached.", _file("LS-7701.txt", _invoice("LS-7701", "Total due: $612.00", "Terms: Net 30")))
+    task = next(task for task in email.actions if task.source == "invoice")
+    bill = next(bill for group in bills.board(store, settings, AS_OF)["groups"] for bill in group["bills"])
+    assert task.due_date == bill["due"] == email.due_day == "2027-01-09"
+    assert "Net 30 from Dec 10" in task.detail and email.summary.endswith("due Jan 9, 2027")
+
+
+# Mail stored by an older version ---------------------------------------------------------------------------------
+
+
+def test_stored_bills_are_read_again_once(store, settings):
+    import json
+
+    from controller_inbox import links
+
+    texts = [_file(f"{number}.txt", _invoice(number, f"Total due: ${amount}", f"Due date: {day}")) for number, amount, day in THREE]
+    email = _mail(store, settings, "December invoices", "Three invoices attached.", *texts)
+    other = _mail(store, settings, "Lunch on Friday?", "Are you free?", mid="2")
+    fresh = store.get_email(email.id)
+    with store.connect() as conn:  # as an older version stored it: the largest figure, one task, no terms
+        conn.execute("DELETE FROM sync_state WHERE key = 'figures_read'")
+        old = {**fresh.extracted.to_dict(), "several": 0, "payable": None, "amount_unsure": False}
+        conn.execute("UPDATE emails SET extracted = ?, summary = 'AP invoice · LS-7701 · $1,044.50' WHERE id = ?", (json.dumps(old), email.id))
+        conn.execute("DELETE FROM action_items WHERE email_id = ? AND title NOT LIKE '%LS-7701%'", (email.id,))
+        conn.execute("UPDATE action_items SET title = 'Code and enter invoice LS-7701 ($1,044.50)', status = 'done', bill = '' WHERE email_id = ?", (email.id,))
+    links.catch_up(store, settings)
+    again = store.get_email(email.id)
+    assert (again.extracted.several, again.extracted.primary_amount, again.summary) == (3, 1895.25, fresh.summary)
+    assert sorted((task.title, task.status.value) for task in again.actions if task.source == "invoice") == [
+        ("Code and enter invoice LS-7701 ($612.00)", "done"), ("Code and enter invoice LS-7702 ($1,044.50)", "open"), ("Code and enter invoice LS-7703 ($238.75)", "open"),
+    ]
+    assert store.get_state("figures_read") == "1:all" and store.get_email(other.id).summary == other.summary

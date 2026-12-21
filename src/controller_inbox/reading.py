@@ -110,13 +110,15 @@ def script_summary(email: EmailRecord) -> str:
             return lead
         return f"{label}: {lead}"
     bits = [label]
-    if email.extracted.primary_invoice:
+    if email.extracted.several:
+        bits = [f"{email.extracted.several} invoices"]
+    elif email.extracted.primary_invoice:
         bits.append(email.extracted.primary_invoice)
     amount = email.extracted.primary_amount
     if amount is not None:
         bits.append(email.extracted.primary_amount_text)
-    if email.extracted.primary_due:
-        bits.append(f"due {day_words(email.extracted.primary_due)}")
+    if email.due_day:
+        bits.append(f"{'first due' if email.extracted.several else 'due'} {day_words(email.due_day)}")
     line = " · ".join(bits)
     if email.folder == "informational":
         return f"{line}. Nothing required unless you want it."
@@ -454,7 +456,7 @@ def _number_in(raw: str, haystack: str) -> bool:
 
 
 def _known_dates(email: EmailRecord) -> set[str]:
-    dates = set(email.extracted.due_dates)
+    dates = {*email.extracted.due_dates, email.due_day or ""} - {""}
     for att in email.attachments:
         dates.update(att.extracted_fields.due_dates)
     return dates
@@ -475,10 +477,16 @@ def _same_purpose(model: ActionItem, script: ActionItem) -> bool:
     return bool(ours) and numbers <= theirs and len(ours & theirs) / len(ours | theirs) >= 0.6
 
 
+def _names_numbers(named: str, title: str) -> bool:
+    """Whether ``named`` names the invoice of the task ``title`` ("Code and enter invoice INV-7001 ($100.00)")."""
+    number = next((word for word in re.sub(r"\([^()]*\)$", "", title).split() if any(ch.isdigit() for ch in word)), "")
+    return bool(number) and re.search(rf"(?<![\w-]){re.escape(number)}(?![\w-])", named, re.I) is not None
+
+
 def _with_user_tasks(previous: list[ActionItem], model: list[ActionItem]) -> list[ActionItem]:
     """The model's tasks, with what the user did with the ones they had kept. A model task for the same purpose
     as an earlier one keeps its id and status (done stays done, snoozed stays snoozed), a snoozed or finished task
-    the model doesn't repeat is kept, and a payment safeguard ("Confirm the bank-detail change by phone before
+    the model doesn't repeat is kept, so is the task to enter one of several invoices it leaves out, and a payment safeguard ("Confirm the bank-detail change by phone before
     paying") stays at the top."""
     claimed: dict[str, ActionItem] = {}
     out: list[ActionItem] = []
@@ -488,8 +496,11 @@ def _with_user_tasks(previous: list[ActionItem], model: list[ActionItem]) -> lis
             out.append(item)
             continue
         claimed[old.id] = old
-        out.append(replace(item, id=old.id, status=old.status, created_at=old.created_at))
+        out.append(replace(item, id=old.id, status=old.status, created_at=old.created_at, bill=old.bill))
     rest = [item for item in previous if item.id not in claimed]
+    if len({item.bill for item in previous if item.bill}) > 1:  # several invoices: the ones the model names no task for
+        named = " ".join(item.title for item in out)
+        out += [item for item in rest if item.bill and item.status == ActionStatus.OPEN and not _names_numbers(named, item.title)]
     guards = [item for item in rest if item.source in SAFEGUARD_SOURCES]
     held = [item for item in rest if item.source not in SAFEGUARD_SOURCES and item.status != ActionStatus.OPEN]
     return guards + out + held

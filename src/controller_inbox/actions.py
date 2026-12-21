@@ -4,6 +4,7 @@ import re
 import uuid
 from dataclasses import replace
 from datetime import date, datetime, timezone, tzinfo
+from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
 from controller_inbox.classify import own_words
@@ -16,6 +17,9 @@ from controller_inbox.models import (
     ExtractedFields,
     Importance,
 )
+
+if TYPE_CHECKING:
+    from controller_inbox.invoices import Invoice
 
 
 ACTION_RE = re.compile(
@@ -58,6 +62,7 @@ def extract_actions(
     fields: ExtractedFields,
     flags: list[str],
     as_of: date,
+    bills: list[Invoice] | None = None,
     now: datetime | None = None,
     sender: str = "",
     has_invite: bool = False,
@@ -75,13 +80,16 @@ def extract_actions(
     ``as_of`` is today: task priorities and "due today" are measured from it. Relative dates in
     the text ("by Friday", "tomorrow") are read from ``received_on``, the day the message arrived
     (``as_of`` when not given).
+
+    ``bills`` are the invoices it brings (``invoices.of``): each gets a task to enter it, with its own number, amount
+    and day due.
     """
     now = now or datetime.now(timezone.utc).replace(tzinfo=None)
     created = now.replace(microsecond=0).isoformat()
     items: list[ActionItem] = []
     seen: set[str] = set()
 
-    def add(title: str, detail: str, due: str | None, priority: Importance, source: str) -> None:
+    def add(title: str, detail: str, due: str | None, priority: Importance, source: str, bill: str = "") -> None:
         key = title.strip().lower()
         if not key or key in seen:
             return
@@ -97,6 +105,7 @@ def extract_actions(
                 status=ActionStatus.OPEN,
                 source=source,
                 created_at=created,
+                bill=bill,
             )
         )
 
@@ -145,10 +154,13 @@ def extract_actions(
     if category == DocumentType.AP_INVOICE and entered_elsewhere:
         pass
     elif category == DocumentType.AP_INVOICE:
-        title = _named("Code and enter", "invoice", invoice, subject)
-        if amount is not None:
-            title += f" ({amount_txt})"
-        add(title, f"Vendor invoice ready for AP. Due {day_words(due) or 'unspecified'}.", due, _due_priority(due, as_of, importance), "invoice")
+        for bill in bills or [None]:
+            number, figure, day, note, key = (bill.number, bill.amount_text, bill.due, bill.due_note, bill.key) if bill else (invoice, fields.primary_amount_text, due, "", "")
+            title = _named("Code and enter", "invoice", number, bill.file_name if bill and len(bills) > 1 else subject)
+            if figure:
+                title += f" ({figure})"
+            said = f"{day_words(day) or 'unspecified'}{f' ({note})' if note else ''}"
+            add(title, f"Vendor invoice ready for AP. Due {said}.", day or None, _due_priority(day, as_of, importance), "invoice", key)
     elif category == DocumentType.CREDIT_MEMO:
         add(
             _named("Enter", "credit memo", fields.credit_number or (f"for invoice {invoice}" if invoice else None), subject),
@@ -253,6 +265,11 @@ def keep_task_status(fresh: list[ActionItem], stored: list[ActionItem]) -> list[
         old = held.pop(item.title.strip().lower(), None)
         if old is not None:
             pairs[n] = old
+    for n, item in enumerate(fresh):  # one of several invoices, whose amount is read differently now
+        if n not in pairs and item.bill:
+            old = next((key for key, old in held.items() if old.bill == item.bill or (not old.bill and _unpriced(key) == _unpriced(item.title))), None)
+            if old is not None:
+                pairs[n] = held.pop(old)
     for n, item in enumerate(fresh):
         if n in pairs:
             continue
@@ -264,6 +281,11 @@ def keep_task_status(fresh: list[ActionItem], stored: list[ActionItem]) -> list[
         for n, item in enumerate(fresh)
     ]
     return kept + [item for item in held.values() if item.status != ActionStatus.OPEN]
+
+
+def _unpriced(title: str) -> str:
+    """A task's title without the amount it ends with."""
+    return re.sub(r"\s*\([^()]*\)$", "", title.strip().lower())
 
 
 def _named(verb: str, noun: str, number: str | None, subject: str) -> str:
