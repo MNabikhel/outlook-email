@@ -1400,9 +1400,17 @@ def _quote(text: str, match: re.Match[str]) -> str:
 
 
 def _snippet(text: str, start: int, end: int) -> str:
-    begin = max(0, start - 40)
-    snippet = " ".join(text[begin : end + 40].split())
-    return ("…" if begin else "") + snippet[:160]
+    """The words found with some of what is around them: whole words, and "…" where more was left out."""
+    begin, stop = max(0, start - 40), min(len(text), end + 40)
+    if begin and not text[begin - 1].isspace():
+        begin = next((i for i in range(begin, start) if text[i - 1].isspace()), begin)
+    if stop < len(text) and not text[stop].isspace():
+        stop = next((i for i in range(stop, end, -1) if text[i].isspace()), stop)
+    before, rest = "…" if begin else "", bool(text[stop:].strip())
+    snippet = " ".join(text[begin:stop].split())
+    if len(snippet) > 160:
+        snippet, rest = snippet[:160].rsplit(" ", 1)[0], True
+    return f"{before}{snippet}{'…' if rest else ''}"
 
 
 class _Evidence:

@@ -532,6 +532,14 @@ def test_evidence_is_quoted_as_written():
     assert "９９８８７７６６" in wire["account_numbers"]
 
 
+def test_evidence_is_cut_between_words_and_says_where():
+    """"…I am in meetings the r" reads like a fault: whole words, and "…" where the email goes on."""
+    body = "I am in meetings the rest of the day. Our bank details have changed for Apex Vendor, so please use the following account from now on."
+    [quote] = [signal.detail for signal in _check(body, subject="Urgent").signals if signal.key == "bank_change"]
+    assert quote.endswith("…") and quote.strip("…").split()[-1].strip(",.") in body.replace(",", " ").replace(".", " ").split()
+    assert quote.lstrip("…").split()[0] in body.split() or quote.startswith("Urgent")
+
+
 def test_borrowed_name_is_shown_as_written():
     ctx = TrustContext(domains={"ourco.example"}, names={"José García": "jose@ourco.example"})
     check = assess(ctx, subject="Wire", body="Please wire the funds today.", sender_name="José García",

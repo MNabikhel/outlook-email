@@ -1621,6 +1621,7 @@ a.kpi:hover { border-color: var(--border-strong); text-decoration: none; }
 .later-choice span { flex: 1; }
 .later-choice small { color: var(--muted); }
 .later-day { display: flex; flex-wrap: wrap; gap: 8px; padding: 10px 18px; border-top: 1px solid var(--border); }
+.later-day .btn { height: auto; padding: 6px 12px; }
 .later-day input { flex: 1; min-width: 140px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--text); font: inherit; }
 .later-help { margin: 0; padding: 0 18px 14px; font-size: 12.5px; color: var(--muted); }
 
