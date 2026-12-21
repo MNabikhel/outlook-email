@@ -5,9 +5,12 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
+import shutil
 import socket
-import time
+import subprocess
 import sys
+import time
 import zipfile
 from pathlib import Path
 
@@ -79,13 +82,119 @@ def test_a_package_an_update_added_is_installed_before_starting(launch):
     assert launch.installs == [("-e", ".")]
 
 
-def test_a_folder_that_was_moved_or_replaced_is_installed_again(launch, monkeypatch):
-    """The environment would otherwise run the code of the folder it was set up in (or none, once that is gone)."""
+def test_a_folder_that_was_moved_or_replaced_is_pointed_at_or_else_installed_again(launch, monkeypatch, capsys):
+    """The environment would otherwise run the code of the folder it was set up in (or none, once that is gone).
+    Pointing it at this folder takes no download; only an environment without that pointer is installed again."""
     launch.ensure_packages()
     launch.installs.clear()
     monkeypatch.setattr(launch, "runs_this_folder", lambda: False)
+    monkeypatch.setattr(launch, "point_at_this_folder", lambda: True)
+    assert launch.ensure_packages() == 0
+    assert launch.installs == [] and "moved, renamed or replaced" in capsys.readouterr().out
+    monkeypatch.setattr(launch, "point_at_this_folder", lambda: False)
     assert launch.ensure_packages() == 0
     assert launch.installs == [("-e", ".")]
+
+
+NO_INTERNET = {name: "http://127.0.0.1:9" for name in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy")}
+
+
+def _a_set_up_folder(tmp_path) -> Path:
+    """A CloseDesk folder as a set-up leaves it: an environment of its own, whose one pointer names the folder's src."""
+    folder = tmp_path / "Close Desk"
+    (folder / "scripts").mkdir(parents=True)
+    for name in ("launch.py", "check_deps.py"):
+        shutil.copy(ROOT / "scripts" / name, folder / "scripts" / name)
+    (folder / "pyproject.toml").write_text('[project]\nname = "controller-inbox"\ndependencies = []\n', encoding="utf-8")
+    (folder / "src" / "controller_inbox").mkdir(parents=True)
+    (folder / "src" / "controller_inbox" / "__init__.py").write_text("", encoding="utf-8")
+    (folder / "src" / "controller_inbox" / "__main__.py").write_text("print('ran', __file__)\n", encoding="utf-8")
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(folder / ".venv")], check=True)
+    site = subprocess.run(
+        [str(_python_in(folder)), "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"], capture_output=True, text=True, check=True
+    ).stdout.strip()
+    (Path(site) / "__editable__.controller_inbox-0.1.0.pth").write_text(f"{folder / 'src'}\n", encoding="utf-8")
+    (folder / ".venv" / "closedesk-setup.json").write_text('{"extras": {}}', encoding="utf-8")
+    return folder
+
+
+def _python_in(folder: Path) -> Path:
+    return folder / ".venv" / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
+
+
+def _check(folder: Path) -> subprocess.CompletedProcess:
+    env = {**os.environ, **NO_INTERNET, "PIP_NO_CACHE_DIR": "1", "UV_OFFLINE": "1"}
+    env.pop("PYTHONPATH", None)
+    return subprocess.run(
+        [str(_python_in(folder)), str(folder / "scripts" / "launch.py"), "--check"], cwd=folder, env=env,
+        stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace", timeout=300,
+    )
+
+
+def test_a_folder_renamed_or_moved_without_the_internet_still_opens(tmp_path):
+    """It fetched its build tools again to say where the folder is, and without the internet the working set-up was
+    deleted. Everything it needs is there: it is pointed at the folder's new place."""
+    folder = _a_set_up_folder(tmp_path)
+    done = _check(folder)
+    assert done.returncode == 0 and "moved, renamed" not in done.stdout, done.stdout + done.stderr
+    renamed = tmp_path / "Bürö → Close Desk"  # a name an older Windows code page can't write
+    folder.rename(renamed)
+    done = _check(renamed)
+    assert done.returncode == 0 and "moved, renamed or replaced" in done.stdout, done.stdout + done.stderr
+    assert (renamed / ".venv" / "closedesk-setup.json").exists()
+    # The pointer is from the environment to the folder it is in, so another move changes nothing.
+    again = tmp_path / "elsewhere" / "Close Desk"
+    again.parent.mkdir()
+    renamed.rename(again)
+    done = _check(again)
+    assert done.returncode == 0 and "moved, renamed" not in done.stdout, done.stdout + done.stderr
+
+
+@pytest.mark.parametrize("arguments", [["--get-python"], ["--get-python", "--check"]])
+def test_asking_for_a_python_without_the_internet_leaves_the_set_up_as_it_was(tmp_path, arguments):
+    """The launchers removed the environment before the download that was to replace it."""
+    folder = tmp_path / "Close Desk"
+    (folder / ".venv").mkdir(parents=True)
+    (folder / ".venv" / "mine.txt").write_text("the set-up there is", encoding="utf-8")
+    windows = sys.platform == "win32"
+    launcher = "CloseDesk.bat" if windows else "CloseDesk.command"
+    shutil.copy(ROOT / launcher, folder / launcher)
+    without_uv = [d for d in os.environ["PATH"].split(os.pathsep) if d and not any((Path(d) / n).exists() for n in ("uv", "uv.exe"))]
+    env = {**os.environ, **NO_INTERNET, "PATH": os.pathsep.join(without_uv), "CLOSEDESK_UV_URL": "http://127.0.0.1:9/none",
+           "HOME": str(tmp_path / "home"), "XDG_DATA_HOME": str(tmp_path / "home"), "LOCALAPPDATA": str(tmp_path / "home")}
+    (tmp_path / "home").mkdir()
+    command = ["cmd", "/c", str(folder / launcher)] if windows else ["bash", str(folder / launcher)]
+    done = subprocess.run([*command, *arguments], cwd=folder, env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                          text=True, errors="replace", timeout=300)
+    assert done.returncode == 1 and "The download didn't work" in done.stdout and "Nothing was changed." in done.stdout, done.stdout
+    assert (folder / ".venv" / "mine.txt").exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a stand-in uv is a shell script")
+def test_a_python_download_that_stops_half_way_leaves_the_set_up_as_it_was(tmp_path):
+    """uv is there, and the Python it fetches doesn't arrive; then it does, and the environment is made with it."""
+    folder = tmp_path / "Close Desk"
+    (folder / ".venv").mkdir(parents=True)
+    (folder / ".venv" / "mine.txt").write_text("the set-up there is", encoding="utf-8")
+    (folder / "scripts").mkdir()
+    (folder / "scripts" / "launch.py").write_text("import sys; print('ran by', sys.prefix)\n", encoding="utf-8")
+    shutil.copy(ROOT / "CloseDesk.command", folder)
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    (tools / "uv").write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    (tools / "uv").chmod(0o755)
+
+    def start():
+        return subprocess.run(["bash", str(folder / "CloseDesk.command"), "--get-python"], cwd=folder, text=True, capture_output=True,
+                              env={**os.environ, "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}"}, stdin=subprocess.DEVNULL, timeout=300)
+
+    done = start()
+    assert done.returncode == 1 and "Nothing was changed." in done.stdout, done.stdout
+    assert (folder / ".venv" / "mine.txt").exists()
+    (tools / "uv").write_text(f'#!/bin/sh\nfor last; do :; done\nexec "{sys.executable}" -m venv --without-pip "$last"\n', encoding="utf-8")
+    done = start()
+    assert done.returncode == 0 and f"ran by {folder / '.venv'}" in done.stdout, done.stdout + done.stderr
+    assert not (folder / ".venv" / "mine.txt").exists()
 
 
 def test_runs_this_folder_only_when_the_installed_code_is_this_folders(launch, monkeypatch, tmp_path):
@@ -112,13 +221,36 @@ def test_the_environment_is_made_with_the_python_that_runs_this_whatever_its_ver
 
 
 def test_an_install_that_fails_has_the_environment_made_again_once_then_says_why(launch, monkeypatch, capsys):
-    monkeypatch.setattr(launch, "runs_this_folder", lambda: False)
+    """Made again only where a package is missing or too old: something in the environment may be in the way."""
+    text = (launch.ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    (launch.ROOT / "pyproject.toml").write_text(text.replace('"fastapi>=0.1"', '"surely-new-package>=1"'), encoding="utf-8")
     launch.install_works = False
     assert launch.ensure_packages() == launch.REBUILD
     monkeypatch.setenv("CLOSEDESK_REBUILT", "1")
     assert launch.ensure_packages() == 1
     out = capsys.readouterr().out
-    assert "couldn't install what it needs" in out and "Python 3.12 is the safe choice" in out
+    assert "couldn't install what it needs" in out and "try again when it is back" in out
+
+
+def test_a_set_up_with_every_package_in_place_is_never_made_again(launch, monkeypatch, capsys):
+    """A download that failed says nothing about the environment: with all it needs there, it is left as it is."""
+    monkeypatch.setattr(launch, "runs_this_folder", lambda: False)
+    monkeypatch.setattr(launch, "point_at_this_folder", lambda: False)
+    launch.install_works = False
+    assert launch.ensure_packages() == 1
+    out = capsys.readouterr().out
+    assert "couldn't install what it needs" in out and "try again when it is back" in out
+
+
+@pytest.mark.parametrize(("running", "said"), [((3, 11, 9), False), ((3, 12, 3), False), ((3, 14, 0), True)])
+def test_another_python_is_only_suggested_where_it_could_help(launch, monkeypatch, capsys, running, said):
+    monkeypatch.setattr(launch, "runs_this_folder", lambda: False)
+    monkeypatch.setattr(launch, "point_at_this_folder", lambda: False)
+    monkeypatch.setattr(launch.sys, "version_info", running)
+    monkeypatch.setenv("CLOSEDESK_REBUILT", "1")
+    launch.install_works = False
+    assert launch.ensure_packages() == 1
+    assert ("Python 3.12 is the safe choice" in capsys.readouterr().out) is said
 
 
 def test_nothing_in_the_start_up_downloads_a_python():

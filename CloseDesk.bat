@@ -30,19 +30,18 @@ rem --get-python is for this file, not for CloseDesk: it comes first on the line
 rem environment is made again, with the downloaded Python.
 set "GETPY="
 if /i "%~1"=="--get-python" set "GETPY=1"
-if defined GETPY if exist ".venv" rmdir /s /q ".venv"
 
 :again
 set /a TRIES+=1
 if %TRIES% GTR 3 goto :gave_up
 set "PY="
+if defined GETPY goto :get_python
 if exist ".venv\Scripts\python.exe" call :try ".venv\Scripts\python.exe"
 if defined PY goto :start
 
 rem No environment, or one whose Python is gone (it was removed, upgraded, or made on another computer).
 if exist ".venv" set "CLOSEDESK_AGAIN=1"
 if exist ".venv" rmdir /s /q ".venv"
-if defined GETPY goto :get_python
 call :find_python
 if defined PY goto :start
 goto :no_python
@@ -52,7 +51,7 @@ call :managed
 if defined PY goto :start
 echo.
 echo The download didn't work. Check the internet connection and try again.
-echo Nothing was changed, except that CloseDesk will set itself up again on its next start.
+echo Nothing was changed.
 pause
 popd
 exit /b 1
@@ -186,11 +185,18 @@ set "PY="
 call :get_uv
 if not defined UV exit /b 0
 echo Downloading a Python for CloseDesk into your user folder, no admin rights needed. This takes a minute...
-if exist ".venv" rmdir /s /q ".venv"
 rem The computer's own certificates, so a company proxy's is trusted as it is by the browser.
 set "UV_SYSTEM_CERTS=1"
 set "UV_NATIVE_TLS=1"
 set "UV_PYTHON_PREFERENCE=only-managed"
+rem One elsewhere first: it fetches all that is needed, so a download that fails leaves the environment there is.
+set "TMPENV=%TEMP%\closedesk-env-%RANDOM%"
+"%UV%" venv --quiet --seed --python 3.12 "%TMPENV%" >nul 2>&1
+if exist "%TMPENV%\Scripts\python.exe" call :try "%TMPENV%\Scripts\python.exe"
+if exist "%TMPENV%" rmdir /s /q "%TMPENV%"
+if not defined PY exit /b 0
+set "PY="
+if exist ".venv" rmdir /s /q ".venv"
 "%UV%" venv --quiet --seed --python 3.12 .venv >nul 2>&1
 set "UV_PYTHON_PREFERENCE="
 if exist ".venv\Scripts\python.exe" call :try ".venv\Scripts\python.exe"
