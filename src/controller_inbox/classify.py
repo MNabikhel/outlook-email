@@ -309,6 +309,74 @@ _REDIRECT = (
     r"\b(?:account|acct|routing|aba|iban)\b[^\n\d*]{0,12}" + _NUMBER
 )
 
+# To be paid somewhere else, said without "bank details" or "changed": each needs the account, the bank, the address or
+# the payee to be the writer's own, and a word that says it is not the one they had before.
+_FROM_NOW = r"(?:instead|this\s+time|going\s+forward|from\s+now\s+on|for\s+now|until\s+further\s+notice|this\s+(?:month|week)\s+only)"
+_SHUT = (
+    r"(?:(?:is|was|it's|has\s+been|will\s+be|got|being)\s+(?:now\s+|currently\s+)?(?:being\s+)?(?:closed|closing|frozen|suspended|"
+    r"blocked|shut)|is\s+no\s+longer\s+(?:active|valid|open|in\s+use|good))"
+)
+# "The account you have for us", "the account we gave you". Not "the account you have with us": that is the reader's own.
+_OURS_ON_FILE = (
+    r"(?:(?:that\s+)?(?:you\s+have\s+(?:on\s+file\s+for\s+us|for\s+us|on\s+file(?!\s+with\s+us))|(?:we|i)\s+gave\s+you)|on\s+file\s+for\s+us)"
+)
+_KIN = r"(?:subsidiary|parent|sister|affiliated?|holding|partner)(?:\s+(?:company|firm|entity))?"
+_OTHER_ACCOUNT = r"our\s+(?:operating|reserve|other|secondary|savings|personal|main|corporate|treasury|" + _KIN + r"(?:'s|')?)\s+(?:bank\s+)?" + _ACCOUNT
+_CHECKS = r"(?:(?:all|your|our|any|the|future)\s+){0,2}(?:checks?|cheques?|payments?|remittances?)"
+_MORE = r"(?:all|any)\s+(?:(?:future|further|upcoming|subsequent|later|other)\s+){1,2}"
+_FACTOR = r"factoring\s+(?:company|partner|agent|house)"
+_ELSEWHERE = (
+    # "Hold off on the ACH to the account you have for us, that account is being closed this week".
+    r"\b(?:the|that|our)\s+(?:bank\s+)?account\s+" + _OURS_ON_FILE + r"\b[^.\n]{0,60}?\b" + _SHUT + r"\b|"
+    # "Please do not send any payment to our old account", "hold the wire to our current account".
+    r"\b(?:hold|stop|pause|do\s+not|don't)\b[^.\n]{0,50}?\b(?:pay|payments?|transfers?|deposits?|wires?|ach|money|funds|anything)\b"
+    r"[^.\n]{0,30}?\b(?:to|into)\s+our\s+(?:old|previous|prior|current|usual|existing|regular|former)\s+(?:bank\s+)?" + _ACCOUNT + r"|"
+    # "Send this payment to our subsidiary's account instead", "has to go to our operating account this time", "please pay
+    # our sister company for this one instead".
+    r"\b(?:to|into)\s+" + _OTHER_ACCOUNT + r"[^.\n]{0,60}?\b" + _FROM_NOW + r"\b|"
+    r"\b" + _FROM_NOW + r"\b[^.\n]{0,100}?\b(?:to|into)\s+" + _OTHER_ACCOUNT + r"|"
+    r"\b(?:pay|payments?\s+to|remit\s+to)\s+our\s+" + _KIN + r"\b[^.\n]{0,60}?\b" + _FROM_NOW + r"\b|"
+    # "Send all payments to our new banking partner", "our new bank is Lumen Trust", "we have a new banking partner. The
+    # ACH form is attached". Not "our new bank holiday schedule" or "your new banking partner".
+    r"\b(?:to|into)\s+our\s+new\s+bank(?:ing\s+partner)?\b(?!\s+(?:rec\w*|holiday|feed|statement|branch\w*))|"
+    r"\bour\s+new\s+bank(?:ing\s+partner)?\s+(?:is|will\s+be)\b|"
+    r"\b(?:have|has|got|using|with)\s+a\s+new\s+bank(?:ing\s+partner)?(?=\s*(?:[.,;:!(\n]|now\b|and\b|from\b|as\s+of\b)"
+    r"[\s\S]{0,200}?\b(?:pay\w*|remit\w*|wire|ach|invoices?|routing|deposit\w*)\b)|"
+    # "Remit this and all future invoices to: ...". Not "send this and all future invoices to ap@...": that is where the
+    # invoices go, not the money.
+    r"\b(?:remit|pay|wire|transfer)\s+(?:payment\s+(?:for|of|on)\s+)?(?:this|it)\s+(?:(?:invoice|payment|bill|one)\s+)?and\s+" + _MORE +
+    r"(?:invoices?|payments?|bills?|remittances?)\s+(?:to|into)\b|"
+    r"\b(?:send|make|direct)\s+this\s+(?:payment|remittance)\s+and\s+" + _MORE + r"(?:payments?|remittances?)\s+(?:to|into)\b|"
+    r"\b(?:future|further|upcoming|subsequent)\s+(?:payments?|remittances?)\s+(?:(?:should\s+|must\s+|will\s+)?(?:now\s+)?go\s+)?(?:to|into)\b"
+    r"[^\n]{0,160}?\b(?:routing|aba|account|acct|iban|sort\s+code|swift)\b[^\n\d*]{0,15}" + _NUMBER + r"|"
+    # "Disregard the banking on the invoice", "use the bank details in the attached instead of the ones on the invoice",
+    # "wire details are attached. Please treat the earlier sheet as void". Not "treat the earlier invoice as void".
+    r"\b(?:disregard|ignore|discard|void|do\s+not\s+use|don't\s+use)\s+(?:the|our|any|all)\s+(?:(?:earlier|previous|old|prior|other)\s+)?"
+    r"(?:" + _BANK_DETAILS + r"|banking)\s+(?:(?:(?:that|which)\s+)?(?:is|are|was|were)\s+)?(?:(?:printed|shown|listed|given|stated)\s+)?"
+    r"(?:(?:on|in|at)\s+(?:the|our|that|this|your|any|last)\s+(?:\w+\s+){0,2}?(?:invoices?|bills?|statements?|pdf|sheet|letter|footer|foot|"
+    r"bottom|form|contract|quote)\b|(?:that\s+)?(?:we|i)\s+(?:sent|gave)\b|you\s+have\b)|"
+    r"\b(?:use|follow)\b[^.\n]{0,20}?\b" + _BANK_DETAILS + r"\b[^.\n]{0,60}?\b(?:instead\s+of|rather\s+than|and\s+not)\s+(?:the\s+)?"
+    r"(?:ones?|those|account)\b|"
+    r"\b(?:wire|wiring|ach|bank(?:ing)?|remittance|payment)\s+(?:details|instructions|information|info|form|sheet)\b[\s\S]{0,200}?"
+    r"(?:\b(?:treat|consider)\s+(?:the|our|any|all)\s+(?:earlier|previous|old|prior|last)\s+(?:(?:wire|bank|ach|payment|remittance)\s+)?"
+    r"(?:sheet|form|letter|instructions|details|page|ones?)\s+(?:as\s+)?(?:void|cancell?ed|null|superseded|obsolete)\b|"
+    r"\bvoid\s+the\s+(?:earlier|previous|old|prior)\s+(?:sheet|form|letter|instructions|details|page|ones?)\b)|"
+    r"\b" + _BANK_DETAILS + r"[^.\n]{0,40}?\b(?:replaces?|supersedes?)\s+(?:the\s+ones?|those|(?:the|our|all|any)\s+(?:earlier|previous|old|prior))\b|"
+    # "Our mailing address for checks has changed", "send the check to our new address". Not a new office, or where to
+    # ship: "our new address" on its own is no place to pay.
+    r"\b(?:our|the)\s+(?:(?:mailing|postal|remit\w*)\s+)?address\s+for\s+" + _CHECKS + r"\s+(?:" + _HAS_CHANGED + r"|is\s+(?:now|changing|different))\b|"
+    r"\b(?:send|mail|post|remit|make|address)\b[^.\n]{0,40}?\b(?:checks?|cheques?|payments?|remittances?)\b[^.\n]{0,40}?\bto\s+(?:our|this)\s+new\s+"
+    r"(?:(?:mailing|postal)\s+)?(?:address|p\.?\s?o\.?\s+box)\b|"
+    r"(?<!your )\bnew\s+(?:(?:mailing|postal)\s+)?address\s+for\s+" + _CHECKS + r"\b|"
+    # "Our factoring company has changed", "payments should go to Apex Factors from now on". Not "payments should now go
+    # to Jamie for approval".
+    r"\b(?:our\s+factor|(?:our|the|their)\s+" + _FACTOR + r")\s+(?:" + _HAS_CHANGED + r"|is\s+changing)\b|"
+    r"\b(?:a|our)\s+new\s+" + _FACTOR + r"\b|"
+    r"\bpayments?\b[^.\n]{0,40}?\b(?:should|must|will|need\s+to|are\s+to)\s+(?:now\s+go\s+to\b(?![^.\n]{0,60}\bfor\s+(?:approval|review|sign))|"
+    r"go\s+to\b(?![^.\n]{0,60}\bfor\s+(?:approval|review|sign))[^.\n]{0,60}?\b" + _FROM_NOW + r"\b)|"
+    r"\b(?:make|send|direct)\b[^.\n]{0,30}?\bpayments?\s+to\b[^.\n]{0,60}?\binstead\s+of\s+(?:to\s+)?us\b"
+)
+
 # Someone's own pay sent to another account: the payroll version of the same fraud. "My" only: "your direct deposit
 # information has been updated" and "employees who want to change their direct deposit" are payroll's own notices, and
 # "the direct deposit schedule" is no account.
@@ -323,7 +391,15 @@ _PAYROLL = (
     r"\bmy\s+(?:payroll\s+)?" + _DEPOSIT + r"\s+" + _DEPOSIT_DETAILS + r"\s+" + _HAS_CHANGED + r"\b|"
     # "Please change the account my paycheck goes to", "can you update where my salary is paid".
     r"\b" + _CHANGE_IT + r"\s+(?:(?:the|my)\s+)?(?:(?:bank\s+)?(?:account|bank)\s+(?:(?:that|which|where)\s+)?|where\s+)"
-    r"my\s+(?:pay|salary|wages?|pay\s?(?:checks?|cheques?)|payroll|" + _DEPOSIT + r")\s+(?:goes|is|gets|should)\b"
+    r"my\s+(?:pay|salary|wages?|pay\s?(?:checks?|cheques?)|payroll|" + _DEPOSIT + r")\s+(?:goes|is|gets|should)\b|"
+    # "I just got a new bank and need my pay to go there", "can my paycheck go to the new account", "stop my direct deposit
+    # to the Chase account and send it to the attached one".
+    r"\bmy\s+(?:pay|salary|wages|pay\s?(?:checks?|cheques?)|" + _DEPOSIT + r")\b[^.\n]{0,40}?(?:"
+    r"\b(?:go|goes|going|sent|deposited|paid|put)\s+(?:in(?:to)?\s+)?there\b|"
+    r"\b(?:to|into)\b[^.\n]{0,40}?\b(?:(?:a|the|my)\s+(?:new|different|other|attached)\s+(?:bank|account|one)|another\s+account|the\s+account\s+"
+    r"(?:on|in|below))\b)|"
+    # "I closed my old bank account. Where should I send the new one for payroll?"
+    r"\bmy\s+(?:old|previous|current)\s+bank\s+account\b[^\n]{0,100}?\bpayroll\b"
 )
 
 # Every phrasing starts a word, so the leading "\b(?=[a-z])" lets the many alternatives be tried only there:
@@ -422,7 +498,7 @@ PAYMENT_CHANGE_RE = re.compile(
     r"\b(?:dados|conta|informacoes)\s+bancari[oa]s?\s+(?:(?:foram|foi)\s+)?"
     r"(?:alterad[oa]s?|atualizad[oa]s?|modificad[oa]s?|mudaram|mudou)\b|"
     r"\bnov[oa]s?\s+(?:dados|conta|informacoes)\s+bancari[oa]s?\b|"
-    r"\b(?:alteracao|mudanca|troca)\s+(?:de|dos|nos|da)\s+(?:dados|conta)\s+bancari|" + _REDIRECT + r"|" + _PAYROLL + r")",
+    r"\b(?:alteracao|mudanca|troca)\s+(?:de|dos|nos|da)\s+(?:dados|conta)\s+bancari|" + _REDIRECT + r"|" + _ELSEWHERE + r"|" + _PAYROLL + r")",
     re.IGNORECASE,
 )
 
@@ -461,7 +537,7 @@ _PAY_THERE_RE = re.compile(
 
 
 @lru_cache(maxsize=8)
-def _pays_there(text: str) -> bool:
+def pays_there(text: str) -> bool:
     """Whether the text asks for money, gives an account number or promises details. One check asks several times."""
     return bool(_PAY_THERE_RE.search(text))
 
@@ -471,12 +547,28 @@ def account_only_opened(text: str, match: re.Match[str]) -> bool:
     entity"), with nothing to pay and no account number. From someone the user hears from that is news, not a request;
     from a stranger it is how a diverted payment starts."""
     before = text[max(0, match.start() - 20) : match.start()]
-    return bool(_NEW_ACCOUNT_RE.fullmatch(match.group(0)) and _OPENED_BEFORE_RE.search(before)) and not _pays_there(text)
+    return bool(_NEW_ACCOUNT_RE.fullmatch(match.group(0)) and _OPENED_BEFORE_RE.search(before)) and not pays_there(text)
+
+
+# "Do you have a new bank account?", "whether you now have new bank details": a customer asks about the reader's own
+# account. Not "do you have our new bank details?", nor "you have the new bank account details we sent": the sender's.
+_ASKED_OF_YOU_RE = re.compile(
+    r"\b(?:do|did|have|are|whether|if)\s+you\s+(?:(?:now|just|recently|actually|also|guys)\s+){0,2}"
+    r"(?:have|got|open(?:ed)?|us(?:e|ing)|set\s+up|(?:switch|mov|chang)(?:ed?|ing)?\s+to)\s+(?:now\s+|got\s+|any\s+){0,2}$",
+    re.IGNORECASE,
+)
+_WRITERS_OWN_RE = re.compile(r"\b(?:our|my)\b", re.IGNORECASE)
+
+
+def _asked_of_you(text: str, match: re.Match[str]) -> bool:
+    before = text[max(0, match.start() - 60) : match.start()]
+    return bool(_ASKED_OF_YOU_RE.search(before)) and not _WRITERS_OWN_RE.search(match.group(0))
 
 
 class _BankChangePattern:
-    """``PAYMENT_CHANGE_RE``: the bank-change wording, less a change the sentence says is not happening and a new
-    account someone only plans to open ("we need to open a new bank account for the Dayton entity").
+    """``PAYMENT_CHANGE_RE``: the bank-change wording, less a change the sentence says is not happening, a new account
+    someone only plans to open ("we need to open a new bank account for the Dayton entity") and a customer's question
+    whether the reader has one ("do you have a new bank account?").
 
     It is used like a compiled pattern (``search``, ``finditer``, ``pattern``).
     """
@@ -488,10 +580,10 @@ class _BankChangePattern:
 
     def finditer(self, text: str):
         for match in self.compiled.finditer(text):
-            if _negated(text, match.start()):
+            if _negated(text, match.start()) or _asked_of_you(text, match):
                 continue
             planned = _PLANNED_BEFORE_RE.search(text[max(0, match.start() - 20) : match.start()])
-            if planned and _NEW_ACCOUNT_RE.fullmatch(match.group(0)) and not _pays_there(text):
+            if planned and _NEW_ACCOUNT_RE.fullmatch(match.group(0)) and not pays_there(text):
                 continue
             yield match
 
