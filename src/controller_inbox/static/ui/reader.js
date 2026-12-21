@@ -343,7 +343,7 @@ function coding(d, ctx) {
             )
           )
         )
-      : h("p", { class: "muted" }, c.codebook_size ? `None of your ${c.codebook_size} cost codes is written on this invoice, and no description matches it.` : "Your cost code workbook is empty. Fill it in from the classic AP coding page."),
+      : h("p", { class: "muted" }, c.codebook_size ? `None of your ${c.codebook_size} cost codes is written on this invoice, and no description matches what was bought.` : "Your cost code workbook is empty. Fill it in from the classic AP coding page."),
     c.others && c.others.length && c.status !== "confirmed" ? h("p", { class: "small" }, "Also possible: ", c.others.map((item, i) => [i ? ", " : "", h("code", { class: "cost-code" }, item.code), ` ${item.description || ""}`])) : null,
     c.unlisted && c.unlisted.length ? h("p", { class: "note" }, "On the invoice but not in your workbook: ", c.unlisted.join(", ")) : null,
     h(

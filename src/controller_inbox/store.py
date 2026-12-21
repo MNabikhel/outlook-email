@@ -1653,21 +1653,38 @@ class Store:
         signature: str = "",
         decided_at: str = "",
     ) -> None:
+        self.save_cost_codings([
+            dict(email_id=email_id, status=status, codes=codes, others=others, unlisted=unlisted, signature=signature, decided_at=decided_at)
+        ])
+
+    def save_cost_codings(self, codings: list[dict]) -> None:
+        """Several at once (``save_cost_coding``'s fields). A suggestion never replaces codes that are confirmed, also
+        not ones confirmed while it was worked out; an email deleted meanwhile gets none."""
+        if not codings:
+            return
         with self.connect() as conn:
-            conn.execute(
+            conn.executemany(
                 """
                 INSERT INTO cost_codings(email_id, status, codes, others, unlisted, signature, decided_at, checked_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM emails WHERE id = ?)
                 ON CONFLICT(email_id) DO UPDATE SET status=excluded.status, codes=excluded.codes,
                     others=excluded.others, unlisted=excluded.unlisted, signature=excluded.signature,
                     decided_at=excluded.decided_at, checked_at=excluded.checked_at
+                WHERE cost_codings.status != 'confirmed' OR excluded.status = 'confirmed'
                 """,
-                (email_id, status, _dumps(codes), _dumps(others or []), _dumps(unlisted or []), signature, decided_at, _now()),
+                [
+                    (
+                        row["email_id"], row["status"], _dumps(row["codes"]), _dumps(row.get("others") or []), _dumps(row.get("unlisted") or []),
+                        row.get("signature") or "", row.get("decided_at") or "", _now(), row["email_id"],
+                    )
+                    for row in codings
+                ],
             )
 
-    def delete_cost_coding(self, email_id: str) -> None:
+    def delete_cost_coding(self, email_id: str, *, unconfirmed: bool = False) -> None:
+        """``unconfirmed``: only while its codes aren't confirmed."""
         with self.connect() as conn:
-            conn.execute("DELETE FROM cost_codings WHERE email_id = ?", (email_id,))
+            conn.execute("DELETE FROM cost_codings WHERE email_id = ?" + (" AND status != 'confirmed'" if unconfirmed else ""), (email_id,))
 
     def cost_codings(self, *, status: str | None = None, q: str | None = None, limit: int = 300, offset: int = 0) -> list[dict[str, Any]]:
         """AP invoices with their coding, newest first, joined with what the page shows of the email: up to ``limit``
@@ -1725,20 +1742,18 @@ class Store:
         counts["all"] = counts["review"] + counts["confirmed"]
         return counts
 
-    def last_confirmed_codes(self, sender_email: str, *, exclude: str = "") -> list[dict]:
-        """The codes most recently confirmed for another invoice from this sender."""
-        if not sender_email:
-            return []
+    def confirmed_codes(self, sender_email: str, *, limit: int = 60) -> list[tuple[str, list[dict]]]:
+        """The codes confirmed for the invoices from this address, by email, the last confirmed first."""
         with self.connect() as conn:
-            row = conn.execute(
+            rows = conn.execute(
                 """
-                SELECT c.codes FROM cost_codings c JOIN emails e ON e.id = c.email_id
-                WHERE c.status = 'confirmed' AND lower(e.sender_email) = ? AND c.email_id != ?
-                ORDER BY c.decided_at DESC LIMIT 1
+                SELECT c.email_id, c.codes FROM cost_codings c JOIN emails e ON e.id = c.email_id
+                WHERE c.status = 'confirmed' AND lower(e.sender_email) = ?
+                ORDER BY c.decided_at DESC LIMIT ?
                 """,
-                (sender_email.lower(), exclude),
-            ).fetchone()
-        return _loads(row["codes"], []) if row else []
+                (sender_email.lower(), limit),
+            ).fetchall()
+        return [(row["email_id"], _loads(row["codes"], [])) for row in rows]
 
     def attachment_type_counts(self) -> dict[str, int]:
         with self.connect() as conn:
