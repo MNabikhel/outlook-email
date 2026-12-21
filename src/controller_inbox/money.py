@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 from decimal import Decimal, InvalidOperation
 
-_CURRENCY = r"(?:US\$|[$€£]|USD|EUR|GBP|CAD)"
+_CURRENCY = r"(?:(?:US|CA?|MX|AU?|NZ)\$|[$€£]|USD|EUR|GBP|CAD|CDN|MXN|AUD|NZD|CHF)"
 # A minus: the hyphen, or the minus sign a spreadsheet or a PDF prints (U+2212).
 _MINUS = "-\N{MINUS SIGN}"
 _SIGNS = r"\-\u2212"
@@ -27,7 +27,9 @@ _SHAPE = re.compile(
 _GROUPED = re.compile(r"\d{1,3}(?:([.,])\d{3})+(?:(?!\1)[.,](\d+))?")
 _PLAIN = re.compile(r"\d*(?:[.,](\d+))?")
 # Currencies printed with a decimal point: there "3.459" is three and a bit, not three thousand.
-_POINT_CURRENCY = re.compile(r"(?i)\$|USD|CAD|£|GBP")
+_POINT_CURRENCY = re.compile(r"(?i)\$|USD|CAD|CDN|MXN|AUD|NZD|CHF|£|GBP")
+# Thousands apart by a space, as in France and the Nordics: "3 480,00". Only with its cents, so "2 500 pcs" isn't one.
+_SPACED = re.compile(r"(?<![\d.,])\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?=,\d{2}(?!\d))")
 
 
 def parse_amount(text: str | None, *, decimal: str | None = None) -> Decimal | None:
@@ -35,7 +37,8 @@ def parse_amount(text: str | None, *, decimal: str | None = None) -> Decimal | N
 
     ``decimal`` is the decimal mark when the caller knows it ("." for figures read as US style): the other mark
     then only groups the figures, wherever it stands ("1,23,456" is 123456), and "1.234" is one and a bit."""
-    shape = _SHAPE.match(text or "")
+    text = _SPACED.sub(lambda spaced: re.sub(r"\s", "", spaced.group(0)), text or "")
+    shape = _SHAPE.match(text)
     if not shape:
         return None
     lead, figure, tail = shape.group("lead"), shape.group("figure"), shape.group("tail")
@@ -69,7 +72,7 @@ def _decimals_only(figure: str, grouped: re.Match, marks: str) -> bool:
 
 
 # How an amount in a currency other than US dollars is written: "€1,200.00", "CA$1,200.00".
-SYMBOLS = {"EUR": "€", "GBP": "£", "CAD": "CA$"}
+SYMBOLS = {"EUR": "€", "GBP": "£", "CAD": "CA$", "MXN": "MX$", "AUD": "A$", "NZD": "NZ$", "CHF": "CHF "}
 
 
 def symbol_for(currency: str) -> str:

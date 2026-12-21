@@ -49,16 +49,18 @@ def ingest_folder(
 
     ``report`` (when given) is filled with ``read``, ``already_read`` (same mail
     dropped again; only files it brings that aren't stored yet are added), ``failed`` rows, and ``waiting``
-    (names of files left for a later run: still being copied in, or waiting for their message).
+    (names of files left for a later run: still being copied in, or waiting for their message), which ``left``
+    says in words for the pages (``left_said``).
     A file that cannot be read moves to ``inbox/failed`` with a note, so it is
     not retried on every run.
     """
     settings.ensure_data_dir()
     report = report if report is not None else {}
-    report.update({"read": 0, "already_read": 0, "failed": [], "waiting": []})
+    report.update({"read": 0, "already_read": 0, "failed": [], "waiting": [], "left": ""})
     records = []
     seen: set[str] = set()
     batches = collect_batches(settings, report["waiting"])
+    alone = list(report["waiting"])  # waiting for their message; what is added below is still in use
     busy = _still_copying([file for path, sidecars in batches for file in (path, *sidecars)])
     sample_checked = False
     for index, (path, sidecars) in enumerate(batches, start=1):
@@ -121,11 +123,37 @@ def ingest_folder(
             report["read"] += 1
         else:
             report["already_read"] += 1
+    report["left"] = left_said(alone, report["waiting"][len(alone):])
     if records:
         stamp = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat()
         # Not ``last_sync_at``: that is the Graph cursor, and a folder import must not move it.
         store.set_state("last_folder_ingest", stamp)
     return records
+
+
+def left_said(alone: list[str], in_use: list[str]) -> str:
+    """The files a run left where they are, and what becomes of them: those waiting for their message, and those
+    another program still has open or is still copying."""
+    said = []
+    if alone:
+        one = len(alone) == 1
+        said.append(
+            f"{_named_few(alone)} {'is' if one else 'are'} waiting for {'its' if one else 'their'} message: name "
+            f"{'its' if one else 'their'} folder exactly like the message, or leave {'it' if one else 'them'} there and "
+            f"{'it is' if one else 'they are'} read without it after a day."
+        )
+    if in_use:
+        one = len(in_use) == 1
+        said.append(f"{_named_few(in_use)} {'is' if one else 'are'} still being copied or open in another program, and {'is' if one else 'are'} read next time.")
+    return " ".join(said)
+
+
+def _named_few(names: list[str], most: int = 3) -> str:
+    """ "a.pdf", "a.pdf and b.pdf", "a.pdf, b.pdf, c.pdf and 4 more"."""
+    shown = names[:most]
+    rest = [f"{len(names) - most} more"] if len(names) > most else []
+    parts = shown + rest
+    return parts[0] if len(parts) == 1 else f"{', '.join(parts[:-1])} and {parts[-1]}"
 
 
 def restore_sample(store: Store, settings: Settings, report: dict, now: datetime | None) -> bool:
@@ -158,6 +186,9 @@ def _read_batch(path: Path, sidecars: list[Path]) -> RawMessage:
 
 SETTLE_SECONDS = 2.0
 SETTLE_PROBE_SECONDS = 0.25
+# A program can make a file first and write it a while later: one this new with nothing in it yet is left for the next
+# run, not reported as empty.
+EMPTY_WAIT_SECONDS = 60.0
 
 
 def _still_copying(paths: list[Path]) -> set[Path]:
@@ -166,6 +197,7 @@ def _still_copying(paths: list[Path]) -> set[Path]:
     One short pause covers every fresh file at once; a file that has finished copying is read now.
     """
     fresh: dict[Path, tuple[int, int]] = {}
+    busy: set[Path] = set()
     now = time.time()
     for path in paths:
         try:
@@ -174,10 +206,11 @@ def _still_copying(paths: list[Path]) -> set[Path]:
             continue
         if now - stat.st_mtime < SETTLE_SECONDS:
             fresh[path] = (stat.st_size, stat.st_mtime_ns)
+        elif not stat.st_size and now - stat.st_mtime < EMPTY_WAIT_SECONDS:
+            busy.add(path)
     if not fresh:
-        return set()
+        return busy
     time.sleep(SETTLE_PROBE_SECONDS)
-    busy: set[Path] = set()
     for path, before in fresh.items():
         try:
             stat = path.stat()
@@ -186,7 +219,7 @@ def _still_copying(paths: list[Path]) -> set[Path]:
         except OSError:
             busy.add(path)
             continue
-        if (stat.st_size, stat.st_mtime_ns) != before:
+        if (stat.st_size, stat.st_mtime_ns) != before or not stat.st_size:
             busy.add(path)
     return busy
 
@@ -283,8 +316,13 @@ def _parse_message(path: Path) -> RawMessage:
     return parse_msg(path)
 
 
+EMPTY_FILE = "This file is empty: nothing was saved in it. Save it again and drop the new copy in."
+
+
 def _parse_eml(path: Path) -> RawMessage:
     data = path.read_bytes()
+    if not data.strip():
+        raise ValueError(EMPTY_FILE)
     parsed = BytesParser(policy=policy.default).parsebytes(data)
     subject = _header(parsed, "subject")
     sender_name, sender_email = _split_address(_address_header(parsed, "from"))
@@ -742,6 +780,8 @@ def _forward_text(subject, sender, date, filenames: list[str], body: str) -> str
 
 def _standalone(path: Path) -> RawMessage:
     data = path.read_bytes()
+    if not data:
+        raise ValueError(EMPTY_FILE)
     received = datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc)
     attachment = _file_attachment(path)
     subject = path.stem

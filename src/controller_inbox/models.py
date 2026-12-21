@@ -19,6 +19,7 @@ class DocumentType(str, Enum):
     PURCHASE_ORDER = "purchase_order"
     PACKING_SLIP = "packing_slip"
     REMITTANCE_ADVICE = "remittance_advice"
+    VENDOR_STATEMENT = "vendor_statement"
     BANK_STATEMENT = "bank_statement"
     BANK_RECONCILIATION = "bank_reconciliation"
     WIRE_ACH_REQUEST = "wire_ach_request"
@@ -65,6 +66,7 @@ DOCUMENT_LABELS = {
     DocumentType.PURCHASE_ORDER: "Purchase order",
     DocumentType.PACKING_SLIP: "Packing slip",
     DocumentType.REMITTANCE_ADVICE: "Remittance / cash application",
+    DocumentType.VENDOR_STATEMENT: "Vendor statement",
     DocumentType.BANK_STATEMENT: "Bank statement",
     DocumentType.BANK_RECONCILIATION: "Bank reconciliation",
     DocumentType.WIRE_ACH_REQUEST: "Wire / ACH request",
@@ -118,6 +120,14 @@ class ExtractedFields:
     invoice_numbers: list[str] = field(default_factory=list)
     po_numbers: list[str] = field(default_factory=list)
     amounts: list[float] = field(default_factory=list)
+    # What it asks to be paid, where it says so ("Balance due $6,000.00"); None when no figure is labelled so.
+    payable: float | None = None
+    # ``payable`` as its invoice file prints it (``pipeline._email_fields``), which counts over what the email says.
+    payable_in_file: bool = False
+    # Figures it names as something else ("Credit limit", "Previous balance", "Payment received"): never what is owed.
+    not_owed: list[float] = field(default_factory=list)
+    # The credit memo's own number, when that is what it is; "" for anything else.
+    credit_number: str = ""
     due_dates: list[str] = field(default_factory=list)
     vendor_candidates: list[str] = field(default_factory=list)
     account_last4: list[str] = field(default_factory=list)
@@ -164,7 +174,9 @@ class ExtractedFields:
                 return float(taught)
             except ValueError:
                 pass
-        return max(self.amounts) if self.amounts else None
+        if self.payable is not None:
+            return self.payable
+        return max([amount for amount in self.amounts if amount not in self.not_owed] or self.amounts, default=None)
 
     @property
     def primary_invoice(self) -> str | None:
@@ -185,10 +197,22 @@ class ExtractedFields:
                     out.append(item)
             return out
 
+        # The invoice file's figure over the email's; the larger of two files'.
+        asked = [side for side in (self, other) if side.payable is not None]
+        asked = [side for side in asked if side.payable_in_file] or asked
+        payable = max((side.payable for side in asked), default=None)
         return ExtractedFields(
             invoice_numbers=uniq(self.invoice_numbers + other.invoice_numbers),
             po_numbers=uniq(self.po_numbers + other.po_numbers),
             amounts=uniq(self.amounts + other.amounts),
+            payable=payable,
+            payable_in_file=self.payable_in_file or other.payable_in_file,
+            not_owed=[
+                amount
+                for amount in uniq(self.not_owed + other.not_owed)
+                if all(amount in side.not_owed or amount not in side.amounts for side in (self, other))
+            ],
+            credit_number=self.credit_number or other.credit_number,
             due_dates=uniq(self.due_dates + other.due_dates),
             vendor_candidates=uniq(self.vendor_candidates + other.vendor_candidates),
             account_last4=uniq(self.account_last4 + other.account_last4),

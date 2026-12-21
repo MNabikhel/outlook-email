@@ -414,7 +414,7 @@ Each day is stored in SQLite (browse it under **Past digests**, or `digest --his
 
 Everyday: reply needed, approval request, meeting / calendar, FYI, newsletter, automated notification, other.
 
-Finance: AP invoice, credit memo, purchase order, packing slip, remittance / cash app, bank statement, bank rec, wire/ACH request, **payment-instruction change**, payroll, expense report, tax document, contract, insurance, audit / PBC, close workpaper, spreadsheet, scanned image, mixed.
+Finance: AP invoice, credit memo, vendor statement, purchase order, packing slip, remittance / cash app, bank statement, bank rec, wire/ACH request, **payment-instruction change**, payroll, expense report, tax document, contract, insurance, audit / PBC, close workpaper, spreadsheet, scanned image, mixed.
 
 Importance is a 0–100 score, not a single keyword: a $400 newsletter stays low; a $12,850 invoice due in two days does not.
 

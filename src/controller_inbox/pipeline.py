@@ -119,13 +119,12 @@ def process_message(
     for att in kept:
         att_records.append(att)
         att_classifications.append(_classify_file(raw, att.filename, att.content_type, att.extracted_text))
-        merged_fields = merged_fields.merged_with(_email_fields(att, att_classifications[-1].document_type))
     for raw_att in attachments_raw:
         record, classified = _file_record(raw, raw_att, anchor)
         _read_as_taught(store, raw.sender_email, record, anchor)
         att_records.append(record)
         att_classifications.append(classified)
-        merged_fields = merged_fields.merged_with(_email_fields(record, classified.document_type))
+    merged_fields = merged_files(merged_fields, [(att, c.document_type) for att, c in zip(att_records, att_classifications)])
 
     body_text = clean.body_text
     verdicts = [flag for flag in (existing.flags if existing else []) if flag in VERDICT_FLAGS]
@@ -367,7 +366,26 @@ def _email_fields(att: AttachmentRecord, document_type: DocumentType) -> Extract
     fields = att.extracted_fields
     listing = document_type in {DocumentType.SPREADSHEET, DocumentType.OTHER} or len(set(fields.invoice_numbers)) > 1
     if listing and is_data_file(att.filename, att.content_type):
-        return replace(fields, invoice_numbers=[])
+        fields = replace(fields, invoice_numbers=[])
+    if document_type == DocumentType.VENDOR_STATEMENT:
+        return replace(fields, due_dates=[])  # those of the invoices on it: the statement itself has none
+    if fields.payable is None:
+        return fields
+    if document_type in {DocumentType.AP_INVOICE, DocumentType.CREDIT_MEMO}:
+        return replace(fields, payable_in_file=True)
+    return replace(fields, payable=None)  # the total of a purchase order or a report is no amount to pay
+
+
+def merged_files(fields: ExtractedFields, files: list[tuple[AttachmentRecord, DocumentType]]) -> ExtractedFields:
+    """An email's fields: what its own text says (``fields``) and what each file adds, with the number it goes by
+    first. A credit memo goes by its own number, unless it came with an invoice."""
+    for att, document_type in files:
+        fields = fields.merged_with(_email_fields(att, document_type))
+    credit = fields.credit_number
+    if credit and credit in fields.invoice_numbers:
+        others = [number for number in fields.invoice_numbers if number != credit]
+        invoice = any(document_type == DocumentType.AP_INVOICE for _att, document_type in files)
+        fields.invoice_numbers = [*others, credit] if invoice else [credit, *others]
     return fields
 
 
@@ -411,11 +429,9 @@ def _add_files(
     with store.transaction() as conn:
         email = store.get_email(email.id, conn=conn) or email
         held = {att.id for att in email.attachments}
-        for record in records:
-            if record.id in held:
-                continue
-            email.attachments.append(record)
-            email.extracted = email.extracted.merged_with(_email_fields(record, record.document_type))
+        added = [record for record in records if record.id not in held]
+        email.attachments.extend(added)
+        email.extracted = merged_files(email.extracted, [(record, record.document_type) for record in added])
         email.has_attachments = True
         email.flags = [flag for flag in email.flags if flag != "missing_attachment"]
         store.upsert_email(email, conn=conn)
@@ -631,6 +647,7 @@ def _classify(
         finance=is_finance(settings, store),
         fraud=fraud,
         invitation=invitation,
+        colleague=_colleague(me),
     )
     learned = match_correction(store, sender_email=sender_email, subject=subject, email_id=email_id)
     if learned and trusted_since(store, learned, sender_email=sender_email):
@@ -652,6 +669,14 @@ def _replying(record) -> bool:
     """A reply or forward: it answers another email, or says so in its subject."""
     info = getattr(record, "threading", None) or {}
     return bool(info.get("in_reply_to") or info.get("references")) or bool(_REPLY_SUBJECT.match(getattr(record, "subject", "") or ""))
+
+
+def _colleague(record) -> bool:
+    """Whether the sender is at the company the email was sent to: a colleague of the person reading it."""
+    domain = domain_of(getattr(record, "sender_email", "") or "")
+    if not domain or domain in FREEMAIL:
+        return False
+    return any(domain_of(address) == domain for address in (getattr(record, "threading", None) or {}).get("to") or [])
 
 
 def _talk(record) -> bool:

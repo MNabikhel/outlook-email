@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 
 from controller_inbox.classify import own_words
 from controller_inbox.clock import aware_utc, parse_stamp
-from controller_inbox.extract import YEAR_AFTER_DAY, parse_due_date
+from controller_inbox.extract import asked_by
 from controller_inbox.models import (
     ActionItem,
     ActionStatus,
@@ -142,11 +142,19 @@ def extract_actions(
         add(title, f"Vendor invoice ready for AP. Due {due or 'unspecified'}.", due, _due_priority(due, as_of, importance), "invoice")
     elif category == DocumentType.CREDIT_MEMO:
         add(
-            _named("Enter", "credit memo", invoice, subject),
+            _named("Enter", "credit memo", fields.credit_number or (f"for invoice {invoice}" if invoice else None), subject),
             "Apply the credit against the vendor account.",
             due,
             importance,
             "credit_memo",
+        )
+    elif category == DocumentType.VENDOR_STATEMENT:
+        add(
+            _named("Check", "vendor statement", None, subject),
+            "Compare it with AP: invoices that never arrived, amounts that differ, and what is past due.",
+            None,
+            importance if importance != Importance.LOW else Importance.MEDIUM,
+            "vendor_statement",
         )
     elif category == DocumentType.BANK_STATEMENT:
         add(
@@ -194,14 +202,7 @@ def extract_actions(
             if "bank_change_caution" in flags and PAYING_RE.search(sentence):
                 # "Process the wire today" waits for the phone call above; the payment is its own task after it.
                 continue
-            sent_due = None
-            due_match = re.search(
-                r"\b(?:by|before|due(?:\s+on)?)\s+([A-Za-z]{3,9}\.?\s+\d{1,2},?\s+" + YEAR_AFTER_DAY + r"|\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}-\d{2}-\d{2}|EOD|COB|today|tomorrow|Monday|Tuesday|Wednesday|Thursday|Friday)",
-                sentence,
-                re.I,
-            )
-            if due_match:
-                sent_due = parse_due_date(due_match.group(1), as_of=received_on or as_of)
+            sent_due = asked_by(sentence, as_of=received_on or as_of)
             add(
                 _title_from_sentence(sentence),
                 sentence.strip(),

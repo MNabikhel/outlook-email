@@ -1366,27 +1366,34 @@ class Store:
                                                 '$.invoice_numbers') n
                         WHERE invoice_key(n.value) = ?
                     )
+                    -- A credit memo holds a repeat of its own number only, and a vendor's statement of none it lists.
+                    AND NOT (COALESCE(e.category, '') = 'vendor_statement')
+                    AND NOT (COALESCE(e.category, '') = 'credit_memo' AND COALESCE(invoice_key(json_extract(
+                        CASE WHEN json_valid(e.extracted) THEN e.extracted ELSE '{}' END, '$.credit_number')), '') != ?)
                     -- Mail that is no invoice and lists several (a vendor's statement, a remittance) holds no repeat of one.
-                    AND NOT (COALESCE(e.category, '') != 'ap_invoice' AND json_array_length(
+                    AND NOT (COALESCE(e.category, '') NOT IN ('ap_invoice', 'credit_memo') AND json_array_length(
                         CASE WHEN json_valid(e.extracted) THEN e.extracted ELSE '{}' END, '$.invoice_numbers') > 1))
                     OR EXISTS (
                         SELECT 1 FROM attachments a,
                             json_each(CASE WHEN json_valid(a.extracted_fields) THEN a.extracted_fields ELSE '{}' END,
                                       '$.invoice_numbers') n
                         WHERE a.email_id = e.id AND invoice_key(n.value) = ?
+                          AND NOT (COALESCE(a.document_type, '') = 'vendor_statement')
+                          AND NOT (COALESCE(a.document_type, '') = 'credit_memo' AND COALESCE(invoice_key(json_extract(
+                              a.extracted_fields, '$.credit_number')), '') != ?)
                           -- A workbook or CSV that is no invoice of its own, or lists several, holds no repeat of one;
                           -- nor does any other file listing several that is no invoice (a statement or remittance PDF).
                           AND NOT ((COALESCE(a.document_type, '') IN ('spreadsheet', 'other')
                                     OR json_array_length(a.extracted_fields, '$.invoice_numbers') > 1) AND (
                             lower(a.filename) LIKE '%.xlsx' OR lower(a.filename) LIKE '%.xlsm' OR lower(a.filename) LIKE '%.xls'
                             OR lower(a.filename) LIKE '%.csv' OR lower(a.filename) LIKE '%.tsv'))
-                          AND NOT (COALESCE(a.document_type, '') != 'ap_invoice'
+                          AND NOT (COALESCE(a.document_type, '') NOT IN ('ap_invoice', 'credit_memo')
                                    AND json_array_length(a.extracted_fields, '$.invoice_numbers') > 1)
                     )
                   )
                 """,
                 # Only an invoice number counts: the same digits as a PO number or an account ending are not a repeat.
-                (exclude_email_id, _invoice_key(invoice_number), _invoice_key(invoice_number)),
+                (exclude_email_id, *[_invoice_key(invoice_number)] * 4),
             ).fetchall()
         return [row["id"] for row in rows]
 

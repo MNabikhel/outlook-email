@@ -56,6 +56,7 @@ ACTION_CATEGORIES = {
     DocumentType.EXPENSE_REPORT,
     DocumentType.PAYROLL,
     DocumentType.REMITTANCE_ADVICE,
+    DocumentType.VENDOR_STATEMENT,
     DocumentType.PAYMENT_INSTRUCTION_CHANGE,
 }
 

@@ -143,13 +143,13 @@ SENDER = "billing@keystonepaper.com"
 
 
 def _invoice(ref: str, balance: str, pay_by: str, credit: str = "$10,000.00") -> bytes:
-    """Keystone Paper's invoice: its own labels ("Ref #", "Balance payable", "Pay by"), which the scripts don't know,
-    and a credit limit larger than the total."""
+    """Keystone Paper's invoice: its own labels ("Ref #", "Balance to settle", "Settle before"), which the scripts don't know,
+    and an account ceiling larger than the total."""
     items = [Text(54, 740, "Keystone Paper Co", size=17, bold=True), Text(54, 722, "12 Mill Road, Albany NY", size=9.5)]
-    for i, (label, value) in enumerate([("Ref #", ref), ("Pay by", pay_by), ("Credit limit", credit)]):
+    for i, (label, value) in enumerate([("Ref #", ref), ("Settle before", pay_by), ("Account ceiling", credit)]):
         items += [Text(380, 700 - 16 * i, label, size=10, bold=True), Text(558, 700 - 16 * i, value, size=10, right=True)]
     items += [Text(54, 600, "Copy paper, 40 cases", size=10), Text(558, 600, balance, size=10, right=True)]
-    items += [Text(380, 560, "Balance payable", size=10, bold=True), Text(558, 560, balance, size=10, bold=True, right=True)]
+    items += [Text(380, 560, "Balance to settle", size=10, bold=True), Text(558, 560, balance, size=10, bold=True, right=True)]
     return build_pdf([items])
 
 
@@ -232,7 +232,7 @@ def test_teaching_fields_fixes_this_email_and_reads_the_vendors_next_invoice(cli
     assert stored.extracted.primary_invoice == "KP-55120"
     assert stored.extracted.primary_amount == 2118.40
     assert stored.extracted.primary_due == "2026-11-15"
-    assert stored.extracted.taught["total"] == {"value": "2118.4", "by": "you", "label": "Balance payable"}
+    assert stored.extracted.taught["total"] == {"value": "2118.4", "by": "you", "label": "Balance to settle"}
     # The email page marks them.
     fields = client.get(f"/api/mail/{email.id}", headers=PAGE).json()["fields"]
     assert fields["taught"]["total"]["shown"] == "$2,118.40" and fields["taught"]["total"]["by"] == "you"

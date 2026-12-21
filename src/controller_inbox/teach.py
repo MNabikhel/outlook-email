@@ -445,7 +445,7 @@ def read_fixed(store: Store, settings, email: EmailRecord, n: int, *, as_of: dat
     Returns the email and whether its file's fields changed."""
     from controller_inbox import fixes
     from controller_inbox.extract import extract_fields
-    from controller_inbox.pipeline import _email_fields, sent_date
+    from controller_inbox.pipeline import merged_files, sent_date
 
     att = email.attachments[n - 1]
     anchor = sent_date(email.received_at, settings, fallback=as_of)
@@ -469,8 +469,7 @@ def read_fixed(store: Store, settings, email: EmailRecord, n: int, *, as_of: dat
     att.extracted_fields = fresh
     before = email.extracted
     merged = extract_fields(f"{email.subject}\n{email.body_text}", as_of=anchor, extra_vendor=vendor)
-    for other in email.attachments:
-        merged = merged.merged_with(_email_fields(other, other.document_type))
+    merged = merged_files(merged, [(other, other.document_type) for other in email.attachments])
     merged.account_last4 = list(dict.fromkeys([*before.account_last4, *merged.account_last4]))
     merged.mentions_routing_or_account = before.mentions_routing_or_account or merged.mentions_routing_or_account
     merged.mentions_attachment = before.mentions_attachment or merged.mentions_attachment

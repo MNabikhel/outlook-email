@@ -1511,7 +1511,10 @@ function finished(job) {
   const count = result.ingested ? `Read ${plural(result.ingested, "new file")}` : !brought ? "No new files" : already ? "No new files in the drop folder" : "";
   const files = typeof result.ingested !== "number" || !count ? "" : `${count}${already ? `, ${already} already filed` : ""}.`;
   const read = [files, result.files_summarized ? `Summarized ${plural(result.files_summarized, "file")}.` : ""].filter(Boolean).join(" ");
-  const processed = read ? `Processed. ${read}` : "Processed.";
+  // Files still in the drop folder (waiting for their message, or open in another program): why, or "No new files."
+  // would leave the person who just put them there guessing.
+  const left = result.files_left ? ` ${result.files_left}` : "";
+  const processed = `${read ? `Processed. ${read}` : "Processed."}${left}`;
   const synced = result.outlook_message ? ` ${result.outlook_message}` : "";
   // The start loaded a model in LM Studio (or couldn't, and says why).
   const load = result.model_load || null;
@@ -1521,7 +1524,7 @@ function finished(job) {
   const stopped = result.model && result.model_note ? ` ${result.model_note}` : "";
   const failed = (result.failed_files || []).length;
   const wrong = Boolean((load && load.failed) || stopped);
-  if (!failed) return toast(`${processed}${synced}${loaded}${stopped}`, { tone: wrong ? "error" : "ok", ms: load || stopped ? 12000 : 6000 });
+  if (!failed) return toast(`${processed}${synced}${loaded}${stopped}`, { tone: wrong ? "error" : "ok", ms: load || stopped || left ? 12000 : 6000 });
   // A file that can't be read is moved aside, not retried: say so, and where it went.
   const where = (S.meta && S.meta.failed_folder) || "inbox/failed";
   toast(`${processed}${synced}${loaded}${stopped} ${failed === 1 ? "1 file couldn't be read and was" : `${failed} files couldn't be read and were`} moved to ${where}.`, { tone: "error", ms: 12000 });

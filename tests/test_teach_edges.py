@@ -68,7 +68,7 @@ def test_undo_of_the_second_teach_of_a_field_keeps_the_first(client, store, mail
     _undo(client, email, second["id"])
     view = client.get(f"/api/mail/{email.id}/files/1/pages/1/regions", headers=PAGE).json()
     assert [t["id"] for t in view["taught"]] == [first["id"]], "the first fix is still drawn on the page"
-    assert teach.templates(store, SENDER)[0]["label"] == "Balance payable", "and still learnt"
+    assert teach.templates(store, SENDER)[0]["label"] == "Balance to settle", "and still learnt"
     stored = store.get_email(email.id)
     assert stored.extracted.primary_amount == 2118.40, f"email uses {stored.extracted.primary_amount} with a fix for 2118.40 still kept"
 
@@ -231,7 +231,7 @@ def test_spread_builds_the_trust_context_once(store, settings, mail, monkeypatch
         _drop(settings, name, f"Keystone {name}", _invoice(f"KP-600{name}", "$310.00", "11/22/2026"), f"{name}.pdf")
     ingest_folder(store, settings)
     store.add_page_fix({"kind": "field", "x": 0.6, "y": 0.6, "w": 0.1, "h": 0.02, "was": "$2,118.40", "now": "total",
-                        "anchor": {"label": "Balance payable", "position": "right", "value": "2118.4"},
+                        "anchor": {"label": "Balance to settle", "position": "right", "value": "2118.4"},
                         "attachment_id": email.attachments[0].id, "sha256": "", "page": 1, "sender": SENDER})
     calls = []
     real = fraud.trust_context
@@ -248,7 +248,7 @@ def _vendor_invoice(ref: str) -> bytes:
     items = [Text(54, 740, "Acme Industrial Supply", size=20, bold=True), Text(470, 740, "INVOICE", size=20, bold=True)]
     items += [Text(54, 718, "Acme AR, 12 Mill Road, Albany NY", size=9.5)]
     items += [Text(380, 700, "Ref #", size=10, bold=True), Text(558, 700, ref, size=10, right=True)]
-    items += [Text(380, 560, "Balance payable", size=10, bold=True), Text(558, 560, "$2,118.40", size=10, bold=True, right=True)]
+    items += [Text(380, 560, "Balance to settle", size=10, bold=True), Text(558, 560, "$2,118.40", size=10, bold=True, right=True)]
     return build_pdf([items])
 
 

@@ -272,8 +272,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{report['already_read']} were already filed earlier and were left as they were.")
         for row in report.get("failed", []):
             print(f"Could not read {row['file']}: {row['error']} (moved to {settings.inbox_failed})")
-        if report.get("waiting"):
-            print(f"{len(report['waiting'])} file(s) were left for a later run (still copying in, or waiting for their message).")
+        if report.get("left"):
+            print(report["left"])
         if not records:
             print(f"Nothing new. Drop .msg or .eml files in {settings.inbox_incoming}")
             print(f"Put related attachments in {settings.inbox_attachments}/<message name>/")
@@ -625,6 +625,8 @@ def _print_overnight(result: dict) -> None:
     )
     for row in result.get("failed_files", []):
         print(f"Could not read {row['file']}: {row['error']} (moved to inbox/failed)")
+    if result.get("files_left"):
+        print(result["files_left"])
     if result.get("model_note"):
         print(result["model_note"])
     if result["waiting_on_bionic"]:
