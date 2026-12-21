@@ -991,6 +991,9 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         store.add_chat_turn(chat_id, "user", question)
         uploads = chats.chat_mail(store, chat_id)
         past = chats.past_context(store, question, exclude=chat_id)
+        before = chats.last_cited(saved)
+        if uploads is not None and not any(card.get("chat") for turn in saved[-1:] for card in turn.get("sources") or []):
+            before = []  # files added since the last answer: the question is about those
         email_id = str(data.get("email_id") or "") or None
         as_of = board_date()
         focus = services.digest_now(store, settings, as_of)["focus"]
@@ -1012,6 +1015,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
                     today=as_of.isoformat(),
                     uploads=uploads,
                     past=past,
+                    before=before,
                 )
                 for event in events:
                     answer.take(event)

@@ -822,6 +822,68 @@ def on_screen_question(question: str) -> bool:
     return pointed or not keywords(text)
 
 
+# What a question about the last answer's emails calls them. "This", "that" and "those" only where they stand for an
+# email ("who sent that?", "is this one paid?"): not "anything that needs a reply" nor "this week".
+_MAIL_NOUN = (
+    r"(?:e-?mails?|messages?|invoices?|bills?|notices?|letters?|statements?|contracts?|agreements?|reports?|memos?|requests?|approvals?|"
+    r"attachments?|files?|pdfs?|documents?|workbooks?|spreadsheets?|lists?|receipts?|payments?|orders?|remittances?|registers?|quotes?)"
+)
+_THEM = re.compile(
+    r"\b(?:it|its|it['’]s|they|them|their|theirs|they['’]re|he|him|his|she|her|hers|both|neither)\b|"
+    rf"\b(?:this|that|these|those)(?=\s*(?:[?.!,;]|$)|\s+(?:ones?|two|three|four|{_MAIL_NOUN})\b)|"
+    r"^\W*(?:(?:and|so|but|ok|okay)\W+)?(?:(?:who|when|why|where|how|what)\s+)?(?:is|was|are|were|has|have|did|does)\s+(?:this|that|these|those)\b"
+    r"(?!\s+(?:week|month|morning|afternoon|evening|quarter|year|weekend)\b)",
+    re.I,
+)
+_NTH = re.compile(rf"\bthe\s+(first|second|third|fourth|fifth|last|1st|2nd|3rd|4th|5th)\s+(?:one|{_MAIL_NOUN})\b", re.I)
+_PLACE = {"first": 0, "1st": 0, "second": 1, "2nd": 1, "third": 2, "3rd": 2, "fourth": 3, "4th": 3, "fifth": 4, "5th": 4, "last": -1}
+_THE_MAIL = re.compile(rf"\bthe\s+({_MAIL_NOUN})\b", re.I)
+# "What is the amount?", "who is the sender?": what every email has, so nothing to search for.
+_OF_THEM = re.compile(
+    r"\bthe\s+(?:total\s+)?(?:amounts?|totals?|balances?|senders?|vendors?|suppliers?|due\s+dates?|deadlines?|dates?|subjects?|terms|currency|"
+    r"(?:invoice|po|account|reference)\s+numbers?)\b",
+    re.I,
+)
+# "When?", "how much?", "who from?": a question with nothing in it but the asking.
+_BARE = re.compile(
+    r"^\W*(?:(?:and|so|but|ok|okay)\W+)*(?:by when|from whom|from who|who|when|why|where|how much|how many|which ones?)"
+    r"(?:\s+(?:exactly|from|sent|due|in total|total|again|though|then))?\W*$",
+    re.I,
+)
+# "Anything from Priya about it?", "which invoices did they send?": a look through all mail.
+_ALL_MAIL = re.compile(
+    r"\b(?:anything|something|everything)\s+(?:from|new)\b|"
+    r"\b(?:any|all|which|what|more|find|show|list)\s+(?:(?:me|the|my|our|new|unread|open|unpaid)\s+)*(?:e-?mails|mail|messages|invoices|bills|statements|payments|letters|notices|reports)\b",
+    re.I,
+)
+
+
+def follows_up(question: str, before: list[EmailRecord]) -> list[EmailRecord]:
+    """The emails of the last answer (``before``, in its order) a question goes on about: "when is it due?", "who sent
+    them?", "the second one", "how much?". None when it asks about something else: it names someone or something
+    those emails don't have, looks through all mail, or asks about the calendar, the day or CloseDesk itself."""
+    if not before or _HELP.search(question) or _ALL_MAIL.search(question) or asks_about_meetings(question):
+        return []
+    if _ELSEWHERE.search(re.sub(r"\balso\b", " ", question, flags=re.I)):
+        return []
+    rest = asked.without_amount(asked.without_due(question))
+    if _missing(_named_terms(rest), before) and not all(attachments_locked(email) for email in before):
+        return []
+    if (nth := _NTH.search(question)) and len(before) > 1:
+        place = _PLACE[nth[1].lower()]
+        return [before[place]] if place < len(before) else []
+    if _THEM.search(question) or _BARE.search(question):
+        return before
+    # "When is the invoice due?", "what is the total?": the last answer's, when that is all it says.
+    if _names_deadline(question) and not _WHEN_DUE.search(question):
+        return []
+    named = [term for match in _THE_MAIL.finditer(question) for term in keywords(match[1])]
+    left = [term for term in _names_mail(_OF_THEM.sub(" ", _THE_MAIL.sub(" ", question))) if term not in {"number", "date"}]
+    if left or not (named or _OF_THEM.search(question) or _THE_MAIL.search(question)):
+        return []
+    return before if not _missing(named, before) else []
+
+
 MESSAGE_CHARS = 20  # role and separators per message, as the server lays the chat out
 HISTORY_TURNS = 6
 HISTORY_TURN_CHARS = 400
@@ -1386,6 +1448,7 @@ def offline_answer(
     conversation: list[str] | None = None,
     unlinked: bool = False,
     listed: Listed | None = None,
+    follows: bool = False,
     calendar_empty: str = "",
 ) -> str:
     """The answer with no model: the emails, lines and file passages that match, as a list.
@@ -1395,7 +1458,8 @@ def offline_answer(
     its conversation among ``sources``, for a question their words answer. ``unlinked``: the open email has no mail
     linked to it. ``listed``: the mail that falls due when the question asks, or whose amount is what it asks, which
     ``sources`` is then. ``meeting``: the meeting asked about (as ``calendar_events.shown`` gives it), whose mail
-    ``sources`` are. ``calendar_empty``: what to say to a question for a calendar with no meetings."""
+    ``sources`` are. ``follows``: a question about the last answer's emails, ``found``. ``calendar_empty``: what to say
+    to a question for a calendar with no meetings."""
     found = found or set()
     current = next((email for email in sources if email.id == current_id), None)
     numbers = {email.id: index for index, email in enumerate(sources, start=1)}
@@ -1409,6 +1473,8 @@ def offline_answer(
         return f"{note} " + _meetings_for(question, calendar.body_text, today, f" [{numbers[calendar.id]}]")
     if listed is not None:
         return _listed_answer(note, listed, sources, numbers, current_id)
+    if follows:
+        return _follow_up_answer(note, question, [email for email in sources if email.id in found], numbers, today, tz)
     if current is not None and not found and not about_today:
         if thread and (len(sources) > 1 or held):
             return _history_answer(note, sources, current, thread, numbers, tz, held=held)
@@ -1494,6 +1560,30 @@ def offline_answer(
     # A model that failed runs: the note above the answer says what went wrong.
     start = "" if model_failed else "\nStart LM Studio's server for written answers; Settings shows the model status."
     return f"I couldn't find emails about that. Try a person's name, a company, or an invoice number.{start}"
+
+
+def _follow_up_answer(note: str, question: str, emails: list[EmailRecord], numbers: dict, today: str, tz) -> str:
+    """The answer to a follow-up with no model: who sent each of the last answer's emails, when it came, when it falls
+    due and what it is about, then its own words on the question. The rest of a held one isn't shown."""
+    window, limit = due_window(question, today), amount_window(question)
+    if window is not None or limit is not None:  # "are any of them due this week?"
+        emails = [email for email in emails if not attachments_locked(email) and (window is None or any(window.holds(day) for day in _due_dates(email)))
+                  and (limit is None or _amount_fits(email, limit))]
+        if not emails:
+            return f"{note} None of the last answer's emails is {_said(window, limit)}."
+    of = f" that {'is' if len(emails) == 1 else 'are'} {_said(window, limit)}" if window is not None or limit is not None else ""
+    lines = [f"{note} The {'email' if len(emails) == 1 else 'emails'} of the last answer{of}:"]
+    for email in emails:
+        head = f"- **{email.subject}** · from {_who(email)} · came {_when(email, tz)}"
+        if attachments_locked(email):
+            lines.append(f"{head} — held as possible payment fraud: verify by phone before acting on it [{numbers[email.id]}]")
+            continue
+        due = _due_on(email)
+        due_said = f" · due {day_words(due.isoformat(), due)}" if due else ""
+        lines.append(f"{head}{due_said}" + (f" — {email.summary}" if email.summary else "") + f" [{numbers[email.id]}]")
+        said = body_lines(email, question, limit=1) + agent.file_matches(email, question, limit=1, outline=False, tz=tz)[:2]
+        lines += [f"  - {line}" for line in said]
+    return "\n".join(lines)
 
 
 def _from_table(name: str, found: table_lookup.Answer) -> str:
@@ -1661,18 +1751,26 @@ def answer_stream(
     today: str = "",
     uploads: EmailRecord | None = None,
     past: str = "",
+    before: list[str] | None = None,
 ) -> Iterator[dict[str, Any]]:
     """Events for the chat box: ``sources``, then ``delta`` pieces, then ``done``.
 
     ``uploads``: the files added to the conversation, as a stand-in email. They lead unless the question is
-    about the email on screen (it points there, or only that email has its words). ``past``: what earlier conversations found, as background for the model.
+    about the email on screen (it points there, or only that email has its words). ``past``: what earlier conversations
+    found, as background for the model. ``before``: the ids of the emails the conversation's last answer was about, in
+    its order (``chats.last_cited``): with no email open, a follow-up ("when is it due?") is about those alone.
     """
     question = (question or "").strip()[:MAX_QUESTION]
     focus = focus or []
     searched: dict[str, Any] = {}
     asked_about = email_id  # as the page sent it: the offer of more time asks again about the same email
     meeting = asked_meeting(store, settings, question, today, email_id)
-    if meeting is not None:
+    carried = store.get_emails(before[:MAX_DUE]) if before and not email_id and meeting is None else {}
+    follows = follows_up(question, [carried[one] for one in before or [] if one in carried])
+    if follows:
+        # "When is it due?" after "how much do we owe Northwind?": that answer's emails, not the focus list's top.
+        sources, about_today, found = list(follows), False, {email.id for email in follows}
+    elif meeting is not None:
         # "Ask about this meeting": the meeting and the mail about it, not every email that shares a word with its
         # day and time.
         sources, about_today = meeting_sources(store, settings, meeting, email_id, report=searched), False
@@ -1699,7 +1797,9 @@ def answer_stream(
         about_screen = screen is not None and not agent.named_files(uploads.attachments, question) and (
             on_screen_question(question) or (answered_here(screen, question) and not answered_here(uploads, question))
         )
-        if not about_screen:
+        if follows:
+            sources = sources + [uploads]
+        elif not about_screen:
             sources, email_id = [uploads] + sources, uploads.id
         else:
             sources = sources[:1] + [uploads] + sources[1:]
@@ -1708,11 +1808,13 @@ def answer_stream(
     # the answer is a fixed one (why it is held, and what to do); among other mail, the model is told only that it
     # is there (who sent it, when, its subject) and that it is held (``_source_block``).
     held_open = next((email for email in sources if email.id == email_id and attachments_locked(email)), None)
+    if follows and all(attachments_locked(email) for email in follows):
+        held_open = follows[0]
     # Only a question about the held email itself gets the fixed answer: one about the calendar, today or other mail
     # is answered as usual, with the held email in it by its header alone.
     mail = [email for email in sources if email.source != "calendar"]
     elsewhere = bool(_ELSEWHERE.search(question)) or about_today or asks_about_meetings(question)
-    if held_open is not None and (len(mail) == 1 or on_screen_question(question) or not elsewhere):
+    if held_open is not None and (follows or len(mail) == 1 or on_screen_question(question) or not elsewhere):
         yield {"type": "sources", "sources": source_cards([held_open], settings), "mode": "lookup", "warning": FRAUD_WARNING}
         yield {"type": "delta", "text": held_answer(store, held_open)}
         yield {"type": "done"}
@@ -1741,7 +1843,7 @@ def answer_stream(
         "about_today": about_today, "focus": focus, "found": found, "current_id": email_id, "today": today, "tz": settings.tz,
         "thread": searched.get("thread"), "meeting": _shown(meeting, settings) if meeting is not None else None, "held": searched.get("held", 0),
         "conversation": searched.get("conversation"), "unlinked": searched.get("unlinked", False),
-        "listed": searched.get("listed"), "calendar_empty": _calendar_empty(store) if for_calendar and calendar is None else "",
+        "listed": searched.get("listed"), "follows": bool(follows), "calendar_empty": _calendar_empty(store) if for_calendar and calendar is None else "",
     }
     if not use_model:
         yield {"type": "delta", "text": offline_answer(question, sources, **lookup)}
