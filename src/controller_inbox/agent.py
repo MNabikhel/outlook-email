@@ -462,16 +462,7 @@ class Workspace:
         return max(inside, key=lambda att: len(Path(att.filename).stem)) if inside else None
 
     def original(self, email: EmailRecord, att: AttachmentRecord) -> bytes | None:
-        path = original_file(self.settings, email, att)
-        if path is not None:
-            return path.read_bytes()
-        # A file that came in a zip is read from the zip kept for the email.
-        from controller_inbox.folder_mail import _zipped_files
-
-        folder = (self.settings.inbox_extracted / email.id).resolve()
-        if not att.sha256 or not folder.is_relative_to(self.settings.inbox_extracted.resolve()) or not folder.is_dir():
-            return None
-        return _zipped_files(folder).get(att.sha256)
+        return original_data(self.settings, email, att)
 
 
 # Originals the browser shows itself, so a citation can open the file (a PDF at the cited page).
@@ -491,6 +482,54 @@ def original_file(settings: Settings, email: EmailRecord, att: AttachmentRecord)
     if att.sha256 and _file_sha256(path) != att.sha256:
         return None
     return path
+
+
+def has_original(settings: Settings, email: EmailRecord, att: AttachmentRecord) -> bool:
+    """Whether the attachment can be had as it arrived: kept on its own, or inside a zip kept for the email."""
+    return original_file(settings, email, att) is not None or att.sha256 in _zipped_hashes(_kept_zips(settings, email, att))
+
+
+def original_data(settings: Settings, email: EmailRecord, att: AttachmentRecord) -> bytes | None:
+    """The attachment's bytes as they arrived, or None when they weren't kept. A file that came in a zip isn't kept
+    on its own: it is taken out of the zip kept for the email."""
+    path = original_file(settings, email, att)
+    if path is not None:
+        return path.read_bytes()
+    zips = _kept_zips(settings, email, att)
+    if att.sha256 not in _zipped_hashes(zips):
+        return None
+    try:
+        return _UNZIPPED.get_or(att.sha256, lambda: _unzipped(zips)[att.sha256])
+    except (OSError, KeyError):
+        return None
+
+
+# Which files each email's zips hold (by SHA-256), as the pages ask on every render, and the files taken out last.
+_ZIPPED = memo.LRU(256)
+_UNZIPPED = memo.LRU(4)
+
+
+def _kept_zips(settings: Settings, email: EmailRecord, att: AttachmentRecord) -> tuple:
+    """The zips kept for the email, as (path, size, modification time), for a file that may have come in one."""
+    root = settings.inbox_extracted.resolve()
+    folder = (root / email.id).resolve()
+    if not att.sha256 or not folder.is_relative_to(root) or not folder.is_dir():
+        return ()
+    stats = ((path, path.stat()) for path in sorted(folder.iterdir()) if path.suffix.lower() == ".zip" and path.is_file())
+    return tuple((str(path), stat.st_size, stat.st_mtime_ns) for path, stat in stats)
+
+
+def _zipped_hashes(zips: tuple) -> frozenset[str]:
+    try:
+        return _ZIPPED.get_or(zips, lambda: frozenset(_unzipped(zips))) if zips else frozenset()
+    except OSError:
+        return frozenset()  # another program has it open: not kept, so the next look tries again
+
+
+def _unzipped(zips: tuple) -> dict[str, bytes]:
+    from controller_inbox.folder_mail import _zipped_files
+
+    return _zipped_files(Path(zips[0][0]).parent)
 
 
 # A file's hash by (path, size, mtime): the pages ask for every attachment's original on every render.

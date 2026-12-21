@@ -188,6 +188,8 @@ function tasks(d, ctx) {
   );
 }
 
+// The files whose pages can be pictures of text (agent.file_kind); any other without text is no scan.
+const PICTURED = /^(pdf|picture|heic|heif|webp)$/i;
 const SEARCH_STATE = { indexed: "Indexed for search", waiting: "Not indexed yet", changed: "Changed since indexed" };
 
 function attachments(d, ctx) {
@@ -215,13 +217,14 @@ function attachments(d, ctx) {
         file.invoice ? h("span", { class: "chip" }, file.invoice) : null,
         file.amount_label ? h("span", { class: "chip chip-num" }, file.amount_label) : null,
         tables ? h("span", { class: "chip" }, plural(tables, "table")) : null,
+        file.zip ? h("span", { class: "chip faint" }, `Came in ${file.zip}`) : null,
         SEARCH_STATE[file.search] ? h("span", { class: "chip faint" }, SEARCH_STATE[file.search]) : null
       ),
       d.locked
         ? h("p", { class: "file-locked" }, "Locked: possible payment fraud. Not shown, downloaded or read by Ask CloseDesk until you mark the email safe.")
         : file.clip
           ? h("p", { class: "file-clip" }, file.clip)
-          : h("p", { class: "file-clip muted" }, "No readable text (a scan or a picture)."),
+          : h("p", { class: "file-clip muted" }, PICTURED.test(file.kind) ? "No readable text (a scan or a picture)." : "No readable text."),
       d.locked
         ? null
         : h(
@@ -1582,7 +1585,7 @@ export function fileView(data, tab, ctx) {
         parts,
         shown.length
           ? shown.map((part) => h("section", { class: "part" }, part.label ? h("h3", null, part.label) : null, h("pre", null, highlight(part.text, words))))
-          : h("p", { class: "muted" }, data.parts.length ? "No section mentions that." : file.unreadable || "No readable text in this file. It is probably a scan or a picture.")
+          : h("p", { class: "muted" }, data.parts.length ? "No section mentions that." : file.unreadable || (PICTURED.test(file.kind) ? "No readable text in this file. It is probably a scan or a picture." : "No readable text in this file."))
       );
     };
     let timer = 0;

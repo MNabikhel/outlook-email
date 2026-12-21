@@ -17,6 +17,7 @@ import hashlib
 import json
 import logging
 import platform
+import re
 import threading
 import time
 from contextlib import contextmanager
@@ -65,6 +66,7 @@ MAX_TABLES = 40
 MAX_TABLE_ROWS = 1500
 CLIP_CHARS = 280
 UNREADABLE = "This file couldn't be read: it looks damaged or cut short. Download it to check, or ask the sender for it again."
+EMPTY = "This file is empty (0 bytes). Ask the sender to send it again."
 # When CloseDesk last ran overnight, read the drop folder and synced Outlook, as Setup shows them.
 RUN_STATES = {"last_run": "last_overnight_at", "last_folder": "last_folder_ingest", "last_sync": "last_sync_at"}
 STAGES = {
@@ -484,14 +486,15 @@ def register_workspace(
             att = card["att"]
             suffix = Path(att.filename).suffix.lower()
             # A damaged file has no text and no pages to show; it can still be downloaded to check it.
-            broken = extraction_failed(att.extracted_text)
+            unreadable = why_unreadable(att)
+            broken = bool(unreadable)
+            kept = not locked and agent.has_original(settings, email, att)
             item = {
                 "n": card["n"],
                 "name": att.filename,
                 "kind": card["kind"],
                 "size": _size(att.size_bytes),
-                "type_label": DOCUMENT_LABELS.get(att.document_type, att.document_type.value),
-                "confidence": round((att.document_confidence or 0) * 100),
+                **file_type(att),
                 "invoice": att.extracted_fields.primary_invoice or "",
                 "amount_label": att.extracted_fields.primary_amount_text,
                 "has_text": bool(card["chars"]) and not broken,
@@ -502,12 +505,13 @@ def register_workspace(
             if not locked:
                 text = att.extracted_text or ""
                 item.update(
-                    clip=UNREADABLE if broken else text[:CLIP_CHARS],
+                    clip=unreadable or text[:CLIP_CHARS],
                     tables=len(table_lookup.tables_in(text)) if text.strip() and not broken else 0,
                     download=bool(card["downloadable"]),
-                    view=suffix in agent.VIEWABLE and agent.original_file(settings, email, att) is not None,
-                    preview=not broken and vision.readable_file(att.filename) and vision.can_render() and agent.original_file(settings, email, att) is not None,
-                    show="" if broken else show_as(att, agent.original_file(settings, email, att)),
+                    view=suffix in agent.VIEWABLE and kept and unreadable != EMPTY,
+                    preview=not broken and vision.readable_file(att.filename) and vision.can_render() and kept,
+                    show=show_as(att) if kept and not broken else "",
+                    zip=came_in(att),
                 )
             files.append(item)
         coding = store.cost_coding(email.id)
@@ -656,13 +660,14 @@ def register_workspace(
     def mail_file(email_id: str, n: int):
         email, att = file_of(email_id, n)
         text = att.extracted_text or ""
-        broken = extraction_failed(text)
+        unreadable = why_unreadable(att)
+        broken = bool(unreadable)
         if broken:
             text = ""
         found = table_lookup.tables_in(text) if text.strip() else []
         suffix = Path(att.filename).suffix.lower()
-        original = agent.original_file(settings, email, att)
-        show = "" if broken else show_as(att, original)
+        kept = agent.has_original(settings, email, att)
+        show = show_as(att) if kept and not broken else ""
         return {
             "email": {"id": email.id, "subject": email.subject, "sender": email.sender_name or email.sender_email},
             "file": {
@@ -670,18 +675,18 @@ def register_workspace(
                 "name": att.filename,
                 "kind": agent.file_kind(att),
                 "size": _size(att.size_bytes),
-                "type_label": DOCUMENT_LABELS.get(att.document_type, att.document_type.value),
+                "type_label": file_type(att)["type_label"],
                 "search": semantic.file_states(store, settings, email).get(att.id, "no_text"),
-                "view": suffix in agent.VIEWABLE and original is not None,
-                "download": suffix in DOWNLOADABLE and original is not None,
+                "view": suffix in agent.VIEWABLE and kept and unreadable != EMPTY,
+                "download": suffix in DOWNLOADABLE and kept,
                 # Its pages can be shown as pictures, with where each piece of text was read (the Page tab).
-                "preview": not broken and vision.readable_file(att.filename) and original is not None and vision.can_render(),
+                "preview": not broken and vision.readable_file(att.filename) and kept and vision.can_render(),
                 # How the Preview tab shows the file as it came: "pdf", "image", "pages", "sheet", "doc" or "".
                 # A file that couldn't be read has none.
                 "show": show,
                 # How many pages the Preview tab draws a TIFF or HEIC as, counted without reading any of them.
                 "pages": page_count(email, att) if show == "pages" else 0,
-                "unreadable": UNREADABLE if broken else "",
+                "unreadable": unreadable,
             },
             "parts": [{"label": part.label, "text": part.text} for part in documents.split_parts(text)] if text.strip() else [],
             "tables": [table_json(table, number) for number, table in enumerate(found[:MAX_TABLES], start=1)],
@@ -699,14 +704,29 @@ def register_workspace(
         except Exception:
             return 0
 
-    def show_as(att, original: Path | None) -> str:
+    def why_unreadable(att) -> str:
+        """Why nothing of a file can be shown (it is empty, or damaged), or ""."""
+        if not att.size_bytes and not (att.extracted_text or "").strip():
+            return EMPTY
+        return UNREADABLE if extraction_failed(att.extracted_text) else ""
+
+    def file_type(att) -> dict[str, Any]:
+        """What kind of document a file is, and how sure that is; an empty file is none."""
+        if why_unreadable(att) == EMPTY:
+            return {"type_label": "Empty file", "confidence": 0}
+        return {"type_label": DOCUMENT_LABELS.get(att.document_type, att.document_type.value), "confidence": round((att.document_confidence or 0) * 100)}
+
+    def came_in(att) -> str:
+        """The zip a file was taken out of ("pack.zip"; its id starts with it), or ""."""
+        found = re.match(r"(?i)(.+?\.zip):", att.id.removeprefix(f"{att.email_id}:"))
+        return found.group(1) if found else ""
+
+    def show_as(att) -> str:
         """How the Preview tab shows a file as it came: the browser's own PDF viewer ("pdf"), the picture itself
         ("image"), its pages drawn as pictures ("pages": a TIFF or HEIC the browser can't show), a workbook or CSV as
         a grid ("sheet"), a Word document's text and tables ("doc"), a PowerPoint deck slide by slide ("slides"), a text,
         RTF, web page or calendar file as its text ("text"), a zip kept whole as its list of files ("zip"); "" when it
         has no preview."""
-        if original is None:
-            return ""
         suffix = Path(att.filename).suffix.lower()
         if suffix == ".pdf":
             return "pdf"
@@ -723,11 +743,11 @@ def register_workspace(
         email, att = file_of(email_id, n)
         if not sheet_preview.kind(att.filename):
             raise HTTPException(status_code=404, detail="Only a workbook, a CSV or a Word document is shown this way.")
-        original = agent.original_file(settings, email, att)
+        original = agent.original_data(settings, email, att)
         if original is None:
             raise HTTPException(status_code=404, detail="The original file wasn't kept for this email.")
         try:
-            return sheet_preview.preview(original.read_bytes(), att.filename, rows=rows, cols=cols)
+            return sheet_preview.preview(original, att.filename, rows=rows, cols=cols)
         except Exception as exc:
             log.warning("Couldn't preview %s", att.filename, exc_info=True)
             raise HTTPException(status_code=422, detail=f"This file couldn't be shown ({type(exc).__name__}). Its Text tab has what was read from it.") from None

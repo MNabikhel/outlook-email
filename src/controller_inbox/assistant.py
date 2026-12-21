@@ -1109,7 +1109,7 @@ def source_cards(sources: list[EmailRecord], settings: Settings | None = None) -
                     "text": bool((att.extracted_text or "").strip()),
                     "view": settings is not None
                     and Path(att.filename).suffix.lower() in agent.VIEWABLE
-                    and agent.original_file(settings, email, att) is not None,
+                    and agent.has_original(settings, email, att),
                 }
                 for number, att in enumerate(email.attachments, start=1)
             ],

@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 
 from controller_inbox import fraud, web
 from controller_inbox.local_llm import ModelStatus
+from helpers import PAGE
 
 
 @pytest.fixture
@@ -216,3 +217,127 @@ def test_the_note_on_reading_scans_fits_the_python_it_runs_on():
 
     script = (Path(ocr.__file__).parent / "static" / "ui" / "settings.js").read_text(encoding="utf-8")
     assert "data.ocr_missing" in script and "pip install" not in script
+
+
+# A file that came inside a zip opens like any other -----------------------------------------------
+
+
+def _zip_client(store, settings, *, subject: str = "Invoices for September", body: str = "Both files are in the zip.", files=None):
+    """The app with one email whose zip was opened: its files are the email's own attachments."""
+    import zipfile
+
+    from openpyxl import Workbook
+
+    from controller_inbox.demo import make_pdf
+    from controller_inbox.folder_mail import ingest_folder
+    from msgfactory import write_msg
+
+    if files is None:
+        book, out = Workbook(), io.BytesIO()
+        book.active.append(["Vendor", "Amount"])
+        book.active.append(["Beta Paper", 2000])
+        book.save(out)
+        files = {"invoice.pdf": make_pdf([["Invoice INV-2002 from Beta Paper", ["Item", "Amount"], ["Paper", "$2,000.00"]]]), "lines.xlsx": out.getvalue()}
+    packed = io.BytesIO()
+    with zipfile.ZipFile(packed, "w") as archive:
+        for name, data in files.items():
+            archive.writestr(name, data)
+    settings.ensure_data_dir()
+    write_msg(settings.inbox_incoming / "zipped.msg", subject, body, sender_name="Beta Paper", sender_email="ap@betapaper.com",
+              attachments=[("september.zip", packed.getvalue(), "application/zip")])
+    [email] = ingest_folder(store, settings)
+    return TestClient(web.create_app(settings, store)), email, files
+
+
+def test_a_file_from_a_zip_has_the_same_preview_page_and_download_as_any_other(store, settings):
+    client, email, files = _zip_client(store, settings)
+    names = [att.filename for att in email.attachments]
+    detail = client.get(f"/api/mail/{email.id}", headers=PAGE).json()
+    pdf, sheet = (next(f for f in detail["attachments"] if f["name"].endswith(name)) for name in ("invoice.pdf", "lines.xlsx"))
+    assert pdf["show"] == "pdf" and pdf["view"] and pdf["preview"] and pdf["download"], names
+    assert pdf["zip"] == sheet["zip"] == "september.zip"
+    assert sheet["show"] == "sheet" and sheet["download"]
+
+    opened = client.get(f"/api/mail/{email.id}/files/{pdf['n']}", headers=PAGE).json()["file"]
+    assert opened["show"] == "pdf" and opened["view"] and opened["preview"] and opened["download"]
+    view = client.get(f"/inbox/{email.id}/files/{pdf['n']}/view")
+    assert view.status_code == 200 and view.content == files["invoice.pdf"]
+    assert view.headers["content-type"] == "application/pdf" and view.headers["content-disposition"].startswith("inline")
+    assert view.headers["x-content-type-options"] == "nosniff"
+    saved = client.get(f"/inbox/{email.id}/files/{sheet['n']}/download")
+    assert saved.status_code == 200 and saved.content == files["lines.xlsx"]
+    assert saved.headers["content-type"] == "application/octet-stream" and saved.headers["content-disposition"].startswith("attachment")
+    assert "lines.xlsx" in saved.headers["content-disposition"]
+    grid = client.get(f"/api/mail/{email.id}/files/{sheet['n']}/sheet", headers=PAGE)
+    assert grid.status_code == 200 and "Beta Paper" in grid.text
+    # Its page as a picture, with where each piece of text was read.
+    page = client.get(f"/api/mail/{email.id}/files/{pdf['n']}/pages/1/regions", headers=PAGE)
+    assert page.status_code == 200 and any("INV-2002" in region["text"] for region in page.json()["regions"])
+
+
+def test_a_held_emails_zipped_file_stays_locked(store, settings, monkeypatch):
+    client, email, _files = _zip_client(store, settings)
+    monkeypatch.setattr(fraud, "attachments_locked", lambda _email: True)
+    detail = client.get(f"/api/mail/{email.id}", headers=PAGE).json()
+    assert detail["attachments"] and not any(key in f for f in detail["attachments"] for key in ("clip", "download", "view", "preview", "show"))
+    for n in range(1, len(email.attachments) + 1):
+        for path in (f"/inbox/{email.id}/files/{n}/view", f"/inbox/{email.id}/files/{n}/download", f"/api/mail/{email.id}/files/{n}",
+                     f"/api/mail/{email.id}/files/{n}/sheet", f"/api/mail/{email.id}/files/{n}/pages/1/regions"):
+            assert client.get(path, headers=PAGE).status_code == 403, path
+
+
+def test_a_zipped_file_that_is_not_the_one_read_is_not_served(store, settings):
+    # The zip on disk was replaced since: the file inside it is no longer the one the email came with.
+    import zipfile
+
+    client, email, _files = _zip_client(store, settings)
+    [kept] = settings.data_dir.rglob("*.zip")
+    with zipfile.ZipFile(kept, "w") as archive:
+        archive.writestr("invoice.pdf", b"%PDF-1.4 something else")
+    n = _n(email, "invoice.pdf")
+    assert client.get(f"/inbox/{email.id}/files/{n}/view").status_code == 404
+
+
+def test_a_zip_another_program_has_open_is_tried_again(store, settings, monkeypatch):
+    # A virus scanner holds the zip for a moment: the page still opens, and the next look at it has the file.
+    from controller_inbox import folder_mail, memo
+
+    client, email, files = _zip_client(store, settings)
+    memo.clear_all()
+    read = folder_mail._zipped_files
+
+    def busy(_folder):
+        raise PermissionError("The process cannot access the file because it is being used by another process")
+
+    n = _n(email, next(att.filename for att in email.attachments if att.filename.endswith("invoice.pdf")))
+    monkeypatch.setattr(folder_mail, "_zipped_files", busy)
+    detail = client.get(f"/api/mail/{email.id}", headers=PAGE)
+    assert detail.status_code == 200 and not detail.json()["attachments"][n - 1]["download"]
+    assert client.get(f"/inbox/{email.id}/files/{n}/download").status_code == 404
+    monkeypatch.setattr(folder_mail, "_zipped_files", read)
+    assert client.get(f"/api/mail/{email.id}", headers=PAGE).json()["attachments"][n - 1]["download"]
+    assert client.get(f"/inbox/{email.id}/files/{n}/download").content == files["invoice.pdf"]
+
+
+# An empty file, and one that is no document --------------------------------------------------------
+
+
+def test_an_empty_file_says_it_is_empty_and_no_program_is_called_a_scan(store, settings):
+    from controller_inbox.folder_mail import ingest_folder
+    from msgfactory import write_msg
+
+    settings.ensure_data_dir()
+    write_msg(settings.inbox_incoming / "odd.msg", "Files for you", "See attached.", sender_name="Maya Chen", sender_email="maya@taz.com",
+              attachments=[("empty.pdf", b"", "application/pdf"), ("statement.pdf", b"", "application/pdf"), ("setup.exe", b"MZ" + bytes(4000), "application/octet-stream")])
+    [email] = ingest_folder(store, settings)
+    client = TestClient(web.create_app(settings, store))
+    files = {f["name"]: f for f in client.get(f"/api/mail/{email.id}", headers=PAGE).json()["attachments"]}
+    empty, program = files["empty.pdf"], files["setup.exe"]
+    assert empty["clip"] == "This file is empty (0 bytes). Ask the sender to send it again."
+    assert empty["type_label"] == "Empty file" and not empty["confidence"]
+    assert empty["zip"] == "" and not (empty["has_text"] or empty["view"] or empty["preview"] or empty["show"])
+    assert "scan" not in program["type_label"].lower()
+    # Its name alone makes no work: there is no statement in it to reconcile.
+    assert files["statement.pdf"]["type_label"] == "Empty file" and email.actions == []
+    opened = client.get(f"/api/mail/{email.id}/files/{empty['n']}", headers=PAGE).json()
+    assert opened["file"]["unreadable"] == empty["clip"] and opened["vision"]["offer"] is None and not opened["file"]["view"]
