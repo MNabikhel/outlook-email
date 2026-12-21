@@ -814,6 +814,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     def fraud_domain(domain: str = Form(...), verdict: str = Form("safe"), note: str = Form("")):
         try:
             fraud.set_domain_trust(store, settings, domain, verdict="fraud" if verdict == "fraud" else "safe", note=note, now=board_now())
+            services.refresh_digest(store, settings)
         except ValueError as exc:
             notice = "fraud-freemail" if "free email" in str(exc) else "domain-invalid"
             return RedirectResponse(f"/fraud?notice={notice}", status_code=303)
@@ -823,6 +824,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     def fraud_domain_remove(domain: str = Form(...)):
         try:
             fraud.set_domain_trust(store, settings, domain, remove=True, now=board_now())
+            services.refresh_digest(store, settings)
         except ValueError:
             return RedirectResponse("/fraud?notice=domain-invalid", status_code=303)
         return RedirectResponse("/fraud?notice=trust-removed", status_code=303)
@@ -830,6 +832,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     @app.post("/fraud/sender/remove")
     def fraud_sender_remove(sender: str = Form(...)):
         fraud.remove_sender_trust(store, settings, sender, now=board_now())
+        services.refresh_digest(store, settings)
         return RedirectResponse("/fraud?notice=trust-removed", status_code=303)
 
     @app.get("/fraud/log.csv")
@@ -1282,12 +1285,15 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
 
     @app.get("/digest/{period}.html", response_class=HTMLResponse)
     def digest_print(period: str):
-        row = store.get_digest(period)
-        if not row:
-            raise HTTPException(status_code=404, detail=f"No digest saved for {period}")
+        try:
+            view = services.digest_view(store, board_date(), period)
+        except services.Missing:
+            raise HTTPException(status_code=404, detail=f"No digest saved for {period}") from None
+        row = view["row"]
         # In the colors chosen in Setup, as the other pages are, and in today's colors even when it was saved by an
         # earlier version; the file saved for printing keeps the standard ones.
-        shown = page_to_show(row)
+        # An email held or cleared since says so here as it does on the Digest page.
+        shown = page_to_show(row if view["payload"] is None else {**row, "payload": view["payload"]})
         return HTMLResponse(appearance.on_saved_page(shown, appearance.current(store)), headers={"Cache-Control": "no-store"})
 
     @app.get("/digests", response_class=HTMLResponse)

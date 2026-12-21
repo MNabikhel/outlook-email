@@ -96,6 +96,22 @@ def held_words(flags: list[str]) -> HeldWords:
     return BANK_CHANGE_HELD
 
 
+# The one task of an email that passes on a held one, when there was something to enter, approve or pay.
+CARRIED_TITLE = "Check the held email by phone before paying anything from this one"
+CARRIED_DETAIL = (
+    "This passes on an email held as possible payment fraud. Call its sender on a number you already have, not one from the "
+    "email. The tasks to enter or pay come back when you mark the held email Not fraud."
+)
+CARRIED_SUMMARY = "Passes on an email held as possible payment fraud. Don't enter or pay anything from it until that is checked by phone."
+# What such an email asks for because of the one it passes on, not its sender's own question.
+_FOR_THE_HELD = {
+    DocumentType.AP_INVOICE, DocumentType.CREDIT_MEMO, DocumentType.VENDOR_STATEMENT, DocumentType.BANK_STATEMENT,
+    DocumentType.BANK_RECONCILIATION, DocumentType.PAYROLL, DocumentType.REMITTANCE_ADVICE, DocumentType.EXPENSE_REPORT,
+    DocumentType.AUDIT_REQUEST, DocumentType.TAX_DOCUMENT, DocumentType.WIRE_ACH_REQUEST, DocumentType.WORKPAPER,
+    DocumentType.APPROVAL_REQUEST,
+}
+_ANSWERS_RE = re.compile(r"\s*(?:\[[^\]\n]{1,30}\]\s*)?(?:re|fwd?|aw|wg|tr|sv|vs|rv|antw)\s*:", re.IGNORECASE)
+
 # "Please process.", "Kindly pay the attached invoice": on a bill, the task to enter it says as much, with its number.
 BARE_ASK_RE = re.compile(
     r"\W*(?:(?:please|kindly|(?:can|could)\s+you)\s+)+(?:process|pay|enter|code|post)"
@@ -136,6 +152,10 @@ def extract_actions(
     sent for the calendar) asks for an answer; a cancellation, an answer or a proposed new time doesn't, nor does an
     invitation to a meeting already over (``meeting_over``, ``calendar_events.all_over``).
 
+    An email that passes on one held as possible payment fraud ("carries_held_mail") asks for one phone call, and for
+    what its sender asks besides entering or paying it; ``body`` and ``fields`` are then what is its own
+    (``pipeline.without_held``). Its other tasks come back when the held email is marked Not fraud.
+
     ``as_of`` is today: task priorities and "due today" are measured from it. Relative dates in
     the text ("by Friday", "tomorrow") are read from ``received_on``, the day the message arrived
     (``as_of`` when not given).
@@ -169,10 +189,12 @@ def extract_actions(
         )
 
     held = "fraud_risk" in flags or category == DocumentType.PAYMENT_INSTRUCTION_CHANGE
+    waits = "carries_held_mail" in flags and not held
+    left_out = "bank_change_caution" in flags  # whether a task of this email's waits for the call
     if held:
         words = held_words(flags)
         add(words.title, words.detail, as_of.isoformat(), Importance.CRITICAL, "fraud_rule")
-    elif "bank_change_caution" in flags:
+    elif "bank_change_caution" in flags and not waits:
         # Cleared as not fraud, or from someone you trust: no block, but changed bank details still get a call,
         # first, and as urgent as the email.
         add(
@@ -218,7 +240,10 @@ def extract_actions(
     amount = fields.primary_amount
     invoice = fields.primary_invoice
     amount_txt = fields.amount_text(amount) if amount is not None else "an amount"
-    if category == DocumentType.AP_INVOICE and entered_elsewhere:
+    if waits:
+        # What it is about is the held email's, or can't be told from it.
+        left_out |= category in _FOR_THE_HELD and not entered_elsewhere
+    elif category == DocumentType.AP_INVOICE and entered_elsewhere:
         pass
     elif category == DocumentType.AP_INVOICE:
         for bill in bills or [None]:
@@ -291,11 +316,13 @@ def extract_actions(
         add(f"Send the W-9 to {who}", "They need your signed W-9 before they can pay you.", due, _due_priority(due, as_of, importance), "w9")
 
     if "fraud_risk" not in flags and category != DocumentType.PAYMENT_INSTRUCTION_CHANGE:
+        # The subject of a forward or a reply that passes on a held email is that email's.
+        theirs = bool({"carries_held_mail", "quotes_held_mail"} & set(flags)) and _ANSWERS_RE.match(subject or "")
         asked = mail_words.requests(own) if category in _OPEN_KINDS else []
         plain = [part for part in _sentences(own) if part in asked or ACTION_RE.search(_FOR_YOUR.sub(" ", part))]
         if category in _OPEN_KINDS and not plain and not mail_words.REPLY_SUBJECT.match(subject or ""):
             asked = [f"{part.rstrip('.')}." for part in mail_words.requests(subject or "")]  # "Please book the audit accrual", and an empty email
-        for sentence in _sentences(f"{subject}.\n{own}"):
+        for sentence in _sentences(own if theirs else f"{subject}.\n{own}"):
             if not ACTION_RE.search(sentence) and sentence not in asked:
                 continue
             if sentence not in plain and not ACTION_RE.search(_FOR_YOUR.sub(" ", sentence)) and sentence not in asked and (
@@ -311,6 +338,9 @@ def extract_actions(
             if "bank_change_caution" in flags and PAYING_RE.search(sentence):
                 # "Process the wire today" waits for the phone call above; the payment is its own task after it.
                 continue
+            if waits and HANDING_ON_RE.search(sentence):
+                left_out = True
+                continue
             sent_due = asked_by(sentence, as_of=received_on or as_of)
             if sent_due is None and decides_today:
                 sent_due = (received_on or as_of).isoformat()
@@ -325,7 +355,14 @@ def extract_actions(
             )
 
     body_tasks = any(item.source in ("body", "w9") for item in items)
-    if category == DocumentType.APPROVAL_REQUEST and not (body_tasks and decides_today) and not any(
+    if waits:
+        if left_out and "payment_caution" in flags:
+            add(CARRIED_TITLE, CARRIED_DETAIL, as_of.isoformat(), max(importance, Importance.HIGH, key=_RANK.index), "caution_rule")
+            items.insert(0, items.pop())
+        elif category == DocumentType.REPLY_NEEDED and not body_tasks:
+            who = (sender or "the sender").split("<")[0].strip() or "the sender"
+            add(f"Reply to {who}: {subject}", "They asked you something and are waiting on an answer.", due, _due_priority(due, as_of, importance), "reply")
+    elif category == DocumentType.APPROVAL_REQUEST and not (body_tasks and decides_today) and not any(
         item.source == "body" and re.search(r"\b(approv\w*|sign)\b", item.title, re.I) for item in items
     ):
         add(f"Approve or decline: {subject}", f"{sender or 'The sender'} is waiting on your approval.", due, _due_priority(due, as_of, importance), "approval")

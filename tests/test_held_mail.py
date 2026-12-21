@@ -632,7 +632,8 @@ def _due_soon(store, settings):
 def test_the_chats_focus_list_gives_none_of_it(store, settings, model, forward):
     _held, reply = _reply_with_figures(store, settings, forward=forward)
     focus = _due_soon(store, settings)
-    assert _leaks([row for row in focus if row["email_id"] == reply]), "the user's own focus list has the figures"
+    if not forward:  # a bare forward asks for the phone call alone, without a figure or a date of the held email's
+        assert _leaks([row for row in focus if row["email_id"] == reply]), "the user's own focus list has the figures"
     list(assistant.answer_stream(store, settings, "What needs me today?", focus=focus, today="2026-10-06"))
     assert model and "Focus list" in model[0] and not any(_leaks(prompt) for prompt in model), [_leaks(prompt) for prompt in model]
 

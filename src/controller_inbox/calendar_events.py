@@ -861,7 +861,7 @@ def refresh_invites(store, settings, *, now: datetime | None = None, limit: int 
         found = None
         if email is not None and not attachments_locked(email):
             try:
-                found = _kept_invitations(email, settings, now)
+                found = _kept_invitations(store, email, settings, now)
             except Exception:  # read again next time; the meetings stay as they were
                 found = None
         if found is None:
@@ -879,10 +879,11 @@ def refresh_invites(store, settings, *, now: datetime | None = None, limit: int 
     return done
 
 
-def follow_hold(store, settings, email, *, now: datetime | None = None) -> None:
+def follow_hold(store, settings, email, *, now: datetime | None = None, again: bool = False) -> None:
     """An email's meetings after a fraud verdict or check changed it: held, its invitation's meetings become only
     which meetings it named (``store.hold_invites``); cleared, an invitation kept only as that is read again from
-    what was kept of the email, and its meetings are saved."""
+    what was kept of the email, and its meetings are saved. ``again``: they are read again in any case, because an
+    email this one passes on is held now, or no longer."""
     from controller_inbox.fraud import attachments_locked
 
     if email is None:
@@ -890,11 +891,11 @@ def follow_hold(store, settings, email, *, now: datetime | None = None) -> None:
     if attachments_locked(email):
         store.hold_invites(email.id)
         return
-    if not store.held_markers(email.id):
+    if not again and not store.held_markers(email.id):
         return
     now = now or datetime.now(timezone.utc)
     try:
-        found = _kept_invitations(email, settings, now)
+        found = _kept_invitations(store, email, settings, now)
     except Exception:  # read again at the next verdict; the markers stay
         return
     if found is None:
@@ -945,7 +946,7 @@ def _catch_up_invites(store, settings, *, now: datetime | None, batch: int, limi
         for _rowid, email_id in rows:
             email = store.get_email(email_id)
             try:
-                found = _caught_up(email, settings, now) if email is not None else None
+                found = _caught_up(store, email, settings, now) if email is not None else None
             except Exception:  # an invitation that can't be read again adds nothing
                 found = None
             if found:
@@ -962,11 +963,11 @@ def _catch_up_invites(store, settings, *, now: datetime | None, batch: int, limi
     return looked
 
 
-def _caught_up(email, settings, now: datetime) -> list[Meeting] | None:
+def _caught_up(store, email, settings, now: datetime) -> list[Meeting] | None:
     """An old email's meetings, as ``_kept_invitations`` reads them around ``now``, with the occurrences before that
     window that it named around when it arrived: a repeating meeting that ended months before the update is on the
     calendar for the weeks it was, as a one-off meeting from those weeks is."""
-    found = _kept_invitations(email, settings, now)
+    found = _kept_invitations(store, email, settings, now)
     try:
         received = _aware(datetime.fromisoformat(email.received_at))
     except (TypeError, ValueError):
@@ -976,7 +977,7 @@ def _caught_up(email, settings, now: datetime) -> list[Meeting] | None:
         return found
     have = {meeting.id for meeting in found}
     before = _utc(low)
-    earlier = [m for m in _kept_invitations(email, settings, received) or [] if m.start < before and m.id not in have]
+    earlier = [m for m in _kept_invitations(store, email, settings, received) or [] if m.start < before and m.id not in have]
     return found + earlier
 
 
@@ -1008,17 +1009,24 @@ def _refile_invitation(store, settings, email_id: str, now: datetime) -> None:
         return
 
 
-def _kept_invitations(email, settings, now: datetime) -> list[Meeting] | None:
-    """The meetings an email's invitations name, read again from what was kept of it; None when none could be."""
+def _kept_invitations(store, email, settings, now: datetime) -> list[Meeting] | None:
+    """The meetings an email's invitations name, read again from what was kept of it; None when none could be. Not those
+    of a held email's invitation that this one passes on."""
     from controller_inbox import links
     from controller_inbox.agent import is_invitation
+    from controller_inbox.fraud import held_files
     from controller_inbox.folder_mail import _kept_file, safe_filename
 
     found: list[Meeting] = []
     read = False
     deadline = monotonic() + ICS_SECONDS
-    for att in email.attachments:
-        if not is_invitation(att) or len(found) >= MAX_ROWS:
+    invitations = [att for att in email.attachments if is_invitation(att)]
+    held = held_files(store, email) if invitations else set()
+    for att in invitations:
+        if att.id in held:
+            read = True
+            continue
+        if len(found) >= MAX_ROWS:
             continue
         text = att.extracted_text or ""
         # The text stored is read when it is the whole file: an older version kept only its first 2000 characters,
