@@ -12,7 +12,7 @@ from controller_inbox.config import Settings
 from controller_inbox.digest import build_digest, render_markdown, write_digest_files
 from controller_inbox.fraud import as_model_reads, attachments_locked, held_neighbours, rows_as_model_reads
 from controller_inbox.local_llm import check_model
-from controller_inbox.models import FOLDERS, FOLDER_LABELS
+from controller_inbox.models import CHECK_SAID, FOLDERS, FOLDER_LABELS
 from controller_inbox.profile import is_finance
 from controller_inbox.reading import ReadingRefused, apply_bionic_reading, build_packet, script_summary
 from controller_inbox.services import board_day
@@ -82,7 +82,7 @@ def save_reading(store: Store, payload: dict, tz: tzinfo | None = None) -> dict:
         "model_status": email.model_status,
         "flags": email.flags,
         "actions": [item.title for item in as_model_reads(store, email).actions],
-        "guard_notes": [item[len("Guard: "):] for item in email.importance_reasons if item.startswith("Guard: ")],
+        "guard_notes": [item[len(CHECK_SAID):] for item in email.importance_reasons if item.startswith(CHECK_SAID)],
     }
 
 

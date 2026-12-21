@@ -4,6 +4,7 @@ import hashlib
 import json
 import re
 import sqlite3
+import unicodedata
 import uuid
 from types import SimpleNamespace
 from contextlib import contextmanager
@@ -21,6 +22,7 @@ from controller_inbox.models import (
     EmailRecord,
     ExtractedFields,
     Importance,
+    plain_reasons,
 )
 
 # Python 3.12 deprecated sqlite3's built-in datetime adapter; this is the same format it wrote.
@@ -482,6 +484,8 @@ class Store:
     def __init__(self, path: Path):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        # What Done took out of Later: the day each email was put away until and the day it had come back (set_done).
+        self._later_before_done: dict[str, tuple[str, str]] = {}
         self._init()
 
     def _init(self) -> None:
@@ -1239,11 +1243,12 @@ class Store:
             # Flags are a JSON list of strings; match the quoted string so "fraud" doesn't match "fraud_risk".
             clauses.append(f"flags {_LIKE}")
             params.append(_json_contains(flag))
-        for word in (q or "").split()[:8]:
-            spellings = amount_spellings(_fold(word)[:_TERM_CHARS])
+        for word in search_words(q or "")[:8]:
+            spellings = amount_spellings(word)
             clauses.append(f"({' OR '.join([_MATCH_ANY] * len(spellings))})")
             for spelling in spellings:
-                params.extend([_contains(spelling)] * _MATCH_ANY.count("?"))
+                # A phrase in quotation marks may be broken over two lines in the email.
+                params.extend([_contains(spelling).replace(" ", "_")] * _MATCH_ANY.count("?"))
         return clauses, params
 
     def quick_counts(self, **filters: Any) -> dict[str, int]:
@@ -1554,6 +1559,24 @@ class Store:
             ).fetchall()
         return [row[0] for row in rows]
 
+    def amounts_read(self) -> list[dict[str, Any]]:
+        """Every email with an amount read from it, newest first: its id, kind, amount, currency and invoice number, and
+        whether it is done or held as possible payment fraud. For a question about amounts ("bills over $5,000")."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT id, category, received_at, extracted, COALESCE(done_at, '') != '' AS done, {_HELD_SQL} AS held FROM emails
+                WHERE COALESCE(extracted, '') LIKE '%"amounts": [%' ORDER BY received_at DESC
+                """
+            ).fetchall()
+        found = []
+        for row in rows:
+            fields = ExtractedFields.from_dict(_loads(row["extracted"], {}))
+            if (amount := fields.primary_amount) is not None:
+                found.append({"id": row["id"], "category": row["category"], "received_at": row["received_at"], "amount": amount,
+                              "currency": fields.currency_of(amount), "invoice": fields.primary_invoice or "", "done": bool(row["done"]), "held": bool(row["held"])})
+        return found
+
     def read_currencies(self, *, batch: int = 500) -> int:
         """Mail stored before an amount's currency was kept (``ExtractedFields.currencies``) gets it from the text it
         was read from, ``batch`` at a time, oldest first; resumes where the last call stopped. Returns how many were
@@ -1662,8 +1685,8 @@ class Store:
         elif status:
             clauses.append("c.status = ?")
             params.append(status)
-        for word in (q or "").split()[:8]:
-            like = _contains(_fold(word)[:_TERM_CHARS])
+        for word in search_words(q or "")[:8]:
+            like = _contains(word).replace(" ", "_")
             clauses.append(
                 f"(fold(c.codes) {_LIKE} OR fold(e.subject) {_LIKE} OR fold(e.sender_name) {_LIKE}"
                 f" OR fold(e.sender_email) {_LIKE} OR fold(e.extracted) {_LIKE})"
@@ -2152,11 +2175,17 @@ class Store:
     def set_done(self, email_id: str, done: bool) -> int:
         """Done: handled, so it leaves its folder's list (it stays in All mail and search), and its open tasks are done
         with it, or Today and Tasks would go on calling them overdue. A call to make about a payment stays open: marking
-        an email done doesn't verify it. Not done after all: the tasks closed with it are open again, and no others.
-        How many tasks that was."""
+        an email done doesn't verify it. Not done after all: the tasks closed with it are open again, and no others, and
+        an email that was put away until later is again (known until CloseDesk closes). How many tasks that was."""
         stamp = datetime.now(timezone.utc).isoformat(timespec="seconds") if done else ""
         with self.connect() as conn:
             if done:  # handled: nothing to bring back either
+                was = conn.execute(
+                    "SELECT COALESCE(later_until, '') AS until, COALESCE(later_back, '') AS back FROM emails "
+                    "WHERE id = ? AND COALESCE(done_at, '') = ''", (email_id,)
+                ).fetchone()
+                if was:
+                    self._later_before_done[email_id] = (was["until"], was["back"])
                 self._not_later(conn, [email_id], back="")
                 tasks = [row["id"] for row in conn.execute(
                     f"SELECT id FROM action_items WHERE email_id = ? AND status = 'open' AND COALESCE(source, '') NOT IN {_PHONE_CHECKS}",
@@ -2167,7 +2196,11 @@ class Store:
                 tasks = list(dict.fromkeys(self._closed_with(conn, email_id) + tasks))
                 conn.execute("UPDATE emails SET done_at = ?, done_tasks = ? WHERE id = ?", (stamp, json.dumps(tasks), email_id))
                 return len(tasks)
-            return self._not_done(conn, email_id)
+            opened = self._not_done(conn, email_id)
+        until, back = self._later_before_done.pop(email_id, ("", ""))
+        if until or back:
+            self.set_later(email_id, until, back=back)
+        return opened
 
     @staticmethod
     def _closed_with(conn: sqlite3.Connection, email_id: str) -> list[str]:
@@ -3203,8 +3236,9 @@ def _email_from_rows(
         category_confidence=row["category_confidence"] or 0,
         importance=Importance(row["importance"]),
         importance_score=row["importance_score"] or 0,
-        importance_reasons=_loads(row["importance_reasons"], []),
-        flags=_loads(row["flags"], []),
+        importance_reasons=plain_reasons(_loads(row["importance_reasons"], [])),
+        # An older CloseDesk also tagged what the model read, beside "Read by local model".
+        flags=[flag for flag in _loads(row["flags"], []) if flag != "bionic"],
         extracted=ExtractedFields.from_dict(_loads(row["extracted"], {})),
         source=row["source"] or "graph",
         conversation_id=row["conversation_id"] or "",
@@ -3246,9 +3280,37 @@ _MATCH_ANY = (
 )
 
 
+# Letters whose mark isn't a separate accent, and the quotation marks and dashes Outlook types by itself.
+_TYPED_AS = str.maketrans({"ł": "l", "ø": "o", "đ": "d", "ħ": "h", "ı": "i", "æ": "ae", "œ": "oe", "ß": "ss",
+                           "’": "'", "‘": "'", "ʼ": "'", "“": '"', "”": '"', "–": "-", "—": "-", "‑": "-", "⁄": "/"})
+_NOT_ASCII = re.compile(r"[^\x00-\x7f]")
+
+
+@lru_cache(maxsize=4096)
+def _plain_letter(letter: str) -> str:
+    parts = unicodedata.normalize("NFKD", letter).lower()
+    return "".join(c for c in parts if not unicodedata.combining(c)).translate(_TYPED_AS)
+
+
 def _fold(text: str | None) -> str | None:
-    """Case-folded text for search, so "MÜLLER" finds "Müller" (SQLite folds only A-Z). Registered as fold()."""
-    return text.casefold() if isinstance(text, str) else text
+    """Text as search compares it: without capitals, accents or curly quotes, so "muller" finds "MÜLLER" and "O'Brien"
+    finds "O’Brien" (SQLite folds only A-Z). Registered as fold()."""
+    if not isinstance(text, str):
+        return text
+    text = text.lower().replace("\r\n", "\n")
+    if text.isascii():
+        return text
+    return _NOT_ASCII.sub(lambda m: _plain_letter(m[0]), text)
+
+
+def search_words(typed: str) -> list[str]:
+    """What a search box asks for: each word, and a phrase in quotation marks as one ("change order"). As ``_fold``
+    writes them, each at most ``_TERM_CHARS`` long; static/ui/lists.js reads the filter boxes the same way."""
+    found = []
+    for phrase, word in re.findall(r'"([^"]+)"|([^\s"]+)', _fold(typed) or ""):
+        if term := " ".join(phrase.split()) or word:
+            found.append(term[:_TERM_CHARS])
+    return found
 
 
 _AMOUNT_TYPED = re.compile(r"[$€£]?([1-9]\d{0,2}(?:,\d{3})+|[1-9]\d{3,11})(\.\d{1,2})?")

@@ -100,14 +100,14 @@ def board(store: Store, settings: Settings, today: date) -> dict[str, Any]:
     groups = []
     for key, label in GROUPS:
         rows = sorted((bill for bill in bills if bill["group"] == key), key=lambda bill: (bill["due"] or "9999", bill["vendor"].lower(), bill["received_at"]))
-        groups.append({"key": key, "label": label, "bills": rows, "totals": _totals(rows), "count": len(rows), "owed": sum(1 for bill in rows if bill["counted"])})
+        groups.append({"key": key, "label": label, "bills": rows, "totals": totals(rows), "count": len(rows), "owed": sum(1 for bill in rows if bill["counted"])})
     owed = [bill for bill in bills if bill["group"] != "old"]
     return {
         "groups": groups,
         "held": sorted(held, key=lambda bill: bill["received_at"], reverse=True),
         # Taken off the list one by one, the last first: what is no bill, and done bills of emails with more to pay.
         "off": sorted([*aside, *dealt], key=lambda bill: bill["marked_at"], reverse=True)[:MOST_SET_ASIDE],
-        "totals": _totals(owed),
+        "totals": totals(owed),
         "count": len(owed),
         "old": sum(1 for bill in bills if bill["group"] == "old"),
         "uncounted": sum(1 for bill in owed if not bill["counted"]),
@@ -282,7 +282,7 @@ def _mark_copies(store: Store, bills: list[dict[str, Any]], dealt: list[dict[str
                 bill["note"] = "You marked an email with this invoice number done: check it isn't paid already"
 
 
-def _totals(bills: list[dict[str, Any]]) -> list[str]:
+def totals(bills: list[dict[str, Any]]) -> list[str]:
     """What the counted bills add up to, a sum for each currency: "$4,210.00", "€980.00"; none when none has an amount."""
     sums: dict[str, Decimal] = defaultdict(Decimal)
     for bill in bills:

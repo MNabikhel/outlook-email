@@ -273,7 +273,7 @@ def test_a_server_that_really_stopped_still_stops_the_reading(settings, loaded, 
 
     result = read_queue(loaded, settings, limit=4, on_progress=progress)
     assert len(result["read_ids"]) == 1
-    assert result["note"].startswith("Stopped reading: the local model server stopped answering (")
+    assert result["note"].startswith("Stopped reading: LM Studio isn't answering. Start its server. ")
 
 
 def test_lm_studio_still_loading_after_the_whole_wait_stops_the_reading_and_says_so(settings, loaded, lm_studio, monkeypatch):

@@ -8,8 +8,8 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Protocol
 
-from controller_inbox import invoices
-from controller_inbox.actions import extract_actions, keep_task_status, received_day
+from controller_inbox import invoices, mail_words
+from controller_inbox.actions import extract_actions, held_words, keep_task_status, received_day
 from controller_inbox.classify import Classification, classify_document, classify_email, is_data_file, own_words
 from controller_inbox.clock import aware_utc, parse_stamp
 from controller_inbox.config import Settings
@@ -181,8 +181,10 @@ def process_message(
         has_attachments=bool(att_records) or raw.has_attachments,
         fraud=check.level,
         invitation=invitation,
+        cleared="fraud_cleared" in verdicts,
+        only_invitation=_only_invitation(att_records),
     )
-    classified_email.flags.extend(verdicts + _bank_caution(check))
+    _say_what_for(classified_email, check, verdicts)
 
     # If Graph said there were attachments but we still have none after fetch.
     has_files = bool(att_records)
@@ -211,9 +213,8 @@ def process_message(
         invitation=invitation,
         meeting_over=all_over(found, now),
         received_on=anchor,
-        entered_elsewhere=_entered_elsewhere(
-            store, me, holders, conversation, own_file=me.invoice_file, fraud=check.level
-        ),
+        entered_elsewhere=_only_asks_when_paid(me, body_text)
+        or _entered_elsewhere(store, me, holders, conversation, own_file=me.invoice_file, fraud=check.level),
     )
     if existing is not None:
         actions = keep_task_status(actions, existing.actions)
@@ -629,8 +630,11 @@ def _classify(
     holders: list[str] | None = None,
     me=None,
     invitation: str = "",
+    cleared: bool = False,
+    only_invitation: bool = False,
 ) -> Classification:
-    """Script classification, then any correction the user saved for this sender or subject.
+    """Script classification, then any correction the user saved for this sender or subject. An email marked Not fraud
+    (``cleared``) isn't held for a payment-instruction change they taught: that is their later word on it.
 
     The model is the parser when it is enabled. That happens after the
     script draft is built, so it can see amounts and dates. A correction
@@ -640,17 +644,8 @@ def _classify(
 
     own_file = any(c.document_type == DocumentType.AP_INVOICE for c in attachments)
     me = me or SimpleNamespace(id=email_id, subject=subject, sender_email=sender_email, threading={}, received_at="", flags=[], invoice_file=own_file)
-    duplicate = bool(
-        fields.primary_invoice
-        and _repeats(
-            store,
-            me,
-            _holders(store, fields.primary_invoice) if holders is None else holders,
-            conversation or set(),
-            own_file=own_file,
-            fraud=fraud,
-        )
-    )
+    holders = _holders(store, fields.primary_invoice) if holders is None else holders
+    duplicate = bool(fields.primary_invoice and _repeats(store, me, holders, conversation or set(), own_file=own_file, fraud=fraud))
     classified = classify_email(
         subject=subject,
         body=body,
@@ -667,9 +662,12 @@ def _classify(
         fraud=fraud,
         invitation=invitation,
         colleague=_colleague(me),
+        only_invitation=only_invitation,
+        invoice_known=any(_brings_it(head) for head in store.email_heads([other for other in holders if other != email_id])),
     )
     learned = match_correction(store, sender_email=sender_email, subject=subject, email_id=email_id)
-    if learned and trusted_since(store, learned, sender_email=sender_email):
+    taught_change = bool(learned) and learned.get("corrected_category") == DocumentType.PAYMENT_INSTRUCTION_CHANGE.value
+    if learned and (trusted_since(store, learned, sender_email=sender_email) or (cleared and taught_change)):
         learned = None
     return apply_learned(classified, learned) if learned else classified
 
@@ -738,6 +736,33 @@ def _sent_to(record, other) -> bool:
     return domain in sides - {""}
 
 
+def _only_invitation(attachments: list) -> bool:
+    """Whether the email's files are its invitation alone (or there are none: an Outlook meeting request has no file)."""
+    return all((att.filename or "").lower().endswith((".ics", ".vcs")) or "calendar" in (att.content_type or "").lower() for att in attachments)
+
+
+def _only_asks_when_paid(me, body: str) -> bool:
+    """A vendor asking when an invoice will be paid, without sending it again: the task is to answer, not to enter it."""
+    return not me.invoice_file and mail_words.asks_when_paid(me.subject, own_words(body))
+
+
+def only_asks_when_paid(email: EmailRecord) -> bool:
+    """``_only_asks_when_paid`` for a stored email, whose tasks are written again."""
+    return _only_asks_when_paid(SimpleNamespace(subject=email.subject, invoice_file=any(att.document_type == DocumentType.AP_INVOICE for att in email.attachments)), email.body_text)
+
+
+# Mail that may name an invoice's number without being the invoice: a question about it, its parcel's notice, a thank-you.
+_ONLY_NAMES_IT = {
+    DocumentType.REPLY_NEEDED, DocumentType.APPROVAL_REQUEST, DocumentType.NOTIFICATION, DocumentType.INTERNAL_FYI, DocumentType.MEETING,
+    DocumentType.NEWSLETTER,
+}
+
+
+def _brings_it(head) -> bool:
+    """Whether a stored email is an invoice itself, and is not held."""
+    return (head.category == DocumentType.AP_INVOICE or head.invoice_file) and not attachments_locked(head)
+
+
 def _holders(store: Store, invoice: str | None) -> list[str]:
     """Every stored email with this invoice number (``Store.find_duplicate_invoices``), looked up once per email read."""
     return store.find_duplicate_invoices(invoice, "") if invoice else []
@@ -749,10 +774,11 @@ def _repeats(store: Store, me, holders: list[str], conversation: set[str], *, ow
     Each email is judged on itself, never by trusting another, and comes out the same whichever is read first. A
     reply or forward in the conversation that brings no invoice file (a colleague's "which PO is this for?", the
     vendor's answer, anyone's) is no second invoice: it never counts against the invoice, and isn't flagged unless it
-    came from outside the invoice's side (``_sent_to``) and so keeps a "Code and enter" of its own. A reply that brings the invoice file again, sent after the invoice, is the copy: it is flagged (when it is read, or
-    when the invoice is filed after it), and the invoice isn't flagged because of it. Everything else counts, as two
-    copies of an invoice always did. Held or cautioned mail is never let off. Mail held as possible fraud is no
-    duplicate of anything else: it is held, and flagged itself."""
+    came from outside the invoice's side (``_sent_to``) and so keeps a "Code and enter" of its own. Nor is mail that only
+    names it (``_ONLY_NAMES_IT``). A reply that brings the invoice file again, sent after the invoice, is the copy: it is
+    flagged (when it is read, or when the invoice is filed after it), and the invoice isn't flagged because of it.
+    Everything else counts, as two copies of an invoice always did. Held or cautioned mail is never let off. Mail held as
+    possible fraud is no duplicate of anything else: it is held, and flagged itself."""
     found = [other for other in holders if other != me.id]
     if not found:
         return []
@@ -761,6 +787,7 @@ def _repeats(store: Store, me, holders: list[str], conversation: set[str], *, ow
     if _doubtful(me, fraud):
         return found
     found = [other for other in found if other not in heads or not attachments_locked(heads[other])]
+    found = [other for other in found if other not in heads or heads[other].invoice_file or heads[other].category not in _ONLY_NAMES_IT]
     if _talk(me) and not own_file:
         # Written about an invoice in its conversation, from its side: no copy of it. From anyone else (a lookalike
         # the fraud check didn't catch), it keeps a "Code and enter" of its own, so it is compared with the invoice.
@@ -849,9 +876,15 @@ def _refile_others(store: Store, settings: Settings, email_ids: list[str], *, no
             refile_checked(store, settings, stored, ctx=ctx, now=now, settle=False)
 
 
-def _bank_caution(check) -> list[str]:
-    """The flag that says a caution is about changed bank details (see ``FraudCheck.flags``)."""
-    return [flag for flag in getattr(check, "flags", []) if flag == "bank_change_caution"]
+def _say_what_for(classified: Classification, check, verdicts: list[str]) -> None:
+    """Add the flags that say what the check found (``FraudCheck.flags``: a caution about changed bank details, a hold
+    for gift cards or a sender you reported), and give a held email that reason instead of a payment change."""
+    said = {"fraud_risk", "do_not_process", "payment_caution"}
+    classified.flags = list(dict.fromkeys([*classified.flags, *verdicts, *(flag for flag in getattr(check, "flags", []) if flag not in said)]))
+    reason = held_words(classified.flags).reason if "fraud_risk" in classified.flags else ""
+    if reason:
+        rest = [item for item in classified.importance_reasons if not item.startswith("Possible payment-instruction")]
+        classified.importance_reasons = [reason, *rest]
 
 
 def rescore_stored(
@@ -919,14 +952,17 @@ def rescore_stored(
         has_attachments=email.has_attachments,
         fraud=check.level,
         invitation=invitation,
+        cleared="fraud_cleared" in email.flags,
+        only_invitation=_only_invitation(email.attachments),
     )
     kept = [flag for flag in email.flags if flag in VERDICT_FLAGS | {"model_said_bank_change"}]
+    _say_what_for(classified, check, kept)
     email.category = classified.document_type
     email.category_confidence = classified.confidence
     email.importance = classified.importance
     email.importance_score = classified.importance_score
     email.importance_reasons = classified.importance_reasons
-    email.flags = list(dict.fromkeys(classified.flags + _bank_caution(check) + kept))
+    email.flags = classified.flags
     fresh = extract_actions(
         email_id=email.id,
         subject=email.subject,
@@ -943,7 +979,8 @@ def rescore_stored(
         invitation=invitation,
         meeting_over=all_over(meetings, now or datetime.now(timezone.utc)),
         received_on=sent,
-        entered_elsewhere=_entered_elsewhere(store, me, holders, conversation, own_file=me.invoice_file, fraud=check.level),
+        entered_elsewhere=_only_asks_when_paid(me, email.body_text)
+        or _entered_elsewhere(store, me, holders, conversation, own_file=me.invoice_file, fraud=check.level),
     )
     # As when the email is read again: the new reading's tasks, keeping what the user did with each.
     email.actions = keep_task_status(fresh, email.actions)

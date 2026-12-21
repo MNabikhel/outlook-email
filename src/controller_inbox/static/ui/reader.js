@@ -5,6 +5,7 @@ import { h, icon, replace, toast, plural, isTyping, keepTabIn, saveFrom, $ } fro
 import { getJSON, getBlob, postJSON, mailPath, filePath, inSentence } from "./api.js";
 import { previewPane, thumb } from "./preview.js";
 import { keep, kept } from "./kept.js";
+import { findInParts, piecesFound } from "./find.js";
 
 const enc = encodeURIComponent;
 
@@ -149,7 +150,7 @@ function facts(d) {
   const reasons = d.reasons.length
     ? h("ul", { class: "rd-why" }, d.reasons.map((reason) => h("li", null, reason)))
     : h("p", { class: "muted" }, "No particular reason: filed by its category.");
-  const flags = (d.flags || []).filter((flag) => !["needs_model"].includes(flag));
+  const flags = (d.flags || []).filter((flag) => !["needs_model", "bionic"].includes(flag)); // CloseDesk's own marks
   return h(
     "div",
     { class: "rd-grid2" },
@@ -455,6 +456,31 @@ function lookButton(d, ctx) {
   return button;
 }
 
+const THREAD_ROWS = 6;
+
+/** The conversation's emails: of a long one, those nearest the open email and any with a warning, with a button for
+    the rest. */
+function threadList(thread) {
+  const list = h("ol", { class: "rel-list rel-thread" });
+  const all = () => replace(list, thread.map(relatedRow));
+  if (thread.length <= THREAD_ROWS + 1) {
+    all();
+    return list;
+  }
+  const at = Math.max(0, thread.findIndex((r) => r.here));
+  const from = Math.max(0, Math.min(at - 2, thread.length - THREAD_ROWS + 1));
+  const kept = (r, i) => (i >= from && i < from + THREAD_ROWS - 1) || r.here || r.locked || r.caution || r.new_domain;
+  const more = h("button", { type: "button", class: "btn btn-sm", onclick: () => {
+    all();
+    row.remove();
+    const link = list.querySelector("a");
+    if (link) link.focus({ preventScroll: true });
+  } }, `Show all ${thread.length}`);
+  const row = h("p", { class: "rel-more" }, more);
+  replace(list, thread.filter(kept).map(relatedRow));
+  return h("div", null, list, row);
+}
+
 function related(d, ctx) {
   const rel = d.related || { thread: [], groups: [] };
   if (!rel.thread.length && !rel.groups.length) {
@@ -476,7 +502,7 @@ function related(d, ctx) {
   return section(
     "Related",
     { id: "rd-related", aside },
-    rel.thread.length ? h("div", { class: "rel-block" }, h("h3", { class: "rel-h" }, "This conversation, oldest first"), h("ol", { class: "rel-list rel-thread" }, rel.thread.map(relatedRow))) : null,
+    rel.thread.length ? h("div", { class: "rel-block" }, h("h3", { class: "rel-h" }, "This conversation, oldest first"), threadList(rel.thread)) : null,
     ...rel.groups.map((g) => h("div", { class: "rel-block" }, h("h3", { class: "rel-h" }, g.label), h("ul", { class: "rel-list" }, g.emails.map(relatedRow))))
   );
 }
@@ -718,9 +744,10 @@ export function emailView(d, ctx) {
         facts(d),
         tasks(d, ctx),
         attachments(d, ctx),
-        related(d, ctx),
         coding(d, ctx),
+        // Before the rest of its conversation, which can be long.
         section("Message", { class: "rd-body-sec" }, h("div", { class: "rd-body" }, body || "(no text)")),
+        related(d, ctx),
         fraudPanel(d, ctx),
         findings(d, ctx),
         correction(d, ctx)
@@ -813,10 +840,8 @@ function tableCard(table) {
   );
 }
 
-function highlight(text, words) {
-  if (!words.length) return [text];
-  const pattern = new RegExp(`(${words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})`, "gi");
-  return text.split(pattern).map((piece, i) => (i % 2 ? h("mark", null, piece) : piece));
+function highlight(text, pattern) {
+  return piecesFound(text, pattern).map(([piece, hit]) => (hit ? h("mark", null, piece) : piece));
 }
 
 /* ---------- Pages read two ways (OCR and the vision model) ---------- */
@@ -1722,16 +1747,25 @@ export function fileView(data, tab, ctx) {
   } else {
     const find = h("input", { type: "search", placeholder: "Find in this file", "aria-label": "Find in this file" });
     const parts = h("div", { class: "parts" });
-    const count = h("span", { class: "muted small" });
+    const count = h("span", { class: "muted small", role: "status" });
+    const note = h("p", { class: "muted small find-note", hidden: true });
     const draw = () => {
-      const words = find.value.toLowerCase().split(/\s+/).filter((w) => w.length > 1);
-      const shown = data.parts.filter((part) => !words.length || words.every((w) => `${part.label}\n${part.text}`.toLowerCase().includes(w)));
-      count.textContent = words.length ? `${plural(shown.length, "section")} of ${data.parts.length}` : "";
+      const typed = find.value.trim();
+      const found = typed.length > 1 ? findInParts(data.parts, typed) : null;
+      const shown = found ? found.hits.map((i) => data.parts[i]) : data.parts;
+      count.textContent = found ? `${plural(shown.length, "section")} of ${data.parts.length}` : "";
+      note.textContent = !found
+        ? ""
+        : [
+            found.whole || !shown.length ? "" : "None has it as you typed it; these have all its words.",
+            data.in_part ? "This file wasn't read to its end, so look in the original too." : "",
+          ].join(" ").trim();
+      note.hidden = !note.textContent;
       replace(
         parts,
         shown.length
-          ? shown.map((part) => h("section", { class: "part" }, part.label ? h("h3", null, part.label) : null, h("pre", null, highlight(part.text, words))))
-          : h("p", { class: "muted" }, data.parts.length ? "No section mentions that." : file.unreadable || (PICTURED.test(file.kind) ? "No readable text in this file. It is probably a scan or a picture." : "No readable text in this file."))
+          ? shown.map((part) => h("section", { class: "part" }, part.label ? h("h3", null, part.label) : null, h("pre", null, found ? highlight(part.text, found.pattern) : part.text)))
+          : h("p", { class: "muted" }, data.parts.length ? "No section has that." : file.unreadable || (PICTURED.test(file.kind) ? "No readable text in this file. It is probably a scan or a picture." : "No readable text in this file."))
       );
     };
     let timer = 0;
@@ -1740,7 +1774,7 @@ export function fileView(data, tab, ctx) {
       timer = setTimeout(draw, 120);
     });
     draw();
-    content = h("div", { class: "text-view" }, h("div", { class: "find" }, icon("search", 14), find, count), parts);
+    content = h("div", { class: "text-view" }, h("div", { class: "find" }, icon("search", 14), find, count), note, parts);
   }
   return h(
     "article",

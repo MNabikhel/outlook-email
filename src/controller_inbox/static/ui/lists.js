@@ -23,7 +23,18 @@ const focusFilters = [
   { id: "fraud", label: "Verify", test: (d) => d.kind === "fraud" },
 ];
 
-const mailText = (d) => `${d.subject} ${d.sender} ${d.sender_email || ""} ${d.summary || ""} ${d.why || ""} ${d.invoice || ""} ${d.amount_label || ""} ${d.category_label || ""}`.toLowerCase();
+// Letters whose mark isn't a separate accent, and the quotation marks and dashes Outlook types by itself.
+const TYPED_AS = { ł: "l", ø: "o", đ: "d", ħ: "h", ı: "i", æ: "ae", œ: "oe", ß: "ss", "’": "'", "‘": "'", "ʼ": "'", "“": '"', "”": '"', "–": "-", "—": "-", "‑": "-", "⁄": "/" };
+
+/** Text as a filter compares it: without capitals, accents or curly quotes, so "muller" finds "Müller" and "O'Brien"
+    finds "O’Brien". The server's search does the same (store._fold). */
+export const folded = (text) =>
+  String(text).normalize("NFKD").toLowerCase().replace(/[\u0300-\u036f]+/g, "").replace(/[łøđħıæœß’‘ʼ“”–—‑⁄]/g, (letter) => TYPED_AS[letter]).replace(/\s+/g, " ");
+
+/** What a filter box asks for: each word, and a phrase in quotation marks as one (store.search_words). */
+export const typedWords = (typed) => [...folded(typed).matchAll(/"([^"]+)"|([^\s"]+)/g)].map((m) => (m[1] || m[2]).trim()).filter(Boolean);
+
+const mailText = (d) => folded(`${d.subject} ${d.sender} ${d.sender_email || ""} ${d.summary || ""} ${d.why || ""} ${d.invoice || ""} ${d.amount_label || ""} ${d.category_label || ""}`);
 
 /** What to look for when an amount is typed: "8400", "8,400", "$8400.00" and "8,400.00" each find "$8,400.00" and
     "8400". Any other word is looked for as typed (the server's search does the same: store.amount_spellings). */
@@ -35,7 +46,7 @@ function spellings(word) {
   return [whole + cents, whole.replace(/\B(?=(\d{3})+$)/g, ",") + cents];
 }
 
-/** Whether a row's text has every word typed. */
+/** Whether a row's text (``folded``) has every word typed (``typedWords``). */
 export const hasWords = (text, words) => words.every((word) => spellings(word).some((spelling) => text.includes(spelling)));
 
 const asMail = (listKey) => (d) => ({ key: d.id, emailId: d.id, kind: "mail", data: d, text: mailText(d), done: Boolean(d.done), listKey });
@@ -91,7 +102,7 @@ export function listSpec(key) {
       ],
       empty: status === "done" ? "No finished tasks yet." : "No open tasks. Everything is done.",
       items: (data) =>
-        data.items.map((d) => ({ key: d.id, emailId: d.email_id, kind: "task", data: d, text: `${d.title} ${d.detail} ${d.subject} ${d.sender}`.toLowerCase(), done: d.status === "done" })),
+        data.items.map((d) => ({ key: d.id, emailId: d.email_id, kind: "task", data: d, text: folded(`${d.title} ${d.detail} ${d.subject} ${d.sender}`), done: d.status === "done" })),
       title: () => "Tasks",
     };
   }
@@ -124,7 +135,7 @@ export function listSpec(key) {
       ],
       empty: "Nothing is flagged right now.",
       items: (data) =>
-        data.flagged.map((d) => ({ key: d.id, emailId: d.id, kind: "fraud", data: d, text: `${d.subject} ${d.sender} ${d.sender_email} ${d.signals.join(" ")}`.toLowerCase() })),
+        data.flagged.map((d) => ({ key: d.id, emailId: d.id, kind: "fraud", data: d, text: folded(`${d.subject} ${d.sender} ${d.sender_email} ${d.signals.join(" ")}`) })),
       title: () => "Fraud check",
     };
   }
@@ -157,7 +168,7 @@ export function listSpec(key) {
           emailId: d.id,
           kind: "bill",
           data: d,
-          text: `${d.vendor} ${d.vendor_email} ${d.subject} ${d.invoice} ${d.po} ${d.amount_label} ${d.codes.join(" ")}`.toLowerCase(),
+          text: folded(`${d.vendor} ${d.vendor_email} ${d.subject} ${d.invoice} ${d.po} ${d.amount_label} ${d.codes.join(" ")}`),
         })),
       title: () => "Bills to pay",
     };
@@ -179,7 +190,7 @@ export function listSpec(key) {
           emailId: d.id,
           kind: "coding",
           data: d,
-          text: `${d.subject} ${d.sender} ${d.invoice} ${d.codes.map((c) => `${c.code} ${c.description}`).join(" ")}`.toLowerCase(),
+          text: folded(`${d.subject} ${d.sender} ${d.invoice} ${d.codes.map((c) => `${c.code} ${c.description}`).join(" ")}`),
         })),
       title: () => "AP coding",
     };
@@ -198,7 +209,7 @@ export function listSpec(key) {
         emailId: d.email_id,
         kind: "focus",
         data: d,
-        text: `${d.title} ${d.subject} ${d.sender} ${d.summary || ""} ${d.label}`.toLowerCase(),
+        text: folded(`${d.title} ${d.subject} ${d.sender} ${d.summary || ""} ${d.label}`),
       })),
     title: () => "Today",
   };
@@ -398,6 +409,9 @@ function doneLabel(item, spec) {
   return "";
 }
 
+/** The id of a row's element, for the list to point at the chosen one. */
+export const rowId = (key) => `row-${key}`.replace(/[^\w-]/g, "_");
+
 export function rowEl(item, spec, { selected, open, onDone, onNotBill }) {
   const d = item.data;
   const importance = d.importance || d.priority || "";
@@ -411,6 +425,8 @@ export function rowEl(item, spec, { selected, open, onDone, onNotBill }) {
       {
         type: "button",
         class: kind,
+        // Tab stops at the chosen row's buttons only (e does the same), not at every row's on its way to the email.
+        tabindex: selected ? "0" : "-1",
         title: act === onDone ? `${label} (e)` : label,
         "aria-label": [label, d.title || (item.kind === "bill" && d.invoice) || d.subject, d.sender || d.vendor].filter(Boolean).join(", "),
         onclick: (event) => {
@@ -427,6 +443,7 @@ export function rowEl(item, spec, { selected, open, onDone, onNotBill }) {
     "li",
     {
       class: `item kind-${item.kind}${importance ? ` imp-${importance}` : ""}${d.locked || d.level === "high" ? " is-locked" : ""}${item.done ? " is-done" : ""}${selected ? " is-sel" : ""}${open ? " is-open" : ""}`,
+      id: rowId(item.key),
       dataset: { key: item.key },
       role: "option",
       "aria-selected": selected ? "true" : "false",

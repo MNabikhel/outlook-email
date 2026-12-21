@@ -108,13 +108,18 @@ def build_digest(
         if email is not None and email.id not in alert_ids and _is_fraud(email):
             critical_alerts.append(email)
             alert_ids.add(email.id)
-    other_critical = [e for e in window_emails if e.importance == Importance.CRITICAL and e.id not in alert_ids]
+    # Mail marked done is handled: it leaves the focus list, the lists of what came in and the count of what needs you,
+    # except a payment-change warning whose phone check is still open, which stays in them.
+    # Mail put away until later (later.py) leaves them the same way, and is back on its day.
+    done = store.done_ids() | set(store.later_days())
+    to_do = [e for e in window_emails if _needs_you(e, done)]
+    other_critical = [e for e in to_do if e.importance == Importance.CRITICAL and e.id not in alert_ids]
     high = [e for e in window_emails if e.importance in {Importance.CRITICAL, Importance.HIGH}]
-    invoices = [e for e in window_emails if e.category == DocumentType.AP_INVOICE]
-    cash = [e for e in window_emails if e.category == DocumentType.REMITTANCE_ADVICE]
+    invoices = [e for e in to_do if e.category == DocumentType.AP_INVOICE]
+    cash = [e for e in to_do if e.category == DocumentType.REMITTANCE_ADVICE]
     close_items = [
         e
-        for e in window_emails
+        for e in to_do
         if finance
         and (
             e.category in {DocumentType.BANK_STATEMENT, DocumentType.BANK_RECONCILIATION, DocumentType.WORKPAPER}
@@ -122,20 +127,16 @@ def build_digest(
         )
     ]
 
-    # Mail marked done is handled: it leaves the focus list and the count of what needs you, except a
-    # payment-change warning whose phone check is still open, which stays in both.
-    # Mail put away until later (later.py) leaves them the same way, and is back on its day.
-    done = store.done_ids() | set(store.later_days())
     focus = _focus(as_of, window_emails, open_actions, full, done, store.back_days())
-    by_folder = {name: [e for e in window_emails if (e.folder or "informational") == name] for name in FOLDER_LABELS}
-    need_you = sum(1 for e in by_folder["important"] if _needs_you(e, done))
+    by_folder = {name: [e for e in to_do if (e.folder or "informational") == name] for name in FOLDER_LABELS}
     newsletters = sum(1 for e in by_folder["informational"] if e.category == DocumentType.NEWSLETTER)
 
     close_day = month_end(as_of)
     kpis = {
         "emails": len(window_emails),
         "total_emails": total_emails,
-        "need_you": need_you,
+        "need_you": len(by_folder["important"]),
+        "dealt_with": len(window_emails) - len(to_do),
         "worth_knowing": len(by_folder["informational"]),
         "filed": len(by_folder["reference"]),
         "high_importance": len(high),
@@ -301,7 +302,7 @@ def _headline(kpis: dict[str, int], since: str) -> str:
         parts.append(f"{kpis['overdue_actions']} task{'s' if kpis['overdue_actions'] != 1 else ''} overdue")
     if kpis["fraud_alerts"]:
         parts.append(
-            f"{kpis['fraud_alerts']} payment-change warning{'s' if kpis['fraud_alerts'] != 1 else ''}"
+            f"{kpis['fraud_alerts']} email{'s' if kpis['fraud_alerts'] != 1 else ''} held as possible payment fraud"
         )
     return ". ".join(parts) + "."
 

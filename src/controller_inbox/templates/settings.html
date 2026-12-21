@@ -189,6 +189,9 @@
     <div class="search-box" id="search">
       <h4>Search by meaning</h4>
       {{ say("search") }}
+      {% if job.state == 'error' and (job.about or {}).kind == 'index' %}
+      <p class="notice" role="alert">Indexing stopped: {{ job.error }}</p>
+      {% endif %}
       {% if search.model %}
       <p class="muted small">Ask CloseDesk finds mail and file sections that say the same thing in other words, using <b>{{ search.model }}</b>.</p>
       <div class="search-stats">
@@ -217,16 +220,23 @@
             location.reload();
           });
         }
+        var missed = 0; // looks in a row that CloseDesk didn't answer
         (function poll() {
           setTimeout(function () {
             fetch('/process/status').then(function (r) { return r.json(); }).then(function (s) {
+              missed = 0;
               if (s.state !== 'running') return ended();
               var label = document.querySelector('[data-index-label]');
               var bar = document.querySelector('.search-job progress');
               if (s.stage === 'indexing') label.textContent = 'Indexing' + (s.total ? ' · ' + s.done + ' of ' + s.total : '');
+              else label.textContent = 'Processing mail';
               if (s.total) { bar.max = s.total; bar.value = s.done; }
               poll();
-            }).catch(poll);
+            }).catch(function () {
+              missed += 1;
+              if (missed === 3) document.querySelector('[data-index-label]').textContent = "CloseDesk isn't answering. If it has closed, double-click CloseDesk to start it again.";
+              poll();
+            });
           }, 1200);
         })();
       </script>
@@ -242,6 +252,12 @@
       <p class="muted small">Off: search matches words only. Load an embedding model in LM Studio (it ships <b>nomic-embed-text</b>), then come back here to index your mail.</p>
       {% endif %}
     </div>
+    <script>
+      // This page loads itself again when an index ends: it is back at this section then, not at the top.
+      window.addEventListener('load', function () {
+        if (location.hash === '#search') document.getElementById('search').scrollIntoView();
+      });
+    </script>
     <div class="search-box" id="vision">
       <h4>Reading scans with the model's vision</h4>
       {{ say("vision") }}

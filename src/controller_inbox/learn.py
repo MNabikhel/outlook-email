@@ -223,7 +223,7 @@ def record_correction(
         received_on=received_on,
         invitation=invitation_method(email.attachments, meetings),
         meeting_over=all_over(meetings, datetime.now(timezone.utc)),
-        entered_elsewhere=pipeline.entered_elsewhere(store, email),
+        entered_elsewhere=pipeline.only_asks_when_paid(email) or pipeline.entered_elsewhere(store, email),
     )
     # The tasks are written again for the new category; one it still asks for keeps what the user did with it.
     # A snoozed task it no longer asks for goes (it would come back when the snooze ends); a finished one stays.

@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from functools import lru_cache
 
+from controller_inbox import mail_words
 from controller_inbox.clock import day_words
 from controller_inbox.models import DocumentType, ExtractedFields, Importance
 
@@ -265,48 +266,116 @@ _HAS_CHANGED = r"(?:has|have)\s+(?:(?:now|just|recently|also|since)\s+)?(?:been\
 # October pay run" stay quiet.
 _REDIRECT = (
     # "Our account details have changed". Not "your account details have changed": that is a notice to the reader.
-    r"\bour\s+account\s+(?:details|information|info|number)\s+(?:" + _HAS_CHANGED + r"|(?:is|are)\s+changing)\b|"
+    r"our\s+account\s+(?:details|information|info|number)\s+(?:" + _HAS_CHANGED + r"|(?:is|are)\s+changing)\b|"
     # "Please pay BL-7002 to our Truist account ending 7788 instead".
-    r"\b(?:pay|paid|remit|send|wire|transfer|deposit|make)\b(?=[^.\n]{0,200}?\binstead\b)"
+    r"(?:pay|paid|remit|send|wire|transfer|deposit|make)\b(?=[^.\n]{0,80}?\b(?:to|into)\b)(?=[^.\n]{0,200}?\binstead\b)"
     r"[^.\n]{0,80}?\b(?:to|into)\s+(?:(?:our|the|this|my|an?|new)\s+){0,2}"
     r"(?:" + _BANK_NAME + r"\s+" + _ACCOUNT + r"|(?:(?:bank|checking|savings)\s+)?" + _ACCOUNT +
     r"\s*(?:number|no\.?|#)?\s*(?:ending\s+(?:in\s+|with\s+)?[*xX•]*\d{3,6}|" + _NUMBER + r"))[^.\n]{0,60}?\binstead\b|"
     # "We have had to close our Barclays account. Please make payment to: sort code …, account …".
-    r"\b(?:no\s+longer\s+(?:us(?:e|ing)|have)|stopped\s+using|clos(?:e|ed|ing))\s+"
+    r"(?:no\s+longer\s+(?:us(?:e|ing)|have)|stopped\s+using|clos(?:e|ed|ing))\s+"
     r"(?:our\s+(?:(?:" + _BANK_NAME + r"|bank|old|previous|current|usual|existing)\s+){0,2}|"
     r"the\s+(?:(?:" + _BANK_NAME + r"|bank|old|previous)\s+){1,2})" + _ACCOUNT + r"(?!\s*#?\d{3,6}\b)[\s\S]{0,200}?"
     r"\b(?:pay|remit|send|wire|transfer|deposit|make|direct)\b[^\n]{0,80}?\b(?:to|into)\b[^\n]{0,60}?"
     r"\b(?:" + _ACCOUNT + r"|sort\s+code|routing|iban)|"
     # "Our updated payment details", "the updated payment details. Please disregard the previous ones".
-    r"\bour\s+(?:new|updated|revised)\s+payment\s+(?:details|information|info)\b|"
-    r"\b(?:new|updated|revised)\s+payment\s+(?:details|information|info)\b[\s\S]{0,120}?"
+    r"our\s+(?:new|updated|revised)\s+payment\s+(?:details|information|info)\b|"
+    r"(?:new|updated|revised)\s+payment\s+(?:details|information|info)\b[\s\S]{0,120}?"
     r"\b(?:disregard|ignore|discard|replaces?|supersedes?)\s+(?:all\s+)?(?:(?:the|our|any)\s+)?(?:previous|old|earlier|prior)\b"
     r"(?!\s+(?:files?|versions?|spreadsheets?|reports?|lists?|batch\w*)\b)|"
-    r"\b(?:disregard|ignore|discard|replace)\s+(?:(?:the|our|any|all)\s+)?(?:previous|old|earlier|prior)\s+payment\s+(?:details|information|info)\b|"
+    r"(?:disregard|ignore|discard|replace)\s+(?:(?:the|our|any|all)\s+)?(?:previous|old|earlier|prior)\s+payment\s+(?:details|information|info)\b|"
     # "Our remittance address has changed", "our lockbox has moved", "our new remit-to address".
-    r"\b(?:our|the)\s+" + _REMIT_ADDRESS + r"\s+(?:" + _HAS_CHANGED + r"|(?:is|are)\s+changing)\b|"
-    r"\bour\s+lock\s?box\s+" + _HAS_CHANGED + r"\b|"
+    r"(?:our|the)\s+" + _REMIT_ADDRESS + r"\s+(?:" + _HAS_CHANGED + r"|(?:is|are)\s+changing)\b|"
+    r"our\s+lock\s?box\s+" + _HAS_CHANGED + r"\b|"
     r"(?<!your )(?<!provide )\b(?:new|updated)\s+" + _REMIT_ADDRESS + r"\b|"
-    r"\b(?:chang(?:e|ed|es)|update[ds]?)\s+(?:(?:of|in|to)\s+)?(?:our|the)\s+" + _REMIT_ADDRESS + r"\b|"
-    r"\bchange\s+of\s+" + _REMIT_ADDRESS + r"\b|"
+    r"(?:chang(?:e|ed|es)|update[ds]?)\s+(?:(?:of|in|to)\s+)?(?:our|the)\s+" + _REMIT_ADDRESS + r"\b|"
+    r"change\s+of\s+" + _REMIT_ADDRESS + r"\b|"
     # "Our bank info on file is out of date", "our banking details, which differ from those you have on file".
     r"(?<!if )\bour\s+(?:current\s+)?" + _BANK_DETAILS + r"(?:\s+(?:(?:that\s+)?you\s+have\s+)?on\s+file)?\s+(?:is|are|was|were)\s+(?:now\s+)?"
     r"(?:out\s+of\s+date|outdated|wrong|incorrect|obsolete|no\s+longer\s+(?:valid|correct|active|current|in\s+use))\b|"
     r"(?<!if )\bour\s+" + _BANK_DETAILS + r"[^.\n]{0,20}?\b(?:differs?|(?:is|are)\s+different)\s+from\b|"
     # "The bank acct on the last invoice was wrong, pls use 009128837712".
-    r"\bbank\s+(?:account|acct|details|info|information)\b[^.\n]{0,40}?\b(?:is|are|was|were)\s+(?:wrong|incorrect|out\s+of\s+date|outdated)\b"
+    r"bank\s+(?:account|acct|details|info|information)\b[^.\n]{0,40}?\b(?:is|are|was|were)\s+(?:wrong|incorrect|out\s+of\s+date|outdated)\b"
     r"[^\n]{0,40}?\b(?:use|pay|send|remit)\b[^\n]{0,30}?" + _NUMBER + r"|"
     # "We are unable to receive checks due to an ongoing audit", "… I will send our ACH information".
-    r"\b(?:unable\s+to|can\s*not|can'?t|not\s+able\s+to|no\s+longer\s+able\s+to)\s+(?:receive|accept|deposit|process)\s+(?:any\s+)?"
+    r"(?:unable\s+to|can\s*not|can'?t|not\s+able\s+to|no\s+longer\s+able\s+to)\s+(?:receive|accept|deposit|process)\s+(?:any\s+)?"
     r"(?:paper\s+)?(?:checks?|cheques?|payments?|funds)\b(?:[^.\n]{0,80}?\baudit\b|"
     r"[\s\S]{0,250}?\b(?:will|can|'ll)\s+(?:then\s+)?(?:send|provide|forward|share|e-?mail)\b[^.\n]{0,30}?\b" + _BANK_DETAILS + r")|"
     # "Our account is under review by the bank and we would like you to use a different account".
-    r"\bour\s+(?:bank\s+)?account\s+is\s+(?:currently\s+|now\s+)?(?:under\s+(?:review|audit|investigation)|being\s+(?:audited|reviewed))\b"
+    r"our\s+(?:bank\s+)?account\s+is\s+(?:currently\s+|now\s+)?(?:under\s+(?:review|audit|investigation)|being\s+(?:audited|reviewed))\b"
     r"[\s\S]{0,160}?\b(?:an?\s+(?:different|new|alternat(?:e|ive))|another)\s+(?:bank\s+)?" + _ACCOUNT + r"|"
     # A factoring notice: "we have assigned our accounts receivable to Apex. All payments must be sent to Apex, Acct …".
-    r"\b(?:assigned|sold|factored|transferred)\s+(?:all\s+(?:of\s+)?)?(?:its|our|their)\s+(?:[\w-]+\s+){0,2}?"
-    r"(?:accounts?\s+receivables?|receivables?|invoices)\b[^.\n]{0,40}?\bto\b(?=[\s\S]{0,300}?\bpayments?\b)[\s\S]{0,400}?"
+    r"(?:assigned|sold|factored|transferred)\s+(?:all\s+(?:of\s+)?)?(?:its|our|their)\s+(?:[\w-]+\s+){0,2}?"
+    r"(?:accounts?\s+receivables?|receivables?|invoices)\b[^.\n]{0,40}?\bto\b(?=[^\d*]{0,450}+[\d*])(?=[\s\S]{0,300}?\bpayments?\b)[\s\S]{0,400}?"
     r"\b(?:account|acct|routing|aba|iban)\b[^\n\d*]{0,12}" + _NUMBER
+)
+
+# To be paid somewhere else, said without "bank details" or "changed": each needs the account, the bank, the address or
+# the payee to be the writer's own, and a word that says it is not the one they had before.
+_FROM_NOW = r"(?:instead|this\s+time|going\s+forward|from\s+now\s+on|for\s+now|until\s+further\s+notice|this\s+(?:month|week)\s+only)"
+_SHUT = (
+    r"(?:(?:is|was|it's|has\s+been|will\s+be|got|being)\s+(?:now\s+|currently\s+)?(?:being\s+)?(?:closed|closing|frozen|suspended|"
+    r"blocked|shut)|is\s+no\s+longer\s+(?:active|valid|open|in\s+use|good))"
+)
+# "The account you have for us", "the account we gave you". Not "the account you have with us": that is the reader's own.
+_OURS_ON_FILE = (
+    r"(?:(?:that\s+)?(?:you\s+have\s+(?:on\s+file\s+for\s+us|for\s+us|on\s+file(?!\s+with\s+us))|(?:we|i)\s+gave\s+you)|on\s+file\s+for\s+us)"
+)
+_KIN = r"(?:subsidiary|parent|sister|affiliated?|holding|partner)(?:\s+(?:company|firm|entity))?"
+_OTHER_ACCOUNT = r"our\s+(?:operating|reserve|other|secondary|savings|personal|main|corporate|treasury|" + _KIN + r"(?:'s|')?)\s+(?:bank\s+)?" + _ACCOUNT
+_CHECKS = r"(?:(?:all|your|our|any|the|future)\s+){0,2}(?:checks?|cheques?|payments?|remittances?)"
+_MORE = r"(?:all|any)\s+(?:(?:future|further|upcoming|subsequent|later|other)\s+){1,2}"
+_FACTOR = r"factoring\s+(?:company|partner|agent|house)"
+_ELSEWHERE = (
+    # "Hold off on the ACH to the account you have for us, that account is being closed this week".
+    r"(?:the|that|our)\s+(?:bank\s+)?account\s+" + _OURS_ON_FILE + r"\b[^.\n]{0,60}?\b" + _SHUT + r"\b|"
+    # "Please do not send any payment to our old account", "hold the wire to our current account".
+    r"(?:hold|stop|pause|do\s+not|don't)\b[^.\n]{0,50}?\b(?:pay|payments?|transfers?|deposits?|wires?|ach|money|funds|anything)\b"
+    r"[^.\n]{0,30}?\b(?:to|into)\s+our\s+(?:old|previous|prior|current|usual|existing|regular|former)\s+(?:bank\s+)?" + _ACCOUNT + r"|"
+    # "Send this payment to our subsidiary's account instead", "has to go to our operating account this time", "please pay
+    # our sister company for this one instead".
+    r"(?:to|into)\s+" + _OTHER_ACCOUNT + r"[^.\n]{0,60}?\b" + _FROM_NOW + r"\b|"
+    r"" + _FROM_NOW + r"\b[^.\n]{0,100}?\b(?:to|into)\s+" + _OTHER_ACCOUNT + r"|"
+    r"(?:pay|payments?\s+to|remit\s+to)\s+our\s+" + _KIN + r"\b[^.\n]{0,60}?\b" + _FROM_NOW + r"\b|"
+    # "Send all payments to our new banking partner", "our new bank is Lumen Trust", "we have a new banking partner. The
+    # ACH form is attached". Not "our new bank holiday schedule" or "your new banking partner".
+    r"(?:to|into)\s+our\s+new\s+bank(?:ing\s+partner)?\b(?!\s+(?:rec\w*|holiday|feed|statement|branch\w*))|"
+    r"our\s+new\s+bank(?:ing\s+partner)?\s+(?:is|will\s+be)\b|"
+    r"(?:have|has|got|using|with)\s+a\s+new\s+bank(?:ing\s+partner)?(?=\s*(?:[.,;:!(\n]|now\b|and\b|from\b|as\s+of\b)"
+    r"[\s\S]{0,200}?\b(?:pay\w*|remit\w*|wire|ach|invoices?|routing|deposit\w*)\b)|"
+    # "Remit this and all future invoices to: ...". Not "send this and all future invoices to ap@...": that is where the
+    # invoices go, not the money.
+    r"(?:remit|pay|wire|transfer)\s+(?:payment\s+(?:for|of|on)\s+)?(?:this|it)\s+(?:(?:invoice|payment|bill|one)\s+)?and\s+" + _MORE +
+    r"(?:invoices?|payments?|bills?|remittances?)\s+(?:to|into)\b|"
+    r"(?:send|make|direct)\s+this\s+(?:payment|remittance)\s+and\s+" + _MORE + r"(?:payments?|remittances?)\s+(?:to|into)\b|"
+    r"(?:future|further|upcoming|subsequent)\s+(?:payments?|remittances?)\s+(?:(?:should\s+|must\s+|will\s+)?(?:now\s+)?go\s+)?(?:to|into)\b"
+    r"[^\n]{0,160}?\b(?:routing|aba|account|acct|iban|sort\s+code|swift)\b[^\n\d*]{0,15}" + _NUMBER + r"|"
+    # "Disregard the banking on the invoice", "use the bank details in the attached instead of the ones on the invoice",
+    # "wire details are attached. Please treat the earlier sheet as void". Not "treat the earlier invoice as void".
+    r"(?:disregard|ignore|discard|void|do\s+not\s+use|don't\s+use)\s+(?:the|our|any|all)\s+(?:(?:earlier|previous|old|prior|other)\s+)?"
+    r"(?:" + _BANK_DETAILS + r"|banking)\s+(?:(?:(?:that|which)\s+)?(?:is|are|was|were)\s+)?(?:(?:printed|shown|listed|given|stated)\s+)?"
+    r"(?:(?:on|in|at)\s+(?:the|our|that|this|your|any|last)\s+(?:\w+\s+){0,2}?(?:invoices?|bills?|statements?|pdf|sheet|letter|footer|foot|"
+    r"bottom|form|contract|quote)\b|(?:that\s+)?(?:we|i)\s+(?:sent|gave)\b|you\s+have\b)|"
+    r"(?:use|follow)\b[^.\n]{0,20}?\b" + _BANK_DETAILS + r"\b[^.\n]{0,60}?\b(?:instead\s+of|rather\s+than|and\s+not)\s+(?:the\s+)?"
+    r"(?:ones?|those|account)\b|"
+    r"(?:wire|wiring|ach|bank(?:ing)?|remittance|payment)\s+(?:details|instructions|information|info|form|sheet)\b[\s\S]{0,200}?"
+    r"(?:\b(?:treat|consider)\s+(?:the|our|any|all)\s+(?:earlier|previous|old|prior|last)\s+(?:(?:wire|bank|ach|payment|remittance)\s+)?"
+    r"(?:sheet|form|letter|instructions|details|page|ones?)\s+(?:as\s+)?(?:void|cancell?ed|null|superseded|obsolete)\b|"
+    r"\bvoid\s+the\s+(?:earlier|previous|old|prior)\s+(?:sheet|form|letter|instructions|details|page|ones?)\b)|"
+    r"" + _BANK_DETAILS + r"[^.\n]{0,40}?\b(?:replaces?|supersedes?)\s+(?:the\s+ones?|those|(?:the|our|all|any)\s+(?:earlier|previous|old|prior))\b|"
+    # "Our mailing address for checks has changed", "send the check to our new address". Not a new office, or where to
+    # ship: "our new address" on its own is no place to pay.
+    r"(?:our|the)\s+(?:(?:mailing|postal|remit\w*)\s+)?address\s+for\s+" + _CHECKS + r"\s+(?:" + _HAS_CHANGED + r"|is\s+(?:now|changing|different))\b|"
+    r"(?:send|mail|post|remit|make|address)\b[^.\n]{0,40}?\b(?:checks?|cheques?|payments?|remittances?)\b[^.\n]{0,40}?\bto\s+(?:our|this)\s+new\s+"
+    r"(?:(?:mailing|postal)\s+)?(?:address|p\.?\s?o\.?\s+box)\b|"
+    r"(?<!your )\bnew\s+(?:(?:mailing|postal)\s+)?address\s+for\s+" + _CHECKS + r"\b|"
+    # "Our factoring company has changed", "payments should go to Apex Factors from now on". Not "payments should now go
+    # to Jamie for approval".
+    r"(?:our\s+factor|(?:our|the|their)\s+" + _FACTOR + r")\s+(?:" + _HAS_CHANGED + r"|is\s+changing)\b|"
+    r"(?:a|our)\s+new\s+" + _FACTOR + r"\b|"
+    r"payments?\b[^.\n]{0,40}?\b(?:should|must|will|need\s+to|are\s+to)\s+(?:now\s+go\s+to\b(?![^.\n]{0,60}\bfor\s+(?:approval|review|sign))|"
+    r"go\s+to\b(?![^.\n]{0,60}\bfor\s+(?:approval|review|sign))[^.\n]{0,60}?\b" + _FROM_NOW + r"\b)|"
+    r"(?:make|send|direct)\b[^.\n]{0,30}?\bpayments?\s+to\b[^.\n]{0,60}?\binstead\s+of\s+(?:to\s+)?us\b"
 )
 
 # Someone's own pay sent to another account: the payroll version of the same fraud. "My" only: "your direct deposit
@@ -316,114 +385,123 @@ _DEPOSIT = r"direct\s+deposit"
 _DEPOSIT_DETAILS = r"(?:information|info|details|accounts?)"
 _CHANGE_IT = r"(?:chang(?:e|ing)|updat(?:e|ing)|switch(?:ing)?|mov(?:e|ing)|amend(?:ing)?)"
 _PAYROLL = (
-    r"\b" + _CHANGE_IT + r"\s+my\s+(?:payroll\s+)?" + _DEPOSIT + r"\b(?!\s+(?:slips?|stubs?|receipts?|reports?|statements?)\b)|"
-    r"\b" + _CHANGE_IT + r"\s+(?:the\s+(?:payroll\s+)?|payroll\s+)" + _DEPOSIT + r"\s+(?:" + _DEPOSIT_DETAILS + r"|to\s+the\s+following)\b"
+    r"" + _CHANGE_IT + r"\s+my\s+(?:payroll\s+)?" + _DEPOSIT + r"\b(?!\s+(?:slips?|stubs?|receipts?|reports?|statements?)\b)|"
+    r"" + _CHANGE_IT + r"\s+(?:the\s+(?:payroll\s+)?|payroll\s+)" + _DEPOSIT + r"\s+(?:" + _DEPOSIT_DETAILS + r"|to\s+the\s+following)\b"
     r"(?![^.\n]{0,40}\b(?:portal|website|self[- ]service|online)\b)|"
-    r"\bmy\s+(?:new|updated)\s+(?:payroll\s+)?" + _DEPOSIT + r"\s+" + _DEPOSIT_DETAILS + r"\b|"
-    r"\bmy\s+(?:payroll\s+)?" + _DEPOSIT + r"\s+" + _DEPOSIT_DETAILS + r"\s+" + _HAS_CHANGED + r"\b|"
+    r"my\s+(?:new|updated)\s+(?:payroll\s+)?" + _DEPOSIT + r"\s+" + _DEPOSIT_DETAILS + r"\b|"
+    r"my\s+(?:payroll\s+)?" + _DEPOSIT + r"\s+" + _DEPOSIT_DETAILS + r"\s+" + _HAS_CHANGED + r"\b|"
     # "Please change the account my paycheck goes to", "can you update where my salary is paid".
-    r"\b" + _CHANGE_IT + r"\s+(?:(?:the|my)\s+)?(?:(?:bank\s+)?(?:account|bank)\s+(?:(?:that|which|where)\s+)?|where\s+)"
-    r"my\s+(?:pay|salary|wages?|pay\s?(?:checks?|cheques?)|payroll|" + _DEPOSIT + r")\s+(?:goes|is|gets|should)\b"
+    r"" + _CHANGE_IT + r"\s+(?:(?:the|my)\s+)?(?:(?:bank\s+)?(?:account|bank)\s+(?:(?:that|which|where)\s+)?|where\s+)"
+    r"my\s+(?:pay|salary|wages?|pay\s?(?:checks?|cheques?)|payroll|" + _DEPOSIT + r")\s+(?:goes|is|gets|should)\b|"
+    # "I just got a new bank and need my pay to go there", "can my paycheck go to the new account", "stop my direct deposit
+    # to the Chase account and send it to the attached one".
+    r"my\s+(?:pay|salary|wages|pay\s?(?:checks?|cheques?)|" + _DEPOSIT + r")\b[^.\n]{0,40}?(?:"
+    r"\b(?:go|goes|going|sent|deposited|paid|put)\s+(?:in(?:to)?\s+)?there\b|"
+    r"\b(?:to|into)\b[^.\n]{0,40}?\b(?:(?:a|the|my)\s+(?:new|different|other|attached)\s+(?:bank|account|one)|another\s+account|the\s+account\s+"
+    r"(?:on|in|below))\b)|"
+    # "I closed my old bank account. Where should I send the new one for payroll?"
+    r"my\s+(?:old|previous|current)\s+bank\s+account\b[^\n]{0,100}?\bpayroll\b"
 )
 
 # Every phrasing starts a word, so the leading "\b(?=[a-z])" lets the many alternatives be tried only there:
-# three times quicker on a long email than trying each of them at every character.
+# three times quicker on a long email than trying each of them at every character. None repeats that "\b", and the
+# pattern is for text in lower case (``_BankChangePattern``): so one glance at the next letter rules most of them out,
+# three times quicker again.
 PAYMENT_CHANGE_RE = re.compile(
-    r"\b(?=[a-z])(\bnew\s+(?:bank(?:ing)?|routing|account|wire)\s+instruct|"
-    r"\bupdated\s+(?:bank(?:ing)?|wire|account|payment)\s+instruct|"
+    r"\b(?=[a-z])(new\s+(?:bank(?:ing)?|routing|account|wire)\s+instruct|"
+    r"updated\s+(?:bank(?:ing)?|wire|account|payment)\s+instruct|"
     # "Change of bank details", "changes to our banking information", "notice of change of bank."
     # Not "changes to your bank account fees": a change to the reader's own account is not a payee's change.
     r"(?<!not a )(?<!not )\bchange[ds]?\s+(?:in|of|to)\s+(?:(?:our|the|my|its|their)\s+)?"
     r"(?:" + _BANK_DETAILS + r"|bank(?:ing|s)?(?=\s*(?:[.,;:!?)]|\n|$)))|"
     # "Our bank account has changed", "bank details were updated", "our bank is changing".
-    r"\b(?:" + _BANK_DETAILS + r"|our\s+bank(?:ing|s)?)\s+(?:has|have|had|was|were|is|are)\s+"
+    r"(?:" + _BANK_DETAILS + r"|our\s+bank(?:ing|s)?)\s+(?:has|have|had|was|were|is|are)\s+"
     r"(?:(?:now|just|recently|also|all|since)\s+)?(?:been\s+)?" + _CHANGED + r"\b|"
     # "Our bank account change", "their bank details changed" (not "have your bank details changed?" or an
     # auditor's "the log of bank account changes": the details must be the writer's or the payee's own).
-    r"\b(?:our|my|its|their)\s+(?:new\s+)?(?:" + _BANK_DETAILS + r"|(?:payment|remittance)\s+(?:details|information|info))"
+    r"(?:our|my|its|their)\s+(?:new\s+)?(?:" + _BANK_DETAILS + r"|(?:payment|remittance)\s+(?:details|information|info))"
     r"\s+change[ds]?\b|"
     # "New bank details", "updated ACH information", "new routing number". Not "send us your updated bank details"
     # or "please provide updated bank information": those ask for the reader's details, not a payee's change.
     r"(?<!your )(?<!provide )\b(?:new|updated|revised|changed|different|amended)\s+(?:" + _BANK + r"\s+(?:account\s+)?"
     r"(?:details|information|info|instructions|numbers?|data)|routing\s+numbers?|(?:payment|remittance)\s+instructions)|"
     # "We have a new bank account", "our new account details".
-    r"\b(?:a|our)\s+new\s+bank(?:ing)?\s+account\b|\bour\s+new\s+(?:bank\s+)?account\s+(?:details|information|info|number)|"
+    r"(?:a|our)\s+new\s+bank(?:ing)?\s+account\b|our\s+new\s+(?:bank\s+)?account\s+(?:details|information|info|number)|"
     # "Update the bank account on file", "update your records with our payment information".
-    r"\bupdate\s+(?:(?:your|the)\s+(?:records?|files?|vendor\s+(?:file|master|records?))\s+(?:with|to)\s+)?"
+    r"update\s+(?:(?:your|the)\s+(?:records?|files?|vendor\s+(?:file|master|records?))\s+(?:with|to)\s+)?"
     r"(?:(?:our|the|its|their)\s+)?(?:new\s+)?" + _BANK_DETAILS + r"|"
     # "Please change our bank details to the following", "amend the bank account on file", "update the IBAN to…",
     # "we have updated our banking information" (not the reader's own: "change your bank details in the portal").
-    r"\b(?:change|amend|modify|correct|replace)\s+(?:our|the|its|their)\s+(?:new\s+)?" + _BANK_DETAILS + r"|"
-    r"\b(?:updated|amended|modified|replaced)\s+(?:our|its|their)\s+(?:new\s+)?" + _BANK_DETAILS + r"|"
+    r"(?:change|amend|modify|correct|replace)\s+(?:our|the|its|their)\s+(?:new\s+)?" + _BANK_DETAILS + r"|"
+    r"(?:updated|amended|modified|replaced)\s+(?:our|its|their)\s+(?:new\s+)?" + _BANK_DETAILS + r"|"
     r"(?<!your )\b(?:new|updated|revised|changed|different)\s+(?:iban|swift|bic|sort\s+code)\b|"
-    r"\b(?:update|change|amend)\s+(?:our|the|its|their)\s+(?:iban|swift|bic|sort\s+code)\b|"
+    r"(?:update|change|amend)\s+(?:our|the|its|their)\s+(?:iban|swift|bic|sort\s+code)\b|"
     # "Payments should now be made to the account below", "all future payments must be sent to our account at…".
     # Not an invoice's own "payment should be made to the account below": that is how to pay it, not a change.
-    r"\b(?:(?:all\s+)?(?:future|further|upcoming)\s+payments?\s+(?:should|must|will|are\s+to|need\s+to)\s+(?:now\s+)?be|"
+    r"(?:(?:all\s+)?(?:future|further|upcoming)\s+payments?\s+(?:should|must|will|are\s+to|need\s+to)\s+(?:now\s+)?be|"
     r"payments?\s+(?:should|must|will|are\s+to|need\s+to)\s+(?:now|henceforth|from\s+now\s+on|going\s+forward)\s+be)\s+"
     r"(?:made|sent|remitted|wired|paid|transferred|directed)\s+(?:to|into)\s+(?:the|our|this)\s+"
     r"(?:new\s+|following\s+|updated\s+)?(?:bank\s+)?account\b|"
     # "Please pay invoice 5521 to the new account", "send this payment to a different account" (not "send the W-9 to
     # the new account manager").
-    r"\b(?:pay|paid|paying|payments?|remit\w*|wire[ds]?|wiring|transfer\w*|deposit\w*|funds)\b[^.\n]{0,60}?"
+    r"(?:pay|paid|paying|payments?|remit\w*|wire[ds]?|wiring|transfer\w*|deposit\w*|funds)\b[^.\n]{0,60}?"
     r"\b(?:to|into)\s+(?:the|our|this|a|an)\s+(?:new|different|updated|alternate|alternative)\s+(?:bank\s+|beneficiary\s+)?account\b|"
     # "Our usual bank account is on hold", "our previous account can no longer receive payments". Not a credit
     # notice's "the current account is on hold until the balance is paid": that account is the customer's.
-    r"\b(?:our|the)\s+(?:usual|previous|old|current|existing)\s+(?:bank|beneficiary)\s+account\s+is\s+(?:now\s+)?(?:on\s+hold|closed|"
+    r"(?:our|the)\s+(?:usual|previous|old|current|existing)\s+(?:bank|beneficiary)\s+account\s+is\s+(?:now\s+)?(?:on\s+hold|closed|"
     r"frozen|no\s+longer\s+(?:active|in\s+use|valid))\b|"
-    r"\b(?:our|the)\s+(?:usual|previous|old|current|existing)\s+(?:bank\s+|beneficiary\s+)?account\s+"
+    r"(?:our|the)\s+(?:usual|previous|old|current|existing)\s+(?:bank\s+|beneficiary\s+)?account\s+"
     r"(?:can\s*no\s+longer|cannot|can'?t)\s+(?:receive|accept)\s+(?:any\s+)?(?:payments?|funds)\b|"
     # "Please use the new account for all future payments", "use account ****9981 for all payments going forward".
-    r"\b(?:use|pay|remit|wire|transfer|deposit)\b[^.\n]{0,30}?\b(?:new|different|other|following|bank)\s+account\s+"
+    r"(?:use|pay|remit|wire|transfer|deposit)\b[^.\n]{0,30}?\b(?:new|different|other|following|bank)\s+account\s+"
     r"for\s+(?:all|any|future|upcoming|further)\b[^.\n]{0,25}?\bpayments?\b|"
     # The number must look like a bank account, masked ("****9981") or seven digits or more: "use account 6150
     # for all software payments going forward" is a ledger account.
-    r"\b(?:use|pay|remit|wire|transfer|deposit)\b[^.\n]{0,30}?\b(?:account|acct\.?)\s*(?:number|no\.?|#)?\s*[:#]?\s*"
+    r"(?:use|pay|remit|wire|transfer|deposit)\b[^.\n]{0,30}?\b(?:account|acct\.?)\s*(?:number|no\.?|#)?\s*[:#]?\s*"
     r"(?:[*xX•]{2,12}[\s-]?\d{2,6}|\d{7,17})\b[^.\n]{0,50}?\b(?:for\s+(?:all|any|future|upcoming|further)\b[^.\n]{0,25}?\bpayments?\b|"
     r"going\s+forward|from\s+now\s+on|effective\s+immediately)|"
     # "Please use the following account for the next payment" (but not "the following account for coding").
-    r"\bplease\s+use\s+(?:the\s+)?following\s+(?:bank(?:ing)?\b|routing\b|(?:account|details)\b"
+    r"please\s+use\s+(?:the\s+)?following\s+(?:bank(?:ing)?\b|routing\b|(?:account|details)\b"
     r"(?=[^.\n]{0,60}\b(?:pay\w*|remit\w*|wir(?:e|ing)|ach|routing|bank\w*|transfer\w*|deposit\w*|iban|swift)\b))|"
     # "Please use the details below for future payments" (not an invoice's "use the details below to pay this invoice").
-    r"\bplease\s+use\s+(?:the\s+)?(?:(?:bank(?:ing)?|account|payment)\s+)?details\s+below\b"
+    r"please\s+use\s+(?:the\s+)?(?:(?:bank(?:ing)?|account|payment)\s+)?details\s+below\b"
     # Only with change wording: "use the bank details below for all payments" is a normal invoice footer.
     r"(?=[^.\n]{0,40}\b(?:(?:future|upcoming|further)\s+(?:payments?|remittances?)|going\s+forward|from\s+now\s+on|"
     r"new\s+(?:bank|account)\w*)\b)|"
     # "We are now banking with Wells Fargo", "we switched our bank account over to…", "we moved our account to
     # Chase Bank" (but not "we have moved our accounts to Xero", which is accounting software).
-    r"\b(?:now|currently)\s+bank(?:ing|s)?\s+with\b|"
-    r"\b(?:moved|switched|transferred|moving|switching|transferring)\s+our\s+(?:bank(?:ing)?\s+accounts?\s+(?:over\s+)?to\b|"
+    r"(?:now|currently)\s+bank(?:ing|s)?\s+with\b|"
+    r"(?:moved|switched|transferred|moving|switching|transferring)\s+our\s+(?:bank(?:ing)?\s+accounts?\s+(?:over\s+)?to\b|"
     r"banking\s+(?:over\s+)?to\b|"
     r"accounts?\s+(?:over\s+)?to\s+(?:a\s+(?:new|different)\s+bank|bank\s+of\s+\w+|(?!the\s)(?:[\w&'-]+\s+){1,2}bank)\b)|"
-    r"\bdo\s+not\s+use\s+(?:the\s+)?previous\s+account|"
+    r"do\s+not\s+use\s+(?:the\s+)?previous\s+account|"
     r"(?<!not )\b(?:changed|switched|moved|changing|switching|moving)\s+"
     r"(?:our\s+bank(?:s|ing\s+partner)?|banks|to\s+a\s+new\s+bank)\b|"
     # "Kindly remit to the account below".
-    r"\b(?:remit|send|pay|wire|transfer|make)\w*\s+(?:all\s+|any\s+|future\s+|the\s+)*(?:payments?\s+|funds\s+)?"
+    r"(?:remit|send|pay|wire|transfer|make)\w*\s+(?:all\s+|any\s+|future\s+|the\s+)*(?:payments?\s+|funds\s+)?"
     r"(?:to|into)\s+(?:the|our)\s+(?:bank\s+)?account\s+(?:below|listed\s+below|shown\s+below|details\s+below|as\s+follows)\b|"
     # The same in Spanish, French, German and Portuguese (read without accents, see normalize_text).
-    r"\b(?:datos|cuenta|informacion|coordenadas)\s+bancari[oa]s?\b" + _GAP + r"\b(?:ha|han)\s+(?:sido\s+)?"
+    r"(?:datos|cuenta|informacion|coordenadas)\s+bancari[oa]s?\b" + _GAP + r"\b(?:ha|han)\s+(?:sido\s+)?"
     r"(?:cambiad|actualizad|modificad)[oa]s?\b|"
-    r"\bnuev[oa]s?\s+(?:datos|cuenta|informacion)\s+bancari[oa]s?\b|\bcambio\s+de\s+(?:(?:cuenta|datos)\s+bancari[oa]s?|banco)\b|"
+    r"nuev[oa]s?\s+(?:datos|cuenta|informacion)\s+bancari[oa]s?\b|cambio\s+de\s+(?:(?:cuenta|datos)\s+bancari[oa]s?|banco)\b|"
     # "Hemos cambiado de banco", "nous avons changé de banque", "wir haben die Bank gewechselt".
-    r"\b(?:(?:hemos|han|ha)\s+)?cambiado\s+de\s+(?:banco|cuenta\s+bancaria)\b|"
+    r"(?:(?:hemos|han|ha)\s+)?cambiado\s+de\s+(?:banco|cuenta\s+bancaria)\b|"
     r"(?<!pas )\bchange\s+de\s+(?:banque|compte\s+bancaire|rib)\b|"
-    r"\b(?:bank|bankverbindung|konto|kontoverbindung)\s+gewechselt\b|"
-    r"\b(?:coordonnees|informations|donnees|references)\s+bancaires\b" + _GAP + r"\b(?:ont|a)\s+(?:ete\s+)?"
+    r"(?:bank|bankverbindung|konto|kontoverbindung)\s+gewechselt\b|"
+    r"(?:coordonnees|informations|donnees|references)\s+bancaires\b" + _GAP + r"\b(?:ont|a)\s+(?:ete\s+)?"
     r"(?:change|modifie|mis\s+a\s+jour|mise\s+a\s+jour)e?s?\b|"
-    r"\bnouve(?:au|l|lle|lles|aux)\s+(?:rib|iban|compte\s+bancaire|coordonnees\s+bancaires)\b|"
-    r"\bchangement\s+de\s+(?:coordonnees\s+bancaires|rib|compte\s+bancaire|banque)\b|"
-    r"\b(?:rib|compte\s+bancaire|banque)\s+a\s+change\b|"
-    r"\b(?:bankverbindung|bankdaten|kontodaten|kontoverbindung|bankkonto)\b" + _GAP +
+    r"nouve(?:au|l|lle|lles|aux)\s+(?:rib|iban|compte\s+bancaire|coordonnees\s+bancaires)\b|"
+    r"changement\s+de\s+(?:coordonnees\s+bancaires|rib|compte\s+bancaire|banque)\b|"
+    r"(?:rib|compte\s+bancaire|banque)\s+a\s+change\b|"
+    r"(?:bankverbindung|bankdaten|kontodaten|kontoverbindung|bankkonto)\b" + _GAP +
     r"\b(?:(?:hat|haben)\s+sich\s+ge(?:a|ae)ndert|(?:wurde|wurden|ist|sind)\s+(?:ge(?:a|ae)ndert|aktualisiert))\b|"
-    r"\bneue[nrs]?\s+(?:bankverbindung|bankdaten|kontodaten|kontoverbindung|bankkonto|iban)\b|"
-    r"\b(?:a|ae)nderung\s+(?:der|unserer|ihrer)\s+(?:bankverbindung|bankdaten|kontodaten|kontoverbindung)\b|"
-    r"\b(?:uberweisen|uberweisung|zahlen|zahlung\w*)\b[^.\n]{0,40}\b(?:auf|an)\s+(?:das|unser)\s+neue[sn]?\s+konto\b|"
-    r"\b(?:dados|conta|informacoes)\s+bancari[oa]s?\s+(?:(?:foram|foi)\s+)?"
+    r"neue[nrs]?\s+(?:bankverbindung|bankdaten|kontodaten|kontoverbindung|bankkonto|iban)\b|"
+    r"(?:a|ae)nderung\s+(?:der|unserer|ihrer)\s+(?:bankverbindung|bankdaten|kontodaten|kontoverbindung)\b|"
+    r"(?:uberweisen|uberweisung|zahlen|zahlung\w*)\b[^.\n]{0,40}\b(?:auf|an)\s+(?:das|unser)\s+neue[sn]?\s+konto\b|"
+    r"(?:dados|conta|informacoes)\s+bancari[oa]s?\s+(?:(?:foram|foi)\s+)?"
     r"(?:alterad[oa]s?|atualizad[oa]s?|modificad[oa]s?|mudaram|mudou)\b|"
-    r"\bnov[oa]s?\s+(?:dados|conta|informacoes)\s+bancari[oa]s?\b|"
-    r"\b(?:alteracao|mudanca|troca)\s+(?:de|dos|nos|da)\s+(?:dados|conta)\s+bancari|" + _REDIRECT + r"|" + _PAYROLL + r")",
-    re.IGNORECASE,
+    r"nov[oa]s?\s+(?:dados|conta|informacoes)\s+bancari[oa]s?\b|"
+    r"(?:alteracao|mudanca|troca)\s+(?:de|dos|nos|da)\s+(?:dados|conta)\s+bancari|" + _REDIRECT + r"|" + _ELSEWHERE + r"|" + _PAYROLL + r")"
 )
 
 # A change the sentence says is not happening: "there is no change to our bank details", "we have not made any
@@ -461,7 +539,7 @@ _PAY_THERE_RE = re.compile(
 
 
 @lru_cache(maxsize=8)
-def _pays_there(text: str) -> bool:
+def pays_there(text: str) -> bool:
     """Whether the text asks for money, gives an account number or promises details. One check asks several times."""
     return bool(_PAY_THERE_RE.search(text))
 
@@ -471,32 +549,56 @@ def account_only_opened(text: str, match: re.Match[str]) -> bool:
     entity"), with nothing to pay and no account number. From someone the user hears from that is news, not a request;
     from a stranger it is how a diverted payment starts."""
     before = text[max(0, match.start() - 20) : match.start()]
-    return bool(_NEW_ACCOUNT_RE.fullmatch(match.group(0)) and _OPENED_BEFORE_RE.search(before)) and not _pays_there(text)
+    return bool(_NEW_ACCOUNT_RE.fullmatch(match.group(0)) and _OPENED_BEFORE_RE.search(before)) and not pays_there(text)
+
+
+# "Do you have a new bank account?", "whether you now have new bank details": a customer asks about the reader's own
+# account. Not "do you have our new bank details?", nor "you have the new bank account details we sent": the sender's.
+_ASKED_OF_YOU_RE = re.compile(
+    r"\b(?:do|did|have|are|whether|if)\s+you\s+(?:(?:now|just|recently|actually|also|guys)\s+){0,2}"
+    r"(?:have|got|open(?:ed)?|us(?:e|ing)|set\s+up|(?:switch|mov|chang)(?:ed?|ing)?\s+to)\s+(?:now\s+|got\s+|any\s+){0,2}$",
+    re.IGNORECASE,
+)
+_WRITERS_OWN_RE = re.compile(r"\b(?:our|my)\b", re.IGNORECASE)
+
+
+def _asked_of_you(text: str, match: re.Match[str]) -> bool:
+    before = text[max(0, match.start() - 60) : match.start()]
+    return bool(_ASKED_OF_YOU_RE.search(before)) and not _WRITERS_OWN_RE.search(match.group(0))
 
 
 class _BankChangePattern:
-    """``PAYMENT_CHANGE_RE``: the bank-change wording, less a change the sentence says is not happening and a new
-    account someone only plans to open ("we need to open a new bank account for the Dayton entity").
+    """``PAYMENT_CHANGE_RE``: the bank-change wording, less a change the sentence says is not happening, a new account
+    someone only plans to open ("we need to open a new bank account for the Dayton entity") and a customer's question
+    whether the reader has one ("do you have a new bank account?").
 
-    It is used like a compiled pattern (``search``, ``finditer``, ``pattern``).
+    It is used like a compiled pattern (``search``, ``finditer``, ``pattern``), in any case; what a match holds is in
+    lower case, in the same places.
     """
 
     def __init__(self, compiled: re.Pattern[str]):
         self.compiled = compiled
         self.pattern = compiled.pattern
-        self.flags = compiled.flags
+        # One check reads the same words several times (the sender's own, with the thread, with the files).
+        self._found = lru_cache(maxsize=8)(lambda text: tuple(self._read(text)))
 
     def finditer(self, text: str):
-        for match in self.compiled.finditer(text):
-            if _negated(text, match.start()):
+        return iter(self._found(text))
+
+    def _read(self, text: str):
+        low = text.lower()
+        if len(low) != len(text):  # a letter that two make in lower case would move all that follows
+            low = "".join(char.lower() if len(char.lower()) == 1 else char for char in text)
+        for match in self.compiled.finditer(low):
+            if _negated(text, match.start()) or _asked_of_you(text, match):
                 continue
             planned = _PLANNED_BEFORE_RE.search(text[max(0, match.start() - 20) : match.start()])
-            if planned and _NEW_ACCOUNT_RE.fullmatch(match.group(0)) and not _pays_there(text):
+            if planned and _NEW_ACCOUNT_RE.fullmatch(match.group(0)) and not pays_there(text):
                 continue
             yield match
 
     def search(self, text: str) -> re.Match[str] | None:
-        return next(self.finditer(text), None)
+        return next(iter(self._found(text)), None)
 
 
 PAYMENT_CHANGE_RE = _BankChangePattern(PAYMENT_CHANGE_RE)
@@ -508,9 +610,10 @@ NEWSLETTER_RE = re.compile(
 )
 
 REPLY_RE = re.compile(
-    r"(\b(?:can|could|would)\s+you\b[^.?!\n]{0,120}\?|"
+    r"(\b(?:can|could|would)\s+you\b(?:[^.?!\n]|\.(?=\d)){0,120}\?|"
     r"\bplease\s+(?:confirm|advise|reply|respond|get\s+back\s+to\s+me)\b|"
     r"\blet\s+me\s+know\s+(?:by|before|whether|when\s+you|what\s+you|if\s+you\s+(?:can|could|are|agree))\b|"
+    r"\blet\s+(?:me|us)\s+know\s+(?:which|who|where|how\s+(?:much|many)|when\s+(?:the|it|this|that|we)|the\s+(?!moment|minute|second|instant))\b|"
     r"\bwhat\s+do\s+you\s+think\b|\byour\s+thoughts\?|\bany\s+update\s+on\b|"
     r"\bwaiting\s+(?:on|for)\s+your\b|\bquick\s+question\b|\bare\s+you\s+(?:available|free|able)\b)",
     re.IGNORECASE,
@@ -555,8 +658,31 @@ SYSTEM_ALERTS = (
     "new sign-in",
 )
 
+# Words of a tax form that everyday mail uses too ("before the W-2s go out", "we need your W-9"): they make a tax document
+# only beside something else that says so, or in a file's name.
+_WEAK_TAX = {"irs", "w-2", "w-9"}
+_TAX_SIGN = re.compile(
+    r"\btaxpayer\b|\bidentification\s+number\b|\bwage\s+and\s+tax\b|\bwithh(?:o|e)ld(?:ing)?\b|\bpenalt(?:y|ies)\b|\blevy\b|\binternal\s+revenue\b|\bform\s+w-?[29]\b|"
+    r"\btax\s+(?:returns?|periods?|years?|due|notices?|forms?|deposits?|liabilit(?:y|ies)|filings?)\b|\bcp\s?\d{2,4}\b|"
+    r"\b(?:notice|letter)\b[^.\n]{0,30}\birs\b|\birs\b[^.\n]{0,30}\b(?:notice|letter|audit|agent|payment)\b|\b(?:attached|enclosed)\b[^.\n]{0,40}\bw-?[29]\b",
+    re.IGNORECASE,
+)
+# What a bank reconciliation is spoken of with, beside "bank rec" on its own.
+_REC_SIGN = re.compile(r"\b(?:reconcil\w+|unreconciled|outstanding|deposits?\s+in\s+transit|attached|enclosed|finish\w*|cleared)\b", re.IGNORECASE)
+# "Auto Pay date" is no payroll's pay date.
+_AUTO_PAY_DATE = re.compile(r"\bauto(?:matic)?[\s-]?pay\s+date\b", re.IGNORECASE)
+# A bank asks what to do with a check or a debit that doesn't match: it needs an answer the same day.
+POSITIVE_PAY_RE = re.compile(
+    r"\bpositive\s+pay\b(?:[^.\n]|\.(?=\d)){0,100}\b(?:exceptions?|decision|review|did\s+not\s+match|unmatched)\b|"
+    r"\b(?:exceptions?|review|decide|did\s+not\s+match)\b(?:[^.\n]|\.(?=\d)){0,60}\bpositive\s+pay\b",
+    re.IGNORECASE,
+)
+_NO_EXCEPTIONS = re.compile(r"\b(?:no|0|zero|without)\s+(?:new\s+|open\s+)?(?:positive\s+pay\s+)?(?:exceptions?|items?)\b", re.IGNORECASE)
+
 # An invoice from a German, French, Spanish or Italian supplier (``extract.in_english`` reads its fields).
 FOREIGN_INVOICES = ("rechnung", "facture", "factura", "fattura")
+
+BANKS = ("chase.com", "bankofamerica.com", "wellsfargo.com", "pnc.com", "usbank.com", "bofa.com")
 
 # How an invoice says it can be paid ("by ACH payment or wire transfer"). Beside an invoice they ask for no wire.
 PAYMENT_METHODS = ("wire transfer", "ach payment", "beneficiary bank")
@@ -589,6 +715,12 @@ PAID_RE = re.compile(
     r"\bwe(?:'ve|\s+have)?\s+received\s+your\s+(?:recent\s+)?payment\b|\bthank\s+you\s+for\s+your\s+(?:recent\s+)?payment\b|"
     r"\byour\s+payment\b[^.\n]{0,60}?\b(?:has\s+been|was)\s+(?:received|processed|posted|applied)\b|"
     r"\bpayment\s+(?:received|receipt|confirmation)\b",
+    re.IGNORECASE,
+)
+# A payment on its way to the reader ("Kessler Hardware sent you a payment"), not theirs to the sender ("if your payment is
+# on its way, please disregard this notice").
+PAID_TO_US_RE = re.compile(
+    r"\bsent\s+you\s+(?:a|the|another)\s+payment\b|\bpaid\s+you\b|\b(?<!your )payment\b(?:[^.?!\n]|\.(?=\d)){0,60}?\b(?:is|are)\s+on\s+(?:its|the)\s+way\s+to\s+you\b",
     re.IGNORECASE,
 )
 # What an email that brings a bill says of it, or how it sends one.
@@ -695,6 +827,8 @@ RULES: tuple[Rule, ...] = (
         78,
         keywords=("invoice", "amount due", "remit to", "bill to", "invoice number", "payment terms", "net 30", "net 15", *FOREIGN_INVOICES),
         filename_keywords=("invoice", "inv-", "inv_", "bill", *FOREIGN_INVOICES),
+        # "Total due $480.00": the landlord's bill, which never says "invoice".
+        regexes=(mail_words.SUM_DUE,),
         reason="Vendor invoice language",
     ),
     Rule(
@@ -723,6 +857,7 @@ RULES: tuple[Rule, ...] = (
         86,
         keywords=("remittance advice", "payment remittance", "cash application", "we have paid", "payment notification", "ach credit"),
         filename_keywords=("remittance", "remit", "payment-advice"),
+        regexes=(PAID_TO_US_RE,),
         reason="Customer remittance / cash application",
     ),
     Rule(
@@ -735,7 +870,7 @@ RULES: tuple[Rule, ...] = (
         82,
         keywords=("account statement", "ending balance", "beginning balance", "statement period", "checking statement", "business checking"),
         filename_keywords=("statement", "stmt", "bank-stmt"),
-        sender_keywords=("chase.com", "bankofamerica.com", "wellsfargo.com", "pnc.com", "usbank.com", "bofa.com"),
+        sender_keywords=BANKS,
         flags=("reconcile",),
         reason="Bank statement",
     ),
@@ -896,6 +1031,8 @@ def _keyword_hit(blob: str, keyword: str) -> bool:
     """Whole-word match so 'irs' does not fire inside 'first' or 'irs.gov', but does end a sentence ("our invoice.")."""
     if not keyword:
         return False
+    if keyword.lower() not in blob:  # most aren't there, and this says so far quicker on a long file
+        return False
     pattern = r"(?<![\w.])" + re.escape(keyword.lower()) + r"s?(?![\w]|\.\w)"
     return re.search(pattern, blob) is not None
 
@@ -931,7 +1068,8 @@ def score_rules(
 ) -> dict[DocumentType, tuple[int, list[str], list[str]]]:
     subject, body = normalize_text(subject), normalize_text(body)
     filename, extracted_text = normalize_text(filename), normalize_text(extracted_text)
-    own_blob = f"{subject or ''}\n{own_words(body)}".lower()
+    own = own_words(body)
+    own_blob = f"{subject or ''}\n{own}".lower()
     # A reply with words of its own is about those words; the thread it quotes doesn't pick its category.
     replied = bool(QUOTE_START_RE.search(body or "")) and own_blob.strip() != (subject or "").strip().lower()
     if replied and not (filename or extracted_text):
@@ -945,6 +1083,10 @@ def score_rules(
         if not payment_rule and rule.document_type == DocumentType.PAYMENT_INSTRUCTION_CHANGE:
             continue
         blob = own_blob if rule.own_words_only else full_blob
+        if rule.document_type == DocumentType.REPLY_NEEDED and own and mail_words.REPLY_SUBJECT.match(subject or ""):
+            blob = own.lower()  # "RE: Can you send the lease?" is the question this one answers
+        elif rule.document_type == DocumentType.PAYROLL:
+            blob = _AUTO_PAY_DATE.sub(" ", blob)
         hit = False
         reasons: list[str] = []
         matched = [k for k in rule.keywords if _keyword_hit(blob, k)]
@@ -968,7 +1110,7 @@ def score_rules(
         if rule.sender_keywords and any(_sender_hit(sender_low, k) for k in rule.sender_keywords):
             hit = True
             reasons.append("sender")
-        if not hit:
+        if not hit or (set(reasons) & {"filename", "sender", "subject"} == set() and _in_passing(rule, matched, subject=subject, blob=blob)):
             continue
         prev = scores.get(rule.document_type, (0, [], []))
         flags = list(dict.fromkeys(list(prev[2]) + list(rule.flags)))
@@ -984,6 +1126,7 @@ def score_rules(
             list(dict.fromkeys(prev[1] + reasons + ([rule.reason] if rule.reason else []))),
             flags,
         )
+    _score_asks(scores, subject=subject, own=own, sender=sender_low)
     _settle_statements(scores, subject=subject, own=own_blob, name=file_low, text=extracted_text, sender=sender_low)
     _settle_invoices(scores, subject=subject, own=own_blob, name=file_low, text=extracted_text, blob=full_blob)
     # Bulk and machine mail asks questions nobody is waiting on.
@@ -998,11 +1141,59 @@ def score_rules(
     return scores
 
 
+def _in_passing(rule: Rule, matched: list[str], *, subject: str, blob: str) -> bool:
+    """Whether the one word that points to this kind is only said in passing: "before the W-2s go out", a close calendar's
+    "Bank recs and cash posted". It takes a second sign beside it, or a file's name."""
+    if rule.document_type == DocumentType.TAX_DOCUMENT:
+        return bool(matched) and set(matched) <= _WEAK_TAX and not _TAX_SIGN.search(blob)
+    if rule.document_type == DocumentType.BANK_RECONCILIATION:
+        return set(matched) == {"bank rec"} and not re.search(r"\bbank\s+rec", subject or "", re.IGNORECASE) and not _REC_SIGN.search(blob)
+    return False
+
+
+def _score_asks(scores: dict, *, subject: str, own: str, sender: str) -> None:
+    """What the sender's own words ask for, or say must be done by a day: a question, a request, an approval, a tax
+    return, a contract to decide on."""
+    fresh = "" if mail_words.REPLY_SUBJECT.match(subject or "") else subject or ""
+    words = f"{fresh}\n\n{own}"
+
+    def add(kind: DocumentType, weight: int, reason: str, *flags: str) -> None:
+        old = scores.get(kind, (0, [], []))
+        scores[kind] = (max(old[0], weight), list(dict.fromkeys([*old[1], reason])), list(dict.fromkeys([*old[2], *flags])))
+
+    if not mail_words.BULK_ADDRESS.search(sender):
+        if mail_words.open_question(words) or mail_words.requests(words):
+            add(DocumentType.REPLY_NEEDED, 45, "Someone asked you a question or is waiting on your reply")
+        if mail_words.asks_approval(words):
+            add(DocumentType.APPROVAL_REQUEST, 70, "Someone is waiting on your approval", "approval")
+    if POSITIVE_PAY_RE.search(own) and not _NO_EXCEPTIONS.search(own):
+        add(DocumentType.APPROVAL_REQUEST, 70, "The bank is waiting for your decision", "approval")
+    if mail_words.tax_return_due(fresh, own) and not re.search(r"\binvoice\b", words, re.IGNORECASE):
+        add(DocumentType.TAX_DOCUMENT, 95, "A tax return is due", "tax", "deadline")
+    if mail_words.renews_itself(subject, own) and DocumentType.NEWSLETTER not in scores:
+        add(DocumentType.CONTRACT, 60, "It renews by itself unless you say no in time", "deadline")
+
+
+# What says "statement" besides a subject or a file's name: the words "your statement is ready", and a statement's figures.
+_STATEMENT_HERE = re.compile(
+    r"\bstatement\s+period\b|\b(?:account|bank|checking|savings|e-?)\s*statements?\b(?!\s+date)|\bstatements?\s+(?:is|are|for|dated|attached|enclosed)\b|"
+    r"\b(?:beginning|opening)\s+balance\b[\s\S]*\b(?:ending|closing)\s+balance\b",
+    re.IGNORECASE,
+)
+
+
 def _settle_statements(scores: dict, *, subject: str, own: str, name: str, text: str, sender: str) -> None:
     """A statement is the bank's or a vendor's, or a report that is only called one ("Income_Statement_Nov.xlsx")."""
     named = re.sub(r"[_\-.]+", " ", name)
     head = f"{subject}\n{named}\n{(text or '')[:300]}"
     everything = f"{own}\n{named}\n{text}"
+    if DocumentType.BANK_STATEMENT in scores and not _STATEMENT.search(head) and not _STATEMENT_HERE.search(everything):
+        # A bank's alerts ("your wire transfer was sent", "your balance is below ...") bring no statement to reconcile.
+        scores.pop(DocumentType.BANK_STATEMENT)
+        if any(_sender_hit(sender, bank) for bank in BANKS) and DocumentType.REPLY_NEEDED not in scores:
+            if not mail_words.sells(own):
+                scores.pop(DocumentType.NEWSLETTER, None)  # "you are receiving this because you signed up for alerts"
+            scores.setdefault(DocumentType.NOTIFICATION, (36, ["A notice from the bank"], []))
     if not _STATEMENT.search(head) and not _ACCOUNT_STATEMENT.search(own):
         return
     if DocumentType.BANK_STATEMENT in scores and _REPORT_STATEMENT.search(head) and not _BANKS_OWN.search(f"{own}\n{text}"):
@@ -1036,6 +1227,14 @@ def _settle_invoices(scores: dict, *, subject: str, own: str, name: str, text: s
         if reads_as_credit(says):
             weight, reasons, flags = scores[DocumentType.CREDIT_MEMO]
             scores[DocumentType.CREDIT_MEMO] = (max(weight, scores[DocumentType.AP_INVOICE][0] + 1), reasons, flags)
+    if DocumentType.EXPENSE_REPORT in scores and DocumentType.AP_INVOICE in scores:
+        # "Amount Due Employee" on an expense report is no vendor's bill.
+        head = f"{subject}\n{re.sub(r'[_.-]+', ' ', name)}\n{(text or '')[:200]}"
+        if re.search(r"\bexpense\s+reports?\b", head, re.IGNORECASE) and not re.search(r"\binvoice\b", f"{head}\n{own}", re.IGNORECASE):
+            scores.pop(DocumentType.AP_INVOICE)
+    if DocumentType.WIRE_ACH_REQUEST in scores and not scores.keys() & {DocumentType.REPLY_NEEDED, DocumentType.APPROVAL_REQUEST} and _MONEY_MOVED.search(f"{subject}\n{own}"):
+        scores.pop(DocumentType.WIRE_ACH_REQUEST)
+        scores.setdefault(DocumentType.NOTIFICATION, (36, ["A payment that went out or came in, not one to make"], []))
     if DocumentType.WIRE_ACH_REQUEST in scores and "filename" not in scores[DocumentType.WIRE_ACH_REQUEST][1]:
         rule = next(rule for rule in RULES if rule.document_type == DocumentType.WIRE_ACH_REQUEST)
         # Asked for in the email itself, or (with no invoice about) anywhere.
@@ -1044,6 +1243,34 @@ def _settle_invoices(scores: dict, *, subject: str, own: str, name: str, text: s
 
         if not asked and (INVOICE_RE.search(blob) or INVOICE_BARE_RE.search(blob) or (re.search(r"\binvoice\b", blob) and _BILLS_RE.search(blob))):
             scores.pop(DocumentType.WIRE_ACH_REQUEST)
+
+
+# "Your wire transfer was sent", "a $2,450.00 ACH debit posted to your account": a notice of a payment already made.
+_MONEY_MOVED = re.compile(
+    r"\b(?:wire(?:\s+transfer)?|ach(?:\s+(?:payment|debit|credit|transfer|deposit))?)\b(?:[^.?!\n]|\.(?=\d)){0,60}?"
+    r"(?:\b(?:was|has\s+been|were)\s+(?:successfully\s+)?(?:sent|posted|completed|received|credited|debited|processed|delivered)\b|\bposted\b)",
+    re.IGNORECASE,
+)
+A_QUOTE = "a quote, not an invoice"
+A_RECEIPT = "a receipt, not a bill"
+
+
+def _not_an_invoice(subject: str, body: str, filename: str, text: str) -> str:
+    """Why a file with an invoice's words is none: it is a quote, or a receipt for what is paid already. The file's own
+    words decide; the email's only when the file says nothing against it."""
+    subject, filename, text = normalize_text(subject), normalize_text(filename), normalize_text(text)
+    own = own_words(normalize_text(body))
+    name = re.sub(r"[_]+", " ", re.sub(r"(?<=[a-z])(?=[A-Z])", " ", filename or ""))
+    if mail_words.is_a_quote(name, text):
+        return A_QUOTE
+    says_invoice = re.search(r"\binvoice\b", f"{name}\n{text}", re.IGNORECASE)
+    if not says_invoice and mail_words.brings_a_quote(subject, own):
+        return A_QUOTE
+    if text.strip() and mail_words.paid_already(f"{name}\n{text[:200]}", text):
+        return A_RECEIPT
+    if not mail_words.still_owed(text) and mail_words.paid_already(subject, own):
+        return A_RECEIPT
+    return ""
 
 
 # Categories that say little about what an email asks for: a clearer one found in its words replaces them.
@@ -1057,6 +1284,64 @@ _INVITATION_REASONS = {
 
 # Papers that use an invoice's words without being one.
 _PAPERS = {DocumentType.PURCHASE_ORDER, DocumentType.CONTRACT, DocumentType.INSURANCE, DocumentType.PACKING_SLIP, DocumentType.EXPENSE_REPORT}
+
+# Files that don't say what they are for.
+_NO_KIND = {DocumentType.OTHER, DocumentType.SPREADSHEET, DocumentType.IMAGE_SCAN}
+_ASKS_FOR = {DocumentType.REPLY_NEEDED, DocumentType.APPROVAL_REQUEST}
+# Papers an email may ask for or about ("did the payroll register go out?") without being one.
+_CLOSE_PAPERS = (DocumentType.WORKPAPER, DocumentType.BANK_RECONCILIATION, DocumentType.BANK_STATEMENT, DocumentType.PAYROLL)
+_OTHER_PAPERS = (DocumentType.PURCHASE_ORDER, DocumentType.PACKING_SLIP, DocumentType.CONTRACT, DocumentType.INSURANCE)
+
+
+def _settle_mail(scores: dict, subject: str, own: str, attachments: list[Classification], *, colleague: bool, invoice_known: bool) -> None:
+    """What an email is when its words use an invoice's (or a statement's, a tax form's) without bringing one: a thank-you,
+    a customer about an invoice of ours, a quote, a receipt, a bill that pays itself, a parcel's notice, a vendor asking
+    when it is paid. ``scores`` are of its words alone; a file that is an invoice speaks for itself."""
+    from controller_inbox.extract import AMOUNT_AFTER_RE, AMOUNT_RE, ATTACHMENT_MENTION_RE
+
+    kinds = {item.document_type for item in attachments}
+    says = {reason for item in attachments for reason in item.reasons}
+    if DocumentType.PAYMENT_INSTRUCTION_CHANGE in scores or DocumentType.AP_INVOICE in kinds:
+        return
+
+    def only(kind: DocumentType, reason: str, weight: int = 60) -> None:
+        flags = scores.get(kind, (0, [], []))[2]
+        scores.clear()
+        scores[kind] = (weight, [reason], flags)
+
+    if not attachments and mail_words.ends_the_thread(subject, own):
+        return only(DocumentType.INTERNAL_FYI, "A thank-you that asks for nothing")
+    if not colleague and mail_words.pitches(own):
+        scores.pop(DocumentType.REPLY_NEEDED, None)  # "Do you have 15 minutes for a quick demo?"
+    asks = DocumentType.REPLY_NEEDED in scores or bool(mail_words.requests(own))
+    if not colleague and mail_words.about_our_invoice(subject, own) and scores.keys() & {DocumentType.AP_INVOICE, DocumentType.CREDIT_MEMO}:
+        if asks or mail_words.disputes_our_invoice(subject, own):
+            return only(DocumentType.REPLY_NEEDED, "About an invoice of yours, not a bill to pay")
+        for kind in (DocumentType.AP_INVOICE, DocumentType.CREDIT_MEMO, DocumentType.VENDOR_STATEMENT):
+            scores.pop(kind, None)
+        scores.setdefault(DocumentType.INTERNAL_FYI, (34, ["About an invoice of yours, not a bill to pay"], []))
+    if mail_words.wants_a_w9(subject, own) and DocumentType.TAX_DOCUMENT not in kinds:
+        return only(DocumentType.REPLY_NEEDED, "They ask for your W-9")
+    if A_QUOTE in says or (not colleague and mail_words.brings_a_quote(subject, own)):
+        for kind in (DocumentType.AP_INVOICE, DocumentType.PURCHASE_ORDER, DocumentType.PACKING_SLIP, DocumentType.NOTIFICATION):
+            scores.pop(kind, None)
+        old = scores.get(DocumentType.REPLY_NEEDED, (45, [], []))
+        scores[DocumentType.REPLY_NEEDED] = (old[0], ["A quote to decide on", *old[1]], [*old[2], "quote"])
+    if DocumentType.AP_INVOICE in scores or A_RECEIPT in says:
+        if A_RECEIPT in says or mail_words.paid_already(subject, own):
+            return only(DocumentType.NOTIFICATION, "A receipt: it is paid already")
+        if not attachments and mail_words.pays_itself(own):
+            return only(DocumentType.NOTIFICATION, "It pays itself")
+        bare = not (AMOUNT_RE.search(own) or AMOUNT_AFTER_RE.search(own) or _BILLS_RE.search(own) or ATTACHMENT_MENTION_RE.search(own))
+        if not attachments and bare and mail_words.tracks_a_parcel(own):
+            return only(DocumentType.NOTIFICATION, "A parcel on its way")
+        if invoice_known and mail_words.asks_when_paid(subject, own):
+            return only(DocumentType.REPLY_NEEDED, "They ask when it will be paid")
+    if not attachments and DocumentType.REPLY_NEEDED in scores and mail_words.asks_for_a_paper(own):
+        for kind in _CLOSE_PAPERS + (_OTHER_PAPERS if colleague else ()):
+            if kind in scores and "sender" not in scores[kind][1]:
+                scores.pop(kind)
+
 
 INVOICE_DOCUMENTS = {DocumentType.AP_INVOICE, DocumentType.AR_INVOICE, DocumentType.CREDIT_MEMO}
 DATA_FILE_EXTENSIONS = (".xlsx", ".xlsm", ".xls", ".csv", ".tsv")
@@ -1097,6 +1382,10 @@ def classify_document(
         # A logo on an out-of-office reply, a newsletter's PDF: "invoice" is only in the email's words.
         if DocumentType.AP_INVOICE not in score_rules(subject="", body="", filename=filename, extracted_text=extracted_text, payment_rule=False):
             scores.pop(DocumentType.AP_INVOICE)
+    # What the email asks is not what its file is.
+    scores.pop(DocumentType.REPLY_NEEDED, None)
+    if DocumentType.AP_INVOICE in scores and (kind := _not_an_invoice(subject, body, filename, extracted_text)):
+        return Classification(DocumentType.OTHER, 0.6, [kind], importance=Importance.LOW, importance_score=20)
     if not scores:
         ctype = (content_type or "").lower()
         name = (filename or "").lower()
@@ -1143,6 +1432,8 @@ def classify_email(
     fraud: str | None = None,
     invitation: str = "",
     colleague: bool = False,
+    only_invitation: bool = False,
+    invoice_known: bool = False,
 ) -> Classification:
     """Pick the email's category and importance.
 
@@ -1151,8 +1442,9 @@ def classify_email(
     bank-change wording rule decides on its own. ``invitation`` is what the email's
     invitation is (its METHOD, ``calendar_events.invitation_method``): an email with
     one is about a meeting, whatever its subject says, unless it is mail of a kind
-    that matters more (an invoice with an invitation for the call about it). ``colleague``: the sender is at the
-    company it was sent to.
+    that matters more (an invoice with an invitation for the call about it). ``only_invitation``: it brings no file but
+    the invitation, so it is a meeting whatever the meeting is about. ``colleague``: the sender is at the company it was
+    sent to. ``invoice_known``: another email brings the invoice this one names.
     """
     if fraud is not None:
         attachments = [item for item in attachments if item.document_type != DocumentType.PAYMENT_INSTRUCTION_CHANGE]
@@ -1167,6 +1459,7 @@ def classify_email(
         others = _PAPERS & set(email_scores)
         if only_mentions_an_invoice(subject, body, colleague=colleague) or (others and not brings_an_invoice(subject, body)):
             email_scores.pop(DocumentType.AP_INVOICE)
+    _settle_mail(email_scores, normalize_text(subject), own_words(normalize_text(body)), attachments, colleague=colleague, invoice_known=invoice_known)
     if email_scores:
         email_type, (weight, reasons, flags) = max(email_scores.items(), key=lambda item: item[1][0])
         combined_flags.extend(flags)
@@ -1184,13 +1477,17 @@ def classify_email(
                     category = primary
         else:
             category = primary
+        if set(attachment_types) <= _NO_KIND and (email_type in _ASKS_FOR or (category == DocumentType.OTHER and email_type != DocumentType.AP_INVOICE)):
+            category = email_type  # the files say nothing of what the email is for, and its words do
         confidence = max((item.confidence for item in attachments), default=0.5)
         reasons = [f"attachment:{item.document_type.value}" for item in attachments] + reasons
     else:
         category = email_type
         confidence = min(0.9, 0.3 + weight / 180) if weight else 0.25
 
-    if invitation and category in _LOOSE_TYPES | {DocumentType.MEETING}:
+    if invitation and (category in _LOOSE_TYPES | {DocumentType.MEETING} or (only_invitation and category != DocumentType.PAYMENT_INSTRUCTION_CHANGE)):
+        if category not in _LOOSE_TYPES | {DocumentType.MEETING}:
+            combined_flags = []  # "audit", "deadline": what the meeting is about, not what this email is
         category = DocumentType.MEETING
         confidence = max(confidence, 0.8)
         reasons.append(_INVITATION_REASONS.get(invitation, "Meeting invitation"))

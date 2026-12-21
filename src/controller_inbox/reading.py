@@ -15,19 +15,22 @@ from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone, tzinfo
 
 from controller_inbox import documents
-from controller_inbox.actions import received_day
+from controller_inbox.actions import BANK_CHANGE_HELD, HELD_FOR, VERIFY_TITLE, held_words, received_day
 from controller_inbox.classify import QUOTE_START_RE
 from controller_inbox.clock import day_words
 from controller_inbox.fraud import attachments_locked
 from controller_inbox.models import (
+    CHECK_SAID,
     DOCUMENT_LABELS,
     EVERYDAY_CATEGORIES,
     FOLDERS,
+    MODEL_SAID,
     ActionItem,
     ActionStatus,
     DocumentType,
     EmailRecord,
     Importance,
+    plain_reasons,
 )
 
 # Per attachment in the overnight packet: the section list, the opening, and what matches the email.
@@ -63,7 +66,6 @@ ACTION_CATEGORIES = {
 
 INFO_CATEGORIES = {DocumentType.NEWSLETTER, DocumentType.INTERNAL_FYI, DocumentType.MEETING}
 
-VERIFY_TITLE = "Verify payment-instruction change by phone before doing anything"
 # Script tasks that guard a payment ("call before paying", "check this isn't a double entry"): the model's
 # reading adds its own tasks but never takes these away.
 SAFEGUARD_SOURCES = {"caution_rule", "duplicate_rule"}
@@ -87,6 +89,8 @@ def script_folder(category: DocumentType, importance: Importance, flags: list[st
         return "informational"
     if category == DocumentType.WORKPAPER and "month_end" in flags:
         return "important"
+    if category == DocumentType.CONTRACT and "deadline" in flags:
+        return "important"  # it renews by itself unless you say no in time
     if category in REFERENCE_CATEGORIES or category == DocumentType.WORKPAPER:
         return "reference"
     if category in ACTION_CATEGORIES or importance in {Importance.CRITICAL, Importance.HIGH}:
@@ -96,7 +100,7 @@ def script_folder(category: DocumentType, importance: Importance, flags: list[st
 
 def script_summary(email: EmailRecord) -> str:
     if "fraud_risk" in email.flags or email.category == DocumentType.PAYMENT_INSTRUCTION_CHANGE:
-        return "Payment instructions may have changed. Confirm by phone before any payment."
+        return held_words(email.flags).summary
     if "bank_change_caution" in email.flags:
         return "Bank details may have changed. Confirm by phone with a number you already have before any payment."
     label = DOCUMENT_LABELS.get(email.category, email.category.value)
@@ -298,8 +302,6 @@ def overlay_reading(
     email.model_status = "bionic"
     email.category_confidence = max(email.category_confidence, 0.7)
     email.flags = [flag for flag in email.flags if flag != "needs_model"]
-    if "bionic" not in email.flags:
-        email.flags.append("bionic")
     # The day the message arrived where the user is: evening mail west of UTC is already tomorrow in UTC.
     as_of = received_day(email.received_at, tz)
     previous_actions = list(email.actions)
@@ -315,17 +317,20 @@ def overlay_reading(
                 + (" with the message's own date." if all(item.due_date for item in dropped) else ".")
             )
     if fraud:
-        # Only the verify-by-phone task is safe on a suspected bank change: anything else the
-        # model suggests ("call them, then update the vendor record") could act on the new details.
-        verify = [item for item in email.actions if item.title == VERIFY_TITLE] or [
-            item for item in previous_actions if item.title == VERIFY_TITLE
+        # Only the held email's own task is safe ("verify by phone", "don't buy gift cards"): anything else the
+        # model suggests ("call them, then update the vendor record") could act on what it asks for.
+        only = {held_words(email.flags).title, VERIFY_TITLE}
+        verify = [item for item in email.actions if item.title in only] or [
+            item for item in previous_actions if item.title in only
         ]
-        dropped = [item for item in email.actions if item.title != VERIFY_TITLE]
+        dropped = [item for item in email.actions if item.title not in only]
         if dropped:
             guard_notes.append(
                 f"Removed {len(dropped)} task(s): on a possible bank-detail change the only task is to verify by phone."
+                if held_words(email.flags) is BANK_CHANGE_HELD else
+                f"Removed {len(dropped)} task(s): on a held email the only task is “{held_words(email.flags).title}”."
             )
-        email.actions = verify[:1] or [_verify_action(email.id, today, now)]
+        email.actions = verify[:1] or [_verify_action(email, today, now)]
     elif email.folder != "important":
         soon = (today + timedelta(days=7)).isoformat()
         pressing = [
@@ -340,11 +345,13 @@ def overlay_reading(
                 email.importance_score = _score(Importance.MEDIUM, False)
             guard_notes.append(f"Kept in Important: “{pressing[0].title}” is due {day_words(pressing[0].due_date)}.")
     if fraud and not _warns(email.summary):
-        email.summary = FRAUD_SUMMARY
-        guard_notes.append("Replaced the model's summary with a fraud warning: it did not warn about the bank change.")
+        words = held_words(email.flags)
+        email.summary = FRAUD_SUMMARY if words is BANK_CHANGE_HELD else words.summary
+        guard_notes.append("Replaced the model's summary with a fraud warning: it did not warn about the bank change."
+                           if words is BANK_CHANGE_HELD else "Replaced the model's summary with the warning: it did not say why the email is held.")
 
-    reasons = [item for item in email.importance_reasons if not item.startswith(("Bionic:", "Guard:"))]
-    email.importance_reasons = [f"Bionic: {why}"] + [f"Guard: {note}" for note in guard_notes] + reasons
+    reasons = [item for item in plain_reasons(email.importance_reasons) if not item.startswith((MODEL_SAID, CHECK_SAID))]
+    email.importance_reasons = [MODEL_SAID + why] + [CHECK_SAID + note for note in guard_notes] + reasons
     return email
 
 
@@ -415,7 +422,7 @@ _WARN_HOLD = re.compile(
 def _warns(summary: str) -> bool:
     """A fraud summary must say to phone and not to pay or change anything; "verify" alone is not a warning."""
     text = summary or ""
-    return text == FRAUD_SUMMARY or bool(_WARN_PHONE.search(text) and _WARN_HOLD.search(text))
+    return text in {FRAUD_SUMMARY, *(words.summary for words in HELD_FOR.values())} or bool(_WARN_PHONE.search(text) and _WARN_HOLD.search(text))
 
 
 def _haystack(email: EmailRecord) -> str:
@@ -556,12 +563,13 @@ def _actions_from_model(
     return items
 
 
-def _verify_action(email_id: str, as_of: date, now: datetime) -> ActionItem:
+def _verify_action(email: EmailRecord, as_of: date, now: datetime) -> ActionItem:
+    words = held_words(email.flags)
     return ActionItem(
         id=str(uuid.uuid4()),
-        email_id=email_id,
-        title=VERIFY_TITLE,
-        detail="Do not update vendor master data or release a payment from this email. Call a known number on file.",
+        email_id=email.id,
+        title=words.title,
+        detail=words.detail,
         due_date=as_of.isoformat(),
         priority=Importance.CRITICAL,
         status=ActionStatus.OPEN,

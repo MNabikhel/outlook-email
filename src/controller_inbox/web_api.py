@@ -40,7 +40,8 @@ from controller_inbox.clock import day_words, effective_timezone, format_when, o
 from controller_inbox.config import PROFILES
 from controller_inbox.services import Invalid, Missing
 from controller_inbox.web_common import (
-    DOWNLOADABLE, EMPTY, NOTICES, attachment_or_404, json_body, nearest_step, original_downloads, require_page, same_origin, why_unreadable,
+    DOWNLOADABLE, EMPTY, NOTICES, attachment_or_404, json_body, nearest_step, original_downloads, reason_shown, require_page, same_origin,
+    why_unreadable,
 )
 from controller_inbox import sheet_preview, teach  # noqa: E402 - the Preview tab and teaching a field
 from controller_inbox.store import QUICK_FILTERS  # noqa: E402
@@ -532,7 +533,7 @@ def register_workspace(
             if not card["locked"]:
                 text = att.extracted_text or ""
                 item.update(
-                    clip=unreadable or text[:CLIP_CHARS],
+                    clip=unreadable or documents.opening(text, CLIP_CHARS),
                     tables=len(table_lookup.tables_in(text)) if text.strip() and not broken else 0,
                     download=bool(card["downloadable"]),
                     view=suffix in agent.VIEWABLE and kept and unreadable != EMPTY,
@@ -559,7 +560,7 @@ def register_workspace(
             "sender_name": email.sender_name,
             "reply_to": email.reply_to,
             "body": email.body_text or "",
-            "reasons": [reason for reason in email.importance_reasons if reason],
+            "reasons": [reason_shown(reason) for reason in email.importance_reasons if reason],
             "fields": {
                 "invoices": fields.invoice_numbers,
                 "pos": fields.po_numbers,
@@ -719,6 +720,7 @@ def register_workspace(
                 "unreadable": unreadable,
             },
             "parts": [{"label": part.label, "text": part.text} for part in documents.split_parts(text)] if text.strip() else [],
+            "in_part": documents.read_in_part(text),
             "tables": [table_json(table, number) for number, table in enumerate(found[:MAX_TABLES], start=1)],
             "more_tables": max(0, len(found) - MAX_TABLES),
             "vision": {

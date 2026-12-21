@@ -33,7 +33,7 @@ def test_focus_puts_fraud_first_and_one_row_per_email(loaded, settings, as_of_no
     scores = [row["score"] for row in focus]
     assert scores == sorted(scores, reverse=True)
     assert payload["headline"].startswith(f"{payload['kpis']['need_you']} of 18 emails since Mon Sep 21 need you")
-    assert "payment-change warning" in payload["headline"]
+    assert "held as possible payment fraud" in payload["headline"]
 
 
 def test_new_mail_is_grouped_by_folder_with_summaries(loaded, settings, as_of_now):
