@@ -57,6 +57,7 @@ from controller_inbox.local_llm import (
     reader_load_problem,
     reply_budget,
     stream_text,
+    token_context,
     use_chat_model,
 )
 from controller_inbox.models import DOCUMENT_LABELS, ActionStatus, DocumentType, EmailRecord, Importance
@@ -663,9 +664,9 @@ HELP_TEXT = (
     "Quick help:\n"
     "- **Add mail:** in Outlook, drag emails into the `inbox/incoming` folder, then click **Process new mail**.\n"
     "- **Local model (optional):** open LM Studio, load a small instruct model, and start its server "
-    "(Developer tab → Start). CloseDesk finds it on its own; Setup shows the status.\n"
+    "(Developer tab → Start). CloseDesk finds it on its own; Settings shows the status.\n"
     "- **No model?** Everything still works: mail is sorted, summarized, and the digest is written.\n"
-    "- **Inbox type:** Setup → *What kind of inbox is this?* (General or Finance).\n"
+    "- **Inbox type:** Settings → *What kind of inbox is this?* (General or Finance).\n"
     "Ask me things like *what's urgent today*, *emails from Maya*, or *invoice 10482*."
 )
 
@@ -1291,7 +1292,7 @@ def offline_answer(
     if not found and not about_today and not keywords(question):
         return (
             "Hi! I can find mail and walk you through today. Try *what's urgent today*, a person's name, "
-            "or an invoice number. Start LM Studio's server and I'll write full answers."
+            "or an invoice number." + ("" if model_failed else " Start LM Studio's server and I'll write full answers.")
         )
     if about_today and focus and not found:
         lines = [f"{note} Your focus list:"]
@@ -1320,10 +1321,9 @@ def offline_answer(
             if email.attachments and not agent.attachments_locked(email):
                 lines += [f"  - {line}" for line in agent.file_matches(email, question, limit=1, outline=False, tz=tz)[:2]]
         return "\n".join(lines)
-    return (
-        "I couldn't find emails about that. Try a person's name, a company, or an invoice number.\n"
-        "Start LM Studio's server for written answers; Setup shows the model status."
-    )
+    # A model that failed runs: the note above the answer says what went wrong.
+    start = "" if model_failed else "\nStart LM Studio's server for written answers; Settings shows the model status."
+    return f"I couldn't find emails about that. Try a person's name, a company, or an invoice number.{start}"
 
 
 def _who(email: EmailRecord) -> str:
@@ -1600,22 +1600,29 @@ def answer_stream(
     if not state["loaded"] and (size := chat_load_size(settings, wait.model)):
         # LM Studio unloaded the model: loaded now with the context CloseDesk asks for, as before mail is read, rather
         # than by the first call with LM Studio's own default and again with the longer one on the next question.
-        article = "an" if str(size).startswith("8") else "a"
-        how = f"{article} {size:,}-token context"
+        how = token_context(size)
         yield {"type": "progress", "state": "reading", "text": f"Loading {wait.model} in LM Studio with {how}", "tokens": 0, "seconds": None, "about": ""}
-        if problem := use_chat_model(settings, wait.model, only_if_none=True):
+        problem = use_chat_model(settings, wait.model, only_if_none=True)
+        now = check_model(settings, use_cache=False) if problem else None
+        if now is not None and now.active and now.key != wait.model and loaded_now(now, now.model):
+            # Another model was loaded meanwhile (the user's choice in Settings): it answers, with its own wait.
+            _wait_again(store, settings, ws, state)
+            how, wait = f"{now.key} was loaded in LM Studio meanwhile, so it answers", state["wait"]
+        elif problem:
             yield {"type": "mode", "mode": "lookup", "note": f"CloseDesk couldn't load {wait.model} in LM Studio to answer. {problem}"
                    if not problem.startswith("LM Studio couldn't load") else problem}
             yield {"type": "delta", "text": offline_answer(question, sources, model_failed=True, **lookup)}
             yield {"type": "done"}
             return
+        else:
+            how = f"Loaded {wait.model} in LM Studio with {how}"
         state["loaded"] = True
         ws.call["loading"] = False
-        yield {"type": "step", "text": f"Loaded {wait.model} in LM Studio with {how}"}
+        yield {"type": "step", "text": how}
     try:
         if needs_more_context(settings):
             if context_fits(settings):  # otherwise it is left as it is, and the step below says so
-                yield {"type": "step", "text": f"Reloading the model in LM Studio with a {context_target(settings):,}-token context (once)"}
+                yield {"type": "step", "text": f"Reloading the model in LM Studio with {token_context(context_target(settings))} (once)"}
             if reloaded := ensure_context(settings):
                 yield {"type": "step", "text": reloaded}
                 _wait_again(store, settings, ws, state)  # for the longer prompt the longer context takes
@@ -2127,7 +2134,8 @@ def _reading_progress(store: Store | None, call: dict, *, written: int = 0) -> d
         seconds = max(seconds, model_fit.at_least(store, model, tokens=tokens))
     return {
         "type": "progress", "state": "reading", "text": reading, "tokens": tokens,
-        "seconds": round(seconds, 1) if seconds else None, "about": model_fit.about(seconds),
+        # The words never promise less than 5 seconds: neither does the time after which it is said to take longer.
+        "seconds": max(5.0, round(seconds, 1)) if seconds else None, "about": model_fit.about(seconds),
     }
 
 

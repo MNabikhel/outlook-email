@@ -182,7 +182,7 @@ def test_the_chat_waits_minutes_for_a_long_prompt_to_be_read(settings, monkeypat
 def test_a_model_that_took_too_long_is_said_to_be_busy_not_broken():
     note = failure_note(httpx.ReadTimeout("timed out"))
     assert "took too long to start answering" in note and "Settings → Local model" in note
-    assert failure_note(httpx.ConnectError("refused")) == "The local model didn't answer (refused)."
+    assert failure_note(httpx.ConnectError("refused")) == "LM Studio isn't answering. Start its server, then ask again."
 
 
 def test_the_chat_model_chosen_in_setup_is_loaded_in_place_of_the_other(settings, monkeypatch):

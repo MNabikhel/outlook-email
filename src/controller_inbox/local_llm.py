@@ -984,9 +984,8 @@ class LocalReader:
             if offer and not self.stats.stopped_reason:
                 # A context CloseDesk gave the model: it isn't reloaded smaller without the user's yes. The rest of the
                 # run's mail is filed without the model, and Settings offers the smaller context.
-                article = "an" if str(offer["loaded"]).startswith("8") else "a"
                 self.stats.stopped_reason = (
-                    f"the local model ran out of memory with {article} {offer['loaded']:,}-token context. Settings → Local "
+                    f"the local model ran out of memory with {token_context(offer['loaded'])}. Settings → Local "
                     f"model can reload {offer['model']} with {offer['size']:,}."
                 )
             return None
@@ -1499,6 +1498,13 @@ def _cache_said(usage: dict) -> bool:
     ``_prompt_read`` gives are the ones it read for this reply. LM Studio doesn't always say."""
     details = usage.get("prompt_tokens_details")
     return isinstance(details, dict) and isinstance(details.get("cached_tokens"), int)
+
+
+def token_context(size: int) -> str:
+    """"an 8,192-token context", "a 4,096-token context": with the article the number is read with."""
+    thousands = size // 1000
+    article = "an" if str(size).startswith("8") or thousands in (11, 18) else "a"
+    return f"{article} {size:,}-token context"
 
 
 def loaded_now(status: ModelStatus, model: str) -> bool:
@@ -2031,7 +2037,7 @@ def _fit_to_minimum(settings: Settings, tokens: int) -> str:
             _context_given[key] = want
             if _context_back.get(key, 0) >= want:
                 _context_back.pop(key, None)
-        said.append(f"Reloaded {key} in LM Studio with {'an' if str(want).startswith('8') else 'a'} {want:,}-token context.")
+        said.append(f"Reloaded {key} in LM Studio with {token_context(want)}.")
     return " ".join(said)
 
 
@@ -2045,7 +2051,7 @@ def _reload_at(settings: Settings, status: ModelStatus, instance: str, key: str,
     except StillLoading as exc:
         return str(exc)
     except httpx.HTTPError as exc:
-        return f"Couldn't reload {key} with a {size:,}-token context ({_short_error(exc)})."
+        return f"Couldn't reload {key} with {token_context(size)} ({_short_error(exc)})."
     try:
         _load(settings, root, key, size, timeout)
     except StillLoading as exc:
@@ -2054,7 +2060,7 @@ def _reload_at(settings: Settings, status: ModelStatus, instance: str, key: str,
         _context_given.pop(key, None)
         _context_before.pop(key, None)
         _context_back.pop(key, None)
-        return f"LM Studio couldn't load {key} again with a {size:,}-token context ({_lm_studio_said(exc)}). Load it again in LM Studio."
+        return f"LM Studio couldn't load {key} again with {token_context(size)} ({_lm_studio_said(exc)}). Load it again in LM Studio."
     finally:
         _status_cache.clear()
     return ""
@@ -2136,8 +2142,7 @@ def step_back_text(key: str, loaded: int, size: int) -> str:
     """The offer in words: what ran out of memory, and what reloading it smaller means."""
     from controller_inbox.agent import RECOMMENDED_CONTEXT  # it imports this module
 
-    article = "an" if str(loaded).startswith("8") else "a"
-    text = f"{key} ran out of memory with {article} {loaded:,}-token context. Reload it with {size:,}?"
+    text = f"{key} ran out of memory with {token_context(loaded)}. Reload it with {size:,}?"
     if size < RECOMMENDED_CONTEXT:
         text += " Long attachments are then read a section at a time."
     return text
@@ -2169,8 +2174,7 @@ def step_back_context(settings: Settings, key: str, size: int) -> str:
             raise StepBackRefused(f"{key} isn't loaded in LM Studio as it was, so nothing was reloaded. Ask again to see how it answers now.")
         back, answered = _step_back_size(key, loaded)
         if not back or back != size:
-            article = "an" if str(loaded).startswith("8") else "a"
-            raise StepBackRefused(f"{key} is loaded with {article} {loaded:,}-token context now, so nothing was reloaded. Ask again to see how it answers now.")
+            raise StepBackRefused(f"{key} is loaded with {token_context(loaded)} now, so nothing was reloaded. Ask again to see how it answers now.")
         if model_busy(status.model, key):  # unloading it would cut off another answer or the overnight reading
             raise StepBackRefused(f"{key} is answering another request. Once it is done, try again.")
         _context_raised.add(status.model)
@@ -2192,8 +2196,7 @@ def step_back_context(settings: Settings, key: str, size: int) -> str:
         else:
             _context_given[key] = back
         how = "back" if answered else "again"
-        article = "an" if str(back).startswith("8") else "a"
-        return f"Loaded {key} {how} with {article} {back:,}-token context: {loaded:,} didn't fit in this computer's memory."
+        return f"Loaded {key} {how} with {token_context(back)}: {loaded:,} didn't fit in this computer's memory."
     finally:
         _context_lock.release()
 
@@ -2253,7 +2256,7 @@ def _reload_with_context(settings: Settings) -> str:
     if not context_fits(settings, status):
         _context_raised.add(status.model)  # said once
         _context_tried.pop(status.model, None)
-        return f"Kept {status.key} at its {status.context_length:,}-token context: a {want:,}-token one wouldn't fit in this computer's memory."
+        return f"Kept {status.key} at its {status.context_length:,}-token context: one of {want:,} tokens wouldn't fit in this computer's memory."
     if model_busy(status.model, status.key):
         # Unloading it would cut off the overnight reading, a page read or another chat partway; tried again later.
         return f"Left {status.key} as it is for now: it is answering another request. The longer context is tried on a later question."
@@ -2298,15 +2301,14 @@ def _reload_with_context(settings: Settings) -> str:
         )
         from controller_inbox.agent import RECOMMENDED_CONTEXT  # it imports the store and the rest
 
-        article = "an" if str(want).startswith("8") else "a"
         # Whole attachments fit only with the recommended context or more; below it they are still read in sections.
         why = (
             " so whole attachments fit." if want >= RECOMMENDED_CONTEXT
             else ". Long attachments are still read a section at a time."
         )
-        return f"Reloaded {status.key} in LM Studio with {article} {want:,}-token context{most}{why}"
+        return f"Reloaded {status.key} in LM Studio with {token_context(want)}{most}{why}"
     if len(errors) == 1:
-        return f"LM Studio couldn't load {status.key} with a {want:,}-token context ({errors[0]}), so it stays at {status.context_length:,}."
+        return f"LM Studio couldn't load {status.key} with {token_context(want)} ({errors[0]}), so it stays at {status.context_length:,}."
     return f"LM Studio couldn't reload {status.key} ({errors[-1]}). Load it again in LM Studio."
 
 
@@ -2343,7 +2345,7 @@ def load_for_reading(settings: Settings, model: str, context: int) -> str:
         except StillLoading as exc:  # the shorter one isn't unloaded either: it is the one that is surely in
             return str(exc)
         except httpx.HTTPError as exc:
-            problem = f"LM Studio couldn't load {key} with a {context:,}-token context ({_short_error(exc)})."
+            problem = f"LM Studio couldn't load {key} with {token_context(context)} ({_short_error(exc)})."
             _reader_failed[model] = (time.monotonic(), problem)
             return problem
         finally:
@@ -2851,6 +2853,10 @@ def failure_note(exc: Exception, settings: Settings | None = None, offer: dict |
             "The local model took too long to start answering: LM Studio may still be loading it or reading a long "
             "prompt. Ask again in a minute; on a slow computer, give it longer in Settings → Local model."
         )
+    if isinstance(exc, httpx.ConnectError):
+        return "LM Studio isn't answering. Start its server, then ask again."
+    if isinstance(exc, httpx.TransportError):  # the connection broke off: "peer closed connection without sending…"
+        return "LM Studio stopped answering. Check that its server is running, then ask again."
     # The server's own words (LM Studio's "Model is reloading"), not httpx's "Server error '500 ...' for url ...".
     said = _lm_studio_said(exc) if isinstance(exc, httpx.HTTPError) else str(exc)
     return f"The local model didn't answer ({' '.join(said.split())[:120]})."

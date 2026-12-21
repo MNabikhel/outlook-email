@@ -1058,12 +1058,14 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         problems = []
         for upload in files[: chats.MAX_FILES]:
             data = await upload.read(chats.MAX_UPLOAD_BYTES + 1)
+            # A browser sends a quote or a line break in a file's name as %22, %0D or %0A.
+            name = re.sub("%(22|0D|0A)", lambda sent: chr(int(sent[1], 16)), upload.filename or "file")
             try:
-                await run_in_threadpool(chats.add_file, store, settings, chat_id, upload.filename or "file", upload.content_type or "", data)
+                await run_in_threadpool(chats.add_file, store, settings, chat_id, name, upload.content_type or "", data)
             except ValueError as exc:
                 problems.append(str(exc))
             except Exception as exc:  # a damaged file is reported, the others still go in
-                problems.append(f"{upload.filename}: couldn't be read ({type(exc).__name__}).")
+                problems.append(f"{name}: couldn't be read ({type(exc).__name__}).")
         for upload in files[chats.MAX_FILES :]:
             problems.append(f"{upload.filename or 'file'} wasn't added: up to {chats.MAX_FILES} files can be added at once.")
         return JSONResponse({"files": chats.file_cards(store, chat_id), "problems": problems})
