@@ -512,10 +512,11 @@ def about_our_invoice(subject: str, own: str) -> bool:
     text = _straight(unwrap(own))
     if not re.search(r"\binvoices?\b", f"{subject}\n{text}", re.IGNORECASE) and not _CUSTOMER_DISPUTES.search(text):
         return False
+    patterns = ((_CUSTOMER_PAYS,) if not states_a_bill(text) else ()) + (_CUSTOMER_DISPUTES, _CUSTOMER_WANTS_IT, _PAID_TWICE)
     return any(
         pattern.search(part) and not re.search(r"\b(?:if|unless|when)\s+you\b", part, re.IGNORECASE)
         for part in sentences(f"{_straight(subject)}\n{text}")
-        for pattern in ((_CUSTOMER_PAYS,) if not states_a_bill(text) else ()) + (_CUSTOMER_DISPUTES, _CUSTOMER_WANTS_IT, _PAID_TWICE)
+        for pattern in patterns
     )
 
 
