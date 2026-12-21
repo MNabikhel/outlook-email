@@ -1127,7 +1127,7 @@
     }
 
     const row = target.closest("[data-email]");
-    if (row && !target.closest("button, form, input, select, textarea, label") && !window.getSelection().toString()) {
+    if (row && !target.closest("button, form, input, select, textarea, label, details") && !window.getSelection().toString()) {
       openPreview(row.dataset.email, row);
     }
   });
@@ -1150,8 +1150,22 @@
   const citedPart = $(".file-part.target");
   if (citedPart && !location.hash) ($("mark.cited", citedPart) || citedPart).scrollIntoView({ block: "center" });
 
+  // Later's menu (_later.html) closes when another opens, on a click elsewhere, and on Esc.
+  const closeMenus = (except = null) => {
+    const open = $$("details.later[open]").filter((menu) => menu !== except);
+    open.forEach((menu) => (menu.open = false));
+    return open[0];
+  };
+  document.addEventListener("click", (event) => closeMenus(event.target instanceof Element ? event.target.closest("details.later") : null), true);
+
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape") {
+      const menu = closeMenus();
+      if (menu) {
+        event.preventDefault();
+        $("summary", menu).focus();
+        return;
+      }
       const inChat = !chatWindow && chat?.contains(event.target);
       if (closeHistory() || (inChat && closeChat()) || closePreview() || (!chatWindow && closeChat())) event.preventDefault();
       return;

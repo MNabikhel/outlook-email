@@ -1180,7 +1180,8 @@ class Store:
             clauses.append("folder = ?")
             params.append(folder)
         if done is not None:
-            clauses.append("COALESCE(done_at, '') != ''" if done else "COALESCE(done_at, '') = ''")
+            # Neither done nor put away until later (later.py): what its folder's list still shows.
+            clauses.append("COALESCE(done_at, '') != ''" if done else _TO_DO_SQL)
         if model_status:
             clauses.append("model_status = ?")
             params.append(model_status)
@@ -1400,11 +1401,12 @@ class Store:
                 SELECT COUNT(*) AS emails,
                     {n("importance IN ('critical','high')")} AS high_importance,
                     {n("flags LIKE '%fraud_risk%'")} AS fraud_alerts,
-                    {n("folder = 'important' AND COALESCE(done_at, '') = ''")} AS important,
-                    {n("folder = 'informational' AND COALESCE(done_at, '') = ''")} AS informational,
-                    {n("folder = 'reference' AND COALESCE(done_at, '') = ''")} AS reference,
+                    {n("folder = 'important' AND " + _TO_DO_SQL)} AS important,
+                    {n("folder = 'informational' AND " + _TO_DO_SQL)} AS informational,
+                    {n("folder = 'reference' AND " + _TO_DO_SQL)} AS reference,
                     {n("model_status = 'script_draft' AND NOT " + _HELD_SQL)} AS waiting_on_bionic,
                     {n("model_status = 'bionic'")} AS read_by_bionic,
+                    {n("COALESCE(later_until, '') != ''")} AS later,
                     (SELECT COUNT(*) FROM action_items WHERE status = 'open') AS open_actions,
                     (SELECT COUNT(*) FROM attachments) AS attachments
                 FROM emails
@@ -1414,7 +1416,7 @@ class Store:
             key: row[key]
             for key in (
                 "emails", "high_importance", "open_actions", "attachments", "fraud_alerts", "important",
-                "informational", "reference", "waiting_on_bionic", "read_by_bionic",
+                "informational", "reference", "later", "waiting_on_bionic", "read_by_bionic",
             )
         }
 
@@ -1982,6 +1984,62 @@ class Store:
         stamp = datetime.now(timezone.utc).isoformat(timespec="seconds") if done else ""
         with self.connect() as conn:
             conn.execute("UPDATE emails SET done_at = ? WHERE id = ?", (stamp, email_id))
+            if done:  # handled: nothing to bring back, and its tasks are as any other done email's
+                self._not_later(conn, [email_id], back="")
+
+    def set_later(self, email_id: str, until: str, *, back: str = "") -> None:
+        """Put the email away until the day ``until`` (later.py), or bring it back ("", with the day it came back).
+        Put away, it isn't done any more: it comes back to be dealt with."""
+        with self.connect() as conn:
+            if until:
+                conn.execute("UPDATE emails SET later_until = ?, later_back = '', done_at = '' WHERE id = ?", (until, email_id))
+                conn.execute("UPDATE action_items SET status = 'snoozed' WHERE email_id = ? AND status = 'open'", (email_id,))
+            else:
+                self._not_later(conn, [email_id], back=back)
+
+    @staticmethod
+    def _not_later(conn: sqlite3.Connection, email_ids: list[str], *, back: str) -> None:
+        for email_id in email_ids:
+            conn.execute("UPDATE emails SET later_until = '', later_back = ? WHERE id = ?", (back, email_id))
+            conn.execute("UPDATE action_items SET status = 'open' WHERE email_id = ? AND status = 'snoozed'", (email_id,))
+
+    def wake_later(self, today: str) -> int:
+        """Bring back the emails put away until ``today`` or before, and any held as possible payment fraud since.
+        The tasks a new reading gave the others go quiet with the rest. How many came back."""
+        with self.connect() as conn:
+            if not conn.execute("SELECT 1 FROM emails WHERE COALESCE(later_until, '') != '' LIMIT 1").fetchone():
+                return 0
+            due = [
+                row["id"] for row in conn.execute(
+                    f"SELECT id FROM emails WHERE COALESCE(later_until, '') != '' AND (later_until <= ? OR {_HELD_SQL})", (today,)
+                )
+            ]
+            self._not_later(conn, due, back=today)
+            conn.execute(
+                "UPDATE action_items SET status = 'snoozed' WHERE status = 'open' AND email_id IN "
+                "(SELECT id FROM emails WHERE COALESCE(later_until, '') != '')"
+            )
+        return len(due)
+
+    def later_day(self, email_id: str) -> str:
+        """The day an email put away comes back; "" for one that isn't."""
+        with self.connect() as conn:
+            row = conn.execute("SELECT COALESCE(later_until, '') AS d FROM emails WHERE id = ?", (email_id,)).fetchone()
+        return row["d"] if row else ""
+
+    def later_days(self) -> dict[str, str]:
+        """Every email put away: the day it comes back, by its id."""
+        with self.connect() as conn:
+            rows = conn.execute("SELECT id, later_until FROM emails WHERE COALESCE(later_until, '') != '' ORDER BY later_until, received_at DESC")
+            return {row["id"]: row["later_until"] for row in rows.fetchall()}
+
+    def back_days(self) -> dict[str, str]:
+        """Every email that came back from later and isn't dealt with yet: the day it came back, by its id."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT id, later_back FROM emails WHERE COALESCE(later_back, '') != '' AND COALESCE(done_at, '') = ''"
+            )
+            return {row["id"]: row["later_back"] for row in rows.fetchall()}
 
     def is_done(self, email_id: str) -> bool:
         with self.connect() as conn:
@@ -2687,6 +2745,9 @@ _HELD_SQL = (
     "((flags LIKE '%\"fraud_risk\"%' OR category = 'payment_instruction_change') AND flags NOT LIKE '%\"fraud_cleared\"%')"
 )
 
+# Mail still to deal with: not marked done, and not put away until later (later.py).
+_TO_DO_SQL = "COALESCE(done_at, '') = '' AND COALESCE(later_until, '') = ''"
+
 
 def _held_sql(alias: str) -> str:
     """``_HELD_SQL`` for the emails table under another name in a query (``e`` in ``FROM emails e``)."""
@@ -3031,6 +3092,9 @@ def _migrate(conn: sqlite3.Connection) -> None:
             conn.execute("INSERT OR IGNORE INTO sync_state(key, value) VALUES ('profile', 'finance')")
     if "done_at" not in cols:
         _add_column(conn, "ALTER TABLE emails ADD COLUMN done_at TEXT DEFAULT ''")
+    for name in ("later_until", "later_back"):  # put away until a day (later.py), and the day it came back
+        if name not in cols:
+            _add_column(conn, f"ALTER TABLE emails ADD COLUMN {name} TEXT DEFAULT ''")
     if "reply_to" not in cols:
         _add_column(conn, "ALTER TABLE emails ADD COLUMN reply_to TEXT DEFAULT ''")
     if "threading" not in cols:

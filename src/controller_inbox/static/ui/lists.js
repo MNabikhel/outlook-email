@@ -82,6 +82,20 @@ export function listSpec(key) {
       title: () => "Tasks",
     };
   }
+  if (base === "later") {
+    return {
+      key: "later",
+      nav: "later",
+      url: "/app/later",
+      api: "/api/later",
+      kind: "mail",
+      later: true,
+      filters: mailFilters,
+      empty: "Nothing is put away. On an email, Later (l) puts it away until a day you pick.",
+      items: (data) => data.items.map(asMail("later")),
+      title: () => "Later",
+    };
+  }
   if (base === "fraud") {
     return {
       key: "fraud",
@@ -146,7 +160,7 @@ export function listSpec(key) {
 export const MAIL_PAGE = 200;
 
 export async function loadList(spec, signal, want = MAIL_PAGE) {
-  if (spec.kind !== "mail") return getJSON(spec.api, { signal });
+  if (spec.kind !== "mail" || spec.later) return getJSON(spec.api, { signal });
   const sep = spec.api.includes("?") ? "&" : "?";
   const data = await getJSON(`${spec.api}${sep}limit=${Math.min(want, 500)}`, { signal });
   const seen = new Set(data.items.map((d) => d.id));
@@ -195,6 +209,7 @@ function mailRow(d) {
     h(
       "div",
       { class: "item-meta" },
+      d.later ? chip(`Back ${d.later}`, "chip-later", "later") : null,
       d.locked ? heldChip(d) : d.caution ? chip("Check before paying", "chip-warn", "alert") : null,
       d.amount_label ? chip(d.amount_label, "chip-num") : null,
       d.due ? chip(`Due ${d.due}`) : null,
@@ -295,6 +310,7 @@ export function needsReview(item) {
 function doneLabel(item, spec) {
   if (item.kind === "task") return item.done ? "Reopen task" : "Mark task done";
   if (item.kind === "focus") return item.data.action_id ? "Mark task done" : "Mark email done";
+  if (spec.later) return "Bring back now";
   if (item.kind === "mail") return spec.done || item.done ? "Put back in the list" : "Mark done";
   return "";
 }
@@ -305,7 +321,7 @@ export function rowEl(item, spec, { selected, open, onDone }) {
   const href = `/app/mail/${enc(item.emailId)}?in=${enc(spec.key)}`;
   const review = needsReview(item);
   const label = review ? "Review warning" : doneLabel(item, spec);
-  const undoing = label === "Put back in the list" || label === "Reopen task";
+  const undoing = label === "Put back in the list" || label === "Reopen task" || label === "Bring back now";
   const li = h(
     "li",
     {

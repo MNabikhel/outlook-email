@@ -14,7 +14,7 @@ from collections.abc import AsyncIterator, Generator, Iterator
 from contextlib import contextmanager
 from email.message import EmailMessage
 from email.utils import formataddr, format_datetime
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from zoneinfo import ZoneInfo
 from pathlib import Path
 from urllib.parse import urlencode
@@ -36,7 +36,7 @@ from fastapi.templating import Jinja2Templates
 from starlette.concurrency import run_in_threadpool
 
 from controller_inbox import (
-    agent, appearance, chats, cost_codes, documents, fraud, local_llm, model_choice, model_fit, model_roles, ocr, semantic, services,
+    agent, appearance, chats, cost_codes, documents, fraud, later, local_llm, model_choice, model_fit, model_roles, ocr, semantic, services,
     shortcut, updates, version, vision,
 )
 from controller_inbox.actions import local_today
@@ -416,10 +416,10 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
 
     def board_date(sample: bool | None = None):
         """Today, or the sample's date when only the sample mailbox is loaded (``sample``: whether it is, when
-        already known)."""
-        if store.only_sample() if sample is None else sample:
-            return local_today(settings.tz, DEMO_NOW)
-        return local_today(settings.tz)
+        already known). What was put away until this day (later.py) is brought back before anything is shown."""
+        today = local_today(settings.tz, DEMO_NOW) if (store.only_sample() if sample is None else sample) else local_today(settings.tz)
+        store.wake_later(today.isoformat())
+        return today
 
     def board_now() -> datetime | None:
         """The sample's moment when only the sample mailbox is loaded, so a verdict's new tasks are dated on its
@@ -464,6 +464,9 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             "update_waits": updates.state_for_update(base_job) == "running",
             # Called by the pages that show it, so one that doesn't (the chat's own window) leaves it for the next.
             "shortcut_note": app.state.shortcut_note.take,
+            # The days an email can be put away until (later.py), and the day one that is put away comes back.
+            "later_choices": lambda due=None: later.choices(date.fromisoformat(base["today"]), due),
+            "later_day": lambda email_id: later.shown(store, email_id, date.fromisoformat(base["today"])),
         }
         base["llm_enabled"] = base["model"].active
         base.update(extra)
@@ -527,6 +530,25 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         with service_errors():
             services.mark_done(store, email_id, not undo)
         return RedirectResponse(_local_path(next, "/"), status_code=303)
+
+    @app.post("/inbox/{email_id}/later")
+    def put_away(email_id: str, until: str = Form(""), next: str = Form("/")):
+        """Put an email away until a day (later.py), or bring it back (no day)."""
+        try:
+            with service_errors():
+                notice = later.put_away(store, email_id, until.strip()[:10], board_date()).notice
+        except Invalid as exc:
+            notice = exc.notice
+        path, mark, rest = _local_path(next, "/").partition("#")
+        return RedirectResponse(f"{path}{'&' if '?' in path else '?'}notice={notice}{mark}{rest}", status_code=303)
+
+    @app.get("/later", response_class=HTMLResponse)
+    def later_page(request: Request):
+        today = board_date()
+        days = store.later_days()
+        emails = store.get_emails(list(days))
+        rows = [(emails[key], later.day_label(date.fromisoformat(day), today)) for key, day in days.items() if key in emails]
+        return render(request, "later.html", page="later", rows=rows)
 
     @app.get("/inbox", response_class=HTMLResponse)
     def inbox(

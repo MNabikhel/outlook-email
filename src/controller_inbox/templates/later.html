@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% from "_later.html" import bring_back %}
+{% from "_level.html" import level %}
+{% block title %}Later · CloseDesk{% endblock %}
+{% block heading %}Later{% endblock %}
+{% block body %}
+<p class="lede">Mail you put away. Each one is back on Today by itself, on its day.</p>
+<section class="table-wrap">
+  <table class="mail later-list">
+    <thead><tr><th>Back on</th><th>From</th><th>Subject</th><th>Amount</th><th>Due</th><th></th></tr></thead>
+    <tbody>
+      {% for email, day in rows %}
+      <tr class="{{ email.importance.value }}" data-email="{{ email.id }}">
+        <td class="nowrap"><b>{{ day }}</b></td>
+        <td><div class="from">{{ email.sender_name or email.sender_email }}</div></td>
+        <td><a class="subj" href="/inbox/{{ email.id }}">{{ email.subject }}</a>{% if email.summary %}<small class="summary">{{ email.summary }}</small>{% endif %}</td>
+        <td class="nowrap">{{ email.extracted.primary_amount | money }}</td>
+        <td class="nowrap">{{ email.extracted.primary_due or '—' }}</td>
+        <td>{{ bring_back(email.id, '/later') }}</td>
+      </tr>
+      {% else %}
+      <tr><td colspan="6" class="muted">Nothing is put away. On Today or an email, <b>Later</b> puts it away until a day you pick.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endblock %}

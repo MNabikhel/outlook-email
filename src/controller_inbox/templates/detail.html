@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_later.html" import later_menu, bring_back %}
 {% block title %}{{ email.subject }} · CloseDesk{% endblock %}
 {% block heading %}Message{% endblock %}
 {% block body %}
@@ -30,6 +31,11 @@
     </div>
   </header>
   {% include "_mail_tools.html" %}
+  {% set put_away = later_day(email.id) %}
+  <div class="preview-done">
+    {% if put_away %}{{ bring_back(email.id, '/inbox/' ~ email.id) }}<small class="muted">Put away until {{ put_away }}.</small>
+    {% elif not (locked is defined and locked) %}{{ later_menu(email.id, email.extracted.primary_due, '/inbox/' ~ email.id, later_choices(email.extracted.primary_due)) }}{% endif %}
+  </div>
 
   {% if email.flags %}
   <div class="flags big">

@@ -61,6 +61,7 @@ function parse() {
   if (first === "folder") route.list = `folder:${second}${q.get("done") === "1" ? ":done" : ""}`;
   else if (first === "all") route.list = q.get("q") ? `search:${q.get("q")}` : "all";
   else if (first === "tasks") route.list = `tasks:${q.get("status") || "open"}`;
+  else if (first === "later") route.list = "later";
   else if (first === "fraud") route.list = "fraud";
   else if (first === "coding") route.list = `coding:${q.get("status") || "review"}`;
   else if (first === "digest" || first === "settings") route.list = null;
@@ -100,6 +101,7 @@ window.addEventListener("popstate", () => sync());
 const NAV = [
   { id: "today", label: "Today", icon: "today", url: "/app", count: () => (S.cache.get("today") ? S.cache.get("today").items.length : "") },
   { id: "tasks", label: "Tasks", icon: "tasks", url: "/app/tasks", count: (m) => m.counts.open_actions },
+  { id: "later", label: "Later", icon: "later", url: "/app/later", count: (m) => m.counts.later || "" },
   { id: "calendar", label: "Calendar", icon: "calendar", url: "/app/calendar" },
   { heading: "Mail" },
   { id: "folder:important", label: "Important", icon: "important", url: "/app/folder/important", count: (m) => m.counts.important },
@@ -718,6 +720,7 @@ const ctx = {
     }
   },
   emailDone: (d, done) => setEmailDone(d.id, done),
+  later: (d, until) => (until === undefined ? askLater(d.id) : setLater(d.id, until)),
   taskStatus: (task, status) => setTask(task.id, status),
   ask: (question, emailId) => chat.ask(question, emailId),
   prefill: (text) => chat.prefill(text),
@@ -1192,9 +1195,50 @@ function setTask(actionId, status, item = null) {
   });
 }
 
+/* ---------- Later ---------- */
+
+/** Ask until when to put an email away. */
+async function askLater(id) {
+  try {
+    overlays.later(await getJSON(`/api/mail/${enc(id)}/later`), (until) => setLater(id, until));
+  } catch (error) {
+    toast(error.message, { tone: "error" });
+  }
+}
+
+/** Put an email away until a day, or bring it back (""). The day can be refused, so the rows go once the server has
+    said yes: every row of the email in the list shown, but on All mail and in search, where it stays and says so. */
+async function setLater(id, until, { undo = false } = {}) {
+  let result;
+  try {
+    result = await postJSON(`/api/mail/${enc(id)}/later`, { until, undo });
+  } catch (error) {
+    toast(error.message, { tone: "error" });
+    return;
+  }
+  const spec = S.list && S.list.spec;
+  const stays = !spec || spec.key === "all" || spec.q || spec.key === "tasks:all" || spec.kind === "fraud" || spec.kind === "coding";
+  const goes = !stays && Boolean(until) !== Boolean(spec.later);
+  if (goes && S.list.items) for (const item of S.list.items.filter((x) => x.emailId === id)) leave(item);
+  afterChange(result.counts);
+  // Undone, or a list it stays in: read again (Today ranks its rows).
+  if (!goes && spec) ensureList(spec.key, { force: true });
+  if (S.email && S.email.id === id) reloadEmail();
+  toast(result.message, undo ? {} : { action: "Undo", ms: 8000, onAction: () => setLater(id, result.was, { undo: true }) });
+}
+
+function laterSelected() {
+  const item = visible().find((x) => x.key === S.sel) || (S.email ? visible().find((x) => x.emailId === S.email.id) : null);
+  const id = item ? item.emailId : S.email && S.email.id;
+  if (!id) return;
+  if (item ? needsReview(item) : S.email.locked) return toast("Held as possible payment fraud: check it by phone first.");
+  askLater(id);
+}
+
 function doneItem(item) {
   if (needsReview(item)) return navigate(mailUrl(item.emailId));
   const spec = S.list.spec;
+  if (spec.later) return setLater(item.emailId, "");
   if (item.kind === "task") return setTask(item.data.id, item.done ? "open" : "done", item);
   if (item.kind === "focus") return item.data.action_id ? setTask(item.data.action_id, "done", item) : setEmailDone(item.emailId, true, item);
   if (item.kind === "mail") return setEmailDone(item.emailId, !(spec.done || item.done), item);
@@ -1608,7 +1652,7 @@ document.addEventListener("click", (event) => {
 });
 
 let goPending = 0;
-const GO = { t: "/app", m: "/app/calendar", i: "/app/folder/important", n: "/app/folder/informational", r: "/app/folder/reference", a: "/app/all", k: "/app/tasks", f: "/app/fraud", c: "/app/coding", d: "/app/digest", s: "/app/settings" };
+const GO = { t: "/app", m: "/app/calendar", i: "/app/folder/important", n: "/app/folder/informational", r: "/app/folder/reference", a: "/app/all", k: "/app/tasks", l: "/app/later", f: "/app/fraud", c: "/app/coding", d: "/app/digest", s: "/app/settings" };
 
 document.addEventListener("keydown", (event) => {
   if (S.updating) return; // nothing to go to or start while CloseDesk is down to update
@@ -1671,7 +1715,7 @@ document.addEventListener("keydown", (event) => {
   // The calendar's own keys: t today, d / w / m the view, ← / → back and on.
   if (S.route && S.route.view === "calendar" && calendarPage && calendarPage.isConnected && calendarPage.keys(event)) return;
   // On a full page (the digest, Setup), the list behind it is hidden: its keys mustn't act on it.
-  if (ws.classList.contains("doc") && ["j", "k", "ArrowDown", "ArrowUp", "Enter", "o", "e"].includes(event.key)) return;
+  if (ws.classList.contains("doc") && ["j", "k", "ArrowDown", "ArrowUp", "Enter", "o", "e", "l"].includes(event.key)) return;
   const inList = listPane.contains(document.activeElement) || document.activeElement === document.body;
   // A control or a focusable box in the reader (the Page tab's boxes, a table) takes Enter itself; the list doesn't.
   const onControl = event.target.closest && event.target.closest('a, button, summary, [role=tab], [role=button], [tabindex="0"]:not([role=listbox])');
@@ -1696,6 +1740,9 @@ document.addEventListener("keydown", (event) => {
     case "e":
       event.preventDefault();
       return doneSelected();
+    case "l":
+      event.preventDefault();
+      return laterSelected();
     case "/": {
       const search = $(".list-search", listPane);
       event.preventDefault();

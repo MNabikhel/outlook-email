@@ -417,7 +417,7 @@ a.rail-chip:hover { background: var(--surface-3); text-decoration: none; }
 .tag-overdue { background: var(--danger-soft); color: var(--danger); }
 .tag-due_today { background: var(--warn-soft); color: var(--warn); }
 .tag-due_soon, .tag-due_week { background: var(--warn-soft); color: var(--warn); font-weight: 500; }
-.tag-new_task, .tag-decide { background: var(--accent-soft); color: var(--accent); }
+.tag-new_task, .tag-decide, .tag-back { background: var(--accent-soft); color: var(--accent); }
 .tag-ok, .tag-coding-confirmed { background: var(--ok-soft); color: var(--ok); }
 .tag-coding-suggested { background: var(--accent-soft); color: var(--accent); }
 .tag-coding-unmatched { background: var(--warn-soft); color: var(--warn); }
@@ -1606,6 +1606,19 @@ a.kpi:hover { border-color: var(--border-strong); text-decoration: none; }
 .set-more[open] > summary { margin-bottom: 8px; }
 /* CloseDesk is updating: what can't be used until it is back is dimmed (and inert). */
 .ws[data-updating] > :is(.rail, .list-pane, .top, .chat) { opacity: 0.55; }
+/* Later: the days an email can be put away until. */
+.later-panel { width: min(420px, 100%); }
+.later-panel .help-head { align-items: flex-start; }
+.later-subject { margin: 2px 0 0; font-size: 13px; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.later-choices { padding: 6px 10px; display: grid; gap: 2px; }
+.later-choice { display: flex; align-items: center; gap: 10px; width: 100%; padding: 9px 8px; border: 0; border-radius: 8px; background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.later-choice:hover, .later-choice:focus-visible { background: var(--accent-soft); }
+.later-choice span { flex: 1; }
+.later-choice small { color: var(--muted); }
+.later-day { display: flex; flex-wrap: wrap; gap: 8px; padding: 10px 18px; border-top: 1px solid var(--border); }
+.later-day input { flex: 1; min-width: 140px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--text); font: inherit; }
+.later-help { margin: 0; padding: 0 18px 14px; font-size: 12.5px; color: var(--muted); }
+
 dialog.consent, dialog.update-ask { max-width: min(480px, calc(100vw - 32px)); padding: 20px 22px; border: 1px solid var(--border); border-radius: 14px; background: var(--surface); color: var(--text); box-shadow: 0 18px 50px rgba(0, 0, 0, 0.25); }
 dialog.consent::backdrop, dialog.update-ask::backdrop { background: rgba(15, 20, 28, 0.45); }
 dialog.consent h2, dialog.update-ask h2 { margin: 0 0 8px; font-size: 18px; }

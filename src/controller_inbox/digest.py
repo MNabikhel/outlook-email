@@ -30,6 +30,8 @@ from controller_inbox.money import fmt_money
 from controller_inbox.store import Store
 
 FOCUS_LIMIT = 7
+# Mail put away until today (later.py): the person asked to see it today, so it is on the list however much is overdue.
+BACK_TODAY = 900
 
 FOLDER_HEADINGS = {
     "important": "Needs you",
@@ -66,6 +68,7 @@ def build_digest(
 ) -> dict[str, Any]:
     """``finance`` adds month-end and close sections; invoices and cash show whenever there are any."""
     tz = tz or generated_at.tzinfo or timezone.utc
+    store.wake_later(as_of.isoformat())  # what was put away until today is back
     start, end = digest_window(as_of, tz, lookback_days)
     window_emails = store.list_emails(
         received_from=_utc_stamp(start),
@@ -121,8 +124,9 @@ def build_digest(
 
     # Mail marked done is handled: it leaves the focus list and the count of what needs you, except a
     # payment-change warning whose phone check is still open, which stays in both.
-    done = store.done_ids()
-    focus = _focus(as_of, window_emails, open_actions, full, done)
+    # Mail put away until later (later.py) leaves them the same way, and is back on its day.
+    done = store.done_ids() | set(store.later_days())
+    focus = _focus(as_of, window_emails, open_actions, full, done, store.back_days())
     by_folder = {name: [e for e in window_emails if (e.folder or "informational") == name] for name in FOLDER_LABELS}
     need_you = sum(1 for e in by_folder["important"] if _needs_you(e, done))
     newsletters = sum(1 for e in by_folder["informational"] if e.category == DocumentType.NEWSLETTER)
@@ -184,12 +188,15 @@ def build_digest(
 
 
 def _focus(
-    as_of: date, window_emails, open_actions, full, done: set[str] | frozenset[str] = frozenset()
+    as_of: date, window_emails, open_actions, full, done: set[str] | frozenset[str] = frozenset(),
+    back: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """Rank what the manager should do first. One row per email, best reason wins.
 
-    Mail marked done is left out, except a payment-change warning: it stays until its phone check is done.
+    Mail marked done is left out, except a payment-change warning: it stays until its phone check is done. ``back``:
+    mail put away until a day that has come (the day, by email): on the list until it is dealt with, however old it is.
     """
+    back = back or {}
     today = as_of.isoformat()
     window_ids = {e.id for e in window_emails}
     best: dict[str, dict[str, Any]] = {}
@@ -206,11 +213,15 @@ def _focus(
         due = action.due_date
         if fraud:
             score, kind, label = 1000, "fraud", "Verify by phone"
+        elif back.get(email.id, "") >= today:
+            score, kind, label = BACK_TODAY, "back", "Back today"
         elif due and due < today:
             days = (as_of - date.fromisoformat(due)).days
             score, kind, label = 500 + min(days, 30), "overdue", f"Overdue {days} day{'s' if days != 1 else ''}"
         elif due == today:
             score, kind, label = 400, "due_today", "Due today"
+        elif email.id in back:
+            score, kind, label = 350, "back", _back_label(back[email.id], today)
         elif due and due <= (as_of + timedelta(days=3)).isoformat():
             score, kind, label = 300, "due_soon", f"Due {_short_day(due)}"
         elif due and due <= (as_of + timedelta(days=7)).isoformat():
@@ -225,7 +236,7 @@ def _focus(
             best[email.id] = row
 
     for email in window_emails:
-        if email.id in best or email.folder != "important" or (email.id in done and not _is_fraud(email)):
+        if email.id in best or email.id in back or email.folder != "important" or (email.id in done and not _is_fraud(email)):
             continue
         if email.actions and all(action.status != ActionStatus.OPEN for action in email.actions):
             continue
@@ -233,11 +244,23 @@ def _focus(
         score = (1000 if kind == "fraud" else 50) + email.importance_score // 2
         best[email.id] = _focus_row(email, kind, label, score)
 
+    for email_id, day in back.items():
+        email = full(email_id) if email_id not in best and email_id not in done else None
+        if email is None or (email.actions and all(action.status != ActionStatus.OPEN for action in email.actions)):
+            continue
+        score = BACK_TODAY if day >= today else 350
+        best[email.id] = _focus_row(email, "back", _back_label(day, today), score + email.importance_score // 10)
+
     ranked = sorted(best.values(), key=lambda row: (-row["score"], row.get("due") or "9999", row["subject"]))
     for index, row in enumerate(ranked[:FOCUS_LIMIT], start=1):
         row["rank"] = index
         row["more_tasks"] = max(0, task_counts.get(row["email_id"], 0) - (1 if row.get("action_id") else 0))
     return ranked[:FOCUS_LIMIT]
+
+
+def _back_label(day: str, today: str) -> str:
+    """"Back today", or "Back since Mon Sep 28"."""
+    return "Back today" if day >= today else f"Back since {_short_day(day)}"
 
 
 def _focus_row(email: EmailRecord, kind: str, label: str, score: int, *, action=None) -> dict[str, Any]:

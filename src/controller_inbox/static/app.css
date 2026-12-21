@@ -264,7 +264,8 @@ details.panel summary { cursor: pointer; font-family: var(--serif); font-size: 1
 .focus-top a { font-weight: 650; color: var(--ink); font-size: 16px; }
 .focus-body p { margin: 5px 0 3px; font-size: 14px; line-height: 1.4; }
 .focus-body small { display: block; color: var(--muted); font-size: 13px; }
-.focus-action { display: grid; justify-items: end; gap: 7px; min-width: 116px; }
+.focus-action { display: flex; flex-wrap: wrap; justify-content: end; gap: 7px; width: 172px; flex: none; }
+.focus-action > strong { flex-basis: 100%; text-align: right; }
 .focus-action strong { font-variant-numeric: tabular-nums; font-size: 16px; }
 .focus-action button.tiny, .review-warning { padding: 6px 10px; font-size: 13px; border-radius: 6px; }
 .focus-action button:hover { border-color: var(--navy); }
@@ -278,8 +279,8 @@ details.panel summary { cursor: pointer; font-family: var(--serif); font-size: 1
   .headline { font-size: 19px; }
   .focus-item { flex-wrap: wrap; gap: 10px; padding: 14px 12px; }
   .focus-action { width: 100%; display: flex; flex-wrap: wrap; justify-content: end; align-items: center; padding-left: 26px; }
-  .focus-action strong { margin-right: auto; }
-  .focus-action button.tiny, .review-warning { padding: 11px 14px; }
+  .focus-action > strong { flex-basis: auto; margin-right: auto; }
+  .focus-action button.tiny, .review-warning, .focus-action details.later > summary { padding: 11px 14px; }
   .focus-top a { width: 100%; }
 }
 .focus-empty { background: var(--card); border: 1px dashed var(--line); border-radius: 12px; padding: 14px; color: var(--muted); }
@@ -288,7 +289,7 @@ details.panel summary { cursor: pointer; font-family: var(--serif); font-size: 1
 .tag.due_today { background: var(--imp-high-fill); color: var(--on-imp-high); }
 .tag.due_soon, .tag.due_week { background: var(--card); box-shadow: inset 0 0 0 1px var(--due-later); }
 .tag.caution { background: var(--warn-soft); color: var(--warn); }
-.tag.decide, .tag.new_task { background: #dfe6f0; color: var(--navy); }
+.tag.decide, .tag.new_task, .tag.back { background: #dfe6f0; color: var(--navy); }
 .ai { color: var(--green); }
 .folder-grid.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .folder-card.important { border-top: 3px solid var(--navy); }
@@ -732,6 +733,21 @@ form.step-back { border: 0; padding: 0; margin-top: 6px; }
   table.mail td.nowrap { white-space: normal; }
   table.mail td:has(> .subj) { flex-basis: 100%; }
 }
+/* Later: put an email away until a day. The menu opens over what is below it. */
+details.later { position: relative; }
+details.later > summary { display: inline-block; list-style: none; cursor: pointer; padding: 6px 10px; font-size: 13px; font-weight: 600; color: var(--navy); background: var(--card); border: 1px solid var(--line); border-radius: 6px; white-space: nowrap; }
+details.later > summary::-webkit-details-marker { display: none; }
+details.later > summary:hover, details.later[open] > summary { border-color: var(--navy); }
+.later-pop { position: absolute; right: 0; top: calc(100% + 4px); z-index: 30; width: 280px; padding: 10px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 12px 30px rgba(18, 36, 63, 0.2); text-align: left; }
+.preview-done .later-pop { right: auto; left: 0; }
+.later-day { display: flex; align-items: end; gap: 8px; margin-top: 6px; padding: 8px 4px 0; border-top: 1px solid var(--line); }
+.later-day label { flex: 1; font-size: 12px; font-weight: 600; color: var(--muted); }
+.later-day input { width: 100%; margin-top: 4px; }
+.later-menu p { margin: 0 0 6px 4px; font-size: 12px; font-weight: 600; color: var(--muted); }
+.later-menu button { display: flex; justify-content: space-between; gap: 12px; width: 100%; padding: 8px; border: 0; background: none; color: var(--ink); font-size: 14px; font-weight: 500; text-align: left; border-radius: 6px; }
+.later-menu button:hover, .later-menu button:focus-visible { background: var(--chip); }
+.later-menu small { color: var(--muted); white-space: nowrap; }
+
 /* A Windows contrast theme (high contrast) puts the computer's own colors on the page and drops fills and shadows: the
    Inbox's edges went, its Importance pills and the tags lost the box round their words, and every row of Today had the
    same thick edge in the color of the words. A Critical or High email (and on Today and the digest a held one) keeps a

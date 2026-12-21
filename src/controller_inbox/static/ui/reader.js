@@ -24,6 +24,11 @@ function toolbar(d, ctx) {
     "div",
     { class: "rd-bar" },
     d.folder ? doneBtn : null,
+    d.locked
+      ? null
+      : d.later
+        ? btn("Bring back", { class: "btn-quiet", title: `Put away until ${d.later}: bring it back now`, onclick: () => ctx.later(d, "") }, "undo")
+        : btn("Later", { class: "btn-quiet", title: "Put it away until a day you pick (l)", "aria-haspopup": "dialog", onclick: () => ctx.later(d) }, "later"),
     btn("Ask", { class: "btn-quiet", title: "Ask CloseDesk about this email", onclick: () => ctx.ask("What does this email need from me?", d.id) }, "chat"),
     btn("Draft reply", { class: "btn-quiet", onclick: (event) => draftReply(d, event.currentTarget.closest(".rd")) }, "pen"),
     // Held as possible fraud: it doesn't open in a mail app, where its links and files would work.
@@ -54,6 +59,7 @@ function header(d) {
       h("span", { class: "rd-tag" }, d.category_label),
       d.folder ? h("span", { class: "rd-tag" }, d.folder.charAt(0).toUpperCase() + d.folder.slice(1)) : null,
       d.done ? h("span", { class: "rd-tag ok" }, icon("check", 12), "Done") : null,
+      d.later ? h("span", { class: "rd-tag" }, icon("later", 12), `Back ${d.later}`) : null,
       d.model_status === "bionic" ? h("span", { class: "rd-tag" }, "Read by local model") : d.model_status === "corrected" ? h("span", { class: "rd-tag" }, "Corrected by you") : null
     ),
     h("h1", { class: "rd-subject" }, d.subject),

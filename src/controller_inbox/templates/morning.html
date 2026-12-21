@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_later.html" import later_menu %}
 {% from "_level.html" import level, focus_edge, edge_class %}
 {% block title %}Today · CloseDesk{% endblock %}
 {% block heading %}Today{% endblock %}
@@ -72,6 +73,7 @@
           <button class="tiny ghost" type="submit" data-icon="check" aria-label="Done — {{ row.title }}" title="Mark this task done">Done</button>
         </form>
         {% endif %}
+        {% if not (row.locked or row.kind == 'fraud') %}{{ later_menu(row.email_id, row.due, '/', later_choices(row.due)) }}{% endif %}
       </div>
     </li>
     {% else %}

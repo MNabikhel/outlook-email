@@ -29,7 +29,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from controller_inbox import (
-    agent, appearance, calendar_events, cost_codes, documents, fixes, fraud, link_judge, links, local_llm, model_choice, model_fit, model_roles, ocr, outlook_desktop, outlook_sync, page_details, page_view,
+    agent, appearance, calendar_events, cost_codes, documents, fixes, fraud, later, link_judge, links, local_llm, model_choice, model_fit, model_roles, ocr, outlook_desktop, outlook_sync, page_details, page_view,
     semantic, services, shortcut, table_lookup, updates, version, vision,
 )
 from controller_inbox.extract import extraction_failed
@@ -164,7 +164,7 @@ def _importance(email: EmailRecord | None) -> dict[str, Any]:
     }
 
 
-def mail_card(email: EmailRecord, tz, today: date, *, done: bool | None = None) -> dict[str, Any]:
+def mail_card(email: EmailRecord, tz, today: date, *, done: bool | None = None, back_on: str = "") -> dict[str, Any]:
     """One row of a mail list: enough to read it at a glance, nothing from its files."""
     return {
         "id": email.id,
@@ -190,6 +190,8 @@ def mail_card(email: EmailRecord, tz, today: date, *, done: bool | None = None) 
         "caution": "payment_caution" in email.flags,
         "model_status": email.model_status,
         "done": done,
+        # Put away until a day (later.py): the day it comes back, as it is said.
+        "later": later.day_label(date.fromisoformat(back_on), today) if back_on else "",
     }
 
 
@@ -437,8 +439,41 @@ def register_workspace(
         filters = dict(importance=importance or None, category=category or None, flag=flag or None, q=q[:200] or None)
         emails = store.list_emails(**filters, limit=limit, offset=offset)
         done_ids = store.done_ids() if emails else set()
-        items = [mail_card(email, settings.tz, today, done=email.id in done_ids) for email in emails]
+        away = store.later_days() if emails else {}
+        items = [mail_card(email, settings.tz, today, done=email.id in done_ids, back_on=away.get(email.id, "")) for email in emails]
         return {"items": items, "total": store.count_emails(**filters), "title": "Search results" if q else "All mail"}
+
+    @api.get("/later")
+    def put_away_mail():
+        """The emails put away until a day (later.py), the first to come back first."""
+        today = board_date()
+        away = store.later_days()
+        emails = store.get_emails(list(away))
+        items = [mail_card(emails[key], settings.tz, today, done=False, back_on=day) for key, day in away.items() if key in emails]
+        return {"items": items, "total": len(items), "title": "Later"}
+
+    @api.get("/mail/{email_id}/later")
+    def later_choices(email_id: str):
+        """The days this email can be put away until, and the first and last a day can be picked from."""
+        email = known(email_id)
+        today = board_date()
+        dated = [a.due_date for a in email.actions if a.due_date and a.status == ActionStatus.OPEN and a.due_date >= today.isoformat()]
+        due = min(dated, default="") or email.extracted.primary_due or ""
+        return {
+            "subject": email.subject or "(no subject)",
+            "choices": later.choices(today, due),
+            "first": (today + timedelta(days=1)).isoformat(),
+            "last": (today + timedelta(days=later.MOST_DAYS)).isoformat(),
+            "until": store.later_day(email.id),
+        }
+
+    @api.post("/mail/{email_id}/later")
+    async def put_away(request: Request, email_id: str):
+        data = await json_body(request)
+        was = store.later_day(email_id)  # for Undo: the day it had, or none
+        with service_errors():
+            put = later.put_away(store, email_id, str(data.get("until") or "").strip()[:10], board_date(), undo=bool(data.get("undo")))
+        return {"ok": True, "message": put.message, "was": was, "counts": store.counts()}
 
     @api.get("/mail/{email_id}")
     def mail_detail(email_id: str):
@@ -491,7 +526,7 @@ def register_workspace(
         signal_keys = {signal.get("key") for signal in check.get("signals") or []}
         fields = email.extracted
         return {
-            **mail_card(email, settings.tz, today, done=store.is_done(email.id)),
+            **mail_card(email, settings.tz, today, done=store.is_done(email.id), back_on=store.later_day(email.id)),
             "sender_name": email.sender_name,
             "reply_to": email.reply_to,
             "body": email.body_text or "",

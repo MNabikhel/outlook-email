@@ -1,3 +1,4 @@
+{% from "_later.html" import later_menu, bring_back %}
 <article class="preview" data-email-id="{{ email.id }}">
   <p class="preview-meta">
     <span class="pill {{ email.importance.value }}">{{ email.importance.value | label_imp }}</span>
@@ -15,8 +16,15 @@
     <form method="post" action="/inbox/{{ email.id }}/done?undo=1&next={{ back | urlencode }}"><button class="tiny ghost" type="submit">Undo done</button></form>
     <small class="muted">Marked done. It is hidden from its folder list.</small>
     {% elif email.folder %}
+    {% set put_away = later_day(email.id) %}
     <form method="post" action="/inbox/{{ email.id }}/done?next={{ back | urlencode }}"><button class="tiny" type="submit">Mark done</button></form>
+    {% if put_away %}
+    {{ bring_back(email.id, back) }}
+    <small class="muted">Put away until {{ put_away }}.</small>
+    {% else %}
+    {% if not locked %}{{ later_menu(email.id, email.extracted.primary_due, back, later_choices(email.extracted.primary_due)) }}{% endif %}
     <small class="muted">Read it? Remove it from the {{ email.folder | capitalize }} list.</small>
+    {% endif %}
     {% endif %}
   </div>
   {% if email.summary %}<p class="preview-summary">{{ email.summary }}</p>{% endif %}

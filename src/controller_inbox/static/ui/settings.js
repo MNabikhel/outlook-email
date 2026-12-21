@@ -10,12 +10,13 @@ const SHORTCUTS = [
   ["j / k", "Next / previous in the list"],
   ["Enter or o", "Open the selected email"],
   ["e", "Mark done (Undo in the message that appears) or review a payment warning"],
+  ["l", "Put an email away until a day you pick; it comes back to Today by itself"],
   ["/", "Search"],
   ["Ctrl K or ⌘ K", "Jump to a folder or email, or ask a question"],
   ["c", "Show or hide Ask CloseDesk"],
   ["u or Esc", "Back to the list"],
   ["[", "Collapse the side bar"],
-  ["g then t, i, n, r, a, k, f, c, d, s", "Go to Today, Important, Informational, Reference, All mail, Tasks, Fraud, AP coding, Digest, Settings"],
+  ["g then t, i, n, r, a, k, l, f, c, d, s", "Go to Today, Important, Informational, Reference, All mail, Tasks, Later, Fraud, AP coding, Digest, Settings"],
   ["?", "All shortcuts"],
 ];
 
