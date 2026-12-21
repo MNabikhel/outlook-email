@@ -65,6 +65,9 @@ APPS_KEY = "apps"
 BEFORE_KEY = "before"
 # The most kept of them.
 BEFORE_MOST = 5
+# In the record: places where a shortcut that should have been made couldn't be (Windows' Controlled folder access keeps
+# programs it doesn't know off the Desktop). Not deleted by the person, so each start tries again.
+OWED_KEY = "owed"
 # The link in CloseDesk.app to the Python that runs CloseDesk (launch.py has the same name).
 LINKED_PYTHON = "CloseDesk-python"
 STATIC = Path(__file__).resolve().parent / "static"
@@ -100,6 +103,27 @@ class Said:
 
     ok: bool
     message: str = ""
+    # Said on the page too, not only in the launcher's window, which few read: a shortcut made or put back, or one
+    # that couldn't be.
+    page: bool = False
+
+
+class Note:
+    """What the page says of the shortcut, once: to the first page that asks after it was made (``take``)."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._said = ""
+
+    def put(self, said: Said) -> None:
+        if said.page and said.message:
+            with self._lock:
+                self._said = said.message
+
+    def take(self) -> str:
+        with self._lock:
+            said, self._said = self._said, ""
+        return said
 
 
 def user_dir() -> Path:
@@ -774,10 +798,13 @@ def _tend(system, *, explicit: bool, record: Path, new_environment: bool = False
     # its Python removed): meanwhile, Windows offered to delete a shortcut whose pythonw.exe was gone. Put back the
     # same way, in the same folder.
     set_up_here = new_environment and getattr(system, "lost_without_environment", False) and not moved_here
+    owed = saved.get(OWED_KEY)
+    owed = {str(name) for name in owed} if isinstance(owed, list) else set()
     done: dict[str, list[str]] = {
         key: [] for key in ("made", "moved", "back", "fresh", "kept", "theirs", "fallback", "elsewhere", "unread")
     }
     failed: list[tuple[str, str]] = []
+    still_owed: set[str] = set()
     for name, path, kept_only in system.places(saved):
         try:
             found = system.look(path)
@@ -804,7 +831,7 @@ def _tend(system, *, explicit: bool, record: Path, new_environment: bool = False
                 kind = "moved"
             elif set_up_here and not explicit and saved.get("made") and (had is None or name in had):
                 kind = "back"
-            elif not first:
+            elif not first and name not in owed:
                 continue  # the person deleted it: it stays deleted
             else:
                 kind = "made"
@@ -829,6 +856,8 @@ def _tend(system, *, explicit: bool, record: Path, new_environment: bool = False
             changed = system.put(path)
         except Exception as exc:
             failed.append((name, _why(exc)))
+            if kind == "made":
+                still_owed.add(name)
             continue
         done[kind if changed else "kept"].append(name)
     made = any(done[key] for key in ("made", "moved", "back", "fresh", "kept"))
@@ -838,6 +867,7 @@ def _tend(system, *, explicit: bool, record: Path, new_environment: bool = False
         try:
             system.put(path)
             done["fallback"].append(name)
+            still_owed.clear()  # it is there instead
         except Exception as exc:
             failed.append((name, _why(exc)))
     # Where this computer's shortcuts are now (one that couldn't be written this time still counts).
@@ -863,7 +893,7 @@ def _tend(system, *, explicit: bool, record: Path, new_environment: bool = False
     if not another_copy and (
         (first and (made or done["fallback"] or done["elsewhere"])) or done["moved"] or done["back"]
         or (saved.get("made") and (had is None or had != set(mine) or moved_here))
-        or still_before != before
+        or still_before != before or (saved.get("made") and still_owed != owed)
     ):
         apps = [app for app in opened_from(saved) if Path(app).exists()]
         try:
@@ -872,10 +902,15 @@ def _tend(system, *, explicit: bool, record: Path, new_environment: bool = False
                 "made": saved.get("made") if saved.get("made") and not first else time.strftime("%Y-%m-%d %H:%M:%S"),
                 "folder": str(system.root), "places": mine, **({APPS_KEY: apps} if apps else {}),
                 **({BEFORE_KEY: still_before} if still_before else {}),
+                **({OWED_KEY: sorted(still_owed)} if still_owed else {}),
             }), encoding="utf-8")
         except OSError:
             pass
-    return system.said(done, failed, explicit=explicit)
+    said = system.said(done, failed, explicit=explicit)
+    # Said on the page: a shortcut added or put back, and one that couldn't be, the first time (each start tries that
+    # again, and says so in its own window only).
+    said.page = bool(done["made"] or done["back"] or done["fallback"] or done["theirs"]) or any(name not in owed for name, _ in failed)
+    return said
 
 
 def _keep(system, *, explicit: bool, record, new_environment: bool = False) -> Said:
@@ -890,7 +925,8 @@ def _keep(system, *, explicit: bool, record, new_environment: bool = False) -> S
         try:
             return _tend(system, explicit=explicit, record=record, new_environment=new_environment)
         except Exception as exc:  # pywin32 missing or broken, a folder Windows wouldn't name
-            return Said(False, f"CloseDesk couldn't check its shortcut ({_why(exc)}). {system.script} in CloseDesk's folder still opens it.")
+            why = f"CloseDesk couldn't check its shortcut ({_why(exc)}). {system.script} in CloseDesk's folder still opens it."
+            return Said(False, why, page=True)
 
 
 def upkeep(system=_HERE, *, record=None, new_environment: bool = False) -> Said:
@@ -905,8 +941,9 @@ def make(system=_HERE, *, record=None) -> Said:
     return _keep(system, explicit=True, record=record)
 
 
-def upkeep_soon(*, new_environment: bool = False) -> threading.Thread:
-    """``upkeep`` beside CloseDesk as it opens (nothing waits for it), saying what it did."""
+def upkeep_soon(*, new_environment: bool = False, heard=None) -> threading.Thread:
+    """``upkeep`` beside CloseDesk as it opens (nothing waits for it), saying what it did. ``heard``: given it too, for
+    the page (``Note.put``)."""
 
     def work() -> None:
         try:
@@ -916,6 +953,8 @@ def upkeep_soon(*, new_environment: bool = False) -> threading.Thread:
             return
         if said.message:
             print(said.message, flush=True)
+        if heard is not None:
+            heard(said)
 
     thread = threading.Thread(target=work, name="closedesk-shortcut", daemon=True)
     thread.start()

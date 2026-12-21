@@ -1217,6 +1217,11 @@ function modelDot(model) {
   button.title = model.active ? "Ask CloseDesk: local model running" : "Ask CloseDesk: no local model running";
 }
 
+/** The CloseDesk shortcut was just added, or couldn't be: said once, long enough to read. */
+function shortcutNote(meta) {
+  if (meta.shortcut_note) toast(meta.shortcut_note, { ms: 20000 });
+}
+
 async function poll() {
   clearTimeout(S.poll);
   if (S.updating) return; // CloseDesk is stopping to update: updating() waits for it instead
@@ -1227,6 +1232,7 @@ async function poll() {
   const lookSeq = S.lookSeq;
   try {
     const meta = await getJSON("/api/state");
+    shortcutNote(meta);
     if (seq !== S.jobSeq) throw new Error("a job started while this was on its way: ask again");
     const before = S.meta;
     if (before && before.whose && !isMine(meta.whose || {}, before.whose)) {
@@ -1731,6 +1737,7 @@ async function boot() {
     replace(reader, errorView(inSentence(error, (why) => `CloseDesk didn't answer (${why}). Is it still running?`), () => location.reload()));
     return;
   }
+  shortcutNote(S.meta);
   renderTop();
   // The top bar's width changes with the window and with the chat beside it.
   if (typeof ResizeObserver === "function") new ResizeObserver(() => fitTop()).observe($("#top"));

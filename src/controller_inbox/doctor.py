@@ -36,9 +36,8 @@ def listening(host: str, port: int) -> bool:
         return False
 
 
-def closedesk_on(host: str, port: int) -> str:
-    """What answers on the port: "mine" (this folder's CloseDesk, run by this person), "other" (another CloseDesk:
-    another folder's, or another person's on a shared computer), or "" (no CloseDesk)."""
+def health_on(host: str, port: int) -> dict:
+    """What the CloseDesk on the port says of itself (its /health); {} when no CloseDesk answers there."""
     import httpx
 
     target = "127.0.0.1" if host in ("0.0.0.0", "", "::") else host
@@ -48,11 +47,32 @@ def closedesk_on(host: str, port: int) -> str:
         reply = httpx.get(f"http://{target}:{port}/health", timeout=3.0, trust_env=False)
         body = reply.json()
     except (httpx.HTTPError, ValueError):
-        return ""
+        return {}
     # "app" since this check was added; an older CloseDesk still running answers with these three.
     if not (isinstance(body, dict) and (body.get("app") == "closedesk" or {"ok", "emails", "graph"} <= set(body))):
+        return {}
+    return body
+
+
+def closedesk_on(host: str, port: int) -> str:
+    """What answers on the port: "mine" (this folder's CloseDesk, run by this person), "other" (another CloseDesk:
+    another folder's, or another person's on a shared computer), or "" (no CloseDesk)."""
+    body = health_on(host, port)
+    if not body:
         return ""
     return "mine" if version.is_mine(body) else "other"
+
+
+def opened_before_update(host: str, port: int) -> str:
+    """The version of the CloseDesk open on the port when this folder holds another by now ("CloseDesk 2026.11.16
+    (e8926db)"): it was open while CloseDesk-Update ran, and stays that version until it is closed. "" when it is this
+    folder's version, or either can't be told (a developer's copy)."""
+    here = version.installed()[0]
+    body = health_on(host, port)
+    there = str(body.get("commit") or "")
+    if not here or not there or here == there:
+        return ""
+    return str(body.get("version") or "an older version")
 
 
 def is_closedesk(host: str, port: int) -> bool:

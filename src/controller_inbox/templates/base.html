@@ -85,6 +85,8 @@
         </div>
       </header>
       {# A page that goes back to the section that was changed says so there, in sight (settings.html). #}
+      {% set shortcut_new = shortcut_note() if shortcut_note is defined else "" %}
+      {% if shortcut_new %}<p class="notice" role="status">{{ shortcut_new }}</p>{% endif %}
       {% if notice and notice_key not in (notices_in_place | default([])) %}<p class="notice">{{ notice }}</p>{% endif %}
       {% block body %}{% endblock %}
     </div>

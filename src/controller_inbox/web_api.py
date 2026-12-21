@@ -321,7 +321,8 @@ def register_workspace(
 
     @api.get("/state")
     def state():
-        return meta()
+        # The shortcut's note is taken here only: the pages' other reads of the state don't show it.
+        return {**meta(), "shortcut_note": app.state.shortcut_note.take()}
 
     @api.get("/focus")
     def focus():

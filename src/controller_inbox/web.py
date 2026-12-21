@@ -411,6 +411,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     version.remember_running()
     # Whether to update, asked on the first page shown each time CloseDesk opens (begun by cli._serve).
     app.state.update_question = updates.Question()
+    # What was done about the CloseDesk shortcut as this one opened, for the first page that asks (cli._serve).
+    app.state.shortcut_note = shortcut.Note()
 
     def board_date(sample: bool | None = None):
         """Today, or the sample's date when only the sample mailbox is loaded (``sample``: whether it is, when
@@ -460,6 +462,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             "appearance": appearance.current(store),
             # Update waits for mail the person asked to be processed, not for what CloseDesk reads by itself.
             "update_waits": updates.state_for_update(base_job) == "running",
+            # Called by the pages that show it, so one that doesn't (the chat's own window) leaves it for the next.
+            "shortcut_note": app.state.shortcut_note.take,
         }
         base["llm_enabled"] = base["model"].active
         base.update(extra)

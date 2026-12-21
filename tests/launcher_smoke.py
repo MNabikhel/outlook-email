@@ -408,12 +408,61 @@ def stop(process: subprocess.Popen) -> None:
     else:
         try:
             os.killpg(process.pid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
+        except (ProcessLookupError, PermissionError):
+            pass  # ended already (macOS says "not permitted" of a group whose processes have ended, not "no such")
     try:
         process.wait(timeout=30)
     except subprocess.TimeoutExpired:
         process.kill()
+
+
+def on_the_persons_own_desktop(folder: Path) -> None:
+    """The shortcut where a person looks for it: on this Windows' real Desktop and in its Start menu, not in the check's
+    own folder (CI only: never on a developer's Desktop). Made the way one was missed: a CloseDesk open since before an
+    update is still open, so CloseDesk.bat shows that one. It has to say that one is the older version, and make the
+    shortcut all the same. Windows itself is asked where the Desktop is and what the shortcut opens (PowerShell, not the
+    pywin32 it was made with)."""
+    if not WINDOWS or os.environ.get("GITHUB_ACTIONS") != "true":
+        return
+
+    def windows(command: str) -> str:
+        done = subprocess.run(["powershell", "-NoProfile", "-Command", command], capture_output=True, text=True, timeout=120)
+        assert done.returncode == 0, done.stdout + done.stderr
+        return done.stdout.strip()
+
+    places = [Path(windows(f"[Environment]::GetFolderPath('{name}')")) / "CloseDesk.lnk" for name in ("Desktop", "Programs")]
+    assert not any(place.exists() for place in places), places
+    kept = os.environ.pop("CLOSEDESK_SHORTCUT_DIR", None)
+    record = Path(os.environ["LOCALAPPDATA"]) / "CloseDesk" / "shortcut.json"
+    archival = folder / ".git_archival.txt"
+    before = archival.read_text(encoding="utf-8")
+    os.environ.update({"CLOSEDESK_SHORTCUT_DIR": str(folder.parent / "elsewhere")})
+    dashboard = start_dashboard(folder)
+    os.environ.pop("CLOSEDESK_SHORTCUT_DIR")
+    try:
+        archival.write_text(before.replace("a" * 40, "d" * 40), encoding="utf-8")  # as CloseDesk-Update leaves the folder
+        out = run(folder, "--no-browser", "--port", str(dashboard.port))
+        assert "already open in another window" in out and "from before the update" in out, out
+        assert "Added the CloseDesk shortcut on your Desktop and in your Start menu" in out, out
+        for place in places:
+            assert place.is_file() and Path(opens(folder, place)) == folder.resolve(), place
+            target = windows(f"(New-Object -ComObject WScript.Shell).CreateShortcut('{place}').TargetPath")
+            assert Path(target) == folder.resolve() / ".venv" / "Scripts" / "pythonw.exe" and Path(target).is_file(), target
+        out = run(folder, "--no-browser", "--port", str(dashboard.port))
+        assert "Added the CloseDesk shortcut" not in out, out
+        # The Desktop as the person sees it.
+        windows("(New-Object -ComObject Shell.Application).MinimizeAll(); Start-Sleep -Seconds 3")
+        taken = screenshot(folder, "the shortcut on the Desktop")
+        if taken is not None:
+            taken.join(90)
+        print(f"--- the CloseDesk shortcut is on this Windows' own Desktop and in its Start menu: {', '.join(map(str, places))}", flush=True)
+    finally:
+        stop(dashboard)
+        archival.write_text(before, encoding="utf-8")
+        for left in (*places, record):
+            left.unlink(missing_ok=True)
+        if kept is not None:
+            os.environ["CLOSEDESK_SHORTCUT_DIR"] = kept
 
 
 def drive_letters() -> set[str]:
@@ -1082,6 +1131,7 @@ def window_check() -> int:
         finally:
             stop(dashboard)
         problems += double_click(folder, shortcuts)
+        on_the_persons_own_desktop(folder)
         update_in_window(folder, newer_zip(work, "b" * 40, "newer"), before="a" * 40, after="b" * 40)
         if MAC:
             quit_during_update(folder, newer_zip(work, "c" * 40, "newest"))

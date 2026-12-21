@@ -488,10 +488,17 @@ def _run(settings: Settings, store: Store, args) -> int:
     url = f"http://{host}:{port}/"
     if running:
         print(f"\nCloseDesk is already open in another window: showing it ({url}).")
+        older = doctor.opened_before_update(host, port)
+        if older:
+            print(
+                f"\nThe one that is open is still {older}, from before the update. To use the new version, close that "
+                "one (its window, or the black window it runs in), then open CloseDesk again."
+            )
         if not args.no_browser:
             import webbrowser
 
             webbrowser.open(url)
+        _shortcut_beside_an_open_one()
         return 0
     print(f"\nOpening {url}  (leave this window open; press Ctrl+C to stop)")
     # On that port no second tab is opened; on another (it was taken), the waiting page can't find it, so one is.
@@ -500,6 +507,19 @@ def _run(settings: Settings, store: Store, args) -> int:
     # The dashboard opens first; the new mail is read behind it, its progress on the page's top bar (a local model
     # can take a minute an email: it read all of it before the page opened).
     return _serve(settings, store, host=host, port=port, startup=lambda job_progress: _read_behind(read_new_mail, progress, job_progress))
+
+
+def _shortcut_beside_an_open_one() -> None:
+    """A launcher found CloseDesk open and shows that one: the shortcut is made and kept right all the same, as where
+    CloseDesk is started. (One open since before an update that brought the shortcut never made it, and each start
+    after that only showed it: no shortcut, and nothing said.)"""
+    from controller_inbox import shortcut, updates
+
+    if not updates.launcher_here():
+        return
+    said = shortcut.upkeep(new_environment=os.environ.pop(shortcut.NEW_ENVIRONMENT_ENV, "") == "1")
+    if said.message:
+        print(f"\n{said.message}", flush=True)
 
 
 # What the launcher window calls each step of a run (shorter than the pages' web_api.STAGES for some).
@@ -745,7 +765,7 @@ def _serve(settings: Settings, store: Store, host: str | None, port: int | None,
     if updates.launcher_here():
         # Started by a launcher (or the window): the CloseDesk shortcut is made the first time, and kept right after
         # that (shortcut.py), beside the start.
-        shortcut.upkeep_soon(new_environment=new_environment)
+        shortcut.upkeep_soon(new_environment=new_environment, heard=app.state.shortcut_note.put)
     _run_server(app, host=host or settings.host, port=port or settings.port)
     # Settings' Update button (or the question's) stopped it: the launcher updates CloseDesk and starts it again.
     if getattr(app.state, "update_asked", False):

@@ -1181,7 +1181,7 @@ def _start_closedesk(settings, store, monkeypatch) -> list:
     monkeypatch.setattr(cli, "_link_stored_mail", lambda *a: None)
     monkeypatch.setattr(cli, "_run_server", lambda app, *, host, port: None)
     kept: list = []
-    monkeypatch.setattr(shortcut, "upkeep_soon", lambda new_environment=False: kept.append("new" if new_environment else "kept"))
+    monkeypatch.setattr(shortcut, "upkeep_soon", lambda new_environment=False, heard=None: kept.append("new" if new_environment else "kept"))
     assert cli._serve(settings, store, host="127.0.0.1", port=8765) == 0
     return kept
 
@@ -1359,3 +1359,97 @@ def test_a_file_that_is_right_isnt_written_again_whatever_windows_says_its_mode_
     assert shortcut._write(path, b"icon", 0o644) is False
     monkeypatch.setattr(shortcut.os, "name", "posix")
     assert shortcut._write(path, b"icon", 0o644) is True, "on a Mac the program must be runnable: its mode counts"
+
+
+# Missed the first time ----------------------------------------------------------------------------------------------
+
+
+def test_a_shortcut_windows_refused_is_tried_again_at_each_start(windows):
+    # Controlled folder access refused the Desktop the first time. The start after took the missing shortcut for one
+    # the person had deleted: never made, and nothing more said.
+    windows.links.refuse[windows.desktop] = PermissionError(13, "Access is denied")
+    first = _upkeep(windows)
+    assert first.page and "Access is denied" in first.message
+    again = _upkeep(windows)
+    assert "Access is denied" in again.message and not again.page, "said on the page once, in the launcher's window each time"
+    windows.links.refuse.clear()
+    said = _upkeep(windows)
+    assert windows.desktop in windows.links.files and "Added the CloseDesk shortcut on your Desktop" in said.message and said.page
+    assert "owed" not in json.loads(windows.record.read_text(encoding="utf-8"))
+    # And from then on it is the person's to delete.
+    del windows.links.files[windows.desktop]
+    assert _upkeep(windows).message == "" and windows.desktop not in windows.links.files
+
+
+def test_the_page_says_once_that_the_shortcut_was_added(settings, store):
+    from fastapi.testclient import TestClient
+
+    from controller_inbox import web
+    from helpers import PAGE
+
+    app = web.create_app(settings, store)
+    client = TestClient(app)
+    app.state.shortcut_note.put(shortcut.Said(True, "The CloseDesk shortcut on your Desktop was brought up to date."))
+    assert client.get("/api/state", headers=PAGE).json()["shortcut_note"] == "", "nothing the person needs to know"
+    app.state.shortcut_note.put(shortcut.Said(True, ADDED, page=True))
+    client.get("/chat/window")  # a page that doesn't show it leaves it for one that does
+    assert ADDED in html.unescape(client.get("/settings").text)
+    assert ADDED not in html.unescape(client.get("/settings").text)
+    app.state.shortcut_note.put(shortcut.Said(True, ADDED, page=True))
+    assert client.get("/api/state", headers=PAGE).json()["shortcut_note"] == ADDED
+    assert client.get("/api/state", headers=PAGE).json()["shortcut_note"] == ""
+
+
+def test_the_workspace_says_that_the_shortcut_was_added(settings, loaded, page):
+    from controller_inbox import web
+    from liveserver import serving
+
+    app = web.create_app(settings, loaded)
+    app.state.shortcut_note.put(shortcut.Said(True, ADDED, page=True))
+    with serving(app) as base:
+        page.goto(f"{base}/app")
+        page.wait_for_selector(".toast")
+        assert ADDED in page.locator(".toast").inner_text()
+
+
+# CloseDesk already open ---------------------------------------------------------------------------------------------
+
+
+def _start_beside(monkeypatch, settings, store, health: dict, *, launcher: bool = True) -> list:
+    """A launcher's start that finds a CloseDesk open: what it did about the shortcut."""
+    from controller_inbox import cli, doctor
+
+    kept: list = []
+    monkeypatch.setattr(cli, "_port_to_use", lambda host, port: (port, True))
+    monkeypatch.setattr(doctor, "health_on", lambda host, port: health)
+    monkeypatch.setattr(shortcut, "upkeep", lambda **k: kept.append(k) or shortcut.Said(True, ADDED, page=True))
+    monkeypatch.setenv("CLOSEDESK_LAUNCHER", "1") if launcher else monkeypatch.delenv("CLOSEDESK_LAUNCHER", raising=False)
+    args = SimpleNamespace(no_serve=False, host=None, port=8765, no_browser=True, limit=None)
+    assert cli._run(settings, store, args) == 0
+    return kept
+
+
+def test_a_start_that_finds_an_older_closedesk_open_still_makes_the_shortcut_and_says_which_it_shows(
+    settings, store, monkeypatch, capsys
+):
+    # As a user met it: CloseDesk-Update ran while CloseDesk was open. CloseDesk.bat then showed the open one, which was
+    # still the version before shortcuts, on every start: no shortcut, and nothing said.
+    from controller_inbox import version
+
+    monkeypatch.setattr(version, "installed", lambda: ("b" * 40, "2026-11-25"))
+    health = {"ok": True, "app": "closedesk", "commit": "a" * 40, "version": "CloseDesk 2026.11.16 (aaaaaaa)"}
+    assert len(_start_beside(monkeypatch, settings, store, health)) == 1
+    out = " ".join(capsys.readouterr().out.split())
+    assert "already open in another window" in out and ADDED in out
+    assert "still CloseDesk 2026.11.16 (aaaaaaa), from before the update" in out and "then open CloseDesk again" in out
+
+
+def test_a_start_that_finds_the_same_closedesk_open_says_nothing_of_versions(settings, store, monkeypatch, capsys):
+    from controller_inbox import version
+
+    monkeypatch.setattr(version, "installed", lambda: ("b" * 40, "2026-11-25"))
+    health = {"ok": True, "app": "closedesk", "commit": "b" * 40, "version": "CloseDesk 2026.11.25 (bbbbbbb)"}
+    assert len(_start_beside(monkeypatch, settings, store, health)) == 1
+    assert "before the update" not in capsys.readouterr().out
+    # Started by hand (a developer's python -m controller_inbox run): no shortcut is made, as where it starts one.
+    assert _start_beside(monkeypatch, settings, store, health, launcher=False) == []
