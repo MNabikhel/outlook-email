@@ -221,6 +221,9 @@ def table_json(table: table_lookup.Table, number: int) -> dict[str, Any]:
         "kinds": [table.kinds.get(label, "text") for label in labels],
         "rows": rows,
         "truncated": max(0, len(table.rows) - MAX_TABLE_ROWS),
+        # A sheet or file too long to read to its end: how many of its rows were not read (0 when that isn't known).
+        "partial": bool(table.missing),
+        "unread": table.left_out,
         "check": {"matched": verdict.matched, "mismatched": verdict.mismatched, "checked": verdict.checked},
     }
 

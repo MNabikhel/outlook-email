@@ -276,6 +276,29 @@ def test_tables_show_each_grid_and_whether_its_totals_add_up(files_client, mail)
     assert files_client.get(f"/api/mail/{aging.id}/files/2", headers=PAGE).status_code == 404
 
 
+def test_a_sheet_too_long_to_read_whole_says_how_many_rows_are_missing(store, settings):
+    from controller_inbox import documents
+
+    book = Workbook()
+    book.active.title = "GL"
+    book.active.append(["Vendor", "Invoice", "Amount"])
+    for n in range(documents.MAX_ROWS + 500):
+        book.active.append([f"Vendor {n}", f"INV-{n}", 10])
+    out = io.BytesIO()
+    book.save(out)
+    settings.ensure_data_dir()
+    write_msg(settings.inbox_incoming / "gl.msg", "GL detail", "Attached.", sender_name="Maya Chen", sender_email="maya@taz.com",
+              attachments=[("GL.xlsx", out.getvalue(), XLSX), ("AP aging.xlsx", _aging_xlsx(), XLSX)])
+    [email] = ingest_folder(store, settings)
+    client = TestClient(web.create_app(settings, store))
+    n = {f["name"]: f["n"] for f in api(client, f"/api/mail/{email.id}")["attachments"]}
+    [table] = api(client, f"/api/mail/{email.id}/files/{n['GL.xlsx']}")["tables"]
+    rows = documents.MAX_ROWS + 500
+    assert table["partial"] is True and table["unread"] == rows - (len(table["rows"]) + table["truncated"]) > 0
+    [whole] = api(client, f"/api/mail/{email.id}/files/{n['AP aging.xlsx']}")["tables"]
+    assert whole["partial"] is False and whole["unread"] == 0
+
+
 def test_a_table_whose_totals_check_out(client):
     [table] = api(client, "/api/mail/demo-payroll/files/1")["tables"]
     assert table["labels"] == ["Employee", "Gross pay", "Net pay", "Employer taxes"]

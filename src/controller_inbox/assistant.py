@@ -58,7 +58,7 @@ from controller_inbox.local_llm import (
     stream_text,
     use_chat_model,
 )
-from controller_inbox.models import DOCUMENT_LABELS, ActionStatus, DocumentType, EmailRecord, Importance
+from controller_inbox.models import DOCUMENT_LABELS, ActionStatus, AttachmentRecord, DocumentType, EmailRecord, Importance
 from controller_inbox.money import fmt_money
 from controller_inbox.reading import ungrounded_amounts
 from controller_inbox.store import Store
@@ -1262,10 +1262,12 @@ def offline_answer(
             lines += [f"- {line}" for line in said]
         if not agent.attachments_locked(current):
             for att in current.attachments:
-                rows = table_lookup.lookup(att.extracted_text or "", question)
+                rows = table_lookup.answer(att.extracted_text or "", question)
                 if rows:
-                    lines.append(f"From the table in {att.filename}:")
-                    lines += rows.splitlines()[1:]
+                    lines.append(_from_table(att.filename, rows))
+                    lines += table_lookup.render(rows).splitlines()[1:]
+                elif past := _past_the_rows_read(att, question):
+                    lines.append(past)
         matches = agent.file_matches(current, question, tz=tz)
         if matches:
             lines.append("In the files:")
@@ -1318,11 +1320,39 @@ def offline_answer(
             )
             if email.attachments and not agent.attachments_locked(email):
                 lines += [f"  - {line}" for line in agent.file_matches(email, question, limit=1, outline=False, tz=tz)[:2]]
+                lines += [f"  - {past}" for att in email.attachments if (past := _past_the_rows_read(att, question))]
         return "\n".join(lines)
     return (
         "I couldn't find emails about that. Try a person's name, a company, or an invoice number.\n"
         "Start LM Studio's server for written answers; Setup shows the model status."
     )
+
+
+def _from_table(name: str, found: table_lookup.Answer) -> str:
+    """The line over what a file's table says, in an answer with no model. Over a table that wasn't read to its end,
+    it says so: a total under it is not the whole sheet's."""
+    if not found.read:
+        return f"From the table in {name}:"
+    missing = f"{found.left:,} more rows were not read" if found.left else "the file is too long to read to its end"
+    return f"From the first {found.read:,} rows of the table in {name} ({missing}, so this is not the whole table):"
+
+
+# A year or a date in a question: it says when, not which row.
+_WHEN_ASKED = re.compile(r"(?:19|20)\d\d|\d{1,4}[/.-]\d{1,2}[/.-]\d{1,4}")
+
+
+def _past_the_rows_read(att: AttachmentRecord, question: str) -> str:
+    """The line for a number or code the question names ("INV-1200") that isn't in a file whose table was only read in
+    part: it may be in the rows that weren't. "" otherwise."""
+    text = (att.extracted_text or "").lower()
+    typed = [word.strip("-./,") for word in re.findall(r"[A-Za-z0-9][\w,./-]*", question)]
+    named = [word for word in typed if re.search(r"\d{3}", word) and not _WHEN_ASKED.fullmatch(word)]
+    absent = next((word for word in named if word.lower() not in text and word.lower().replace(",", "") not in text), "")
+    cut = next((table for table in table_lookup.tables_in(att.extracted_text or "") if table.missing), None) if absent else None
+    if cut is None:
+        return ""
+    rows = f"its first {len(cut.body):,} rows" + (f", and {cut.left_out:,} more were not" if cut.left_out else "")
+    return f"The table in {att.filename} was read only in part ({rows}): {absent} isn't in what was read, so check the file itself."
 
 
 def _who(email: EmailRecord) -> str:

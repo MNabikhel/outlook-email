@@ -12,7 +12,7 @@ from controller_inbox.actions import extract_actions, keep_task_status, received
 from controller_inbox.classify import Classification, classify_document, classify_email, is_data_file, own_words
 from controller_inbox.clock import aware_utc, parse_stamp
 from controller_inbox.config import Settings
-from controller_inbox.documents import MAX_TEXT
+from controller_inbox.documents import MAX_TEXT, cap
 from controller_inbox.extract import (
     ATTACHMENT_MENTION_RE,
     explode_archives,
@@ -54,7 +54,7 @@ class Mailbox(Protocol):
 
 def attachment_text(filename: str, content_type: str, data: bytes) -> str:
     """An attachment's text as stored: account and card numbers masked, capped in length."""
-    return redact_financial_secrets(extract_text_from_bytes(filename, content_type, data))[:MAX_TEXT]
+    return cap(redact_financial_secrets(extract_text_from_bytes(filename, content_type, data)))
 
 
 def process_message(
@@ -332,7 +332,7 @@ def _vendor_hint(raw: RawMessage) -> str:
 def _file_record(raw: RawMessage, raw_att, anchor) -> tuple[AttachmentRecord, Classification]:
     """One attachment read, classified and its fields pulled, as stored."""
     unmasked = extract_text_from_bytes(raw_att.filename, raw_att.content_type, raw_att.content)
-    text = redact_financial_secrets(unmasked)[:MAX_TEXT]
+    text = cap(redact_financial_secrets(unmasked))
     fields = extract_fields(f"{raw_att.filename}\n{text}", as_of=anchor, extra_vendor=_vendor_hint(raw))
     # The masked text holds no bank number to read, so a bank letter's account is read before masking. Only its
     # last four are kept; every other field comes from the masked text, so no whole number is stored.

@@ -584,11 +584,12 @@ export function emailView(d, ctx) {
 
 /* ---------- An attachment: Tables and Text ---------- */
 
-function checkBadge(check) {
+function checkBadge({ check, partial }) {
   if (check.mismatched.length) {
     const n = check.mismatched.length;
     return h("span", { class: "badge warn", title: check.mismatched.join("\n") }, icon("alert", 13), `${n === 1 ? "1 total doesn't" : `${n} totals don't`} add up as read`);
   }
+  if (partial) return h("span", { class: "badge warn" }, icon("alert", 13), "Only part was read");
   if (check.matched) return h("span", { class: "badge ok" }, icon("ok", 13), `Totals check out (${check.matched})`);
   return h("span", { class: "badge" }, "No printed totals to check");
 }
@@ -630,7 +631,15 @@ function grid(table) {
   return h("div", { class: "grid-wrap", tabindex: "0", role: "region", "aria-label": `Table ${table.n}` }, h("table", { class: "grid" }, head, body));
 }
 
+/** What of a table too long to read to its end is missing, or "". */
+function missingRows(table) {
+  if (!table.partial) return "";
+  if (!table.unread) return "This file is too long to read whole, and reading it stopped in this table: it has more rows than these. Open the original file to see them all.";
+  return `${table.unread.toLocaleString("en-US")} more ${table.unread === 1 ? "row of this table was" : "rows of this table were"} not read. Open the original file to see them all.`;
+}
+
 function tableCard(table) {
+  const missing = missingRows(table);
   const body = table.rows.filter((row) => !row.total).length;
   const totals = table.rows.length - body;
   return h(
@@ -639,9 +648,10 @@ function tableCard(table) {
     h(
       "div",
       { class: "tbl-head" },
-      h("div", null, h("b", null, `Table ${table.n}`), h("small", null, [table.where, plural(body, "row"), totals ? plural(totals, "total") : "", plural(table.labels.length, "column")].filter(Boolean).join(" · "))),
-      checkBadge(table.check)
+      h("div", null, h("b", null, `Table ${table.n}`), h("small", null, [table.where, `${missing ? "first " : ""}${plural(body, "row")}`, totals ? plural(totals, "total") : "", plural(table.labels.length, "column")].filter(Boolean).join(" · "))),
+      checkBadge(table)
     ),
+    missing ? h("div", { class: "tbl-warn" }, h("p", null, missing)) : null,
     table.check.mismatched.length
       ? h(
           "div",
@@ -651,7 +661,8 @@ function tableCard(table) {
         )
       : null,
     grid(table),
-    table.truncated ? h("p", { class: "muted small" }, `${table.truncated} more rows aren't shown.`) : null
+    table.truncated ? h("p", { class: "muted small" }, `${table.truncated} more rows aren't shown.`) : null,
+    missing ? h("p", { class: "muted small" }, missing) : null
   );
 }
 
@@ -1539,6 +1550,7 @@ export function fileView(data, tab, ctx) {
   } else if (tab === "tables") {
     const off = data.tables.filter((t) => t.check.mismatched.length).length;
     const ok = data.tables.reduce((n, t) => n + t.check.matched, 0);
+    const cut = data.tables.filter((t) => t.partial).length;
     content = h(
       "div",
       { class: "tbls" },
@@ -1550,8 +1562,10 @@ export function fileView(data, tab, ctx) {
           ? h("b", { class: "warn-text" }, `${plural(off, "table")} ha${off === 1 ? "s" : "ve"} totals that don't add up as read.`)
           : ok
             ? h("span", { class: "ok-text" }, "Every printed total it could check adds up.")
-            : "None has printed totals to check against.",
-        " Figures are shown exactly as read."
+            : cut
+              ? null
+              : "None has printed totals to check against.",
+        cut ? h("b", { class: "warn-text" }, ` Only part of ${cut === 1 ? "1 table" : `${cut} tables`} was read, so check the totals in the original.`) : " Figures are shown exactly as read."
       ),
       data.tables.map(tableCard),
       data.more_tables ? h("p", { class: "muted small" }, `${plural(data.more_tables, "more table")} not shown.`) : null

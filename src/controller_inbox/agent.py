@@ -846,7 +846,8 @@ def _work_out_tables_note(text: str) -> tuple[str, str]:
         piece = f'"{label}" {len(table.body)} rows'
         if 1 < len(groups) <= 8 and len(groups) < len(table.body):
             piece += " (" + ", ".join(f"{name}: {n}" for name, n in groups.items()) + ")"
-        counts.append(piece)
+        # A sheet read in part has more rows than were counted.
+        counts.append(piece + (f" read, not all of them: {table.missing}" if table.missing else ""))
     lines = ["Tables (rows counted, totals and subtotals left out): " + "; ".join(counts)] if counts else []
     checked = len(mismatched) + matched
     if mismatched:

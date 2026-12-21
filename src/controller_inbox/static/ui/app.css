@@ -790,6 +790,7 @@ a.tr-card:hover, a.tr-card:focus-visible { background: var(--surface-2); }
 .tbl-warn { padding: 10px 14px; background: var(--warn-soft); border-bottom: 1px solid var(--warn-line); font-size: 13px; }
 .tbl-warn p { margin: 0 0 4px; }
 .tbl-warn ul { margin: 0; padding-left: 18px; font-variant-numeric: tabular-nums; }
+.tbl > p { margin: 0; padding: 8px 14px; border-top: 1px solid var(--border); }
 .grid-wrap { overflow: auto; max-height: min(64vh, 640px); }
 .grid { border-collapse: separate; border-spacing: 0; width: max-content; min-width: 100%; font-size: 13px; font-variant-numeric: tabular-nums; }
 .grid th, .grid td { padding: 5px 12px; border-bottom: 1px solid var(--border); text-align: left; white-space: nowrap; max-width: 420px; overflow: hidden; text-overflow: ellipsis; }

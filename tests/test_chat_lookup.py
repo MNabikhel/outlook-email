@@ -190,3 +190,42 @@ def test_a_meetings_mail_isnt_quoted_twice_when_its_summary_is_its_first_line(se
     question = "What do I need to know before “Q4 budget walkthrough” (Thursday, November 12 · 6am–7am)?"
     text = assistant._meeting_answer("A lookup.", question, [invite], meeting, {"inv": 1}, settings.tz)
     assert text.count("Let's walk through the Q4 budget draft together.") == 1, text
+
+
+# A question about a long sheet, with no model running, says when the figures are not over the whole sheet -------------
+def test_a_total_over_part_of_a_long_sheet_says_it_is_only_part(store, settings):
+    from io import BytesIO
+
+    from openpyxl import Workbook
+
+    from controller_inbox import documents
+
+    def sheet(rows: int) -> str:
+        book, out = Workbook(), BytesIO()
+        book.active.title = "GL"
+        book.active.append(["Vendor", "Invoice", "Amount"])
+        for n in range(rows):
+            book.active.append([f"Vendor {n}", f"INV-{n}", 10])
+        book.save(out)
+        return documents.extract_document("GL detail.xlsx", "", out.getvalue())
+
+    rows = documents.MAX_ROWS + 500
+    store.upsert_email(_record("long", "GL detail", "Attached.", files=[("GL detail.xlsx", sheet(rows))]))
+    _sources, text = _events(store, settings, "What is the total Amount?", email_id="long")
+    read = rows - int(re.search(r"([\d,]+) more rows were not read", text).group(1).replace(",", ""))
+    assert f"From the first {read:,} rows" in text and "this is not the whole table" in text
+    assert f"{read * 10:,}" in text, "the figure is over the rows it says"
+
+    # A number past the rows that were read isn't said to be missing from the file.
+    _sources, text = _events(store, settings, f"What is the amount for INV-{rows - 1}?", email_id="long")
+    assert "GL detail.xlsx was read only in part" in text and f"INV-{rows - 1}" in text and "check the file itself" in text
+    for asked in ("What is the amount for INV-20?", "What is the GL detail amount for 2025?", "What is the GL detail amount on 3/15/2025?"):
+        _sources, text = _events(store, settings, asked, email_id="long")
+        assert "read only in part" not in text, asked
+
+    # A sheet read whole is answered as before.
+    store.upsert_email(_record("short", "GL detail", "Attached.", files=[("Short list.xlsx", sheet(40))]))
+    _sources, text = _events(store, settings, "What is the total Amount?", email_id="short")
+    assert "400" in text and "not read" not in text and "not the whole" not in text
+    _sources, text = _events(store, settings, "What is the amount for INV-9999?", email_id="short")
+    assert "Short list.xlsx was read only in part" not in text
