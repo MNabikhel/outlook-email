@@ -22,6 +22,7 @@ from controller_inbox.models import (
     EmailRecord,
     ExtractedFields,
     Importance,
+    plain_reasons,
 )
 
 # Python 3.12 deprecated sqlite3's built-in datetime adapter; this is the same format it wrote.
@@ -1557,6 +1558,24 @@ class Store:
                 (limit,),
             ).fetchall()
         return [row[0] for row in rows]
+
+    def amounts_read(self) -> list[dict[str, Any]]:
+        """Every email with an amount read from it, newest first: its id, kind, amount, currency and invoice number, and
+        whether it is done or held as possible payment fraud. For a question about amounts ("bills over $5,000")."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT id, category, received_at, extracted, COALESCE(done_at, '') != '' AS done, {_HELD_SQL} AS held FROM emails
+                WHERE COALESCE(extracted, '') LIKE '%"amounts": [%' ORDER BY received_at DESC
+                """
+            ).fetchall()
+        found = []
+        for row in rows:
+            fields = ExtractedFields.from_dict(_loads(row["extracted"], {}))
+            if (amount := fields.primary_amount) is not None:
+                found.append({"id": row["id"], "category": row["category"], "received_at": row["received_at"], "amount": amount,
+                              "currency": fields.currency_of(amount), "invoice": fields.primary_invoice or "", "done": bool(row["done"]), "held": bool(row["held"])})
+        return found
 
     def read_currencies(self, *, batch: int = 500) -> int:
         """Mail stored before an amount's currency was kept (``ExtractedFields.currencies``) gets it from the text it
@@ -3217,8 +3236,9 @@ def _email_from_rows(
         category_confidence=row["category_confidence"] or 0,
         importance=Importance(row["importance"]),
         importance_score=row["importance_score"] or 0,
-        importance_reasons=_loads(row["importance_reasons"], []),
-        flags=_loads(row["flags"], []),
+        importance_reasons=plain_reasons(_loads(row["importance_reasons"], [])),
+        # An older CloseDesk also tagged what the model read, beside "Read by local model".
+        flags=[flag for flag in _loads(row["flags"], []) if flag != "bionic"],
         extracted=ExtractedFields.from_dict(_loads(row["extracted"], {})),
         source=row["source"] or "graph",
         conversation_id=row["conversation_id"] or "",

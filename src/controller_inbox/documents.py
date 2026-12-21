@@ -1589,8 +1589,8 @@ def outline(text: str, *, limit: int = 40) -> list[str]:
 
 
 # A word as the questions, the mail search, the passage search and past answers all read it: letters and figures,
-# with the marks inside a name, a code, an address or a figure ("F-150", "ap@vendor.com", "12.5%", "AT&T").
-_TERM = re.compile(r"[A-Za-z0-9][A-Za-z0-9.@$%&'-]*[A-Za-z0-9%]|[A-Za-z0-9]")
+# with the marks inside a name, a code, an address or a figure ("F-150", "ap@vendor.com", "12.5%", "AT&T", "5,000").
+_TERM = re.compile(r"\d{1,3}(?:,\d{3})+(?:\.\d+)?(?![\d%A-Za-z]|,\d)|[A-Za-z0-9][A-Za-z0-9.@$%&'-]*[A-Za-z0-9%]|[A-Za-z0-9]")
 # A possessive or a contraction's ending: "Reyes's" is "reyes", "don't" is "don".
 _ENDING = re.compile(r"'(?:s|t|ll|re|ve|d|m)$")
 # The words every question has that say nothing about what it is after; each caller adds its own.

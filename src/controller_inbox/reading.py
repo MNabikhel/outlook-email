@@ -20,14 +20,17 @@ from controller_inbox.classify import QUOTE_START_RE
 from controller_inbox.clock import day_words
 from controller_inbox.fraud import attachments_locked
 from controller_inbox.models import (
+    CHECK_SAID,
     DOCUMENT_LABELS,
     EVERYDAY_CATEGORIES,
     FOLDERS,
+    MODEL_SAID,
     ActionItem,
     ActionStatus,
     DocumentType,
     EmailRecord,
     Importance,
+    plain_reasons,
 )
 
 # Per attachment in the overnight packet: the section list, the opening, and what matches the email.
@@ -299,8 +302,6 @@ def overlay_reading(
     email.model_status = "bionic"
     email.category_confidence = max(email.category_confidence, 0.7)
     email.flags = [flag for flag in email.flags if flag != "needs_model"]
-    if "bionic" not in email.flags:
-        email.flags.append("bionic")
     # The day the message arrived where the user is: evening mail west of UTC is already tomorrow in UTC.
     as_of = received_day(email.received_at, tz)
     previous_actions = list(email.actions)
@@ -349,8 +350,8 @@ def overlay_reading(
         guard_notes.append("Replaced the model's summary with a fraud warning: it did not warn about the bank change."
                            if words is BANK_CHANGE_HELD else "Replaced the model's summary with the warning: it did not say why the email is held.")
 
-    reasons = [item for item in email.importance_reasons if not item.startswith(("Bionic:", "Guard:"))]
-    email.importance_reasons = [f"Bionic: {why}"] + [f"Guard: {note}" for note in guard_notes] + reasons
+    reasons = [item for item in plain_reasons(email.importance_reasons) if not item.startswith((MODEL_SAID, CHECK_SAID))]
+    email.importance_reasons = [MODEL_SAID + why] + [CHECK_SAID + note for note in guard_notes] + reasons
     return email
 
 

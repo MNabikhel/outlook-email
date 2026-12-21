@@ -203,6 +203,30 @@ def _turn_cites_locked_mail(store: Store, turn: dict[str, Any]) -> bool:
     return False
 
 
+def cited(text: str) -> set[int]:
+    """The numbers of the emails ``text`` cites: "[1]", "[2, 3]"."""
+    return {int(n) for group in re.findall(r"\[(\d+(?:\s*,\s*\d+)*)\]", text) for n in group.split(",")}
+
+
+def last_cited(turns: list[dict[str, Any]]) -> list[str]:
+    """The ids of the emails this conversation's last answer was about, as it numbered them: the ones it cites, else,
+    from a model that cited none for a question about some mail, the first few it was given (none that is held). An
+    answer about no email ("Hi!", help with CloseDesk) is passed over. A follow-up ("when is it due?") is about them."""
+    from controller_inbox.assistant import keywords
+
+    for index in range(len(turns) - 1, -1, -1):
+        turn = turns[index]
+        cards = {card.get("n"): card for card in turn.get("sources") or [] if isinstance(card, dict)}
+        if turn["role"] != "assistant" or not cards:
+            continue
+        named = [cards[n] for n in sorted(cited(turn["text"])) if n in cards]
+        if not named and turn.get("mode") != "lookup" and index and keywords(turns[index - 1]["text"]):
+            named = [card for _n, card in sorted(cards.items()) if not card.get("fraud")][:3]
+        if named:
+            return [str(card.get("id") or "") for card in named if not card.get("chat") and not card.get("calendar")]
+    return []
+
+
 LOCKED_ANSWER = "(An earlier answer here drew on an email now held as possible payment fraud, so it is left out.)"
 
 
@@ -225,6 +249,7 @@ def _sent_back(store: Store, turn: dict[str, Any]) -> str:
     text = turn["text"]
     if turn["role"] != "assistant":
         return text
+    text = _CITE.sub("", text)  # the next answer numbers its own emails: an old [2] would name another one there
     if _turn_cites_locked_mail(store, turn):
         return LOCKED_ANSWER
     if turn.get("cut_off") and turn["cut_off"] in local_llm._opens_think:
