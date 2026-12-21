@@ -1,15 +1,20 @@
 from __future__ import annotations
 
+import shutil
+from datetime import date, datetime
 from email import message_from_bytes
 from email.message import EmailMessage
 from pathlib import Path
 
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 
 from controller_inbox import assistant, web
 from controller_inbox.assistant import answer_stream, draft_reply, keywords, pick_sources
 from controller_inbox.config import Settings
+from controller_inbox.demo import make_pdf
+from controller_inbox.digest import build_digest
 from controller_inbox.folder_mail import ingest_folder
 from controller_inbox.store import Store
 from controller_inbox.web import create_app
@@ -230,19 +235,66 @@ def test_dropped_mail_remembers_its_file_and_opens_it(settings: Settings, store:
     assert fallback["ok"] is False and fallback["download"].endswith("/original")
 
 
+def _closedesk_in(folder: Path, inbox: str) -> tuple[Settings, Store, TestClient]:
+    settings = Settings(data_dir=folder / "data", inbox_dir=folder / inbox, local_llm_enabled=False, _env_file=None)
+    settings.ensure_data_dir()
+    store = Store(settings.db_path)
+    return settings, store, TestClient(create_app(settings, store))
+
+
+@pytest.mark.parametrize("inbox", ["inbox", "Mail drop"])
+def test_a_moved_or_renamed_closedesk_folder_keeps_every_original(tmp_path, monkeypatch, inbox):
+    """Where a file is kept was noted as a full path, so after a move Open gave a rebuilt copy without its attachments,
+    with the original still there. Its attachments, their pages and the digests are found from the settings."""
+    # The folder CloseDesk is in may be named as one of its own is.
+    first = tmp_path / "processed" / "CloseDesk"
+    settings, store, client = _closedesk_in(first, inbox)
+    message = EmailMessage()
+    message["Subject"], message["From"] = "Offsite budget", "Maya Chen <maya@example.com>"
+    message["Date"] = "Tue, 22 Sep 2026 09:00:00 -0400"
+    message.set_content("Hi,\nThe offsite budget is attached.\nMaya")
+    message.add_attachment(b"item,amount\nvenue,1200\n", maintype="text", subtype="csv", filename="budget.csv")
+    (settings.inbox_incoming / "Maya.eml").write_bytes(message.as_bytes())
+    (settings.inbox_incoming / "statement.pdf").write_bytes(make_pdf([["Statement of account", "Balance due $1,250.00"]]))
+    dropped = {record.subject: record for record in ingest_folder(store, settings)}
+    mail, loose = dropped["Offsite budget"], next(record for subject, record in dropped.items() if subject != "Offsite budget")
+    build_digest(store, as_of=date(2026, 9, 22), generated_at=datetime(2026, 9, 22, 18, 0, tzinfo=settings.tz), tz=settings.tz)
+    pages = [f"/inbox/{mail.id}/original", f"/inbox/{loose.id}/original", f"/inbox/{mail.id}/files/1", f"/inbox/{mail.id}/files/1/download",
+             "/digest/2026-09-22.html"]
+    before = [client.get(page) for page in pages]
+    assert all(reply.status_code == 200 for reply in before) and before[0].content == message.as_bytes()
+
+    opened: list[Path] = []
+    monkeypatch.setattr(web, "open_file", opened.append)
+    for name in ("B", "C"):  # moved twice, then copied (the folder it was copied from is still there)
+        (tmp_path / name).mkdir()
+        first = first.rename(tmp_path / name / "CloseDesk")
+        settings, store, client = _closedesk_in(first, inbox)
+        assert [client.get(page).content for page in pages] == [reply.content for reply in before]
+    copy = Path(shutil.copytree(first, tmp_path / "The copy"))
+    settings, store, client = _closedesk_in(copy, inbox)
+    assert [client.get(page).content for page in pages] == [reply.content for reply in before]
+    assert client.post(f"/inbox/{mail.id}/open", headers=PAGE).json()["ok"] is True
+    assert len(opened) == 1 and opened[0].is_relative_to(copy.resolve())
+
+
 def test_open_refuses_files_outside_the_processed_folder(settings: Settings, store: Store, monkeypatch, tmp_path):
     settings.ensure_data_dir()
     _drop_eml(settings)
     [record] = ingest_folder(store, settings)
     outside = tmp_path / "secret.txt"
     outside.write_text("not mail", encoding="utf-8")
-    store.set_source_path(record.id, str(outside))
     opened: list[Path] = []
     monkeypatch.setattr(web, "open_file", opened.append)
     client = TestClient(create_app(settings, store))
-    assert client.post(f"/inbox/{record.id}/open", headers=PAGE).json()["ok"] is False
-    assert opened == []
-    assert client.get(f"/inbox/{record.id}/original").content != b"not mail"
+    # Named outright, or by a path that climbs out of the folder it is looked for in.
+    climbs = tmp_path / "Old" / "inbox" / "processed" / ".." / ".." / outside.name
+    assert (settings.inbox_processed / ".." / ".." / outside.name).resolve() == outside.resolve()
+    for path in (outside, climbs):
+        store.set_source_path(record.id, str(path))
+        assert client.post(f"/inbox/{record.id}/open", headers=PAGE).json()["ok"] is False
+        assert opened == []
+        assert client.get(f"/inbox/{record.id}/original").content != b"not mail"
 
 
 def test_redropping_mail_keeps_the_file_path(settings: Settings, store: Store):

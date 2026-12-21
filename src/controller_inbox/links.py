@@ -596,25 +596,33 @@ def _headers_from_files(store, settings, *, batch: int) -> int:
     return len(rows)
 
 
-def kept_file(settings, source_path: str | None):
-    """The .eml or .msg an email was read from, also when the CloseDesk folder was moved since (the path stored is
-    the old one; the file is under this copy's inbox folder now). None when it isn't there."""
+def filed_file(settings, source_path: str | None):
+    """The file an email was read from, whatever its kind, in this copy's own processed folder. The path stored is the
+    full one of the day it was filed: when the CloseDesk folder was moved, renamed or copied since, the file is under
+    this copy's inbox now (and one still at the old path is another copy's). None when it isn't there."""
     from pathlib import Path
 
     if not source_path:
         return None
-    path = Path(source_path)
-    if path.suffix.lower() not in {".eml", ".msg"}:
-        return None
-    if path.is_file():
-        return path
-    parts = [part.lower() for part in path.parts]
-    # The inbox folder is the last folder named so (a folder of the user's own may be named "Inbox" too).
-    for at in reversed([at for at, part in enumerate(parts[:-1]) if part == "inbox"]):
-        moved = Path(settings.inbox_dir).joinpath(*path.parts[at + 1 :])
-        if moved.is_file():
-            return moved
+    path, own = Path(source_path), Path(settings.inbox_processed)
+    # The processed folder is the last folder named so (a folder of the user's own may be named the same).
+    folders = [at for at, part in enumerate(path.parts[:-1]) if part.lower() == own.name.lower()]
+    for found in [*(own.joinpath(*path.parts[at + 1 :]) for at in reversed(folders)), path]:
+        try:
+            if found.is_file() and found.resolve().is_relative_to(own.resolve()):
+                return found.resolve()
+        except OSError:
+            continue
     return None
+
+
+def kept_file(settings, source_path: str | None):
+    """The .eml or .msg an email was read from (``filed_file``). None when it isn't there, or came in as another kind."""
+    from pathlib import Path
+
+    if not source_path or Path(source_path).suffix.lower() not in {".eml", ".msg"}:
+        return None
+    return filed_file(settings, source_path)
 
 
 def _file_threading(path) -> dict:

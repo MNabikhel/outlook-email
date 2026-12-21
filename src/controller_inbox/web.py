@@ -36,8 +36,8 @@ from fastapi.templating import Jinja2Templates
 from starlette.concurrency import run_in_threadpool
 
 from controller_inbox import (
-    agent, appearance, bills, chats, cost_codes, documents, fraud, later, local_llm, model_choice, model_fit, model_roles, ocr, semantic, services,
-    shortcut, updates, version, vision,
+    agent, appearance, bills, chats, cost_codes, documents, fraud, later, links, local_llm, model_choice, model_fit, model_roles, ocr, semantic,
+    services, shortcut, updates, version, vision,
 )
 from controller_inbox.actions import local_today
 from controller_inbox.assistant import answer_stream, draft_reply
@@ -793,13 +793,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         )
 
     def original_path(email) -> Path | None:
-        if not email.source_path:
-            return None
-        path = Path(email.source_path).resolve()
-        root = settings.inbox_processed.resolve()
-        if not path.is_relative_to(root) or not path.is_file():
-            return None
-        return path
+        return links.filed_file(settings, email.source_path)
 
     @app.get("/inbox/{email_id}/preview", response_class=HTMLResponse)
     def email_preview(request: Request, email_id: str, next: str = "/"):
