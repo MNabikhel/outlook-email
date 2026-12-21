@@ -257,10 +257,25 @@ IN_SIGHT = """el => { const box = el.getBoundingClientRect(); return box.top >= 
 def test_what_a_button_did_is_said_where_the_page_goes_back_to(desk, page, path, width):
     page.set_viewport_size({"width": width, "height": 800})
     page.goto(desk.url + path)
-    page.wait_for_timeout(200)
     key = path.split("notice=")[1].split("#")[0]
     said = page.locator(".notice", has_text=web.NOTICES[key][:40])
+    said.wait_for()
+    for _ in range(30):  # the page goes to its section once its letters are in; a busy machine takes longer over it
+        if said.evaluate(IN_SIGHT):
+            break
+        page.wait_for_timeout(100)
+    page.wait_for_timeout(200)
     assert said.count() == 1 and said.evaluate(IN_SIGHT)
+
+
+def test_a_notice_that_takes_many_lines_is_in_sight_whole(desk, page):
+    page.set_viewport_size({"width": 390, "height": 800})
+    page.add_init_script("document.addEventListener('DOMContentLoaded', () => { const s = document.createElement('style'); s.textContent = '.notice { font-size: 24px }'; document.head.append(s); })")
+    page.goto(f"{desk.url}/inbox/demo-bec-wire?notice=fraud-freemail#fraud")
+    said = page.locator(".notice", has_text="That is a free email service")
+    said.wait_for()
+    page.wait_for_timeout(300)
+    assert said.bounding_box()["height"] > 120 and said.evaluate(IN_SIGHT)
 
 
 def test_a_notice_is_said_once(desk, page):
