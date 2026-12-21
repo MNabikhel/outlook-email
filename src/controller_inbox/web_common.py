@@ -61,6 +61,14 @@ NOTICES = {
     "index-off": "No embedding model found. Load one in LM Studio (for example nomic-embed-text) and try again.",
     "coding-confirmed": "Cost code confirmed. The next invoice from this sender is suggested the same code.",
     "coding-revised": "Cost code changed and confirmed. The next invoice from this sender is suggested this code.",
+    # A form sent with nothing picked, or from a page that was open while its email or task went: said on the page it
+    # goes back to, which may be a list.
+    "coding-none": "Nothing was saved: no cost code was ticked. Tick one on the invoice, then press Save and confirm.",
+    "coding-unlisted": "Nothing was saved: that code isn't in the cost code workbook any more. Choose another one on the invoice.",
+    "coding-nothing": "Nothing was confirmed: that invoice has no cost code yet. Choose one on it first.",
+    "correct-why": "The category wasn't changed: say in a few words why it was wrong, so the next message can learn from it.",
+    "task-gone": "That task is no longer there. Its email was removed, or read again, since this page was opened.",
+    "mail-gone": "That email is no longer in CloseDesk, so nothing was changed.",
     "coding-checked": "Every AP invoice was checked against the workbook again. Confirmed codes were left as they are.",
 }
 

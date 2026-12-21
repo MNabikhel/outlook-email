@@ -1,5 +1,11 @@
 {% extends "base.html" %}
-{% from "_later.html" import later_menu, bring_back %}
+{# A change made in one of these parts goes back to that part (/inbox/...#coding): what happened is said there, in sight. #}
+{% set coding_said = ["coding-confirmed", "coding-revised", "coding-none", "coding-unlisted", "coding-nothing"] if coding else [] %}
+{% set fraud_said = ["fraud-safe", "fraud-reported", "fraud-freemail", "fraud-invalid"] %}
+{% set files_said = ["indexed", "index-failed", "index-off"] %}
+{% set correct_said = ["correct-why"] %}
+{% set notices_in_place = coding_said + fraud_said + files_said + correct_said %}
+{% macro say(keys) %}{% if notice and notice_key in keys %}<p class="notice">{{ notice }}</p>{% endif %}{% endmacro %}
 {% block title %}{{ email.subject }} · CloseDesk{% endblock %}
 {% block heading %}Message{% endblock %}
 {% block body %}
@@ -31,11 +37,7 @@
     </div>
   </header>
   {% include "_mail_tools.html" %}
-  {% set put_away = later_day(email.id) %}
-  <div class="preview-done">
-    {% if put_away %}{{ bring_back(email.id, '/inbox/' ~ email.id) }}<small class="muted">Put away until {{ put_away }}.</small>
-    {% elif not (locked is defined and locked) %}{{ later_menu(email.id, email.extracted.primary_due, '/inbox/' ~ email.id, later_choices(email.extracted.primary_due)) }}{% endif %}
-  </div>
+  {% with back="/inbox/" ~ email.id %}{% include "_done.html" %}{% endwith %}
 
   {% if email.flags %}
   <div class="flags big">
@@ -44,7 +46,7 @@
     {% endfor %}
   </div>
   {% endif %}
-  {% if check.level != 'none' or check.held %}{% include "_fraud_panel.html" %}{% endif %}
+  {% if check.level != 'none' or check.held %}{{ say(fraud_said) }}{% include "_fraud_panel.html" %}{% endif %}
   {% with back="/inbox/" ~ email.id, coding_class="panel" %}{% include "_coding_panel.html" %}{% endwith %}
 
   {% if email.importance_reasons %}
@@ -95,6 +97,7 @@
       <form method="post" action="/inbox/{{ email.id }}/index"><button type="submit" class="tiny ghost">Index for search</button></form>
       {% endif %}
     </div>
+    {{ say(files_said) }}
     {% if files %}
     {% if locked %}
     <p class="warn-box">Files locked: this email may be payment fraud. Their text isn't shown, they don't download and Ask CloseDesk won't open them. Verify by phone, then mark it safe in the fraud check.</p>
@@ -154,9 +157,10 @@
   </section>
   {% endif %}
 
-  {% if check.level == 'none' and not check.held %}{% include "_fraud_panel.html" %}{% endif %}
+  {% if check.level == 'none' and not check.held %}{{ say(fraud_said) }}{% include "_fraud_panel.html" %}{% endif %}
   <section class="panel correct" id="correct">
     <h3>Wrong category?</h3>
+    {{ say(correct_said) }}
     <p class="muted">Say what this actually is, and why. The next message from this sender follows that correction, and the example is saved for the local model.</p>
     {% if 'user_trained' in email.flags %}
     <p class="note">This category came from a correction you saved.</p>

@@ -234,6 +234,17 @@ details.panel summary { cursor: pointer; font-family: var(--serif); font-size: 1
 .model-chip.on b::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--dot-on); margin-right: 6px; }
 .model-chip.off b { color: var(--dot-off); }
 .notice { background: #f3ecda; border-left: 3px solid var(--gold); padding: 10px 12px; margin: 0 0 14px; }
+/* The part of the page an address points at isn't right at the edge of the window, */
+:target { scroll-margin-top: 14px; }
+/* and a notice just above the part it is about is in sight too. */
+.notice + .fraud-panel { scroll-margin-top: 110px; }
+/* The row a form comes back to isn't right at the edge of the window. */
+table.mail tr[id] { scroll-margin-top: 120px; }
+.refused { max-width: 68ch; }
+.refused p { margin: 0 0 14px; }
+.refused-links { display: flex; flex-wrap: wrap; gap: 8px; }
+.refused .refused-links { margin: 0; }
+.refused-links a { border-radius: 8px; }
 .today-head { display: flex; justify-content: space-between; align-items: center; gap: 12px 20px; margin-bottom: 20px; }
 .today-head button, .focus-action button.tiny { display: inline-flex; align-items: center; gap: 7px; font-size: 14px; font-weight: 600; white-space: nowrap; padding: 10px 14px; }
 .today-head button:disabled { opacity: 0.65; cursor: wait; }
@@ -641,6 +652,7 @@ details.correct summary { cursor: pointer; font-family: var(--serif); font-size:
 .panel.coding.confirmed { border-left: 4px solid var(--green); }
 .coding-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .coding-head h3 { margin: 0; }
+.coding-head + .notice { margin-top: 10px; }
 .coding-state { display: inline-block; font-size: 12px; font-weight: 600; padding: 2px 10px; border-radius: 10px; background: var(--chip); color: var(--muted); white-space: nowrap; }
 /* A code to confirm in the blue of a choice to make (as the classic Medium pill, which needs a look but isn't urgent):
    the old gold sat on top of the amber of "No code found" beside it, and the pale green of "Confirmed". */

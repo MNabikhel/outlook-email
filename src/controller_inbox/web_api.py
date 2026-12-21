@@ -228,13 +228,13 @@ def table_json(table: table_lookup.Table, number: int) -> dict[str, Any]:
 @contextmanager
 def service_errors(*, missing: str = "That email isn't here any more.") -> Iterator[None]:
     """A service's ``Missing`` as a 404 saying ``missing``, and its ``Invalid`` as a 400 saying why (its notice's
-    text, or its message)."""
+    message, or its notice's text)."""
     try:
         yield
     except Missing:
         raise HTTPException(status_code=404, detail=missing) from None
     except Invalid as exc:
-        raise HTTPException(status_code=400, detail=NOTICES.get(exc.notice) or str(exc)) from None
+        raise HTTPException(status_code=400, detail=str(exc) or NOTICES.get(exc.notice, "")) from None
 
 
 def register_workspace(

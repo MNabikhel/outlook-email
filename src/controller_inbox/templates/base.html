@@ -7,7 +7,7 @@
   <link rel="icon" href="/static/icon.svg" type="image/svg+xml"/>
   <link rel="stylesheet" href="/static/app.css?v={{ static_version }}"/>
 </head>
-<body{% if email is defined and email %} data-email-id="{{ email.id }}"{% endif %}{% if display_tz %} data-tz="{{ display_tz.key }}"{% endif %}>
+<body{% if email is defined and email %} data-email-id="{{ email.id }}"{% endif %}{% if display_tz %} data-tz="{{ display_tz.key }}"{% endif %}{% if notice %} data-said="{{ notice }}"{% endif %}>
   <div class="shell">
     <aside class="rail">
       <a class="brand" href="/">

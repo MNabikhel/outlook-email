@@ -321,3 +321,11 @@ def test_every_ap_invoice_can_be_reached_and_the_page_says_how_many(settings, st
     assert sent["total"] == 462 and len(everything) == len(set(everything)) == 462
     assert api(status="all", q="odd")["total"] == 231
     assert api(status="all", offset=10**30)["items"] == [], "past the end: none, whatever the number"
+
+
+def test_the_invoice_panel_names_the_control_that_is_on_the_page(settings, store):
+    _write_codes(settings, CODES)
+    store.upsert_email(_invoice("n", text="Nothing we know"))
+    page = TestClient(web.create_app(settings, store)).get("/inbox/n").text
+    assert "Choose a code</summary>" in page and "Choose one with <b>Choose a code</b>" in page
+    assert "<b>Revise</b>" not in page

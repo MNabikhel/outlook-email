@@ -16,7 +16,7 @@ from controller_inbox.actions import local_today
 from controller_inbox.classify import month_end
 from controller_inbox.config import Settings
 from controller_inbox.digest import build_digest
-from controller_inbox.models import IMPORTANCE_LABELS
+from controller_inbox.models import IMPORTANCE_LABELS, DocumentType
 from controller_inbox.profile import is_finance
 from controller_inbox.store import Store
 
@@ -29,8 +29,8 @@ class Missing(LookupError):
 
 
 class Invalid(ValueError):
-    """The change can't be made. ``notice`` is the key of the notice that says why, when there is one; else the
-    message is the reason."""
+    """The change can't be made. The message is the reason, and ``notice`` the key of the notice that says why on the
+    page the person goes back to; one of them may be missing."""
 
     def __init__(self, message: str = "", *, notice: str = "") -> None:
         super().__init__(message)
@@ -201,7 +201,8 @@ def correct_category(store: Store, settings: Settings, email_id: str, category: 
     except KeyError:
         raise Missing(email_id) from None
     except ValueError as exc:
-        raise Invalid(str(exc)) from None
+        # A category that isn't one is no slip of the person's: the pages offer the ones there are.
+        raise Invalid(str(exc), notice="correct-why" if category in {kind.value for kind in DocumentType} else "") from None
     return "corrected"
 
 
@@ -215,7 +216,9 @@ def code_invoice(store: Store, settings: Settings, email_id: str, codes: list[st
         else:
             cost_codes.revise(store, settings, email_id, codes)
     except ValueError as exc:
-        raise Invalid(str(exc)) from None
+        ticked = any(code.strip() for code in codes or [])
+        why = "coding-nothing" if codes is None else "coding-unlisted" if ticked else "coding-none"
+        raise Invalid(str(exc), notice=why) from None
     return "coding-confirmed" if codes is None else "coding-revised"
 
 

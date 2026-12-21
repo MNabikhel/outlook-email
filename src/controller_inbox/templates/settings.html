@@ -1,6 +1,18 @@
 {% extends "base.html" %}
-{# Saving these goes back to their section (/settings#colors), at the top of the window: "Saved." is said there. #}
-{% set notices_in_place = ["timezone", "colors", "importance-words"] %}
+{# Saving goes back to the section that was changed (/settings#colors), at the top of the window: "Saved." is said there,
+   in sight, when the page has that section. #}
+{% set said_in = {
+  "timezone": ["timezone"],
+  "colors": ["colors", "importance-words"],
+  "chat-model": ["chat-model", "chat-model-failed", "chat-model-busy", "chat-model-kept"] if chat_choice else [],
+  "model-wait": ["model-wait", "model-wait-auto", "model-wait-refused"] if model_fit else [],
+  "context-line": ["step-back", "step-back-refused"] if context_line.shown else [],
+  "search": ["indexing", "busy", "busy-vision", "index-off"],
+  "vision": ["vision-saved"],
+  "context": ["context", "context-off", "context-reloaded"],
+} %}
+{% set notices_in_place = said_in.values() | sum(start=[]) %}
+{% macro say(section) %}{% if notice and notice_key in said_in[section] %}<p class="notice">{{ notice }}</p>{% endif %}{% endmacro %}
 {% block title %}Setup · CloseDesk{% endblock %}
 {% block heading %}Setup{% endblock %}
 {% block body %}
@@ -19,7 +31,7 @@
 </section>
 <section class="panel" id="timezone">
   <h3>Time zone</h3>
-  {% if notice and notice_key == 'timezone' %}<p class="notice">{{ notice }}</p>{% endif %}
+  {{ say("timezone") }}
   <p>Times follow this computer unless you pick another zone. The list matches Windows and Outlook: each zone shows its standard offset, and daylight saving time is applied for you. Mail stays stored in UTC, and a change here updates “today”, due dates, and every clock on screen.</p>
   <form method="post" action="/settings/timezone" class="profile-form tz-form">
     <label>
@@ -36,7 +48,7 @@
 </section>
 <section class="panel" id="colors">
   <h3>Colors</h3>
-  {% if notice and notice_key in ('colors', 'importance-words') %}<p class="notice">{{ notice }}</p>{% endif %}
+  {{ say("colors") }}
   <p>Saved for CloseDesk on this computer: these pages and the workspace both use them.</p>
   <form method="post" action="/settings/colors" class="profile-form color-form">
     {# What the boxes showed when the page was drawn: only a box changed on it is saved, so a page left open doesn't
@@ -105,6 +117,7 @@
     </div>
     {% endif %}
     <form method="post" action="/settings/chat-model" class="chat-model-form" id="chat-model">
+      {{ say("chat-model") }}
       {% if chat_problem %}<p class="warn-box small">{{ chat_problem }}</p>{% endif %}
       {% if chat_choice.pinned %}
       <p class="muted small">The model that answers is set in <code>.env</code> (<code>CONTROLLER_INBOX_LLM_MODEL={{ settings.llm_model }}</code>). Remove that line to choose it here.</p>
@@ -140,6 +153,7 @@
     {% endif %}
     {% if model_fit %}
     <form method="post" action="/settings/model-wait" class="model-wait" id="model-wait">
+      {{ say("model-wait") }}
       <p class="small" data-model-fit>{{ model_fit.line }}</p>
       {% if wait_problem %}<p class="warn-box small">{{ wait_problem }}</p>{% endif %}
       <input type="hidden" name="model" value="{{ model_fit.model }}">
@@ -154,6 +168,8 @@
       Context window: <b>{{ context_line.label }}</b>.
       {{ context_line.advice }}
     </p>
+    {{ say("context-line") }}
+    {% if step_back_said %}<p class="small" data-step-back-said>{{ step_back_said }}</p>{% endif %}
     {% if context_line.step_back %}
     <form method="post" action="/settings/step-back" class="step-back" data-step-back>
       <input type="hidden" name="model" value="{{ context_line.step_back.model }}">
@@ -169,10 +185,10 @@
       });
     </script>
     {% endif %}
-    {% if step_back_said %}<p class="small" data-step-back-said>{{ step_back_said }}</p>{% endif %}
     {% endif %}
     <div class="search-box" id="search">
       <h4>Search by meaning</h4>
+      {{ say("search") }}
       {% if search.model %}
       <p class="muted small">Ask CloseDesk finds mail and file sections that say the same thing in other words, using <b>{{ search.model }}</b>.</p>
       <div class="search-stats">
@@ -186,10 +202,25 @@
         <progress {% if job.total %}value="{{ job.done }}" max="{{ job.total }}"{% endif %}></progress>
       </div>
       <script>
+        // Done: Setup is loaded again to show it, unless something on it is being used (a choice not saved yet, a
+        // question being typed). Then it is said here, with a link, and the page stays as it is.
+        function ended() {
+          var page = window.CloseDeskPage;
+          if (!page || !page.inUse()) return location.pathname + location.search === '/settings' ? location.reload() : location.replace('/settings#search');
+          var box = document.querySelector('.search-job');
+          box.classList.remove('running');
+          box.setAttribute('role', 'status');
+          box.innerHTML = '<div><strong>Done.</strong> <a href="/settings#search">Show it</a></div>';
+          box.querySelector('a').addEventListener('click', function (event) {
+            event.preventDefault();
+            location.hash = 'search';
+            location.reload();
+          });
+        }
         (function poll() {
           setTimeout(function () {
             fetch('/process/status').then(function (r) { return r.json(); }).then(function (s) {
-              if (s.state !== 'running') { if (location.pathname + location.search === '/settings') location.reload(); else location.replace('/settings#search'); return; }
+              if (s.state !== 'running') return ended();
               var label = document.querySelector('[data-index-label]');
               var bar = document.querySelector('.search-job progress');
               if (s.stage === 'indexing') label.textContent = 'Indexing' + (s.total ? ' · ' + s.done + ' of ' + s.total : '');
@@ -213,6 +244,7 @@
     </div>
     <div class="search-box" id="vision">
       <h4>Reading scans with the model's vision</h4>
+      {{ say("vision") }}
       {% if not vision_setup.reachable %}
       <p class="muted small">No model server is answering, so scans are read with OCR only. Start LM Studio's server to read them with a model as well.</p>
       {% elif vision_setup.missing %}
@@ -245,6 +277,8 @@
     </div>
     {% set chosen = context_steps[context_step] %}
     <form method="post" action="/settings/context" class="context-form" id="context">
+      {{ say("context") }}
+      {% if context_change %}<p class="small">{{ context_change }}</p>{% endif %}
       <label for="context-slider">Minimum context for Ask CloseDesk: <b data-context-label>{{ chosen.label }}</b></label>
       <input type="range" id="context-slider" name="step" min="0" max="{{ context_steps | length - 1 }}" step="1"
              value="{{ context_step }}" data-context-steps='{{ context_steps | tojson }}' aria-describedby="context-capacity"/>
@@ -254,7 +288,6 @@
       <p id="context-capacity" class="context-capacity {{ chosen.tier }}" data-context-text aria-live="polite">{{ chosen.text }}</p>
       <button type="submit">Save</button>
       <span class="muted"><small>A model loaded in LM Studio with less is reloaded with this on the next question, and one CloseDesk loaded with more is reloaded with it now. A model too big for that is loaded with the most this computer fits. Other servers: set the context length there.</small></span>
-      {% if context_change %}<p class="small">{{ context_change }}</p>{% endif %}
     </form>
     <p><a href="/settings?recheck=1">Check again</a></p>
     <p>The fast scripts pull text, amounts, dates, and file types, then file a draft. The model reads that short packet — never the raw files — and writes the category, folder, a one-line summary, and tasks. The most important mail is read first.</p>
