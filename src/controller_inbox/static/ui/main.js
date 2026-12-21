@@ -731,13 +731,15 @@ const ctx = {
   closeEmail,
   fileUrl: (n, tab) => fileUrl(S.email.id, n, tab),
   emailUrl: () => mailUrl(S.email.id),
-  reload: () => reloadEmail(),
+  // ``lists``: something the email's row shows changed too (its category, its codes, a fraud verdict).
+  reload: (lists) => reloadEmail(lists),
   // A fix saved on the Page tab changes the file's reading: its Text and Tables tabs fetch it again.
   fileChanged: (emailId, n, fields = false) => {
     S.files.delete(`${emailId}:${n}`);
     // A field taught on the page, or a figure fixed there, changes the email itself (its invoice number, total,
     // due date, tasks, the clip of its file's text).
     if (!fields) return;
+    refreshLists();
     S.staleEmail = emailId;
     // Undo from the note still showing after going back to the email: the email shown is redrawn now.
     if (S.email && S.email.id === emailId && S.shown === `email:${emailId}`) {
@@ -884,10 +886,33 @@ async function showFile(d, n, tab, token) {
   if (S.shown !== shownKey) setReader(fileView(data, tab, ctx), shownKey, { animate: !S.shown.startsWith(`file:${key}`) });
 }
 
-async function reloadEmail() {
+/** The lists again, after the open email changed in a way its row shows. */
+function refreshLists() {
+  for (const key of [...S.cache.keys()]) if (key !== currentKey()) S.cache.delete(key);
+  if (S.list) ensureList(S.list.spec.key, { force: true, quiet: true });
+}
+
+/** The open email again, after a run or a change made elsewhere: drawn again only when something in it changed. What was
+    typed in it stays, and an answer older than a change made here meanwhile is dropped. */
+async function refreshEmail() {
+  if (!S.email) return;
+  const id = S.email.id;
+  const had = JSON.stringify(S.email);
+  try {
+    const d = await getJSON(`/api/mail/${enc(id)}`);
+    if (!S.email || S.email.id !== id || JSON.stringify(S.email) !== had || JSON.stringify(d) === had) return;
+    S.email = d;
+    if (S.shown === `email:${id}`) drawEmail({ keepScroll: true });
+  } catch (error) {
+    /* the next check, or opening it again, shows it */
+  }
+}
+
+async function reloadEmail(lists = false) {
   if (!S.email) return;
   const id = S.email.id;
   S.files.clear();
+  if (lists) refreshLists();
   try {
     const d = await getJSON(`/api/mail/${enc(id)}`);
     if (!S.email || S.email.id !== id) return;
@@ -1438,9 +1463,9 @@ function anotherHere() {
 }
 
 function refreshData() {
-  for (const key of [...S.cache.keys()]) if (key !== currentKey()) S.cache.delete(key);
   S.files.clear();
-  if (S.list && S.route && S.route.list !== null) ensureList(S.list.spec.key, { force: true, quiet: true });
+  refreshLists();
+  refreshEmail();
 }
 
 // The run whose end this browser has said, so a run that went wrong is said once to a page opened after it.

@@ -1,5 +1,5 @@
-"""The workspace's reading pane in a real browser: what is typed about an email is never lost, and its files' tables and
-pages say what they are."""
+"""The workspace's reading pane in a real browser: what is typed about an email is never lost, the email and the list
+beside it say the same thing, and its files' tables and pages say what they are."""
 
 from __future__ import annotations
 
@@ -13,8 +13,9 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 from openpyxl import Workbook
 
-from controller_inbox import cost_codes, documents, web
+from controller_inbox import cost_codes, documents, services, web
 from controller_inbox.folder_mail import ingest_folder
+from controller_inbox.models import DocumentType
 from liveserver import serving
 from msgfactory import PDF, XLSX, write_msg
 from pdffactory import Text, build_pdf
@@ -220,6 +221,50 @@ def test_ticking_a_task_leaves_a_correction_codes_and_note_as_they_were(coded, p
     page.click("button:has-text('Save and learn')")
     page.wait_for_function("() => !document.querySelector('textarea[aria-label=\"Why was this wrong?\"]').value")
     assert not page.is_visible("textarea[aria-label='Why was this wrong?']")
+
+
+# The email and the list beside it say the same -----------------------------------------------------------------------
+
+
+def _check_now(page):
+    """What the page does when its tab is shown again: ask how things are."""
+    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+
+
+def test_the_open_email_follows_a_change_made_elsewhere(site, page, loaded, settings):
+    page.goto(f"{site}/app/mail/demo-fyi?in=all")
+    page.wait_for_selector(".rd-tags")
+    page.click("summary:has-text('Wrong category?')")
+    page.fill("textarea[aria-label='Why was this wrong?']", "Half a rea")
+    services.correct_category(loaded, settings, "demo-fyi", DocumentType.PAYROLL.value, "It is payroll.")
+    _check_now(page)
+    page.locator(".rd-tags .rd-tag", has_text="Payroll").wait_for()
+    # What was being typed is there, with the cursor where it was.
+    page.keyboard.type("son")
+    assert page.input_value("textarea[aria-label='Why was this wrong?']") == "Half a reason"
+
+
+def test_a_warning_found_while_the_email_is_open_shows_on_it(site, page, loaded, settings):
+    page.goto(f"{site}/app/mail/demo-fyi?in=all")
+    page.wait_for_selector(".rd-tags")
+    assert page.locator(".rd-alert").count() == 0
+    services.fraud_verdict(loaded, settings, "demo-fyi", "fraud:email", "Reported from another tab")
+    _check_now(page)
+    page.locator(".rd-alert.danger").wait_for()
+
+
+def test_the_list_follows_a_change_made_in_the_email(site, page):
+    # The same folder, so no count changes. Opened by its own address, as from a Related row.
+    page.goto(f"{site}/app/mail/demo-tax")
+    row = page.locator('#list .item[data-key="demo-tax"]')
+    row.wait_for()
+    assert "Payroll" not in row.inner_text()
+    page.click("summary:has-text('Wrong category?')")
+    page.select_option("select[aria-label='Correct category']", "payroll")
+    page.fill("textarea[aria-label='Why was this wrong?']", "It is the payroll file.")
+    with page.expect_response("**/category"):
+        page.click("button:has-text('Save and learn')")
+    page.locator('#list .item[data-key="demo-tax"]', has_text="Payroll").wait_for(timeout=5000)
 
 
 # Files ---------------------------------------------------------------------------------------------------------------
