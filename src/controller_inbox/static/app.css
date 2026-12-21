@@ -135,6 +135,13 @@ button.ghost, .ghost { background: transparent; color: var(--navy); border: 1px 
 table.mail { width: 100%; border-collapse: collapse; font-size: 14px; }
 table.mail th { text-align: left; font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); padding: 10px; border-bottom: 1px solid var(--line); background: #f7f3ea; }
 table.mail td { padding: 10px; border-bottom: 1px solid #eee6d8; vertical-align: top; }
+/* Names, subjects and file names: a long link in one breaks onto the next line instead of widening the whole list, which
+   took every row's buttons out of sight. The least width keeps ordinary words whole beside one, and the most is all a
+   column asks for of the room there is: one long link doesn't take it from the others. */
+@media (min-width: 641px) {
+  table.mail td.words { min-width: 11em; max-width: 20em; overflow-wrap: anywhere; }
+  table.mail td.words.long { min-width: 15em; max-width: 36em; }
+}
 table.mail tr.critical { box-shadow: inset 3px 0 0 var(--imp-critical); }
 table.mail tr.high { box-shadow: inset 3px 0 0 var(--imp-high); }
 .nowrap { white-space: nowrap; }
@@ -195,8 +202,12 @@ table.mail tr.high { box-shadow: inset 3px 0 0 var(--imp-high); }
 .facts { display: grid; grid-template-columns: repeat(2, minmax(120px, 1fr)); gap: 8px; min-width: 280px; }
 .facts div { background: var(--card); border: 1px solid var(--line); padding: 8px 10px; }
 .facts span { display: block; font-size: 11px; color: var(--muted); text-transform: uppercase; }
-.split { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 12px 0; }
-pre.body, pre.clip { white-space: pre-wrap; font-family: inherit; font-size: 14px; line-height: 1.45; margin: 0; max-height: 360px; overflow: auto; }
+/* Columns as wide as their share whatever is in them: a long link or file name breaks onto the next line. */
+.split { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 12px 0; }
+.detail-head > div, .file-parts, .trust-list li > span, .file-list li > span, .actions li > div, .stack li > div, .signals li > span { min-width: 0; }
+.detail-head, .crumb, .facts b, .panel li, .panel p, .preview, .file-parts, .file-nav, .trust-list, .search-stats, .models-table td { overflow-wrap: anywhere; }
+.panel button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+pre.body, pre.clip { overflow-wrap: anywhere; white-space: pre-wrap; font-family: inherit; font-size: 14px; line-height: 1.45; margin: 0; max-height: 360px; overflow: auto; }
 pre.clip { max-height: 140px; color: var(--muted); font-size: 12px; }
 .actions li, .stack li { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; }
 .plain { list-style: disc; padding-left: 18px; }
@@ -312,7 +323,7 @@ table.mail tr[id] { scroll-margin-top: 120px; }
 :root[data-importance-words="on"] .folder-card li .pill.item-level, .folder-card li .pill.item-level.held { display: block; width: fit-content; margin-bottom: 2px; }
 .folder-card li small { display: block; white-space: normal; color: var(--muted); font-size: 12px; margin-top: 2px; }
 .folder-card .more { display: inline-block; margin-top: 8px; font-size: 13px; }
-.split.three { grid-template-columns: repeat(3, 1fr); }
+.split.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .stack .summary { margin: 2px 0 0; font-size: 13px; }
 /* An email in Today's folder cards and the digest's lists has the edge it has in the Inbox and on the focus list: a
    Critical or High one its importance's, a held one the red of danger (and wider), the others none, with the
@@ -641,6 +652,7 @@ h2 .search-state { margin-top: 0; }
 .search-box .search-job { margin: 0; }
 .preview-done { display: flex; align-items: center; gap: 10px; margin: 10px 0; }
 .preview-done form { margin: 0; }
+.preview-done > form, .actions li > form { flex: none; }  /* its words on one line, whatever is beside it */
 details.correct summary { cursor: pointer; font-family: var(--serif); font-size: 16px; }
 .tiny-link { font-size: 12px; margin-left: 6px; }
 
@@ -752,6 +764,10 @@ details.later > summary::-webkit-details-marker { display: none; }
 details.later > summary:hover, details.later[open] > summary { border-color: var(--navy); }
 .later-pop { position: absolute; right: 0; top: calc(100% + 4px); z-index: 30; width: 280px; padding: 10px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 12px 30px rgba(18, 36, 63, 0.2); text-align: left; }
 .preview-done .later-pop { right: auto; left: 0; }
+@media (max-width: 640px) {  /* a phone hasn't room for it beside Mark done: from the row's own edge */
+  .preview-done { position: relative; }
+  .preview-done details.later { position: static; }
+}
 .later-day { display: flex; align-items: end; gap: 8px; margin-top: 6px; padding: 8px 4px 0; border-top: 1px solid var(--line); }
 .later-day label { flex: 1; font-size: 12px; font-weight: 600; color: var(--muted); }
 .later-day input { width: 100%; margin-top: 4px; }

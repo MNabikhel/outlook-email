@@ -42,11 +42,11 @@
         </td>
         <td><span class="pill {{ action.priority.value }}">{{ action.priority.value | label_imp }}</span></td>
         <td class="nowrap">{{ action.due_date or '—' }}</td>
-        <td>
+        <td class="words long">
           <strong>{{ action.title }}</strong>
           <small class="why">{{ action.detail }}</small>
         </td>
-        <td><a href="/inbox/{{ email.id }}">{{ email.subject }}</a><br/><small>{{ email.sender_name }}</small></td>
+        <td class="words"><a href="/inbox/{{ email.id }}">{{ email.subject }}</a><br/><small>{{ email.sender_name }}</small></td>
         <td>{{ email.category.value | label_doc }}</td>
       </tr>
       {% else %}
