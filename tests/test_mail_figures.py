@@ -425,3 +425,62 @@ def test_a_promise_with_a_request_in_it_is_still_a_request():
 )
 def test_a_date_is_read_day_first_only_where_the_text_shows_it(text, day):
     assert read(text).primary_due == day
+
+
+# HTML mail -------------------------------------------------------------------------------------------------
+
+
+def test_a_table_and_a_list_in_an_html_mail_keep_their_lines():
+    from controller_inbox.extract import html_to_text
+
+    page = (
+        "<p>Please approve these for Friday:</p><table border=1>\n<tr><th>Invoice</th><th>Vendor</th><th>Amount</th></tr>\n"
+        "<tr><td>1001</td><td>Acme</td><td>$4,000.00</td></tr>\n<tr><td><p class=MsoNormal>1002<o:p></o:p></p></td><td><p>Beta<br>Supply</p></td><td><p>$310.00</p></td></tr></table>"
+        "<ul><li>Send the W-9 for Beta</li><li>Hold Crane until the waiver is in</li></ul><h2>Next week</h2>We close on Friday."
+    )
+    lines = [line.strip() for line in html_to_text(page).split("\n") if line.strip()]
+    assert [line.split("\t") for line in lines] == [
+        ["Please approve these for Friday:"],
+        ["Invoice ", "Vendor ", "Amount"],
+        ["1001 ", "Acme ", "$4,000.00"],
+        ["1002 ", "Beta Supply ", "$310.00"],
+        ["Send the W-9 for Beta"],
+        ["Hold Crane until the waiver is in"],
+        ["Next week"],
+        ["We close on Friday."],
+    ]
+
+
+def test_a_page_laid_out_in_a_table_reads_as_its_paragraphs():
+    from controller_inbox.extract import html_to_text
+
+    page = "<table><tr><td>&nbsp;</td><td><table><tr><td><p>Hello Dana,</p><p>" + "Your bill is ready to view online. " * 6 + "</p></td><td>Help</td></tr><tr><td>Amount due</td><td>$90.00</td></tr></table></td></tr></table>Bye"
+    text = html_to_text(page)
+    assert [line.strip() for line in text.split("\n") if line.strip()] == ["Hello Dana,", ("Your bill is ready to view online. " * 6).strip(), "Help", "Amount due \t$90.00", "Bye"]
+    assert read(text).primary_amount == 90.0
+
+
+@pytest.mark.parametrize("page", ["<table><tr><td>a<td>b<tr><td>c<td>d</table>x", "</td></tr>a \tb<table></tr>c \td</table>x"])
+def test_a_table_with_tags_left_out_loses_no_word(page):
+    from controller_inbox.extract import html_to_text
+
+    assert html_to_text(page).split() == ["a", "b", "c", "d", "x"]
+
+
+@pytest.mark.parametrize(
+    "rows, number, due, amount",
+    [
+        ([["Invoice #", "Customer", "Invoice Date", "Due Date", "Amount"], ["20551", "Northfield", "12/14/2026", "01/13/2027", "$465.48"]], "20551", "2027-01-13", 465.48),
+        ([["Invoice number", "8-441-20987"], ["Due date", "12/29/2026"], ["Invoice total", "366.98"], ["Credit limit", "$9,000.00"]], "8-441-20987", "2026-12-29", 366.98),
+        ([["Invoice number", "A7F3-22", "Due date", "January 9, 2027"], ["", "", "Amount due", "$90.00"]], "A7F3-22", "2027-01-09", 90.0),
+        ([["Description", "Qty", "Amount"], ["Welding", "4", "$3,800.00"], ["", "Total", "$3,800.00"], ["Invoice", "INV-9001"]], "INV-9001", None, 3800.0),
+        # Several invoices in a table: none of them is the email's.
+        ([["Invoice", "Due Date", "Amount"], ["VF100871", "11/27/2026", "$4,410.00"], ["VF100902", "12/04/2026", "$2,880.20"], ["", "Total Past Due", "$7,290.20"]], None, None, 7290.2),
+    ],
+)
+def test_the_figures_in_a_table_of_an_html_mail_are_read(rows, number, due, amount):
+    from controller_inbox.extract import html_to_text
+
+    page = "<p>Hello,</p><table>" + "".join("<tr>" + "".join(f"<td>{cell}</td>" for cell in row) + "</tr>" for row in rows) + "</table><p>Thank you</p>"
+    fields = read(html_to_text(page))
+    assert (fields.primary_invoice, fields.primary_due, fields.primary_amount) == (number, due, amount)

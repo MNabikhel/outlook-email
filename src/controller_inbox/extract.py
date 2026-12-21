@@ -374,6 +374,69 @@ def _drop_scripts(html: str) -> str:
     return "".join(out)
 
 
+# Between two cells of a row while a page is turned into text; a tab in the end, which reads as a space does.
+_CELL = "\x1f"
+_TABLE_TAG = re.compile(r"<(/?)(table|tr|td|th)\b[^<>]*>", re.IGNORECASE)
+_DEEPEST_TABLE = 40  # tables inside tables past this are read as the text they hold
+
+
+def _rows_in_lines(html: str) -> str:
+    """The text with each row of a table on a line of its own and its cells set apart. A page laid out in a table (a
+    newsletter's columns, a cell with paragraphs in it) keeps the lines its cells have."""
+    if "<t" not in html and "<T" not in html:
+        return html
+    rows: list[dict] = []  # the rows being read, one for each table inside another
+    out: list[str] = []
+    depth = at = 0
+
+    def add(text: str) -> None:
+        (rows[-1]["text"] if rows else out).append(text)
+
+    def end_cell() -> None:
+        row = rows[-1]
+        row["cells"].append("".join(row["text"]))
+        row["text"] = []
+
+    def end_row() -> None:
+        end_cell()
+        cells = [cell.strip() for cell in rows.pop()["cells"] if unescape(cell).strip()]
+        plain = all(len(cell) <= 160 and _CELL not in cell for cell in cells)
+        if len(cells) > 1 and plain:
+            add("\n" + f" {_CELL} ".join(re.sub(r"\s+", " ", cell) for cell in cells))
+        else:
+            add("\n" + "\n".join(cells))
+
+    for tag in _TABLE_TAG.finditer(html):
+        between = depth and (not rows or rows[-1]["depth"] < depth)  # two rows: the page's own line breaks don't show
+        if not between or html[at : tag.start()].strip():
+            add(html[at : tag.start()])
+        at = tag.end()
+        closes, name = bool(tag.group(1)), tag.group(2).lower()
+        if name == "table":
+            if closes:
+                while rows and rows[-1]["depth"] >= depth:
+                    end_row()
+                depth = max(0, depth - 1)
+            else:
+                depth += 1
+            add("\n")
+        elif depth > _DEEPEST_TABLE:
+            add(" ")
+        elif name == "tr":
+            if rows and rows[-1]["depth"] == depth:
+                end_row()
+            if not closes:
+                rows.append({"depth": depth, "cells": [], "text": []})
+        elif rows and rows[-1]["depth"] == depth:
+            end_cell()
+        else:
+            add(" ")
+    add(html[at:])
+    while rows:
+        end_row()
+    return "".join(out)
+
+
 def html_to_text(html: str) -> str:
     text = strip_html_comments(_drop_scripts(html))
     # What the reader is never shown (display:none, visibility:hidden, font-size:0, Outlook's mso-hide:all) is
@@ -410,12 +473,15 @@ def html_to_text(html: str) -> str:
     text = re.sub(r"(?i)<br\s*/?>", "\n", text)
     text = re.sub(r"(?i)</p>", "\n", text)
     text = re.sub(r"(?i)</div>", "\n", text)
+    # A list's items and a heading each stand on a line of their own, as the reader sees them.
+    text = re.sub(r"(?i)</li>|</?(?:h[1-6]|[uo]l)(?:\s[^<>]*)?>", "\n", text)
     text = _INLINE_TAG_RE.sub("", strip_html_comments(text))
     # "[^<>]": a stray "<" ends the tag it is in, so a long run of them is read once, not once per "<".
-    text = re.sub(r"<[^<>]+>", " ", text)
+    text = re.sub(r"<(?!/?(?:table|tr|td|th)\b)[^<>]+>", " ", text, flags=re.IGNORECASE)
+    text = re.sub(r"<[^<>]+>", " ", _rows_in_lines(text.replace(_CELL, " ")))
     # Every entity, named or numbered: "&#8203;" is a zero-width space, not five characters of text.
     text = unescape(text)
-    return collapse_ws(text)
+    return re.sub(rf" ?{_CELL} ?", " \t", collapse_ws(text))
 
 
 def collapse_ws(text: str) -> str:
@@ -945,7 +1011,7 @@ def _due_dates(text: str, *, as_of: date, billed: bool) -> list[str]:
         day = parse_due_date(match.group("day"), as_of=as_of, day_first=day_first, past=_WAS_DUE.search(text[max(0, match.start() - 12) : match.end()]) is not None)
         if not day:
             continue
-        if "\n" in match.group(0) and "|" in text[text.rfind("\n", 0, match.start()) + 1 : match.start()]:
+        if "\n" in match.group(0) and re.search(r"[|\t]", text[text.rfind("\n", 0, match.start()) + 1 : match.start()]):
             continue  # the last of a row of headings: the next line starts with the first one's value
         if not match.group("owed"):
             clause = re.split(r"[;\n]|\.\s", text[max(0, match.start() - 80) : match.start()])[-1]
@@ -963,7 +1029,7 @@ def _due_dates(text: str, *, as_of: date, billed: bool) -> list[str]:
 
 def _cells(line: str) -> list[tuple[str, str]]:
     """A row of a table read from a file, each cell with the heading the reader put before it ("Due Date: 13/01/2027")."""
-    return [(name.strip(), value.strip()) for name, _colon, value in (cell.strip().rpartition(": ") for cell in line.split("|"))]
+    return [(name.strip(), value.strip()) for name, _colon, value in (cell.strip().rpartition(": ") for cell in re.split(r"[|\t]", line))]
 
 
 def _boxes_read(heads: list[tuple[str, str]], under: list[tuple[str, str]], more: list[tuple[str, str]]) -> list[str]:
@@ -1001,10 +1067,10 @@ def _total_read(row: list[tuple[str, str]]) -> list[str]:
 def _table_rows(text: str) -> str:
     """The text with what its tables' rows say put after them in words: the number and the day in a row of boxes under
     their headings, and a total on the row of its label."""
-    if "|" not in text:
+    if "|" not in text and "\t" not in text:
         return text
     lines = text.split("\n")
-    rows = [_cells(line) if "|" in line and len(line) < 4000 else [] for line in lines]
+    rows = [_cells(line) if ("|" in line or "\t" in line.strip()) and len(line) < 4000 else [] for line in lines]
     out = []
     for n, line in enumerate(lines):
         out.append(line)
