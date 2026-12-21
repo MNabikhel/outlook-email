@@ -292,6 +292,7 @@ def register_workspace(
 
     def meta() -> dict[str, Any]:
         sample = store.only_sample()
+        today = board_date(sample)  # first: what comes back today is in the counts
         counts = store.counts()
         model = check_model(settings)
         snapshot = job.snapshot()
@@ -301,7 +302,7 @@ def register_workspace(
         tip = model_choice.recommendation(settings, store, model)
         update = updates.status(store, settings)
         return {
-            **services.today_fields(board_date(sample), sample=sample),
+            **services.today_fields(today, sample=sample),
             "finance": active_profile(settings, store) == "finance",
             "counts": counts,
             "coding": coding,
@@ -329,9 +330,10 @@ def register_workspace(
             "categories": [{"value": key.value, "label": label} for key, label in DOCUMENT_LABELS.items()],
             # The colors and importance words chosen in Settings, so a page left open follows a change made elsewhere.
             "appearance": appearance.current(store),
-            # Changes whenever a count or what is in a list does, so the page knows when its lists are out of date.
+            # Changes whenever a count, what is in a list or the day does ("Due today" is overdue after midnight, and
+            # another time zone moves every time), so the page knows when its lists are out of date.
             "version": hashlib.sha256(
-                json.dumps([counts, coding, store.marker(), last_run, snapshot["finished_at"], tip and [tip["current"], tip["suggested"]]], sort_keys=True).encode()
+                json.dumps([today.isoformat(), settings.tz.key, counts, coding, store.marker(), last_run, snapshot["finished_at"], tip and [tip["current"], tip["suggested"]]], sort_keys=True).encode()
             ).hexdigest()[:12],
         }
 
@@ -339,6 +341,12 @@ def register_workspace(
     def state():
         # The shortcut's note is taken here only: the pages' other reads of the state don't show it.
         return {**meta(), "shortcut_note": app.state.shortcut_note.take()}
+
+    @api.get("/day")
+    def the_day():
+        """The day it is, in words too: a classic page left open asks whether it is still the one it was written on."""
+        fields = services.today_fields(board_date(), sample=False)
+        return {"today": fields["today"], "today_long": fields["today_long"]}
 
     @api.get("/focus")
     def focus():
@@ -366,6 +374,7 @@ def register_workspace(
             "since_label": payload["window"]["since_label"],
             "kpis": payload["kpis"],
             "focus": rows,
+            "more": payload["more"],
             "alerts": payload["critical_alerts"],
             "overdue": payload["overdue_actions"],
             "due_today": payload["due_today"],

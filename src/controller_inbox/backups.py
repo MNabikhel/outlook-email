@@ -192,6 +192,24 @@ def daily(store: Store, settings: Settings) -> Path | None:
             return None
 
 
+def fresh(store: Store, settings: Settings) -> Path:
+    """A copy of the database as it is now, before something changes much of it (sort_again.py): the day's copy, made
+    again when there is one from earlier today. Raises ``RuntimeError`` with why it couldn't be made, in words; the
+    earlier copy is kept then."""
+    with _one_at_a_time:
+        try:
+            _tidy(settings)
+            made = _copy(settings, folder(settings) / f"closedesk-{datetime.now(settings.tz):%Y-%m-%d}.db")
+            for old in [path for path in copies(settings) if path != made][KEEP - 1:]:
+                old.unlink(missing_ok=True)
+            _failed_at.pop(str(settings.db_path), None)
+            _remember(store, "")
+            return made
+        except Exception as exc:
+            log.warning("The copy of the database wasn't made", exc_info=True)
+            raise RuntimeError(_failed(store, settings, exc)) from exc
+
+
 def make_zip(store: Store, settings: Settings) -> tuple[Path, str]:
     """Settings → Back up now: one zip with the database, the settings file and the AP cost codes, laid out as they are
     in CloseDesk's folder, and how to put them back. Returns it (it is removed once it was downloaded) and what to say.

@@ -172,7 +172,7 @@ class GraphMailbox:
         return raw.sender_email.lower() in self._own_addresses
 
     def get_attachments(self, message_id: str) -> list[RawAttachment]:
-        from controller_inbox.folder_mail import inline_picture
+        from controller_inbox.folder_mail import inline_picture, not_read_note
 
         payload = self.client.get_json(f"{self.client._user_root()}/messages/{message_id}/attachments")
         attachments: list[RawAttachment] = []
@@ -196,6 +196,11 @@ class GraphMailbox:
                 )
             elif odata_type.endswith("itemAttachment"):
                 attachments.extend(self._item_attachment(message_id, item))
+            else:
+                # A file shared as a link (referenceAttachment): Microsoft 365 gives its name, not the file.
+                note = not_read_note(item.get("name") or "", item.get("sourceUrl") or "", link=odata_type.endswith("referenceAttachment"))
+                note.id = item.get("id") or note.id
+                attachments.append(note)
         if message_id in self._meeting_messages and not any(_calendar_file(att) for att in attachments):
             attachments.extend(self._meeting_calendar(message_id))
         return attachments

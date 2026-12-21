@@ -976,7 +976,7 @@ export function createSettings(ctx) {
                 "label",
                 { class: "set-check", style: { paddingLeft: `${10 + Math.min(4, Math.max(0, f.depth - 1)) * 18}px` } },
                 h("input", { type: "checkbox", name: "outlook-folder", value: f.path, checked: chosen(f), onchange: () => follow() }),
-                h("span", { class: "set-check-text" }, f.path.split("/").pop(), f.depth > 1 ? h("span", null, f.path) : null)
+                h("span", { class: "set-check-text" }, f.path.split("/").pop(), f.path.includes("/") || f.away ? h("span", null, f.path, f.away ? " · not open in Outlook just now" : null) : null)
               )
             )
           )
