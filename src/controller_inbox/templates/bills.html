@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Bills to pay · CloseDesk{% endblock %}
 {% block heading %}Bills to pay{% endblock %}
-{% macro mark_form(bill, mark, label) %}<form method="post" action="/bills/{{ bill.id }}/mark?bill={{ bill.key | urlencode }}&mark={{ mark }}"><button type="submit" class="tiny ghost" aria-label="{{ label }}: {{ bill.vendor }} {{ bill.invoice or bill.file or bill.subject }}">{{ label }}</button></form>{% endmacro %}
+{% macro mark_form(bill, mark, label) %}<form method="post" action="/bills/{{ bill.id }}/mark"><input type="hidden" name="bill" value="{{ bill.key }}"><button type="submit" name="mark" value="{{ mark }}" class="tiny ghost" aria-label="{{ label }}: {{ bill.vendor }} {{ bill.invoice or bill.file or bill.subject }}">{{ label }}</button></form>{% endmacro %}
 {% macro bill_rows(bills, held) %}
       {% for bill in bills %}
       <tr class="{{ bill.importance }}{{ ' uncounted' if not bill.counted and not held }}" data-email="{{ bill.id }}">
@@ -58,7 +58,7 @@
 {% endfor %}
 {% if found.off %}
 <section class="bill-group" id="bills-off">
-  <details>
+  <details id="bills-off-list">
     <summary><h3>Taken off this list <small>{{ found.off | length }}</small></h3></summary>
     <p class="muted">What you marked not a bill, and the bills marked done of an email that has another to pay. None is in the totals.</p>
     {{ bill_table(found.off) }}

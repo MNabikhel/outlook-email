@@ -429,10 +429,12 @@ def test_marking_one_bill_on_both_pages(store, settings, monkeypatch):
 
     page = client.get("/bills").text
     assert "Taken off this list" in page and page.count(">Not a bill</button>") == 2 and page.count(">Put back</button>") == 1
-    off = lambda mark: client.post(f"/bills/{email.id}/mark", params={"bill": rows["M-1001"]["key"], "mark": mark}, follow_redirects=False).headers["location"]  # noqa: E731
-    assert off("") == "/bills" and client.get("/api/bills").json()["totals"] == ["$60.00"]
-    assert off("not_bill") == "/bills?closed=1" and off("") == "/bills" and off("done") == "/bills?closed=1"
-    assert client.post(f"/bills/{email.id}/mark", params={"bill": "x", "mark": "done"}, follow_redirects=False).headers["location"] == "/bills?notice=bill-changed"
+    off = lambda mark: client.post(f"/bills/{email.id}/mark", data={"bill": rows["M-1001"]["key"], "mark": mark}, follow_redirects=False).headers["location"]  # noqa: E731
+    assert off("") == "/bills?notice=bill-back" and client.get("/api/bills").json()["totals"] == ["$60.00"]
+    assert off("not_bill") == "/bills?notice=bill-off" and off("") == "/bills?notice=bill-back" and off("done") == "/bills?notice=bill-done&closed=1"
+    assert "Put back" in client.get("/bills?notice=bill-off").text
+    refused = client.post(f"/bills/{email.id}/mark", data={"bill": "x", "mark": "done"}, headers={"accept": "text/html"}, follow_redirects=False)
+    assert refused.headers.get("location") == "/bills?notice=bill-changed", "it says why, on the page it was sent from"
 
 
 # The same number, another vendor ----------------------------------------------------------------------------
@@ -655,7 +657,7 @@ def test_one_bill_of_several_and_what_is_no_bill_in_the_browser(site, page, load
     page.goto(f"{site}/bills")
     with page.expect_navigation():
         page.click("tr:has-text('M-1003') button:has-text('Not a bill')")
-    page.wait_for_selector("#toast:has-text('Taken off, not a bill, with its open task: M-1003') button:has-text('Undo')")
+    page.wait_for_selector("#toast:has-text('Taken off, not a bill: M-1003') button:has-text('Undo')")
     assert page.locator("#bills-off").inner_text().startswith("Taken off this list")
     page.click("#bills-off summary")
     with page.expect_navigation():
