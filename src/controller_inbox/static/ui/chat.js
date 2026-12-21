@@ -598,8 +598,9 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
     const same = own === saved.turns.length && files.length === saved.files.length && stillAnswering(saved) === own < turns.length;
     if (same && saved.answering) return lookLater(id, LOOK_AGAIN_MS); // nothing new yet
     const top = nearBottom() ? null : log.scrollTop;
+    // "Not sent yet: the answer above is still being written": not any more.
+    if (!stillAnswering(saved) && turns.some((turn) => turn.elsewhere)) hint.textContent = HINT;
     show(saved);
-    if (!stillAnswering(saved)) hint.textContent = HINT;
     renderLog();
     if (top !== null) log.scrollTop = top;
   }

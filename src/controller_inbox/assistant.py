@@ -1810,21 +1810,23 @@ def _meeting_answer(note: str, question: str, sources: list[EmailRecord], meetin
 
 
 def warned_when_cited(stream):
-    """Gives the warning about held mail (``FRAUD_WARNING``) when the answer comes to name it: ``sources`` says which of
-    its numbers are held ("held", not passed on), and a ``warning`` event goes before the words with such a number."""
+    """Gives the warning about held mail (``FRAUD_WARNING``) once the answer names it, when it wasn't given with the
+    sources: a ``warning`` event goes before the words that cite an email the sources mark as possible fraud."""
 
     @functools.wraps(stream)
     def warned(*args, **kwargs) -> Iterator[dict[str, Any]]:
         held: set[int] = set()
-        said = ""
+        said, done = "", False
         with contextlib.closing(stream(*args, **kwargs)) as events:
             for event in events:
-                held = event.pop("held", held)
-                if held and event["type"] in ("delta", "revise"):
+                if event["type"] == "sources":  # a second time, when the model looked further
+                    done = done or bool(event.get("warning"))
+                    held = {card["n"] for card in event["sources"] if card["fraud"]}
+                elif held and not done and event["type"] in ("delta", "revise"):
                     # A number can come in pieces ("[", "3", "]"): looked for with the end of what came before.
                     said = said[-40:] + str(event.get("text") or "")
                     if held & chats.cited(said):
-                        held = set()
+                        done = True
                         yield {"type": "warning", "text": FRAUD_WARNING}
                 yield event
 
@@ -1927,11 +1929,8 @@ def answer_stream(
     # from): said above the answer. Among the rest of what was looked at, only once the answer names it
     # (``warned_when_cited``).
     asked_for = found | {email_id} | ({row.get("email_id") for row in focus} if about_today and use_model else set())
-    held_here = {number: email.id for number, email in enumerate(sources, start=1) if is_fraud(email)}
-    if searched.get("held") or asked_for & set(held_here.values()):
+    if searched.get("held") or any(is_fraud(email) for email in sources if email.id in asked_for):
         event["warning"] = FRAUD_WARNING
-    elif held_here:
-        event["held"] = set(held_here)
     current = next((email for email in sources if email.id == email_id), None)
     if current is not None and asks_about_locked_files(current, question):
         event["mode"] = "lookup"
@@ -2393,10 +2392,12 @@ def _lone_close(text: str) -> bool:
 
 class _Begun:
     """Passed on (by ``_Recorded``, through ``without_echo``) when the model's first words come, before the echo check
-    lets any through: the chat says it is writing from then, not once the first 120 characters are past the check."""
+    lets any through: the chat says it is writing from then, not once the first 120 characters are past the check. Again
+    every few seconds while more words come: a slow model that writes isn't said to have paused."""
 
 
 _BEGUN = _Begun()
+STILL_WRITING_SECONDS = 5.0
 
 
 class _Recorded:
@@ -2412,14 +2413,14 @@ class _Recorded:
         self.whole = False  # read to its end, not stopped at an echo
 
     def __iter__(self) -> Iterator[str]:
-        begun = False
+        begun = 0.0  # when the chat was last told that it writes
         for piece in self.pieces:
             if isinstance(piece, WasThinking):  # what came so far was reasoning: kept as sent, up to its "</think>"
                 self.text += "</think>"
-                begun = False
+                begun = 0.0
             if isinstance(piece, str):  # not the model's reasoning, passed on to be shown: its reply
-                if piece and not begun:
-                    begun = True
+                if piece and (not begun or time.monotonic() - begun >= STILL_WRITING_SECONDS):
+                    begun = time.monotonic()
                     yield _BEGUN
                 self.text += piece
             yield piece

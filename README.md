@@ -469,6 +469,8 @@ src/controller_inbox/
   model_fit.py      The context CloseDesk asks for each chat model and how long it waits for it, from its size and measured speed
   agent.py          Ask CloseDesk's read-only tools, notepad, and context budget
   assistant.py      Ask CloseDesk chat and reply drafts (local model, or lookups without one)
+  asked.py          The days and amounts a question names: "by Friday", "over $5,000", "in the next 7 days"
+  answers.py        An answer being written: it goes on when its page is left, and Stop ends it
   answer_check.py   Checks a finished answer's figures and citations against what was read
   chats.py          Ask CloseDesk conversations kept with their files, to reopen and to inform later answers
   file_summaries.py Overnight summaries of long attachments, checked against the file
