@@ -235,10 +235,9 @@ def test_a_held_invoice_a_colleague_passes_on_is_not_to_pay_either(store, settin
 def test_the_long_past_due_are_marked_done_together_and_put_back(store, settings, monkeypatch):
     from fastapi.testclient import TestClient
 
-    from controller_inbox import web
     from controller_inbox.web import create_app
 
-    monkeypatch.setattr(web, "local_today", lambda *_args, **_kw: TODAY)
+    monkeypatch.setattr(services, "local_today", lambda *_args, **_kw: TODAY)
     old = [_bill(store, settings, f"O-{n}00", f"Amount due: $1{n}.00\nDue date: July {n}, 2026", days=80) for n in (1, 2)]
     _bill(store, settings, "N-101", "Amount due: $5.00\nDue date: September 25, 2026")
     client = TestClient(create_app(settings, store), headers=PAGE)

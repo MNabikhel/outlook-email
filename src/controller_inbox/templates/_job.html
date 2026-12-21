@@ -14,6 +14,20 @@
   <progress {% if job.total %}value="{{ job.done }}" max="{{ job.total }}"{% endif %}></progress>
 </section>
 <script>
+  // The run is over: the page is loaded again to show what came in, unless it is being used (a preview or the chat is
+  // open, or something is typed and not sent). Then this box says so, with a link, and the page stays as it is.
+  function ended(s) {
+    var page = window.CloseDeskPage;
+    if (!page || !page.inUse()) return location.replace('/');
+    var kind = (s.result && s.result.kind) || '';
+    document.querySelectorAll('form[action="/process"] button').forEach(function (button) { button.disabled = false; });
+    var box = document.querySelector('.job.running');
+    box.classList.replace('running', s.state === 'error' ? 'error' : 'done');
+    box.setAttribute('role', 'status');
+    box.innerHTML = '<strong></strong> <a href="/"></a>';
+    box.querySelector('strong').textContent = s.state === 'error' ? 'Processing stopped.' : 'Processed.';
+    box.querySelector('a').textContent = s.state === 'error' ? 'See why' : kind === 'vision' || kind === 'index' ? 'See what was done' : 'Show the new mail';
+  }
   (function poll() {
     setTimeout(function () {
       fetch('/process/status').then(function (r) { return r.json(); }).then(function (s) {
@@ -33,7 +47,7 @@
           }
           poll();
         } else {
-          window.location.href = '/';
+          ended(s);
         }
       }).catch(poll);
     }, 1200);

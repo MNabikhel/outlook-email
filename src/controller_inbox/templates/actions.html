@@ -25,25 +25,28 @@
     </thead>
     <tbody>
       {% for action, email in rows %}
-      <tr class="{{ action.priority.value }}">
+      {# Done and Reopen come back to this tab: at the same task where it stays on it (All), else at the one beside it. #}
+      {% set beside = action if status == 'all' else (loop.nextitem or loop.previtem or [none])[0] %}
+      {% set back = here ~ ('#task-' ~ beside.id if beside else '') %}
+      <tr class="{{ action.priority.value }}" id="task-{{ action.id }}">
         <td>
           {% if action.status.value != 'done' %}
-          <form method="post" action="/actions/{{ action.id }}/complete?next=/actions">
+          <form method="post" action="/actions/{{ action.id }}/complete?next={{ back | urlencode }}">
             <button class="tiny" type="submit">Done</button>
           </form>
           {% else %}
-          <form method="post" action="/actions/{{ action.id }}/reopen?next=/actions?status=done">
+          <form method="post" action="/actions/{{ action.id }}/reopen?next={{ back | urlencode }}">
             <button class="tiny ghost" type="submit">Reopen</button>
           </form>
           {% endif %}
         </td>
         <td><span class="pill {{ action.priority.value }}">{{ action.priority.value | label_imp }}</span></td>
         <td class="nowrap">{{ action.due_date or '—' }}</td>
-        <td>
+        <td class="words long">
           <strong>{{ action.title }}</strong>
           <small class="why">{{ action.detail }}</small>
         </td>
-        <td><a href="/inbox/{{ email.id }}">{{ email.subject }}</a><br/><small>{{ email.sender_name }}</small></td>
+        <td class="words"><a href="/inbox/{{ email.id }}">{{ email.subject }}</a><br/><small>{{ email.sender_name }}</small></td>
         <td>{{ email.category.value | label_doc }}</td>
       </tr>
       {% else %}

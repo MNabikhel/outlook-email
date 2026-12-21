@@ -510,7 +510,7 @@ def refresh_if_changed(store, settings) -> None:
 def confirm(store, settings, email_id: str) -> None:
     current = store.cost_coding(email_id)
     if not current or not current["codes"]:
-        raise ValueError("There is no code to confirm yet. Use Revise to choose one.")
+        raise ValueError("There is no code to confirm yet. Choose one first.")
     store.save_cost_coding(
         email_id,
         status="confirmed",

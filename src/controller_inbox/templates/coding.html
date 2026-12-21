@@ -58,10 +58,10 @@
       {% for row in rows %}
       <tr data-email="{{ row.email_id }}">
         <td class="nowrap">{{ row.received_at | shortdt }}</td>
-        <td>{{ row.sender_name or row.sender_email }}<br/><small class="muted">{{ row.sender_email if row.sender_name else '' }}</small></td>
-        <td><a href="/inbox/{{ row.email_id }}">{{ row.subject }}</a>{% if row.extracted.primary_invoice %}<br/><small class="muted">{{ row.extracted.primary_invoice }}</small>{% endif %}</td>
+        <td class="words">{{ row.sender_name or row.sender_email }}<br/><small class="muted">{{ row.sender_email if row.sender_name else '' }}</small></td>
+        <td class="words"><a href="/inbox/{{ row.email_id }}">{{ row.subject }}</a>{% if row.extracted.primary_invoice %}<br/><small class="muted">{{ row.extracted.primary_invoice }}</small>{% endif %}</td>
         <td class="nowrap">{{ row.extracted.primary_amount_text or '—' }}</td>
-        <td>
+        <td class="words">
           {% for item in row.codes %}
           <div class="coding-cell"><code class="cost-code">{{ item.code }}</code> {{ item.description }}<small class="muted">{{ item.source }}</small></div>
           {% else %}
@@ -75,5 +75,6 @@
       {% endfor %}
     </tbody>
   </table>
+  {% with shown = rows | length %}{% include "_pages.html" %}{% endwith %}
 </section>
 {% endblock %}

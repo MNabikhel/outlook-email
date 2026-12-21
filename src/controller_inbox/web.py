@@ -10,18 +10,20 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import AsyncIterator, Generator, Iterator
+from collections.abc import AsyncIterator, Callable, Generator, Iterator
 from contextlib import contextmanager
 from email.message import EmailMessage
 from email.utils import formataddr, format_datetime
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from pathlib import Path
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 import anyio
 from jinja2 import pass_context
 from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi.exception_handlers import http_exception_handler, request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import (
     FileResponse,
     HTMLResponse,
@@ -35,12 +37,12 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from controller_inbox import (
     agent, appearance, backups, bills, chats, cost_codes, documents, fraud, later, links, local_llm, model_choice, model_fit, model_roles, ocr,
     outlook_sync, semantic, services, shortcut, updates, version, vision,
 )
-from controller_inbox.actions import local_today
 from controller_inbox.assistant import answer_stream, draft_reply
 from controller_inbox.cli import DEMO_NOW, export_actions_csv, files_read_said, load_sample, make_digest
 from controller_inbox.clock import (
@@ -87,8 +89,10 @@ templates.env.globals["static_version"] = hashlib.sha256(
 
 @pass_context
 def _shortdt(context, value) -> str:
-    """A stamp in the zone of the app rendering this page, which ``ctx`` passes as ``display_tz``."""
-    return format_when(value or "", context.get("display_tz"))
+    """A stamp in the zone of the app rendering this page, which ``ctx`` passes as ``display_tz``, with its year when
+    it isn't the year of the page's own "today" (the sample's, while only the sample is loaded)."""
+    today = context.get("today")
+    return format_when(value or "", context.get("display_tz"), date.fromisoformat(today) if today else None)
 
 
 templates.env.filters["shortdt"] = _shortdt
@@ -418,7 +422,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     def board_date(sample: bool | None = None):
         """Today, or the sample's date when only the sample mailbox is loaded (``sample``: whether it is, when
         already known). What was put away until this day (later.py) is brought back before anything is shown."""
-        today = local_today(settings.tz, DEMO_NOW) if (store.only_sample() if sample is None else sample) else local_today(settings.tz)
+        today = services.board_day(store, settings, sample=sample)
         store.wake_later(today.isoformat())
         return today
 
@@ -456,6 +460,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             "notice": NOTICES.get(request.query_params.get("notice", ""), ""),
             # Which notice it is: a page can say it in the section the change goes back to (notices_in_place).
             "notice_key": request.query_params.get("notice", ""),
+            # This page's own address, for a form on it to come back to: as it is now, without that notice.
+            "here": _local_path(f"{request.url.path}?{request.url.query}", "/"),
             "profile": profile,
             "profiles": PROFILES,
             "finance": profile == "finance",
@@ -481,6 +487,29 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         headers = {"Cache-Control": "no-store"} if request.method == "GET" else None
         return templates.TemplateResponse(request, name, ctx(request, **extra), status_code=status_code, headers=headers)
 
+    # What a browser is sent when a page can't be shown or a form was refused: a page with the menu that says why, in
+    # place of the bare JSON a script gets.
+    async def refused(request: Request, exc: StarletteHTTPException):
+        if not _wants_page(request):
+            return await http_exception_handler(request, exc)
+        if isinstance(exc, SentBack):
+            return RedirectResponse(exc.back, status_code=303)
+        page = await run_in_threadpool(refused_page, request, exc.status_code, _said(exc))
+        page.headers.update(exc.headers or {})
+        return page
+
+    async def unreadable(request: Request, exc: RequestValidationError):
+        if not _wants_page(request):
+            return await request_validation_exception_handler(request, exc)
+        said = "Part of that address couldn't be read." if request.method == "GET" else "Part of that form was missing or couldn't be read, so nothing was changed."
+        return await run_in_threadpool(refused_page, request, 422, said)
+
+    app.add_exception_handler(StarletteHTTPException, refused)
+    app.add_exception_handler(RequestValidationError, unreadable)
+
+    def refused_page(request: Request, status: int, said: str):
+        return render(request, "error.html", page="", status_code=status, status=status, said=said, back=_came_from(request))
+
     @app.get("/", response_class=HTMLResponse)
     def home(request: Request):
         if not store.list_emails(limit=1):
@@ -502,6 +531,25 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         query = dict(request.query_params)
         query["limit"] = str(limit + 200)
         return {"total": total, "more_url": f"{request.url.path}?{urlencode(query)}" if limit < MAX_PAGE_ROWS else ""}
+
+    def page_links(request: Request, page: int, total: int, size: int) -> dict:
+        """One page of a long list, for ``_pages.html`` to say which rows it shows and link the ones around it, with the
+        list's filters kept. A page past the last (its rows were dealt with meanwhile) is the last."""
+        page = max(1, min(page, (total + size - 1) // size))
+        offset = (page - 1) * size
+        query = {key: value for key, value in request.query_params.items() if key not in ("page", "notice")}
+
+        def link(number: int) -> str:
+            wanted = {**query, "page": number} if number > 1 else query
+            return request.url.path + (f"?{urlencode(wanted)}" if wanted else "")
+
+        return {
+            "total": total,
+            "offset": offset,
+            "page_size": size,
+            "previous_url": link(page - 1) if page > 1 else "",
+            "more_url": link(page + 1) if offset + size < total else "",
+        }
 
     @app.get("/folder/{name}", response_class=HTMLResponse)
     def folder_page(request: Request, name: str, done: int = 0, limit: int = 200):
@@ -529,7 +577,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
 
     @app.post("/inbox/{email_id}/done")
     def mark_done(email_id: str, undo: int = 0, next: str = Query("/")):
-        with service_errors():
+        with service_errors(back=lambda why: _with_notice(next, "/", why)):
             services.mark_done(store, email_id, not undo)
         return RedirectResponse(_local_path(next, "/"), status_code=303)
 
@@ -537,12 +585,11 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     def put_away(email_id: str, until: str = Form(""), next: str = Form("/")):
         """Put an email away until a day (later.py), or bring it back (no day)."""
         try:
-            with service_errors():
+            with service_errors(back=lambda why: _with_notice(next, "/", why)):
                 notice = later.put_away(store, email_id, until.strip()[:10], board_date()).notice
         except Invalid as exc:
             notice = exc.notice
-        path, mark, rest = _local_path(next, "/").partition("#")
-        return RedirectResponse(f"{path}{'&' if '?' in path else '?'}notice={notice}{mark}{rest}", status_code=303)
+        return RedirectResponse(_with_notice(next, "/", notice), status_code=303)
 
     @app.get("/later", response_class=HTMLResponse)
     def later_page(request: Request):
@@ -582,13 +629,14 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     def email_detail(request: Request, email_id: str):
         email = store.get_email(email_id)
         if not email:
-            return HTMLResponse("Not found", status_code=404)
+            raise HTTPException(status_code=404, detail="Message not found")
         cost_codes.refresh(store, settings, email_ids=[email.id])
         return render(
             request,
             "detail.html",
             page="inbox",
             email=email,
+            done=store.is_done(email.id),
             coding=store.cost_coding(email.id),
             codebook=cost_codes.load(settings),
             has_original=original_path(email) is not None,
@@ -748,7 +796,9 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         return RedirectResponse(f"/inbox/{email_id}?notice={notice}#fraud", status_code=303)
 
     @app.get("/fraud", response_class=HTMLResponse)
-    def fraud_page(request: Request):
+    def fraud_page(request: Request, page: int = 1):
+        flagged_counts = store.flagged_counts()
+        pages = page_links(request, page, flagged_counts["all"], 200)
         entries = store.trust_entries()
         weights = fraud.learned_weights(store)
         return render(
@@ -763,8 +813,9 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
                 {"key": key, "label": fraud.LABELS.get(key, key), "points": fraud.POINTS[key], "weight": weights.get(key, 1.0)}
                 for key in sorted(fraud.LEARNABLE, key=lambda item: -fraud.POINTS[item])
             ],
-            flagged=store.flagged(limit=500),
-            flagged_counts=store.flagged_counts(),
+            flagged=store.flagged(limit=pages["page_size"], offset=pages["offset"]),
+            flagged_counts=flagged_counts,
+            **pages,
             log=store.fraud_log(limit=60),
             high_at=fraud.HIGH_AT,
             caution_at=fraud.CAUTION_AT,
@@ -1066,27 +1117,35 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         return render(request, "chat_window.html", page="chat")
 
     @app.post("/inbox/{email_id}/correct")
-    def correct_category(email_id: str, category: str = Form(...), reason: str = Form(...), next: str = Form("")):
-        with service_errors(invalid=400):
+    def correct_category(email_id: str, category: str = Form(...), reason: str = Form(""), next: str = Form("")):
+        fallback = f"/inbox/{email_id}"
+        with service_errors(invalid=400, back=lambda why: _with_notice(next, fallback, why, "correct")):
             notice = services.correct_category(store, settings, email_id, category, reason)
-        back = _local_path(next, f"/inbox/{email_id}")
-        return RedirectResponse(back + ("&" if "?" in back else "?") + f"notice={notice}", status_code=303)
+        return RedirectResponse(_with_notice(next, fallback, notice), status_code=303)
 
     @app.post("/inbox/{email_id}/coding/confirm")
     def confirm_coding(email_id: str, next: str = Form("")):
-        with service_errors(invalid=400):
-            notice = services.code_invoice(store, settings, email_id)
-        return _back(next, f"/inbox/{email_id}", notice, "coding")
+        return coding_change(email_id, next, None)
 
     @app.post("/inbox/{email_id}/coding/revise")
     def revise_coding(email_id: str, codes: list[str] = Form(default=[]), next: str = Form("")):
-        with service_errors(invalid=400):
+        return coding_change(email_id, next, codes)
+
+    def coding_change(email_id: str, next: str, codes: list[str] | None) -> RedirectResponse:
+        def back(notice: str) -> str:
+            return _with_notice(next, f"/inbox/{email_id}", notice, "coding")
+
+        with service_errors(invalid=400, back=back):
             notice = services.code_invoice(store, settings, email_id, codes)
-        return _back(next, f"/inbox/{email_id}", notice, "coding")
+        return RedirectResponse(back(notice), status_code=303)
 
     @app.get("/coding", response_class=HTMLResponse)
-    def coding_page(request: Request, status: str = "review", q: str = ""):
-        status, rows = services.coding_rows(store, settings, status, q)
+    def coding_page(request: Request, status: str = "review", q: str = "", page: int = 1):
+        size, page = 200, max(1, min(page, 100_000))  # a longer number than the database takes is past the last page too
+        status, rows, total = services.coding_rows(store, settings, status, q, limit=size, offset=(page - 1) * size)
+        pages = page_links(request, page, total, size)
+        if total and not rows:
+            rows = services.coding_rows(store, settings, status, q, limit=size, offset=pages["offset"])[1]
         return render(
             request,
             "coding.html",
@@ -1097,6 +1156,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             codebook=cost_codes.load(settings),
             workbook=str(cost_codes.workbook_path(settings)),
             coding_folder=str(settings.cost_codes_folder),
+            **pages,
         )
 
     @app.get("/bills", response_class=HTMLResponse)
@@ -1154,9 +1214,10 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
 
     @app.get("/actions", response_class=HTMLResponse)
     def actions_page(request: Request, status: str = "open"):
+        status = status if status in ("open", "done", "all") else "open"
         rows = store.list_actions(status=status if status != "all" else None)
-        as_of = board_date().isoformat()
-        overdue = [pair for pair in rows if pair[0].due_date and pair[0].due_date < as_of and pair[0].status.value == "open"]
+        # Open tasks due before today, on every tab: the Done tab lists none of them.
+        overdue = store.list_actions(status="open", due_on_or_before=(board_date() - timedelta(days=1)).isoformat())
         return render(
             request,
             "actions.html",
@@ -1168,24 +1229,21 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
 
     @app.post("/actions/{action_id}/complete")
     def complete_action(action_id: str, next: str = Query("/actions")):
-        with service_errors(missing="Task not found"):
+        with service_errors(missing="Task not found", gone="task-gone", back=lambda why: _with_notice(next, "/actions", why)):
             services.set_task_status(store, action_id, "done")
         return RedirectResponse(_local_path(next, "/actions"), status_code=303)
 
     @app.post("/actions/{action_id}/reopen")
     def reopen_action(action_id: str, next: str = Query("/actions?status=done")):
-        with service_errors(missing="Task not found"):
+        with service_errors(missing="Task not found", gone="task-gone", back=lambda why: _with_notice(next, "/actions?status=done", why)):
             services.set_task_status(store, action_id, "open")
         return RedirectResponse(_local_path(next, "/actions?status=done"), status_code=303)
 
     @app.get("/attachments", response_class=HTMLResponse)
     def attachments_page(request: Request, type: str = "", page: int = 1):
         type_counts = store.attachment_type_counts()
-        total = type_counts.get(type, 0) if type else sum(type_counts.values())
-        size = 200
-        page = max(1, min(page, (total + size - 1) // size))
-        offset = (page - 1) * size
-        rows = store.attachment_previews(document_type=type or None, limit=size, offset=offset)
+        pages = page_links(request, page, type_counts.get(type, 0) if type else sum(type_counts.values()), 200)
+        rows = store.attachment_previews(document_type=type or None, limit=pages["page_size"], offset=pages["offset"])
         # A held email's file passed on by a colleague is no more shown here than on the held email itself.
         passed_on = {}
         for row in rows:
@@ -1194,11 +1252,6 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
                 passed_on[row["email_id"]] = fraud.held_files(store, email) if email is not None else set()
             if row["id"] in passed_on[row["email_id"]]:
                 row.update(held=True, extracted_text=None)
-
-        def page_url(number: int) -> str:
-            query = {"type": type} if type else {}
-            return "/attachments?" + urlencode({**query, "page": number})
-
         return render(
             request,
             "attachments.html",
@@ -1206,11 +1259,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             rows=rows,
             type_counts=type_counts,
             selected_type=type,
-            total=total,
-            offset=offset,
-            page_size=size,
-            previous_url=page_url(page - 1) if page > 1 else "",
-            more_url=page_url(page + 1) if offset + size < total else "",
+            **pages,
         )
 
     @app.get("/digest", response_class=HTMLResponse)
@@ -1241,8 +1290,10 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         return HTMLResponse(appearance.on_saved_page(shown, appearance.current(store)), headers={"Cache-Control": "no-store"})
 
     @app.get("/digests", response_class=HTMLResponse)
-    def digests_page(request: Request):
-        return render(request, "digests.html", page="digests", history=store.list_digests(limit=120))
+    def digests_page(request: Request, page: int = 1):
+        pages = page_links(request, page, store.digest_count(), 100)
+        rows = store.list_digests(limit=pages["page_size"], offset=pages["offset"])
+        return render(request, "digests.html", page="digests", rows=rows, **pages)
 
     @app.post("/digest/rebuild")
     def digest_rebuild():
@@ -1561,17 +1612,56 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
 
 
 @contextmanager
-def service_errors(*, missing: str = "Message not found", invalid: int | None = None) -> Iterator[None]:
+def service_errors(
+    *, missing: str = "Message not found", invalid: int | None = None, back: Callable[[str], str] | None = None, gone: str = "mail-gone"
+) -> Iterator[None]:
     """A service's ``Missing`` as a 404 saying ``missing``; its ``Invalid`` as an HTTP error with status ``invalid``
-    (its notice's text, or its message), or left to the route when ``invalid`` is None (a form redirects with it)."""
+    (its message, or its notice's text), or left to the route when ``invalid`` is None (a form redirects with it).
+    ``back``: a browser goes back to the page this gives for the notice that says why instead (``gone``, for what is
+    missing), so a form that was refused isn't a dead end."""
     try:
         yield
     except Missing:
-        raise HTTPException(status_code=404, detail=missing) from None
+        raise SentBack(404, missing, back(gone)) if back else HTTPException(status_code=404, detail=missing) from None
     except Invalid as exc:
         if invalid is None:
             raise
-        raise HTTPException(status_code=invalid, detail=NOTICES.get(exc.notice) or str(exc)) from None
+        why = str(exc) or NOTICES.get(exc.notice, "")
+        raise SentBack(invalid, why, back(exc.notice)) if back and exc.notice else HTTPException(status_code=invalid, detail=why) from None
+
+
+class SentBack(HTTPException):
+    """A form was refused: a browser goes back to ``back``, whose notice says why; a script gets the error."""
+
+    def __init__(self, status_code: int, detail: str, back: str) -> None:
+        super().__init__(status_code=status_code, detail=detail)
+        self.back = back
+
+
+def _wants_page(request: Request) -> bool:
+    """A browser opening a page or sending a form asks for HTML; the pages' own scripts and the API get JSON."""
+    return "text/html" in request.headers.get("accept", "") and not request.url.path.startswith("/api/")
+
+
+def _said(exc: StarletteHTTPException) -> str:
+    """Why a page can't be shown, as its reader is told it."""
+    if exc.status_code == 405:
+        return "That address is for a button, not a page."
+    said = str(exc.detail or "")
+    return {
+        "Not Found": "There is no page at this address.",
+        "Message not found": "This email isn't here any more. It was removed, or its address is not one CloseDesk knows.",
+        "Unknown folder": "Unknown folder. The folders are in the menu: Important, Informational and Reference.",
+    }.get(said, said + ("" if said.endswith((".", "!", "?")) else "."))
+
+
+def _came_from(request: Request) -> str:
+    """The CloseDesk page this one was opened from, to go back to; "" when it wasn't one, or is this one again."""
+    came = urlsplit(request.headers.get("referer", ""))
+    if came.netloc.lower() != request.headers.get("host", "").lower():
+        return ""
+    back = _local_path(came.path + (f"?{came.query}" if came.query else ""), "")
+    return "" if back == _local_path(f"{request.url.path}?{request.url.query}", "") else back
 
 
 async def _closing(lines: Generator[str, None, None], *, hang_up: local_llm.HangUp | None = None) -> AsyncIterator[str]:
@@ -1642,14 +1732,18 @@ def _from_header(name: str, sender: str) -> str:
         return sender
 
 
-def _back(next_path: str, fallback: str, notice: str, anchor: str = "") -> RedirectResponse:
-    back = _local_path(next_path, fallback).split("#", 1)[0]
-    back += ("&" if "?" in back else "?") + f"notice={notice}"
-    return RedirectResponse(back + (f"#{anchor}" if anchor else ""), status_code=303)
+def _with_notice(next_path: str, fallback: str, notice: str, anchor: str = "") -> str:
+    """The page a form goes back to, saying ``notice``, at its ``anchor`` (or the one the form asked for)."""
+    path, mark, rest = _local_path(next_path, fallback).partition("#")
+    return path + ("&" if "?" in path else "?") + f"notice={notice}" + (f"#{anchor}" if anchor else mark + rest)
 
 
 def _local_path(value: str, fallback: str) -> str:
-    """Only redirect within the dashboard."""
-    if value.startswith("/") and not value.startswith("//") and "\\" not in value:
-        return value
-    return fallback
+    """Only redirect within the dashboard, and without the notice of an earlier action that the page's address may
+    still say: the next one would show it again."""
+    if not value.startswith("/") or value.startswith("//") or "\\" in value:
+        return fallback
+    path, mark, anchor = value.partition("#")
+    path, _, query = path.partition("?")
+    query = "&".join(part for part in query.split("&") if part and part.split("=", 1)[0] != "notice")
+    return path + (f"?{query}" if query else "") + mark + anchor

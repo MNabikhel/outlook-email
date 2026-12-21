@@ -43,14 +43,17 @@
     </thead>
     <tbody>
       {% for email in emails %}
-      <tr class="{{ email.importance.value }}" data-email="{{ email.id }}">
+      {# Done and Undo come back to this list as it is shown, at the row beside the one that leaves it. #}
+      {% set beside = loop.nextitem or loop.previtem %}
+      {% set back = here ~ ('#mail-' ~ beside.id if beside else '') %}
+      <tr class="{{ email.importance.value }}" id="mail-{{ email.id }}" data-email="{{ email.id }}">
         <td><span class="pill {{ email.importance.value }}">{{ email.importance.value | label_imp }}</span></td>
         <td class="nowrap">{{ email.received_at | shortdt }}</td>
-        <td>
+        <td class="words">
           <div class="from">{{ email.sender_name or email.sender_email }}</div>
           <small>{{ email.sender_email }}</small>
         </td>
-        <td>
+        <td class="words long">
           <a class="subj" href="/inbox/{{ email.id }}">{{ email.subject }}</a>
           {# "Script draft" below says the email waits for the model: its "Needs model" flag would say it again. #}
           {% set flags = email.flags | reject('equalto', 'needs_model') | list if email.model_status == 'script_draft' else email.flags %}
@@ -85,11 +88,11 @@
         {% if folder_name is defined %}
         <td>
           {% if showing_done %}
-          <form method="post" action="/inbox/{{ email.id }}/done?undo=1&next={{ ('/folder/' ~ folder_name ~ '?done=1') | urlencode }}">
+          <form method="post" action="/inbox/{{ email.id }}/done?undo=1&next={{ back | urlencode }}">
             <button class="tiny ghost" type="submit">Undo</button>
           </form>
           {% else %}
-          <form method="post" action="/inbox/{{ email.id }}/done?next={{ ('/folder/' ~ folder_name) | urlencode }}">
+          <form method="post" action="/inbox/{{ email.id }}/done?next={{ back | urlencode }}">
             <button class="tiny" type="submit" title="Mark as read and remove it from this list">Done</button>
           </form>
           {% endif %}

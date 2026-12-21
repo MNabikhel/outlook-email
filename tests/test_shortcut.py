@@ -1345,8 +1345,8 @@ def test_settings_add_the_shortcut_again_in_the_workspace(site, page, on_windows
 
 def test_settings_add_the_shortcut_again_on_the_classic_page(site, page, on_windows):
     page.goto(f"{site}/settings")
-    page.click("#update button:has-text('Add the CloseDesk shortcut again')")
-    page.wait_for_url("**/settings?notice=shortcut#update")
+    with page.expect_navigation(url="**/settings*#update"):
+        page.click("#update button:has-text('Add the CloseDesk shortcut again')")
     assert ADDED in page.locator("#update").inner_text() and on_windows.asked == [1]
 
 

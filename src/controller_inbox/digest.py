@@ -351,7 +351,7 @@ def _action_card(action, email, as_of: date | None = None) -> dict[str, Any]:
         "title": action.title,
         "detail": action.detail,
         "due_date": action.due_date,
-        "due_label": _short_day(action.due_date) if action.due_date else "",
+        "due_label": _short_day(action.due_date, as_of) if action.due_date else "",
         "priority": action.priority.value,
         "source": action.source,
         "subject": email.subject,
@@ -529,7 +529,7 @@ def render_html(payload: dict[str, Any]) -> str:
   <title>CloseDesk digest {payload['date']}</title>
   <style>
     body {{ font-family: Georgia, 'Times New Roman', serif; background:#f4f1ea; color:#1b241b; margin:0; }}
-    main {{ max-width: 760px; margin: 0 auto; padding: 32px 20px 64px; }}
+    main {{ max-width: 760px; margin: 0 auto; padding: 32px 20px 64px; overflow-wrap: anywhere; }}
     h1 {{ font-size: 28px; margin: 0 0 4px; }}
     .lede {{ color:#4c584c; margin: 0 0 20px; font-size: 18px; }}
     h2 {{ font-size:19px; border-bottom:1px solid #d9d1c3; padding-bottom:6px; margin-top:30px; }}
@@ -540,6 +540,7 @@ def render_html(payload: dict[str, Any]) -> str:
     ul.list li span, ol.focus span {{ display:block; color:#5b675b; font-size:13px; font-family: system-ui, sans-serif; }}
     ul.list li p, ol.focus p {{ margin: 4px 0 0; font-size: 14px; }}
     ol.focus li {{ display:flex; gap:12px; background:#fff; border:1px solid #d9d1c3; padding:12px; margin:8px 0; }}
+    ol.focus li > div {{ min-width: 0; }}
     .rank {{ font-size: 20px; min-width: 26px; color:#1f5130; }}
     .tag {{ display:inline-block; margin-left:8px; font-style:normal; font-size:12px; font-family: system-ui, sans-serif;
             padding:1px 8px; border-radius: 10px; background:#e7efe5; color:#1f5130; }}
@@ -593,11 +594,13 @@ def _long_date(value: date, *, short: bool = False) -> str:
     return f"{value.strftime('%A')}, {value.strftime('%B')} {value.day}, {value.year}"
 
 
-def _short_day(iso: str) -> str:
+def _short_day(iso: str, today: date | None = None) -> str:
+    """``Tue Sep 22``, with the year when it isn't ``today``'s."""
     try:
-        return _long_date(date.fromisoformat(iso), short=True)
+        day = date.fromisoformat(iso)
     except (TypeError, ValueError):
         return iso or ""
+    return _long_date(day, short=True) + (f", {day.year}" if today is not None and day.year != today.year else "")
 
 
 def _esc(value: Any) -> str:

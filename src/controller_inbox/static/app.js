@@ -45,6 +45,76 @@
 
   const isTyping = (target) => shared().isTyping(target);
 
+  /* ---------- The notice, and the place on the page ---------- */
+
+  const shell = $(".shell");
+  const main = $(".main");
+
+  /* What an action did ("Category corrected…") is said once: the notice's name goes from the address, so a reload, Back
+     or the next action doesn't say it again. */
+  const noticed = new URLSearchParams(location.search).has("notice");
+  if (noticed) {
+    const query = location.search.slice(1).split("&").filter((part) => part.split("=")[0] !== "notice").join("&");
+    history.replaceState(history.state, "", location.pathname + (query ? `?${query}` : "") + location.hash);
+  }
+  const forgetNotice = () => {
+    const said = document.body.dataset.said;
+    if (said) $$(".notice").forEach((el) => el.textContent.trim() === said && el.remove());
+  };
+
+  /* Done in the middle of a long list comes back to the same place in it. A form's address also names the row to come
+     back to, which is as near as it gets without this script. */
+  const PLACE_KEY = "closedesk-place";
+  const here = () => location.pathname + location.search;
+
+  function keepPlace(event) {
+    const form = event.target;
+    if (event.defaultPrevented || !main || form.getAttribute("method") !== "post") return;
+    try {
+      sessionStorage.setItem(PLACE_KEY, JSON.stringify({ at: here(), main: main.scrollTop, page: window.scrollY }));
+    } catch (error) {
+      return; // no storage here: the row in the form's address does
+    }
+    const action = new URL(form.getAttribute("action") || "", location.href);
+    const [back, row] = (action.searchParams.get("next") || "").split("#");
+    if (!row || back !== here()) return;
+    action.searchParams.set("next", back);
+    form.setAttribute("action", action.pathname + action.search);
+  }
+
+  function backToPlace() {
+    let place = null;
+    try {
+      place = JSON.parse(sessionStorage.getItem(PLACE_KEY));
+      sessionStorage.removeItem(PLACE_KEY); // for the page after the form only
+    } catch (error) {
+      return;
+    }
+    // A notice is at the top of the page, or where the address points.
+    if (!place || !main || noticed || location.hash || place.at !== here()) return;
+    main.scrollTop = place.main;
+    window.scrollTo(0, place.page);
+  }
+  backToPlace();
+
+  /* Whether the page is being used: an email's preview or the chat is open, an answer is being written, or something is
+     typed or chosen and not sent. It isn't loaded again by itself then (_job.html, settings.html). */
+  function changed(field) {
+    if (field.disabled || ["hidden", "submit", "button", "reset"].includes(field.type)) return false;
+    if (field.type === "checkbox" || field.type === "radio") return field.checked !== field.defaultChecked;
+    if (field.type === "file") return field.files.length > 0;
+    if (field.tagName !== "SELECT") return field.value !== field.defaultValue;
+    const options = Array.from(field.options);
+    return field.selectedIndex !== Math.max(0, options.findIndex((option) => option.defaultSelected));
+  }
+
+  function inUse() {
+    if (busy || (drawer && !drawer.hidden) || (chat && !chat.hidden)) return true;
+    if ($("details.later[open], dialog[open]") || isTyping(document.activeElement)) return true;
+    return $$("input, select, textarea").some(changed);
+  }
+  window.CloseDeskPage = { inUse };
+
   /* ---------- Email preview panel ---------- */
 
   const drawer = $("#drawer");
@@ -75,19 +145,21 @@
       location.href = "/inbox/" + encodeURIComponent(id);
       return;
     }
-    returnFocus = trigger || document.activeElement;
+    if (!drawer.contains(trigger)) returnFocus = trigger || document.activeElement;
     openId = id;
     drawer.hidden = false;
     // Keep Ask beside the email it will use. The preview covers the page header.
     $(".drawer-close", drawer).before(chatToggle);
     backdrop.hidden = false;
+    // The page behind is out of reach of the keyboard too, as it is of the mouse; the chat beside the preview isn't.
+    if (shell) shell.inert = true;
+    if (!chat?.contains(document.activeElement)) $(".drawer-close", drawer).focus({ preventScroll: true });
     document.body.classList.add("drawer-open");
     $(".drawer-full", drawer).href = "/inbox/" + encodeURIComponent(id);
     drawerBody.innerHTML = '<p class="muted">Opening…</p>';
     markOpen(id);
     try {
-      const next = location.pathname + location.search;
-      const response = await fetch(`/inbox/${encodeURIComponent(id)}/preview?next=${encodeURIComponent(next)}`);
+      const response = await fetch(`/inbox/${encodeURIComponent(id)}/preview?next=${encodeURIComponent(here())}`);
       const html = await response.text();
       if (openId !== id) return;
       drawerBody.innerHTML = html;
@@ -103,6 +175,7 @@
     drawer.hidden = true;
     $(".top-tools").append(chatToggle);
     backdrop.hidden = true;
+    if (shell) shell.inert = false;
     document.body.classList.remove("drawer-open");
     openId = null;
     markOpen(null);
@@ -164,6 +237,19 @@
     });
     $("[data-code-none]", form).hidden = shown > 0;
   });
+
+  // Save and confirm with no code ticked: said beside it, and nothing is sent.
+  document.addEventListener("submit", (event) => {
+    const say = $("[data-code-pick]", event.target);
+    if (!say || $("input[name='codes']:checked", event.target)) return;
+    event.preventDefault();
+    say.hidden = false;
+  });
+  document.addEventListener("change", (event) => {
+    const say = event.target.name === "codes" && $("[data-code-pick]", event.target.form);
+    if (say) say.hidden = true;
+  });
+  document.addEventListener("submit", keepPlace);
 
   async function draftReply(id, button) {
     const scope = button.closest(".preview, .detail") || document;
@@ -478,7 +564,7 @@
     chatToggle.setAttribute("aria-expanded", "false");
     chatToggle.classList.remove("hidden-fab");
     const opener = chatOpener?.closest("button, a");
-    (opener?.getClientRects().length ? opener : chatToggle).focus();
+    (opener?.getClientRects().length && !opener.closest("[inert]") ? opener : chatToggle).focus();
     chatOpener = null;
     return true;
   }
@@ -738,7 +824,16 @@
           button.disabled = false;
           return;
         }
-        if (box.hasAttribute("data-reload")) return location.reload();
+        if (box.hasAttribute("data-reload")) {
+          if (!inUse()) return location.reload();
+          const show = document.createElement("button");
+          show.type = "button";
+          show.className = "ghost";
+          show.textContent = "Show both readings";
+          show.addEventListener("click", () => location.reload());
+          button.replaceWith(show);
+          return;
+        }
         if (button.dataset.question) {
           const again = document.createElement("button");
           again.type = "button";
@@ -1170,7 +1265,8 @@
       if (closeHistory() || (inChat && closeChat()) || closePreview() || (!chatWindow && closeChat())) event.preventDefault();
       return;
     }
-    if (event.key === "/" && !isTyping(event.target) && !event.metaKey && !event.ctrlKey) {
+    // With a preview open the search box is behind it: its draft or correction isn't lost to a "/".
+    if (event.key === "/" && !isTyping(event.target) && !event.metaKey && !event.ctrlKey && !shell?.inert) {
       const search = $(".top-search input");
       if (search) {
         event.preventDefault();
@@ -1201,14 +1297,18 @@
         const box = form.querySelector(`input[name="${name}"]`);
         const was = form.querySelector(`input[name="${name}_was"]`);
         if (!box || !was || value(box.checked) !== was.value) continue;
-        box.checked = on;
+        box.checked = box.defaultChecked = on;
         was.value = value(on);
       }
     } catch (error) {
       /* CloseDesk isn't answering: the page stays as it is */
     }
   }
-  window.addEventListener("pageshow", (event) => event.persisted && followColors());
+  window.addEventListener("pageshow", (event) => {
+    if (!event.persisted) return;
+    forgetNotice();
+    followColors();
+  });
   window.addEventListener("focus", followColors);
 
   /* Setup: show the time in the zone being chosen, before it is saved. */

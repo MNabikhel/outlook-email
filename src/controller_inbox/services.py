@@ -12,10 +12,11 @@ import json
 from datetime import date, datetime
 
 from controller_inbox import cost_codes, fraud, vision
+from controller_inbox.actions import local_today
 from controller_inbox.classify import month_end
 from controller_inbox.config import Settings
 from controller_inbox.digest import build_digest
-from controller_inbox.models import IMPORTANCE_LABELS
+from controller_inbox.models import IMPORTANCE_LABELS, DocumentType
 from controller_inbox.profile import is_finance
 from controller_inbox.store import Store
 
@@ -28,8 +29,8 @@ class Missing(LookupError):
 
 
 class Invalid(ValueError):
-    """The change can't be made. ``notice`` is the key of the notice that says why, when there is one; else the
-    message is the reason."""
+    """The change can't be made. The message is the reason, and ``notice`` the key of the notice that says why on the
+    page the person goes back to; one of them may be missing."""
 
     def __init__(self, message: str = "", *, notice: str = "") -> None:
         super().__init__(message)
@@ -37,6 +38,15 @@ class Invalid(ValueError):
 
 
 # The board -------------------------------------------------------------------------------------------------
+
+
+def board_day(store: Store, settings: Settings, now: datetime | None = None, *, sample: bool | None = None) -> date:
+    """The day every view and every digest calls today: ``now``'s in this time zone (the clock's when none is given),
+    or the sample's own day while only the sample mailbox is loaded, whose tasks would otherwise all be overdue.
+    ``sample``: whether it is, when already known."""
+    from controller_inbox.cli import DEMO_NOW
+
+    return local_today(settings.tz, DEMO_NOW if (store.only_sample() if sample is None else sample) else now)
 
 
 def today_fields(as_of: date, *, sample: bool) -> dict:
@@ -67,8 +77,8 @@ def digest_now(store: Store, settings: Settings, as_of: date) -> dict:
 
 def digest_view(store: Store, as_of: date, wanted: str = "", *, history: int = 30) -> dict:
     """A saved digest: the one for ``wanted`` (a date), else today's, else the latest. With the dates of the last
-    ``history`` saved, and the one just newer and older than it to step to. Raises ``Missing`` when there is none
-    saved for ``wanted``."""
+    ``history`` saved, and the one just newer and older than it to step to (of all of them, however old it is).
+    Raises ``Missing`` when there is none saved for ``wanted``."""
     row = store.get_digest(wanted) if wanted else (store.get_digest(as_of.isoformat()) or store.latest_digest())
     if wanted and row is None:
         raise Missing(f"No digest saved for {wanted}")
@@ -79,17 +89,16 @@ def digest_view(store: Store, as_of: date, wanted: str = "", *, history: int = 3
             _give_focus_rows_their_importance(store, payload)
             _say_which_are_held(store, payload)
     saved = store.list_digests(limit=history)
-    dates = [item["period_date"] for item in saved]
     current = row["period_date"] if row else ""
-    index = dates.index(current) if current in dates else -1
+    older, newer = store.digests_beside(current) if current else ("", "")
     return {
         "row": row,
         "payload": payload,
         "saved": saved,
-        "dates": dates,
+        "dates": [item["period_date"] for item in saved],
         "current": current,
-        "newer": dates[index - 1] if index > 0 else "",
-        "older": dates[index + 1] if 0 <= index < len(dates) - 1 else "",
+        "newer": newer,
+        "older": older,
     }
 
 
@@ -132,11 +141,13 @@ def _say_which_are_held(store: Store, payload: dict) -> None:
             item.setdefault("locked", False)
 
 
-def coding_rows(store: Store, settings: Settings, status: str, q: str = "") -> tuple[str, list[dict]]:
-    """The AP invoices the Coding page lists: (the status shown, an unknown one being "review"; its rows)."""
+def coding_rows(store: Store, settings: Settings, status: str, q: str = "", *, limit: int = 200, offset: int = 0) -> tuple[str, list[dict], int]:
+    """The AP invoices the Coding page lists: (the status shown, an unknown one being "review"; up to ``limit`` of its
+    rows after the first ``offset``; how many it has in all, which the page says when it doesn't show them all)."""
     cost_codes.refresh_if_changed(store, settings)
     status = status if status in CODING_STATUSES else "review"
-    return status, store.cost_codings(status=None if status == "all" else status, q=q or None)
+    wanted = dict(status=None if status == "all" else status, q=q or None)
+    return status, store.cost_codings(**wanted, limit=limit, offset=offset), store.count_cost_codings(**wanted)
 
 
 # Changes ---------------------------------------------------------------------------------------------------
@@ -190,7 +201,8 @@ def correct_category(store: Store, settings: Settings, email_id: str, category: 
     except KeyError:
         raise Missing(email_id) from None
     except ValueError as exc:
-        raise Invalid(str(exc)) from None
+        # A category that isn't one is no slip of the person's: the pages offer the ones there are.
+        raise Invalid(str(exc), notice="correct-why" if category in {kind.value for kind in DocumentType} else "") from None
     return "corrected"
 
 
@@ -204,7 +216,9 @@ def code_invoice(store: Store, settings: Settings, email_id: str, codes: list[st
         else:
             cost_codes.revise(store, settings, email_id, codes)
     except ValueError as exc:
-        raise Invalid(str(exc)) from None
+        ticked = any(code.strip() for code in codes or [])
+        why = "coding-nothing" if codes is None else "coding-unlisted" if ticked else "coding-none"
+        raise Invalid(str(exc), notice=why) from None
     return "coding-confirmed" if codes is None else "coding-revised"
 
 

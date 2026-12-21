@@ -204,11 +204,12 @@ export function listSpec(key) {
   };
 }
 
-/** Mail lists come 200 at a time; ``want`` asks for more of them, a page at a time. */
-export const MAIL_PAGE = 200;
+/** Mail lists come 200 at a time and AP coding's invoices 500 (its filter looks in the ones here); ``want`` asks for
+    more of them, a page at a time. */
+export const pageOf = (spec) => (spec.kind === "coding" ? 500 : spec.kind === "mail" && !spec.later ? 200 : 0);
 
-export async function loadList(spec, signal, want = MAIL_PAGE, only = "") {
-  if (spec.kind !== "mail" || spec.later) return getJSON(spec.api, { signal });
+export async function loadList(spec, signal, want = pageOf(spec), only = "") {
+  if (!pageOf(spec)) return getJSON(spec.api, { signal });
   // A quick filter on a list longer than the rows sent so far (``only``): the server picks its rows from all of them.
   const sep = `${spec.api.includes("?") ? "&" : "?"}${only ? `only=${only}&` : ""}`;
   const data = await getJSON(`${spec.api}${sep}limit=${Math.min(want, 500)}`, { signal });

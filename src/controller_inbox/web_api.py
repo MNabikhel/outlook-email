@@ -170,7 +170,7 @@ def mail_card(email: EmailRecord, tz, today: date, *, done: bool | None = None, 
         "sender_email": email.sender_email,
         "received_at": email.received_at,
         "when": short_when(email.received_at, tz, today),
-        "when_full": format_when(email.received_at, tz),
+        "when_full": format_when(email.received_at, tz, today),
         **_importance(email),
         "score": email.importance_score,
         **_category(email.category),
@@ -229,13 +229,13 @@ def table_json(table: table_lookup.Table, number: int) -> dict[str, Any]:
 @contextmanager
 def service_errors(*, missing: str = "That email isn't here any more.") -> Iterator[None]:
     """A service's ``Missing`` as a 404 saying ``missing``, and its ``Invalid`` as a 400 saying why (its notice's
-    text, or its message)."""
+    message, or its notice's text)."""
     try:
         yield
     except Missing:
         raise HTTPException(status_code=404, detail=missing) from None
     except Invalid as exc:
-        raise HTTPException(status_code=400, detail=NOTICES.get(exc.notice) or str(exc)) from None
+        raise HTTPException(status_code=400, detail=str(exc) or NOTICES.get(exc.notice, "")) from None
 
 
 def register_workspace(
@@ -1001,7 +1001,7 @@ def register_workspace(
     @api.get("/fraud")
     def fraud_overview():
         today = board_date()
-        checked = store.flagged(limit=500)
+        checked = store.flagged(limit=1000)
         # Each email's importance, and whether it is held: a Caution email that is Critical or High has the edge of
         # its importance, and its word when Settings → Appearance asks, as in the mail lists.
         emails = store.get_emails([row["email_id"] for row in checked])
@@ -1046,8 +1046,10 @@ def register_workspace(
         }
 
     @api.get("/coding")
-    def coding(status: str = "review", q: str = ""):
-        status, rows = services.coding_rows(store, settings, status, q[:200])
+    def coding(status: str = "review", q: str = "", limit: int = 500, offset: int = 0):
+        """The AP invoices of a status, ``limit`` at a time from the first ``offset`` on; ``total`` is how many it has."""
+        limit, offset = max(1, min(limit, 500)), max(0, min(offset, 10_000_000))
+        status, rows, total = services.coding_rows(store, settings, status, q[:200], limit=limit, offset=offset)
         today = board_date()
         book = cost_codes.load(settings)
         # Each invoice's importance, and whether it is held as possible payment fraud (a coding confirmed before it was
@@ -1055,6 +1057,7 @@ def register_workspace(
         emails = store.get_emails([row["email_id"] for row in rows])
         return {
             "status": status,
+            "total": total,
             "counts": store.coding_counts(),
             "codebook_size": len(book.codes),
             "warnings": book.warnings,

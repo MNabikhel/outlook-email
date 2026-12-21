@@ -23,6 +23,7 @@ from controller_inbox.fraud import _cell
 from controller_inbox.models import DOCUMENT_LABELS, IMPORTANCE_LABELS
 from controller_inbox.pipeline import ingest_demo, ingest_mailbox
 from controller_inbox.profile import is_finance
+from controller_inbox.services import board_day
 from controller_inbox.store import Store
 
 DEMO_NOW = datetime(2026, 9, 22, 12, 0, tzinfo=timezone.utc)
@@ -248,7 +249,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         now = datetime.now(settings.tz)
         try:
-            as_of = datetime.strptime(args.date, "%Y-%m-%d").date() if args.date else local_today(settings.tz, now)
+            as_of = datetime.strptime(args.date, "%Y-%m-%d").date() if args.date else board_day(store, settings, now)
             if not 1970 <= as_of.year <= 2200:  # the days around the first and last dates there are can't be counted
                 raise ValueError(args.date)
         except ValueError:
@@ -959,7 +960,7 @@ def watch_tick(settings: Settings, store: Store, *, force_digest: bool = False, 
             if records or store.counts()["waiting_on_bionic"]:
                 reading = read_queue(store, settings)
     now = now or datetime.now(settings.tz)
-    as_of = local_today(settings.tz, now)
+    as_of = board_day(store, settings, now)
     wrote = None
     if now.hour >= settings.digest_hour:
         changed = bool(records or reading["read_ids"]) or outlook_sync.changed(outlook)

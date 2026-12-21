@@ -186,6 +186,7 @@ def test_later_on_classic_today_opens_its_menu_and_not_the_email(site, page):
     page.keyboard.press("Escape")
     assert page.locator(".later-pop:visible").count() == 0
     page.locator(".focus-item:has-text('payroll') details.later summary").click()
-    page.locator(".later-pop:visible button:has-text('Next week')").click()
-    page.wait_for_url("**/?notice=later-*")
+    with page.expect_navigation():
+        page.locator(".later-pop:visible button:has-text('Next week')").click()
+    page.wait_for_selector(".notice:has-text('Put away')")
     assert page.locator(".focus-item:has-text('payroll')").count() == 0

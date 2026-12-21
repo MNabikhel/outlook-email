@@ -1043,19 +1043,19 @@ def test_the_classic_setup_page_ticks_both_and_the_lists_follow(browser, setting
         page.goto(f"{base}/settings")
         page.check("#colors input[name='colors']")
         page.check("#colors input[name='importance_words']")
-        page.click("#colors button[type='submit']")
-        page.wait_for_url("**/settings?notice=colors#colors")
+        with page.expect_navigation(url="**/settings*#colors"):
+            page.click("#colors button[type='submit']")
         assert "now look this way" in page.inner_text("#colors .notice")
         # Said where the page goes back to, not at its top out of sight above it.
         assert page.evaluate(IN_SIGHT, "#colors .notice"), "Saved, in sight"
         # Only the importance words changed: said in sight too.
         page.uncheck("#colors input[name='importance_words']")
-        page.click("#colors button[type='submit']")
-        page.wait_for_url("**/settings?notice=importance-words#colors")
+        with page.expect_navigation(url="**/settings*#colors"):
+            page.click("#colors button[type='submit']")
         assert "workspace's lists" in page.inner_text("#colors .notice") and page.evaluate(IN_SIGHT, "#colors .notice")
         page.check("#colors input[name='importance_words']")
-        page.click("#colors button[type='submit']")
-        page.wait_for_url("**/settings?notice=importance-words#colors")
+        with page.expect_navigation(url="**/settings*#colors"):
+            page.click("#colors button[type='submit']")
         assert page.evaluate("() => document.documentElement.dataset.colors") == "color-blind"
         assert page.is_checked("#colors input[name='colors']") and page.is_checked("#colors input[name='importance_words']")
         # A ticked box's choice is outlined, as the inbox profile's is.
@@ -1101,8 +1101,8 @@ def test_back_after_changing_the_colors_shows_the_classic_pages_in_the_new_ones(
         page.click(".rail a[href='/settings']")
         page.wait_for_url("**/settings")
         page.uncheck("#colors input[name='colors']")
-        page.click("#colors button[type='submit']")
-        page.wait_for_url("**/settings?notice=colors#colors")
+        with page.expect_navigation(url="**/settings*#colors"):
+            page.click("#colors button[type='submit']")
         page.go_back()
         page.go_back()
         page.wait_for_url("**/inbox")
@@ -1210,8 +1210,8 @@ def test_classic_setup_left_open_keeps_a_change_made_in_the_workspace(browser, s
         classic.wait_for_function(f"() => Boolean(document.documentElement.dataset.{attr})")
         classic.wait_for_function(f"() => document.querySelector(\"#colors input[name='{changed}']\").checked")
         classic.check(f"#colors input[name='{other}']")
-        classic.click("#colors button[type='submit']")
-        classic.wait_for_url("**/settings?notice=*")
+        with classic.expect_navigation(url="**/settings*#colors"):
+            classic.click("#colors button[type='submit']")
         assert appearance.current(loaded) == {"colors": "color-blind", "importance_words": True}
         assert classic.is_checked("#colors input[name='colors']") and classic.is_checked("#colors input[name='importance_words']")
 
@@ -1225,8 +1225,8 @@ def test_classic_setup_left_open_keeps_a_change_made_in_the_workspace(browser, s
         classic.evaluate("() => window.dispatchEvent(new Event('focus'))")
         classic.wait_for_function(f"() => document.querySelector(\"#colors input[name='{other}']\").checked === true")
         assert not classic.is_checked(f"#colors input[name='{changed}']"), "left as the person ticked it"
-        classic.click("#colors button[type='submit']")
-        classic.wait_for_url("**/settings?notice=*")
+        with classic.expect_navigation(url="**/settings*#colors"):
+            classic.click("#colors button[type='submit']")
         want = {"colors": "color-blind", "importance_words": True} | {changed: "standard" if changed == "colors" else False}
         assert appearance.current(loaded) == want
     context.close()
@@ -1356,8 +1356,8 @@ def test_back_to_classic_setup_shows_the_colors_as_they_are_and_save_keeps_them(
         page.wait_for_selector("#colors form")
         shown = dict(page.evaluate(SETUP_BOXES))
         assert shown == {"colors": want["colors"] == "color-blind", "importance_words": want["importance_words"]}, shown
-        page.click("#colors button[type='submit']")
-        page.wait_for_url("**/settings?notice=*")
+        with page.expect_navigation(url="**/settings*#colors"):
+            page.click("#colors button[type='submit']")
         assert appearance.current(loaded) == want, "Save with nothing changed on the page keeps what was chosen"
     context.close()
 

@@ -14,7 +14,6 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
 from controller_inbox import backups, calendar_events, cost_codes, link_judge, links, model_choice
-from controller_inbox.actions import local_today
 from controller_inbox.clock import parse_stamp
 from controller_inbox.config import Settings
 from controller_inbox.digest import build_digest, write_digest_files
@@ -25,6 +24,7 @@ from controller_inbox.profile import is_finance
 from controller_inbox.fraud import as_model_reads, attachments_locked
 from controller_inbox.reading import build_packet, overlay_reading
 from controller_inbox.semantic import index_mail
+from controller_inbox.services import board_day
 from controller_inbox.store import Store
 from controller_inbox.vision import Result, read_waiting
 
@@ -252,7 +252,7 @@ def outlook_run(
         cost_codes.refresh(store, settings)
         if on_progress:
             on_progress("digest", 1, 1, "Writing the digest")
-        as_of = local_today(settings.tz, now)
+        as_of = board_day(store, settings, now)
         payload = build_digest(
             store,
             as_of=as_of,
@@ -412,7 +412,7 @@ def _run_overnight(
 
     if on_progress:
         on_progress("digest", 1, 1, "Writing the digest")
-    as_of = local_today(settings.tz, now)
+    as_of = board_day(store, settings, now)
     payload = build_digest(
         store,
         as_of=as_of,

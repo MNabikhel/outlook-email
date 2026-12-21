@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import csv
+import html
 import io
 import json
 import os
@@ -11,11 +12,12 @@ import subprocess
 import sys
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from email.message import EmailMessage
 from email.utils import format_datetime
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import quote
 
 import httpx
 import pytest
@@ -750,7 +752,7 @@ def test_each_app_formats_times_in_its_own_zone_even_when_another_renders_mid_pa
     app_ny, store_ny = _zoned_app(tmp_path / "ny", "America/New_York")
     app_la, _ = _zoned_app(tmp_path / "la", "America/Los_Angeles")
     client_ny, client_la = TestClient(app_ny), TestClient(app_la)
-    assert "Sep 22 · 09:00" in client_la.get("/").text
+    assert "· 09:00" in client_la.get("/").text
 
     real_get_state = store_ny.get_state
     interleaved = []
@@ -763,6 +765,185 @@ def test_each_app_formats_times_in_its_own_zone_even_when_another_renders_mid_pa
     store_ny.get_state = get_state_with_other_render
     page = client_ny.get("/").text
     assert interleaved == [200]
-    assert "Sep 22 · 12:00" in page
-    assert "Sep 22 · 09:00" not in page
+    assert "· 12:00" in page
+    assert "· 09:00" not in page
     assert 'data-tz="America/New_York"' in page
+
+
+# The classic pages: refusals, notices, places and paging ---------------------------------------------------
+
+# What a browser sends for a page it opens or a form it submits; a page's own script sends */*.
+BROWSER = {"accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", "origin": "http://testserver"}
+
+
+@pytest.mark.parametrize(
+    "path, status, said",
+    [
+        ("/digest?date=2020-01-01", 404, "No digest saved for 2020-01-01"),
+        ("/digest/2020-01-01.html", 404, "No digest saved for 2020-01-01"),
+        ("/folder/archive", 404, "Unknown folder"),
+        ("/inbox/no-such-email", 404, "This email isn&#39;t here any more"),
+        ("/inbox/no-such-email/files/1", 404, "This email isn&#39;t here any more"),
+        ("/inbox/demo-inv-10482/files/99", 404, "No such file on this email"),
+        ("/no-such-page", 404, "There is no page at this address"),
+        ("/process", 405, "for a button"),
+        ("/inbox?limit=many", 422, "couldn&#39;t be read"),
+    ],
+)
+def test_a_page_that_isnt_there_says_so_on_a_page_with_the_menu(client, loaded, path, status, said):
+    page = client.get(path, headers=BROWSER)
+    assert page.status_code == status
+    assert page.headers["content-type"].startswith("text/html")
+    assert said in page.text and 'id="rail-nav"' in page.text and "{&#34;detail" not in page.text
+    # A script (the pages' own, or the workspace's) still gets the reason as JSON.
+    assert client.get(path).json()["detail"]
+
+
+def test_the_api_answers_in_json_whoever_asks(client):
+    reply = client.get("/api/digest?date=2020-01-01", headers={**PAGE, **BROWSER})
+    assert reply.status_code == 404 and reply.json()["detail"] == "No digest saved for 2020-01-01"
+
+
+def test_a_page_that_isnt_there_offers_the_way_back(client):
+    page = client.get("/inbox/no-such-email", headers={**BROWSER, "referer": "http://testserver/actions?status=all&notice=x"}).text
+    assert 'href="/actions?status=all"' in page
+    elsewhere = client.get("/inbox/no-such-email", headers={**BROWSER, "referer": "http://elsewhere.example/actions"}).text
+    assert "elsewhere.example" not in elsewhere and 'href="/"' in elsewhere
+
+
+@pytest.mark.parametrize(
+    "path, data, back, notice",
+    [
+        ("/inbox/demo-inv-10482/coding/revise", {"next": "/inbox/demo-inv-10482"}, "/inbox/demo-inv-10482?notice={}#coding", "coding-none"),
+        ("/inbox/demo-inv-10482/coding/revise", {"next": "/coding?status=all"}, "/coding?status=all&notice={}#coding", "coding-none"),
+        ("/inbox/demo-inv-10482/coding/revise", {"codes": "0000.0000"}, "/inbox/demo-inv-10482?notice={}#coding", "coding-unlisted"),
+        ("/inbox/demo-newsletter/correct", {"category": "internal_fyi", "reason": "   "}, "/inbox/demo-newsletter?notice={}#correct", "correct-why"),
+        ("/inbox/demo-newsletter/correct", {"category": "internal_fyi"}, "/inbox/demo-newsletter?notice={}#correct", "correct-why"),
+        ("/inbox/demo-newsletter/correct", {"category": "internal_fyi", "reason": " ", "next": "/inbox"}, "/inbox?notice={}#correct", "correct-why"),
+        ("/actions/no-such-task/complete?next=/actions%3Fstatus%3Dall", {}, "/actions?status=all&notice={}", "task-gone"),
+        ("/actions/no-such-task/reopen", {}, "/actions?status=done&notice={}", "task-gone"),
+        ("/inbox/no-such-email/done?next=/folder/important", {}, "/folder/important?notice={}", "mail-gone"),
+        ("/inbox/no-such-email/later", {"until": "2026-09-28", "next": "/"}, "/?notice={}", "mail-gone"),
+        ("/inbox/no-such-email/coding/confirm", {"next": "/coding"}, "/coding?notice={}#coding", "mail-gone"),
+        ("/inbox/no-such-email/correct", {"category": "internal_fyi", "reason": "Not this.", "next": "/"}, "/?notice={}#correct", "mail-gone"),
+    ],
+)
+def test_a_refused_form_goes_back_to_its_page_and_says_why(client, loaded, path, data, back, notice):
+    refused = client.post(path, data=data, headers=BROWSER, follow_redirects=False)
+    assert refused.status_code == 303, refused.text
+    assert refused.headers["location"] == back.format(notice)
+    page = client.get(refused.headers["location"], headers=BROWSER)
+    assert page.status_code == 200 and html.escape(web.NOTICES[notice], quote=True).replace("&#x27;", "&#39;") in page.text
+
+
+def test_a_form_refused_with_nowhere_to_go_back_to_is_a_page_too(client):
+    refused = client.post("/settings/timezone", data={"zone": "Mars/Olympus"}, headers=BROWSER, follow_redirects=False)
+    assert refused.status_code == 400 and "Unknown time zone" in refused.text and 'id="rail-nav"' in refused.text
+
+
+def test_an_old_notice_isnt_carried_to_the_next_action(client, loaded):
+    """The page a form goes back to: its own address, without the notice of the action before."""
+    task = loaded.list_actions(status="open")[0][0].id
+    gone = client.post(f"/actions/{task}/complete", params={"next": "/actions?notice=corrected&status=all"}, follow_redirects=False)
+    assert gone.headers["location"] == "/actions?status=all"
+    done = client.post("/inbox/demo-newsletter/done", params={"next": "/?notice=corrected"}, follow_redirects=False)
+    assert done.headers["location"] == "/"
+    fixed = client.post(
+        "/inbox/demo-newsletter/correct",
+        data={"category": "internal_fyi", "reason": "Internal weekly note.", "next": "/inbox?q=notice&notice=busy"},
+        follow_redirects=False,
+    )
+    assert fixed.headers["location"] == "/inbox?q=notice&notice=corrected"
+    assert 'name="next" value="/actions"' in client.get("/inbox/demo-newsletter/preview?next=/actions%3Fnotice%3Dcorrected").text
+
+
+def test_done_in_a_folder_and_on_the_action_items_goes_back_to_the_same_list(client, loaded):
+    """The same rows and tab, at the row beside the one dealt with."""
+    rows = loaded.list_emails(folder="important", order="score")
+    first, second = rows[0].id, rows[1].id
+    page = client.get("/folder/important?limit=400&notice=busy").text
+    back = f"/folder/important?limit=400#mail-{second}"
+    assert f'action="/inbox/{first}/done?next={quote(back)}"' in page and f'id="mail-{second}"' in page
+    last, before = rows[-1].id, rows[-2].id
+    assert f'action="/inbox/{last}/done?next={quote(f"/folder/important?limit=400#mail-{before}")}"' in page
+
+    tasks = client.get("/actions?status=all").text
+    task = loaded.list_actions(status=None)[0][0].id
+    assert f'action="/actions/{task}/complete?next={quote(f"/actions?status=all#task-{task}")}"' in tasks and f'id="task-{task}"' in tasks
+    client.post(f"/actions/{task}/complete")
+    assert f'action="/actions/{task}/reopen?next={quote(f"/actions?status=all#task-{task}")}"' in client.get("/actions?status=all").text
+
+
+def test_the_overdue_number_is_the_same_on_every_tab(settings, loaded):
+    client = TestClient(create_app(settings, loaded))
+    late, due_today = [action.id for action, _email in loaded.list_actions(status="open")[:2]]
+    with loaded.connect() as conn:
+        conn.execute("UPDATE action_items SET due_date = '2026-12-01'")
+        conn.execute("UPDATE action_items SET due_date = '2026-09-21' WHERE id = ?", (late,))
+        conn.execute("UPDATE action_items SET due_date = '2026-09-22' WHERE id = ?", (due_today,))  # the sample's day
+    for status in ("open", "all", "done", "nonsense"):
+        assert "1 overdue" in client.get(f"/actions?status={status}").text, status
+    client.post(f"/actions/{late}/complete")
+    assert "0 overdue" in client.get("/actions?status=done").text
+
+
+def test_the_full_email_page_marks_done_and_undoes_it(client, loaded):
+    page = client.get("/inbox/demo-newsletter").text
+    form = '<form method="post" action="/inbox/demo-newsletter/done?next=/inbox/demo-newsletter">'
+    undo = '<form method="post" action="/inbox/demo-newsletter/done?undo=1&next=/inbox/demo-newsletter">'
+    assert form in page and undo not in page
+    done = client.post("/inbox/demo-newsletter/done?next=/inbox/demo-newsletter")
+    assert undo in done.text and form not in done.text and "Marked done" in done.text
+    assert form in client.post("/inbox/demo-newsletter/done?undo=1&next=/inbox/demo-newsletter").text
+
+
+def _digests(store, count, first=date(2026, 1, 1)):
+    for i in range(count):
+        day = first + timedelta(days=i)
+        build_digest(store, as_of=day, generated_at=datetime.combine(day, datetime.min.time(), timezone.utc))
+
+
+def test_every_past_digest_is_listed_and_steps_to_the_ones_beside_it(settings, store):
+    _digests(store, 151)  # Jan 1 to May 31
+    client = TestClient(create_app(settings, store))
+    old = client.get("/digest?date=2026-01-02").text
+    assert 'href="/digest?date=2026-01-01"' in old and 'href="/digest?date=2026-01-03"' in old
+    seen, path = [], "/digests"
+    while path:
+        page = client.get(path).text
+        assert "of 151" in page
+        seen += re.findall(r'class="subj" href="/digest\?date=([\d-]+)"', page)
+        more = re.search(r'<a href="(/digests\?page=\d+)">Show 100 more</a>', page)
+        path = more and more.group(1)
+    assert len(seen) == 151 and seen == sorted(set(seen), reverse=True)
+
+
+def test_the_fraud_page_lists_every_flagged_email_a_page_at_a_time(settings, loaded):
+    base = loaded.get_email("demo-newsletter")
+    for i in range(230):
+        email = copy.deepcopy(base)
+        email.id, email.attachments, email.actions, email.subject = f"caution-{i}", [], [], f"Caution {i:03d}"
+        loaded.upsert_email(email)
+        loaded.save_fraud_check(email.id, level="caution", score=30, signals=[], at="2026-09-22T12:00:00+00:00")
+    client = TestClient(create_app(settings, loaded))
+    total = len(loaded.flagged(limit=1000))
+    assert total >= 230
+    first = client.get("/fraud").text
+    counts = loaded.flagged_counts()
+    assert counts["all"] == total and counts["caution"] >= 230
+    assert f"{counts['held']} held, {counts['caution']} with a caution" in first and f"Showing 200 of {total}" in first
+    second = client.get("/fraud?page=2").text
+    listed = set(re.findall(r'data-email="([^"]+)"', first)) | set(re.findall(r'data-email="([^"]+)"', second))
+    assert len(listed) == total and "Previous 200" in second
+    assert len(client.get("/api/fraud", headers=PAGE).json()["flagged"]) == total
+
+
+def test_mail_from_an_earlier_year_says_the_year(settings, loaded):
+    client = TestClient(create_app(settings, loaded))
+    assert "Sep 22, 2026" not in client.get("/inbox").text  # the sample's day: its own year isn't written
+    with loaded.connect() as conn:
+        conn.execute("UPDATE emails SET received_at = '2025-12-22T20:09:00+00:00' WHERE id = 'demo-newsletter'")
+    assert "Dec 22, 2025 · 15:09" in client.get("/inbox").text
+    assert "Dec 22, 2025 · 15:09" in client.get("/inbox/demo-newsletter").text
+    detail = client.get("/api/mail/demo-newsletter", headers=PAGE).json()
+    assert detail["when_full"] == "Dec 22, 2025 · 15:09"

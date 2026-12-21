@@ -1,0 +1,9 @@
+{# Which rows of a long list this page shows, and the links to the ones around them (web.page_links). ``shown``: how many
+   rows are on it; ``part``: where on the page the list starts ("#flagged"), when it isn't at the top. #}
+{% if previous_url or more_url %}
+<p class="muted list-more">
+  {% if previous_url %}<a href="{{ previous_url }}{{ part | default('') }}">Previous {{ page_size }}</a> · {% endif %}
+  Showing {% if offset %}{{ offset + 1 }}–{% endif %}{{ offset + shown }} of {{ total }}
+  {% if more_url %} · <a href="{{ more_url }}{{ part | default('') }}">Show {{ page_size }} more</a>{% endif %}
+</p>
+{% endif %}

@@ -4,7 +4,7 @@
 
 import { $, h, icon, replace, toast, plural, isTyping, keepTabIn, reducedMotion, skeletonList, skeletonReader } from "./dom.js";
 import { getJSON, inSentence, postJSON } from "./api.js";
-import { MAIL_PAGE, hasWords, listSpec, loadList, needsReview, rowEl } from "./lists.js";
+import { hasWords, listSpec, loadList, needsReview, pageOf, rowEl } from "./lists.js";
 import { emailView, fileView, errorView, closeTip, showPosition } from "./reader.js";
 import { todayView, todayBrief, getStarted, fraudView, codingView, billsView, billWeeks, digestView, emptyReader } from "./pages.js";
 import { createSettings } from "./settings.js";
@@ -26,7 +26,7 @@ const S = {
   meta: null,
   route: null,
   cache: new Map(), // list key -> { data, items }
-  want: new Map(), // list key -> how many mail rows "Load more" has asked for
+  want: new Map(), // list key -> how many rows "Load more" has asked for
   files: new Map(), // "id:n" -> file JSON
   list: null, // { spec, data, items, error }
   headerKey: "",
@@ -508,7 +508,8 @@ function renderItems() {
   const shown = visible();
   // A list longer than the rows sent so far: how many there are in all, and of each quick filter, as the server counted.
   const every = (S.list.data && S.list.data.filters) || null;
-  const total = every ? every.all : items.length;
+  const matching = (S.list.data && S.list.data.total) || 0;
+  const total = every ? every.all : Math.max(items.length, matching);
   // Only the quick-filter buttons: the coding status links carry their own counts from the server.
   for (const chip of listPane.querySelectorAll("button.fchip[data-filter]")) {
     const f = spec.filters.find((x) => x.id === chip.dataset.filter);
@@ -521,15 +522,31 @@ function renderItems() {
   }
   const count = $(".list-count", listPane);
   // What the words typed keep is of the rows here; what a quick filter keeps, of them all.
-  const kept = every && !S.query.trim() ? S.list.data.total : shown.length;
+  const kept = every && !S.query.trim() ? matching : shown.length;
   if (count) count.textContent = kept === total ? String(total) : `${kept} of ${total}`;
   // A phone shows Today's list without the overview beside it: its warnings and meetings come first here. So do
   // what the bills of each week add up to.
   const empty = (spec.kind === "focus" || spec.key === "all") && S.meta && !S.meta.counts.emails;
   const brief = !S.list.data ? [] : empty ? [getStarted(S.meta, { processMail, loadSample })] : spec.kind === "focus" ? todayBrief(S.list.data, S.meta, { loadModel, keepModel }) : spec.kind === "bill" ? [billWeeks(S.list.data, showGroup)].filter(Boolean) : [];
   const top = brief.length ? h("div", { class: "list-brief" }, ...brief) : null;
+  const more =
+    matching > items.length
+      ? h(
+          "div",
+          { class: "list-more" },
+          `Showing ${items.length} of ${matching} · `,
+          h("button", { type: "button", class: "btn btn-sm", onclick: () => loadMore(spec) }, "Load more"),
+          spec.kind === "coding" ? " to filter them too." : " or search to narrow."
+        )
+      : null;
   if (!shown.length) {
-    replace(body, top, h("div", { class: "list-empty" }, icon(spec.kind === "focus" ? "ok" : "all", 24), h("p", null, !items.length && S.filter === "all" ? spec.empty : S.query.trim() ? `Nothing ${every ? `in the first ${items.length}` : "here"} matches. Press Enter in the box to search all mail.` : "Nothing matches this filter.")));
+    const none =
+      !items.length && S.filter === "all"
+        ? spec.empty
+        : S.query.trim()
+          ? `Nothing ${more ? `in the first ${items.length}` : "here"} matches. Press Enter in the box to search all mail.`
+          : "Nothing matches this filter.";
+    replace(body, top, h("div", { class: "list-empty" }, icon(spec.kind === "focus" ? "ok" : "all", 24), h("p", null, none)), more);
     drawPosition();
     return;
   }
@@ -545,17 +562,6 @@ function renderItems() {
       updateSelection();
     }
   });
-  const matching = S.list.data && S.list.data.total;
-  const more =
-    matching > items.length
-      ? h(
-          "div",
-          { class: "list-more" },
-          `Showing ${items.length} of ${matching} · `,
-          h("button", { type: "button", class: "btn btn-sm", onclick: () => loadMore(spec) }, "Load more"),
-          " or search to narrow."
-        )
-      : null;
   const hadFocus = body.contains(document.activeElement);
   const scrolled = body.scrollTop;
   replace(body, top, ul, more);
@@ -640,7 +646,7 @@ async function ensureList(key, { force = false, quiet = false } = {}) {
 }
 
 function loadMore(spec) {
-  S.want.set(spec.key, S.list.items.length + MAIL_PAGE);
+  S.want.set(spec.key, S.list.items.length + pageOf(spec));
   for (const button of listPane.querySelectorAll(".list-more button")) button.disabled = true;
   return ensureList(spec.key, { force: true, quiet: true });
 }
