@@ -1485,6 +1485,24 @@ class Store:
             ).fetchall()
         return [row[0] for row in rows]
 
+    def amounts_read(self) -> list[dict[str, Any]]:
+        """Every email with an amount read from it, newest first: its id, kind, amount, currency and invoice number, and
+        whether it is done or held as possible payment fraud. For a question about amounts ("bills over $5,000")."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT id, category, received_at, extracted, COALESCE(done_at, '') != '' AS done, {_HELD_SQL} AS held FROM emails
+                WHERE COALESCE(extracted, '') LIKE '%"amounts": [%' ORDER BY received_at DESC
+                """
+            ).fetchall()
+        found = []
+        for row in rows:
+            fields = ExtractedFields.from_dict(_loads(row["extracted"], {}))
+            if (amount := fields.primary_amount) is not None:
+                found.append({"id": row["id"], "category": row["category"], "received_at": row["received_at"], "amount": amount,
+                              "currency": fields.currency_of(amount), "invoice": fields.primary_invoice or "", "done": bool(row["done"]), "held": bool(row["held"])})
+        return found
+
     def read_currencies(self, *, batch: int = 500) -> int:
         """Mail stored before an amount's currency was kept (``ExtractedFields.currencies``) gets it from the text it
         was read from, ``batch`` at a time, oldest first; resumes where the last call stopped. Returns how many were
