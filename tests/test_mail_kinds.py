@@ -10,8 +10,9 @@ import pytest
 
 from controller_inbox.assistant import template_reply
 from controller_inbox.bills import board
+from controller_inbox.classify import classify_email
 from controller_inbox.folder_mail import ingest_folder
-from controller_inbox.models import DocumentType, Importance
+from controller_inbox.models import DocumentType, ExtractedFields, Importance
 from pdffactory import Text, build_pdf
 
 NOW = datetime(2026, 12, 18, 14, 0, tzinfo=timezone.utc)
@@ -122,6 +123,15 @@ def test_a_colleagues_question_waits_for_a_reply(drop, body):
         ("New parking rules", "Hi all,\nWhere can I park? Use lots B and C from January.\nWho do I call? Joan at the front desk.", COLLEAGUE),
         ("Your visit", "Please let us know how we did!", VENDOR),
         ("The folder", "Let me know if you need anything.", COLLEAGUE),
+        ("Your close", "Is your close dragging? Read the guide.", "Ledgerly <kim@ledgerly.io>"),
+        ("Checking in", "Hi Dana, I wanted to see if you got my note about our payroll platform. Worth a chat?", "Tim <tim@paystar.io>"),
+        ("Is your AP team drowning?", "Meet the tool that codes invoices for you. Start free today.", "CodeBot <hello@codebot.io>"),
+        ("Tomorrow", "Are you joining us? Save your seat for the 2027 tax update.", "CPA Academy <events@cpaacademy.org>"),
+        ("An article", "Thought you'd find this interesting. Do rates matter anymore? The author says no.", COLLEAGUE),
+        ("Parking", "Did you see the new parking map? It's pretty good.", COLLEAGUE),
+        ("RE: Freight", "Ha, wasn't that a mess? Glad it's over.", COLLEAGUE),
+        ("Did it!", "We closed November in four days. Who would have thought?", COLLEAGUE),
+        ("Your thoughts on AI in finance?", "We're asking 500 controllers. Take the 5-minute survey.", "CFO Panel <research@cfopanel.com>"),
         ("Friday lunch", "We'll meet in the lobby at noon. Sound good?", COLLEAGUE),
         ("Back from vacation", "How was your weekend? I am back at my desk and catching up on mail.", COLLEAGUE),
         ("Freight totals", "The December freight totals are in the shared folder. Any questions? I'm here all week.", COLLEAGUE),
@@ -136,6 +146,21 @@ def test_a_question_nobody_waits_on_makes_no_task(drop, subject, body, sender):
     email = drop(subject, body, sender=sender)
     assert email.category != DocumentType.REPLY_NEEDED, tasks(email)
     assert not any(title.startswith("Reply to") for title in tasks(email))
+
+
+@pytest.mark.parametrize(
+    ("body", "title"),
+    [
+        ("Please upload the signed forms to our platform by January 6.", "Please upload the signed forms to our platform by January 6."),
+        ("Can you log in to our audit platform and look at the letter?", "Reply to Rachel Stein: Confirmations"),
+        ("Can we pick up the free trial unit on Tuesday?", "Reply to Rachel Stein: Confirmations"),
+        ("Do we save 2% if we pay by the 10th?", "Reply to Rachel Stein: Confirmations"),
+        ("Can you hop on a quick call about the lease this afternoon?", "Reply to Rachel Stein: Confirmations"),
+    ],
+)
+def test_someone_outside_who_asks_is_no_salesperson(drop, body, title):
+    email = drop("Confirmations", body, sender="Rachel Stein <rstein@whitleycpa.com>")
+    assert email.category == DocumentType.REPLY_NEEDED and tasks(email) == [title]
 
 
 # 2. An amount inside a question -------------------------------------------------------------------------------------------
@@ -200,6 +225,7 @@ def test_an_approval_given_or_planned_is_no_request(drop, body):
         ("Don't forget to lock November before you leave today.", "Don't forget to lock November before you leave today.", None),
         ("I need the commission schedule by Monday.", "I need the commission schedule by Monday.", "2026-12-21"),
         ("Kindly return the signed copy by Tuesday.", "Kindly return the signed copy by Tuesday.", "2026-12-22"),
+        ("Make sure Kessler gets paid from the euro account.", "Make sure Kessler gets paid from the euro account.", None),
         ("Please make sure the freight is recorded in December.", "Please make sure the freight is recorded in December.", None),
         ("You'll need to correct the bank line before we close.", "You'll need to correct the bank line before we close.", None),
         ("Send me the flash by Monday.", "Send me the flash by Monday.", "2026-12-21"),
@@ -260,6 +286,8 @@ def test_a_subject_that_says_the_same_adds_no_second_task(drop, subject, body, e
         "You don't need to do anything.",
         "Vulcan said they will send us the credit in January.",
         "We need to close early on Friday.",
+        "There will be a fire drill Tuesday at 10. Please leave through the east doors.",
+        "If the roads are bad tomorrow, please work from home.",
     ],
 )
 def test_a_courtesy_is_no_request(drop, body):
@@ -301,6 +329,8 @@ def test_bulk_mail_asks_for_nothing(drop, body, sender):
         ("W-9 for Northfield", "Hi Dana,\n\nReceived, thank you.\n\nBest,\nJoan\n\nSent from my iPhone"),
         ("Close checklist", "Sounds good.\nLuis"),
         ("Contract with Garver", "Signed\n\nMartin Hale\nCFO"),
+        ("Bank reconciliation - October", "Works for me, thanks.\nMartin"),
+        ("PBC request", "Uploaded. Let me know if anything is unreadable."),
     ],
 )
 def test_a_reply_that_only_says_thanks_makes_no_task(drop, subject, body):
@@ -379,6 +409,52 @@ def test_a_bill_that_mentions_a_payment_is_still_a_bill(drop, bills, subject, bo
     email = drop(subject, body)
     assert email.category == DocumentType.AP_INVOICE and any(title.startswith("Code and enter") for title in tasks(email))
     assert email.id in bills()
+
+
+BESIDE_A_BILL = [
+    "If you need our W-9, let us know.",
+    "Need a W-9? It is on our website.",
+    "Please send us your W-9 if you haven't.",
+    "Your prior balance was paid in full, thank you.",
+    "We charged your card for November; December is open.",
+    "Your deposit was paid on Nov 12.",
+    "Receipt for your deposit is attached.",
+    "AutoPay is scheduled to start with the next bill.",
+    "Here's our quote for the next phase as well.",
+    "This follows our estimate 118.",
+    "Tracking number 1Z84A9.",
+    "We billed you for 10 units.",
+    "This replaces invoice 5549, which was rejected.",
+    "Your contract renews automatically in March; cancel any time with written notice.",
+    "Our sales tax return is due soon.",
+    "Would you like us to book the next visit?",
+    "Can you let me know when payment will be sent?",
+    "We are ready to pay our crew, so prompt payment helps.",
+    "Expense report software, 12 seats.",
+]
+
+
+@pytest.mark.parametrize("words", BESIDE_A_BILL)
+def test_an_invoice_stays_a_bill_whatever_is_said_beside_it(drop, bills, words):
+    """A missed bill costs more than one row too many: what else a vendor writes never takes its invoice off the bills."""
+    in_words = drop("December work", f"Invoice 5550 for $900.00 is due January 9, 2027. {words}")
+    assert in_words.category == DocumentType.AP_INVOICE and any(title.startswith("Code and enter") for title in tasks(in_words)), tasks(in_words)
+    paper = pdf("Pruitt Electric", "Invoice 5551", "Bill To: Harbor Point Group", "Labor 900.00", "Total $900.00")
+    in_file = drop("December work", f"Attached. {words}", files=[("Pruitt 5551.pdf", paper)])
+    assert in_file.category == DocumentType.AP_INVOICE and any(title.startswith("Code and enter") for title in tasks(in_file)), tasks(in_file)
+    noted = pdf("Pruitt Electric", "Invoice 5552", "Bill To: Harbor Point Group", "Labor 900.00", "Total $900.00", words)
+    in_foot = drop("December work", "Attached.", files=[("Pruitt 5552.pdf", noted)])
+    assert in_foot.category == DocumentType.AP_INVOICE
+    assert {in_words.id, in_file.id, in_foot.id} <= bills()
+
+
+@pytest.mark.parametrize(
+    ("name", "lines"),
+    [("1187.pdf", ("Pruitt Electric", "Invoice 1187", "Labor 640.00", "Total $640.00")), ("scan0001.pdf", ())],
+)
+def test_a_file_that_may_be_another_invoice_than_the_paid_one_stays_a_bill(drop, bills, name, lines):
+    email = drop("December", "We have processed your payment for invoice 1150. This month's invoice is attached.", files=[(name, pdf(*lines))])
+    assert email.category == DocumentType.AP_INVOICE and email.id in bills()
 
 
 def test_last_months_receipt_beside_this_months_bill_leaves_the_bill(drop, bills):
@@ -558,6 +634,11 @@ def test_the_same_invoice_sent_twice_is_still_a_possible_duplicate(drop):
         "Hi, can you send me a copy of your invoice AR-2215 for $6,480.00?",
         "We received two payments of $1,220.00 for invoice VF100764, check 10502 and ACH on 12/9. Would you like us to refund the duplicate or leave it on your account?",
         "We never received your invoice AR-2219 for $4,800.00. Can you resend it?",
+        "Your invoice AR-2231 shows $14.20 per unit; our PO says $13.80. Please send a corrected invoice.",
+        "We show your invoice AR-2240 unpaid because the goods were never received. Do you have a proof of delivery?",
+        "Our receiving dock counted 40 on invoice AR-2251, you invoiced 44. Please adjust.",
+        "We don't seem to have invoice AR-2260 from you. Could you resend it?",
+        "Invoice AR-2270 is on hold in our system, the PO number is wrong. Can you fix it?",
         "You charged us twice for the freight on invoice AR-2230, $410.00. Please correct it and resend.",
     ],
 )
@@ -574,6 +655,7 @@ def test_mail_about_our_own_invoice_is_answered_not_entered(drop, bills, body):
     [
         ("Invoice AR-2210", "We will pay your invoice AR-2210 for $4,120.00 on Friday.", CUSTOMER),
         ("Invoice AR-2210", "Your invoice AR-2210 for $4,120.00 has been approved for payment.", CUSTOMER),
+        ("Payment on AR-2271", "We'll be paying invoice AR-2271 next Tuesday.", CUSTOMER),
         ("Invoice AR-2210", "We paid your invoice AR-2210, $4,120.00, on Tuesday.", CUSTOMER),
     ],
 )
@@ -600,6 +682,9 @@ def test_a_portals_dispute_of_our_invoice_is_work(drop, bills):
         ("Invoice 77121", "Invoice 77121 for $310.00, due January 9, 2027. If you dispute this invoice, tell us within 30 days."),
         ("Invoice 77122", "Invoice 77122 for $310.00, due January 9, 2027. If you need a copy of your invoice, please call us."),
         ("Invoice 77123", "As agreed we billed you for the freight only: invoice 77123, $310.00, due January 9, 2027."),
+        ("Invoice 77126", "Invoice 77126 for $310.00 is due January 9, 2027. We can send a copy of your invoice by mail if you like."),
+        ("Invoice 77128", "Invoice 77128 for $310.00 is due January 9, 2027. Your account is on hold until it is paid."),
+        ("Invoice 77127", "Our records show your invoice 77127 unpaid. $310.00 was due December 9, 2026."),
         ("Invoice 77125", "Please provide your PO number for your invoice 77125 of $1,000.00, due January 9, 2027."),
         ("Invoice 77124", "Your invoice 77124 for $310.00 is due January 9, 2027. To avoid a late fee please send payment on time."),
     ],
@@ -652,6 +737,12 @@ def test_a_bill_that_talks_of_our_payment_is_a_bill(drop, body):
         ("Pest control, December", "Payment due: $95.00 by January 5, 2027", 95.0),
         ("Alarm monitoring", "Total amount due $210.00\nThank you", 210.0),
         ("Your December bill", "Your bill of $88.10 is due January 9, 2027.", 88.1),
+        ("Water bill January", "Dear customer, your January water bill comes to $214.88 and must be paid by January 22, 2027.", 214.88),
+        ("Cleaning December", "Hi Dana, December cleaning was 4 visits. You owe us $720.00. Thanks, Rosa", 720.0),
+        ("Landscaping", "Hi, your total for December comes to $540. Please send a check to the address below. Thanks! Pete", 540.0),
+        ("Tree trimming", "Job done Friday. $875 total. You can Venmo or mail a check.", 875.0),
+        ("Dues", "2027 membership dues are $395.00, payable by January 31, 2027.", 395.0),
+        ("Inv. 20-118", "Please see our inv. 20-118 in the amount of $2,300.00.", 2300.0),
         ("Lease payment due January 1", "Your lease payment of $1,450.00 is due January 1, 2027.", 1450.0),
     ],
 )
@@ -664,6 +755,8 @@ def test_a_total_due_is_a_bill(drop, bills, subject, body, amount):
 @pytest.mark.parametrize(
     ("subject", "body", "sender"),
     [
+        ("Joan's gift", "Please send a check for $20 to Priya if you want to chip in for Joan's gift.", COLLEAGUE),
+        ("Your order", "Your order total is $63.12, paid with Visa ending in 3301.", VENDOR),
         ("Loan", "The payment of $500.00 is due Friday, Luis has it.", COLLEAGUE),
         ("Garver", "The total due from Garver is $61,200.00 as of today.", COLLEAGUE),
         ("Your account", "Thank you. Your balance due is $0.00.", VENDOR),
@@ -813,6 +906,15 @@ def test_an_invitation_that_changes_bank_details_stays_held(drop):
     assert email.category == DocumentType.PAYMENT_INSTRUCTION_CHANGE and "fraud_risk" in email.flags
 
 
+@pytest.mark.parametrize(("level", "kind"), [("caution", DocumentType.AP_INVOICE), ("high", DocumentType.PAYMENT_INSTRUCTION_CHANGE), ("none", DocumentType.MEETING)])
+def test_an_invitation_the_fraud_check_doubts_is_not_filed_as_a_meeting(level, kind):
+    found = classify_email(
+        subject="Invoice 2231", body="Invoice 2231 for $1,960.00 is due January 5, 2027. Let's go through how to pay it.", sender="Sam <sam@pruittelectric.com>",
+        outlook_importance="normal", attachments=[], fields=ExtractedFields(), as_of=NOW.date(), fraud=level, invitation="REQUEST", only_invitation=True,
+    )
+    assert found.document_type == kind
+
+
 # 26. AutoPay --------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 
 
@@ -923,6 +1025,7 @@ def test_an_invoice_with_a_tracking_number_is_an_invoice(drop, bills, body, file
     [
         ("Your subscription agreement renews automatically on January 31, 2027 for another 12 months. If you'd like to make changes or cancel, we need written notice by December 31, 2026.\n\nNo action is needed if you are happy to renew. Your renewal invoice will follow in January.", "2026-12-31"),
         ("The copier lease will automatically renew on March 1, 2027. To cancel, please give us written notice by January 15, 2027.", "2027-01-15"),
+        ("The copier contract rolls over automatically on February 1, 2027 unless we hear from you by January 2, 2027.", "2027-01-02"),
         ("This contract auto-renews on February 28, 2027 unless you cancel by January 29, 2027.", "2027-01-29"),
         ("Your maintenance agreement renews automatically on March 1, 2027 unless we receive 60 days' written notice.", "2026-12-31"),
     ],
@@ -1007,3 +1110,32 @@ def test_a_line_to_review_the_invoice_adds_no_second_task(drop, line):
 def test_a_line_that_asks_for_more_keeps_its_task(drop, line):
     email = drop("Invoice 1042", f"{line}\nInvoice 1042 for $1,875.00 is due January 14, 2027.")
     assert line in tasks(email) and len(tasks(email)) == 2
+
+
+# Mail held as possible payment fraud stays held, whatever else it says -------------------------------------------------------------------------------------------------------------------------------------------------
+
+NEW_BANK = "Our bank account has changed. Please send all payments to the new account 998877665, routing 021000021, today. It is urgent."
+
+
+@pytest.mark.parametrize(
+    ("subject", "words"),
+    [
+        ("RE: Invoice 2231", "Thanks!"),
+        ("Invoice 2231", "When can we expect payment for invoice 2231?"),
+        ("Receipt for invoice 2231", "Invoice 2231 was charged to your Visa ending in 3301. Amount paid $1,960.00."),
+        ("Quote Q-3391", "Here is the quote for the racking, $22,480.00."),
+        ("Your invoice AR-2210", "We are ready to pay your invoice AR-2210 for $4,120.00."),
+        ("W-9", "Please send us your W-9."),
+        ("Your bill is ready", "Total due $88.10. You're enrolled in AutoPay."),
+        ("Delivery update", "Your package is on the way. Tracking number 1Z84A9. Invoice 2231."),
+        ("Your agreement renews soon", "Your agreement renews automatically on January 31, 2027. To cancel we need written notice by December 31, 2026."),
+        ("Quick question", "Did the Halvorsen payment go out yet?"),
+    ],
+)
+def test_held_mail_stays_held_whatever_kind_its_words_are_of(drop, store, bills, subject, words):
+    email = drop(subject, f"{words}\n\n{NEW_BANK}", sender="Sam Pruitt <sam@pruitt-electric-billing.xyz>")
+    assert email.category == DocumentType.PAYMENT_INSTRUCTION_CHANGE and "fraud_risk" in email.flags and str(email.folder) == "important"
+    assert tasks(email)[0].startswith("Verify payment-instruction change by phone")
+    assert not any(title.startswith(("Reply to", "Send the W-9", "Decide on", "Code and enter", "Please send all")) for title in tasks(email))
+    assert email.id not in bills()
+    assert email.id not in {item.id for item in store.list_emails(model_status="script_draft", held=False, order="queue", limit=50)}, "the model never reads it"
