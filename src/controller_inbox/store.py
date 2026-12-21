@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Iterable, Iterator
 
 from controller_inbox.models import (
+    READING_VERSION,
     ActionItem,
     ActionStatus,
     AttachmentRecord,
@@ -58,7 +59,8 @@ CREATE TABLE IF NOT EXISTS emails (
     model_status TEXT,
     source_path TEXT DEFAULT '',
     reply_to TEXT DEFAULT '',
-    threading TEXT DEFAULT ''
+    threading TEXT DEFAULT '',
+    read_version INTEGER DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS attachments (
@@ -563,8 +565,8 @@ class Store:
                     category, category_confidence, importance, importance_score,
                     importance_reasons, flags, extracted, source, conversation_id,
                     internet_message_id, writeback_status, created_at,
-                    folder, summary, model_status, reply_to, threading
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    folder, summary, model_status, reply_to, threading, read_version
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     subject=excluded.subject,
                     sender_name=excluded.sender_name,
@@ -620,6 +622,7 @@ class Store:
                     email.model_status or "script_draft",
                     email.reply_to,
                     _dumps(email.threading) if email.threading else "",
+                    READING_VERSION,  # of a new email: one filed again keeps its own (sort_again.py)
                 ),
             )
             stored = _first_readings(conn, email.id)
@@ -1424,6 +1427,59 @@ class Store:
             rows = conn.execute(sql, params).fetchall()
         return [dict(row) for row in rows]
 
+    # Sorting stored mail again (sort_again.py) ------------------------------------------------------------------
+
+    def read_before(self, version: int = READING_VERSION) -> list[str]:
+        """The emails read by an older version of the rules, the oldest first."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT id FROM emails WHERE read_version < ? AND read_version != ? ORDER BY received_at, rowid", (version, -version)
+            ).fetchall()
+        return [row["id"] for row in rows]
+
+    def read_before_count(self, version: int = READING_VERSION) -> int:
+        with self.connect() as conn:
+            return conn.execute("SELECT COUNT(*) FROM emails WHERE read_version < ?", (version,)).fetchone()[0]
+
+    def second_looks(self, version: int = READING_VERSION) -> list[str]:
+        """The emails to look at once more: another one they are judged by was read differently after them."""
+        with self.connect() as conn:
+            return [row["id"] for row in conn.execute("SELECT id FROM emails WHERE read_version = ? ORDER BY received_at, rowid", (-version,))]
+
+    def look_again(self, email_ids: Iterable[str], version: int = READING_VERSION, *, conn: sqlite3.Connection | None = None) -> None:
+        """Have those of these emails that were read again already looked at once more (``second_looks``)."""
+        with self._use(conn) as conn:
+            conn.executemany("UPDATE emails SET read_version = ? WHERE id = ? AND read_version = ?", [(-version, one, version) for one in email_ids])
+
+    def set_read_version(self, email_id: str, version: int = READING_VERSION, *, conn: sqlite3.Connection | None = None) -> None:
+        with self._use(conn) as conn:
+            conn.execute("UPDATE emails SET read_version = ? WHERE id = ?", (version, email_id))
+
+    def quiet_new_tasks(self, email_id: str, known: Iterable[str], *, conn: sqlite3.Connection | None = None) -> None:
+        """An email marked done, or put away until a day, was read again: the open tasks it hadn't before (``known``)
+        are done, or put away, with it, and open with it again. A call to make about a payment stays open."""
+        with self._use(conn) as conn:
+            row = conn.execute("SELECT COALESCE(done_at, '') AS done, COALESCE(later_until, '') AS later FROM emails WHERE id = ?", (email_id,)).fetchone()
+            if row is None or not (row["done"] or row["later"]):
+                return
+            old = set(known)
+            new = [task["id"] for task in conn.execute(
+                f"SELECT id FROM action_items WHERE email_id = ? AND status = 'open' AND COALESCE(source, '') NOT IN {_PHONE_CHECKS}", (email_id,)
+            ) if task["id"] not in old]
+            conn.executemany("UPDATE action_items SET status = ? WHERE id = ?", [("done" if row["done"] else "snoozed", task) for task in new])
+            if row["done"] and new:
+                conn.execute("UPDATE emails SET done_tasks = ? WHERE id = ?", (json.dumps(self._closed_with(conn, email_id) + new), email_id))
+
+    def said_by_user(self, *, conn: sqlite3.Connection | None = None) -> str:
+        """Changes whenever the user trusts or reports someone, gives a verdict, corrects a category or shows a value on
+        a page: what every email is judged by."""
+        with self._use(conn) as conn:
+            return repr([tuple(conn.execute(sql).fetchone()) for sql in (
+                "SELECT COUNT(*), MAX(created_at) FROM fraud_trust", "SELECT COUNT(*), MAX(created_at) FROM corrections",
+                "SELECT COUNT(*) FROM fraud_log WHERE event IN ('marked_safe', 'marked_fraud', 'trusted', 'reported', 'untrusted')",
+                "SELECT COUNT(*), MAX(created_at) FROM page_fixes",
+            )])
+
     def drop_open_tasks(self, email_id: str, *, source: str, conn: sqlite3.Connection | None = None) -> int:
         """Remove an email's open tasks of one kind (``source``); finished and snoozed ones stay."""
         with self._use(conn) as conn:
@@ -1441,6 +1497,24 @@ class Store:
                 (_invoice_key(invoice_number), exclude_email_id),
             ).fetchall()
         return [row["email_id"] for row in rows]
+
+    def invoice_numbers(self, email_ids: Iterable[str] | None = None, *, conn: sqlite3.Connection | None = None) -> list[tuple[str, str]]:
+        """The invoices these emails hold (every email's without ``email_ids``), as ``find_duplicate_invoices`` finds
+        them: (email, number)."""
+        with self._use(conn) as conn:
+            if email_ids is None:
+                rows = conn.execute(f"SELECT DISTINCT email_id, number FROM ({_EVERY_INVOICE}) WHERE COALESCE(number, '') != ''").fetchall()
+            else:
+                rows = []
+                for chunk in _chunks(list(dict.fromkeys(email_ids))):
+                    held = _INVOICES_HELD.format(emails=f"WHERE id IN ({', '.join('?' for _ in chunk)})")
+                    rows += conn.execute(f"SELECT DISTINCT email_id, number FROM ({held}) WHERE COALESCE(number, '') != ''", [*chunk, *chunk]).fetchall()
+        return [(row["email_id"], row["number"]) for row in rows]
+
+    def stored_order(self) -> dict[str, int]:
+        """The order the emails were stored in, by id."""
+        with self.connect() as conn:
+            return {row["id"]: row["rowid"] for row in conn.execute("SELECT rowid, id FROM emails")}
 
     def done_invoices(self) -> list[tuple[str, str, str]]:
         """The invoices of the emails marked done, as ``find_duplicate_invoices`` finds them, in one go: (number, its
@@ -1638,13 +1712,16 @@ class Store:
                 ON CONFLICT(email_id) DO UPDATE SET status=excluded.status, codes=excluded.codes,
                     others=excluded.others, unlisted=excluded.unlisted, signature=excluded.signature,
                     decided_at=excluded.decided_at, checked_at=excluded.checked_at
+                -- Confirmed while a suggestion was being worked out: your word stays.
+                WHERE cost_codings.status != 'confirmed' OR excluded.status = 'confirmed'
                 """,
                 (email_id, status, _dumps(codes), _dumps(others or []), _dumps(unlisted or []), signature, decided_at, _now()),
             )
 
     def delete_cost_coding(self, email_id: str) -> None:
+        """Take a suggestion away; a coding the user confirmed stays."""
         with self.connect() as conn:
-            conn.execute("DELETE FROM cost_codings WHERE email_id = ?", (email_id,))
+            conn.execute("DELETE FROM cost_codings WHERE email_id = ? AND status != 'confirmed'", (email_id,))
 
     def cost_codings(self, *, status: str | None = None, q: str | None = None, limit: int = 300, offset: int = 0) -> list[dict[str, Any]]:
         """AP invoices with their coding, newest first, joined with what the page shows of the email: up to ``limit``
@@ -3466,6 +3543,8 @@ def _migrate(conn: sqlite3.Connection) -> None:
     for name in ("later_until", "later_back"):  # put away until a day (later.py), and the day it came back
         if name not in cols:
             _add_column(conn, f"ALTER TABLE emails ADD COLUMN {name} TEXT DEFAULT ''")
+    if "read_version" not in cols:  # 0: read before versions were kept
+        _add_column(conn, "ALTER TABLE emails ADD COLUMN read_version INTEGER DEFAULT 0")
     if "reply_to" not in cols:
         _add_column(conn, "ALTER TABLE emails ADD COLUMN reply_to TEXT DEFAULT ''")
     if "threading" not in cols:
@@ -3498,6 +3577,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     for sql in (
         "CREATE INDEX IF NOT EXISTS idx_att_email ON attachments(email_id)",
         "CREATE INDEX IF NOT EXISTS idx_actions_email ON action_items(email_id)",
+        "CREATE INDEX IF NOT EXISTS idx_emails_read_version ON emails(read_version, received_at)",
         "CREATE INDEX IF NOT EXISTS idx_emails_message_id ON emails(internet_message_id, source)",
         "CREATE INDEX IF NOT EXISTS idx_emails_sender ON emails(lower(sender_email))",
         "CREATE INDEX IF NOT EXISTS idx_emails_domain ON emails(lower(substr(sender_email, instr(sender_email, '@') + 1)))",
