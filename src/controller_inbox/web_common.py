@@ -82,24 +82,6 @@ DOWNLOADABLE = {
 MAIL_FILES = {".msg", ".eml"}
 
 
-# Marks CloseDesk keeps for itself on an email: whether the model has read it is said in words beside them.
-OWN_FLAGS = {"bionic", "needs_model"}
-
-
-def flags_shown(flags: list[str]) -> list[str]:
-    """An email's flags for a page to show."""
-    return [flag for flag in flags if flag not in OWN_FLAGS]
-
-
-def reason_shown(reason: str) -> str:
-    """A reason an email was flagged for, in words that say who gave it: the store keeps "Bionic:" for the local model
-    and "Guard:" for what CloseDesk's checks changed in the model's reading."""
-    for kept, said in (("Bionic: ", "Local model: "), ("Guard: ", "CloseDesk's check of it: ")):
-        if reason.startswith(kept):
-            return said + reason[len(kept):]
-    return reason
-
-
 def original_downloads(path: Path | None) -> bool:
     """Whether an email's original downloads: a rebuilt .eml (no original), or a mail or downloadable file."""
     return path is None or path.suffix.lower() in MAIL_FILES | DOWNLOADABLE

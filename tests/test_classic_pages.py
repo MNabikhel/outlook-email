@@ -240,24 +240,6 @@ def test_a_held_email_isnt_said_to_wait_for_the_model(client, loaded):
     assert "Script draft" in re.search(r'<tr [^>]*id="mail-demo-inv-10482".*?</tr>', client.get("/folder/important").text, re.S).group(0)
 
 
-def test_what_the_model_did_is_said_in_plain_words(client, loaded):
-    email = loaded.get_email("demo-inv-10482")
-    email = replace(
-        email, model_status="bionic", summary="", flags=[*[f for f in email.flags if f != "needs_model"], "bionic"],
-        importance_reasons=["Bionic: Vendor bill.", "Guard: Kept in Important: it is due Fri Sep 25.", "Amount is high"],
-    )
-    loaded.upsert_email(email)
-    page, row = _page(client, "/inbox/demo-inv-10482"), _page(client, "/folder/important")
-    row = re.search(r'<tr [^>]*id="mail-demo-inv-10482".*?</tr>', row, re.S).group(0)
-    assert ">bionic<" not in page + row and "Bionic:" not in page + row and "Guard:" not in page + row
-    assert "Local model: Vendor bill." in page and "Local model: Vendor bill." in row and "Read by local model" in row
-    assert "CloseDesk's check of it: Kept in Important" in page and "<li>Amount is high</li>" in page
-    reasons = client.get("/api/mail/demo-inv-10482").json()["reasons"]
-    assert reasons[0] == "Local model: Vendor bill." and reasons[2] == "Amount is high"
-    # What is kept stays as it was: the next reading finds its own reasons by it.
-    assert loaded.get_email("demo-inv-10482").importance_reasons[0] == "Bionic: Vendor bill."
-
-
 def test_a_file_with_no_readable_text_can_be_opened_unless_it_is_held(client, loaded):
     _with_file(loaded, "", name="scan.png")
     link = '/inbox/demo-newsletter/files/1">Open</a>'

@@ -41,7 +41,7 @@
   {% include "_mail_tools.html" %}
   {% with back="/inbox/" ~ email.id %}{% include "_done.html" %}{% endwith %}
 
-  {% set flags = email.flags | flags_shown %}
+  {% set flags = email.flags | reject('equalto', 'needs_model') | list %}
   {% if flags %}
   <div class="flags big">
     {% for flag in flags %}
@@ -57,7 +57,7 @@
     <h3>Why this was flagged</h3>
     <ul class="plain">
       {% for reason in email.importance_reasons %}
-      <li>{{ reason | reason_shown }}</li>
+      <li>{{ reason }}</li>
       {% endfor %}
     </ul>
   </section>
