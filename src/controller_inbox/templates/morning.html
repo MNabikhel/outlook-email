@@ -9,7 +9,9 @@
   <div>
     <p class="headline">{{ payload.headline }}</p>
     <p class="today-note">
-      {% if counts.waiting_on_bionic and model.active %}
+      {% if job.state == 'running' %}
+      Work down the list meanwhile: it is brought up to date when this is done.
+      {% elif counts.waiting_on_bionic and model.active %}
       {{ counts.waiting_on_bionic }} message{{ '' if counts.waiting_on_bionic == 1 else 's' }} still waiting on the local model. Click <b>Process new mail</b> and it reads the most important first.
       {% elif counts.waiting_on_bionic %}
       Filed by the fast scripts. Start LM Studio's server and click <b>Process new mail</b> for the model's one-line summaries.
@@ -82,7 +84,7 @@
   </ol>
 </section>
 
-<h2 class="section-title">What came in since {{ payload.window.since_label }} <small>{{ payload.kpis.emails }} email{{ '' if payload.kpis.emails == 1 else 's' }}</small></h2>
+<h2 class="section-title">What came in since {{ payload.window.since_label }} <small>{{ payload.kpis.emails }} email{{ '' if payload.kpis.emails == 1 else 's' }}{% if payload.kpis.dealt_with %}, {{ payload.kpis.dealt_with }} done or put away{% endif %}</small></h2>
 {% if payload.kpis.emails == 0 and counts.emails %}
 <p class="muted older-mail">Your {{ counts.emails }} email{{ '' if counts.emails == 1 else 's' }} arrived before {{ payload.window.since_label }}, so this section is empty. Their open tasks are in the focus list, and every email is under <a href="/inbox">All mail</a>.</p>
 {% endif %}

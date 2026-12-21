@@ -483,6 +483,8 @@ class Store:
     def __init__(self, path: Path):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        # What Done took out of Later: the day each email was put away until and the day it had come back (set_done).
+        self._later_before_done: dict[str, tuple[str, str]] = {}
         self._init()
 
     def _init(self) -> None:
@@ -2154,11 +2156,17 @@ class Store:
     def set_done(self, email_id: str, done: bool) -> int:
         """Done: handled, so it leaves its folder's list (it stays in All mail and search), and its open tasks are done
         with it, or Today and Tasks would go on calling them overdue. A call to make about a payment stays open: marking
-        an email done doesn't verify it. Not done after all: the tasks closed with it are open again, and no others.
-        How many tasks that was."""
+        an email done doesn't verify it. Not done after all: the tasks closed with it are open again, and no others, and
+        an email that was put away until later is again (known until CloseDesk closes). How many tasks that was."""
         stamp = datetime.now(timezone.utc).isoformat(timespec="seconds") if done else ""
         with self.connect() as conn:
             if done:  # handled: nothing to bring back either
+                was = conn.execute(
+                    "SELECT COALESCE(later_until, '') AS until, COALESCE(later_back, '') AS back FROM emails "
+                    "WHERE id = ? AND COALESCE(done_at, '') = ''", (email_id,)
+                ).fetchone()
+                if was:
+                    self._later_before_done[email_id] = (was["until"], was["back"])
                 self._not_later(conn, [email_id], back="")
                 tasks = [row["id"] for row in conn.execute(
                     f"SELECT id FROM action_items WHERE email_id = ? AND status = 'open' AND COALESCE(source, '') NOT IN {_PHONE_CHECKS}",
@@ -2169,7 +2177,11 @@ class Store:
                 tasks = list(dict.fromkeys(self._closed_with(conn, email_id) + tasks))
                 conn.execute("UPDATE emails SET done_at = ?, done_tasks = ? WHERE id = ?", (stamp, json.dumps(tasks), email_id))
                 return len(tasks)
-            return self._not_done(conn, email_id)
+            opened = self._not_done(conn, email_id)
+        until, back = self._later_before_done.pop(email_id, ("", ""))
+        if until or back:
+            self.set_later(email_id, until, back=back)
+        return opened
 
     @staticmethod
     def _closed_with(conn: sqlite3.Connection, email_id: str) -> list[str]:
