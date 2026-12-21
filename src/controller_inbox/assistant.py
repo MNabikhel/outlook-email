@@ -3039,17 +3039,25 @@ def draft_reply(settings: Settings, email: EmailRecord, *, instructions: str = "
         if instructions.strip():
             ask += f"The reply should: {instructions.strip()[:300]}\n"
         ask += "Write the reply."
+        messages = [{"role": "system", "content": DRAFT_SYSTEM}, {"role": "user", "content": ask}]
+        status = check_model(settings)
+        finished: dict = {}
+
+        def wait_for(room: int) -> float:
+            # Nothing comes back until the whole draft is written: as long as this model needs, or the user's own wait.
+            return model_fit.background_wait(
+                store, settings, status.model, status, tokens=prompt_chars(messages) // agent.CHARS_PER_TOKEN, written=room
+            ).seconds
+
         try:
-            text = complete_text(
-                settings,
-                [{"role": "system", "content": DRAFT_SYSTEM}, {"role": "user", "content": ask}],
-                max_tokens=320,
-            )
+            text = complete_text(settings, messages, max_tokens=320, limit=wait_for, finished=finished)
             mode = "model"
+            if finished.get("reason") == "length":
+                note = "It was cut off at the end: the model ran out of room. Finish it yourself, or press Redo."
         except Exception as exc:  # any model failure falls back to the template
             why = failure_note(exc, settings).replace("Ask again", "Press Redo").replace("ask again", "press Redo")
             note = f"This is a starter template. {why}"
-        if text and ungrounded_amounts(text, email):
+        if text and ungrounded_amounts(text, email, also=instructions):
             text, mode = "", "template"
             note = "The model's draft quoted an amount that isn't in the email, so this is a starter template."
     if not text:

@@ -684,7 +684,7 @@ function newReply(id, name, left) {
         return;
       }
       text.value = data.text || before.text;
-      note.textContent = data.mode === "model" ? "Written by your local model. Check it before sending." : data.note || "";
+      note.textContent = [data.mode === "model" ? "Written by your local model. Check it before sending." : "", data.note].filter(Boolean).join(" ");
       mail = data.mailto && /^mailto:/i.test(data.mailto) ? data.mailto.split("&body=")[0] : "";
       box.classList.toggle("safety", data.mode === "safety");
       changed();
