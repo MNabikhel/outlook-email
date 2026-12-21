@@ -15,7 +15,7 @@ from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone, tzinfo
 
 from controller_inbox import documents
-from controller_inbox.actions import received_day
+from controller_inbox.actions import BANK_CHANGE_HELD, HELD_FOR, VERIFY_TITLE, held_words, received_day
 from controller_inbox.classify import QUOTE_START_RE
 from controller_inbox.clock import day_words
 from controller_inbox.fraud import attachments_locked
@@ -66,7 +66,6 @@ ACTION_CATEGORIES = {
 
 INFO_CATEGORIES = {DocumentType.NEWSLETTER, DocumentType.INTERNAL_FYI, DocumentType.MEETING}
 
-VERIFY_TITLE = "Verify payment-instruction change by phone before doing anything"
 # Script tasks that guard a payment ("call before paying", "check this isn't a double entry"): the model's
 # reading adds its own tasks but never takes these away.
 SAFEGUARD_SOURCES = {"caution_rule", "duplicate_rule"}
@@ -90,6 +89,8 @@ def script_folder(category: DocumentType, importance: Importance, flags: list[st
         return "informational"
     if category == DocumentType.WORKPAPER and "month_end" in flags:
         return "important"
+    if category == DocumentType.CONTRACT and "deadline" in flags:
+        return "important"  # it renews by itself unless you say no in time
     if category in REFERENCE_CATEGORIES or category == DocumentType.WORKPAPER:
         return "reference"
     if category in ACTION_CATEGORIES or importance in {Importance.CRITICAL, Importance.HIGH}:
@@ -99,7 +100,7 @@ def script_folder(category: DocumentType, importance: Importance, flags: list[st
 
 def script_summary(email: EmailRecord) -> str:
     if "fraud_risk" in email.flags or email.category == DocumentType.PAYMENT_INSTRUCTION_CHANGE:
-        return "Payment instructions may have changed. Confirm by phone before any payment."
+        return held_words(email.flags).summary
     if "bank_change_caution" in email.flags:
         return "Bank details may have changed. Confirm by phone with a number you already have before any payment."
     label = DOCUMENT_LABELS.get(email.category, email.category.value)
@@ -113,13 +114,15 @@ def script_summary(email: EmailRecord) -> str:
             return lead
         return f"{label}: {lead}"
     bits = [label]
-    if email.extracted.primary_invoice:
+    if email.extracted.several:
+        bits = [f"{email.extracted.several} invoices"]
+    elif email.extracted.primary_invoice:
         bits.append(email.extracted.primary_invoice)
     amount = email.extracted.primary_amount
     if amount is not None:
         bits.append(email.extracted.primary_amount_text)
-    if email.extracted.primary_due:
-        bits.append(f"due {day_words(email.extracted.primary_due)}")
+    if email.due_day:
+        bits.append(f"{'first due' if email.extracted.several else 'due'} {day_words(email.due_day)}")
     line = " · ".join(bits)
     if email.folder == "informational":
         return f"{line}. Nothing required unless you want it."
@@ -314,17 +317,20 @@ def overlay_reading(
                 + (" with the message's own date." if all(item.due_date for item in dropped) else ".")
             )
     if fraud:
-        # Only the verify-by-phone task is safe on a suspected bank change: anything else the
-        # model suggests ("call them, then update the vendor record") could act on the new details.
-        verify = [item for item in email.actions if item.title == VERIFY_TITLE] or [
-            item for item in previous_actions if item.title == VERIFY_TITLE
+        # Only the held email's own task is safe ("verify by phone", "don't buy gift cards"): anything else the
+        # model suggests ("call them, then update the vendor record") could act on what it asks for.
+        only = {held_words(email.flags).title, VERIFY_TITLE}
+        verify = [item for item in email.actions if item.title in only] or [
+            item for item in previous_actions if item.title in only
         ]
-        dropped = [item for item in email.actions if item.title != VERIFY_TITLE]
+        dropped = [item for item in email.actions if item.title not in only]
         if dropped:
             guard_notes.append(
                 f"Removed {len(dropped)} task(s): on a possible bank-detail change the only task is to verify by phone."
+                if held_words(email.flags) is BANK_CHANGE_HELD else
+                f"Removed {len(dropped)} task(s): on a held email the only task is “{held_words(email.flags).title}”."
             )
-        email.actions = verify[:1] or [_verify_action(email.id, today, now)]
+        email.actions = verify[:1] or [_verify_action(email, today, now)]
     elif email.folder != "important":
         soon = (today + timedelta(days=7)).isoformat()
         pressing = [
@@ -339,8 +345,10 @@ def overlay_reading(
                 email.importance_score = _score(Importance.MEDIUM, False)
             guard_notes.append(f"Kept in Important: “{pressing[0].title}” is due {day_words(pressing[0].due_date)}.")
     if fraud and not _warns(email.summary):
-        email.summary = FRAUD_SUMMARY
-        guard_notes.append("Replaced the model's summary with a fraud warning: it did not warn about the bank change.")
+        words = held_words(email.flags)
+        email.summary = FRAUD_SUMMARY if words is BANK_CHANGE_HELD else words.summary
+        guard_notes.append("Replaced the model's summary with a fraud warning: it did not warn about the bank change."
+                           if words is BANK_CHANGE_HELD else "Replaced the model's summary with the warning: it did not say why the email is held.")
 
     reasons = [item for item in plain_reasons(email.importance_reasons) if not item.startswith((MODEL_SAID, CHECK_SAID))]
     email.importance_reasons = [MODEL_SAID + why] + [CHECK_SAID + note for note in guard_notes] + reasons
@@ -414,7 +422,7 @@ _WARN_HOLD = re.compile(
 def _warns(summary: str) -> bool:
     """A fraud summary must say to phone and not to pay or change anything; "verify" alone is not a warning."""
     text = summary or ""
-    return text == FRAUD_SUMMARY or bool(_WARN_PHONE.search(text) and _WARN_HOLD.search(text))
+    return text in {FRAUD_SUMMARY, *(words.summary for words in HELD_FOR.values())} or bool(_WARN_PHONE.search(text) and _WARN_HOLD.search(text))
 
 
 def _haystack(email: EmailRecord) -> str:
@@ -455,7 +463,7 @@ def _number_in(raw: str, haystack: str) -> bool:
 
 
 def _known_dates(email: EmailRecord) -> set[str]:
-    dates = set(email.extracted.due_dates)
+    dates = {*email.extracted.due_dates, email.due_day or ""} - {""}
     for att in email.attachments:
         dates.update(att.extracted_fields.due_dates)
     return dates
@@ -476,10 +484,16 @@ def _same_purpose(model: ActionItem, script: ActionItem) -> bool:
     return bool(ours) and numbers <= theirs and len(ours & theirs) / len(ours | theirs) >= 0.6
 
 
+def _names_numbers(named: str, title: str) -> bool:
+    """Whether ``named`` names the invoice of the task ``title`` ("Code and enter invoice INV-7001 ($100.00)")."""
+    number = next((word for word in re.sub(r"\([^()]*\)$", "", title).split() if any(ch.isdigit() for ch in word)), "")
+    return bool(number) and re.search(rf"(?<![\w-]){re.escape(number)}(?![\w-])", named, re.I) is not None
+
+
 def _with_user_tasks(previous: list[ActionItem], model: list[ActionItem]) -> list[ActionItem]:
     """The model's tasks, with what the user did with the ones they had kept. A model task for the same purpose
     as an earlier one keeps its id and status (done stays done, snoozed stays snoozed), a snoozed or finished task
-    the model doesn't repeat is kept, and a payment safeguard ("Confirm the bank-detail change by phone before
+    the model doesn't repeat is kept, so is the task to enter one of several invoices it leaves out, and a payment safeguard ("Confirm the bank-detail change by phone before
     paying") stays at the top."""
     claimed: dict[str, ActionItem] = {}
     out: list[ActionItem] = []
@@ -489,8 +503,11 @@ def _with_user_tasks(previous: list[ActionItem], model: list[ActionItem]) -> lis
             out.append(item)
             continue
         claimed[old.id] = old
-        out.append(replace(item, id=old.id, status=old.status, created_at=old.created_at))
+        out.append(replace(item, id=old.id, status=old.status, created_at=old.created_at, bill=old.bill))
     rest = [item for item in previous if item.id not in claimed]
+    if len({item.bill for item in previous if item.bill}) > 1:  # several invoices: the ones the model names no task for
+        named = " ".join(item.title for item in out)
+        out += [item for item in rest if item.bill and item.status == ActionStatus.OPEN and not _names_numbers(named, item.title)]
     guards = [item for item in rest if item.source in SAFEGUARD_SOURCES]
     held = [item for item in rest if item.source not in SAFEGUARD_SOURCES and item.status != ActionStatus.OPEN]
     return guards + out + held
@@ -546,12 +563,13 @@ def _actions_from_model(
     return items
 
 
-def _verify_action(email_id: str, as_of: date, now: datetime) -> ActionItem:
+def _verify_action(email: EmailRecord, as_of: date, now: datetime) -> ActionItem:
+    words = held_words(email.flags)
     return ActionItem(
         id=str(uuid.uuid4()),
-        email_id=email_id,
-        title=VERIFY_TITLE,
-        detail="Do not update vendor master data or release a payment from this email. Call a known number on file.",
+        email_id=email.id,
+        title=words.title,
+        detail=words.detail,
         due_date=as_of.isoformat(),
         priority=Importance.CRITICAL,
         status=ActionStatus.OPEN,

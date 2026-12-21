@@ -28,6 +28,7 @@ from controller_inbox.classify import (
     normalize_text,
     normalize_with_spans,
     own_words,
+    pays_there,
 )
 
 if TYPE_CHECKING:
@@ -39,6 +40,8 @@ POINTS = {
     "bank_change": 50,
     "bank_change_quoted": 10,
     "bank_change_attachment": 20,
+    "bank_change_told": 10,
+    "payment_route": 15,
     "gift_cards": 35,
     "account_numbers": 12,
     "payment_request": 5,
@@ -59,6 +62,8 @@ LABELS = {
     "bank_change": "Asks to change bank or payment details",
     "bank_change_quoted": "Bank-change wording in the quoted thread, not the sender's own words",
     "bank_change_attachment": "Attachment mentions changed bank details",
+    "bank_change_told": "Says someone else's changed bank details were checked",
+    "payment_route": "Asks to be paid another way than before",
     "gift_cards": "Asks for gift cards",
     "account_numbers": "Gives account or routing numbers",
     "payment_request": "Asks for a payment or wire",
@@ -79,10 +84,13 @@ LABELS = {
 CORE = {"bank_change", "gift_cards"}
 SOFT_BANK = {"bank_change_quoted", "bank_change_attachment", "model_said_bank_change"}
 # Without one of these there is nothing to steal, so other oddities stay quiet.
-CONTEXT = CORE | SOFT_BANK | {"account_numbers", "payment_request", "lookalike_domain", "display_name_spoof", "reported"}
+# Worth a phone call before paying, from anyone and whatever the score: never enough to hold an email.
+CALL_FIRST = {"bank_change_told", "payment_route"}
+CONTEXT = CORE | SOFT_BANK | CALL_FIRST | {"account_numbers", "payment_request", "lookalike_domain", "display_name_spoof", "reported"}
 LEARNABLE = {key for key, points in POINTS.items() if points > 0 and key != "reported"}
 
-CAUTION_FLAGS = {"payment_caution", "bank_change_caution"}
+# What a check puts on an email besides the hold itself: all of it goes when the check comes out otherwise.
+CAUTION_FLAGS = {"payment_caution", "bank_change_caution", "gift_card_request", "reported_sender"}
 
 HIGH_AT = 50
 CAUTION_AT = 20
@@ -127,8 +135,14 @@ FREEMAIL = _FreeMail({
 # A warning that frames the sentence as hypothetical ("we will never…", "if you receive…"), including
 # the usual footer "we will never notify you of a change to our bank details by email".
 _NEVER_DO = r"(?:change|ask|request|send|update|contact|email|notify|inform|tell|advise|alert)"
+# "Nobody at TAZ", "none of our managers", "no executive": who will never ask, in a warning to the whole company.
+_NOBODY = (
+    r"(?:nobody|no[- ]?one|none\s+of\s+(?:us|(?:our|the|your)\s+\w+)|"
+    r"no\s+(?:manager|executive|director|officer|employee|colleague|partner|leader|supervisor|member\s+of\s+\w+))"
+)
 STRONG_NOTICE_RE = re.compile(
     r"(\bnever\s+" + _NEVER_DO + r"\b|\b(?:will\s+not|won'?t)\s+" + _NEVER_DO + r"\b|"
+    r"\b" + _NOBODY + r"\b[^.,;:!?\n]{0,50}?\b(?:will|would|should|may)\s+(?:ever\s+)?(?:" + _NEVER_DO + r"|text|message|call|need)\b|"
     # Not "if you get a chance, buy gift cards": that is a request, said politely.
     r"\bif\s+you\s+(?:receive|get(?!\s+(?:a\s+)?(?:chance|moment|minute|second|sec)\b)|are\s+contacted)\b|"
     r"\bif\s+(?:anyone|anybody|someone|somebody)\s+(?:tells?|says?|claims?|emails?|calls?|contacts?)\b|"
@@ -141,7 +155,7 @@ WEAK_NOTICE_RE = re.compile(r"(\bbeware\b|\bbe\s+(?:aware|alert|vigilant)\b|\bal
 # starts a new part even without a comma: "if you receive our next invoice please pay it to our new account"
 # asks for the change itself. Not "asked to please update", which still reports the hypothetical message.
 CLAUSE_RE = re.compile(
-    r"[,;:]|\s[-–—]+\s|\s(?=(?:but|however|although|though|yet|whereas)\b)|(?<!\bto)\s(?=(?:please|kindly)\b)", re.I
+    r"[,;:]|\s[-–—]+\s|\s(?=(?:but|however|although|though|yet|whereas|so(?!\s+that\b))\b)|(?<!\bto)\s(?=(?:please|kindly)\b)", re.I
 )
 # Words that report what a hypothetical message says ("…, claiming to be us, saying our bank details have changed").
 REPORTING_RE = re.compile(
@@ -166,6 +180,42 @@ HEARSAY_RE = re.compile(
     r"\b(?:claim(?:s|ed|ing)?|say(?:s|ing)?|said|stat(?:es|ed|ing)|purport(?:s|ed|ing)?|tell(?:s|ing)?|told|"
     r"pretend(?:s|ed|ing)?|suggest(?:s|ed|ing)?|advis(?:es|ed|ing)|notif(?:y|ies|ied|ying)|inform(?:s|ed|ing)?)"
     r"(?:\s+(?:you|us|to\s+you|to\s+us|that))*(?:\s+(?:our|the|their|its|my))?\s*$",
+    re.I,
+)
+# "Emails claiming our vendors have new bank details and asking you to pay into a different account": nobody says of
+# their own message that it claims or pretends something, so these need no word of fraud beside them.
+CLAIMED_RE = re.compile(
+    r"(?<!\bour )(?<!\bmy )\b(?:e-?mails?|messages?|letters?|calls?|callers?|texts?|requests?)\b[^.,;:!?\n]{0,60}?"
+    r"\b(?:claim(?:s|ed|ing)?|pretend(?:s|ed|ing)?|purport(?:s|ed|ing)?)\b[^.,;:!?\n]{0,100}$",
+    re.I,
+)
+# A change some vendor or employee might ask for, spoken of in general: "when a vendor asks to change their bank
+# details, who does the call back?", "a policy for vendors who want to update their bank details". The change is theirs,
+# never "ours" (``_WRITERS_CHANGE_RE``).
+_PAYEE = r"(?:vendors?|suppliers?|customers?|clients?|payees?|contractors?|employees?|staff|people|anyone|someone|somebody|anybody)"
+ANY_PAYEE_RE = re.compile(
+    r"\b(?:when|whenever|if|where|before|after|once|every\s+time|any\s+time|how|what|process|policy|procedure|rules?|steps?)\b[^.,;:!?\n]{0,60}?"
+    r"(?<!\byour )(?<!\bthis )(?<!\bthat )\b" + _PAYEE + r"\b[^.,;:!?\n]{0,50}$|"
+    r"(?<!\byour )\b" + _PAYEE + r"\s+(?:who|that|asking|wanting|requesting|wishing|trying)\b[^.,;:!?\n]{0,40}$",
+    re.I,
+)
+_WRITERS_CHANGE_RE = re.compile(r"(?:[\w-]+\s+){0,3}?(?:our|my)\b", re.I)
+# A colleague tells that the vendor was called and its new details checked: the call this app asks for, made already.
+CALLED_BACK_RE = re.compile(
+    r"\b(?:called|phoned|telephoned|rang|(?:spoke|talked|checked)\s+(?:to|with))\b[^.;:!?\n]{0,80}?"
+    r"\b(?:confirm(?:ed)?|verif(?:y|ied)|check(?:ed)?)\b[^.;:!?\n]{0,40}$",
+    re.I,
+)
+# From checks to a wire or an ACH, or onto a new payment system: as often a vendor's ordinary wish as the start of a
+# diverted payment, so it gets a phone call and no hold. The bank it goes to must be theirs: a form, a number or details.
+ROUTE_RE = re.compile(
+    r"\b(?:no\s+longer|not|stopped|cannot|can'?t|don'?t|unable\s+to)\s+(?:be\s+)?(?:accept(?:ing)?|tak(?:e|ing)|process(?:ing)?|receiv(?:e|ing))\s+"
+    r"(?:(?:any|paper|physical|more)\s+){0,2}(?:checks?|cheques?)\b(?=[\s\S]{0,300}?\b(?:our\s+(?:ach|bank|wire)|"
+    r"(?:ach|wire|bank)\s+(?:form|details|information|info|instructions)|routing|account\s+below|sort\s+code|iban)\b)|"
+    r"\b(?:please|kindly|could\s+you|can\s+you|need|want|prefer|like)\b[^.\n]{0,80}?\b(?:pay|paid|payment|send|remit|settle)\b[^.\n]{0,60}?"
+    r"\b(?:by|via|through|as|with)\s+(?:an?\s+)?(?:ach|wire|eft|bank\s+transfer|electronic\s+(?:payment|transfer)|zelle)\b[^.\n]{0,40}?"
+    r"\b(?:instead\s+of|rather\s+than|in\s+place\s+of|not)\s+(?:(?:by|with|via|an?|the|paper|mailing)\s+){0,2}(?:checks?|cheques?)\b|"
+    r"\bre-?enrol?l?\s+(?:our|us)\b",
     re.I,
 )
 # Words that make a sentence a warning about fraud, so reported claims in it are not the sender's own.
@@ -206,6 +256,34 @@ GIFT_ASK_RE = re.compile(
     r"\b(?:buy|purchase|pick\s+up|get\s+(?:me|us|some|them|a\s+few)|grab|send\s+(?:me|us)|need|scratch|codes?|card\s+numbers|pins?)\b",
     re.I,
 )
+# Store and prepaid cards that aren't called gift cards: "five Apple cards", "Amazon e-codes", "Vanilla Visa prepaid
+# cards". A company also has Visa cards of its own, so these count only where someone is to buy them and send what is
+# on them (``_buys_cards``).
+_CARD_BRAND = (
+    r"(?:itunes|apple|google\s+play|steam|amazon|visa|vanilla|mastercard|amex|american\s+express|target|walmart|ebay|best\s*buy|sephora|"
+    r"razer(?:\s+gold)?|xbox|playstation)"
+)
+CARD_RE = re.compile(
+    r"\b(?:" + _CARD_BRAND + r"\s+){1,3}(?:pre-?paid\s+)?(?:cards?|(?:e-?)?(?:gift\s+)?(?:codes?|vouchers?))\b|"
+    r"\bpre-?paid\s+(?:debit\s+)?(?:" + _CARD_BRAND + r"\s+)?cards?\b|\be-?gift\s+(?:codes?|vouchers?)\b",
+    re.I,
+)
+CARD_BUY_RE = re.compile(r"(?<!not )(?<!n't )(?<!never )\b(?:buy|purchase|grab|get\s+(?:me|us)|pick\s+up|need\s+\d+)\b", re.I)
+CARD_CODES_RE = re.compile(
+    r"\bscratch\b|\b(?:send|text|e-?mail|give|read)\b[^.\n]{0,60}?\b(?:codes?|pins?|card\s+numbers?|pictures?|photos?)\b", re.I
+)
+CARD_PRICE_RE = re.compile(r"[$£€]\s?\d[\d,.]*\s+each\b|\bat\s+[$£€]\s?\d", re.I)
+# "Pay within 24 hours by wire or by prepaid gift cards": no tax office or vendor is paid in gift cards. Not a shop's
+# "customers who pay with gift cards", or staff given them.
+CARD_PAYS_RE = re.compile(r"\b(?:pay|paid|payments?|payable|settle[ds]?)\b", re.I)
+CARD_BY_RE = re.compile(r"\b(?:by|with|via|in|using|through)\s+(?:\w+\s+){0,3}$", re.I)
+CARD_TAKEN_RE = re.compile(
+    r"\b(?:customers?|guests?|shoppers?|clients?|members?|employees?|staff|bonus(?:es)?|awards?|incentives?|accept\w*|redeem\w*|"
+    r"liabilit\w*|polic(?:y|ies)|never|not|nobody|no\s+one)\b|n't\b",
+    re.I,
+)
+# "I want to surprise the team with e-gift cards. Can you help me order them": the ask is in the next sentence.
+GIFT_THEN_BUY_RE = re.compile(r"(?<!not )(?<!n't )(?<!never )\b(?:buy|purchase|order)\s+(?:them|some)\b", re.I)
 ACCOUNT_RE = re.compile(
     r"(\b(?:routing|aba|account|acct|iban|swift|bic|sort\s+code)\b[\s#:.no]{0,12}(?:\*{2,}|[x•]{2,})?[\dA-Z][\d\- ]{5,}|"
     r"\b(?:routing|account|iban)\s+\*{4}\d{4}\b|\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b)",
@@ -267,10 +345,14 @@ class FraudCheck:
     @property
     def flags(self) -> list[str]:
         if self.level == "high":
-            return ["fraud_risk", "do_not_process"]
+            # What it is held for, when that isn't changed bank details, so the summary and the task say so
+            # (actions.held_words).
+            keys = {item.key for item in self.signals}
+            why = "reported_sender" if "reported" in keys else "gift_card_request" if "gift_cards" in keys and "bank_change" not in keys else ""
+            return ["fraud_risk", "do_not_process", *([why] if why else [])]
         if self.level == "caution":
             # "bank_change_caution" says the caution is about changed bank details, so the summary and tasks say so.
-            bank = {item.key for item in self.signals} & ({"bank_change"} | SOFT_BANK)
+            bank = {item.key for item in self.signals} & ({"bank_change"} | SOFT_BANK | CALL_FIRST)
             return ["payment_caution", "bank_change_caution"] if bank else ["payment_caution"]
         return []
 
@@ -417,32 +499,43 @@ def _is_notice(sentence: str) -> bool:
             turn = bisect_left(turns, marker_ends[warning])
             return not (turn < len(turns) and turns[turn] <= part)
 
-        return all(inside(at) or reported(at) or _spoken_of(sentence, at) for at in requests)
+        spoken_of = _spoken_test(sentence)
+        return all(inside(at) or reported(at) or spoken_of(at) for at in requests)
     # "Beware of scams" is a notice; "please be aware our bank details have changed" is not.
     requests = _requests(sentence)
     if not requests:
         return bool(WEAK_NOTICE_RE.search(sentence))
     # "Beware of emails claiming our bank details have changed" and "any notification of a change of bank
     # details must be verified by phone" speak of a change; they do not ask for one.
-    return all(_spoken_of(sentence, at) for at in requests)
+    return all(map(_spoken_test(sentence), requests))
 
 
-def _spoken_of(sentence: str, at: int) -> bool:
-    """The change asked for at ``at`` is one the sentence speaks of rather than asks for.
+def _spoken_test(sentence: str):
+    """A test for whether the change asked for at a point is one the sentence speaks of rather than asks for.
 
-    In general terms ("any notification of a change of bank details", "any change of bank details"), or, in a
-    sentence that warns of fraud ("beware", "fraudsters"), as what someone else's message claims ("fraudsters may
-    send emails claiming our bank details have changed"). Only that part of the sentence counts, so "beware, our
-    bank details have changed" still asks.
+    In general terms ("any notification of a change of bank details", "any change of bank details", "when a vendor
+    asks to change their bank details"), or as what someone else's message claims ("emails claiming our vendors have
+    new bank details"; in a sentence that warns of fraud, "fraudsters may send emails saying our bank details have
+    changed" too). Only that part of the sentence counts, so "beware, our bank details have changed" still asks.
+
+    The sentence is read once for all the changes in it, and of each part only what comes just before the change: a
+    long text with no full stop is one sentence, and stays quick.
     """
-    starts = [cut.end() for cut in CLAUSE_RE.finditer(sentence, 0, at)]
-    part = sentence[starts[-1] if starts else 0 : at]
-    if ANY_CHANGE_RE.search(part):
-        return True
-    if sentence[at : at + 6].lower() == "change" and re.search(r"\b(?:any|all|every)\s+$", part, re.I):
-        return True
-    warned = WEAK_NOTICE_RE.search(sentence) or FRAUD_WORD_RE.search(sentence)
-    return bool(warned and HEARSAY_RE.search(part))
+    parts = [cut.end() for cut in CLAUSE_RE.finditer(sentence)]
+    warned = bool(WEAK_NOTICE_RE.search(sentence) or FRAUD_WORD_RE.search(sentence))
+
+    def spoken_of(at: int) -> bool:
+        before = bisect_right(parts, at)
+        near = sentence[max(parts[before - 1] if before else 0, at - 240) : at]
+        if ANY_CHANGE_RE.search(near):
+            return True
+        if sentence[at : at + 6].lower() == "change" and re.search(r"\b(?:any|all|every)\s+$", near, re.I):
+            return True
+        if CLAIMED_RE.search(near) or (ANY_PAYEE_RE.search(near[-160:]) and not _WRITERS_CHANGE_RE.match(sentence, at)):
+            return True
+        return bool(warned and HEARSAY_RE.search(near))
+
+    return spoken_of
 
 
 def _spans_test(spans: list[tuple[int, int]]):
@@ -462,7 +555,7 @@ def _spans_test(spans: list[tuple[int, int]]):
     return inside
 
 
-def strip_notices(text: str) -> str:
+def strip_notices(text: str, read: dict[str, bool] | None = None) -> str:
     """Drop anti-fraud notices ("we will never change our bank details by email") before looking for a request.
 
     Only warnings are dropped: a sentence that asserts a change ("please be aware our banking
@@ -471,10 +564,16 @@ def strip_notices(text: str) -> str:
     A line that goes on in lower case is the same sentence, wrapped by the sender's mail program
     ("if you receive an email from anyone\\nsaying our bank details have changed, call us"), so it is
     read with the line before it. A new paragraph, or a line that starts afresh, is a part of its own.
+
+    ``read`` keeps what was found of each part, for a check that asks about the same words more than once.
     """
+    read = {} if read is None else read
     parts = re.split(r"(?<=[.!?])\s+|\n[ \t]*\n\s*|\n(?![ \t]*[a-z])", text or "")
     parts = [re.sub(r"[ \t]*\n[ \t]*", " ", part) for part in parts]
-    return " ".join(part for part in parts if not _is_notice(part))
+    for part in parts:
+        if part not in read:
+            read[part] = _is_notice(part)
+    return " ".join(part for part in parts if not read[part])
 
 
 def _gift_ask(text: str) -> re.Match[str] | None:
@@ -490,10 +589,15 @@ def _gift_asks(text: str) -> tuple[re.Match[str], ...]:
     Each sentence is read once, however many mentions it has, so a long run of them stays quick. One check reads
     the same text several times (the body, then with its files), so the last few are kept.
     """
-    mentions = list(GIFT_RE.finditer(text or ""))
+    text = text or ""
+    # A store's card called something else comes with its own ask.
+    cards = [match for match in CARD_RE.finditer(text) if _buys_cards(text, match)]
+    mentions = list(GIFT_RE.finditer(text))
     if not mentions:
-        return ()
+        return tuple(cards)
     stops = [stop.start() for stop in re.finditer(r"[.\n]", text)]
+    buying = [ask.start() for ask in GIFT_THEN_BUY_RE.finditer(text)]
+    pays, taken = bool(CARD_PAYS_RE.search(text)), bool(CARD_TAKEN_RE.search(text))
     read: dict[tuple[int, int], tuple[bool, bool]] = {}
     found = []
     for match in mentions:
@@ -510,9 +614,41 @@ def _gift_asks(text: str) -> tuple[re.Match[str], ...]:
             lead = text[max(span[0], match.start() - 60) : match.start()]
             if not GIFT_BUY_BEFORE_RE.search(lead):
                 continue
-        if asks:
+        then = bisect_left(buying, match.end())
+        if asks or (then < len(buying) and buying[then] - match.end() <= 160) or (pays and _paid_in_cards(text, span, match, taken)):
             found.append(match)
-    return tuple(found)
+    return tuple(sorted([*found, *cards], key=lambda match: match.start()))
+
+
+def _buys_cards(text: str, match: re.Match[str]) -> bool:
+    """Someone is asked to buy these cards for what is on them: a word for buying just before, and the codes, or a
+    price for each, just after."""
+    buying = CARD_BUY_RE.search(text[max(0, match.start() - 60) : match.start()])
+    if not buying:
+        return False
+    after = text[match.end() : match.end() + 250]
+    return bool(CARD_CODES_RE.search(after) or (not buying.group(0).lower().startswith("need") and CARD_PRICE_RE.search(after[:80])))
+
+
+def _paid_in_cards(text: str, span: tuple[int, int], match: re.Match[str], taken: bool = True) -> bool:
+    """The sentence asks to be paid in gift cards. ``taken``: somewhere the text says who else pays with them, or gets
+    them."""
+    before = text[max(span[0], match.start() - 200) : match.start()]
+    if not (CARD_BY_RE.search(before[-60:]) and CARD_PAYS_RE.search(before)):
+        return False
+    return not taken or not CARD_TAKEN_RE.search(before) and not CARD_TAKEN_RE.search(text[match.end() : min(span[1], match.end() + 100)])
+
+
+def told_of_a_call(text: str, match: re.Match[str]) -> bool:
+    """The change found is someone else's, and the sentence says they were called about it ("I called Olsen Freight and
+    confirmed their new bank details"), with nothing to pay and no account number."""
+    before = text[max(0, match.start() - 180) : match.start()]
+    return (
+        not re.search(r"\b(?:our|my)\b", match.group(0), re.I)
+        and not re.search(r"\b(?:our|my)\s+$", before, re.I)
+        and bool(CALLED_BACK_RE.search(before))
+        and not pays_there(text)
+    )
 
 
 def asks_for_more(text: str, other: str) -> bool:
@@ -560,12 +696,13 @@ def assess(
     # A reply's subject repeats the thread it answers, so it is left out of the sender's own words, but
     # only when the body quotes that thread. "RE:" over a body with no quote is just a subject line.
     is_reply = bool(REPLY_PREFIX_RE.match(subject or "")) and bool(QUOTE_START_RE.search(body or ""))
-    mine = strip_notices(own_words(body))
+    read: dict[str, bool] = {}
+    mine = strip_notices(own_words(body), read)
     own = mine if is_reply else f"{subject or ''}. {mine}"
-    everything = strip_notices(f"{subject or ''}\n{body or ''}")
+    everything = strip_notices(f"{subject or ''}\n{body or ''}", read)
     # The sender's words with legal-footer paragraphs kept: a request tucked into a
     # "this email is confidential" paragraph is still the sender's request.
-    mine_full = strip_notices(own_words(body, keep_disclaimers=True))
+    mine_full = strip_notices(own_words(body, keep_disclaimers=True), read)
     own_full = mine_full if is_reply else f"{subject or ''}. {mine_full}"
 
     trusted_domain = domain_matches(domain, ctx.domains) if domain else ""
@@ -583,9 +720,10 @@ def assess(
 
     def change_in(words: str) -> re.Match[str] | None:
         """The bank change the words ask for. That a new account was opened, with nothing to pay there, is only
-        news from someone the user hears from."""
+        news from someone the user hears from. That someone else's new details were checked by phone, with nothing
+        to pay, asks for nothing."""
         found = PAYMENT_CHANGE_RE.finditer(words)
-        return next((item for item in found if not (known and account_only_opened(words, item))), None)
+        return next((item for item in found if not (known and account_only_opened(words, item)) and not told_of_a_call(words, item)), None)
 
     attached_mail = False  # the change is asked for in an email attached to this one
     text = own
@@ -594,7 +732,7 @@ def assess(
         text = own_full
         match = change_in(own_full)
     if not match and stranger:
-        text = strip_notices(body or "") if is_reply else everything
+        text = strip_notices(body or "", read) if is_reply else everything
         match = change_in(text)
     if match:
         add("bank_change", evidence.quote(text, match))
@@ -613,6 +751,13 @@ def assess(
                 if said:
                     add("bank_change", evidence.quote(subject or "", said))
                 break
+        if not known and not {item.key for item in signals} & SOFT_BANK:
+            told = next((item for item in PAYMENT_CHANGE_RE.finditer(own_full) if told_of_a_call(own_full, item)), None)
+            if told:
+                add("bank_change_told", evidence.quote(own_full, told))
+        route = ROUTE_RE.search(own_full)
+        if route:
+            add("payment_route", evidence.quote(own_full, route))
     gift = _gift_ask(own) or _gift_ask(own_full)
     if gift:
         add("gift_cards", evidence.quote(gift.string, gift))
@@ -679,12 +824,14 @@ def assess(
     trust = ""
     if reported:
         add("reported", sender if verdict_for_sender == "fraud" else domain)
+    elif "reply_to_mismatch" in keys and not reply_known:
+        # No trust, of the sender or their domain, when answers go to a domain you don't hear from: a trusted From is
+        # easily forged, the Reply-To is where money goes.
+        pass
     elif verdict_for_sender == "safe":
         add("trusted_sender", sender)
         trust = "sender"
-    elif trusted_domain and ("reply_to_mismatch" not in keys or reply_known):
-        # Not when answers go to a domain you don't hear from: a trusted From is easily forged, the Reply-To is
-        # where money goes.
+    elif trusted_domain:
         add("trusted_domain", trusted_domain)
         trust = "domain"
 
@@ -713,6 +860,8 @@ def assess(
         # phone call before anyone pays.
         # Only someone you trust saying it was fake ("it was not them") keeps it quiet: anyone
         # can write "this is not phishing" above a forged thread.
+        level = "caution"
+    elif keys & CALL_FIRST:
         level = "caution"
     elif "model_said_bank_change" in keys:
         # The local model read a bank-detail change (reading.overlay_reading raised a caution for it). Its points
@@ -979,7 +1128,7 @@ def rows_as_model_reads(store: "Store", rows: list[dict], *, near: HeldNear | No
             "due": due,
             "amount": fields.primary_amount,
             "amount_label": fields.primary_amount_text,
-            "invoice": fields.primary_invoice,
+            "invoice": fields.invoice_label,
             "why": "",
             "reasons": [],
         }
@@ -994,6 +1143,7 @@ def _without_held(email: "EmailRecord", mine: str) -> "EmailRecord":
     cut down to what its own words (``mine``), subject and the files kept give."""
     from dataclasses import replace
 
+    from controller_inbox import invoices
     from controller_inbox.actions import extract_actions
     from controller_inbox.classify import normalize_text as plain
     from controller_inbox.extract import extract_fields
@@ -1033,11 +1183,14 @@ def _without_held(email: "EmailRecord", mine: str) -> "EmailRecord":
     )
     fields = replace(fields, currencies={amount: code for amount, code in stored.currencies.items()
                                          if amount in {f"{value:.2f}" for value in [*fields.amounts, *fields.as_read.get("total", [])]}})
+    # What its own invoice files come to, without the held ones.
+    fields = invoices.sum_up(fields, [(att, att.document_type) for att in email.attachments], sent)
     email = replace(email, extracted=fields)
     # A task is kept when these words give it too; one that named the quote's figures is said without them.
     given = extract_actions(
         email_id=email.id, subject=email.subject, body=mine, category=email.category, importance=email.importance,
         fields=fields, flags=email.flags, as_of=sent, received_on=sent, sender=email.sender_name or email.sender_email,
+        bills=invoices.of([(att, att.document_type) for att in email.attachments], fields, mine, sent),
     )
     by_title = {task.title.strip().lower(): task for task in given}
     dropped_days = set(stored.due_dates) - set(fields.due_dates)
@@ -1104,14 +1257,23 @@ def save_check(store: "Store", email: "EmailRecord", check: FraudCheck, *, now: 
 
 def reassess_email(store: "Store", settings: "Settings", email: "EmailRecord", *, ctx: TrustContext | None = None,
                    now: datetime | None = None, event: str = "") -> tuple["EmailRecord", FraudCheck]:
-    """Run the check again on a stored email and refile it when its fraud level changed."""
+    """Run the check again on a stored email and refile it when it is held now or no longer, or when what the check
+    says about it changed: its summary and tasks say why it is held, or what to call about."""
+    from controller_inbox.actions import held_words
     from controller_inbox.pipeline import rescore_stored
 
     ctx = ctx or trust_context(store, settings)
     check = assess_email(store, ctx, email)
-    was_high = "fraud_risk" in email.flags
+    held = check.level == "high"
     was_caution = "payment_caution" in email.flags
-    if (check.level == "high") != was_high:
+    said = CAUTION_FLAGS - {"payment_caution"}
+    kept = [flag for flag in email.flags if flag not in CAUTION_FLAGS]
+    if (
+        held != ("fraud_risk" in email.flags)
+        or said & set(email.flags) != said & set(check.flags)
+        # Marked as fraud when it was held already: it says so now.
+        or (held and email.model_status == "script_draft" and email.summary != held_words([*kept, *check.flags]).summary)
+    ):
         email = rescore_stored(store, settings, email, check, now=now)
     elif (check.level == "caution") != was_caution:
         email.flags = [flag for flag in email.flags if flag not in CAUTION_FLAGS] + check.flags
@@ -1436,7 +1598,7 @@ class _Evidence:
         if self._read is None:
             self._read = normalize_with_spans(self.text)
         normalized, starts, ends = self._read
-        hit = re.search(r"\s+".join(map(re.escape, words)), normalized)
+        hit = re.search(r"\s+".join(map(re.escape, words)), normalized, re.IGNORECASE)
         if hit is None:
             return None
         return starts[hit.start()], ends[hit.end() - 1]

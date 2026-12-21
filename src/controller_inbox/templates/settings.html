@@ -220,16 +220,23 @@
             location.reload();
           });
         }
+        var missed = 0; // looks in a row that CloseDesk didn't answer
         (function poll() {
           setTimeout(function () {
             fetch('/process/status').then(function (r) { return r.json(); }).then(function (s) {
+              missed = 0;
               if (s.state !== 'running') return ended();
               var label = document.querySelector('[data-index-label]');
               var bar = document.querySelector('.search-job progress');
               if (s.stage === 'indexing') label.textContent = 'Indexing' + (s.total ? ' · ' + s.done + ' of ' + s.total : '');
+              else label.textContent = 'Processing mail';
               if (s.total) { bar.max = s.total; bar.value = s.done; }
               poll();
-            }).catch(poll);
+            }).catch(function () {
+              missed += 1;
+              if (missed === 3) document.querySelector('[data-index-label]').textContent = "CloseDesk isn't answering. If it has closed, double-click CloseDesk to start it again.";
+              poll();
+            });
           }, 1200);
         })();
       </script>

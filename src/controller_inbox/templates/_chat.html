@@ -16,6 +16,10 @@
       <button type="button" class="icon" data-action="close-chat" aria-label="Close chat" title="Close"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
     </div>
   </header>
+  {% if chat_window and email %}
+  {# Beside a page the email is in sight; in its own window it is named, with a way to ask about all mail again. #}
+  <p class="chat-about"><span>About <a href="/inbox/{{ email.id }}">{{ email.subject or '(no subject)' }}</a></span> <button type="button" class="ghost tiny" data-action="about-all-mail">Ask about all mail</button></p>
+  {% endif %}
   <div class="chat-body">
     <div class="chat-log" aria-live="polite"></div>
     <aside class="chat-history" hidden aria-label="Past conversations">

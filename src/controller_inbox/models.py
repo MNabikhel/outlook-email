@@ -124,6 +124,10 @@ class ExtractedFields:
     payable: float | None = None
     # ``payable`` as its invoice file prints it (``pipeline._email_fields``), which counts over what the email says.
     payable_in_file: bool = False
+    # How many invoices the email brings, when it is more than one (invoices.py): ``payable`` is then their sum.
+    several: int = 0
+    # Its invoice prints figures and doesn't say which is its total, and the email doesn't either: no amount is shown.
+    amount_unsure: bool = False
     # Figures it names as something else ("Credit limit", "Previous balance", "Payment received"): never what is owed.
     not_owed: list[float] = field(default_factory=list)
     # The credit memo's own number, when that is what it is; "" for anything else.
@@ -168,19 +172,24 @@ class ExtractedFields:
 
     @property
     def primary_amount(self) -> float | None:
-        taught = self._taught("total")
+        taught = self._taught("total") if not self.several else None
         if taught is not None:
             try:
                 return float(taught)
             except ValueError:
                 pass
-        if self.payable is not None:
+        if self.payable is not None or self.amount_unsure:
             return self.payable
         return max([amount for amount in self.amounts if amount not in self.not_owed] or self.amounts, default=None)
 
     @property
     def primary_invoice(self) -> str | None:
         return self._taught("invoice_number") or (self.invoice_numbers[0] if self.invoice_numbers else None)
+
+    @property
+    def invoice_label(self) -> str:
+        """The invoice it is about, as it is shown beside the amount: its number, or "3 invoices"."""
+        return f"{self.several} invoices" if self.several else self.primary_invoice or ""
 
     @property
     def primary_due(self) -> str | None:
@@ -207,6 +216,8 @@ class ExtractedFields:
             amounts=uniq(self.amounts + other.amounts),
             payable=payable,
             payable_in_file=self.payable_in_file or other.payable_in_file,
+            several=self.several or other.several,
+            amount_unsure=payable is None and (self.amount_unsure or other.amount_unsure),
             not_owed=[
                 amount
                 for amount in uniq(self.not_owed + other.not_owed)
@@ -274,6 +285,8 @@ class ActionItem:
     status: ActionStatus = ActionStatus.OPEN
     source: str = "body"
     created_at: str = ""
+    # On the task to enter an invoice, which of the email's invoices it is for (``invoices.Invoice.key``).
+    bill: str = ""
 
 
 # How "Why it was flagged" starts a reason the local model gave, and what CloseDesk's own check of its reading changed.
@@ -325,6 +338,15 @@ class EmailRecord:
     # How the message ties to others (links.py): "in_reply_to" and "references" (Message-IDs), "conversation"
     # (Outlook's conversation, from its Thread-Index), "to" (the addresses it went to, To and Cc).
     threading: dict = field(default_factory=dict)
+
+    @property
+    def due_day(self) -> str:
+        """When it falls due: the day printed on it, else the one its invoice's terms come to, which its task to enter
+        it has (``invoices.terms_due``); "" for none. The first, when it brings several invoices."""
+        days = sorted(task.due_date for task in self.actions if task.source == "invoice" and task.due_date)
+        if self.extracted.several and days:
+            return days[0]
+        return self.extracted.primary_due or (days[0] if days else "")
 
 
 EVERYDAY_CATEGORIES = frozenset(

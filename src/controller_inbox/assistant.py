@@ -558,7 +558,7 @@ HELP_TEXT = (
     "Ask me things like *what's urgent today*, *emails from Maya*, or *invoice 10482*."
 )
 
-FRAUD_WARNING = "One of these emails asks to change payment details. Verify by phone before doing anything."
+FRAUD_WARNING = "One of these emails is held as possible payment fraud. Verify by phone before doing anything."
 
 DRAFT_SYSTEM = (
     "You write short, polite email replies for a busy professional. Plain text only, no subject line. "
@@ -1154,7 +1154,7 @@ def _said(window: asked.Due | None, limit: asked.Amount | None) -> str:
 def _due_dates(email: EmailRecord) -> list[date]:
     """The days an email falls due: the date printed on it, and its open tasks'."""
     found = []
-    for value in [email.extracted.primary_due, *(a.due_date for a in email.actions if a.status == ActionStatus.OPEN)]:
+    for value in [email.due_day, *(a.due_date for a in email.actions if a.status == ActionStatus.OPEN)]:
         try:
             found.append(date.fromisoformat(str(value)[:10]))
         except ValueError:
@@ -1434,7 +1434,7 @@ def _listed_answer(note: str, listed: Listed, sources: list[EmailRecord], number
 
 def _due_on(email: EmailRecord) -> date | None:
     """When the email falls due: the date printed on it (an invoice's due date), else its earliest open task's."""
-    dates = [email.extracted.primary_due] if email.extracted.primary_due else sorted(
+    dates = [email.due_day] if email.due_day else sorted(
         a.due_date for a in email.actions if a.status == ActionStatus.OPEN and a.due_date
     )[:1]
     try:
@@ -3064,7 +3064,7 @@ def draft_reply(settings: Settings, email: EmailRecord, *, instructions: str = "
 
 
 def template_reply(email: EmailRecord) -> str:
-    first = _first_name(email.sender_name)
+    first = _first_name(email.sender_name, email.sender_email)
     invoice = email.extracted.primary_invoice
     middle = {
         DocumentType.REPLY_NEEDED: "Thanks for your note. I'll get back to you on this by [day].",
@@ -3095,7 +3095,28 @@ def _automated(email: EmailRecord) -> bool:
 _NAME_SUFFIXES = {"inc", "llc", "ltd", "co", "corp", "gmbh", "plc", "jr", "sr"}
 
 
-def _first_name(name: str) -> str:
+# Addresses a company shares ("ar@", "billing@", "no-reply@"): the name on them is the company's.
+_SHARED_MAILBOX = re.compile(
+    r"(?:ap|ar|accounts?|accounting|accountspayable|accountsreceivable|billing|ebill\w*|bills?|invoic\w*|orders?|sales|service|support|help\w*|info|office|admin|contact|hello|"
+    r"mail|messages?|messaging|notifications?|notify|alerts?|statements?|receipts?|payments?|payroll|remit\w*|team|customer\w*|collections?|credit|no[._-]?reply|do[._-]?not[._-]?reply)"
+    r"(?:[._+-].*)?",
+    re.IGNORECASE,
+)
+
+
+def _company_address(first: str, others: list[str], address: str) -> bool:
+    """Whether an email comes from a company rather than a person: the domain starts with its first word ("Delta Fluid
+    Power" at deltafluid.com), or it is a mailbox people share. "Sam Pruitt" at pruittelectric.com is a person."""
+    box, _, domain = (address or "").lower().partition("@")
+    known = re.sub(r"[^a-z0-9]", "", domain.rpartition(".")[0])
+    if any(len(part) > 1 and part.lower() in box for part in [first, *others]):
+        return False  # "kristin@", "elena.marsh", "spruitt"
+    if len(first) > 2 and known.startswith(first.lower()):
+        return True
+    return bool(_SHARED_MAILBOX.fullmatch(box)) and not any(len(part) > 2 and part.lower() in known for part in others)
+
+
+def _first_name(name: str, address: str = "") -> str:
     token = (name or "").replace(",", " ").split()
     if not token:
         return "there"
@@ -3106,5 +3127,7 @@ def _first_name(name: str) -> str:
     if comma and len(last.split()) == 1 and after and after[0].strip(".").lower() not in _NAME_SUFFIXES:
         first = after[0]
     if not first.isalpha() or {t.lower() for t in token} & _COMPANY_WORDS or first.lower() == "the":
+        return "there"
+    if _company_address(first, [part for part in token if part != first], address):
         return "there"
     return first.capitalize()

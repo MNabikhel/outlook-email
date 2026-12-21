@@ -363,7 +363,12 @@ def test_a_damaged_database_is_put_back_on_a_yes_and_kept_aside(desk, mail, stor
     assert f"The newest copy in order is {copy.name}" in said and "CloseDesk opens now." in said
     assert served == [len(mail)] and subjects(desk.db_path) == set(mail)
     aside = [path for path in desk.data_dir.glob("closedesk-damaged-*.db")]
-    assert len(aside) == 1 and aside[0].read_bytes() == ruined and str(aside[0].resolve()) in said
+    assert len(aside) == 1 and str(aside[0].resolve()) in said
+    if ruin is damage:
+        assert aside[0].read_bytes() == ruined
+    else:  # Windows may have written what this start noted before it looked; the damaged page is there as it was
+        kept = aside[0].read_bytes()
+        assert b"\xff" * 4096 in kept and kept != copy.read_bytes()
     assert copy.is_file(), "the copy itself stays"
     assert not (backups.folder(desk) / "database-damaged.txt").exists()
     assert "Database: in order" in doctor._database(desk).text

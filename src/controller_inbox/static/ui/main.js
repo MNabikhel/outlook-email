@@ -33,7 +33,7 @@ const S = {
   filter: "all",
   query: "",
   sel: null, // selected row key
-  rows: 300, // how many of the list's rows are drawn (ROWS_DRAWN)
+  rows: 500, // how many of the list's rows are drawn (ROWS_DRAWN)
   top: 0, // where a list gone back to was scrolled, until its rows are here
   places: new Map(), // list key -> where it was left, for the browser's Back
   readAt: new Map(), // email id -> how far down it was read, for the browser's Back
@@ -495,7 +495,7 @@ function refreshHeader() {
 
 // A list sent whole (Tasks, Bills) can have thousands of rows: this many are drawn, and as many again when asked for or
 // reached with the keys. Mail comes a page at a time already.
-const ROWS_DRAWN = 300;
+const ROWS_DRAWN = 500;
 
 function drawMore() {
   S.rows += ROWS_DRAWN;

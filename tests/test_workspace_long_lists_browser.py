@@ -91,22 +91,22 @@ def test_back_shows_a_list_as_it_was_left(site, page, loaded):
 
 
 def test_a_long_task_list_is_drawn_in_parts_that_the_keys_reach(site, page, loaded):
-    _many(loaded, 200, tasks=2)
+    _many(loaded, 300, tasks=2)
     _ready(page, f"{site}/app/tasks")
     total = loaded.counts()["open_actions"]
     rows = page.locator("#list .item")
-    assert total > 400 and rows.count() == 300
+    assert total > 600 and rows.count() == 500
     assert page.locator("#list .list-count").inner_text() == str(total)
-    page.fill("#list .list-search", "199.1")
+    page.fill("#list .list-search", "299.1")
     assert rows.count() == 1, "the filter looks at all of them"
     page.fill("#list .list-search", "")
     page.evaluate("document.querySelector('#list .list-search').blur()")
-    _row(page, 298).click()
+    _row(page, 498).click()
     page.wait_for_selector(".rd-subject")
     page.keyboard.press("Escape")
     page.keyboard.press("j")
     page.keyboard.press("j")
-    assert rows.count() == total and rows.nth(300).evaluate("li => li.classList.contains('is-sel')")
+    assert rows.count() == total and rows.nth(500).evaluate("li => li.classList.contains('is-sel')")
     spent = page.evaluate(
         """() => { const t = performance.now(); for (let n = 0; n < 20; n += 1) document.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', bubbles: true })); return performance.now() - t; }"""
     )
