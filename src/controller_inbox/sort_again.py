@@ -2,7 +2,7 @@
 
 An update brings better rules, and mail already stored keeps what the old ones made of it: a payment you received is
 still a bill to pay, a thank-you still a task. When stored mail was read by an older version (``models.READING_VERSION``,
-kept with each email), Today asks once whether to sort it again, and Settings → Sync inbox has the same button.
+kept with each email), Today asks once whether to sort it again, and Settings has the same button.
 
 - Each email is read from what is stored: its text and the text of its files. No file is opened and no model asked.
 - What you did stays: done, Later, the categories you chose, your fraud verdicts, ticked tasks, bills marked done or not
@@ -39,7 +39,7 @@ log = logging.getLogger(__name__)
 
 ASKED_KEY = "sort_again_asked"  # the version Today asked about: not asked twice
 RUN_KEY = "sort_again_run"  # what a run that isn't through has done so far
-WHERE = "Settings → Sync inbox"
+WHERE = "Settings"
 # Left to the pages after each email, so they answer as quickly as before while this runs.
 REST_SHARE, REST_AT_MOST = 0.3, 0.05
 
@@ -64,12 +64,12 @@ def offer(store: Store) -> dict | None:
 
 
 def answered(store: Store) -> None:
-    """Asked once: Today doesn't ask again until a later version reads mail differently."""
+    """Not now, or it began: Today doesn't ask again until a later version reads mail differently."""
     store.set_state(ASKED_KEY, str(READING_VERSION))
 
 
 def describe(store: Store) -> dict:
-    """What Settings → Sync inbox says about it, in both interfaces."""
+    """What Settings says about it, in both interfaces."""
     left = waiting(store)
     done = _run_so_far(store).get("sorted", 0) if left else 0
     if not left:
@@ -210,6 +210,7 @@ def run(
                 raise RuntimeError(f"Your mail wasn't sorted again: a copy of it is made first, and that didn't work. {exc}") from exc
             so_far = {**so_far, "version": READING_VERSION, "copied": today}
             store.set_state(RUN_KEY, json.dumps(so_far))
+        answered(store)
         done = Changes()
         try:
             stopped = _sort(store, settings, done, progress, stop, now)

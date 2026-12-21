@@ -39,7 +39,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from controller_inbox import (
     agent, answers, appearance, backups, bills, chats, cost_codes, documents, fraud, later, links, local_llm, model_choice, model_fit, model_roles, ocr,
-    outlook_sync, semantic, services, shortcut, updates, version, vision,
+    outlook_sync, semantic, services, shortcut, sort_again, updates, version, vision,
 )
 from controller_inbox.assistant import answer_stream, draft_reply
 from controller_inbox.cli import DEMO_NOW, export_actions_csv, files_read_said, load_sample
@@ -302,9 +302,13 @@ class ProcessJob:
                 "stopping": self._stop.is_set(),
                 # How long the step being done has taken: a summary can keep the same line up for many minutes.
                 "step_seconds": max(0, int(self.clock() - self._since)) if running else 0,
-                # Stop would hang up on the model now (the pages offer it then, as they do while scans are read).
-                "can_stop": running and handle is not None and not handle.done,
+                # Stop would hang up on the model now (the pages offer it then, as they do while scans are read), or
+                # stops sorting the mail again after the email it is at.
+                "can_stop": running and ((handle is not None and not handle.done) or (self._sorting() and not self._stop.is_set())),
             }
+
+    def _sorting(self) -> bool:
+        return (self.about or {}).get("kind") == "sort" and self.stage != "digest"
 
     def close(self, *, stopping_automatic: bool = False) -> bool:
         """No job starts after this (CloseDesk stops to update). False, and nothing closed, while one is running;
@@ -496,8 +500,17 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             page="home",
             heading="Today",
             payload=payload,
+            sort_offer=services.sort_offer(store, job.snapshot()),
             model_tip=model_choice.recommendation(settings, store),
         )
+
+    @app.post("/sort-again")
+    def sort_mail_again(answer: str = Form("")):
+        try:
+            notice = services.answer_sorting(store, settings, job, answer)
+        except services.Invalid as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        return RedirectResponse(f"/?notice={notice}", status_code=303)
 
     def more_link(request: Request, emails: list, total: int, limit: int) -> dict:
         """What the page says when a long list stops short, and the link that shows another 200, from the last row shown
@@ -1343,6 +1356,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             wait_problem=wait_problem["said"] if request.query_params.get("notice") == "model-wait-refused" else "",
             step_back_said=step_back_said["said"] if request.query_params.get("notice") in ("step-back", "step-back-refused") else "",
             shortcut=shortcut.offer(),
+            sort_again=sort_again.describe(store),
             backup=backups.describe(store, settings),
             shortcut_said=shortcut_said if request.query_params.get("notice") == "shortcut" else None,
             vision_setup=vision_setup(model),

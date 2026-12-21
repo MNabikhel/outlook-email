@@ -31,7 +31,7 @@ from starlette.concurrency import run_in_threadpool
 
 from controller_inbox import (
     agent, appearance, backups, bills, calendar_events, cost_codes, documents, fixes, fraud, later, link_judge, links, local_llm, model_choice, model_fit, model_roles, ocr, outlook_desktop, outlook_sync, page_details, page_view,
-    semantic, services, shortcut, table_lookup, updates, version, vision,
+    semantic, services, shortcut, sort_again, table_lookup, updates, version, vision,
 )
 from controller_inbox.local_llm import check_model
 from controller_inbox.models import DOCUMENT_LABELS, FOLDER_LABELS, IMPORTANCE_LABELS, ActionStatus, EmailRecord
@@ -78,6 +78,8 @@ STAGES = {
     "summarizing": "Summarizing attachments",
     "vision": "Reading scans with the vision model",
     "indexing": "Indexing for search",
+    "copying": "Making a copy of your mail first",
+    "sorting": "Sorting your mail again",
     "linking": "Looking for related mail",
     "digest": "Writing the digest",
 }
@@ -300,6 +302,8 @@ def register_workspace(
         # A model that fits this computer better than the one answering, offered once on Today.
         tip = model_choice.recommendation(settings, store, model)
         update = updates.status(store, settings)
+        # Whether to sort the mail an older version read again, asked once after an update.
+        sorting = services.sort_offer(store, snapshot)
         return {
             **services.today_fields(board_date(sample), sample=sample),
             "finance": active_profile(settings, store) == "finance",
@@ -313,6 +317,7 @@ def register_workspace(
             },
             "models": model_roles.models_in_use(settings, status=model),
             "model_tip": tip,
+            "sort_again": sorting,
             "job": {**snapshot, "stage_label": STAGES.get(snapshot["stage"], snapshot["stage"])},
             # This copy's version, and whether a newer one is ready (the top bar's "Update ready").
             "closedesk": {key: update[key] for key in ("label", "newer", "message")},
@@ -331,7 +336,7 @@ def register_workspace(
             "appearance": appearance.current(store),
             # Changes whenever a count or what is in a list does, so the page knows when its lists are out of date.
             "version": hashlib.sha256(
-                json.dumps([counts, coding, store.marker(), last_run, snapshot["finished_at"], tip and [tip["current"], tip["suggested"]]], sort_keys=True).encode()
+                json.dumps([counts, coding, store.marker(), last_run, snapshot["finished_at"], tip and [tip["current"], tip["suggested"]], sorting], sort_keys=True).encode()
             ).hexdigest()[:12],
         }
 
@@ -1213,6 +1218,15 @@ def register_workspace(
         started = services.start_processing(store, settings, job) == "processing"
         return {"ok": True, "started": started, "job": job.snapshot()}
 
+    @api.post("/sort-again")
+    async def sort_mail_again(request: Request):
+        """Today's question whether to sort the mail an older version read again ({answer: "yes" or "no"}), and
+        Settings' button for it ("yes")."""
+        data = await json_body(request)
+        with service_errors():
+            notice = services.answer_sorting(store, settings, job, str(data.get("answer") or ""))
+        return {"ok": True, "started": notice == "sorting", "message": NOTICES[notice], "job": job.snapshot()}
+
     @api.post("/process/stop")
     def process_stop():
         """A vision read stops before its next page; a file's summary or a related-mail question is hung up on."""
@@ -1300,6 +1314,7 @@ def register_workspace(
                 "can_load": not (counts["emails"] and store.real_mail_count()),
             },
             "job": {**snapshot, "stage_label": STAGES.get(snapshot["stage"], snapshot["stage"])},
+            "sort_again": sort_again.describe(store),
             "backups": backups.describe(store, settings),
             "about": {
                 "version": version.label(), "python": platform.python_version(), "folder": str(version.ROOT),

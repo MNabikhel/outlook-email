@@ -94,6 +94,22 @@ function modelTip(tip, actions) {
   );
 }
 
+/* After an update: mail an older version read can be sorted again. Asked once; either answer puts it away. */
+function sortOffer(offer, actions) {
+  if (!offer || !actions || !actions.sortAgain) return null;
+  return h(
+    "div",
+    { class: "sort-offer", role: "status" },
+    h("p", null, offer.message, " ", h("span", { class: "muted" }, offer.detail)),
+    h(
+      "div",
+      { class: "model-tip-actions" },
+      h("button", { type: "button", class: "btn btn-sm", onclick: (event) => actions.sortAgain("yes", event.currentTarget) }, "Sort again"),
+      h("button", { type: "button", class: "btn btn-sm btn-quiet", onclick: (event) => actions.sortAgain("no", event.currentTarget) }, "Not now")
+    )
+  );
+}
+
 export function todayView(data, meta, actions) {
   if (!meta.counts.emails && actions) return getStarted(meta, actions);
   const k = data.kpis;
@@ -145,10 +161,11 @@ export function todayView(data, meta, actions) {
   );
 }
 
-/** The top of Today: a model that would fit better, the payment warnings and today's meetings. A phone, which
+/** The top of Today: whether to sort the mail again after an update, a model that would fit better, the payment warnings and today's meetings. A phone, which
     shows the list on its own, shows these above it (main.js). */
 export function todayBrief(data, meta, actions) {
   return [
+    sortOffer(meta && meta.sort_again, actions),
     modelTip(meta && meta.model_tip, actions),
     data.alerts && data.alerts.length
       ? h(

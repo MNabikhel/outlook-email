@@ -423,7 +423,7 @@ def test_stopped_and_started_again_it_goes_on(store, settings, drop, monkeypatch
     monkeypatch.setattr(backups, "fresh", lambda *args: copied.append(True) or real(*args))
     first = sort(store, settings, on_progress=lambda stage, n, total, note: stage == "sorting" and done.append((n, total)), should_stop=lambda: len(done) == 2)
     assert first["stopped"] and first["left"] == 3
-    assert first["message"] == "Stopped. 2 emails sorted again so far, 3 still to go: go on in Settings → Sync inbox."
+    assert first["message"] == "Stopped. 2 emails sorted again so far, 3 still to go: go on in Settings."
     assert [store.get_email(one.id).category == DocumentType.AP_INVOICE for one in emails] == [False, False, True, True, True]
     assert sort_again.describe(store) == {
         "left": 3, "sorted": 2, "message": "2 emails sorted again so far, 3 still to go.", "button": "Go on sorting",
@@ -434,6 +434,22 @@ def test_stopped_and_started_again_it_goes_on(store, settings, drop, monkeypatch
     assert not second["stopped"] and second["message"] == "5 emails sorted again. 5 changed folder, 5 tasks went."  # of both runs
     assert len(copied) == 1  # the copy is of the mail before any of it was sorted
     assert store.get_state(sort_again.RUN_KEY) == ""
+
+
+def test_an_email_looked_at_twice_is_counted_once(store, settings, drop):
+    """The first email's bill is misread, so the second is looked at once more after it: two emails, never three."""
+    receipt = as_a_bill(store, drop("Payment received", RECEIPT, day=16))
+    invoice = drop("Invoice 5521", "Please find invoice 5521 for $310.00, due January 14, 2027.", day=10)
+    third = drop("Invoice 7710", INVOICE, day=17)
+    aged(store)
+    seen = []
+    first = sort(store, settings, on_progress=lambda stage, n, total, note: stage == "sorting" and seen.append(n), should_stop=lambda: len(seen) == 2)
+    assert store.second_looks() == [invoice.id] and store.read_before() == [third.id]
+    assert (first["sorted"], first["left"]) == (2, 1)
+    store.set_read_version(third.id)
+    assert sort_again.waiting(store) == 1  # the second look alone is still work
+    assert sort(store, settings)["left"] == 0 and not store.second_looks()
+    assert store.get_email(receipt.id).category != DocumentType.AP_INVOICE
 
 
 def test_an_email_that_cannot_be_read_is_left_and_said(store, settings, drop, monkeypatch):
@@ -548,3 +564,148 @@ def test_a_run_is_remembered_per_version(store, settings, drop):
     store.set_state(sort_again.RUN_KEY, json.dumps({"version": READING_VERSION - 1, "copied": "2026-12-18", "sorted": 40}))
     assert sort_again.describe(store)["sorted"] == 0
     assert sort(store, settings)["sorted"] == 1
+
+
+# --- On the pages ---------------------------------------------------------------------------------------------------
+
+PAGE = {"X-CloseDesk": "1"}
+ORIGIN = {"origin": "http://testserver"}
+
+
+@pytest.fixture
+def app(store, settings, drop):
+    """The app on a mailbox an older version made: a receipt filed as a bill."""
+    from fastapi.testclient import TestClient
+
+    from controller_inbox.web import create_app
+
+    email = as_a_bill(store, drop("Payment received", RECEIPT))
+    client = TestClient(create_app(settings, store))
+    client.email = email
+    return client
+
+
+def finished(client, kind="sort"):
+    """The run's end, waited for."""
+    import time
+
+    for _ in range(400):
+        job = client.get("/process/status").json()
+        if job["state"] in ("done", "error"):
+            assert job["about"] == {"kind": kind}
+            return job
+        time.sleep(0.05)
+    raise AssertionError("still running")
+
+
+def test_today_asks_and_sorts_in_the_workspace(app, store):
+    state = app.get("/api/state", headers=PAGE).json()
+    assert state["sort_again"]["message"] == "CloseDesk reads mail better now. Sort the email you have again?"
+    reply = app.post("/api/sort-again", json={"answer": "yes"}, headers=PAGE).json()
+    assert reply["started"] and reply["message"].startswith("Sorting your mail again")
+    job = finished(app)
+    assert job["result"]["message"] == "1 email sorted again. 1 changed folder, 1 task went."
+    after = app.get("/api/state", headers=PAGE).json()
+    assert after["sort_again"] is None and after["version"] != state["version"]
+    assert store.get_email(app.email.id).category != DocumentType.AP_INVOICE
+
+
+def test_not_now_is_not_asked_again_and_settings_keeps_the_button(app, store):
+    version = app.get("/api/state", headers=PAGE).json()["version"]
+    reply = app.post("/api/sort-again", json={"answer": "no"}, headers=PAGE).json()
+    assert not reply["started"] and "Settings" in reply["message"]
+    state = app.get("/api/state", headers=PAGE).json()
+    assert state["sort_again"] is None and state["version"] != version  # the page draws Today again without it
+    offered = app.get("/api/settings", headers=PAGE).json()["sort_again"]
+    assert (offered["left"], offered["button"]) == (1, "Sort my mail again")
+    assert store.get_email(app.email.id) == app.email
+    assert 'id="sort-offer"' not in app.get("/").text and "Sort my mail again</button>" in app.get("/settings").text
+
+
+def test_today_asks_and_sorts_in_the_classic_view(app, store):
+    page = app.get("/").text
+    box = page.split('id="sort-offer"')[1].split("</div>")[0]
+    assert "CloseDesk reads mail better now." in box and "Sort again</button>" in box and "Not now</button>" in box
+    reply = app.post("/sort-again", data={"answer": "yes"}, headers=ORIGIN, follow_redirects=False)
+    assert reply.status_code == 303 and reply.headers["location"] == "/?notice=sorting"
+    finished(app)
+    page = app.get("/").text
+    assert 'id="sort-offer"' not in page and "1 email sorted again. 1 changed folder, 1 task went." in page
+    assert "Your mail was all read by this version." in app.get("/settings").text
+
+
+def test_not_now_in_the_classic_view(app):
+    reply = app.post("/sort-again", data={"answer": "no", "next": "/"}, headers=ORIGIN, follow_redirects=False)
+    assert reply.headers["location"] == "/?notice=sort-later"
+    assert 'id="sort-offer"' not in app.get("/").text
+
+
+def test_an_answer_that_is_neither_is_refused(app, store):
+    assert app.post("/api/sort-again", json={}, headers=PAGE).status_code == 400
+    assert app.get("/api/state", headers=PAGE).json()["sort_again"]
+
+
+def test_the_end_links_to_fraud_check_when_some_are_held(app, store, drop):
+    email = drop("New bank details", SCAM)
+    email.flags, email.category, email.actions = [], DocumentType.OTHER, []
+    store.upsert_email(email)
+    aged(store)
+    app.post("/sort-again", data={"answer": "yes"}, headers=ORIGIN)
+    assert finished(app)["result"]["held"] == 1
+    box = app.get("/").text.split('class="job done"')[1].split("</section>")[0]
+    assert "1 is now held as possible payment fraud" in box and 'href="/fraud"' in box
+
+
+def test_stop_and_go_on_from_settings(app, store, drop, monkeypatch):
+    """The bar offers Stop while mail is sorted; Settings goes on from there."""
+    import threading
+
+    as_a_bill(store, drop("Payment received again", RECEIPT.replace("5521", "5599"), day=18))
+    reading, go = threading.Event(), threading.Event()
+    real = sort_again.read_again
+
+    def slow(*args, **kwargs):
+        reading.set()
+        assert go.wait(20)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(sort_again, "read_again", slow)
+    app.post("/api/sort-again", json={"answer": "yes"}, headers=PAGE)
+    assert reading.wait(20)
+    job = app.get("/api/state", headers=PAGE).json()["job"]
+    assert job["can_stop"] and job["stage_label"] == "Sorting your mail again" and (job["done"], job["total"]) == (1, 2)
+    assert app.get("/").text.split('class="job-stop"')[1].split(">")[0].strip() == ""  # shown, not hidden
+    # Asked for twice: one run.
+    assert not app.post("/api/sort-again", json={"answer": "yes"}, headers=PAGE).json()["started"]
+    said = app.post("/api/process/stop", headers=PAGE).json()
+    assert said["stopping"] and "goes on" in said["message"] and not app.get("/process/status").json()["can_stop"]
+    go.set()
+    result = finished(app)["result"]
+    assert result["stopped"] and result["left"] == 1
+    offered = app.get("/api/settings", headers=PAGE).json()["sort_again"]
+    assert offered["button"] == "Go on sorting" and "1 email sorted again so far, 1 still to go." in offered["message"]
+    app.post("/api/sort-again", json={"answer": "yes"}, headers=PAGE)
+    assert finished(app)["result"]["message"].startswith("2 emails sorted again.")
+
+
+def test_a_run_that_could_not_copy_is_said_and_asked_again(app, store, monkeypatch):
+    monkeypatch.setattr(backups, "_copy", lambda *_args, **_kwargs: (_ for _ in ()).throw(OSError(28, "No space left on device")))
+    app.post("/api/sort-again", json={"answer": "yes"}, headers=PAGE)
+    job = finished(app)
+    assert job["state"] == "error" and job["error"].startswith("Your mail wasn't sorted again")
+    assert "Sorting stopped." in app.get("/").text
+    assert app.get("/api/state", headers=PAGE).json()["sort_again"]  # nothing was done, so it asks again
+    assert store.get_email(app.email.id) == app.email
+
+
+def test_nothing_to_sort_starts_nothing(app, store):
+    app.post("/api/sort-again", json={"answer": "yes"}, headers=PAGE)
+    finished(app)
+    reply = app.post("/api/sort-again", json={"answer": "yes"}, headers=PAGE).json()
+    assert not reply["started"] and reply["message"] == "Your mail was all read by this version."
+
+
+def test_the_sample_is_not_asked_about_on_the_pages(client, loaded):
+    aged(loaded)
+    assert client.get("/api/state", headers=PAGE).json()["sort_again"] is None
+    assert 'id="sort-offer"' not in client.get("/").text and "Sort my mail again" not in client.get("/settings").text
