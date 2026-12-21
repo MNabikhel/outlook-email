@@ -1464,7 +1464,7 @@ function pageView(data, ctx) {
               onclick: () => reveal(field.region),
             },
             h("span", { class: "pv-field-label" }, field.label),
-            h("span", { class: "pv-field-value" }, h("i", { class: `pv-dot ${shade}`, "aria-label": said || null, role: said ? "img" : null }), h("span", { class: "pv-field-text", title: field.value }, field.value))
+            h("span", { class: "pv-field-value" }, h("i", { class: `pv-dot ${shade}`, "aria-label": said || null, role: said ? "img" : null }), h("span", { class: "pv-field-text", title: field.value }, field.value), field.taught ? h("span", { class: "chip chip-ok taught-chip", title: "You showed this on the page." }, "taught") : null)
           );
         })
       )

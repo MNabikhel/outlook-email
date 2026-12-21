@@ -139,6 +139,25 @@ def test_without_a_printed_code_the_description_decides(settings, store):
     assert [item["code"] for item in coding["others"]] == ["1100.6110.100"]
 
 
+def test_the_reason_for_a_code_shows_whole_words(settings, store):
+    # They are compared without their endings ("papyru", "suppli"); the page showed them that way.
+    _write_codes(settings, [("Papyrus and stationery supplies", "1100.6120.100")])
+    store.upsert_email(_invoice("p", text="Papyrus sheets, stationery\nOffice supply order"))
+    cost_codes.refresh(store, settings)
+    [code] = store.cost_coding("p")["codes"]
+    assert code["evidence"] == "Matched: Papyrus, stationery, supplies"
+
+
+def test_a_reason_saved_with_cut_words_is_worked_out_again(settings, store, monkeypatch):
+    _write_codes(settings, CODES)
+    store.upsert_email(_invoice("e", text="Staples\nPrinter paper, toner and other office supplies"))
+    monkeypatch.setattr(cost_codes, "SUGGESTIONS", 1)
+    cost_codes.refresh(store, settings)
+    monkeypatch.undo()
+    assert cost_codes.refresh(store, settings) == 1
+    assert cost_codes.refresh(store, settings) == 0
+
+
 def test_a_confirmed_code_follows_the_sender_and_is_never_overwritten(settings, store):
     _write_codes(settings, CODES)
     store.upsert_email(_invoice("f1", text="Monthly licence renewal"))

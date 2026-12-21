@@ -25,7 +25,7 @@ import re
 import statistics
 from typing import Iterable
 
-from controller_inbox import table_lookup, tables, vision
+from controller_inbox import table_lookup, tables, teach, vision
 from controller_inbox.page_view import _plain
 
 # Room around a table's cells when it is outlined, as a fraction of the page.
@@ -734,6 +734,26 @@ def key_details(found: list[dict], source: str, model_text: str | None, extracte
         if region is not None and value:
             out.append({"label": name, "value": value, "region": region})
     return out
+
+
+# Which of the key details a field taught on the page (teach.py) is.
+_TAUGHT = {
+    "invoice_number": "Invoice no.", "invoice_date": "Invoice date", "due_date": "Due date", "po_number": "PO number",
+    "vendor": "Vendor", "total": "Total due",
+}
+
+
+def with_taught(details: list[dict], found: list[dict], taught: list[dict]) -> list[dict]:
+    """The page's key details with the fields the user showed on it (``taught``: their fixes, the latest last) in
+    place of what was found there, each pointing at the box it was shown in."""
+    rows = {row["label"]: row for row in details}
+    for fix in taught:
+        label = _TAUGHT.get(fix["now"])
+        if label:
+            shares = [(teach._overlap_share(region, fix), index) for index, region in enumerate(found)]
+            share, region = max(shares, default=(0.0, None))
+            rows[label] = {"label": label, "value": fix["was"], "region": region if share > 0 else None, "taught": True}
+    return [rows[name] for name, _patterns, _kind in DETAILS if name in rows]
 
 
 def _us_date(iso: str) -> str:

@@ -367,6 +367,15 @@ def _words(text: str) -> set[str]:
     return {_stem(word) for word in re.findall(r"[a-z0-9]{3,}", text.lower()) if word not in _STOP}
 
 
+def _as_written(description: str, stems: set[str]) -> list[str]:
+    """The description's own words that matched, as the workbook writes them ("Papyrus", not the "papyru" they were
+    compared by)."""
+    first: dict[str, str] = {}
+    for word in re.findall(r"[A-Za-z0-9]{3,}", description):
+        first.setdefault(_stem(word.lower()), word)
+    return [word for stem, word in first.items() if stem in stems]
+
+
 def _stem(word: str) -> str:
     if len(word) > 4 and word.endswith("ies"):
         return word[:-3] + "y"
@@ -389,7 +398,7 @@ def by_description(email: EmailRecord, book: Codebook, *, limit: int = 3) -> lis
         share = len(hits) / len(wanted)
         enough = share >= 0.6 if len(wanted) > 1 else bool(hits) and len(next(iter(hits))) >= 4
         if enough:
-            ranked.append((share, len(hits), sum(map(len, hits)), code, sorted(hits)))
+            ranked.append((share, len(hits), sum(map(len, hits)), code, _as_written(code.description, hits)))
     ranked.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
     return [
         {
@@ -444,9 +453,13 @@ def choices(book: Codebook, coding: dict | None) -> list[dict]:
 # Keeping the store up to date ---------------------------------------------------------------
 
 
+# Goes up when a suggestion or its reason comes out differently: one saved before is worked out again.
+SUGGESTIONS = 2
+
+
 def _stamp(book: Codebook, email: EmailRecord) -> str:
     text = "\n".join(text for _where, text in _sources(email))
-    return hashlib.sha256(f"{book.signature}\n{email.sender_email}\n{text}".encode()).hexdigest()[:16]
+    return hashlib.sha256(f"{SUGGESTIONS}\n{book.signature}\n{email.sender_email}\n{text}".encode()).hexdigest()[:16]
 
 
 # Invoices read together by ``refresh``.
