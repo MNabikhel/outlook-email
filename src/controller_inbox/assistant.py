@@ -1288,7 +1288,7 @@ def _bills_listed(store: Store, settings: Settings, window: asked.Due | None, li
     then = [bill for bill in rows if window is None or (bill["due"] and window.holds(date.fromisoformat(bill["due"])))]
     fit = [bill for bill in then if compared(bill) and (limit is None or limit.holds(bill["amount"]))]
     not_compared = [bill for bill in then if not compared(bill) and bill["counted"]]
-    found = Listed(window, limit, [], bills=_copies_once(sorted(fit, key=lambda bill: bill["due"] or "9999")), not_compared=not_compared)
+    found = Listed(window, limit, [], bills=_copies_once(sorted(fit, key=lambda bill: (not bills.is_owed(bill), bill["due"] or "9999"))), not_compared=not_compared)
     if limit is not None:
         found.held = sum(1 for bill in board["held"] if limit.compares(bill["currency"]) and limit.holds(bill["amount"])) if not terms else 0
         # An invoice in a wire request, say, has no line in Bills to pay: the question asked for it all the same.
@@ -1352,18 +1352,26 @@ def _bills_answer(note: str, listed: Listed, sources: list[EmailRecord], numbers
     up to."""
     from controller_inbox import bills
 
-    rows, said = listed.bills or [], listed.said
+    said = listed.said
+    # Told apart as the page does: what it adds up, then the copies, what says nothing is due, and the long past due.
+    rows = [bill for bill in listed.bills or [] if bills.is_owed(bill)]
+    rest = [bill for bill in listed.bills or [] if not bills.is_owed(bill)]
     if rows:
         lines = [f"{note} {'This bill is' if len(rows) == 1 else f'These {len(rows)} bills are'} {said}:"]
         lines += [_bill_line(bill, numbers) for bill in rows[:MAX_DUE]]
         if len(rows) > MAX_DUE:
             lines.append(f"The first {MAX_DUE} are listed: Bills to pay, in the left menu, has them all.")
-        owed = [bill for bill in rows if bill["group"] != "old"]
-        if len(rows) > 1 and (totals := bills.totals(owed)):
-            old = "" if len(owed) == len(rows) else f", not counting what was due more than {bills.OLD_DAYS} days ago"
-            lines.append(f"They add up to {' and '.join(totals)}{old}.")
+        if len(rows) > 1 and (totals := bills.totals(rows)):
+            lines.append(f"They add up to {' and '.join(totals)}.")
     else:
         lines = [f"{note} No bill is {said}."]
+    if rest:
+        room = max(MAX_UNCOMPARED, MAX_DUE - len(rows))
+        lines.append("Not counted, as in Bills to pay:")
+        long_ago = f"due more than {bills.OLD_DAYS} days ago, most likely paid already"
+        lines += [_bill_line(bill, numbers, long_ago if bill["group"] == "old" and bill["counted"] else "") for bill in rest[:room]]
+        if (more := len(rest) - room) > 0:
+            lines.append(f"- and {more} more")
     if listed.not_compared:
         lines.append("Not compared with that amount:")
         lines += [_bill_line(bill, numbers, "no amount could be read" if bill["amount"] is None else "in another currency") for bill in listed.not_compared[:MAX_UNCOMPARED]]

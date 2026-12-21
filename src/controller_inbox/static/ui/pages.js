@@ -280,7 +280,8 @@ function billWeeks(data, show) {
   );
 }
 
-const billsTotal = (data) => (data.count ? `${data.totals.join(" + ") || "No amounts read"} in ${plural(data.count - data.uncounted, "bill")}` : "No bills to pay.");
+const billsTotal = (data) =>
+  !data.count ? "No bills to pay." : data.count === data.uncounted ? "Nothing here is added up: each bill says why." : `${data.totals.join(" + ") || "No amounts read"} in ${plural(data.count - data.uncounted, "bill")}`;
 
 /** What the total leaves out, and the bills as a spreadsheet. */
 function billsNotes(data) {

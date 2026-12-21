@@ -105,7 +105,7 @@
       <li class="muted">Nothing new here.</li>
       {% endfor %}
     </ul>
-    {% if rows | length > 6 %}<a class="more" href="{{ href }}">See all {{ rows | length }}</a>{% endif %}
+    {% if rows | length > 6 %}<a class="more" href="{{ href }}">See all in {{ {'important': 'Important', 'informational': 'Informational', 'reference': 'Reference'}[folder] }} ({{ counts[folder] }})</a>{% endif %}
   </article>
   {% endfor %}
 </section>
