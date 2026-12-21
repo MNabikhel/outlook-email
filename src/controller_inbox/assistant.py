@@ -15,6 +15,8 @@ conversation, and "Ask about this meeting" lists the mail about that meeting.
 
 from __future__ import annotations
 
+import contextlib
+import functools
 import json
 import logging
 import re
@@ -43,6 +45,7 @@ from controller_inbox.local_llm import (
     Thought,
     ToolsUnsupported,
     WasThinking,
+    ask_again_if_silent,
     chat_with_tools,
     chat_load_size,
     check_model,
@@ -1806,6 +1809,29 @@ def _meeting_answer(note: str, question: str, sources: list[EmailRecord], meetin
     return "\n".join(lines)
 
 
+def warned_when_cited(stream):
+    """Gives the warning about held mail (``FRAUD_WARNING``) when the answer comes to name it: ``sources`` says which of
+    its numbers are held ("held", not passed on), and a ``warning`` event goes before the words with such a number."""
+
+    @functools.wraps(stream)
+    def warned(*args, **kwargs) -> Iterator[dict[str, Any]]:
+        held: set[int] = set()
+        said = ""
+        with contextlib.closing(stream(*args, **kwargs)) as events:
+            for event in events:
+                held = event.pop("held", held)
+                if held and event["type"] in ("delta", "revise"):
+                    # A number can come in pieces ("[", "3", "]"): looked for with the end of what came before.
+                    said = said[-40:] + str(event.get("text") or "")
+                    if held & chats.cited(said):
+                        held = set()
+                        yield {"type": "warning", "text": FRAUD_WARNING}
+                yield event
+
+    return warned
+
+
+@warned_when_cited
 def answer_stream(
     store: Store,
     settings: Settings,
@@ -1893,11 +1919,19 @@ def answer_stream(
         yield {"type": "delta", "text": HELP_TEXT}
         yield {"type": "done"}
         return
+    ask_again_if_silent(settings)
     use_model = llm_active(settings)
     shown = [as_model_reads(store, email) for email in sources] if use_model else sources
     event: dict[str, Any] = {"type": "sources", "sources": source_cards(shown, settings), "mode": "model" if use_model else "lookup"}
-    if any(is_fraud(email) for email in sources) or searched.get("held"):
+    # Held mail the question itself is about (its words found it, it is open, or on the focus list the model answers
+    # from): said above the answer. Among the rest of what was looked at, only once the answer names it
+    # (``warned_when_cited``).
+    asked_for = found | {email_id} | ({row.get("email_id") for row in focus} if about_today and use_model else set())
+    held_here = {number: email.id for number, email in enumerate(sources, start=1) if is_fraud(email)}
+    if searched.get("held") or asked_for & set(held_here.values()):
         event["warning"] = FRAUD_WARNING
+    elif held_here:
+        event["held"] = set(held_here)
     current = next((email for email in sources if email.id == email_id), None)
     if current is not None and asks_about_locked_files(current, question):
         event["mode"] = "lookup"
@@ -1942,7 +1976,7 @@ def answer_stream(
     # How long the model answering may take, worked out for it or set by the user (model_fit): every call waits that.
     wait = model_fit.chat_wait(store, settings)
     ws.wait = wait.seconds
-    ws.call["model"] = wait.model
+    ws.call.update(model=wait.model, waits=model_fit.minutes_said(wait.seconds))
     # A model LM Studio unloaded while idle is loaded again by the first call: that load isn't timed as reading, and
     # the first call's line says it loads rather than give an estimate of the reading alone. Asked of LM Studio now,
     # not from the last few seconds' check: a question just after LM Studio loaded the model (or unloaded it) would
@@ -2454,7 +2488,7 @@ def _wait_again(store: Store, settings: Settings, ws: agent.Workspace, state: di
     context takes a longer prompt, and the wait was worked out from the one it had)."""
     wait = model_fit.chat_wait(store, settings)
     ws.wait, state["wait"] = wait.seconds, wait
-    ws.call["model"] = wait.model
+    ws.call.update(model=wait.model, waits=model_fit.minutes_said(wait.seconds))
 
 
 def _waited(wait: model_fit.Wait, settings: Settings, exc: Exception) -> float:
@@ -2499,7 +2533,8 @@ def _reading_text(ws: agent.Workspace, about_files: bool) -> str:
 
 def _reading_progress(store: Store | None, call: dict, *, written: int = 0) -> dict[str, Any]:
     """The chat's line while the model reads the prompt: what it reads and, once this model's speed has been
-    measured here, about how long that takes (the page fills a bar on it, and says when it takes longer). A call that
+    measured here, about how long that takes (the page fills a bar on it, and says when it takes longer), and how long
+    CloseDesk waits for the model ("waits"), for the page to say when it goes silent. A call that
     isn't streamed (``written``: the most it may write, thinking included) says nothing more until the reply is
     written too, so its estimate is for both."""
     tokens = int(call.get("tokens") or 0)
@@ -2507,7 +2542,7 @@ def _reading_progress(store: Store | None, call: dict, *, written: int = 0) -> d
     reading = call.get("reading") or "Reading"
     if call.pop("loading", False):  # the first call loads the model, for as long as LM Studio takes: no estimate
         text = f"Loading the model in LM Studio, then {reading[:1].lower()}{reading[1:]}"
-        return {"type": "progress", "state": "reading", "text": text, "tokens": tokens, "seconds": None, "about": ""}
+        return {"type": "progress", "state": "reading", "text": text, "tokens": tokens, "seconds": None, "about": "", "waits": call.get("waits", "")}
     if written:
         seconds = model_fit.estimate_call(store, model, tokens=tokens, written=written)
     else:
@@ -2517,7 +2552,7 @@ def _reading_progress(store: Store | None, call: dict, *, written: int = 0) -> d
     return {
         "type": "progress", "state": "reading", "text": reading, "tokens": tokens,
         # The words never promise less than 5 seconds: neither does the time after which it is said to take longer.
-        "seconds": max(5.0, round(seconds, 1)) if seconds else None, "about": model_fit.about(seconds),
+        "seconds": max(5.0, round(seconds, 1)) if seconds else None, "about": model_fit.about(seconds), "waits": call.get("waits", ""),
     }
 
 
@@ -2996,6 +3031,7 @@ def draft_reply(settings: Settings, email: EmailRecord, *, instructions: str = "
     note = ""
     text = ""
     mode = "template"
+    ask_again_if_silent(settings)
     if llm_active(settings):
         body = re.sub(r"\n{3,}", "\n\n", email.body_text or "").strip()[:2500]
         ask = f"Email from {email.sender_name or email.sender_email}\nSubject: {email.subject}\n\n{body}\n\n"

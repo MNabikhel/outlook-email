@@ -38,6 +38,8 @@ class AnswerLog:
             self.data["mode"] = event.get("mode", "")
             if event.get("warning"):
                 self.data["warning"] = event["warning"]
+        elif kind == "warning":
+            self.data["warning"] = event.get("text", "")
         elif kind in {"step", "note"}:
             self.data[kind + "s"].append(event.get("text", ""))
         elif kind == "delta":

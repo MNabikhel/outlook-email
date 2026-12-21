@@ -174,6 +174,8 @@ def _read_waiting(
     model_choice.record_speed(store, reader.model, reader.stats.typical_seconds, reader.stats.read)
     if reader.stats.stopped_reason:
         result["note"] = f"Stopped reading: {reader.stats.stopped_reason.rstrip('.')}."
+        if reader.stats.last_error:  # what the model or its server said, for the log only
+            log.warning("The reading stopped: %s", reader.stats.last_error)
         if reader.stats.too_slow:
             status = check_model(settings)
             current = status.instances.get(reader.model, (reader.model, 0))[0]
@@ -492,9 +494,9 @@ def _log(summary: dict, *, store: Store) -> str:
         f"- Already filed earlier (skipped): {summary['already_read']}",
         f"- Files that could not be read (moved to inbox/failed): {len(summary['failed_files'])}",
         f"- Outlook messages pulled: {summary['graph_synced']}",
-        f"- Read by Bionic this run: {summary['read_by_bionic']}"
+        f"- Read by the local model this run: {summary['read_by_bionic']}"
         + (f" (about {summary['avg_seconds']}s each)" if summary["avg_seconds"] else ""),
-        f"- Still waiting on Bionic: {summary['waiting_on_bionic']}",
+        f"- Still waiting for the local model: {summary['waiting_on_bionic']}",
         f"- Attachments summarized for Ask CloseDesk: {summary.get('files_summarized', 0)}",
         f"- Scanned pages read with the vision model: {summary.get('pages_seen', 0)}",
         f"- Emails and file sections added to search by meaning: {summary.get('indexed_for_search', 0)}",
@@ -517,10 +519,9 @@ def _log(summary: dict, *, store: Store) -> str:
             lines.append(summary["model_note"])
     else:
         lines += [
-            "Bionic was off. Every message is a script draft in a folder, with text, amounts, and dates already pulled.",
+            "The local model was off. Every message is a script draft in a folder, with text, amounts, and dates already pulled.",
             summary["model_note"] or "",
             "Start the LM Studio server with a model loaded, and run this again.",
-            "Or open the closedesk-inbox skill in Bionic Studio and let the agent call the tools.",
         ]
     lines += ["", "## Still waiting"]
     waiting = waiting_for_reading(store, 30)
@@ -531,7 +532,7 @@ def _log(summary: dict, *, store: Store) -> str:
         lines.append("- None. The queue is clear.")
     lines += ["", "## Important"]
     for email in store.list_emails(folder="important", order="score", limit=20):
-        mark = "Bionic" if email.model_status == "bionic" else email.model_status
+        mark = {"bionic": "read by the local model", "corrected": "corrected by you"}.get(email.model_status, "script draft")
         lines.append(f"- [{mark}] {email.subject} — {email.summary}")
     lines.append("")
     return "\n".join(lines)

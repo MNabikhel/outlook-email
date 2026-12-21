@@ -203,6 +203,11 @@ def _turn_cites_locked_mail(store: Store, turn: dict[str, Any]) -> bool:
     return False
 
 
+def cited(text: str) -> set[int]:
+    """The numbers of the emails ``text`` cites: "[1]", "[2, 3]"."""
+    return {int(n) for group in re.findall(r"\[(\d+(?:\s*,\s*\d+)*)\]", text) for n in group.split(",")}
+
+
 def last_cited(turns: list[dict[str, Any]]) -> list[str]:
     """The ids of the emails this conversation's last answer was about, as it numbered them: the ones it cites, else,
     from a model that cited none for a question about some mail, the first few it was given (none that is held). An
@@ -214,12 +219,11 @@ def last_cited(turns: list[dict[str, Any]]) -> list[str]:
         cards = {card.get("n"): card for card in turn.get("sources") or [] if isinstance(card, dict)}
         if turn["role"] != "assistant" or not cards:
             continue
-        numbers = sorted({int(n) for group in re.findall(r"\[(\d+(?:\s*,\s*\d+)*)\]", turn["text"]) for n in group.split(",")})
-        cited = [cards[n] for n in numbers if n in cards]
-        if not cited and turn.get("mode") != "lookup" and index and keywords(turns[index - 1]["text"]):
-            cited = [card for _n, card in sorted(cards.items()) if not card.get("fraud")][:3]
-        if cited:
-            return [str(card.get("id") or "") for card in cited if not card.get("chat") and not card.get("calendar")]
+        named = [cards[n] for n in sorted(cited(turn["text"])) if n in cards]
+        if not named and turn.get("mode") != "lookup" and index and keywords(turns[index - 1]["text"]):
+            named = [card for _n, card in sorted(cards.items()) if not card.get("fraud")][:3]
+        if named:
+            return [str(card.get("id") or "") for card in named if not card.get("chat") and not card.get("calendar")]
     return []
 
 

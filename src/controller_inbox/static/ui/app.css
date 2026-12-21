@@ -1324,7 +1324,8 @@ a.kpi:hover { border-color: var(--border-strong); text-decoration: none; }
 .msg-thinking.live .think-text { max-height: 4.6em; overflow: hidden; }
 .msg-progress { display: flex; flex-direction: column; gap: 6px; color: var(--muted); font-size: 12.5px; }
 .msg-progress .progress-text { color: var(--text-2); }
-.msg-progress .progress-late { color: var(--warn); }
+.msg-waiting { margin: 6px 0 0; font-size: 12.5px; color: var(--warn); }
+.msg-elsewhere { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .progress-bar { position: relative; display: block; height: 4px; border-radius: 2px; background: var(--border); overflow: hidden; }
 .progress-bar i { display: block; height: 100%; width: 0; background: var(--accent); animation: progress-fill linear forwards; }
 .progress-bar.busy i { width: 30%; animation: progress-busy 1.6s ease-in-out infinite; }

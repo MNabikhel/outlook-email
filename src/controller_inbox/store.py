@@ -22,6 +22,7 @@ from controller_inbox.models import (
     EmailRecord,
     ExtractedFields,
     Importance,
+    plain_reasons,
 )
 
 # Python 3.12 deprecated sqlite3's built-in datetime adapter; this is the same format it wrote.
@@ -3147,8 +3148,9 @@ def _email_from_rows(
         category_confidence=row["category_confidence"] or 0,
         importance=Importance(row["importance"]),
         importance_score=row["importance_score"] or 0,
-        importance_reasons=_loads(row["importance_reasons"], []),
-        flags=_loads(row["flags"], []),
+        importance_reasons=plain_reasons(_loads(row["importance_reasons"], [])),
+        # An older CloseDesk also tagged what the model read, beside "Read by local model".
+        flags=[flag for flag in _loads(row["flags"], []) if flag != "bionic"],
         extracted=ExtractedFields.from_dict(_loads(row["extracted"], {})),
         source=row["source"] or "graph",
         conversation_id=row["conversation_id"] or "",

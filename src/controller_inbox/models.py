@@ -276,6 +276,21 @@ class ActionItem:
     created_at: str = ""
 
 
+# How "Why it was flagged" starts a reason the local model gave, and what CloseDesk's own check of its reading changed.
+MODEL_SAID = "Local model: "
+CHECK_SAID = "Checked: "
+# As these were written before: mail read then shows today's words (``plain_reasons``).
+_SAID_BEFORE = {"Bionic: ": MODEL_SAID, "Guard: ": CHECK_SAID}
+
+
+def plain_reasons(reasons: list[str]) -> list[str]:
+    """``reasons`` with today's words in place of the ones mail read by an older CloseDesk was saved with."""
+    return [
+        next((now + reason[len(before):] for before, now in _SAID_BEFORE.items() if reason.startswith(before)), reason)
+        for reason in reasons
+    ]
+
+
 @dataclass
 class EmailRecord:
     id: str
