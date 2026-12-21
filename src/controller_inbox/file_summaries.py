@@ -26,6 +26,8 @@ from controller_inbox.local_llm import (
     check_model,
     complete_text,
     context_length,
+    hung_up,
+    ran_out_of_memory,
     reply_budget,
 )
 from controller_inbox.models import AttachmentRecord
@@ -114,8 +116,9 @@ def summarize_files(
     next run, and the run's summaries stop there: the next long file would only run out the same way. That is added
     to ``notes``. The file is set aside (``model_fit.call_ran_out``): the next run summarizes the others first, and
     tries it after them only when it would wait longer than it had (twice as long, up to 30 minutes, or a longer
-    wait set in Settings), so it never holds up the rest. When the server is down (no connection, a 5xx error), or
-    the run's Stop hung up on the model (``local_llm.stoppable``), the run's summaries stop too and nothing is saved.
+    wait set in Settings), so it never holds up the rest. When the server is down (no connection, a 5xx error), which
+    ``notes`` says too, or the run's Stop hung up on the model (``local_llm.stoppable``), the run's summaries stop and
+    nothing is saved.
     ``on_progress`` is told each file as it starts, and again with how long the model may take on it.
     """
     written = 0
@@ -150,8 +153,9 @@ def summarize_files(
             # Remembered like an empty summary: this file mustn't be first in line, and fail, every night.
             summary = ""
         except httpx.HTTPStatusError as exc:
-            if exc.response.status_code >= 500:
-                break  # the server is down or still loading: tomorrow night
+            if exc.response.status_code >= 500:  # the server is down or still loading: tomorrow night
+                _left(notes, exc, len(queue) - index + 1)
+                break
             summary = ""
         except (httpx.ReadTimeout, httpx.WriteTimeout, httpx.PoolTimeout) as exc:
             # Not saved: the file is tried again after the others, once the model can wait longer for it.
@@ -163,13 +167,23 @@ def summarize_files(
                 if notes is not None:
                     notes.append(note)
             break
-        except httpx.HTTPError:
+        except httpx.HTTPError as exc:
+            _left(notes, exc, len(queue) - index + 1)
             break
         store.save_file_summary(att.id, summary_key(att), summary, model=model, at=datetime.now(timezone.utc).isoformat())
         if att.id in aside:
             model_fit.done_with(store, model, att.id)
         written += bool(summary)
     return written
+
+
+def _left(notes: list[str] | None, exc: httpx.HTTPError, files: int) -> None:
+    """Adds to ``notes`` that ``files`` files are left without a summary, and why. Not when the user pressed Stop."""
+    if notes is None or hung_up():
+        return
+    why = "The local model ran out of memory" if ran_out_of_memory(exc) else "LM Studio stopped answering"
+    left = "1 file wasn't summarized; the next run does it" if files == 1 else f"{files} files weren't summarized; the next run does them"
+    notes.append(f"{why}, so {left}.")
 
 
 def _in_turn(

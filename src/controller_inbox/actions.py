@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import re
 import uuid
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timezone, tzinfo
+from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
 from controller_inbox import mail_words
@@ -17,6 +18,9 @@ from controller_inbox.models import (
     ExtractedFields,
     Importance,
 )
+
+if TYPE_CHECKING:
+    from controller_inbox.invoices import Invoice
 
 
 ACTION_RE = re.compile(
@@ -37,6 +41,60 @@ _FOR_YOUR = re.compile(r"\bfor\s+your\s+(?:approval|review)\b|\baction\s+require
 
 # A sentence about moving the money, which on an email with changed bank details waits for the phone call.
 PAYING_RE = re.compile(r"\b(?:wire|pay(?:ment|ing)?|process|remit\w*|transfer|ach|account|bank(?:ing)?)\b", re.IGNORECASE)
+
+# The same, and handing the bill on to be entered: what a colleague asks about an email that is held waits for its check.
+HANDING_ON_RE = re.compile(
+    PAYING_RE.pattern + r"|\b(?:code|enter|book|post|approve|release|schedule|check|cheque|vendor\s+(?:file|master|record))\b", re.IGNORECASE
+)
+
+
+@dataclass(frozen=True)
+class HeldWords:
+    """What a held email says about itself: its one task, its summary, and its reason ("" keeps the classifier's)."""
+
+    title: str
+    detail: str
+    summary: str
+    reason: str = ""
+
+
+VERIFY_TITLE = "Verify payment-instruction change by phone before doing anything"
+BANK_CHANGE_HELD = HeldWords(
+    VERIFY_TITLE,
+    "Do not update vendor master data or release a payment from this email. Call a known number on file.",
+    "Payment instructions may have changed. Confirm by phone before any payment.",
+)
+# By the flag that says what else an email is held for (``fraud.FraudCheck.flags``, and the user's own verdict).
+HELD_FOR = {
+    "fraud_confirmed": HeldWords(
+        "Don't pay or reply: you marked this email as fraud",
+        "If something was paid already, call your bank right away. To reach the sender's company, call a number you already have.",
+        "You marked this email as fraud. Don't pay or reply; call the company on a number you already have.",
+        "You marked this email as fraud",
+    ),
+    "reported_sender": HeldWords(
+        "Don't pay or reply: you reported this sender as fraud",
+        "All mail from this sender is held. If this one is right after all, call a number you already have, then mark it Not fraud.",
+        "You reported this sender as fraud. Don't pay or reply without a call to a number you already have.",
+        "You reported this sender as fraud: their mail is held",
+    ),
+    "gift_card_request": HeldWords(
+        "Don't buy gift cards or send codes: call the person first",
+        "Asking for gift cards by email is a common fraud. Call the person on a number you already have, not one from this email.",
+        "Asks for gift cards. Don't buy any or send codes; call the person on a number you already have.",
+        "Asks for gift cards: possible fraud, call the person first",
+    ),
+}
+
+
+def held_words(flags: list[str]) -> HeldWords:
+    """The words of a held email, by what holds it: your own verdict, a sender you reported, gift cards, else changed
+    bank details. One you corrected to a payment-instruction change is about those."""
+    for flag, words in HELD_FOR.items():
+        if flag in flags and not (flag == "fraud_confirmed" and "user_trained" in flags):
+            return words
+    return BANK_CHANGE_HELD
+
 
 # "Please process.", "Kindly pay the attached invoice": on a bill, the task to enter it says as much, with its number.
 BARE_ASK_RE = re.compile(
@@ -63,6 +121,7 @@ def extract_actions(
     fields: ExtractedFields,
     flags: list[str],
     as_of: date,
+    bills: list[Invoice] | None = None,
     now: datetime | None = None,
     sender: str = "",
     has_invite: bool = False,
@@ -80,13 +139,16 @@ def extract_actions(
     ``as_of`` is today: task priorities and "due today" are measured from it. Relative dates in
     the text ("by Friday", "tomorrow") are read from ``received_on``, the day the message arrived
     (``as_of`` when not given).
+
+    ``bills`` are the invoices it brings (``invoices.of``): each gets a task to enter it, with its own number, amount
+    and day due.
     """
     now = now or datetime.now(timezone.utc).replace(tzinfo=None)
     created = now.replace(microsecond=0).isoformat()
     items: list[ActionItem] = []
     seen: set[str] = set()
 
-    def add(title: str, detail: str, due: str | None, priority: Importance, source: str) -> None:
+    def add(title: str, detail: str, due: str | None, priority: Importance, source: str, bill: str = "") -> None:
         key = title.strip().lower()
         if not key or key in seen:
             return
@@ -102,18 +164,14 @@ def extract_actions(
                 status=ActionStatus.OPEN,
                 source=source,
                 created_at=created,
+                bill=bill,
             )
         )
 
     held = "fraud_risk" in flags or category == DocumentType.PAYMENT_INSTRUCTION_CHANGE
     if held:
-        add(
-            "Verify payment-instruction change by phone before doing anything",
-            "Do not update vendor master data or release a payment from this email. Call a known number on file.",
-            as_of.isoformat(),
-            Importance.CRITICAL,
-            "fraud_rule",
-        )
+        words = held_words(flags)
+        add(words.title, words.detail, as_of.isoformat(), Importance.CRITICAL, "fraud_rule")
     elif "bank_change_caution" in flags:
         # Cleared as not fraud, or from someone you trust: no block, but changed bank details still get a call,
         # first, and as urgent as the email.
@@ -163,10 +221,13 @@ def extract_actions(
     if category == DocumentType.AP_INVOICE and entered_elsewhere:
         pass
     elif category == DocumentType.AP_INVOICE:
-        title = _named("Code and enter", "invoice", invoice, subject)
-        if amount is not None:
-            title += f" ({amount_txt})"
-        add(title, f"Vendor invoice ready for AP. Due {day_words(due) or 'unspecified'}.", due, _due_priority(due, as_of, importance), "invoice")
+        for bill in bills or [None]:
+            number, figure, day, note, key = (bill.number, bill.amount_text, bill.due, bill.due_note, bill.key) if bill else (invoice, fields.primary_amount_text, due, "", "")
+            title = _named("Code and enter", "invoice", number, bill.file_name if bill and len(bills) > 1 else subject)
+            if figure:
+                title += f" ({figure})"
+            said = f"{day_words(day) or 'unspecified'}{f' ({note})' if note else ''}"
+            add(title, f"Vendor invoice ready for AP. Due {said}.", day or None, _due_priority(day, as_of, importance), "invoice", key)
     elif category == DocumentType.CREDIT_MEMO:
         add(
             _named("Enter", "credit memo", fields.credit_number or (f"for invoice {invoice}" if invoice else None), subject),
@@ -211,9 +272,11 @@ def extract_actions(
         add(f"File the tax return: {subject}", "The email says when it is due.", due or _plus_days(as_of, 5), Importance.CRITICAL, "tax")
     elif category == DocumentType.TAX_DOCUMENT:
         add("Review tax notice / filing and calendar the deadline", subject, due or _plus_days(as_of, 5), Importance.CRITICAL, "tax")
+    elif category == DocumentType.WIRE_ACH_REQUEST and amount is None and "bank_change_caution" in flags:
+        pass  # no payment is named, only new details: the phone call above is all there is to do
     elif category == DocumentType.WIRE_ACH_REQUEST:
         add(
-            f"Approve or reject outgoing payment {amount_txt}",
+            f"Approve or reject outgoing payment {amount_txt}" if amount is not None else "Approve or reject the outgoing payment",
             subject,
             due or as_of.isoformat(),
             Importance.HIGH,
@@ -297,6 +360,11 @@ def keep_task_status(fresh: list[ActionItem], stored: list[ActionItem]) -> list[
         old = held.pop(item.title.strip().lower(), None)
         if old is not None:
             pairs[n] = old
+    for n, item in enumerate(fresh):  # one of several invoices, whose amount is read differently now
+        if n not in pairs and item.bill:
+            old = next((key for key, old in held.items() if old.bill == item.bill or (not old.bill and _unpriced(key) == _unpriced(item.title))), None)
+            if old is not None:
+                pairs[n] = held.pop(old)
     for n, item in enumerate(fresh):
         if n in pairs:
             continue
@@ -308,6 +376,11 @@ def keep_task_status(fresh: list[ActionItem], stored: list[ActionItem]) -> list[
         for n, item in enumerate(fresh)
     ]
     return kept + [item for item in held.values() if item.status != ActionStatus.OPEN]
+
+
+def _unpriced(title: str) -> str:
+    """A task's title without the amount it ends with."""
+    return re.sub(r"\s*\([^()]*\)$", "", title.strip().lower())
 
 
 def _named(verb: str, noun: str, number: str | None, subject: str) -> str:

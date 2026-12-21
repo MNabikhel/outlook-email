@@ -9,7 +9,7 @@ import html
 import pytest
 from fastapi.testclient import TestClient
 
-from controller_inbox import agent, assistant, overnight
+from controller_inbox import agent, assistant, documents, overnight
 from controller_inbox.fraud import attachments_locked, record_fraud_verdict
 from helpers import PAGE
 
@@ -283,8 +283,9 @@ def test_the_classic_pages_dont_show_its_files_text(store, settings, mail):
 
     scam = mail["Updated remittance details"]
     assert attachments_locked(store.get_email(scam.id))
-    said = " ".join(store.get_email(scam.id).attachments[0].extracted_text.split()[:6])
-    assert said
+    # Its words as a card shows them, without the label its page was read with.
+    said = " ".join(documents.opening(store.get_email(scam.id).attachments[0].extracted_text, 400).split()[:4])
+    assert said and "[page" not in said
     client = TestClient(create_app(settings, store), headers=PAGE)
     for path in (f"/inbox/{scam.id}", f"/inbox/{scam.id}/preview", "/attachments"):
         page = html.unescape(client.get(path).text)
@@ -415,7 +416,7 @@ def test_reporting_a_sender_locks_an_email_marked_not_fraud_before(store, settin
     assert set(opens.values()) == {False}, opens
     email = store.get_email(first)
     assert "fraud_cleared" not in email.flags and store.fraud_check(first)["level"] == "high"
-    assert [task.title for task in email.actions] == ["Verify payment-instruction change by phone before doing anything"]
+    assert [task.title for task in email.actions] == ["Don't pay or reply: you reported this sender as fraud"]
 
 
 def test_not_fraud_after_reporting_the_sender_lets_that_one_email_go(store, settings, model):

@@ -111,7 +111,7 @@ def _a_set_up_folder(tmp_path) -> Path:
     (folder / "pyproject.toml").write_text('[project]\nname = "controller-inbox"\ndependencies = []\n', encoding="utf-8")
     (folder / "src" / "controller_inbox").mkdir(parents=True)
     (folder / "src" / "controller_inbox" / "__init__.py").write_text("", encoding="utf-8")
-    (folder / "src" / "controller_inbox" / "__main__.py").write_text("print('ran', __file__)\n", encoding="utf-8")
+    (folder / "src" / "controller_inbox" / "__main__.py").write_text("print('ran', ascii(__file__))\n", encoding="utf-8")
     subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(folder / ".venv")], check=True)
     site = subprocess.run(
         [str(_python_in(folder)), "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"], capture_output=True, text=True, check=True

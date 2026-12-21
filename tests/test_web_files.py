@@ -47,7 +47,7 @@ def test_file_page_shows_every_section_and_finds_words(client, mail):
     assert "C4 (Q4): =SUM(C2:C3)" in page.text
 
     memo = client.get(f"/inbox/{budget.id}/files/{_n(budget, 'Offsite memo.docx')}", params={"q": "venue deposit"})
-    assert "mention “venue deposit”" in memo.text
+    assert "“venue deposit” is in this file, marked below." in memo.text
     assert 'file-part hit' in memo.text
     assert client.get(f"/inbox/{budget.id}/files/9").status_code == 404
 

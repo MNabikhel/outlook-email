@@ -40,7 +40,8 @@ from controller_inbox.clock import day_words, effective_timezone, format_when, o
 from controller_inbox.config import PROFILES
 from controller_inbox.services import Invalid, Missing
 from controller_inbox.web_common import (
-    DOWNLOADABLE, EMPTY, NOTICES, attachment_or_404, json_body, nearest_step, original_downloads, require_page, same_origin, why_unreadable,
+    DOWNLOADABLE, EMPTY, NOTICES, attachment_or_404, json_body, nearest_step, original_downloads, reason_shown, require_page, same_origin,
+    why_unreadable,
 )
 from controller_inbox import sheet_preview, teach  # noqa: E402 - the Preview tab and teaching a field
 from controller_inbox.store import QUICK_FILTERS  # noqa: E402
@@ -128,14 +129,27 @@ def short_when(value: str, tz, today: date) -> str:
     return f"{local.strftime('%b')} {local.day}, {local.year}"
 
 
-def due_label(due: str, today: date) -> str:
-    """``Due today``, ``Due tomorrow``, ``Due Fri Sep 25``, ``Overdue · Mon Sep 21``."""
+def written_at(value: str, tz) -> str:
+    """When a digest was written: ``Written at 21:54`` today, ``Written Dec 20 at 21:54`` before."""
+    local = _local(value, tz)
+    if local is None:
+        return ""
+    now = datetime.now(tz)
+    day = "" if local.date() == now.date() else f" {short_when(value, tz, now.date())}"
+    return f"Written{day} at {local:%H:%M}"
+
+
+def due_label(due: str, today: date, *, done: bool = False) -> str:
+    """``Due today``, ``Due tomorrow``, ``Due Fri Sep 25``, ``Overdue · Mon Sep 21``; ``Was due Mon Sep 21`` for a
+    task that is done, which nothing is late for any more."""
     if not due:
         return ""
     try:
         when = date.fromisoformat(due)
     except ValueError:
         return f"Due {due}"
+    if done:
+        return f"Was due {day_words(due, today)}"
     days = (when - today).days
     if days == 0:
         return "Due today"
@@ -519,7 +533,7 @@ def register_workspace(
             if not card["locked"]:
                 text = att.extracted_text or ""
                 item.update(
-                    clip=unreadable or text[:CLIP_CHARS],
+                    clip=unreadable or documents.opening(text, CLIP_CHARS),
                     tables=len(table_lookup.tables_in(text)) if text.strip() and not broken else 0,
                     download=bool(card["downloadable"]),
                     view=suffix in agent.VIEWABLE and kept and unreadable != EMPTY,
@@ -546,7 +560,7 @@ def register_workspace(
             "sender_name": email.sender_name,
             "reply_to": email.reply_to,
             "body": email.body_text or "",
-            "reasons": [reason for reason in email.importance_reasons if reason],
+            "reasons": [reason_shown(reason) for reason in email.importance_reasons if reason],
             "fields": {
                 "invoices": fields.invoice_numbers,
                 "pos": fields.po_numbers,
@@ -569,7 +583,7 @@ def register_workspace(
                     "title": action.title,
                     "detail": action.detail,
                     "due": action.due_date or "",
-                    "due_label": due_label(action.due_date or "", today),
+                    "due_label": due_label(action.due_date or "", today, done=action.status == ActionStatus.DONE),
                     "overdue": bool(action.due_date and action.due_date < today.isoformat() and action.status == ActionStatus.OPEN),
                     "priority": action.priority.value,
                     "priority_label": IMPORTANCE_LABELS.get(action.priority, action.priority.value),
@@ -706,6 +720,7 @@ def register_workspace(
                 "unreadable": unreadable,
             },
             "parts": [{"label": part.label, "text": part.text} for part in documents.split_parts(text)] if text.strip() else [],
+            "in_part": documents.read_in_part(text),
             "tables": [table_json(table, number) for number, table in enumerate(found[:MAX_TABLES], start=1)],
             "more_tables": max(0, len(found) - MAX_TABLES),
             "vision": {
@@ -1002,7 +1017,7 @@ def register_workspace(
                     "title": action.title,
                     "detail": action.detail,
                     "due": action.due_date or "",
-                    "due_label": due_label(action.due_date or "", today),
+                    "due_label": due_label(action.due_date or "", today, done=action.status == ActionStatus.DONE),
                     "overdue": bool(action.due_date and action.due_date < today.isoformat() and action.status == ActionStatus.OPEN),
                     "priority": action.priority.value,
                     "priority_label": IMPORTANCE_LABELS.get(action.priority, action.priority.value),
@@ -1126,7 +1141,16 @@ def register_workspace(
             "newer": view["newer"],
             "older": view["older"],
             "printable": f"/digest/{current}.html" if current else "",
+            # Only today's can be written again; what was done since it was written is still on it.
+            "today": current == board_date().isoformat(),
+            "written": written_at((view["row"] or {}).get("generated_at", ""), settings.tz),
         }
+
+    @api.post("/digest/rebuild")
+    def digest_rebuild():
+        """Write today's digest again, as it is now."""
+        services.write_digest(store, settings, board_date(), datetime.now(settings.tz))
+        return {"ok": True, "counts": store.counts()}
 
     # Changes. The classic forms post to their own routes; these do the same work for the workspace.
 
@@ -1135,8 +1159,8 @@ def register_workspace(
         data = await json_body(request)
         done = bool(data.get("done", True))
         with service_errors():
-            services.mark_done(store, email_id, done)
-        return {"ok": True, "done": done, "counts": store.counts()}
+            tasks = services.mark_done(store, email_id, done)
+        return {"ok": True, "done": done, "tasks": tasks, "counts": store.counts()}
 
     @api.post("/tasks/{action_id}")
     async def task_status(request: Request, action_id: str):

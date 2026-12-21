@@ -317,6 +317,18 @@ CRAFTED_200KB = {
     "accounts opened": "opened a new bank account " * 7_692,
     "invoices sold": "sold our invoices to payments account " * 5_405,
     "accounts closed": "closed our bank account. pay to the " * 5_555,
+    # The opening words of the wordings for being paid somewhere else, and of the sentences that only speak of it.
+    "payments": "pay " * 50_000,
+    "payments elsewhere": "please send the payment to our " * 6_451,
+    "payments stopped": "do not send any payment to " * 7_407,
+    "pay elsewhere": "my pay to go " * 15_384,
+    "wire details": "wire details " * 15_384,
+    "cards to pay with": "pay by gift cards or " * 9_523,
+    "store cards": "buy apple cards " * 12_500,
+    "vendors in general": "when a vendor asks to change their bank details " * 4_166,
+    "changes in general": "any change of bank details " * 7_407,
+    "changes claimed": "beware of emails saying our bank details have changed " * 3_703,
+    "calls made": "i called and confirmed the new bank details " * 4_545,
 }
 
 

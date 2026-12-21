@@ -8,8 +8,8 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Protocol
 
-from controller_inbox import mail_words
-from controller_inbox.actions import extract_actions, keep_task_status, received_day
+from controller_inbox import invoices, mail_words
+from controller_inbox.actions import extract_actions, held_words, keep_task_status, received_day
 from controller_inbox.classify import Classification, classify_document, classify_email, is_data_file, own_words
 from controller_inbox.clock import aware_utc, parse_stamp
 from controller_inbox.config import Settings
@@ -125,7 +125,8 @@ def process_message(
         _read_as_taught(store, raw.sender_email, record, anchor)
         att_records.append(record)
         att_classifications.append(classified)
-    merged_fields = merged_files(merged_fields, [(att, c.document_type) for att, c in zip(att_records, att_classifications)])
+    filed = [(att, c.document_type) for att, c in zip(att_records, att_classifications)]
+    merged_fields = merged_files(merged_fields, filed, sent=anchor)
 
     body_text = clean.body_text
     verdicts = [flag for flag in (existing.flags if existing else []) if flag in VERDICT_FLAGS]
@@ -180,9 +181,10 @@ def process_message(
         has_attachments=bool(att_records) or raw.has_attachments,
         fraud=check.level,
         invitation=invitation,
+        cleared="fraud_cleared" in verdicts,
         only_invitation=_only_invitation(att_records),
     )
-    classified_email.flags.extend(verdicts + _bank_caution(check))
+    _say_what_for(classified_email, check, verdicts)
 
     # If Graph said there were attachments but we still have none after fetch.
     has_files = bool(att_records)
@@ -202,6 +204,7 @@ def process_message(
         category=classified_email.document_type,
         importance=classified_email.importance,
         fields=merged_fields,
+        bills=invoices.of(filed, merged_fields, body_text, anchor),
         flags=classified_email.flags,
         as_of=as_of,
         now=now,
@@ -357,7 +360,13 @@ def _file_record(raw: RawMessage, raw_att, anchor) -> tuple[AttachmentRecord, Cl
         extracted_fields=fields,
         classification_reasons=classified.reasons,
     )
+    record.extracted_fields = invoices.of_file(record, anchor)
     return record, classified
+
+
+# Files whose "Amount due" is what is to be paid (or taken off, on a credit memo): a tax notice and an insurance
+# instalment ask for it as an invoice does. The total of a purchase order or a report is no amount to pay.
+ASKS_TO_BE_PAID = frozenset({DocumentType.AP_INVOICE, DocumentType.CREDIT_MEMO, DocumentType.TAX_DOCUMENT, DocumentType.INSURANCE})
 
 
 def _email_fields(att: AttachmentRecord, document_type: DocumentType) -> ExtractedFields:
@@ -372,22 +381,30 @@ def _email_fields(att: AttachmentRecord, document_type: DocumentType) -> Extract
         return replace(fields, due_dates=[])  # those of the invoices on it: the statement itself has none
     if fields.payable is None:
         return fields
-    if document_type in {DocumentType.AP_INVOICE, DocumentType.CREDIT_MEMO}:
+    if document_type in ASKS_TO_BE_PAID:
         return replace(fields, payable_in_file=True)
-    return replace(fields, payable=None)  # the total of a purchase order or a report is no amount to pay
+    return replace(fields, payable=None)
 
 
-def merged_files(fields: ExtractedFields, files: list[tuple[AttachmentRecord, DocumentType]]) -> ExtractedFields:
+def merged_files(
+    fields: ExtractedFields, files: invoices.Files, *, before: list[AttachmentRecord] | None = None, sent=None
+) -> ExtractedFields:
     """An email's fields: what its own text says (``fields``) and what each file adds, with the number it goes by
-    first. A credit memo goes by its own number, unless it came with an invoice."""
+    first. A credit memo goes by its own number, unless it came with an invoice. The amount is what its invoice files
+    come to (``invoices.sum_up``); ``before`` are the files that ``fields`` hold already."""
+    every = [*((att, att.document_type) for att in before or []), *files]
+    billed = any(document_type == DocumentType.AP_INVOICE for _att, document_type in every)
     for att, document_type in files:
-        fields = fields.merged_with(_email_fields(att, document_type))
+        added = _email_fields(att, document_type)
+        if billed and document_type != DocumentType.AP_INVOICE and added.payable is not None:
+            added = replace(added, payable=None, payable_in_file=False)  # the credit memo beside an invoice, say
+        fields = fields.merged_with(added)
     credit = fields.credit_number
     if credit and credit in fields.invoice_numbers:
         others = [number for number in fields.invoice_numbers if number != credit]
         invoice = any(document_type == DocumentType.AP_INVOICE for _att, document_type in files)
         fields.invoice_numbers = [*others, credit] if invoice else [credit, *others]
-    return fields
+    return invoices.sum_up(fields, every, sent)
 
 
 def _classify_file(raw: RawMessage, filename: str, content_type: str, text: str, size: int) -> Classification:
@@ -432,8 +449,9 @@ def _add_files(
         email = store.get_email(email.id, conn=conn) or email
         held = {att.id for att in email.attachments}
         added = [record for record in records if record.id not in held]
+        earlier = list(email.attachments)
         email.attachments.extend(added)
-        email.extracted = merged_files(email.extracted, [(record, record.document_type) for record in added])
+        email.extracted = merged_files(email.extracted, [(record, record.document_type) for record in added], before=earlier, sent=anchor)
         email.has_attachments = True
         email.flags = [flag for flag in email.flags if flag != "missing_attachment"]
         store.upsert_email(email, conn=conn)
@@ -612,9 +630,11 @@ def _classify(
     holders: list[str] | None = None,
     me=None,
     invitation: str = "",
+    cleared: bool = False,
     only_invitation: bool = False,
 ) -> Classification:
-    """Script classification, then any correction the user saved for this sender or subject.
+    """Script classification, then any correction the user saved for this sender or subject. An email marked Not fraud
+    (``cleared``) isn't held for a payment-instruction change they taught: that is their later word on it.
 
     The model is the parser when it is enabled. That happens after the
     script draft is built, so it can see amounts and dates. A correction
@@ -646,7 +666,8 @@ def _classify(
         invoice_known=any(_brings_it(head) for head in store.email_heads([other for other in holders if other != email_id])),
     )
     learned = match_correction(store, sender_email=sender_email, subject=subject, email_id=email_id)
-    if learned and trusted_since(store, learned, sender_email=sender_email):
+    taught_change = bool(learned) and learned.get("corrected_category") == DocumentType.PAYMENT_INSTRUCTION_CHANGE.value
+    if learned and (trusted_since(store, learned, sender_email=sender_email) or (cleared and taught_change)):
         learned = None
     return apply_learned(classified, learned) if learned else classified
 
@@ -798,18 +819,22 @@ def _entered_elsewhere(store: Store, me, holders: list[str], conversation: set[s
     return False
 
 
-def entered_elsewhere(store: Store, email: EmailRecord) -> bool:
+def entered_elsewhere(store: Store, email: EmailRecord, *, head=None) -> bool:
     """``_entered_elsewhere`` for a stored email filed as it is now (the category and flags the user just corrected
-    it to), with its conversation and invoice as reading it would find them."""
+    it to), with its conversation and invoice as reading it would find them. ``head`` is its ``email_heads`` row, when
+    it has been looked up with others'."""
     from controller_inbox.links import conversation_members
 
-    heads = store.email_heads([email.id])
+    heads = [head] if head is not None else store.email_heads([email.id])
     if not heads:
         return False
     me = heads[0]
+    if me.invoice_file or not _talk(me):
+        return False
     me.category, me.flags = email.category, list(email.flags)
     conversation = conversation_members(store, email.id, email.threading, email.internet_message_id, email.conversation_id)
-    return _entered_elsewhere(store, me, _holders(store, email.extracted.primary_invoice), conversation, own_file=me.invoice_file)
+    # Only its conversation's emails can be the invoice: every other holder of the number needn't be looked for.
+    return _entered_elsewhere(store, me, list(conversation), conversation, own_file=False)
 
 
 def _settle_conversation(store: Store, settings: Settings, record: EmailRecord, conversation: set[str], *, now: datetime | None) -> None:
@@ -851,9 +876,15 @@ def _refile_others(store: Store, settings: Settings, email_ids: list[str], *, no
             refile_checked(store, settings, stored, ctx=ctx, now=now, settle=False)
 
 
-def _bank_caution(check) -> list[str]:
-    """The flag that says a caution is about changed bank details (see ``FraudCheck.flags``)."""
-    return [flag for flag in getattr(check, "flags", []) if flag == "bank_change_caution"]
+def _say_what_for(classified: Classification, check, verdicts: list[str]) -> None:
+    """Add the flags that say what the check found (``FraudCheck.flags``: a caution about changed bank details, a hold
+    for gift cards or a sender you reported), and give a held email that reason instead of a payment change."""
+    said = {"fraud_risk", "do_not_process", "payment_caution"}
+    classified.flags = list(dict.fromkeys([*classified.flags, *verdicts, *(flag for flag in getattr(check, "flags", []) if flag not in said)]))
+    reason = held_words(classified.flags).reason if "fraud_risk" in classified.flags else ""
+    if reason:
+        rest = [item for item in classified.importance_reasons if not item.startswith("Possible payment-instruction")]
+        classified.importance_reasons = [reason, *rest]
 
 
 def rescore_stored(
@@ -897,6 +928,9 @@ def rescore_stored(
                                                 invoice_key=invoice_key(email.extracted.primary_invoice))
     me.invoice_file = any(c.document_type == DocumentType.AP_INVOICE for c in attachments)
     me.flags = []  # judged under ``check``, the level it is filed again under
+    sent = sent_date(email.received_at, settings, fallback=as_of)
+    filed = [(att, att.document_type) for att in email.attachments]
+    email.extracted = invoices.sum_up(email.extracted, filed, sent)  # a total you showed on one of its files counts in it
     holders = _holders(store, email.extracted.primary_invoice)
     # What its invitation is: its .ics file, else the meetings saved from it (an Outlook meeting request has no file).
     meetings = store.email_meetings(email.id)
@@ -918,15 +952,17 @@ def rescore_stored(
         has_attachments=email.has_attachments,
         fraud=check.level,
         invitation=invitation,
+        cleared="fraud_cleared" in email.flags,
         only_invitation=_only_invitation(email.attachments),
     )
     kept = [flag for flag in email.flags if flag in VERDICT_FLAGS | {"model_said_bank_change"}]
+    _say_what_for(classified, check, kept)
     email.category = classified.document_type
     email.category_confidence = classified.confidence
     email.importance = classified.importance
     email.importance_score = classified.importance_score
     email.importance_reasons = classified.importance_reasons
-    email.flags = list(dict.fromkeys(classified.flags + _bank_caution(check) + kept))
+    email.flags = classified.flags
     fresh = extract_actions(
         email_id=email.id,
         subject=email.subject,
@@ -934,6 +970,7 @@ def rescore_stored(
         category=email.category,
         importance=email.importance,
         fields=email.extracted,
+        bills=invoices.of(filed, email.extracted, email.body_text or "", sent),
         flags=email.flags,
         as_of=as_of,
         now=now,
@@ -941,7 +978,7 @@ def rescore_stored(
         has_invite=any(att.filename.lower().endswith(".ics") for att in email.attachments),
         invitation=invitation,
         meeting_over=all_over(meetings, now or datetime.now(timezone.utc)),
-        received_on=sent_date(email.received_at, settings, fallback=as_of),
+        received_on=sent,
         entered_elsewhere=_only_asks_when_paid(me, email.body_text)
         or _entered_elsewhere(store, me, holders, conversation, own_file=me.invoice_file, fraud=check.level),
     )

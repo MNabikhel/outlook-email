@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import os
 import re
 import secrets
@@ -10,7 +9,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import AsyncIterator, Callable, Generator, Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from email.message import EmailMessage
 from email.utils import formataddr, format_datetime
@@ -19,7 +18,6 @@ from zoneinfo import ZoneInfo
 from pathlib import Path
 from urllib.parse import quote, urlencode, urlsplit
 
-import anyio
 from jinja2 import pass_context
 from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.exception_handlers import http_exception_handler, request_validation_exception_handler
@@ -40,11 +38,11 @@ from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from controller_inbox import (
-    agent, appearance, backups, bills, chats, cost_codes, documents, fraud, later, links, local_llm, model_choice, model_fit, model_roles, ocr,
+    agent, answers, appearance, backups, bills, chats, cost_codes, documents, fraud, later, links, local_llm, model_choice, model_fit, model_roles, ocr,
     outlook_sync, semantic, services, shortcut, updates, version, vision,
 )
 from controller_inbox.assistant import answer_stream, draft_reply
-from controller_inbox.cli import DEMO_NOW, export_actions_csv, files_read_said, load_sample, make_digest
+from controller_inbox.cli import DEMO_NOW, export_actions_csv, files_read_said, load_sample
 from controller_inbox.clock import (
     AUTO,
     apply_saved_timezone,
@@ -60,23 +58,25 @@ from controller_inbox.clock import (
     zone_option,
 )
 from controller_inbox.config import PROFILES, Settings
-from controller_inbox.digest import page_to_show, write_digest_files
+from controller_inbox.digest import page_to_show
 from controller_inbox.local_llm import check_model, set_min_context, use_chat_model
 from controller_inbox.models import DOCUMENT_LABELS, FOLDER_LABELS, IMPORTANCE_LABELS, DocumentType, Importance
 from controller_inbox.profile import active_profile, set_profile
 from controller_inbox.services import Invalid, Missing
 from controller_inbox.store import Store
-from controller_inbox.web_api import register_workspace, ui_import_map
+from controller_inbox.web_api import register_workspace, ui_import_map, written_at
 from controller_inbox.web_common import (
     DOWNLOADABLE,
     MAIL_FILES,
     NOTICES,
     attachment_or_404,
+    flags_shown,
     host_name,
     json_body,
     nearest_step,
     no_text_said,
     original_downloads,
+    reason_shown,
     require_page,
     same_origin,
 )
@@ -98,6 +98,7 @@ def _shortdt(context, value) -> str:
 
 
 templates.env.filters["shortdt"] = _shortdt
+templates.env.filters["opening"] = documents.opening
 
 
 @pass_context
@@ -124,6 +125,9 @@ templates.env.globals["ui_import_map"] = ui_import_map()
 templates.env.globals["coding_choices"] = cost_codes.choices
 templates.env.filters["money"] = lambda value: "" if value is None else f"${value:,.2f}"
 templates.env.filters["files_read"] = files_read_said
+templates.env.filters["flags_shown"] = flags_shown
+templates.env.filters["reason_shown"] = reason_shown
+templates.env.tests["held"] = fraud.attachments_locked
 templates.env.filters["label_doc"] = lambda value: DOCUMENT_LABELS.get(
     value if isinstance(value, DocumentType) else DocumentType(value), value
 )
@@ -240,50 +244,6 @@ def allowed_hosts(bind_host: str, extra: str = "") -> set[str]:
     hosts.discard("*")
     hosts.discard("")
     return hosts
-
-
-class _AnswerLog:
-    """What the chat stream said, kept so the conversation can be shown again as it was."""
-
-    def __init__(self) -> None:
-        self.text = ""
-        self.data: dict = {"sources": [], "steps": [], "notes": []}
-
-    def take(self, event: dict) -> None:
-        kind = event.get("type")
-        if kind == "sources":
-            self.data["sources"] = event.get("sources") or []
-            self.data["mode"] = event.get("mode", "")
-            if event.get("warning"):
-                self.data["warning"] = event["warning"]
-        elif kind in {"step", "note"}:
-            self.data[kind + "s"].append(event.get("text", ""))
-        elif kind == "delta":
-            self.text += event.get("text", "")
-            if event.get("cut_off"):  # the model it was, for ``chats.history_for_model``
-                self.data["cut_off"] = event["cut_off"]
-            if "stopped answering partway" in event.get("text", ""):
-                self.data["failed"] = True
-        elif kind == "revise":
-            self.text = event.get("text", "")
-        elif kind == "error":
-            self.data["failed"] = True
-            self.text = (self.text + "\n\n" if self.text else "") + event.get("text", "")
-        elif kind == "check":
-            self.data["checks"] = event.get("items") or []
-        elif kind == "context":
-            self.data["context"] = event.get("text", "")
-        elif kind == "mode":
-            self.data["mode"] = event.get("mode", "")
-            self.data["note"] = event.get("note", "")
-        elif kind == "vision":
-            self.data["vision"] = {key: event.get(key) for key in ("email_id", "n", "file", "pages", "estimate", "text", "question")}
-        elif kind == "step_back":  # the offer to reload the model smaller, shown again with the conversation
-            self.data["step_back"] = {key: event.get(key) for key in ("model", "loaded", "size", "text", "question", "email_id")}
-        elif kind == "more_time":  # the offer of more time, shown again with the conversation
-            self.data["more_time"] = {key: event.get(key) for key in ("model", "minutes", "suggest", "text", "question", "email_id")}
-        elif kind == "reading" and event.get("label"):  # which reading of the scans the answer used
-            self.data["reading"] = {key: event.get(key) for key in ("state", "reader", "label", "text")}
 
 
 class ProcessJob:
@@ -543,20 +503,22 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             model_tip=model_choice.recommendation(settings, store),
         )
 
-    def more_link(request: Request, shown: int, total: int, limit: int) -> dict:
-        """What the page says when a long list stops short, and the link that shows another 200."""
-        if total <= shown:
+    def more_link(request: Request, emails: list, total: int, limit: int) -> dict:
+        """What the page says when a long list stops short, and the link that shows another 200, from the last row shown
+        on."""
+        if total <= len(emails):
             return {}
-        query = dict(request.query_params)
+        query = {key: value for key, value in request.query_params.items() if key not in _SAID}
         query["limit"] = str(limit + 200)
-        return {"total": total, "more_url": f"{request.url.path}?{urlencode(query)}" if limit < MAX_PAGE_ROWS else ""}
+        more = f"{request.url.path}?{urlencode(query)}" + (f"#mail-{quote(emails[-1].id, safe='')}" if emails else "")
+        return {"total": total, "more_url": more if limit < MAX_PAGE_ROWS else ""}
 
     def page_links(request: Request, page: int, total: int, size: int) -> dict:
         """One page of a long list, for ``_pages.html`` to say which rows it shows and link the ones around it, with the
         list's filters kept. A page past the last (its rows were dealt with meanwhile) is the last."""
         page = max(1, min(page, (total + size - 1) // size))
         offset = (page - 1) * size
-        query = {key: value for key, value in request.query_params.items() if key not in ("page", "notice")}
+        query = {key: value for key, value in request.query_params.items() if key not in ("page", *_SAID)}
 
         def link(number: int) -> str:
             wanted = {**query, "page": number} if number > 1 else query
@@ -591,14 +553,16 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             folder_name=name,
             showing_done=bool(done),
             done_count=store.done_count(name),
-            **more_link(request, len(emails), store.count_emails(folder=name, done=bool(done)), limit),
+            **more_link(request, emails, store.count_emails(folder=name, done=bool(done)), limit),
         )
 
     @app.post("/inbox/{email_id}/done")
     def mark_done(email_id: str, undo: int = 0, next: str = Query("/")):
         with service_errors(back=lambda why: _with_notice(next, "/", why)):
-            services.mark_done(store, email_id, not undo)
-        return RedirectResponse(_local_path(next, "/"), status_code=303)
+            tasks = services.mark_done(store, email_id, not undo)
+        # How many of its tasks were closed with it goes along, for the page to say (app.js).
+        back = _with_notice(next, "/", str(tasks), said="closed") if tasks and not undo else _local_path(next, "/")
+        return RedirectResponse(back, status_code=303)
 
     @app.post("/inbox/{email_id}/later")
     def put_away(email_id: str, until: str = Form(""), next: str = Form("/")):
@@ -641,7 +605,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             filter_category=category,
             query=q,
             heading="Filtered mail" if any([importance, category, flag, q]) else "All mail",
-            **more_link(request, len(emails), store.count_emails(**filters), limit),
+            **more_link(request, emails, store.count_emails(**filters), limit),
         )
 
     @app.get("/inbox/{email_id}", response_class=HTMLResponse)
@@ -716,7 +680,6 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         text = "" if locked else att.extracted_text or ""
         parts = documents.split_parts(text) if text.strip() else []
         query = q.strip()[:120]
-        matches = {part.label for part in documents.search_parts(text, query, limit=12)} if query else set()
         target, marked = documents.locate(parts, at) or (None, "")
         return render(
             request,
@@ -728,7 +691,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             kind=agent.file_kind(att),
             no_text=no_text_said(att),
             parts=parts,
-            matches=matches,
+            found=documents.find_in_parts(parts, query),
+            in_part=documents.read_in_part(text),
             q=query,
             target=target,
             marked=marked,
@@ -973,72 +937,52 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         instructions = str(data.get("instructions") or "")[:300]
         return JSONResponse(await run_in_threadpool(draft_reply, settings, email, instructions=instructions, store=store))
 
-    # The conversations an answer is being written in now: a page that opens one of them (another tab, say) then shows
-    # that it is, and the answer once it is there.
-    answering: list[str] = []
+    # The answers being written now. A page that opens one of their conversations (another tab, or the page loaded
+    # again) shows that it is, and the answer once it is there.
+    writing = app.state.answers = answers.Answers(lambda chat_id, text, data: store.add_chat_turn(chat_id, "assistant", text, data))
 
-    def answer_lines(data: dict, question: str):
-        """Saves the question and gathers what its answer needs, then gives the answer's lines to stream."""
+    def start_answer(data: dict, question: str) -> answers.Answer:
+        """Saves the question and gathers what its answer needs, then starts writing it."""
         chat_id = str(data.get("chat_id") or "")
         if not chats.valid_id(chat_id):
             chat_id = chats.new_id()
-        store.create_chat(chat_id)
-        saved = store.chat_turns(chat_id)
-        history = chats.history_for_model(store, saved)
-        if not saved:
-            store.touch_chat(chat_id, title=chats.title_for(question))
-        store.add_chat_turn(chat_id, "user", question)
-        uploads = chats.chat_mail(store, chat_id)
-        past = chats.past_context(store, question, exclude=chat_id)
-        email_id = str(data.get("email_id") or "") or None
-        as_of = board_date()
-        focus = services.digest_now(store, settings, as_of)["focus"]
+        answer = writing.begin(chat_id, str(data.get("ask") or "")[:64])
+        try:
+            store.create_chat(chat_id)
+            saved = store.chat_turns(chat_id)
+            history = chats.history_for_model(store, saved)
+            if not saved:
+                store.touch_chat(chat_id, title=chats.title_for(question))
+            store.add_chat_turn(chat_id, "user", question)
+            uploads = chats.chat_mail(store, chat_id)
+            past = chats.past_context(store, question, exclude=chat_id)
+            before = chats.last_cited(saved)
+            if uploads is not None and not any(card.get("chat") for turn in saved[-1:] for card in turn.get("sources") or []):
+                before = []  # files added since the last answer: the question is about those
+            email_id = str(data.get("email_id") or "") or None
+            as_of = board_date()
+            focus = services.digest_now(store, settings, as_of)["focus"]
+            first = {"type": "chat", "id": chat_id, "title": (store.chat(chat_id) or {}).get("title", "")}
+        except BaseException:
+            writing.drop(answer)
+            raise
 
-        def lines():
-            finished = stopped = False
-            answer = _AnswerLog()
-            events = None
-            answering.append(chat_id)
-            try:
-                yield json.dumps({"type": "chat", "id": chat_id, "title": (store.chat(chat_id) or {}).get("title", "")}) + "\n"
-                events = answer_stream(
-                    store,
-                    settings,
-                    question,
-                    history=history,
-                    email_id=email_id,
-                    focus=focus,
-                    today=as_of.isoformat(),
-                    uploads=uploads,
-                    past=past,
-                )
-                for event in events:
-                    answer.take(event)
-                    finished = finished or event.get("type") == "done"
-                    yield json.dumps(event) + "\n"
-            except GeneratorExit:  # Stop was pressed, or the page closed: keep what was said, marked as cut short
-                stopped = True
-                raise
-            except Exception as exc:  # the chat box shows a message instead of hanging
-                event = {"type": "error", "text": f"Something went wrong answering that ({type(exc).__name__})."}
-                answer.take(event)
-                yield json.dumps(event) + "\n"
-            finally:
-                try:
-                    if events is not None:
-                        events.close()  # stops the model writing an answer nobody will read
-                    if (stopped or local_llm.hung_up()) and not finished:
-                        answer.data["failed"] = True
-                        answer.text = f"{answer.text}\n\n(Stopped before the answer finished.)".strip()
-                    elif not answer.text:
-                        answer.data["failed"] = True
-                    store.add_chat_turn(chat_id, "assistant", answer.text or "(No answer came.)", answer.data)
-                finally:
-                    answering.remove(chat_id)
-            if not finished:
-                yield json.dumps({"type": "done"}) + "\n"
+        def events():
+            return answer_stream(
+                store,
+                settings,
+                question,
+                history=history,
+                email_id=email_id,
+                focus=focus,
+                today=as_of.isoformat(),
+                uploads=uploads,
+                past=past,
+                before=before,
+            )
 
-        return lines()
+        writing.write(answer, first, events)
+        return answer
 
     @app.post("/chat")
     async def chat(request: Request):
@@ -1047,11 +991,24 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         question = str(data.get("message") or "").strip()
         if not question:
             raise HTTPException(status_code=400, detail="Ask a question first.")
-        # The database and today's list take a moment: in a worker thread, so other pages aren't held up.
-        lines = await run_in_threadpool(answer_lines, data, question)
+        try:
+            # The database and today's list take a moment: in a worker thread, so other pages aren't held up.
+            answer = await run_in_threadpool(start_answer, data, question)
+        except answers.Busy as busy:
+            raise HTTPException(status_code=409, detail=str(busy)) from None
+        # The page going away only stops this reading: the answer is written to its end (answers.py).
         return StreamingResponse(
-            _closing(lines, hang_up=local_llm.HangUp()), media_type="application/x-ndjson", headers={"Cache-Control": "no-store"}
+            answer.lines(lambda: writing.stop(answer.chat_id)), media_type="application/x-ndjson", headers={"Cache-Control": "no-store"}
         )
+
+    @app.post("/chat/stop")
+    async def chat_stop(request: Request):
+        """The chat's Stop: ends the answer to the page's own question ``ask``, or the one being written in a
+        conversation (asked in another window, or before the page was loaded again)."""
+        require_page(request)
+        data = await json_body(request)
+        chat_id, ask = str(data.get("chat_id") or ""), str(data.get("ask") or "")[:64]
+        return JSONResponse({"stopped": await run_in_threadpool(writing.stop, chat_id, ask)})
 
     @app.post("/chat/wait")
     async def chat_wait(request: Request):
@@ -1107,7 +1064,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     def chat_show(chat_id: str):
         found = known_chat(chat_id)
         # Asked before the turns are read: an answer that ends in between is among them, not still to come.
-        being_answered = chat_id in answering
+        being_answered = writing.writing(chat_id)
         return JSONResponse(
             {**found, "turns": chats.shown_turns(store, chat_id), "files": chats.file_cards(store, chat_id), "answering": being_answered}
         )
@@ -1124,6 +1081,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     def chat_delete(request: Request, chat_id: str):
         require_page(request)
         known_chat(chat_id)
+        writing.stop(chat_id, keep=False)
         chats.delete(store, settings, chat_id)
         return JSONResponse({"ok": True})
 
@@ -1157,8 +1115,9 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         return JSONResponse({"files": chats.file_cards(store, chat_id)})
 
     @app.get("/chat/window", response_class=HTMLResponse)
-    def chat_window(request: Request):
-        return render(request, "chat_window.html", page="chat")
+    def chat_window(request: Request, email: str = ""):
+        # The email that was open where the chat was popped out: "it" in a question is still that one.
+        return render(request, "chat_window.html", page="chat", email=store.get_email(email) if email else None)
 
     @app.post("/inbox/{email_id}/correct")
     def correct_category(email_id: str, category: str = Form(...), reason: str = Form(""), next: str = Form("")):
@@ -1314,6 +1273,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             newer=view["newer"],
             older=view["older"],
             as_of=as_of.isoformat(),
+            written=written_at((view["row"] or {}).get("generated_at", ""), settings.tz),
         )
 
     @app.get("/digest/{period}.html", response_class=HTMLResponse)
@@ -1334,10 +1294,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
 
     @app.post("/digest/rebuild")
     def digest_rebuild():
-        now = datetime.now(settings.tz)
-        as_of = board_date()
-        payload = make_digest(store, settings, as_of=as_of, now=now)
-        write_digest_files(payload, settings.digest_dir, as_of.isoformat())
+        services.write_digest(store, settings, board_date(), datetime.now(settings.tz))
         return RedirectResponse("/digest", status_code=303)
 
     # Why the last change of chat model in Setup didn't happen, shown with its notice.
@@ -1709,38 +1666,6 @@ def _came_from(request: Request) -> str:
     return "" if back == _local_path(f"{request.url.path}?{request.url.query}", "") else back
 
 
-async def _closing(lines: Generator[str, None, None], *, hang_up: local_llm.HangUp | None = None) -> AsyncIterator[str]:
-    """Streams a generator's lines from a worker thread, and closes it however the response ends.
-
-    When the browser goes away mid-answer, the response stops reading without closing a plain generator,
-    so its cleanup (saving the answer so far, stopping the model) would never run. ``hang_up``: the model calls the
-    lines make (``local_llm.hanging_up``), hung up on when the response is cancelled (Stop, or the page closed), so a
-    model still reading the prompt stops then rather than once it sends its first word."""
-    lock = threading.Lock()  # the generator is read by one thread at a time, and closed once its reading has stopped
-    done = object()
-
-    def step():
-        with lock, local_llm.hanging_up(hang_up):
-            return next(lines, done)
-
-    def close():
-        with lock, local_llm.hanging_up(hang_up):
-            lines.close()
-
-    ended = False
-    try:
-        # Not waited for once the response is cancelled: the thread may be waiting on the model, hung up on below.
-        while (line := await anyio.to_thread.run_sync(step, abandon_on_cancel=True)) is not done:
-            yield line
-        ended = True
-    finally:
-        # Shielded: the response is being cancelled, which would otherwise cancel this as well.
-        with anyio.CancelScope(shield=True):
-            if hang_up is not None and not ended:
-                hang_up.now()
-            await run_in_threadpool(close)
-
-
 def _ascii_name(subject: str) -> str:
     return re.sub(r"[^A-Za-z0-9._ -]+", "_", subject or "email").strip(" ._")[:80] or "email"
 
@@ -1777,10 +1702,14 @@ def _from_header(name: str, sender: str) -> str:
         return sender
 
 
-def _with_notice(next_path: str, fallback: str, notice: str, anchor: str = "") -> str:
+# What an address says of the action just done: a notice's name, and how many tasks were closed with an email.
+_SAID = ("notice", "closed")
+
+
+def _with_notice(next_path: str, fallback: str, notice: str, anchor: str = "", *, said: str = "notice") -> str:
     """The page a form goes back to, saying ``notice``, at its ``anchor`` (or the one the form asked for)."""
     path, mark, rest = _local_path(next_path, fallback).partition("#")
-    return path + ("&" if "?" in path else "?") + f"notice={notice}" + (f"#{anchor}" if anchor else mark + rest)
+    return path + ("&" if "?" in path else "?") + f"{said}={notice}" + (f"#{anchor}" if anchor else mark + rest)
 
 
 def _local_path(value: str, fallback: str) -> str:
@@ -1790,5 +1719,5 @@ def _local_path(value: str, fallback: str) -> str:
         return fallback
     path, mark, anchor = value.partition("#")
     path, _, query = path.partition("?")
-    query = "&".join(part for part in query.split("&") if part and part.split("=", 1)[0] != "notice")
+    query = "&".join(part for part in query.split("&") if part and part.split("=", 1)[0] not in _SAID)
     return path + (f"?{query}" if query else "") + mark + anchor

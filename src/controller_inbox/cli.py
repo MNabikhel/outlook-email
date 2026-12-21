@@ -863,6 +863,8 @@ def _run_server(app, *, host: str, port: int) -> None:
         if fd is not None:
             threading.Thread(target=_stop_when_input_ends, args=(fd, stop), name="stop-with-window", daemon=True).start()
     server.run()
+    if (writing := getattr(app.state, "answers", None)) is not None:
+        writing.stop_all()  # an answer still being written is saved as far as it got
     if not server.started and not server.should_exit:
         # The port couldn't be opened (uvicorn has said why): as uvicorn.run does, end with an error.
         raise SystemExit(3)

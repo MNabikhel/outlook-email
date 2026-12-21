@@ -17,7 +17,7 @@
   <p class="warn-box">This email may be payment fraud, so its files don't open: not their text, and not for Ask CloseDesk. Verify it by phone, then <a href="/inbox/{{ email.id }}#fraud">mark the email safe</a>.</p>
   {% else %}
   <div class="mail-tools">
-    <form method="get" action="/inbox/{{ email.id }}/files/{{ n }}" class="file-search" role="search">
+    <form method="get" action="/inbox/{{ email.id }}/files/{{ n }}#found" class="file-search" role="search">
       <input type="search" name="q" value="{{ q }}" placeholder="Find in this file" aria-label="Find in this file"/>
       <button type="submit" class="ghost">Find</button>
       {% if q %}<a class="ghost" href="/inbox/{{ email.id }}/files/{{ n }}">Show all</a>{% endif %}
@@ -64,27 +64,34 @@
   {% elif not parts %}
   <section class="panel"><p class="muted">{{ no_text }}{% if viewable %} Open the original to see it.{% endif %}</p></section>
   {% else %}
-  {% if q %}
-  <p class="notice">{% if matches %}{{ matches | length }} section{{ '' if matches | length == 1 else 's' }} mention “{{ q }}” (highlighted).{% else %}No section mentions “{{ q }}”.{% endif %}</p>
+  {% set hits = found.hits if found else [] %}
+  {% if found %}
+  <p class="notice" role="status">{% if not hits %}“{{ q }}” isn't in {{ 'the part of this file CloseDesk read' if in_part else 'this file' }}.{% elif parts | length == 1 %}“{{ q }}” is {{ 'in this file, marked below' if found.whole else 'not in this file as you typed it, but all its words are, marked below' }}.{% elif found.whole %}“{{ q }}” is in {{ hits | length }} of {{ parts | length }} sections, marked below.{% else %}No section has “{{ q }}” as you typed it. {{ hits | length }} of {{ parts | length }} {{ 'has' if hits | length == 1 else 'have' }} all its words, marked below.{% endif %}{% if in_part %} This file wasn't read to its end, so {{ 'look in the original too' if viewable or downloadable else 'there may be more in the original' }}.{% endif %}</p>
   {% endif %}
+  {# What was found is marked; "Find" goes to the first (#found). #}
+  {% set seen = namespace(first=true) %}
+  {% macro mark(text) %}{% for piece, hit in found.pieces(text) %}{% if hit %}<mark class="found"{% if seen.first %}{% set seen.first = false %} id="found"{% endif %}>{{ piece }}</mark>{% else %}{{ piece }}{% endif %}{% endfor %}{% endmacro %}
   <div class="file-layout">
     {% if parts | length > 1 %}
     <nav class="file-nav panel" aria-label="Sections">
       <h3>Sections</h3>
       <ol>
         {% for part in parts %}
-        <li class="{{ 'hit' if part.label in matches or loop.index0 == target else '' }}"><a href="#s{{ loop.index }}">{{ part.label }}</a></li>
+        <li class="{{ 'hit' if loop.index0 in hits or loop.index0 == target else '' }}"><a href="#s{{ loop.index }}">{{ part.label }}</a></li>
         {% endfor %}
       </ol>
     </nav>
     {% endif %}
     <div class="file-parts">
       {% for part in parts %}
-      <section class="panel file-part{{ ' hit' if part.label in matches else '' }}{{ ' target' if loop.index0 == target else '' }}" id="s{{ loop.index }}">
-        <h4>{{ part.label }}</h4>
+      {% set hit = loop.index0 in hits %}
+      <section class="panel file-part{{ ' hit' if hit else '' }}{{ ' target' if loop.index0 == target else '' }}" id="s{{ loop.index }}">
+        <h4>{% if hit %}{{ mark(part.label) }}{% else %}{{ part.label }}{% endif %}</h4>
         {% if loop.index0 == target and marked %}
         {% set before, _, after = part.text.partition(marked) %}
         <pre class="body">{{ before }}<mark class="cited">{{ marked }}</mark>{{ after }}</pre>
+        {% elif hit %}
+        <pre class="body">{{ mark(part.text) }}</pre>
         {% else %}
         <pre class="body">{{ part.text }}</pre>
         {% endif %}

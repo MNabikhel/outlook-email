@@ -633,7 +633,7 @@ def test_a_lookup_for_invoices_due_this_week_leaves_out_later_and_undated_ones(s
         return "".join(e.get("text", "") for e in answer_stream(store, settings, question, today="2026-09-22") if e["type"] == "delta")
 
     this_week = ask("Which invoices are due this week?")
-    assert "None of the emails that match is due this week" in this_week and "INV-10482" not in this_week
+    assert "No bill is due this week" in this_week and "INV-10482" not in this_week
     next_week = ask("Which invoices are due next week?")
     assert "Harbor Packaging" in next_week and "INV-10482" not in next_week
 

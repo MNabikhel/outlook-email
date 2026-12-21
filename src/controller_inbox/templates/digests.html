@@ -21,10 +21,10 @@
       <tr>
         <td class="nowrap"><a class="subj" href="/digest?date={{ row.period_date }}">{{ row.period_date }}</a></td>
         <td class="words long">{{ row.headline or '—' }}</td>
-        <td>{{ row.kpis.emails if row.kpis.emails is defined else '—' }}</td>
-        <td>{{ row.kpis.need_you if row.kpis.need_you is defined else '—' }}</td>
-        <td>{{ row.kpis.open_actions if row.kpis.open_actions is defined else '—' }}</td>
-        <td>{{ row.kpis.overdue_actions if row.kpis.overdue_actions is defined else '—' }}</td>
+        <td data-label="New mail">{{ row.kpis.emails if row.kpis.emails is defined else '—' }}</td>
+        <td data-label="Needed you">{{ row.kpis.need_you if row.kpis.need_you is defined else '—' }}</td>
+        <td data-label="Open tasks">{{ row.kpis.open_actions if row.kpis.open_actions is defined else '—' }}</td>
+        <td data-label="Overdue">{{ row.kpis.overdue_actions if row.kpis.overdue_actions is defined else '—' }}</td>
         <td class="nowrap"><a href="/digest/{{ row.period_date }}.html" target="_blank">Printable</a></td>
       </tr>
       {% else %}

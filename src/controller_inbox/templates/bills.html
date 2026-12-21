@@ -43,7 +43,7 @@
 {% for group in found.groups if group.count %}
 <section class="bill-group" id="bills-{{ group.key }}">
   {% if group.key == 'old' %}
-  <details>
+  <details id="bills-old-list">
     <summary><h3>{{ group.label }} <small>{{ group.count }}{% if group.totals %} · {{ group.totals | join(' + ') }}{% endif %}</small></h3></summary>
     <p class="muted">Most likely paid already, so not in the totals above.</p>
     <form method="post" action="/bills/old/done"><button type="submit" class="ghost">Mark {{ 'it' if group.count == 1 else 'all ' ~ group.count }} done</button></form>
