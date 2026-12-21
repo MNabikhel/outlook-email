@@ -38,6 +38,8 @@ def serving(app) -> Iterator[str]:
         yield f"http://127.0.0.1:{sock.getsockname()[1]}"
     finally:
         server.should_exit = True
+        if (writing := getattr(app.state, "answers", None)) is not None:
+            writing.stop_all()  # as CloseDesk does when it closes: no answer is left writing after the test
         thread.join(timeout=10)
         sock.close()
 
