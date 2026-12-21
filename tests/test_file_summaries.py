@@ -10,7 +10,7 @@ import pytest
 from controller_inbox import agent, assistant, file_summaries
 from controller_inbox.assistant import answer_stream
 from controller_inbox.config import Settings
-from controller_inbox.local_llm import ContextOverflow
+from controller_inbox.local_llm import ContextOverflow, EmptyReply
 from controller_inbox.models import AttachmentRecord, DocumentType, RawAttachment, RawMessage
 from controller_inbox.pipeline import process_message
 from controller_inbox.store import Store
@@ -125,12 +125,12 @@ def _failing_on_first(monkeypatch, store, email, error):
     return calls
 
 
-def _status(code):
+def _status(code, said=""):
     request = httpx.Request("POST", "http://127.0.0.1:11434/v1/chat/completions")
-    return httpx.HTTPStatusError(f"{code}", request=request, response=httpx.Response(code, request=request))
+    return httpx.HTTPStatusError(f"{code}", request=request, response=httpx.Response(code, request=request, json={"error": said} if said else None))
 
 
-@pytest.mark.parametrize("error", [ContextOverflow("exceeds the context"), _status(400)])
+@pytest.mark.parametrize("error", [ContextOverflow("exceeds the context"), EmptyReply("the model sent an empty reply")])
 def test_a_file_the_model_fails_on_is_remembered_and_the_others_still_get_summaries(store, settings, two_files, monkeypatch, error):
     calls = _failing_on_first(monkeypatch, store, two_files, error)
     assert file_summaries.summarize_files(store, settings, limit=10, model="m") == 1, "the other file is summarized"
@@ -157,6 +157,66 @@ def test_summaries_stop_when_the_model_server_is_down(store, settings, two_files
     assert file_summaries.summarize_files(store, settings, limit=10, model="m") == 0
     assert len(calls) == 1, "no point asking for the next file"
     assert len(store.files_to_summarize(min_chars=agent.SUMMARY_MIN_CHARS, limit=10, model="m")) == 2, "nothing saved"
+
+
+@pytest.mark.parametrize(("error", "said"), [
+    (_status(400, "The model has crashed without additional information. (Exit code: 6)"), "The local model ran out of memory, so 2 files"),
+    (_status(404, "No models loaded. Please load a model in the developer page"), "The local model didn't answer (No models loaded"),
+    (_status(400, "Model unloaded."), "The local model didn't answer (Model unloaded), so 2 files weren't summarized; the next run does them."),
+    (_status(401), "LM Studio stopped answering, so"),
+    (_status(429), "LM Studio stopped answering, so"),
+])
+def test_a_model_that_crashed_or_is_gone_leaves_the_files_for_the_next_run(store, settings, two_files, monkeypatch, error, said):
+    calls = _failing_on_first(monkeypatch, store, two_files, error)
+    notes = []
+    assert file_summaries.summarize_files(store, settings, limit=10, model="m", notes=notes) == 0
+    assert len(calls) == 1 and len(notes) == 1 and notes[0].startswith(said), notes
+    assert len(store.files_to_summarize(min_chars=agent.SUMMARY_MIN_CHARS, limit=10, model="m")) == 2, "nothing is given up on"
+    monkeypatch.setattr(file_summaries, "complete_text", lambda *_a, **_k: "- The team reviewed onboarding.")
+    assert file_summaries.summarize_files(store, settings, limit=10, model="m") == 2
+
+
+def test_a_file_that_fails_every_run_comes_after_the_others_and_is_left_after_three(store, settings, two_files, monkeypatch):
+    calls = _failing_on_first(monkeypatch, store, two_files, _status(400, "Compute error."))
+    assert file_summaries.summarize_files(store, settings, limit=1, model="m") == 0
+    assert file_summaries.summarize_files(store, settings, limit=1, model="m") == 1, "the other file first"
+    for _run in range(4):
+        assert file_summaries.summarize_files(store, settings, limit=1, model="m") == 0
+    assert len(calls) == 4, "asked three times about the one it fails on, not on every run"
+
+
+def test_a_summary_cut_off_partway_leaves_out_its_unfinished_line(settings, monkeypatch):
+    """"Revenue for the quarter was $1" of $1,204,556 passed the check of the figures, and was the file's summary."""
+    att = AttachmentRecord(
+        id="a1", email_id="e1", filename="q3.txt", content_type="", size_bytes=1, sha256="x", document_type=DocumentType.OTHER, document_confidence=1.0,
+        extracted_text="1 of 4 pages. Late fees of $48,250 were paid. Revenue for the quarter was $1,204,556. The covenant waiver was not granted.",
+    )
+
+    def complete(_settings, _messages, *, finished=None, **_kwargs):
+        finished["reason"] = finish
+        return "- Late fees of $48,250 were paid.\n- Revenue for the quarter was $1"
+
+    monkeypatch.setattr(file_summaries, "complete_text", complete)
+    finish = "length"
+    assert file_summaries.summarize_file(settings, att) == "- Late fees of $48,250 were paid."
+    finish = "stop"
+    assert "Revenue" in file_summaries.summarize_file(settings, att)
+
+
+def test_a_file_held_while_another_is_summarized_isnt_given_to_the_model(store, settings, two_files, monkeypatch):
+    """A colleague's email passes on a file of an email the user marks as fraud while the run is on another file."""
+    asked = []
+    queue = store.files_to_summarize(min_chars=agent.SUMMARY_MIN_CHARS, limit=10, model="m")
+    held_now = set()
+    monkeypatch.setattr(file_summaries, "held_files", lambda _store, _email, near=None: held_now)
+
+    def complete(_settings, messages, **_kwargs):
+        asked.append(messages)
+        held_now.add(queue[1][1])
+        return "- The team reviewed onboarding."
+
+    monkeypatch.setattr(file_summaries, "complete_text", complete)
+    assert file_summaries.summarize_files(store, settings, limit=10, model="m") == 1 and len(asked) == 1
 
 
 # Guards against: Overnight summaries size the prompt for a 450-token reply (prompt_budget(ctx, MAX_TOKENS)), but

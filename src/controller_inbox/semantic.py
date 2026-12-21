@@ -34,6 +34,7 @@ from controller_inbox.models import AttachmentRecord, EmailRecord
 from controller_inbox.store import Store
 
 EMBED_CHARS = 1_500
+SHORT_CHARS = 350  # of a text the model refuses whole: 512 tokens of nothing but figures is about this
 BATCH = 16
 MAX_PIECES = 250
 # Embedding models score unrelated text well above zero (nomic-embed-text: about 0.45-0.65), so a
@@ -91,7 +92,16 @@ def _find_model(settings: Settings, base: str) -> str:
 
 
 def embed(settings: Settings, texts: list[str], *, query: bool = False) -> list[array] | None:
-    """Unit-length vectors for ``texts``, or None when no embedding model answers."""
+    """Unit-length vectors for ``texts``, or None when no embedding model answers, or it refuses them."""
+    try:
+        return _embed(settings, texts, query=query)
+    except httpx.HTTPStatusError:
+        return None
+
+
+def _embed(settings: Settings, texts: list[str], *, query: bool = False) -> list[array] | None:
+    """``embed``, raising ``HTTPStatusError`` when the server answers and refuses: one of ``texts`` can be more than
+    the model reads at once."""
     model = embedding_model(settings)
     if not model or not texts:
         return None
@@ -107,9 +117,35 @@ def embed(settings: Settings, texts: list[str], *, query: bool = False) -> list[
         response.raise_for_status()
         rows = sorted(response.json()["data"], key=lambda row: row.get("index", 0))
         vectors = [_unit(row["embedding"]) for row in rows]
+    except httpx.HTTPStatusError:
+        raise
     except (httpx.HTTPError, ValueError, KeyError, TypeError):
         return None
     return vectors if len(vectors) == len(texts) and all(len(v) for v in vectors) else None
+
+
+def _each(settings: Settings, texts: list[str]) -> list[array | None] | None:
+    """A vector for each of ``texts`` that go together. A batch the server refuses is asked one text at a time, and a
+    text it refuses again by its beginning only (a page of figures is more tokens than a model of 512 takes): None for
+    one it won't take even so. None for them all when it stopped answering, or refuses any text at all."""
+    if (vectors := embed(settings, texts)) is not None:
+        return vectors
+    out: list[array | None] = []
+    for text in texts:
+        vector = None
+        for piece in (text, text[:SHORT_CHARS]):
+            try:
+                found = _embed(settings, [piece])
+            except httpx.HTTPStatusError:
+                continue
+            if found is None:
+                return None
+            vector = found[0]
+            break
+        out.append(vector)
+        if len(out) == 1 and vector is None and embed(settings, ["A"]) is None:
+            return None  # it refuses everything: no model loaded, or it crashed
+    return out
 
 
 def _unit(values) -> array:
@@ -187,7 +223,8 @@ def index_mail(
     on_progress: Callable[[int, int, str], None] | None = None,
 ) -> int:
     """Store vectors for emails and file sections that don't have one for their current text (all mail, or
-    ``emails``). Returns how many were added, or -1 when the embedding model stopped answering."""
+    ``emails``). Returns how many were added, or -1 when the embedding model stopped answering. A text the model
+    won't take isn't added, and is tried again the next time."""
     model = embedding_model(settings)
     if not model:
         return 0
@@ -195,6 +232,7 @@ def index_mail(
     owners = store.embedding_owners(model)
     items: dict[str, tuple[str, str]] = {}
     indexed = set()
+    held = set(store.held_ids())
     near = held_neighbours(store)
     for email in emails if emails is not None else store.list_emails(order="newest", limit=limit):
         indexed.add(email.id)
@@ -206,32 +244,55 @@ def index_mail(
     if stale:
         store.delete_embeddings(model, stale)
         _forget(store, model)
-    todo = [(key, email_id, text) for key, (email_id, text) in items.items() if have.get(key) != _key(text)]
+    todo = [key for key, (_email_id, text) in items.items() if have.get(key) != _key(text)]
+
+    def as_held_now() -> None:
+        """Mail held as possible payment fraud since the texts were taken goes to the model no more, nor what quotes
+        it or passes its files on: their texts are taken again."""
+        nonlocal held
+        if (now := set(store.held_ids())) == held:
+            return
+        held, near = now, held_neighbours(store)
+        texts: dict[str, tuple[str, str]] = {}
+        for email_id in {email_id for email_id, _text in items.values()}:
+            if (email := store.get_email(email_id)) is not None:
+                texts.update((key, (email_id, text)) for key, text in _items(as_model_reads(store, email, near=near)))
+        for key in list(items):
+            if key in texts:
+                items[key] = texts[key]
+            else:
+                del items[key]
+
     added = 0
     size = 0
     start = 0
     while start < len(todo):
-        batch = todo[start: start + BATCH]
+        as_held_now()
+        keys = todo[start: start + BATCH]
+        start += len(keys)
+        batch = [(key, *items[key]) for key in keys if key in items]
         if on_progress:
-            on_progress(min(start + BATCH, len(todo)), len(todo), "")
-        vectors = embed(settings, [text for _key_, _id, text in batch])
+            on_progress(start, len(todo), "")
+        if not batch:
+            continue
+        vectors = _each(settings, [text for _key_, _id, text in batch])
         if vectors is None:
             return -1
+        as_held_now()  # and what the model was given just before isn't kept
+        made = [(row, vector) for row, vector in zip(batch, vectors) if vector is not None and items.get(row[0]) == row[1:]]
+        if not made:
+            continue
         if not size:
             # Another model loaded under the same name makes vectors of another size, which search can't
             # compare with the ones it has: those are made again with this model.
-            size = len(vectors[0].tobytes())
-            queued = {key for key, _id, _text in todo}
-            todo += [
-                (key, email_id, text) for key, (email_id, text) in items.items()
-                if key not in queued and owners.get(key, ("", size))[1] != size
-            ]
-        store.save_embeddings(model, [(key, email_id, _key(text), v.tobytes()) for (key, email_id, text), v in zip(batch, vectors)])
+            size = len(made[0][1].tobytes())
+            queued = set(todo)
+            todo += [key for key in items if key not in queued and owners.get(key, ("", size))[1] != size]
+        store.save_embeddings(model, [(key, email_id, _key(text), v.tobytes()) for (key, email_id, text), v in made])
         # The vectors kept for search are read again: after the mail was cleared, a new index can have as many rows
         # and the same last row number as the old one, which the version check alone takes for no change.
         _forget(store, model)
-        added += len(batch)
-        start += len(batch)
+        added += len(made)
     if emails is None:
         store.set_state(INDEXED_AT, datetime.now(settings.tz).isoformat(timespec="seconds"))
     return added
@@ -327,8 +388,9 @@ def _asked(settings: Settings, model: str, question: str) -> array | None:
     return asked
 
 
-def search(store: Store, settings: Settings, query: str, *, limit: int = 5) -> list[EmailRecord]:
-    """Emails whose text or files are closest in meaning to ``query``, best first. [] when there's no index or model."""
+def search(store: Store, settings: Settings, query: str, *, limit: int = 5) -> list[EmailRecord] | None:
+    """Emails whose text or files are closest in meaning to ``query``, best first. [] when there's no index or model,
+    None when the model is there but didn't answer: nothing was searched."""
     if not query.strip() or not store.has_embeddings():
         return []
     model = embedding_model(settings)
@@ -338,7 +400,7 @@ def search(store: Store, settings: Settings, query: str, *, limit: int = 5) -> l
         return []
     asked = _asked(settings, model, query)
     if asked is None:
-        return []
+        return None
     ids, vectors = _vectors(store, model, len(asked))
     if not ids:
         return []
@@ -394,7 +456,8 @@ def _without_locked_files(store: Store, model: str, asked: array, best: dict[str
 
 def find_mail(store: Store, settings: Settings | None, query: str, terms: list[str], *, limit: int) -> tuple[list[EmailRecord], set[str], str]:
     """Keyword and meaning search together, best first, the ids only meaning found, and how it searched:
-    "meaning", "words" (every word matched, or no search terms), "no_model" or "no_index".
+    "meaning", "words" (every word matched, or no search terms), "no_model", "no_index" or "no_answer" (the embedding
+    model gave none).
 
     An email with every word of the question leads. Otherwise the keyword hits share only some words
     ("team" in an audit report for "team trip in Portugal"), and a close match in meaning goes first.
@@ -408,7 +471,10 @@ def find_mail(store: Store, settings: Settings | None, query: str, terms: list[s
     if not store.has_embeddings():
         return by_words[:limit], set(), "no_index"
     seen = {email.id for email in by_words}
-    by_meaning = [email for email in search(store, settings, query, limit=limit) if email.id not in seen]
+    close = search(store, settings, query, limit=limit)
+    if close is None:
+        return by_words[:limit], set(), "no_answer"
+    by_meaning = [email for email in close if email.id not in seen]
     found = by_words + by_meaning if exact else by_meaning + by_words
     return found[:limit], {email.id for email in by_meaning}, "meaning"
 
@@ -422,6 +488,8 @@ def search_step(how: str, settings: Settings, meaning_hits: int) -> str:
         return "Searched your mail by words only: it isn't indexed for meaning yet (Settings → Search by meaning → Index all mail now)"
     if how == "no_model":
         return "Searched your mail by words only (no embedding model loaded)"
+    if how == "no_answer":
+        return "Searched your mail by words only: the model that searches by meaning didn't answer"
     return "Searched your mail by words (every word matched)"
 
 
