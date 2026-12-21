@@ -1565,6 +1565,14 @@ def _sub_label(label: str, piece: str, n: int) -> str:
 LAYOUT_MARK_RE = re.compile(r"^\s*\[(?:heading|facts|table|notes|columns)(?: [^\]\n]{0,40})?\]\s*$", re.I)
 
 
+def opening(text: str, limit: int) -> str:
+    """How a file starts, for the card that shows it: its words, without the labels its page was read with."""
+    lines = [line for line in text[: limit * 3].splitlines() if not LAYOUT_MARK_RE.match(line)]
+    if lines and lines[0].strip() == "[page 1]":
+        lines = lines[1:]
+    return "\n".join(lines).strip()[:limit]
+
+
 def outline(text: str, *, limit: int = 40) -> list[str]:
     """One line per section: its label and how it starts (its first line of text, not a layout label)."""
     rows = []

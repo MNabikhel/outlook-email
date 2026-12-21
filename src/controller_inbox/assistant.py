@@ -593,13 +593,13 @@ _HELP = re.compile(
 _HOW = re.compile(r"\b(how (?:do|can|should) (?:i|we)|how to|set ?up|setting up|start|run|use|get|work|works)\b", re.I)
 
 # "Which bills are due next week?": the invoices to pay, as Bills to pay lists them.
-_BILLS_ASKED = re.compile(r"\b(?:invoices?|bills?)\b", re.I)
+_BILLS_ASKED = re.compile(r"\b(?i:invoices?|bills)\b|\bbill\b")
 
 _INTENTS = [
     (re.compile(r"\b(repl(?:y|ies)|respond|answer|get back)\b", re.I), [DocumentType.REPLY_NEEDED]),
     (re.compile(r"\b(approv\w*|sign[- ]?off)\b", re.I), [DocumentType.APPROVAL_REQUEST, DocumentType.EXPENSE_REPORT]),
     (re.compile(r"\b(meetings?|invite\w*|calendar)\b", re.I), [DocumentType.MEETING]),
-    (_BILLS_ASKED, [DocumentType.AP_INVOICE]),
+    (re.compile(r"\b(?:invoices?|bills)\b", re.I), [DocumentType.AP_INVOICE]),  # "bill" alone is also a name
     (
         re.compile(r"\b(fraud|scam|phish\w*|suspicious|bank details?|wire change)\b", re.I),
         [DocumentType.PAYMENT_INSTRUCTION_CHANGE],

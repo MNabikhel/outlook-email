@@ -2,7 +2,7 @@
 
 import { h, icon, keepTabIn, replace } from "./dom.js";
 import { getJSON } from "./api.js";
-import { hasWords } from "./lists.js";
+import { folded, hasWords, typedWords } from "./lists.js";
 
 const SHORTCUTS = [
   ["Moving", [["j", "Next in the list"], ["k", "Previous in the list"], ["Enter", "Open the selected email"], ["u", "Back to the list"], ["Esc", "Close what's open"]]],
@@ -59,14 +59,14 @@ export function createOverlays({ overlay, commands, localMail, ask, openMail }) 
 
     function compute() {
       const q = input.value.trim();
-      const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+      const words = typedWords(q);
       const out = [];
-      const cmds = commands().filter((cmd) => !words.length || matches(`${cmd.label} ${cmd.keywords || ""}`.toLowerCase(), words));
+      const cmds = commands().filter((cmd) => !words.length || matches(folded(`${cmd.label} ${cmd.keywords || ""}`), words));
       if (cmds.length) out.push({ group: "Go to and do" }, ...cmds.slice(0, words.length ? 6 : 12));
       const seen = new Set();
       const mail = [];
       // What was found for the words typed a moment ago stays only while it still matches what is typed now.
-      const found = remoteFor === q ? remote : remote.filter((item) => hasWords(`${item.subject} ${item.sender}`.toLowerCase(), words));
+      const found = remoteFor === q ? remote : remote.filter((item) => hasWords(folded(`${item.subject} ${item.sender}`), words));
       for (const item of [...localMail(words), ...found]) {
         if (seen.has(item.id)) continue;
         seen.add(item.id);

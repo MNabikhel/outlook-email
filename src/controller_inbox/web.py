@@ -100,6 +100,7 @@ def _shortdt(context, value) -> str:
 
 
 templates.env.filters["shortdt"] = _shortdt
+templates.env.filters["opening"] = documents.opening
 
 
 @pass_context

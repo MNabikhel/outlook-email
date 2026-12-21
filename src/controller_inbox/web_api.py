@@ -533,7 +533,7 @@ def register_workspace(
             if not card["locked"]:
                 text = att.extracted_text or ""
                 item.update(
-                    clip=unreadable or text[:CLIP_CHARS],
+                    clip=unreadable or documents.opening(text, CLIP_CHARS),
                     tables=len(table_lookup.tables_in(text)) if text.strip() and not broken else 0,
                     download=bool(card["downloadable"]),
                     view=suffix in agent.VIEWABLE and kept and unreadable != EMPTY,
