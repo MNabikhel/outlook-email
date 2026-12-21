@@ -11,7 +11,9 @@
       <p class="muted">From {{ email.sender_name or email.sender_email }} · {{ email.received_at | shortdt }}</p>
     </div>
   </header>
-  {% if locked %}
+  {% if locked_copy %}
+  <p class="warn-box">{{ locked }}</p>
+  {% elif locked %}
   <p class="warn-box">This email may be payment fraud, so its files don't open: not their text, and not for Ask CloseDesk. Verify it by phone, then <a href="/inbox/{{ email.id }}#fraud">mark the email safe</a>.</p>
   {% else %}
   <div class="mail-tools">

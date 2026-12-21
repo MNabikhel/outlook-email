@@ -113,21 +113,21 @@
           {% if att.extracted_fields.primary_invoice %}<span class="tag">Invoice {{ att.extracted_fields.primary_invoice }}</span>{% endif %}
           {% if att.extracted_fields.primary_amount %}<span class="tag">{{ att.extracted_fields.primary_amount_text }}</span>{% endif %}
         </p>
-        {% if locked %}
-        <p class="muted small">Text not shown while the email is held.</p>
+        {% if card.locked %}
+        <p class="muted small">{{ 'Text not shown while the email is held.' if locked else 'From an email held as possible payment fraud: not shown, downloaded or read by Ask CloseDesk until that email is marked safe.' }}</p>
         {% else %}
         <pre class="clip">{{ att.extracted_text[:320] if card.chars else 'No readable text (a scan or a picture).' }}</pre>
         {% endif %}
         <div class="file-actions">
-          {% if card.chars and not locked %}<a class="ghost" href="/inbox/{{ email.id }}/files/{{ card.n }}">Read text</a>{% endif %}
-          {% if locked %}
+          {% if card.chars and not card.locked %}<a class="ghost" href="/inbox/{{ email.id }}/files/{{ card.n }}">Read text</a>{% endif %}
+          {% if card.locked %}
           <span class="muted small">Download locked</span>
           {% elif card.downloadable %}
           <a class="ghost" href="/inbox/{{ email.id }}/files/{{ card.n }}/download" download>Download</a>
           {% elif card.blocked_type %}
           <span class="muted small" title="Programs, scripts, and macro files only open from Outlook">Open from Outlook</span>
           {% endif %}
-          {% if card.chars and not locked %}
+          {% if card.chars and not card.locked %}
           <button type="button" class="tiny" data-action="ask-file" data-mode="summary" data-id="{{ email.id }}" data-file="{{ att.filename }}">Summarize</button>
           <button type="button" class="tiny ghost" data-action="ask-file" data-id="{{ email.id }}" data-file="{{ att.filename }}">Ask…</button>
           {% endif %}

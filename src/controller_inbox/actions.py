@@ -92,7 +92,8 @@ def extract_actions(
             )
         )
 
-    if "fraud_risk" in flags or category == DocumentType.PAYMENT_INSTRUCTION_CHANGE:
+    held = "fraud_risk" in flags or category == DocumentType.PAYMENT_INSTRUCTION_CHANGE
+    if held:
         add(
             "Verify payment-instruction change by phone before doing anything",
             "Do not update vendor master data or release a payment from this email. Call a known number on file.",
@@ -120,7 +121,7 @@ def extract_actions(
             "duplicate_rule",
         )
 
-    if "missing_attachment" in flags:
+    if "missing_attachment" in flags and not held:  # a held email isn't written back to
         add(
             f"Request the missing attachment: {subject}",
             "The sender said something was attached, but no file arrived.",

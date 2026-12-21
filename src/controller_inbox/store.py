@@ -1342,7 +1342,7 @@ class Store:
         """One page for Attachments. Keep full extracts and held text out of the page data."""
         held = _held_sql("e")
         sql = f"""
-            SELECT a.email_id, a.filename, a.content_type, a.document_type, a.document_confidence,
+            SELECT a.id, a.email_id, a.filename, a.content_type, a.document_type, a.document_confidence,
                    e.subject, e.sender_name, e.sender_email, e.received_at, {held} AS held,
                    CASE WHEN {held} THEN NULL ELSE substr(a.extracted_text, 1, 280) END AS extracted_text
             FROM attachments a JOIN emails e ON e.id = a.email_id

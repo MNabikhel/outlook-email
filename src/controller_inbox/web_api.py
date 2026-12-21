@@ -489,7 +489,7 @@ def register_workspace(
         email = known(email_id)
         cost_codes.refresh(store, settings, email_ids=[email.id])
         today = board_date()
-        locked = fraud.attachments_locked(email)
+        original_locked = fraud.why_original_locked(store, email)
         files = []
         for card in file_cards(email):
             att = card["att"]
@@ -503,6 +503,8 @@ def register_workspace(
                 "size": _size(att.size_bytes),
                 "type_label": DOCUMENT_LABELS.get(att.document_type, att.document_type.value),
                 "confidence": round((att.document_confidence or 0) * 100),
+                # A held email's file: on it, or passed on by this one, whose other files are shown as usual.
+                "locked": card["locked"],
                 "invoice": att.extracted_fields.primary_invoice or "",
                 "amount_label": att.extracted_fields.primary_amount_text,
                 "has_text": bool(card["chars"]) and not broken,
@@ -510,7 +512,7 @@ def register_workspace(
                 "search": card["search"],
                 "blocked_type": card["blocked_type"],
             }
-            if not locked:
+            if not card["locked"]:
                 text = att.extracted_text or ""
                 item.update(
                     clip=UNREADABLE if broken else text[:CLIP_CHARS],
@@ -570,9 +572,11 @@ def register_workspace(
                 for action in email.actions
             ],
             "attachments": files,
-            # Held as possible fraud: no way to open it in a mail app, where its links and files would work.
-            "has_original": original_path(email) is not None and not fraud.attachments_locked(email),
-            "original_downloads": original_downloads(original_path(email)) and not fraud.attachments_locked(email),
+            # Held as possible fraud, or with a held email's files in it: no way to open it in a mail app, where
+            # its links and files would work.
+            "original_locked": original_locked,
+            "has_original": original_path(email) is not None and not original_locked,
+            "original_downloads": original_downloads(original_path(email)) and not original_locked,
             "fraud": {
                 **check,
                 "sender_domain": sender_domain,

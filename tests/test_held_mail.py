@@ -784,6 +784,56 @@ def test_the_held_emails_files_passed_on_by_a_colleague_arent_read_either(store,
     assert vision.offer(store, settings, email, held_copy)["reason"] == vision.LOCKED_COPY
 
 
+@pytest.mark.parametrize("attached", [True, False])
+def test_the_held_emails_files_passed_on_by_a_colleague_dont_open_or_download(store, settings, attached):
+    """As on the held email itself: on no page, and not inside the colleague's own email, which has them in it. The
+    colleague's own file opens as usual, and marking the held email safe opens the rest."""
+    from controller_inbox.web import create_app
+
+    held, passed = _passes_it_on(store, settings, attached=attached)
+    client = TestClient(create_app(settings, store), headers=PAGE)
+    detail = client.get(f"/api/mail/{passed}").json()
+    files = {item["name"].rsplit(" › ", 1)[-1]: item for item in detail["attachments"]}
+    letter, ours = files["letter.txt"], files["ours.txt"]
+    assert not detail["locked"], "the colleague's email isn't held itself"
+    assert letter["locked"] and "clip" not in letter and not letter.get("download")
+    assert not ours["locked"] and "INV-4410" in ours["clip"] and ours["download"]
+    assert not detail["has_original"] and not detail["original_downloads"] and detail["original_locked"]
+
+    api, page = f"/api/mail/{passed}/files", f"/inbox/{passed}/files"
+    for path in (f"{api}/{letter['n']}", f"{page}/{letter['n']}", f"{page}/{letter['n']}/download", f"{page}/{letter['n']}/view", f"/inbox/{passed}/original"):
+        got = client.get(path)
+        assert got.status_code == 403 and "held" in got.text and not _leaks(got.text), path
+    assert client.post(f"/inbox/{passed}/open").status_code == 403
+    assert client.get(f"{api}/{ours['n']}").status_code == 200 and client.get(f"{page}/{ours['n']}/download").status_code == 200
+    for path in (f"/inbox/{passed}", f"/inbox/{passed}/preview", "/attachments"):
+        text = html.unescape(client.get(path).text)
+        assert f'{page}/{letter["n"]}"' not in text and f'{page}/{letter["n"]}/download' not in text, path
+        assert f"/inbox/{passed}/original" not in text and "Invoice INV-90210 for PO-77812" not in text, path
+    assert "INV-4410" in client.get("/attachments").text
+
+    record_fraud_verdict(store, settings, held, verdict="safe")
+    detail = client.get(f"/api/mail/{passed}").json()
+    assert not any(item["locked"] for item in detail["attachments"]) and detail["has_original"] and not detail["original_locked"]
+    assert client.get(f"{page}/{letter['n']}/download").status_code == 200 and client.get(f"/inbox/{passed}/original").status_code == 200
+
+
+def test_how_the_files_changed_says_nothing_from_a_held_file_passed_on(store, settings):
+    """The colleague's copy of the held letter isn't set beside another version of it in the email's trace."""
+    from controller_inbox import links
+
+    _held, passed = _passes_it_on(store, settings, attached=False)
+    colleague = store.get_email(passed)
+    letter = next(att for att in colleague.attachments if att.filename == "letter.txt")
+    assert links.versions([colleague], left_out={letter.id}) == []
+    from dataclasses import replace
+
+    later = replace(colleague, id="later", received_at="2026-09-23T14:00:00+00:00",
+                    attachments=[replace(letter, id="l2", sha256="other", extracted_text=letter.extracted_text.replace("5566773322", "1122334455"))])
+    assert links.versions([colleague, later]), "two versions of one file, when neither is a held email's"
+    assert links.versions([colleague, later], left_out={letter.id}) == []
+
+
 def test_a_held_email_attached_by_a_colleague_still_asks_for_a_phone_call(store, settings):
     _held, passed = _passes_it_on(store, settings, attached=True)
     assert "bank_change_caution" in store.get_email(passed).flags

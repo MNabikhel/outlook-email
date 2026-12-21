@@ -902,6 +902,21 @@ def test_fraud_mail_keeps_only_the_verify_by_phone_task():
     assert any("Removed 2 task" in r for r in email.importance_reasons)
 
 
+def test_a_held_email_gets_no_task_to_write_back_for_its_missing_file():
+    """"Request the missing attachment" would have you answer the very email that is not to be answered."""
+    from datetime import date
+
+    from controller_inbox.actions import extract_actions
+
+    def titles(flags):
+        return [item.title for item in extract_actions(
+            email_id="e1", subject="New bank form", body="The new form is attached.", category=DocumentType.OTHER, importance=Importance.HIGH,
+            flags=flags, fields=ExtractedFields(), as_of=date(2026, 9, 22))]
+
+    assert titles(["missing_attachment"]) == ["Request the missing attachment: New bank form"]
+    assert titles(["fraud_risk", "missing_attachment"]) == [VERIFY_TITLE]
+
+
 def test_verify_alone_is_not_a_fraud_warning():
     email = overlay_reading(_fraud_email(), {"category": "ap_invoice", "summary": "Vendor asks to verify the new bank account and pay today."})
     assert email.summary == FRAUD_SUMMARY

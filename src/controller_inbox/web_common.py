@@ -119,14 +119,15 @@ def nearest_step(tokens: int) -> int:
 
 def attachment_or_404(store, email_id: str, n: int, *, allow_locked: bool = False, allow_chat: bool = True, missing: str = "Message not found"):
     """(email, attachment) for file ``n`` (from 1) of an email, or the HTTP error saying why there is none: no such
-    email (``missing`` says so), no such file, or (unless ``allow_locked``) the email is held as possible payment
-    fraud. ``allow_chat``: ``email_id`` may name a conversation, whose added files are its attachments."""
+    email (``missing`` says so), no such file, or (unless ``allow_locked``) it is a file of an email held as
+    possible payment fraud, this one or one it passes on. ``allow_chat``: ``email_id`` may name a conversation, whose added files are its attachments."""
     chat_id = chats.chat_id_of(email_id) if allow_chat else ""
     email = chats.chat_mail(store, chat_id) if chat_id else store.get_email(email_id)
     if email is None:
         raise HTTPException(status_code=404, detail=missing)
     if not 1 <= n <= len(email.attachments):
         raise HTTPException(status_code=404, detail="No such file on this email")
-    if not allow_locked and fraud.attachments_locked(email):
-        raise HTTPException(status_code=403, detail=fraud.LOCKED_FILES)
-    return email, email.attachments[n - 1]
+    att = email.attachments[n - 1]
+    if not allow_locked and (why := fraud.why_file_locked(store, email, att)):
+        raise HTTPException(status_code=403, detail=why)
+    return email, att

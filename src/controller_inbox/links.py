@@ -30,7 +30,7 @@ from collections.abc import Iterable
 from datetime import datetime
 from email.utils import getaddresses
 
-from controller_inbox.fraud import attachments_locked
+from controller_inbox.fraud import attachments_locked, held_files
 from controller_inbox.models import AttachmentRecord, EmailRecord
 
 KEYS_VERSION = "6"  # changed whenever keys() files emails differently, so stored mail is filed again
@@ -691,7 +691,7 @@ def trace(store, email: EmailRecord) -> dict:
     here = next(i for i, record in enumerate(ordered) if record.id == email.id)
     start = max(0, min(here - MAX_TRACE // 2, len(ordered) - MAX_TRACE))
     steps = ordered[start : start + MAX_TRACE]
-    return {"steps": [(record, reasons.get(record.id, [])) for record in steps], "versions": versions(steps),
+    return {"steps": [(record, reasons.get(record.id, [])) for record in steps], "versions": versions(steps, set().union(*(held_files(store, record) for record in steps))),
             "new_domains": newcomers & {record.id for record in steps}}
 
 
@@ -704,9 +704,10 @@ _PAYMENT_WORDS = re.compile(
 )
 
 
-def versions(emails: list[EmailRecord]) -> list[dict]:
+def versions(emails: list[EmailRecord], left_out: set[str] = frozenset()) -> list[dict]:
     """For each file sent more than once with different contents along a matter, each version against the one
-    before: its name, the emails, and what changed (``changes``). A held email's files are left out."""
+    before: its name, the emails, and what changed (``changes``). A held email's files are left out, also where
+    another email passes them on (``left_out``: their ids, ``fraud.held_files``)."""
     by_stem: dict[str, list[tuple[EmailRecord, AttachmentRecord]]] = {}
     for record in sorted(emails, key=lambda r: r.received_at or ""):
         if attachments_locked(record):
@@ -714,7 +715,7 @@ def versions(emails: list[EmailRecord]) -> list[dict]:
         for att in record.attachments:
             # One sender's versions: a lookalike's "corrected copy" with new bank details is no version of the
             # vendor's invoice to show as an edit.
-            if _real_file(att) and (stem := file_stem(att.filename)):
+            if att.id not in left_out and _real_file(att) and (stem := file_stem(att.filename)):
                 seen = by_stem.setdefault(f"{_domain_of(record)}|{stem}", [])
                 if not any(other.sha256 == att.sha256 for _r, other in seen):
                     seen.append((record, att))

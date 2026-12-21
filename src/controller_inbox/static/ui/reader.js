@@ -51,9 +51,10 @@ function toolbar(d, ctx) {
         : btn("Later", { class: "btn-quiet", title: "Put it away until a day you pick (l)", "aria-haspopup": "dialog", onclick: () => ctx.later(d) }, "later"),
     btn("Ask", { class: "btn-quiet", title: "Ask CloseDesk about this email", onclick: () => ctx.ask("What does this email need from me?", d.id) }, "chat"),
     btn("Draft reply", { class: "btn-quiet", onclick: (event) => draftReply(d, event.currentTarget.closest(".rd")) }, "pen"),
-    // Held as possible fraud: it doesn't open in a mail app, where its links and files would work.
-    d.locked ? null : btn("Open in Outlook", { class: "btn-quiet", title: d.has_original ? "Open the original file with your mail app" : "Opens a copy of this email in your mail app", onclick: () => openOriginal(d) }, "mail"),
-    d.locked || d.original_downloads === false ? null : h("a", { class: "btn btn-quiet", href: `${mailPath(d.id)}/original`, download: true, title: d.has_original ? "Download original" : "Download .eml" }, icon("download", 15), h("span", { class: "hide-narrow" }, "Download")),
+    // Held as possible fraud, or with a held email's files in it: it doesn't open in a mail app, where its links and
+    // files would work.
+    d.original_locked ? null : btn("Open in Outlook", { class: "btn-quiet", title: d.has_original ? "Open the original file with your mail app" : "Opens a copy of this email in your mail app", onclick: () => openOriginal(d) }, "mail"),
+    d.original_locked || d.original_downloads === false ? null : h("a", { class: "btn btn-quiet", href: `${mailPath(d.id)}/original`, download: true, title: d.has_original ? "Download original" : "Download .eml" }, icon("download", 15), h("span", { class: "hide-narrow" }, "Download")),
     h("span", { class: "rd-bar-gap" }),
     place
   );
@@ -211,14 +212,16 @@ function attachments(d, ctx) {
   const cards = d.attachments.map((file) => {
     const base = filePath(d.id, file.n);
     const tables = file.tables || 0;
+    // Held as possible fraud: every file of a held email, and those of one that another email passes on.
+    const locked = file.locked;
     return h(
       "div",
-      { class: `file${d.locked ? " locked" : ""}${!d.locked && file.show ? " has-thumb" : ""}` },
-      d.locked ? null : thumb(d.id, file, ctx.fileUrl(file.n, "preview")),
+      { class: `file${locked ? " locked" : ""}${!locked && file.show ? " has-thumb" : ""}` },
+      locked ? null : thumb(d.id, file, ctx.fileUrl(file.n, "preview")),
       h(
         "div",
         { class: "file-top" },
-        h("span", { class: "file-ic" }, icon(d.locked ? "lock" : tables ? "table" : "file", 16)),
+        h("span", { class: "file-ic" }, icon(locked ? "lock" : tables ? "table" : "file", 16)),
         h("div", { class: "file-name" }, h("b", { title: file.name }, file.name), h("small", null, `${file.kind} · ${file.size} · ${file.type_label}${file.confidence ? ` ${file.confidence}%` : ""}`))
       ),
       h(
@@ -229,12 +232,12 @@ function attachments(d, ctx) {
         tables ? h("span", { class: "chip" }, plural(tables, "table")) : null,
         SEARCH_STATE[file.search] ? h("span", { class: "chip faint" }, SEARCH_STATE[file.search]) : null
       ),
-      d.locked
-        ? h("p", { class: "file-locked" }, "Locked: possible payment fraud. Not shown, downloaded or read by Ask CloseDesk until you mark the email safe.")
+      locked
+        ? h("p", { class: "file-locked" }, d.locked ? "Locked: possible payment fraud. Not shown, downloaded or read by Ask CloseDesk until you mark the email safe." : "Locked: from an email held as possible payment fraud. Not shown, downloaded or read by Ask CloseDesk until you mark that email safe.")
         : file.clip
           ? h("p", { class: "file-clip" }, file.clip)
           : h("p", { class: "file-clip muted" }, "No readable text (a scan or a picture)."),
-      d.locked
+      locked
         ? null
         : h(
             "div",

@@ -593,6 +593,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             codebook=cost_codes.load(settings),
             has_original=original_path(email) is not None,
             original_downloads=original_downloads(original_path(email)),
+            original_locked=fraud.why_original_locked(store, email),
             check=fraud_view(email),
             files=file_cards(email),
             locked=fraud.attachments_locked(email),
@@ -615,6 +616,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     def file_cards(email) -> list[dict]:
         cards = []
         states = semantic.file_states(store, settings, email)
+        locked = {att.id for att in email.attachments} if fraud.attachments_locked(email) else fraud.held_files(store, email)
         for index, att in enumerate(email.attachments, start=1):
             text = att.extracted_text or ""
             suffix = Path(att.filename).suffix.lower()
@@ -628,18 +630,20 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
                     "downloadable": suffix in DOWNLOADABLE and agent.original_file(settings, email, att) is not None,
                     "blocked_type": suffix not in DOWNLOADABLE,
                     "search": states.get(att.id, "no_text"),
+                    # A held email's file, on it or passed on by this one: named, not shown, opened or downloaded.
+                    "locked": att.id in locked,
                 }
             )
         return cards
 
     def email_file(email_id: str, n: int):
-        # A held email's file page still answers (saying why its file isn't shown); its file never downloads.
+        # A held file's page still answers (saying why it isn't shown); the file never downloads.
         return attachment_or_404(store, email_id, n, allow_locked=True)
 
     @app.get("/inbox/{email_id}/files/{n}", response_class=HTMLResponse)
     def file_page(request: Request, email_id: str, n: int, q: str = "", at: str = ""):
         email, att = email_file(email_id, n)
-        locked = fraud.attachments_locked(email)
+        locked = fraud.why_file_locked(store, email, att)
         # A held email's files are not shown, not even their text, as in the workspace.
         text = "" if locked else att.extracted_text or ""
         parts = documents.split_parts(text) if text.strip() else []
@@ -660,6 +664,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             target=target,
             marked=marked,
             locked=locked,
+            locked_copy=locked and not fraud.attachments_locked(email),
             downloadable=Path(att.filename).suffix.lower() in DOWNLOADABLE and agent.original_file(settings, email, att) is not None,
             viewable=Path(att.filename).suffix.lower() in agent.VIEWABLE and agent.original_file(settings, email, att) is not None,
             search="" if email.source == "chat" else semantic.file_states(store, settings, email).get(att.id, "no_text"),
@@ -680,8 +685,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         return RedirectResponse(f"/inbox/{email_id}?notice={notice}#files", status_code=303)
 
     def original_or_refuse(email, att, allowed) -> Path:
-        if fraud.attachments_locked(email):
-            raise HTTPException(status_code=403, detail=fraud.LOCKED_FILES)
+        if why := fraud.why_file_locked(store, email, att):
+            raise HTTPException(status_code=403, detail=why)
         if Path(att.filename).suffix.lower() not in allowed:
             raise HTTPException(status_code=403, detail="This kind of file only opens from Outlook.")
         path = agent.original_file(settings, email, att)
@@ -812,8 +817,9 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             codebook=cost_codes.load(settings),
             back=_local_path(next, "/"),
             done=store.is_done(email.id),
-            has_original=original_path(email) is not None and not fraud.attachments_locked(email),
-            original_downloads=original_downloads(original_path(email)) and not fraud.attachments_locked(email),
+            has_original=original_path(email) is not None,
+            original_downloads=original_downloads(original_path(email)),
+            original_locked=fraud.why_original_locked(store, email),
             files=file_cards(email),
             locked=fraud.attachments_locked(email),
         )
@@ -826,8 +832,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         email = store.get_email(email_id)
         if not email:
             raise HTTPException(status_code=404, detail="Message not found")
-        if fraud.attachments_locked(email):
-            return JSONResponse({"ok": False, "message": fraud.LOCKED_ORIGINAL}, status_code=403)
+        if why := fraud.why_original_locked(store, email):
+            return JSONResponse({"ok": False, "message": why}, status_code=403)
         download = f"/inbox/{email_id}/original"
         path = original_path(email)
         if path is None:
@@ -859,8 +865,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         if not email:
             raise HTTPException(status_code=404, detail="Message not found")
         # Held as possible fraud, with files or without: in a mail app its links would work.
-        if fraud.attachments_locked(email):
-            raise HTTPException(status_code=403, detail=fraud.LOCKED_ORIGINAL)
+        if why := fraud.why_original_locked(store, email):
+            raise HTTPException(status_code=403, detail=why)
         path = original_path(email)
         if path is not None:
             # A file dropped loose in the inbox is its own original; the attachment rule applies to it too.
@@ -1180,6 +1186,14 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         page = max(1, min(page, (total + size - 1) // size))
         offset = (page - 1) * size
         rows = store.attachment_previews(document_type=type or None, limit=size, offset=offset)
+        # A held email's file passed on by a colleague is no more shown here than on the held email itself.
+        passed_on = {}
+        for row in rows:
+            if row["email_id"] not in passed_on:
+                email = None if row["held"] else store.get_email(row["email_id"])
+                passed_on[row["email_id"]] = fraud.held_files(store, email) if email is not None else set()
+            if row["id"] in passed_on[row["email_id"]]:
+                row.update(held=True, extracted_text=None)
 
         def page_url(number: int) -> str:
             query = {"type": type} if type else {}

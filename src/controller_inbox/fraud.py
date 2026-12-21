@@ -756,6 +756,15 @@ LOCKED_ORIGINAL = (
     "This email is flagged as possible payment fraud, so it doesn't open in your mail app or download: there its "
     "links and files would work. Verify it by phone, then mark it safe in its fraud check."
 )
+# The same for a held email's file, or the whole of it, that another email passes on (``held_files``).
+LOCKED_COPY = (
+    "This file is from an email held as possible payment fraud, so it doesn't open here either. "
+    "Verify that email by phone, then mark it safe in its fraud check."
+)
+LOCKED_COPY_ORIGINAL = (
+    "This email has files from an email held as possible payment fraud, so it doesn't open in your mail app or "
+    "download. Verify that email by phone, then mark it safe in its fraud check."
+)
 
 
 def attachments_locked(email: "EmailRecord") -> bool:
@@ -863,6 +872,21 @@ def _held_in(store: "Store", email: "EmailRecord", near: HeldNear | None = None)
 def held_files(store: "Store", email: "EmailRecord", *, near: HeldNear | None = None) -> set[str]:
     """The ids of the email's files that are those of an email held as possible payment fraud (``_held_in``)."""
     return _held_in(store, email, near)[1]
+
+
+def why_file_locked(store: "Store", email: "EmailRecord", att) -> str:
+    """Why this file of the email isn't shown or downloaded, or "" when it is."""
+    if attachments_locked(email):
+        return LOCKED_FILES
+    return LOCKED_COPY if att.id in held_files(store, email) else ""
+
+
+def why_original_locked(store: "Store", email: "EmailRecord") -> str:
+    """Why the email itself doesn't open in a mail app or download, or "" when it does: held, or with a held email's
+    files in it, which would open from there."""
+    if attachments_locked(email):
+        return LOCKED_ORIGINAL
+    return LOCKED_COPY_ORIGINAL if held_files(store, email) else ""
 
 
 def carries_held_mail(store: "Store", email: "EmailRecord") -> bool:
@@ -981,7 +1005,11 @@ def _without_held(email: "EmailRecord", mine: str) -> "EmailRecord":
         # An account number is stored masked ("****3322"), so its last digits are looked for as they are written.
         account_last4=[last4 for last4 in stored.account_last4 if re.search(rf"{re.escape(last4)}(?!\d)", own) or kept("account_last4", [last4])],
         mentions_routing_or_account=any(item.mentions_routing_or_account for item in reads),
-        **{name: kept(name, getattr(stored, name)) for name in ("invoice_numbers", "po_numbers", "amounts", "due_dates")},
+        **{name: kept(name, getattr(stored, name)) for name in ("invoice_numbers", "po_numbers", "amounts", "not_owed", "due_dates")},
+        # What it asks to be paid may be the held invoice's figure, and the credit memo's number a held one's.
+        payable=stored.payable if stored.payable in {item.payable for item in reads} else None,
+        payable_in_file=stored.payable_in_file and stored.payable in {item.payable for item in reads if item.payable_in_file},
+        credit_number=stored.credit_number if stored.credit_number in {item.credit_number for item in reads} else "",
         as_read={key: kept(TAUGHT_LISTS[key], items) for key, items in stored.as_read.items() if key in TAUGHT_LISTS},
     )
     fields = replace(fields, currencies={amount: code for amount, code in stored.currencies.items()
