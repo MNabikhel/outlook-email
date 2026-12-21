@@ -66,6 +66,8 @@ class AnswerLog:
             self.data["step_back"] = {key: event.get(key) for key in ("model", "loaded", "size", "text", "question", "email_id")}
         elif kind == "more_time":  # the offer of more time, shown again with the conversation
             self.data["more_time"] = {key: event.get(key) for key in ("model", "minutes", "suggest", "text", "question", "email_id")}
+        elif kind == "reading" and event.get("label"):  # which reading of the scans the answer used
+            self.data["reading"] = {key: event.get(key) for key in ("state", "reader", "label", "text")}
 
 
 class Answer:
