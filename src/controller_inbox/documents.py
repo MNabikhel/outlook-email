@@ -1622,8 +1622,8 @@ def terms(text: str, *, stop: set[str] | frozenset[str] = frozenset(), fold_plur
     return list(dict.fromkeys(words))
 
 
-def search_parts(text: str, query: str, *, limit: int = 3, stop: set[str] | frozenset[str] = frozenset()) -> list[Part]:
-    """The sections that best match ``query`` (rarer words count more)."""
+def search_parts(text: str, query: str, *, limit: int | None = 3, stop: set[str] | frozenset[str] = frozenset()) -> list[Part]:
+    """The sections that best match ``query`` (rarer words count more), or with no ``limit`` all that match."""
     parts = split_parts(text)
     words = terms(query, stop=stop)
     if not words:
@@ -1960,6 +1960,9 @@ def _held(ws, min_col: int, min_row: int, max_col: int, max_row: int) -> dict:
     }
 
 
+MAX_TRACED = 80  # lines
+
+
 def trace_cell(data: bytes, sheet: str, cell: str, *, depth: int = 2, books: Books | None = None) -> str:
     """A cell's formula and the cells it depends on, ``depth`` levels down. ``books``: as for ``read_cells``."""
     if refused := _office_refusal(data, workbook=True):
@@ -1973,8 +1976,16 @@ def trace_cell(data: bytes, sheet: str, cell: str, *, depth: int = 2, books: Boo
         ref = (cell or "").replace("$", "").upper().strip()
         if not re.fullmatch(r"[A-Z]{1,3}\d+", ref):
             return f"{cell!r} isn't a single cell. Use something like C12."
-        lines: list[str] = []
-        _trace(formulas, values, ws.title, ref, depth, 0, lines, set())
+        for levels in range(max(1, depth), 0, -1):
+            lines: list[str] = []
+            _trace(formulas, values, ws.title, ref, levels, 0, lines, set())
+            if len(lines) <= MAX_TRACED:
+                break
+        # Every input of one level, rather than all that feeds the first ones and nothing of the last.
+        if len(lines) > MAX_TRACED:
+            lines = [*lines[:MAX_TRACED], f"[Stopped here: {ws.title}!{ref} uses more cells than these. Read its formula for the rest.]"]
+        elif levels < depth:
+            lines.append("[Only the cells it uses itself are listed: with what feeds each of them it is too long. Trace one of them to see its own.]")
         return "\n".join(lines)
     finally:
         held_books.used()
@@ -2124,7 +2135,7 @@ def _trace(formulas, values, sheet: str, ref: str, depth: int, level: int, lines
     from openpyxl.utils import range_boundaries, get_column_letter
 
     key = (sheet, ref)
-    if key in seen or len(lines) > 80:
+    if key in seen or len(lines) > MAX_TRACED:
         return
     seen.add(key)
     raw = _formula(formulas[sheet][ref].value) or formulas[sheet][ref].value
