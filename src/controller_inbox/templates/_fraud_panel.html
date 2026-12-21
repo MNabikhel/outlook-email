@@ -1,14 +1,16 @@
 {% set signal_keys = check.signals | map(attribute='key') | list %}
-<section class="panel fraud-panel {{ 'high' if check.held else check.level }}" id="fraud">
+{# What is said about the files goes by whether they are locked (check.held), never by the check's level alone. #}
+{% set doubt = 'caution' if check.level == 'high' and not check.held else check.level %}
+<section class="panel fraud-panel {{ 'high' if check.held else doubt }}" id="fraud">
   <h3>Fraud check
     <small>
-      {% if check.level == 'high' %}possible payment fraud{% elif check.held %}held as possible payment fraud{% elif check.level == 'caution' %}double-check before paying{% elif check.verdict == 'safe' %}marked not fraud{% else %}nothing suspicious{% endif %}
+      {% if doubt == 'high' %}possible payment fraud{% elif check.held %}held as possible payment fraud{% elif doubt == 'caution' %}double-check before paying{% elif check.verdict == 'safe' %}marked not fraud{% else %}nothing suspicious{% endif %}
       · score {{ check.score }}
     </small>
   </h3>
-  {% if check.level == 'high' %}
+  {% if check.held and (doubt == 'high' or not check.held_reason) %}
   <p>This reads like a payment-fraud attempt. Nothing on it is processed and its files are locked until you verify it by phone using a number you already have.</p>
-  {% elif check.level == 'caution' %}
+  {% elif doubt == 'caution' %}
   <p>Worth a second look before any money moves. It doesn't block work.</p>
   {% endif %}
   {% if check.held_reason %}

@@ -9,10 +9,12 @@ from __future__ import annotations
 
 import json
 import uuid
+from dataclasses import replace
 from datetime import datetime, timezone
 
 from controller_inbox.actions import extract_actions, keep_task_status, local_today, received_day
 from controller_inbox.calendar_events import all_over, invitation_method
+from controller_inbox.classify import _INVOICE_TYPES as INVOICE_TYPES
 from controller_inbox.classify import Classification, score_importance
 from controller_inbox.config import Settings
 from controller_inbox.models import DOCUMENT_LABELS, ActionStatus, DocumentType, Importance
@@ -146,7 +148,11 @@ def record_correction(
         learned.flags = [flag for flag in learned.flags if flag not in {"fraud_risk", "do_not_process"}]
         learned.flags.append("user_trained")
 
+    from controller_inbox import fraud, pipeline
+
+    was_held = fraud.attachments_locked(email)
     was_fraud = "fraud_risk" in email.flags or email.category == DocumentType.PAYMENT_INSTRUCTION_CHANGE
+    recheck = None
     if was_fraud != (corrected == DocumentType.PAYMENT_INSTRUCTION_CHANGE):
         keep, drop = ("fraud_confirmed", "fraud_cleared") if not was_fraud else ("fraud_cleared", "fraud_confirmed")
         learned.flags = [flag for flag in learned.flags if flag != drop] + [keep]
@@ -164,6 +170,12 @@ def record_correction(
                 "note": f"scope: email — category corrected to {DOCUMENT_LABELS[corrected]}: {reason[:200]}",
             }
         )
+        # Checked again under that verdict, before it is scored and its tasks are written, as Not fraud does it: changed
+        # bank details still get a caution and a phone call before anyone pays.
+        recheck = fraud.assess_email(store, fraud.trust_context(store, settings), replace(email, flags=learned.flags))
+        learned.flags = [flag for flag in learned.flags if flag not in fraud.CAUTION_FLAGS | {"duplicate_invoice"}] + recheck.flags
+        if corrected in INVOICE_TYPES and pipeline.possible_duplicate(store, email, fraud=recheck.level):
+            learned.flags.append("duplicate_invoice")
 
     # Text dates are read from the day it arrived; priorities are measured from today.
     today = local_today(settings.tz)
@@ -196,8 +208,6 @@ def record_correction(
         item for item in learned.importance_reasons if not item.startswith("You corrected")
     ]
     stored = list(email.actions)
-    from controller_inbox.pipeline import entered_elsewhere
-
     meetings = store.email_meetings(email.id)  # an Outlook meeting request has no file to say what it is
     email.actions = extract_actions(
         email_id=email.id,
@@ -211,7 +221,7 @@ def record_correction(
         received_on=received_on,
         invitation=invitation_method(email.attachments, meetings),
         meeting_over=all_over(meetings, datetime.now(timezone.utc)),
-        entered_elsewhere=entered_elsewhere(store, email),
+        entered_elsewhere=pipeline.entered_elsewhere(store, email),
     )
     # The tasks are written again for the new category; one it still asks for keeps what the user did with it.
     # A snoozed task it no longer asks for goes (it would come back when the snooze ends); a finished one stays.
@@ -225,6 +235,10 @@ def record_correction(
     assign_script_draft(email)
     email.model_status = "corrected"
     store.upsert_email(email)
+    if recheck is not None:
+        fraud.save_check(store, email, recheck)
+        if fraud.attachments_locked(email) != was_held:
+            pipeline.follow_hold_change(store, settings, email)
     from controller_inbox import calendar_events, cost_codes
 
     calendar_events.follow_hold(store, settings, email)  # held or cleared by the correction: its meetings follow

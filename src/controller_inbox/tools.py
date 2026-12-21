@@ -10,11 +10,12 @@ from datetime import datetime, tzinfo
 
 from controller_inbox.actions import local_today
 from controller_inbox.config import Settings
-from controller_inbox.digest import build_digest, write_digest_files
+from controller_inbox.digest import build_digest, render_markdown, write_digest_files
+from controller_inbox.fraud import as_model_reads, attachments_locked, held_neighbours, rows_as_model_reads
 from controller_inbox.local_llm import check_model
 from controller_inbox.models import FOLDERS, FOLDER_LABELS
 from controller_inbox.profile import is_finance
-from controller_inbox.reading import ReadingRefused, apply_bionic_reading, build_packet
+from controller_inbox.reading import ReadingRefused, apply_bionic_reading, build_packet, script_summary
 from controller_inbox.store import Store
 
 TOOL_NAMES = [
@@ -56,8 +57,6 @@ def prepare_queue(store: Store, *, limit: int = 20) -> dict:
 
     waiting = waiting_for_reading(store, limit)
     corrections = store.list_corrections()
-    from controller_inbox.fraud import as_model_reads
-
     packets = [build_packet(as_model_reads(store, email), corrections) for email in waiting]
     return {"ok": True, "count": len(packets), "packets": packets}
 
@@ -82,7 +81,7 @@ def save_reading(store: Store, payload: dict, tz: tzinfo | None = None) -> dict:
         "summary": email.summary,
         "model_status": email.model_status,
         "flags": email.flags,
-        "actions": [item.title for item in email.actions],
+        "actions": [item.title for item in as_model_reads(store, email).actions],
         "guard_notes": [item[len("Guard: "):] for item in email.importance_reasons if item.startswith("Guard: ")],
     }
 
@@ -93,7 +92,8 @@ def list_folder(store: Store, folder: str, *, limit: int = 50) -> dict:
             "ok": False,
             "error": "folder must be important, informational, or reference",
         }
-    emails = store.list_emails(folder=folder, order="score", limit=limit)
+    near = held_neighbours(store)
+    emails = [as_model_reads(store, email, near=near) for email in store.list_emails(folder=folder, order="score", limit=limit)]
     return {
         "ok": True,
         "folder": folder,
@@ -103,7 +103,8 @@ def list_folder(store: Store, folder: str, *, limit: int = 50) -> dict:
                 "email_id": email.id,
                 "subject": email.subject,
                 "sender": email.sender_name or email.sender_email,
-                "summary": email.summary,
+                # Of held mail, that it is held: nothing a model read in it before it was.
+                "summary": script_summary(email) if attachments_locked(email) else email.summary,
                 "category": email.category.value,
                 "importance": email.importance.value,
                 "model_status": email.model_status,
@@ -126,7 +127,12 @@ def _digest(store: Store, settings: Settings, on: str | None) -> dict:
         finance=is_finance(settings, store),
     )
     md_path, html_path = write_digest_files(payload, settings.digest_dir, as_of.isoformat())
-    return payload | {"markdown_path": md_path, "html_path": html_path}
+    # The files are the user's. What goes back to the agent is as a model may read it (fraud.as_model_reads).
+    near = held_neighbours(store)
+    given = {key: rows_as_model_reads(store, rows, near=near) for key, rows in payload.items() if isinstance(rows, list)}
+    given["new_mail"] = {folder: rows_as_model_reads(store, rows, near=near) for folder, rows in payload["new_mail"].items()}
+    payload = payload | given
+    return payload | {"markdown": render_markdown(payload), "markdown_path": md_path, "html_path": html_path}
 
 
 def build_digest_tool(store: Store, settings: Settings, *, on: str | None = None) -> dict:

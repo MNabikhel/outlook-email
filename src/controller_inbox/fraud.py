@@ -16,7 +16,7 @@ import re
 import unicodedata
 from bisect import bisect_left, bisect_right
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from typing import TYPE_CHECKING
 
@@ -24,6 +24,7 @@ from controller_inbox.classify import (
     AUTOMATED_SENDERS,
     PAYMENT_CHANGE_RE,
     QUOTE_START_RE,
+    account_only_opened,
     normalize_text,
     normalize_with_spans,
     own_words,
@@ -210,15 +211,33 @@ ACCOUNT_RE = re.compile(
     r"\b(?:routing|account|iban)\s+\*{4}\d{4}\b|\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b)",
     re.I,
 )
+# Up to an amount's figures too ("release the $96,200.00 ACH batch"): a point between digits ends no sentence.
 PAYMENT_ASK_RE = re.compile(
-    r"\b(?:process|send|release|make|initiate|pay|wire|transfer|remit|expedite)\b[^.\n]{0,60}"
-    r"\b(?:wire|payment|invoice|funds|transfer|ach|balance|\$\s?\d)",
+    r"\b(?:process|send|release|make|initiate|pay|wire|transfer|remit|expedite)\b(?:[^.\n]|\.(?=\d)){0,60}"
+    r"(?:\b(?:wire|payment|invoice|funds|transfer|ach|balance)|[$£€]\s?\d)",
     re.I,
 )
+# A wire, an ACH or a sum to send is itself what is asked for: "process a wire of $61,200.00", "release the ACH
+# batch". Not "please make payment by ACH or wire transfer", which is how an ordinary invoice says to pay it.
+WIRE_ASK_RE = re.compile(
+    r"\b(?:process|send|release|make|initiate|expedite)\s+(?:(?:an?|the|this|that|our|my|attached|following|outgoing|urgent|quick|"
+    r"immediate|confidential|same[- ]day|bank|[$£€]?\d[\d,.]*)\s+){0,4}(?:wire|ach|transfer)\b"
+    r"(?!\s+(?:confirmations?|details|instructions|information|info|forms?|receipts?|advice|reports?|numbers?|fees?)\b)|"
+    r"(?<!wire )(?<!bank )\b(?:wire|transfer)\s+(?:(?:me|us|them|the|out|outstanding|remaining)\s+){0,2}(?:funds|money|payment|balance|[$£€]\s?\d)",
+    re.I,
+)
+# "Keep this between us", not "the contract between us and Acme".
+_BETWEEN_US = r"keep\s+(?:this|it)\s+quiet|(?:keep\s+(?:this|it)|stays?|remains?|just|strictly)\s+(?:just\s+|strictly\s+)?between\s+us"
 PRESSURE_RE = re.compile(
     r"\b(?:urgent(?:ly)?|asap|immediately|right\s+away|today|within\s+the\s+hour|before\s+(?:noon|eod|cob)|"
-    r"confidential|keep\s+this\s+(?:between\s+us|quiet)|don'?t\s+(?:tell|mention|call)|"
+    r"confidential|" + _BETWEEN_US + r"|don'?t\s+call|(?:don'?t|do\s+not)\s+(?:tell|mention|discuss)|"
     r"in\s+(?:a\s+)?meetings?|can'?t\s+(?:talk|take\s+calls?)|quick\s+favou?r)\b",
+    re.I,
+)
+# Of those, the ones that keep the reader from checking: a secret, or a sender who can't be reached.
+SECRECY_RE = re.compile(
+    r"\b(?:confidential|" + _BETWEEN_US + r"|don'?t\s+call|(?:don'?t|do\s+not)\s+(?:tell|mention|discuss)|"
+    r"in\s+(?:a\s+)?meetings?|can'?t\s+(?:talk|take\s+calls?))\b",
     re.I,
 )
 REPLY_PREFIX_RE = re.compile(r"^\s*(?:(?:re|fw|fwd|aw|wg|tr)\s*:\s*)+", re.I)
@@ -496,6 +515,17 @@ def _gift_asks(text: str) -> tuple[re.Match[str], ...]:
     return tuple(found)
 
 
+def asks_for_more(text: str, other: str) -> bool:
+    """``text`` asks to change bank details or buy gift cards where ``other``, a copy of the same email, doesn't:
+    in the sender's own words, or anywhere in it."""
+
+    def asks(words: str) -> tuple[bool, bool]:
+        words = normalize_text(words)
+        return tuple(bool(_requests(strip_notices(part))) for part in (own_words(words, keep_disclaimers=True), words))
+
+    return any(here and not there for here, there in zip(asks(text), asks(other), strict=True))
+
+
 def assess(
     ctx: TrustContext,
     *,
@@ -549,24 +579,34 @@ def assess(
         and ctx.senders.get(sender) != "safe"
         and not DISAVOW_RE.search(mine)
     )
+    known = history > 0 or bool(trusted_domain) or ctx.senders.get(sender) == "safe"
+
+    def change_in(words: str) -> re.Match[str] | None:
+        """The bank change the words ask for. That a new account was opened, with nothing to pay there, is only
+        news from someone the user hears from."""
+        found = PAYMENT_CHANGE_RE.finditer(words)
+        return next((item for item in found if not (known and account_only_opened(words, item))), None)
+
+    attached_mail = False  # the change is asked for in an email attached to this one
     text = own
-    match = PAYMENT_CHANGE_RE.search(own)
+    match = change_in(own)
     if not match:
         text = own_full
-        match = PAYMENT_CHANGE_RE.search(own_full)
+        match = change_in(own_full)
     if not match and stranger:
         text = strip_notices(body or "") if is_reply else everything
-        match = PAYMENT_CHANGE_RE.search(text)
+        match = change_in(text)
     if match:
         add("bank_change", evidence.quote(text, match))
     else:
-        quoted = PAYMENT_CHANGE_RE.search(everything)
+        quoted = change_in(everything)
         if quoted:
             add("bank_change_quoted", evidence.quote(everything, quoted))
         for filename, text in attachments or []:
             hit = PAYMENT_CHANGE_RE.search(strip_notices(normalize_text((text or "")[:60_000])))
             if hit:
                 add("bank_change_attachment", filename)
+                attached_mail = (text or "").startswith(ATTACHED_MAIL)
                 # A stranger's "RE: Updated bank details" over a quoted thread is still theirs when they attach the
                 # bank-change letter too: a forged thread is how such a request is dressed up.
                 said = PAYMENT_CHANGE_RE.search(subject or "") if stranger and is_reply else None
@@ -591,7 +631,10 @@ def assess(
     keys = {item.key for item in signals}
     if domain in FREEMAIL and keys & (CORE | SOFT_BANK | {"payment_request", "account_numbers"}):
         add("freemail_request", domain)
-    if history == 0 and keys & (CORE | {"bank_change_attachment"}) and sender:
+    # A first email that asks for money in secret, or for a wire: the "boss" who writes from an unknown address and
+    # is in meetings all day. Not a new vendor's first invoice, whatever it says about calling today.
+    secret_ask = "payment_request" in keys and bool(SECRECY_RE.search(own) or WIRE_ASK_RE.search(own))
+    if history == 0 and (keys & (CORE | {"bank_change_attachment"}) or secret_ask) and sender:
         add("first_contact", sender)
 
     reply_domain = domain_of(reply_to)
@@ -607,7 +650,10 @@ def assess(
     # A free-mail provider is a company of its own, not a lookalike of another ("mail.com", "gmail.com").
     look = ""
     if domain and not trusted_domain and domain not in FREEMAIL:
-        look = _lookalike(domain, ctx, established=domain_history > 0)
+        # A known name under another ending ("yourcompany.net") counts only when there is something to pay: the first
+        # email from a real amazon.co.uk asks for nothing.
+        money = bool(keys & (CORE | SOFT_BANK | {"payment_request", "account_numbers"}))
+        look = _lookalike(domain, ctx, established=domain_history > 0, money=money)
         if look:
             add("lookalike_domain", f"{domain} looks like {look}")
     # Answers go to the Reply-To, so it is checked as a sender would be. A domain you already get mail from
@@ -645,11 +691,13 @@ def assess(
     score = max(0, sum(item.points for item in signals))
     keys = {item.key for item in signals}
     verdict = "fraud" if "fraud_confirmed" in flags else "safe" if "fraud_cleared" in flags else ""
-    if verdict == "fraud" or "reported" in keys:
+    if verdict == "fraud" or ("reported" in keys and verdict != "safe"):
+        # Reporting a sender takes back an earlier "Not fraud" on their mail (``_take_back_cleared``), so one that is
+        # still here was given after the report, for this email.
         level = "high"
     elif verdict == "safe":
-        # "Not fraud" lifts the block, but a request to change bank details still gets a phone call before
-        # anyone pays, as it would from someone you trust.
+        # "Not fraud" lifts the block, a reported sender's too, but a request to change bank details still gets a
+        # phone call before anyone pays, as it would from someone you trust.
         level = "caution" if keys & ({"bank_change"} | SOFT_BANK) else "none"
     elif keys & CORE:
         # The sender asks, in their own words, to change bank details or buy gift cards: that blocks
@@ -659,9 +707,10 @@ def assess(
         level = "high"
     elif score >= CAUTION_AT and keys & CONTEXT:
         level = "caution"
-    elif "bank_change_quoted" in keys and not (trust and DISAVOW_RE.search(mine)):
+    elif ("bank_change_quoted" in keys or attached_mail) and not (trust and DISAVOW_RE.search(mine)):
         # Bank-change wording below a quote marker ("From:", ">") can be a forged thread, and a
-        # colleague forwarding a vendor's change still needs a phone call before anyone pays.
+        # colleague forwarding a vendor's change, under their own words or as an attached email, still needs a
+        # phone call before anyone pays.
         # Only someone you trust saying it was fake ("it was not them") keeps it quiet: anyone
         # can write "this is not phishing" above a forged thread.
         level = "caution"
@@ -719,11 +768,21 @@ def attachments_locked(email: "EmailRecord") -> bool:
 
 
 QUOTED_HELD = "(The quoted thread below this is left out: it includes an email held as possible payment fraud.)"
+HELD_FILE = "(This file is left out: it is from an email held as possible payment fraud.)"
+# How an email attached to another is kept among its files (folder_mail._forward_text).
+ATTACHED_MAIL = "Forwarded message\nSubject: "
 
 
-def held_neighbours(store: "Store") -> set[str]:
-    """The emails in a conversation with mail held as possible payment fraud (not the held mail itself). Worked out
-    once for a run over much mail, such as indexing it for search by meaning."""
+@dataclass
+class HeldNear:
+    """The mail held as possible payment fraud, for telling which other emails carry its words. Worked out once for a
+    run over much mail, such as indexing it for search by meaning (``held_neighbours``)."""
+
+    ids: set[str]  # the emails in a conversation with a held one, not the held ones themselves
+    heads: list  # the held emails (``Store.email_heads``)
+
+
+def held_neighbours(store: "Store") -> HeldNear:
     from controller_inbox.links import conversation_members
 
     held = store.held_ids()
@@ -732,35 +791,220 @@ def held_neighbours(store: "Store") -> set[str]:
         email = store.get_email(email_id)
         if email is not None:
             near |= conversation_members(store, email.id, email.threading, email.internet_message_id, email.conversation_id)
-    return near - set(held)
+    return HeldNear(near - set(held), store.email_heads(held))
 
 
-def quotes_held_mail(store: "Store", email: "EmailRecord", *, near: set[str] | None = None) -> bool:
-    """A reply or forward that quotes its thread, when that conversation holds mail held as possible payment fraud:
-    Outlook quotes the earlier emails under the reply, the held one's text included. ``near`` is
-    ``held_neighbours``, when worked out already."""
-    if attachments_locked(email) or not QUOTE_START_RE.search(email.body_text or ""):
-        return False
-    if near is not None:
-        return email.id in near
+_QUOTED_SUBJECT_RE = re.compile(r"^[ \t>*]*subject[ \t]*:[ \t*]*(\S.*)$", re.I | re.M)
+_SUBJECT_TAG_RE = re.compile(r"^\s*\[[^\]\n]{1,20}\]\s*")
+
+
+def _plain_subject(subject: str) -> str:
+    """The subject without "RE:", "FW:" and a gateway's "[EXTERNAL]", for matching a quote to the email quoted."""
+    text, before = " ".join((subject or "").split()).lower(), None
+    while text != before:
+        before, text = text, _SUBJECT_TAG_RE.sub("", REPLY_PREFIX_RE.sub("", text)).strip()
+    return text
+
+
+def _held_named(store: "Store", text: str, heads: list, subject: str = "") -> set[str]:
+    """The held emails that ``text`` (a quoted thread, or an email attached to another) carries, going by its header
+    lines: the subject is a held one's, and its sender is named. ``subject``: of the email quoting it, for the mail
+    programs that write only "On Monday, Dana wrote:"."""
+    subjects = {_plain_subject(line) for line in [subject, *_QUOTED_SUBJECT_RE.findall(text)]} - {""}
+    said = text.lower()
+    found = set()
+    for head in heads:
+        if _plain_subject(head.subject) not in subjects:
+            continue
+        held = store.get_email(head.id)
+        name = (held.sender_name or "").strip().lower() if held is not None else ""
+        if (head.sender_email and head.sender_email.lower() in said) or (len(name) >= 4 and name in said):
+            found.add(head.id)
+    return found
+
+
+def _held_in(store: "Store", email: "EmailRecord", near: HeldNear | None = None) -> tuple[bool, set[str]]:
+    """What the email carries of mail held as possible payment fraud: whether it quotes some, and the ids of those of
+    its files that are a held email's.
+
+    Outlook quotes the earlier emails under a reply or forward, the held one's text included: known by the
+    conversation, or by the quote's own header lines when nothing else ties the two together (a forward from a phone).
+    A forward brings the held email's files too, and an email attached to another is one of its files."""
     from controller_inbox.links import conversation_members
 
-    members = conversation_members(store, email.id, email.threading, email.internet_message_id, email.conversation_id)
-    return any(attachments_locked(head) for head in store.email_heads(sorted(members)))
+    if attachments_locked(email):
+        return False, set()
+    body = email.body_text or ""
+    quote = QUOTE_START_RE.search(body)
+    attached = [att for att in email.attachments if (att.extracted_text or "").startswith(ATTACHED_MAIL)]
+    if not quote and not attached:
+        return False, set()
+    heads = near.heads if near is not None else store.email_heads(store.held_ids())
+    if not heads:
+        return False, set()
+    quoted: set[str] = set()
+    if quote:
+        if near is None or email.id in near.ids:
+            members = conversation_members(store, email.id, email.threading, email.internet_message_id, email.conversation_id)
+            quoted |= members & {head.id for head in heads}
+        quoted |= _held_named(store, body[quote.start():], heads, email.subject)
+    files = set()
+    for held_id in quoted:
+        held = store.get_email(held_id)
+        theirs = {att.sha256 for att in held.attachments if att.sha256} if held is not None else set()
+        files |= {att.id for att in email.attachments if att.sha256 in theirs}
+    for att in attached:
+        if _held_named(store, att.extracted_text[:2_000], heads):
+            inside = att.filename.removesuffix(".txt") + " › "
+            files |= {att.id} | {other.id for other in email.attachments if other.filename.startswith(inside)}
+    return bool(quoted), files
 
 
-def as_model_reads(store: "Store", email: "EmailRecord", *, near: set[str] | None = None) -> "EmailRecord":
+def held_files(store: "Store", email: "EmailRecord", *, near: HeldNear | None = None) -> set[str]:
+    """The ids of the email's files that are those of an email held as possible payment fraud (``_held_in``)."""
+    return _held_in(store, email, near)[1]
+
+
+def carries_held_mail(store: "Store", email: "EmailRecord") -> bool:
+    """Whether the email quotes mail held as possible payment fraud, or has it or its files attached: what a model
+    said of the whole of it may be the held email's words."""
+    quotes, files = _held_in(store, email)
+    return quotes or bool(files)
+
+
+def as_model_reads(store: "Store", email: "EmailRecord", *, near: HeldNear | None = None) -> "EmailRecord":
     """The email as a model may be given it. A reply quoting held mail keeps only what its sender wrote above the
-    quote, so a colleague's ordinary reply doesn't hand the model the held email's text. Its files are its own."""
-    if not quotes_held_mail(store, email, near=near):
+    quote, and an email with held mail or its files attached goes without those, so a colleague's ordinary reply
+    doesn't hand the model the held email's text, nor what the scripts read in it: its amounts and numbers, summary
+    and tasks are those of what is kept (``_without_held``)."""
+    quotes, files = _held_in(store, email, near)
+    if not quotes and not files:
         return email
     from dataclasses import replace
 
-    body = (email.body_text or "").replace("\r\n", "\n")
-    quote = QUOTE_START_RE.search(body)
+    from controller_inbox.models import ExtractedFields
+
+    body = (email.body_text or "").replace("\r\n", "\n") if quotes else email.body_text or ""
+    quote = QUOTE_START_RE.search(body) if quotes else None
     mine = body[: quote.start()].rstrip() if quote else body
-    text = f"{mine}\n\n{QUOTED_HELD}".strip()
-    return replace(email, body_text=text, body_preview=text[:240])
+    text = f"{mine}\n\n{QUOTED_HELD}".strip() if quotes else body
+    # Left in its place, so the files keep their numbers, with nothing in it to read.
+    files_kept = [
+        replace(att, extracted_text=HELD_FILE, extracted_fields=ExtractedFields(), sha256="", classification_reasons=[])
+        if att.id in files else att
+        for att in email.attachments
+    ]
+    # Why it is important was worked out from the whole of it ("Amount $73,415.22 is above the review threshold").
+    email = replace(email, body_text=text, body_preview=text[:240], attachments=files_kept, importance_reasons=[])
+    return _without_held(email, mine)
+
+
+def left_out_held(email: "EmailRecord") -> bool:
+    """Whether this is the copy ``as_model_reads`` gives of an email that carries held mail."""
+    return (email.body_text or "").endswith(QUOTED_HELD) or any(att.extracted_text == HELD_FILE for att in email.attachments)
+
+
+def rows_as_model_reads(store: "Store", rows: list[dict], *, near: HeldNear | None = None) -> list[dict]:
+    """Rows of the digest (the focus list, its email and task cards) as a model may be given them: one about an email
+    that carries held mail says what ``as_model_reads`` keeps of it, and one about the held email that it is held. A
+    task that came only from the held email's words is left out."""
+    from controller_inbox.reading import script_summary
+
+    near = near or (held_neighbours(store) if rows else None)
+    out = []
+    for row in rows:
+        task_id = row.get("action_id") or (row.get("id") if row.get("email_id") else "")
+        email = store.get_email(str(row.get("email_id") or row.get("id") or ""))
+        if email is not None and attachments_locked(email):
+            new = {"summary": script_summary(email), "amount": None, "amount_label": "", "invoice": "", "why": "", "reasons": []}
+            out.append(row | {key: value for key, value in new.items() if key in row})
+            continue
+        read = as_model_reads(store, email, near=near) if email is not None else None
+        if read is None or read is email:
+            out.append(row)
+            continue
+        task = next((item for item in read.actions if item.id == task_id), None)
+        if "due_date" in row:  # a task's card, listed by its day
+            if task is not None and task.due_date == row["due_date"]:
+                out.append(row | {"title": task.title, "detail": task.detail})
+            continue
+        fields = read.extracted
+        due = task.due_date if task is not None else fields.primary_due
+        new = {
+            "title": task.title if task is not None else read.subject,
+            "summary": read.summary,
+            "due": due,
+            "amount": fields.primary_amount,
+            "amount_label": fields.primary_amount_text,
+            "invoice": fields.primary_invoice,
+            "why": "",
+            "reasons": [],
+        }
+        if row.get("due") and not due and str(row.get("kind") or "").startswith(("due", "overdue")):
+            new["label"] = "Needs a look"  # not "Due Friday": only the held email said so
+        out.append(row | {key: value for key, value in new.items() if key in row or key == "label"})
+    return out
+
+
+def _without_held(email: "EmailRecord", mine: str) -> "EmailRecord":
+    """An email whose quote or files were left out, with the facts, summary and tasks worked out from the whole of it
+    cut down to what its own words (``mine``), subject and the files kept give."""
+    from dataclasses import replace
+
+    from controller_inbox.actions import extract_actions
+    from controller_inbox.classify import normalize_text as plain
+    from controller_inbox.extract import extract_fields
+    from controller_inbox.models import TAUGHT_LISTS
+    from controller_inbox.pipeline import _email_fields
+    from controller_inbox.reading import script_summary
+
+    own = f"{email.subject}\n{mine}"
+    try:
+        sent = datetime.fromisoformat(email.received_at).date()
+    except (TypeError, ValueError):
+        sent = datetime.now(timezone.utc).date()
+    # "By Friday" was read from the day it was sent where the user is, which may be the day before or after.
+    reads = [extract_fields(own, as_of=sent + timedelta(days=days)) for days in (0, -1, 1)]
+    for att in email.attachments:
+        reads.append(_email_fields(att, att.document_type))
+
+    def kept(name: str, items: list) -> list:
+        given = {str(item) for fields in reads for item in getattr(fields, name)}
+        return [item for item in items if str(item) in given]
+
+    stored = email.extracted
+    fields = replace(
+        stored,
+        # A vendor's name is the sender's own, or one it wrote.
+        vendor_candidates=[name for name in stored.vendor_candidates if name == email.sender_name or plain(name).lower() in plain(own).lower()
+                           or name in kept("vendor_candidates", [name])],
+        # An account number is stored masked ("****3322"), so its last digits are looked for as they are written.
+        account_last4=[last4 for last4 in stored.account_last4 if re.search(rf"{re.escape(last4)}(?!\d)", own) or kept("account_last4", [last4])],
+        mentions_routing_or_account=any(item.mentions_routing_or_account for item in reads),
+        **{name: kept(name, getattr(stored, name)) for name in ("invoice_numbers", "po_numbers", "amounts", "due_dates")},
+        as_read={key: kept(TAUGHT_LISTS[key], items) for key, items in stored.as_read.items() if key in TAUGHT_LISTS},
+    )
+    fields = replace(fields, currencies={amount: code for amount, code in stored.currencies.items()
+                                         if amount in {f"{value:.2f}" for value in [*fields.amounts, *fields.as_read.get("total", [])]}})
+    email = replace(email, extracted=fields)
+    # A task is kept when these words give it too; one that named the quote's figures is said without them.
+    given = extract_actions(
+        email_id=email.id, subject=email.subject, body=mine, category=email.category, importance=email.importance,
+        fields=fields, flags=email.flags, as_of=sent, received_on=sent, sender=email.sender_name or email.sender_email,
+    )
+    by_title = {task.title.strip().lower(): task for task in given}
+    dropped_days = set(stored.due_dates) - set(fields.due_dates)
+    tasks = []
+    for task in email.actions:
+        same = by_title.pop(task.title.strip().lower(), None)
+        if same is None:
+            title = next((key for key, item in by_title.items() if item.source == task.source), None)
+            same = by_title.pop(title) if title else None
+        if same is not None:
+            due = None if task.due_date in dropped_days else task.due_date
+            tasks.append(replace(task, title=same.title, detail=same.detail, due_date=due))
+    email = replace(email, actions=tasks)
+    return replace(email, summary=script_summary(email)) if email.summary else email
 
 
 TAUGHT_HOLD = "You taught this sender's mail as a payment-instruction change"
@@ -849,6 +1093,16 @@ def refile_checked(store: "Store", settings: "Settings", email: "EmailRecord", *
     return email
 
 
+def _take_back_cleared(store: "Store", email_ids: list[str]) -> None:
+    """The user reported whoever sent these: an earlier "Not fraud" on one no longer opens it. Saved here, because the
+    check that follows writes the email only when its level changes."""
+    for email_id in dict.fromkeys(email_ids):
+        email = store.get_email(email_id)
+        if email is not None and "fraud_cleared" in email.flags:
+            email.flags = [flag for flag in email.flags if flag != "fraud_cleared"]
+            store.upsert_email(email)
+
+
 def record_fraud_verdict(
     store: "Store",
     settings: "Settings",
@@ -909,6 +1163,8 @@ def record_fraud_verdict(
         targets += store.email_ids_from(sender=sender)
     elif scope == "domain":
         targets += store.email_ids_from(domain=domain)
+    if verdict == "fraud":
+        _take_back_cleared(store, targets)
     changed = 0
     for target in dict.fromkeys(targets):
         record = store.get_email(target)
@@ -943,11 +1199,14 @@ def set_domain_trust(store: "Store", settings: "Settings", domain: str, *, verdi
         }
     )
     ctx = trust_context(store, settings)
-    for email_id in store.email_ids_from(domain=domain):
+    targets = store.email_ids_from(domain=domain)
+    if verdict == "fraud" and not remove:
+        _take_back_cleared(store, targets)
+    for email_id in targets:
         record = store.get_email(email_id)
         if record is not None:
             reassess_email(store, settings, record, ctx=ctx, now=now)
-    return len(store.email_ids_from(domain=domain))
+    return len(targets)
 
 
 def remove_sender_trust(store: "Store", settings: "Settings", sender: str, *, now: datetime | None = None) -> None:
@@ -996,18 +1255,35 @@ def _cell(value) -> str:
     return "'" + text if text[:1] in {"=", "+", "-", "@", "\t", "\r"} else text
 
 
-def _lookalike(domain: str, ctx: TrustContext, *, established: bool = False) -> str:
+# The ending of a domain: "com", or two parts such as "co.uk" and "com.co".
+_ENDING_RE = re.compile(r"\.(?:(?:com|co|net|org|gov|gob|ac|edu|ltd|plc|or|ne)\.[a-z]{2}|[^.]+)$")
+
+
+def _name_and_ending(domain: str) -> tuple[str, str]:
+    """A domain's own name, as it reads on screen, and its ending: ("harborpointgroup", ".com.co") for
+    "mail.harborpointgroup.com.co"."""
+    domain = canonical_domain(domain)
+    ending = _ENDING_RE.search(domain)
+    name = domain[: ending.start()].rsplit(".", 1)[-1] if ending else domain
+    return _skeleton(name), ending.group(0) if ending else ""
+
+
+def _lookalike(domain: str, ctx: TrustContext, *, established: bool = False, money: bool = False) -> str:
     """The trusted or frequent domain this one passes for, or "".
 
     ``established``: you already have mail from this domain. Then being one letter off another name is not
     a sign by itself: with "pnc.com" trusted, your auditor at "pwc.com", or "usps.com" next to "ups.com", is
     a real company of its own. Domains that read the same ("tаz.com" with a Cyrillic "а") still count.
+
+    ``money``: the email asks for a payment or gives bank details. Then a name you hear from under another ending
+    ("harborpointgroup.net" for "harborpointgroup.com") is a lookalike too, unless you already have mail from it.
     """
     mine = ctx.known.get(domain, 0)
     candidates = [(item, True) for item in ctx.domains] + [
         (item, False) for item, count in ctx.known.items() if count > max(mine, 1)
     ]
     shown = _skeleton(domain)
+    name, ending = _name_and_ending(domain)
     tokens = re.split(r"[.-]", shown.rsplit(".", 1)[0])
     for other, trusted in candidates:
         if same_or_under(domain, other) or same_or_under(other, domain):
@@ -1024,6 +1300,11 @@ def _lookalike(domain: str, ctx: TrustContext, *, established: bool = False) -> 
         # A trusted name inside another domain ("taz-payments.net"), both read the same way.
         if trusted and len(label) >= 3 and theirs.split(".")[0] in tokens:
             return other
+        # The same name with another ending. A short one ("ups.net") is often another company's own.
+        if money and not established and len(name) >= 6 and other not in FREEMAIL:
+            known_name, known_ending = _name_and_ending(other)
+            if name == known_name and ending != known_ending:
+                return other
     return ""
 
 

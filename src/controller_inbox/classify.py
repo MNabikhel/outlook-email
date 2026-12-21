@@ -5,6 +5,7 @@ import re
 import unicodedata
 from dataclasses import dataclass, field
 from datetime import date
+from functools import lru_cache
 
 from controller_inbox.models import DocumentType, ExtractedFields, Importance
 
@@ -243,6 +244,87 @@ _CHANGED = r"(?:changed|changing|updated|amended|modified|replaced|moved|switche
 # cambiado" says the details have NOT changed.
 _GAP = r"(?:(?!\b(?:no|not|nunca|jamas|pas|jamais|nicht|nie|kein\w*|nao|sin|sem)\b)[^.\n]){0,25}?"
 
+# An account number as the rules read it: masked ("****9981") or seven digits or more. "6150" is a ledger account.
+_NUMBER = r"(?:[*xX•]{2,12}[\s-]?\d{2,6}|\d{7,17})"
+# The bank an account is at: "our Truist account", "our First Harbor Bank account".
+_BANK_NAME = (
+    r"(?:bank\s+of\s+\w+|(?:[\w&'-]+\s+){1,2}(?:bank|credit\s+union)|truist|(?:jp\s?morgan\s+)?chase|jp\s?morgan|wells\s+fargo|"
+    r"bofa|citi(?:bank|zens)?|pnc|td|capital\s+one|regions|fifth\s+third|key\s?bank|huntington|m&t|bmo|rbc|cibc|scotiabank|"
+    r"barclays|hsbc|lloyds|natwest|santander|nationwide|halifax|monzo|starling|revolut|wise|mercury|ally|chime|green\s+dot|"
+    r"sofi|varo|payoneer)"
+)
+# An account money goes to, not "the account manager" or "another account listing".
+_ACCOUNT = r"(?:account\b|acct\b\.?)(?!\s+(?:manager|rep\w*|executive|officer|owner|team|holder|statement|listing|codes?|analysis))"
+# "Remittance address", "remit-to address", "lockbox address": where checks are mailed.
+_REMIT_ADDRESS = r"(?:remit(?:tance)?(?:[- ]to)?|lock\s?box)\s+address"
+_HAS_CHANGED = r"(?:has|have)\s+(?:(?:now|just|recently|also|since)\s+)?(?:been\s+)?" + _CHANGED
+
+# A payment sent somewhere else in words that never say "bank details". Each of these also has to name an account, a
+# reason or an old one to forget, so that "code it to account 6150 instead" and "the updated payment details for the
+# October pay run" stay quiet.
+_REDIRECT = (
+    # "Our account details have changed". Not "your account details have changed": that is a notice to the reader.
+    r"\bour\s+account\s+(?:details|information|info|number)\s+(?:" + _HAS_CHANGED + r"|(?:is|are)\s+changing)\b|"
+    # "Please pay BL-7002 to our Truist account ending 7788 instead".
+    r"\b(?:pay|paid|remit|send|wire|transfer|deposit|make)\b(?=[^.\n]{0,200}?\binstead\b)"
+    r"[^.\n]{0,80}?\b(?:to|into)\s+(?:(?:our|the|this|my|an?|new)\s+){0,2}"
+    r"(?:" + _BANK_NAME + r"\s+" + _ACCOUNT + r"|(?:(?:bank|checking|savings)\s+)?" + _ACCOUNT +
+    r"\s*(?:number|no\.?|#)?\s*(?:ending\s+(?:in\s+|with\s+)?[*xX•]*\d{3,6}|" + _NUMBER + r"))[^.\n]{0,60}?\binstead\b|"
+    # "We have had to close our Barclays account. Please make payment to: sort code …, account …".
+    r"\b(?:no\s+longer\s+(?:us(?:e|ing)|have)|stopped\s+using|clos(?:e|ed|ing))\s+"
+    r"(?:our\s+(?:(?:" + _BANK_NAME + r"|bank|old|previous|current|usual|existing)\s+){0,2}|"
+    r"the\s+(?:(?:" + _BANK_NAME + r"|bank|old|previous)\s+){1,2})" + _ACCOUNT + r"(?!\s*#?\d{3,6}\b)[\s\S]{0,200}?"
+    r"\b(?:pay|remit|send|wire|transfer|deposit|make|direct)\b[^\n]{0,80}?\b(?:to|into)\b[^\n]{0,60}?"
+    r"\b(?:" + _ACCOUNT + r"|sort\s+code|routing|iban)|"
+    # "Our updated payment details", "the updated payment details. Please disregard the previous ones".
+    r"\bour\s+(?:new|updated|revised)\s+payment\s+(?:details|information|info)\b|"
+    r"\b(?:new|updated|revised)\s+payment\s+(?:details|information|info)\b[\s\S]{0,120}?"
+    r"\b(?:disregard|ignore|discard|replaces?|supersedes?)\s+(?:all\s+)?(?:(?:the|our|any)\s+)?(?:previous|old|earlier|prior)\b"
+    r"(?!\s+(?:files?|versions?|spreadsheets?|reports?|lists?|batch\w*)\b)|"
+    r"\b(?:disregard|ignore|discard|replace)\s+(?:(?:the|our|any|all)\s+)?(?:previous|old|earlier|prior)\s+payment\s+(?:details|information|info)\b|"
+    # "Our remittance address has changed", "our lockbox has moved", "our new remit-to address".
+    r"\b(?:our|the)\s+" + _REMIT_ADDRESS + r"\s+(?:" + _HAS_CHANGED + r"|(?:is|are)\s+changing)\b|"
+    r"\bour\s+lock\s?box\s+" + _HAS_CHANGED + r"\b|"
+    r"(?<!your )(?<!provide )\b(?:new|updated)\s+" + _REMIT_ADDRESS + r"\b|"
+    r"\b(?:chang(?:e|ed|es)|update[ds]?)\s+(?:(?:of|in|to)\s+)?(?:our|the)\s+" + _REMIT_ADDRESS + r"\b|"
+    r"\bchange\s+of\s+" + _REMIT_ADDRESS + r"\b|"
+    # "Our bank info on file is out of date", "our banking details, which differ from those you have on file".
+    r"(?<!if )\bour\s+(?:current\s+)?" + _BANK_DETAILS + r"(?:\s+(?:(?:that\s+)?you\s+have\s+)?on\s+file)?\s+(?:is|are|was|were)\s+(?:now\s+)?"
+    r"(?:out\s+of\s+date|outdated|wrong|incorrect|obsolete|no\s+longer\s+(?:valid|correct|active|current|in\s+use))\b|"
+    r"(?<!if )\bour\s+" + _BANK_DETAILS + r"[^.\n]{0,20}?\b(?:differs?|(?:is|are)\s+different)\s+from\b|"
+    # "The bank acct on the last invoice was wrong, pls use 009128837712".
+    r"\bbank\s+(?:account|acct|details|info|information)\b[^.\n]{0,40}?\b(?:is|are|was|were)\s+(?:wrong|incorrect|out\s+of\s+date|outdated)\b"
+    r"[^\n]{0,40}?\b(?:use|pay|send|remit)\b[^\n]{0,30}?" + _NUMBER + r"|"
+    # "We are unable to receive checks due to an ongoing audit", "… I will send our ACH information".
+    r"\b(?:unable\s+to|can\s*not|can'?t|not\s+able\s+to|no\s+longer\s+able\s+to)\s+(?:receive|accept|deposit|process)\s+(?:any\s+)?"
+    r"(?:paper\s+)?(?:checks?|cheques?|payments?|funds)\b(?:[^.\n]{0,80}?\baudit\b|"
+    r"[\s\S]{0,250}?\b(?:will|can|'ll)\s+(?:then\s+)?(?:send|provide|forward|share|e-?mail)\b[^.\n]{0,30}?\b" + _BANK_DETAILS + r")|"
+    # "Our account is under review by the bank and we would like you to use a different account".
+    r"\bour\s+(?:bank\s+)?account\s+is\s+(?:currently\s+|now\s+)?(?:under\s+(?:review|audit|investigation)|being\s+(?:audited|reviewed))\b"
+    r"[\s\S]{0,160}?\b(?:an?\s+(?:different|new|alternat(?:e|ive))|another)\s+(?:bank\s+)?" + _ACCOUNT + r"|"
+    # A factoring notice: "we have assigned our accounts receivable to Apex. All payments must be sent to Apex, Acct …".
+    r"\b(?:assigned|sold|factored|transferred)\s+(?:all\s+(?:of\s+)?)?(?:its|our|their)\s+(?:[\w-]+\s+){0,2}?"
+    r"(?:accounts?\s+receivables?|receivables?|invoices)\b[^.\n]{0,40}?\bto\b(?=[\s\S]{0,300}?\bpayments?\b)[\s\S]{0,400}?"
+    r"\b(?:account|acct|routing|aba|iban)\b[^\n\d*]{0,12}" + _NUMBER
+)
+
+# Someone's own pay sent to another account: the payroll version of the same fraud. "My" only: "your direct deposit
+# information has been updated" and "employees who want to change their direct deposit" are payroll's own notices, and
+# "the direct deposit schedule" is no account.
+_DEPOSIT = r"direct\s+deposit"
+_DEPOSIT_DETAILS = r"(?:information|info|details|accounts?)"
+_CHANGE_IT = r"(?:chang(?:e|ing)|updat(?:e|ing)|switch(?:ing)?|mov(?:e|ing)|amend(?:ing)?)"
+_PAYROLL = (
+    r"\b" + _CHANGE_IT + r"\s+my\s+(?:payroll\s+)?" + _DEPOSIT + r"\b(?!\s+(?:slips?|stubs?|receipts?|reports?|statements?)\b)|"
+    r"\b" + _CHANGE_IT + r"\s+(?:the\s+(?:payroll\s+)?|payroll\s+)" + _DEPOSIT + r"\s+(?:" + _DEPOSIT_DETAILS + r"|to\s+the\s+following)\b"
+    r"(?![^.\n]{0,40}\b(?:portal|website|self[- ]service|online)\b)|"
+    r"\bmy\s+(?:new|updated)\s+(?:payroll\s+)?" + _DEPOSIT + r"\s+" + _DEPOSIT_DETAILS + r"\b|"
+    r"\bmy\s+(?:payroll\s+)?" + _DEPOSIT + r"\s+" + _DEPOSIT_DETAILS + r"\s+" + _HAS_CHANGED + r"\b|"
+    # "Please change the account my paycheck goes to", "can you update where my salary is paid".
+    r"\b" + _CHANGE_IT + r"\s+(?:(?:the|my)\s+)?(?:(?:bank\s+)?(?:account|bank)\s+(?:(?:that|which|where)\s+)?|where\s+)"
+    r"my\s+(?:pay|salary|wages?|pay\s?(?:checks?|cheques?)|payroll|" + _DEPOSIT + r")\s+(?:goes|is|gets|should)\b"
+)
+
 # Every phrasing starts a word, so the leading "\b(?=[a-z])" lets the many alternatives be tried only there:
 # three times quicker on a long email than trying each of them at every character.
 PAYMENT_CHANGE_RE = re.compile(
@@ -339,7 +421,7 @@ PAYMENT_CHANGE_RE = re.compile(
     r"\b(?:dados|conta|informacoes)\s+bancari[oa]s?\s+(?:(?:foram|foi)\s+)?"
     r"(?:alterad[oa]s?|atualizad[oa]s?|modificad[oa]s?|mudaram|mudou)\b|"
     r"\bnov[oa]s?\s+(?:dados|conta|informacoes)\s+bancari[oa]s?\b|"
-    r"\b(?:alteracao|mudanca|troca)\s+(?:de|dos|nos|da)\s+(?:dados|conta)\s+bancari)",
+    r"\b(?:alteracao|mudanca|troca)\s+(?:de|dos|nos|da)\s+(?:dados|conta)\s+bancari|" + _REDIRECT + r"|" + _PAYROLL + r")",
     re.IGNORECASE,
 )
 
@@ -361,8 +443,39 @@ def _negated(text: str, start: int) -> bool:
     return bool(_NEGATION_BEFORE_RE.search(head[stop + 1 :]))
 
 
+# "A new bank account" on its own: what comes just before it says whether anyone is asked to pay it.
+_NEW_ACCOUNT_RE = re.compile(r"(?:a|our)\s+new\s+bank(?:ing)?\s+account", re.IGNORECASE)
+_PLANNED_BEFORE_RE = re.compile(r"\b(?:open(?:ing)?|set(?:ting)?\s+up|need|apply(?:ing)?\s+for)\s+(?:up\s+)?$", re.IGNORECASE)
+_OPENED_BEFORE_RE = re.compile(r"\bopened\s+(?:up\s+)?$", re.IGNORECASE)
+# Money to send, an account number, or details to come: then a new account is where someone wants to be paid.
+_PAY_THERE_RE = re.compile(
+    r"\b(?:pay|remit|send|wire|transfer|deposit|direct|make|use)\b[^.\n]{0,60}?\b(?:payments?|funds|money|invoices?|balance|remittances?|"
+    r"(?:to|into)\s+(?:it|this|that|(?:the|our|this)\s+(?:new\s+)?(?:bank\s+)?account))\b|"
+    r"\b(?:future|upcoming|further|all)\s+payments?\b|"
+    r"\b(?:details|information|info|numbers?)\s+(?:(?:are|is|will)\s+)?(?:to\s+follow|follow|below|attached|as\s+follows)\b|"
+    r"\b(?:i|we)(?:\s+will|\s+can|'ll)\s+(?:send|share|provide|forward)\b[^.\n]{0,30}?\b(?:details|information|info|numbers?)\b|"
+    r"\b(?:account|acct|routing|aba|iban|sort\s+code)\b[^\n\d*]{0,12}" + _NUMBER,
+    re.IGNORECASE,
+)
+
+
+@lru_cache(maxsize=8)
+def _pays_there(text: str) -> bool:
+    """Whether the text asks for money, gives an account number or promises details. One check asks several times."""
+    return bool(_PAY_THERE_RE.search(text))
+
+
+def account_only_opened(text: str, match: re.Match[str]) -> bool:
+    """The match says only that a new bank account was opened ("we opened a new bank account at Truist for the Dayton
+    entity"), with nothing to pay and no account number. From someone the user hears from that is news, not a request;
+    from a stranger it is how a diverted payment starts."""
+    before = text[max(0, match.start() - 20) : match.start()]
+    return bool(_NEW_ACCOUNT_RE.fullmatch(match.group(0)) and _OPENED_BEFORE_RE.search(before)) and not _pays_there(text)
+
+
 class _BankChangePattern:
-    """``PAYMENT_CHANGE_RE``: the bank-change wording, less a change the sentence says is not happening.
+    """``PAYMENT_CHANGE_RE``: the bank-change wording, less a change the sentence says is not happening and a new
+    account someone only plans to open ("we need to open a new bank account for the Dayton entity").
 
     It is used like a compiled pattern (``search``, ``finditer``, ``pattern``).
     """
@@ -374,8 +487,12 @@ class _BankChangePattern:
 
     def finditer(self, text: str):
         for match in self.compiled.finditer(text):
-            if not _negated(text, match.start()):
-                yield match
+            if _negated(text, match.start()):
+                continue
+            planned = _PLANNED_BEFORE_RE.search(text[max(0, match.start() - 20) : match.start()])
+            if planned and _NEW_ACCOUNT_RE.fullmatch(match.group(0)) and not _pays_there(text):
+                continue
+            yield match
 
     def search(self, text: str) -> re.Match[str] | None:
         return next(self.finditer(text), None)

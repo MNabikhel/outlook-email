@@ -846,7 +846,8 @@ def rescore_stored(
     duplicate flags change), and an invoice that is clean now settles its conversation (``_settle_conversation``).
     """
     as_of = (now or datetime.now(timezone.utc)).astimezone(settings.tz).date()
-    was_held = attachments_locked(email)
+    # How it was filed until now. Not ``attachments_locked``: "Not fraud" puts its flag on the email first.
+    was_held = "fraud_risk" in email.flags or email.category == DocumentType.PAYMENT_INSTRUCTION_CHANGE
     attachments = [
         classify_document(
             subject=email.subject,
@@ -924,8 +925,37 @@ def rescore_stored(
     store.upsert_email(email)
     if settle:
         if attachments_locked(email) != was_held:
-            heads = {head.id: head for head in store.email_heads(holders)}
-            _refile_others(store, settings, [other for other in holders if other != email.id and other in heads
-                                             and not (other in conversation and _talk(heads[other]))], now=now)
+            _refile_holders(store, settings, email, holders, conversation, now=now)
         _settle_conversation(store, settings, email, conversation, now=now)
     return store.get_email(email.id) or email
+
+
+def _refile_holders(store: Store, settings: Settings, email: EmailRecord, holders: list[str], conversation: set[str], *,
+                    now: datetime | None) -> None:
+    """The other emails with this one's invoice number, filed again now that it is held or no longer held."""
+    heads = {head.id: head for head in store.email_heads(holders)}
+    _refile_others(store, settings, [other for other in holders if other != email.id and other in heads
+                                     and not (other in conversation and _talk(heads[other]))], now=now)
+
+
+def possible_duplicate(store: Store, email: EmailRecord, *, fraud: str) -> bool:
+    """Whether a stored email's invoice number is on another email too, as ``rescore_stored`` judges it, under the
+    fraud level it is about to be filed under."""
+    heads = store.email_heads([email.id])
+    if not email.extracted.primary_invoice or not heads:
+        return False
+    from controller_inbox.links import conversation_members
+
+    conversation = conversation_members(store, email.id, email.threading, email.internet_message_id, email.conversation_id)
+    me = heads[0]
+    me.flags = []
+    return bool(_repeats(store, me, _holders(store, email.extracted.primary_invoice), conversation, own_file=me.invoice_file, fraud=fraud))
+
+
+def follow_hold_change(store: Store, settings: Settings, email: EmailRecord, *, now: datetime | None = None) -> None:
+    """The mail around a stored email that a correction holds, or lets go, follows as ``rescore_stored`` has it."""
+    from controller_inbox.links import conversation_members
+
+    conversation = conversation_members(store, email.id, email.threading, email.internet_message_id, email.conversation_id)
+    _refile_holders(store, settings, email, _holders(store, email.extracted.primary_invoice), conversation, now=now)
+    _settle_conversation(store, settings, email, conversation, now=now)
