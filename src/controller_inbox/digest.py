@@ -101,6 +101,9 @@ def build_digest(
     today = as_of.isoformat()
     week_end = (as_of + timedelta(days=7)).isoformat()
 
+    # Counted with the rest all the same, so Today and Tasks say the same number.
+    late = sum(1 for a, _e in open_actions if a.due_date and a.due_date < today)
+    now_due = sum(1 for a, _e in open_actions if a.due_date == today)
     overdue = [(a, e) for a, e in dated if a.due_date and a.due_date < today]
     due_today = [(a, e) for a, e in dated if a.due_date == today]
     due_week = [(a, e) for a, e in dated if a.due_date and today < a.due_date <= week_end]
@@ -161,8 +164,8 @@ def build_digest(
         "filed": len(by_folder["reference"]),
         "high_importance": len(high),
         "open_actions": len(open_actions),
-        "overdue_actions": len(overdue),
-        "due_today": len(due_today),
+        "overdue_actions": late,
+        "due_today": now_due,
         "fraud_alerts": len(critical_alerts),
         "attachments": sum(len(e.attachments) for e in window_emails),
         # Held mail is never read by the model, so it isn't waiting for it (as Store.counts has it).
@@ -265,7 +268,7 @@ def _focus(
     for email in window_emails:
         if email.id in best or email.id in back or email.folder != "important" or (email.id in done and not _is_fraud(email)):
             continue
-        if email.actions and all(action.status != ActionStatus.OPEN for action in email.actions):
+        if _tasks_done(email):
             continue
         kind, label = ("fraud", "Verify by phone") if _is_fraud(email) else ("decide", "New · needs a look")
         score = (1000 if kind == "fraud" else 50) + email.importance_score // 2
@@ -273,7 +276,7 @@ def _focus(
 
     for email_id, day in back.items():
         email = full(email_id) if email_id not in best and email_id not in done else None
-        if email is None or (email.actions and all(action.status != ActionStatus.OPEN for action in email.actions)):
+        if email is None or _tasks_done(email):
             continue
         score = BACK_TODAY if day >= today else 350
         best[email.id] = _focus_row(email, "back", _back_label(day, today), score + email.importance_score // 10)
@@ -363,15 +366,19 @@ def _headline(kpis: dict[str, int], since: str) -> str:
 
 
 def _needs_you(email: EmailRecord, done: set[str] | frozenset[str]) -> bool:
-    """Not marked done, or a payment-change warning not yet verified by phone (marking it done does not verify it)."""
-    if email.id not in done:
-        return True
-    verified = bool(email.actions) and all(action.status != ActionStatus.OPEN for action in email.actions)
-    return _is_fraud(email) and not verified
+    """Not dealt with: neither marked done nor all its tasks ticked. A payment-change warning marked done still needs
+    its phone call (marking it done does not verify it)."""
+    return not _tasks_done(email) and (email.id not in done or _is_fraud(email))
+
+
+def _tasks_done(email: EmailRecord) -> bool:
+    """It had tasks, and none is open any more."""
+    return bool(email.actions) and all(action.status != ActionStatus.OPEN for action in email.actions)
 
 
 def _is_fraud(email: EmailRecord) -> bool:
-    return "fraud_risk" in email.flags or email.category == DocumentType.PAYMENT_INSTRUCTION_CHANGE
+    """Held as possible payment fraud, as Fraud check counts it: not one you marked Not fraud."""
+    return attachments_locked(email)
 
 
 def _email_card(email: EmailRecord, as_of: date | None = None) -> dict[str, Any]:

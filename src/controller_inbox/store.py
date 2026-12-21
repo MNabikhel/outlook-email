@@ -416,7 +416,13 @@ _INVOICES_HELD = """
         AND NOT (COALESCE(a.document_type, '') NOT IN ('ap_invoice', 'credit_memo') AND json_array_length(a.extracted_fields, '$.invoice_numbers') > 1)
 """
 _EVERY_INVOICE = _INVOICES_HELD.format(emails="")
-_DONE_INVOICES = _INVOICES_HELD.format(emails="WHERE COALESCE(done_at, '') != ''")
+# Whether an email is to enter in AP, over the emails table: filed as an AP invoice, or bringing one, unless you filed it
+# as something else yourself ("this is a credit memo"). One you filed as an approval, a payment to release or changed bank
+# details can still bring a bill.
+_BRINGS_INVOICE = """(emails.category = 'ap_invoice' OR (
+    EXISTS (SELECT 1 FROM attachments a WHERE a.email_id = emails.id AND a.document_type = 'ap_invoice')
+    AND (emails.category IN ('mixed', 'approval_request', 'wire_ach_request', 'payment_instruction_change')
+         OR NOT EXISTS (SELECT 1 FROM corrections c WHERE c.email_id = emails.id AND c.corrected_category = emails.category))))"""
 
 # Every table with rows about one email, and the column that names it: what was read from its files by
 # attachment_id (removed before the attachments themselves), the rest by email_id. Removing mail goes through this
@@ -1543,12 +1549,14 @@ class Store:
         with self.connect() as conn:
             return {row["id"]: row["rowid"] for row in conn.execute("SELECT rowid, id FROM emails")}
 
-    def done_invoices(self) -> list[tuple[str, str, str]]:
-        """The invoices of the emails marked done, as ``find_duplicate_invoices`` finds them, in one go: (number, its
-        sender's address, the file's SHA-256)."""
+    def done_invoices(self) -> list[tuple[str, str, str, str]]:
+        """The invoices of the bills marked done, as ``find_duplicate_invoices`` finds them, in one go: (number, its
+        sender's address, the file's SHA-256, the email's id). Not of mail that only names one (a colleague's question),
+        nor of mail held as possible payment fraud: marking those done says nothing about the bill."""
+        done = _INVOICES_HELD.format(emails=f"WHERE COALESCE(done_at, '') != '' AND {_BRINGS_INVOICE} AND NOT {_HELD_SQL}")
         with self.connect() as conn:
-            rows = conn.execute(f"SELECT number, sender_email, sha256 FROM ({_DONE_INVOICES}) WHERE COALESCE(number, '') != ''").fetchall()
-        return [(row["number"], row["sender_email"] or "", row["sha256"] or "") for row in rows]
+            rows = conn.execute(f"SELECT number, sender_email, sha256, email_id FROM ({done}) WHERE COALESCE(number, '') != ''").fetchall()
+        return [(row["number"], row["sender_email"] or "", row["sha256"] or "", row["email_id"]) for row in rows]
 
     # Bills dealt with one by one ------------------------------------------------------------------------------
 
@@ -1612,7 +1620,7 @@ class Store:
                 f"""
                 SELECT COUNT(*) AS emails,
                     {n("importance IN ('critical','high')")} AS high_importance,
-                    {n("flags LIKE '%fraud_risk%'")} AS fraud_alerts,
+                    {n(_HELD_SQL)} AS fraud_alerts,
                     {n("folder = 'important' AND " + _TO_DO_SQL)} AS important,
                     {n("folder = 'informational' AND " + _TO_DO_SQL)} AS informational,
                     {n("folder = 'reference' AND " + _TO_DO_SQL)} AS reference,
@@ -1633,27 +1641,33 @@ class Store:
         }
 
     def ap_invoice_ids(self, *, unconfirmed: bool = False) -> list[str]:
-        """Emails filed as AP invoices or carrying an AP invoice, and any that were coded before. ``unconfirmed``
+        """Emails to enter in AP (``_BRINGS_INVOICE``), and any that were coded before. ``unconfirmed``
         leaves out those whose coding the user confirmed."""
         skip = " AND id NOT IN (SELECT email_id FROM cost_codings WHERE status = 'confirmed')" if unconfirmed else ""
         with self.connect() as conn:
             rows = conn.execute(
                 f"""
-                SELECT id FROM emails WHERE (category = 'ap_invoice'
-                   OR EXISTS (SELECT 1 FROM attachments a WHERE a.email_id = emails.id AND a.document_type = 'ap_invoice'))
-                   {skip}
+                SELECT id FROM emails WHERE {_BRINGS_INVOICE} {skip}
                 UNION SELECT email_id FROM cost_codings{" WHERE status != 'confirmed'" if unconfirmed else ""}
                 """
             ).fetchall()
         return [row[0] for row in rows]
 
+    def bringing_invoices(self, email_ids: list[str]) -> set[str]:
+        """Which of these emails are to enter in AP (``_BRINGS_INVOICE``)."""
+        found: set[str] = set()
+        with self.connect() as conn:
+            for chunk in _chunks(list(dict.fromkeys(email_ids))):
+                marks = ", ".join("?" for _ in chunk)
+                found |= {row[0] for row in conn.execute(f"SELECT id FROM emails WHERE id IN ({marks}) AND {_BRINGS_INVOICE}", chunk)}
+        return found
+
     def unpaid_invoice_ids(self, *, limit: int = 3000) -> list[str]:
-        """Emails filed as AP invoices or carrying one, not marked done, newest first (bills.py)."""
+        """Emails to enter in AP (``_BRINGS_INVOICE``), not marked done, newest first (bills.py)."""
         with self.connect() as conn:
             rows = conn.execute(
-                """
-                SELECT id FROM emails WHERE COALESCE(done_at, '') = '' AND (category = 'ap_invoice'
-                   OR EXISTS (SELECT 1 FROM attachments a WHERE a.email_id = emails.id AND a.document_type = 'ap_invoice'))
+                f"""
+                SELECT id FROM emails WHERE COALESCE(done_at, '') = '' AND {_BRINGS_INVOICE}
                 ORDER BY received_at DESC LIMIT ?
                 """,
                 (limit,),
@@ -1784,6 +1798,8 @@ class Store:
     @staticmethod
     def _coding_where(status: str | None, q: str | None) -> tuple[str, list[Any]]:
         clauses, params = ["1=1"], []
+        if status in ("review", "suggested", "unmatched"):
+            clauses.append(_TO_CODE_SQL)  # one marked done is under "all" only
         if status == "review":
             clauses.append("c.status != 'confirmed'")
         elif status:
@@ -1799,11 +1815,19 @@ class Store:
         return " AND ".join(clauses), params
 
     def coding_counts(self) -> dict[str, int]:
+        """How many invoices each list of AP coding has (``cost_codings``)."""
         with self.connect() as conn:
-            rows = conn.execute("SELECT status, COUNT(*) AS n FROM cost_codings GROUP BY status").fetchall()
-        counts = {"suggested": 0, "unmatched": 0, "confirmed": 0, **{row["status"]: row["n"] for row in rows}}
+            rows = conn.execute(
+                f"""
+                SELECT c.status, COUNT(*) AS n, SUM(CASE WHEN {_TO_CODE_SQL} THEN 1 ELSE 0 END) AS waiting
+                FROM cost_codings c JOIN emails e ON e.id = c.email_id GROUP BY c.status
+                """
+            ).fetchall()
+        found = {row["status"]: row for row in rows}
+        counts = {status: found[status]["waiting"] if status in found else 0 for status in ("suggested", "unmatched")}
+        counts["confirmed"] = found["confirmed"]["n"] if "confirmed" in found else 0
         counts["review"] = counts["suggested"] + counts["unmatched"]
-        counts["all"] = counts["review"] + counts["confirmed"]
+        counts["all"] = sum(row["n"] for row in rows)
         return counts
 
     def last_confirmed_codes(self, sender_email: str, *, exclude: str = "") -> list[dict]:
@@ -3167,6 +3191,11 @@ QUICK_FILTERS = {
 
 # Mail still to deal with: not marked done, and not put away until later (later.py).
 _TO_DO_SQL = "COALESCE(done_at, '') = '' AND COALESCE(later_until, '') = ''"
+# An invoice still to code (``e`` the emails): its email isn't marked done, and nor is every bill it brings, one by one.
+_TO_CODE_SQL = (
+    "(COALESCE(e.done_at, '') = '' AND (SELECT COUNT(*) FROM bill_marks b WHERE b.email_id = e.id) < "
+    "MAX(1, CASE WHEN json_valid(e.extracted) THEN COALESCE(json_extract(e.extracted, '$.several'), 0) ELSE 0 END))"
+)
 # The tasks that ask for a phone call before a payment (actions.py): done only when the user ticks them.
 _PHONE_CHECKS = "('fraud_rule', 'caution_rule')"
 

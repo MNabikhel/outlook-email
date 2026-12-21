@@ -1064,7 +1064,7 @@ def reread_attachments(store: Store, settings: Settings, *, on_progress: Callabl
     for attachment_id, email_id, filename, sha, text in store.attachment_files():
         if Path(filename).suffix.lower() not in _REREAD or "read with OCR" in text[:400] or text.startswith("[This PDF looks scanned"):
             continue
-        if _reads_the_same(before, text):
+        if _reads_the_same(before, filename, text):
             continue
         if sha and (settings.inbox_extracted / email_id).is_dir():
             todo.append((attachment_id, settings.inbox_extracted / email_id, filename, sha, text))
@@ -1090,17 +1090,24 @@ def reread_attachments(store: Store, settings: Settings, *, on_progress: Callabl
         if new.strip() and new != old:
             store.set_attachment_text(attachment_id, new)
             changed += 1
+    if changed:
+        store.set_state("figures_read", "")  # the bills get their amounts from the better text (teach.bills_read_again)
     store.set_state(READER_KEY, READER_VERSION)
     return changed
 
 
-def _reads_the_same(before: str | None, text: str) -> bool:
-    """Whether a file read by version ``before`` of the reader reads the same now. Version 20 only cuts a very long
-    file elsewhere (sheet by sheet), so after 19 a file that wasn't cut isn't read again: reading every file can
-    take an hour. A later version that reads files differently must leave this out."""
+def _reads_the_same(before: str | None, filename: str, text: str) -> bool:
+    """Whether a file read by version ``before`` of the reader reads the same now, so it isn't read again: reading every
+    file can take an hour. Version 20 only cuts a very long file elsewhere (sheet by sheet); version 21 only reads the
+    euro sign that was lost from some PDFs, whose figures then had no sign at all. A later version that reads files
+    differently must leave this out."""
     from controller_inbox.documents import MAX_TEXT, READER_VERSION, STOPPED
 
-    return (before, READER_VERSION) == ("19", "20") and len(text) < 0.9 * MAX_TEXT and STOPPED not in text[-200:]
+    if READER_VERSION != "21" or before not in ("19", "20"):
+        return False
+    if before == "19" and (len(text) >= 0.9 * MAX_TEXT or STOPPED in text[-200:]):
+        return False
+    return not (filename.lower().endswith(".pdf") and not re.search(r"[$£€]", text) and re.search(r"\d[.,]\d\d(?!\d)", text))
 
 
 def _kept_file(path: Path, sha: str) -> bytes | None:
