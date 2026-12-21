@@ -54,7 +54,7 @@ More detail: [how it works, in slides](docs/CloseDesk-how-it-works.pptx) and the
 2. Open CloseDesk with its shortcut (the window), or double-click `CloseDesk.bat` (Windows) or `CloseDesk.command` (Mac/Linux) for the browser. The first run creates `.venv` and installs everything; later runs check it and install whatever an update added.
 3. The dashboard opens on **Today**:
    - **Do not process — verify by phone** when someone asks to change payment details;
-   - **Your focus today** — a ranked list (fraud, overdue, due today, due soon, new decisions), one row per email, with **Done** buttons;
+   - **Your focus today** — a ranked list (fraud, overdue, due today, due soon, new decisions, and requests still waiting for an answer), one row per email, with **Done** buttons, and under it how many more tasks and emails wait, with a link to them;
    - **What came in since yesterday** — *Needs you*, *Worth knowing*, *Filed for reference*, each with a one-line summary;
    - **Coming up** in the next 7 days.
 4. **Past digests** keeps every day (also written to `data/digests/YYYY-MM-DD.{md,html,json}`).
@@ -67,7 +67,7 @@ pip install -e ".[dev]"
 python -m controller_inbox run
 ```
 
-The digest covers mail since the start of the previous working day (Friday, on a Monday). Open tasks and unverified payment-change warnings carry over until you mark them done.
+The digest covers mail since the start of the previous working day (Friday, on a Monday). After days away it goes back to the first mail that came in while CloseDesk was closed, up to a month. Open tasks and unverified payment-change warnings carry over until you mark them done: a request with no due date stays on the focus list for three weeks (*Waiting since Mon Sep 14*), and what is older, or past the list's seven rows, is counted under it. A page left open overnight moves to the new day by itself (a classic page in use says that the day has changed instead).
 
 ## The workspace (/app)
 
@@ -407,8 +407,8 @@ CONTROLLER_INBOX_MAILBOX=controller@yourco.com
 The digest is the thing to read with coffee. It opens with one sentence — for example *"4 of 13 emails since Mon Sep 21 need you. 1 email held as possible payment fraud."* — and then:
 
 - **Do not process — verify by phone** for payment-instruction changes (carried over until the verify task is done)
-- **Your focus today**: up to seven items, ranked — fraud, overdue, due today, due in the next few days, new decisions — one row per email with its one-line summary
-- **What came in** since the previous working day, grouped into *Needs you*, *Worth knowing*, and *Filed for reference*
+- **Your focus today**: up to seven items, ranked — fraud, overdue, due today, due in the next few days, new decisions, requests still waiting for an answer — one row per email with its one-line summary, and how many more open tasks and emails to look at there are
+- **What came in** since the previous working day (after days away, since the first mail that came in while CloseDesk was closed), grouped into *Needs you*, *Worth knowing*, and *Filed for reference*
 - **Coming up** in the next 7 days
 - **Invoices & payments** when there are any: invoices to enter and cash to apply (the finance profile adds a month-end countdown and close / bank-rec items)
 
