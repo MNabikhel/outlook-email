@@ -24,8 +24,24 @@ export function clockTime(stamp) {
   return `${((hh + 11) % 12) + 1}${mm === "00" ? "" : `:${mm}`}${hh < 12 ? "am" : "pm"}`;
 }
 
-/** "9:30am–9:45am", or "All day". */
-export const meetingTime = (m) => (m.all_day ? "All day" : `${clockTime(m.start)}–${clockTime(m.end)}`);
+const DAY = 86400000;
+const dayAt = (stamp) => Date.parse(`${stamp.slice(0, 10)}T00:00:00Z`);
+
+/** "9:30am–9:45am", or "All day"; with both days when it ends on a later one ("Mon, Dec 21, 9am – Wed, Dec 23, 5pm",
+    "Tue, Dec 22 – Thu, Dec 24, all day"). ``whole``: the day is always said, its names in full. */
+export function meetingTime(m, { whole = false } = {}) {
+  const width = whole ? "long" : "short";
+  const day = (at) => new Date(at).toLocaleDateString(undefined, { timeZone: "UTC", weekday: width, month: width, day: "numeric" });
+  const first = dayAt(m.start);
+  // An all-day meeting ends the morning after its last day, and one that ends at midnight ends with its own day.
+  let last = dayAt(m.end);
+  if (m.all_day || (last === first + DAY && m.end.slice(11, 16) === "00:00")) last -= DAY;
+  const time = m.all_day ? "all day" : `${clockTime(m.start)}–${clockTime(m.end)}`;
+  if (last > first) {
+    return m.all_day ? `${day(first)} – ${day(last)}, all day` : `${day(first)}, ${clockTime(m.start)} – ${day(last)}, ${clockTime(m.end)}`;
+  }
+  return whole ? `${day(first)} · ${time}` : m.all_day ? "All day" : time;
+}
 
 /** The calendar on the day of the meeting a citation's sentence names (else the first the answer names), open. */
 function calendarHref(source, context, whole) {

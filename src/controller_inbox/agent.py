@@ -1124,7 +1124,8 @@ def meeting_when(meeting: dict) -> str:
         return ""
     day = f"{start:%A %B} {start.day}"
     if meeting.get("all_day"):
-        return f"{day}, all day"
+        last = end - timedelta(days=1) if end is not None else start  # it ends the morning after its last day
+        return f"{day} to {last:%A %B} {last.day}, all day" if last > start else f"{day}, all day"
 
     def clock(value: datetime) -> str:
         return f"{value:%I:%M %p}".lstrip("0")

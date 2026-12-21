@@ -289,7 +289,7 @@ function layout(meetings, least) {
 /* ---------- One meeting, and its mail ---------- */
 
 async function showMeeting(panel, meeting, ctx) {
-  const when = `${fmt(parseDay(meeting.start), { weekday: "long", month: "long", day: "numeric" })} · ${meeting.all_day ? "all day" : meetingTime(meeting)}`;
+  const when = meetingTime(meeting, { whole: true });
   const facts = [
     ["When", when],
     meeting.location ? ["Where", meeting.location] : null,
