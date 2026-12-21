@@ -494,36 +494,43 @@ def _is_notice(sentence: str) -> bool:
             turn = bisect_left(turns, marker_ends[warning])
             return not (turn < len(turns) and turns[turn] <= part)
 
-        return all(inside(at) or reported(at) or _spoken_of(sentence, at) for at in requests)
+        spoken_of = _spoken_test(sentence)
+        return all(inside(at) or reported(at) or spoken_of(at) for at in requests)
     # "Beware of scams" is a notice; "please be aware our bank details have changed" is not.
     requests = _requests(sentence)
     if not requests:
         return bool(WEAK_NOTICE_RE.search(sentence))
     # "Beware of emails claiming our bank details have changed" and "any notification of a change of bank
     # details must be verified by phone" speak of a change; they do not ask for one.
-    return all(_spoken_of(sentence, at) for at in requests)
+    return all(map(_spoken_test(sentence), requests))
 
 
-def _spoken_of(sentence: str, at: int) -> bool:
-    """The change asked for at ``at`` is one the sentence speaks of rather than asks for.
+def _spoken_test(sentence: str):
+    """A test for whether the change asked for at a point is one the sentence speaks of rather than asks for.
 
     In general terms ("any notification of a change of bank details", "any change of bank details", "when a vendor
     asks to change their bank details"), or as what someone else's message claims ("emails claiming our vendors have
     new bank details"; in a sentence that warns of fraud, "fraudsters may send emails saying our bank details have
     changed" too). Only that part of the sentence counts, so "beware, our bank details have changed" still asks.
+
+    The sentence is read once for all the changes in it, and of each part only what comes just before the change: a
+    long text with no full stop is one sentence, and stays quick.
     """
-    starts = [cut.end() for cut in CLAUSE_RE.finditer(sentence, 0, at)]
-    part = sentence[starts[-1] if starts else 0 : at]
-    if ANY_CHANGE_RE.search(part):
-        return True
-    if sentence[at : at + 6].lower() == "change" and re.search(r"\b(?:any|all|every)\s+$", part, re.I):
-        return True
-    # At most the last of a long part is read, so a text with no full stop stays quick.
-    near = part[-240:]
-    if CLAIMED_RE.search(near) or (ANY_PAYEE_RE.search(near) and not _WRITERS_CHANGE_RE.match(sentence, at)):
-        return True
-    warned = WEAK_NOTICE_RE.search(sentence) or FRAUD_WORD_RE.search(sentence)
-    return bool(warned and HEARSAY_RE.search(part))
+    parts = [cut.end() for cut in CLAUSE_RE.finditer(sentence)]
+    warned = bool(WEAK_NOTICE_RE.search(sentence) or FRAUD_WORD_RE.search(sentence))
+
+    def spoken_of(at: int) -> bool:
+        before = bisect_right(parts, at)
+        near = sentence[max(parts[before - 1] if before else 0, at - 240) : at]
+        if ANY_CHANGE_RE.search(near):
+            return True
+        if sentence[at : at + 6].lower() == "change" and re.search(r"\b(?:any|all|every)\s+$", near, re.I):
+            return True
+        if CLAIMED_RE.search(near) or (ANY_PAYEE_RE.search(near[-160:]) and not _WRITERS_CHANGE_RE.match(sentence, at)):
+            return True
+        return bool(warned and HEARSAY_RE.search(near))
+
+    return spoken_of
 
 
 def _spans_test(spans: list[tuple[int, int]]):
@@ -543,7 +550,7 @@ def _spans_test(spans: list[tuple[int, int]]):
     return inside
 
 
-def strip_notices(text: str) -> str:
+def strip_notices(text: str, read: dict[str, bool] | None = None) -> str:
     """Drop anti-fraud notices ("we will never change our bank details by email") before looking for a request.
 
     Only warnings are dropped: a sentence that asserts a change ("please be aware our banking
@@ -552,10 +559,16 @@ def strip_notices(text: str) -> str:
     A line that goes on in lower case is the same sentence, wrapped by the sender's mail program
     ("if you receive an email from anyone\\nsaying our bank details have changed, call us"), so it is
     read with the line before it. A new paragraph, or a line that starts afresh, is a part of its own.
+
+    ``read`` keeps what was found of each part, for a check that asks about the same words more than once.
     """
+    read = {} if read is None else read
     parts = re.split(r"(?<=[.!?])\s+|\n[ \t]*\n\s*|\n(?![ \t]*[a-z])", text or "")
     parts = [re.sub(r"[ \t]*\n[ \t]*", " ", part) for part in parts]
-    return " ".join(part for part in parts if not _is_notice(part))
+    for part in parts:
+        if part not in read:
+            read[part] = _is_notice(part)
+    return " ".join(part for part in parts if not read[part])
 
 
 def _gift_ask(text: str) -> re.Match[str] | None:
@@ -579,7 +592,7 @@ def _gift_asks(text: str) -> tuple[re.Match[str], ...]:
         return tuple(cards)
     stops = [stop.start() for stop in re.finditer(r"[.\n]", text)]
     buying = [ask.start() for ask in GIFT_THEN_BUY_RE.finditer(text)]
-    pays = bool(CARD_PAYS_RE.search(text))
+    pays, taken = bool(CARD_PAYS_RE.search(text)), bool(CARD_TAKEN_RE.search(text))
     read: dict[tuple[int, int], tuple[bool, bool]] = {}
     found = []
     for match in mentions:
@@ -597,7 +610,7 @@ def _gift_asks(text: str) -> tuple[re.Match[str], ...]:
             if not GIFT_BUY_BEFORE_RE.search(lead):
                 continue
         then = bisect_left(buying, match.end())
-        if asks or (then < len(buying) and buying[then] - match.end() <= 160) or (pays and _paid_in_cards(text, span, match)):
+        if asks or (then < len(buying) and buying[then] - match.end() <= 160) or (pays and _paid_in_cards(text, span, match, taken)):
             found.append(match)
     return tuple(sorted([*found, *cards], key=lambda match: match.start()))
 
@@ -612,12 +625,13 @@ def _buys_cards(text: str, match: re.Match[str]) -> bool:
     return bool(CARD_CODES_RE.search(after) or (not buying.group(0).lower().startswith("need") and CARD_PRICE_RE.search(after[:80])))
 
 
-def _paid_in_cards(text: str, span: tuple[int, int], match: re.Match[str]) -> bool:
-    """The sentence asks to be paid in gift cards."""
+def _paid_in_cards(text: str, span: tuple[int, int], match: re.Match[str], taken: bool = True) -> bool:
+    """The sentence asks to be paid in gift cards. ``taken``: somewhere the text says who else pays with them, or gets
+    them."""
     before = text[max(span[0], match.start() - 200) : match.start()]
     if not (CARD_BY_RE.search(before[-60:]) and CARD_PAYS_RE.search(before)):
         return False
-    return not CARD_TAKEN_RE.search(before) and not CARD_TAKEN_RE.search(text[match.end() : min(span[1], match.end() + 100)])
+    return not taken or not CARD_TAKEN_RE.search(before) and not CARD_TAKEN_RE.search(text[match.end() : min(span[1], match.end() + 100)])
 
 
 def told_of_a_call(text: str, match: re.Match[str]) -> bool:
@@ -677,12 +691,13 @@ def assess(
     # A reply's subject repeats the thread it answers, so it is left out of the sender's own words, but
     # only when the body quotes that thread. "RE:" over a body with no quote is just a subject line.
     is_reply = bool(REPLY_PREFIX_RE.match(subject or "")) and bool(QUOTE_START_RE.search(body or ""))
-    mine = strip_notices(own_words(body))
+    read: dict[str, bool] = {}
+    mine = strip_notices(own_words(body), read)
     own = mine if is_reply else f"{subject or ''}. {mine}"
-    everything = strip_notices(f"{subject or ''}\n{body or ''}")
+    everything = strip_notices(f"{subject or ''}\n{body or ''}", read)
     # The sender's words with legal-footer paragraphs kept: a request tucked into a
     # "this email is confidential" paragraph is still the sender's request.
-    mine_full = strip_notices(own_words(body, keep_disclaimers=True))
+    mine_full = strip_notices(own_words(body, keep_disclaimers=True), read)
     own_full = mine_full if is_reply else f"{subject or ''}. {mine_full}"
 
     trusted_domain = domain_matches(domain, ctx.domains) if domain else ""
@@ -712,7 +727,7 @@ def assess(
         text = own_full
         match = change_in(own_full)
     if not match and stranger:
-        text = strip_notices(body or "") if is_reply else everything
+        text = strip_notices(body or "", read) if is_reply else everything
         match = change_in(text)
     if match:
         add("bank_change", evidence.quote(text, match))
@@ -1565,7 +1580,7 @@ class _Evidence:
         if self._read is None:
             self._read = normalize_with_spans(self.text)
         normalized, starts, ends = self._read
-        hit = re.search(r"\s+".join(map(re.escape, words)), normalized)
+        hit = re.search(r"\s+".join(map(re.escape, words)), normalized, re.IGNORECASE)
         if hit is None:
             return None
         return starts[hit.start()], ends[hit.end() - 1]
