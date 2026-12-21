@@ -984,7 +984,7 @@ def overnight_summary(store: Store, att: AttachmentRecord) -> str:
     summary = store.file_summary(att.id, summary_key(att))
     if summary:
         checks = answer_check.review(summary, material=[], files=[(att.filename, text)]).checks
-        if any(" isn't in the emails or files I read" in check for check in checks):
+        if answer_check.doubted(checks):
             return ""
     return summary
 
