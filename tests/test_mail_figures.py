@@ -334,3 +334,94 @@ def test_what_a_notice_asks_for_is_its_amount(kind, text, amount):
 )
 def test_a_file_named_by_the_number_it_prints_says_which_invoice_it_is(text, numbers):
     assert read(text).invoice_numbers == numbers
+
+
+# Days ------------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "text, day",
+    [
+        # An hour before the day.
+        ("Please send me the approved timesheets by 5pm Monday.", "2026-12-21"),
+        ("Can you send the cash forecast by noon on Tuesday?", "2026-12-22"),
+        ("Please approve by 2:00 PM Tuesday so it funds.", "2026-12-22"),
+        ("The form must be returned no later than 5:00 PM CST on January 15, 2027.", "2027-01-15"),
+        ("Approve by 10 a.m. ET, Dec 22", "2026-12-22"),
+        ("Please reply by midnight on 12/30", "2026-12-30"),
+        # A day of the month.
+        ("Please send me your card receipts by the 5th.", "2027-01-05"),
+        ("I need the support for the bonus accrual before the 5th so I can finish the rec.", "2027-01-05"),
+        ("Please get it to me by the 21st, thanks", "2026-12-21"),
+        ("Payment is due on the first of the month. A 5% late fee applies after January 5.", "2027-01-01"),
+        ("Rent is due the 1st of each month", "2027-01-01"),
+        ("Send them by the 10th of January please", "2027-01-10"),
+        ("Please pay by the 15th of next month.", "2027-01-15"),
+        ("Please return it by the 31st.", "2026-12-31"),
+        ("The filing was due the 15th.", "2026-12-15"),
+        # The close of a day that is named is that day, not the day it was sent.
+        ("Please have this back to me by COB on the 8th.", "2027-01-08"),
+        ("Need it by EOD on the 29th please", "2026-12-29"),
+        # A week, a month, a year.
+        ("Can you send me the sales tax workpaper by next Wednesday?", "2026-12-23"),
+        ("Please finish by this Friday.", "2026-12-18"),
+        ("Could you send me the draft rep letter by the end of the month?", "2026-12-31"),
+        ("Please send your notes by the end of next week.", "2026-12-25"),
+        ("Please submit by end of week", "2026-12-18"),
+        ("Please post it by EOM.", "2026-12-31"),
+        ("We need the confirmations by the end of January.", "2027-01-31"),
+        ("Please pay by month end.", "2026-12-31"),
+        ("Total £2,316.00, due for payment on 13/01/2027.", "2027-01-13"),
+        ("The balance is due in full by January 9, 2027", "2027-01-09"),
+    ],
+)
+def test_a_day_is_read_however_it_is_named(text, day):
+    assert read(text).primary_due == day
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Please leave it by the 5th floor elevator.",
+        "Sales grew by the 2nd quarter.",
+        "Results improve by the end of the month-long trial.",
+        "We were ranked by the 3rd party auditor.",
+        "Please review the month-end close checklist by section.",
+        "By next year's plan, rates rise.",
+        "Come by 3pm, or call.",
+        "Please have it back by COB on the usual day.",
+        "Expected to arrive by Dec 23, 2026",
+        "Your order will ship by Friday.",
+        "We'll have the report to you by the 5th.",
+        "The office closed before the 24th.",
+        "Prices were lower before January 5.",
+        "Please do not pay it before Friday.",
+        "Reduce it by 5:00 minutes on each run.",
+    ],
+)
+def test_what_names_no_day_to_do_anything_by_gives_none(text):
+    assert read(text).due_dates == []
+
+
+def test_a_promise_with_a_request_in_it_is_still_a_request():
+    assert read("We will need it by Friday.").primary_due == "2026-12-25"
+    assert read("We will release the hold if you reply by the 5th.").primary_due == "2027-01-05"
+
+
+@pytest.mark.parametrize(
+    "text, day",
+    [
+        ("Pennine Ltd\nVAT Reg No. GB 218\nInvoice Date: 10/12/2026\nDue Date: 09/01/2027\nNet £900.00", "2027-01-09"),
+        ("Invoice date 14/12/2026\nDue date 05/01/2027\nTotal €300.00", "2027-01-05"),
+        ("Tax point 10/12/2026\nPayment due 08/01/2027\nTotal 900.00", "2027-01-08"),
+        ("Total GBP 900.00 due 02/01/2027", "2027-01-02"),
+        # US mail, month first: a dollar sign, or a date that can be read no other way.
+        ("Invoice Date: 12/10/2026\nDue Date: 01/09/2027\nTotal $900.00", "2027-01-09"),
+        ("Invoice Date: 12/14/2026\nDue Date: 01/09/2027\nPaid in £", "2027-01-09"),
+        ("Due Date: 01/09/2027\nTotal 900.00", "2027-01-09"),
+        ("Import VAT and duty $90.00\nDue Date: 01/09/2027", "2027-01-09"),
+        ("Hotel in London £210.00, card $280.00\nDue Date: 01/09/2027", "2027-01-09"),
+    ],
+)
+def test_a_date_is_read_day_first_only_where_the_text_shows_it(text, day):
+    assert read(text).primary_due == day

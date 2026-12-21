@@ -4,7 +4,7 @@ import calendar
 import hashlib
 import io
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from html import unescape
 from typing import Iterable
 
@@ -137,12 +137,28 @@ _WEEKDAY_BEFORE = r"(?:(?:mon|tues?|wed(?:nes)?|thu(?:rs?)?|fri|sat(?:ur)?|sun)(
 # "By EOD", and before a day ("by EOD Wednesday", "by close of business on Dec 23"), where the day is the date. On one
 # line: "by EOD" at the end of a line says nothing of the "Thursday" the next one starts with.
 _DAY_END = r"(?:EOD|COB|end\s+of\s+(?:the\s+)?day|close\s+of\s+business)"
-_BEFORE_DAY = r"(?:" + _DAY_END + r"[ \t]*,?[ \t]+(?:on[ \t]+)?)?" + _WEEKDAY_BEFORE
+# Or an hour of it: "by 5pm Monday", "by noon on Tuesday", "no later than 5:00 PM CST on January 15, 2027".
+_HOUR = (
+    r"(?:(?:\d{1,2}(?:[:.]\d{2})?[ \t]*(?:a\.?m\.?|p\.?m\.?)(?!\w)|\d{1,2}:\d{2}(?!\d)|noon|midday|midnight|lunch(?:time)?)"
+    r"(?:[ \t]*\(?(?:[ECMP][SD]?T|GMT|UTC|BST|CET|(?:eastern|central|mountain|pacific)(?:[ \t]+time)?)\b\)?)?)"
+)
+_BEFORE_DAY = r"(?:(?:" + _DAY_END + "|" + _HOUR + r")[ \t]*,?[ \t]+(?:on[ \t]+|of[ \t]+)?)?" + _WEEKDAY_BEFORE
+# A day named by its place in the month or the week: "the 5th", "the 1st of next month", "next Wednesday", "the end of the
+# week". Only where the sentence goes on or ends after it: "the 5th floor", "the 2nd quarter", "month-end close" are no days.
+_THEN = r"(?=[ \t]*(?:$|[\n.,;:!?)|]|(?:so|and|or|if|to|at|for|please|when|because|since|as|in|but|thanks|thank|with|via|by|on|unless|without|it|we|i|you)\b))"
+_NTH_DAY = (
+    r"(?:the[ \t]+)?(?:\d{1,2}(?:st|nd|rd|th)|first|last[ \t]+day)[ \t]+(?:day[ \t]+)?of[ \t]+(?:(?:the|this|next|each|every)[ \t]+month|" + _MONTH + r"(?:,?[ \t]+\d{4})?)" + _THEN + "|"
+    r"the[ \t]+\d{1,2}(?:st|nd|rd|th)" + _THEN
+)
+_NAMED_DAY = (
+    r"(?:this[ \t]+coming|this|next|coming)[ \t]+(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day\b|"
+    r"(?:the[ \t]+)?end[ \t]+of[ \t]+(?:the[ \t]+|this[ \t]+|next[ \t]+)?(?:(?:week|month|year)|" + _MONTH + r")" + _THEN + r"|(?:month|year)[ \t-]?end" + _THEN + r"|(?:EOW|EOM|EOY)\b"
+)
 # "Due on October 12", "due on or before", "due date of", "due no later than" are all read as "due October 12".
 _NO_LATER = r"(?:on\s+or\s+before|not?\s+later\s+than)"
 _OWED_BY = (
-    r"(?:payment\s+due|due)(?:\s+date)?(?:\s+(?:is|was|of))?(?:\s+(?:" + _NO_LATER + r"|on|by|before))?|"
-    r"payable\s+(?:" + _NO_LATER + r"|on|by|before)"
+    r"(?:payment\s+due|due)(?:\s+date|\s+in\s+full|\s+for\s+payment|\s+and\s+payable)?(?:\s+(?:is|was|of))?(?:\s+(?:" + _NO_LATER + r"|on|by|before))?|"
+    r"(?:payable|to\s+be\s+paid)(?:\s+in\s+full)?\s+(?:" + _NO_LATER + r"|on|by|before)"
 )
 _ASKED_BY = (
     r"remit\s+by|pay\s+by|respond\s+by|needed\s+by|please\s+(?:complete|provide|respond|approve)\s+by|"
@@ -157,9 +173,21 @@ _DUE_DAY = (
     # "14.01.2027" is written day first. "12/23" is this year's, or next January's.
     r"\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}-\d{2}-\d{2}|\d{1,2}\.\d{1,2}\.\d{4}(?!\d)|"
     r"(?:0?[1-9]|1[0-2])/(?:0?[1-9]|[12]\d|3[01])(?![\d/])|"
-    + _DAY_END + r"|today|tomorrow|(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day|(?:Mon|Tues?|Wed|Thu(?:rs?)?|Fri)\b)"
+    + _NTH_DAY + "|" + _NAMED_DAY + "|"
+    # "By COB on the 8th": the end of a day that is named, and never of the day it was sent.
+    + _DAY_END + r"(?![ \t]*,?[ \t]*(?:on|of|the|next|this|in)\b)|today|tomorrow|(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day|(?:Mon|Tues?|Wed|Thu(?:rs?)?|Fri)\b)"
 )
-DUE_RE = re.compile(r"\b(?:(?P<owed>" + _OWED_BY + ")|" + _ASKED_BY + r")\s*[:\-]?\s*" + _BEFORE_DAY + _DUE_DAY.replace("(", "(?P<day>", 1), re.IGNORECASE)
+DUE_RE = re.compile(r"\b(?:(?P<owed>" + _OWED_BY + ")|" + _ASKED_BY + r"|before)\s*[:\-]?\s*" + _BEFORE_DAY + _DUE_DAY.replace("(", "(?P<day>", 1), re.IGNORECASE)
+# What a sentence that asks says ("I need it before the 5th"), and what one that promises or expects does ("we will ship
+# it by Friday", "expected to arrive by Dec 23"), which sets the reader no day.
+_ASKING = re.compile(r"(?i)\b(?:please|kindly|needs?|must|has\s+to|have\s+to|can\s+you|could\s+you|would\s+you|will\s+you|requires?|required|remember|make\s+sure|let\s+(?:me|us)\s+know|if|unless|deadline)\b")
+_TO_DO = re.compile(r"(?i)\b(?:due|pay|payable|return|send|submit|approve|respond|reply|sign|complete|get|remit)\b")
+_NOT_YET = re.compile(r"(?i)\b(?:not|never|nothing|don['\u2019]t|didn['\u2019]t|won['\u2019]t)\b")  # "do not pay before Friday" says when, not by when
+_WAS_DUE = re.compile(r"(?i)\b(?:was|were)\s+(?:due|payable)\b|\bdue(?:\s+date)?\s+was\b")
+_PROMISED = re.compile(
+    r"(?i)\b(?:(?:we|i|they|he|she|it)(?:'ll|\u2019ll|\s+will|\s+(?:expect|plan|hope|aim)\s+to|\s+should)|(?:will|should|(?:is|are)\s+(?:expected|scheduled|estimated|due)\s+to|(?:expected|scheduled|estimated)\s+to)\s+"
+    r"(?:be\s+)?(?:arriv\w*|ship\w*|deliver\w*|land|reach|there|ready|done|complete\w*|released|posted|sent|paid))\b"
+)
 # What a request says ("send it before Friday"), where "before" is a deadline too.
 _ASKED_RE = re.compile(r"\b(?:" + _OWED_BY + "|" + _ASKED_BY + r"|before)\s*[:\-]?\s*" + _BEFORE_DAY + _DUE_DAY.replace("(", "(?P<day>", 1), re.IGNORECASE)
 # "Completed by December 4", "were shipped by Friday": when something was done. Not "must be received by", nor
@@ -766,9 +794,58 @@ def parse_amount(raw: str) -> float | None:
     return None if amount is None else round(float(amount), 2)
 
 
-def parse_due_date(raw: str, *, as_of: date) -> str | None:
+def _month_day(year: int, month: int, day: int) -> date | None:
+    """The day in that month (13 is next January, 0 last December); None when the month hasn't so many."""
+    year, month = year + (month - 1) // 12, (month - 1) % 12 + 1
+    return date(year, month, day) if 1 <= day <= calendar.monthrange(year, month)[1] else None
+
+
+def _named_day(low: str, *, as_of: date, past: bool = False) -> date | None:
+    """A day named by its place in the week or the month: "next wednesday" (the one of the week after), "this friday",
+    "the 5th" (the next there is; with ``past``, the last), "the 1st of next month", "the end of january" ."""
+    monday = as_of - timedelta(days=as_of.weekday())
+    if found := re.fullmatch(r"(this coming|this|next|coming) (\w+)day", low):
+        day = ("mon", "tues", "wednes", "thurs", "fri", "satur", "sun").index(found.group(2))
+        return monday + timedelta(days=7 + day) if found.group(1) == "next" else as_of + timedelta(days=(day - as_of.weekday()) % 7)
+    if found := re.fullmatch(r"(?:the )?end of (the |this |next )?(week|month|year)|(month|year)[ -]?end|eo([wmy])", low):
+        after = 1 if found.group(1) == "next " else 0
+        what = found.group(2) or found.group(3) or {"w": "week", "m": "month", "y": "year"}[found.group(4)]
+        if what == "week":  # a working week ends on Friday; said at the weekend, it is the one to come
+            return monday + timedelta(days=4 + 7 * after + (7 if as_of.weekday() > 4 and not after else 0))
+        if what == "year":
+            return date(as_of.year + after, 12, 31)
+        return _month_day(as_of.year, as_of.month + after + 1, 1) - timedelta(days=1)
+    if found := re.fullmatch(r"(?:the )?end of (\w+)", low):
+        first = date_parser.parse(f"{found.group(1)} 1", default=datetime(as_of.year, 1, 1)).date()
+        first = first.replace(year=first.year + (1 if (as_of - first).days > 120 else 0))
+        return _month_day(first.year, first.month + 1, 1) - timedelta(days=1)
+    found = re.fullmatch(r"(?:the )?(?:(\d{1,2})(?:st|nd|rd|th)|(first)|(last day))(?: day)?(?: of (?:(the|this|next|each|every) month|(\w+?)(?:,? (\d{4}))?))?", low)
+    if found is None:
+        return None
+    if found.group(5):
+        month = date_parser.parse(f"{found.group(5)} 1", default=datetime(as_of.year, 1, 1)).month
+        year = int(found.group(6) or as_of.year)
+        if not found.group(6) and (as_of - date(year, month, 1)).days > 120:
+            year += 1
+        months = [(year, month)]
+    else:
+        ahead = (1,) if found.group(4) == "next" else (0,) if found.group(4) == "this" else (0, -1) if past else (0, 1, 2)
+        months = [(as_of.year, as_of.month + n) for n in ahead]
+    for year, month in months:
+        if found.group(3):
+            day = _month_day(year, month + 1, 1) - timedelta(days=1)
+        else:
+            day = _month_day(year, month, int(found.group(1) or 1))
+        if day and (len(months) == 1 or (day <= as_of if past else day >= as_of)):
+            return day
+    return None
+
+
+def parse_due_date(raw: str, *, as_of: date, day_first: bool = False, past: bool = False) -> str | None:
+    """The day a text names, as it was meant on ``as_of``, the day it was written. ``day_first``: 09/01 in it is the 9th
+    of January. ``past``: it says the day has been ("was due the 5th")."""
     token = raw.strip()
-    low = token.lower()
+    low = re.sub(r"\s+", " ", token.lower())
     if low == "today" or re.fullmatch(_DAY_END, token, re.IGNORECASE):
         return as_of.isoformat()
     if low == "tomorrow":
@@ -788,8 +865,12 @@ def parse_due_date(raw: str, *, as_of: date) -> str | None:
         if delta == 0:
             delta = 7
         return date.fromordinal(as_of.toordinal() + delta).isoformat()
+    if named := _named_day(low, as_of=as_of, past=past):
+        return named.isoformat()
+    if re.match(r"(?:the|this|next|end|coming)\b", low):
+        return None
     has_year = len(re.findall(r"\d+", token)) >= 2 and not re.fullmatch(r"\d{1,2}/\d{1,2}", token)
-    day_first = bool(re.fullmatch(r"\d{1,2}\.\d{1,2}\.\d{4}", token))
+    day_first = bool(re.fullmatch(r"\d{1,2}\.\d{1,2}\.\d{4}", token)) or (day_first and bool(re.fullmatch(r"\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?", token)))
     year = as_of.year
     while True:
         try:
@@ -838,6 +919,20 @@ def _when_done(match: re.Match[str], as_of: date) -> bool:
     return bool(_DONE.search(before)) and (parse_due_date(match.group("day"), as_of=as_of) or "9999") < as_of.isoformat()
 
 
+_FIGURE_DATE = re.compile(r"(?<![\w/.-])(\d{1,2})[/-](\d{1,2})[/-](?:\d{4}|\d{2})(?![\w/-])")
+_BRITISH = re.compile(r"£|\bGBP\b|\bVAT\b|\btax\s+point\b", re.IGNORECASE)
+
+
+def reads_day_first(text: str) -> bool:
+    """Whether 09/01/2027 in this text is the 9th of January. Only when the text shows it: another of its dates can be
+    read no other way ("14/12/2026") and none is written month first, or none says either way and its money is in
+    pounds or it charges VAT, with no dollar sign anywhere."""
+    pairs = {(int(a), int(b)) for a, b in _FIGURE_DATE.findall(text)}
+    if any(b > 12 for _a, b in pairs):
+        return False
+    return any(a > 12 for a, _b in pairs) or ("$" not in text and _BRITISH.search(text) is not None)
+
+
 def _due_dates(text: str, *, as_of: date, billed: bool) -> list[str]:
     """The days the text names as due, in the order it does. On a bill (``billed``) the day it says it is due comes
     before any other day it asks for something by ("let me know by Tuesday if the PO is right"). The last day of an
@@ -845,14 +940,19 @@ def _due_dates(text: str, *, as_of: date, billed: bool) -> list[str]:
     owed: list[str] = []
     asked: list[str] = []
     every: list[str] = []
+    day_first = reads_day_first(text)
     for match in DUE_RE.finditer(text):
-        day = parse_due_date(match.group("day"), as_of=as_of)
+        day = parse_due_date(match.group("day"), as_of=as_of, day_first=day_first, past=_WAS_DUE.search(text[max(0, match.start() - 12) : match.end()]) is not None)
         if not day:
             continue
         if "\n" in match.group(0) and "|" in text[text.rfind("\n", 0, match.start()) + 1 : match.start()]:
             continue  # the last of a row of headings: the next line starts with the first one's value
         if not match.group("owed"):
             clause = re.split(r"[;\n]|\.\s", text[max(0, match.start() - 80) : match.start()])[-1]
+            if _PROMISED.search(clause) and not _ASKING.search(clause):
+                continue
+            if match.group(0)[:6].lower() == "before" and (_NOT_YET.search(clause) or not (_ASKING.search(clause) or _TO_DO.search(clause))):
+                continue
             clause += re.split(r"[;\n]|\.(?:\s|$)", text[match.end() : match.end() + 80])[0]
             if _DISCOUNT.search(clause) or _when_done(match, as_of):
                 continue
