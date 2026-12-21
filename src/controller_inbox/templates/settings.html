@@ -133,7 +133,7 @@
       <button type="submit" data-loading="Loading in LM Studio…">Load and use</button>
       {% set too_big_now = chat_choice.too_big.get(chat_choice.current, '') %}
       <p class="warn-box small" data-too-big-note{% if not too_big_now %} hidden{% endif %}>{{ too_big_now }}</p>
-      <p class="muted small">CloseDesk has LM Studio load it{% if settings.min_context_tokens %} with up to a {{ '{:,}'.format(settings.min_context_tokens) }}-token context (less for a model too big for that on this computer, or the most it supports){% endif %} and unload the other chat model, so the two don't share the memory. The page reader and the search model are left as they are. Loading can take a minute or two, and an answer being written then stops.</p>
+      <p class="muted small">CloseDesk has LM Studio load it{% if settings.min_context_tokens %} with a context of up to {{ '{:,}'.format(settings.min_context_tokens) }} tokens (less for a model too big for that on this computer, or the most it supports){% endif %} and unload the other chat model, so the two don't share the memory. The page reader and the search model are left as they are. Loading can take a minute or two. Not while an answer is being written: stop it or let it finish first.</p>
       {% endif %}
     </form>
     <script>
@@ -253,6 +253,8 @@
       <p class="muted small">Off: scans are read with OCR only. When it's on, pages are read by <b>{{ vision_setup.reader }}</b> ({{ vision_setup.reader_label }}) as well, side by side with OCR.</p>
       {% elif vision_setup.sees %}
       <p class="muted small">Pages are read by <b>{{ vision_setup.reader }}</b> ({{ vision_setup.reader_label }}). {% if vision_setup.by_default %}Scanned PDFs and pictures are read by it and by OCR; its reading is the one the chat and the table lookup use, and the file's page shows where OCR read differently.{% else %}Scanned PDFs and pictures are read by OCR and by the model side by side: figures both read the same way are confirmed, and the file's page shows where they differ.{% endif %} {{ vision_setup.speed or 'The first page read shows how long one takes on this computer; a laptop without a graphics card can take a few minutes.' }}</p>
+      {% elif vision_setup.unused %}
+      <p class="muted small">{{ vision_setup.unused }}</p>
       {% else %}
       <p class="muted small">No model in LM Studio can look at pictures, so scans are read with OCR only. Download <b>OvisOCR2</b> in LM Studio (a small model made for reading document pages: the most accurate and fastest we measured), or load one that can see (Qwen3.5 9B, Gemma 3), to read them both ways.</p>
       {% endif %}

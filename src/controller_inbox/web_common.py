@@ -48,7 +48,7 @@ NOTICES = {
     "findings-cleared": "Notes cleared. Ask CloseDesk reads the files fresh next time.",
     "indexing": "Indexing started. This page updates as it goes.",
     "indexed": "Indexed for search. Ask CloseDesk can now find these files by meaning.",
-    "vision-saved": "Saved. Scans are read with the vision model as you chose.",
+    "vision-saved": "Saved. Scans are read the way you chose.",
     "chat-model": "Loaded in LM Studio. It answers your questions now.",
     "chat-model-failed": "The model that answers wasn't changed.",
     "chat-model-busy": "Mail is being processed or a scan read with the model right now. Change the model when it finishes.",

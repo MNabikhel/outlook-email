@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import urlparse
 
-from controller_inbox.local_llm import ModelStatus, check_model
+from controller_inbox.local_llm import ModelStatus, check_model, token_context
 
 if TYPE_CHECKING:
     from controller_inbox.config import Settings
@@ -43,7 +43,7 @@ def chat_row(status: ModelStatus) -> dict:
         row["status"] = "Downloaded: LM Studio loads it when you ask something."
     elif status.active:
         row["model"], row["state"] = status.model, "on"
-        context = f" with a {status.context_length:,}-token context" if status.context_length else ""
+        context = f" with {token_context(status.context_length)}" if status.context_length else ""
         row["status"] = f"Loaded{context}."
     elif status.reachable:
         row["status"] = "No model loaded: load one in LM Studio (Qwen3.5 9B)."
@@ -400,10 +400,10 @@ def too_big(settings: Settings, status: ModelStatus) -> dict[str, str]:
         asked = model_fit.auto_context(settings, status, key)
         shorter = 0 < asked < tokens
         needed_asked = memory_needed(size, asked) if shorter else needed
-        context = f" with a {tokens:,}-token context" if tokens else ""
+        context = f" with {token_context(tokens)}" if tokens else ""
         # What CloseDesk does when it loads the model (at the start, or with Load and use), not what it did: a model
         # the user loaded in LM Studio is left with the context they gave it.
-        instead = f"when CloseDesk loads it, it asks for a {asked:,}-token context and long attachments are read a section at a time"
+        instead = f"when CloseDesk loads it, it asks for {token_context(asked)} and long attachments are read a section at a time"
         is_small = model_choice.small(status, key)
         # Beside a graphics card: how much of it the card can't hold.
         share = "most" if needed_asked - budget.runs_well > needed_asked / 2 else "part"

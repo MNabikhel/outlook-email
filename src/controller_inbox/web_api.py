@@ -1194,6 +1194,8 @@ def register_workspace(
         return model_fit.context_line(settings, model)
 
     def settings_state(recheck: bool = False) -> dict[str, Any]:
+        if recheck:
+            semantic.forget_model()
         model = check_model(settings, use_cache=not recheck)
         choice = model_roles.chat_choices(settings, model)
         search = semantic.coverage(store, settings)

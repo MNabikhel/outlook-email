@@ -374,6 +374,13 @@ class ProcessJob:
                 self._since = self.clock()
             self.stage, self.done, self.total, self.note = stage, done, total, note
 
+    def forget(self) -> None:
+        """Put the last run's result away, so no page goes on showing it."""
+        with self._lock:
+            if self.state != "running":
+                self.state, self.stage, self.result, self.error, self.about = "idle", "", None, "", None
+                self.done, self.total, self.note, self.finished_at = 0, 0, "", ""
+
     def _run(self, target) -> None:
         try:
             with local_llm.stop_slot(self._slot):
@@ -955,6 +962,10 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         instructions = str(data.get("instructions") or "")[:300]
         return JSONResponse(await run_in_threadpool(draft_reply, settings, email, instructions=instructions, store=store))
 
+    # The conversations an answer is being written in now: a page that opens one of them (another tab, say) then shows
+    # that it is, and the answer once it is there.
+    answering: list[str] = []
+
     def answer_lines(data: dict, question: str):
         """Saves the question and gathers what its answer needs, then gives the answer's lines to stream."""
         chat_id = str(data.get("chat_id") or "")
@@ -973,9 +984,10 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         focus = services.digest_now(store, settings, as_of)["focus"]
 
         def lines():
-            finished = False
+            finished = stopped = False
             answer = _AnswerLog()
             events = None
+            answering.append(chat_id)
             try:
                 yield json.dumps({"type": "chat", "id": chat_id, "title": (store.chat(chat_id) or {}).get("title", "")}) + "\n"
                 events = answer_stream(
@@ -993,21 +1005,25 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
                     answer.take(event)
                     finished = finished or event.get("type") == "done"
                     yield json.dumps(event) + "\n"
-            except GeneratorExit:  # the browser went away mid-answer: keep what was said, marked as cut short
-                answer.data["failed"] = True
-                if answer.text:
-                    answer.text += "\n\n(Stopped: the page closed before the answer finished.)"
+            except GeneratorExit:  # Stop was pressed, or the page closed: keep what was said, marked as cut short
+                stopped = True
                 raise
             except Exception as exc:  # the chat box shows a message instead of hanging
                 event = {"type": "error", "text": f"Something went wrong answering that ({type(exc).__name__})."}
                 answer.take(event)
                 yield json.dumps(event) + "\n"
             finally:
-                if events is not None:
-                    events.close()  # stops the model writing an answer nobody will read
-                if not answer.text:
-                    answer.data["failed"] = True
-                store.add_chat_turn(chat_id, "assistant", answer.text or "(No answer: the question was stopped.)", answer.data)
+                try:
+                    if events is not None:
+                        events.close()  # stops the model writing an answer nobody will read
+                    if (stopped or local_llm.hung_up()) and not finished:
+                        answer.data["failed"] = True
+                        answer.text = f"{answer.text}\n\n(Stopped before the answer finished.)".strip()
+                    elif not answer.text:
+                        answer.data["failed"] = True
+                    store.add_chat_turn(chat_id, "assistant", answer.text or "(No answer came.)", answer.data)
+                finally:
+                    answering.remove(chat_id)
             if not finished:
                 yield json.dumps({"type": "done"}) + "\n"
 
@@ -1079,7 +1095,11 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     @app.get("/chats/{chat_id}")
     def chat_show(chat_id: str):
         found = known_chat(chat_id)
-        return JSONResponse({**found, "turns": chats.shown_turns(store, chat_id), "files": chats.file_cards(store, chat_id)})
+        # Asked before the turns are read: an answer that ends in between is among them, not still to come.
+        being_answered = chat_id in answering
+        return JSONResponse(
+            {**found, "turns": chats.shown_turns(store, chat_id), "files": chats.file_cards(store, chat_id), "answering": being_answered}
+        )
 
     @app.post("/chats/{chat_id}/step-back-closed")
     def chat_step_back_closed(request: Request, chat_id: str):
@@ -1103,12 +1123,14 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         problems = []
         for upload in files[: chats.MAX_FILES]:
             data = await upload.read(chats.MAX_UPLOAD_BYTES + 1)
+            # A browser sends a quote or a line break in a file's name as %22, %0D or %0A.
+            name = re.sub("%(22|0D|0A)", lambda sent: chr(int(sent[1], 16)), upload.filename or "file")
             try:
-                await run_in_threadpool(chats.add_file, store, settings, chat_id, upload.filename or "file", upload.content_type or "", data)
+                await run_in_threadpool(chats.add_file, store, settings, chat_id, name, upload.content_type or "", data)
             except ValueError as exc:
                 problems.append(str(exc))
             except Exception as exc:  # a damaged file is reported, the others still go in
-                problems.append(f"{upload.filename}: couldn't be read ({type(exc).__name__}).")
+                problems.append(f"{name}: couldn't be read ({type(exc).__name__}).")
         for upload in files[chats.MAX_FILES :]:
             problems.append(f"{upload.filename or 'file'} wasn't added: up to {chats.MAX_FILES} files can be added at once.")
         return JSONResponse({"files": chats.file_cards(store, chat_id), "problems": problems})
@@ -1320,6 +1342,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
 
     @app.get("/settings", response_class=HTMLResponse)
     def settings_page(request: Request, recheck: int = 0):
+        if recheck:
+            semantic.forget_model()
         model = check_model(settings, use_cache=not recheck)
         return render(
             request,
@@ -1395,6 +1419,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             "chosen": settings.vision_model or "auto",
             "missing": missing,
             "choices": [*model.vision_models, *([missing] if missing else [])],
+            # Some can look at pictures, and none is used: named, with why.
+            "unused": "" if reader or missing else vision.why_unused(model.vision_models),
             "renderer": vision.can_render(),
             "mode": settings.vision_mode,
             "pages_read": store.vision_pages_read(),
@@ -1424,9 +1450,12 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
 
         def run(progress):
             progress("indexing", 0, 0, "")
-            return {"kind": "index", "indexed": max(0, semantic.index_mail(store, settings, on_progress=lambda i, n, _name: progress("indexing", i, n, "")))}
+            indexed = semantic.index_mail(store, settings, on_progress=lambda i, n, _name: progress("indexing", i, n, ""))
+            if indexed < 0:
+                raise RuntimeError("the search model stopped answering. Check that LM Studio's server is running, then index again.")
+            return {"kind": "index", "indexed": indexed}
 
-        return "indexing" if job.start(run) else "busy"
+        return "indexing" if job.start(run, about={"kind": "index"}) else "busy"
 
     def save_context_step(step: int) -> str:
         if not 0 <= step < len(agent.CONTEXT_STEPS):
@@ -1451,6 +1480,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             load_sample(store, settings)
         except RunBusy:
             return "sample-busy"
+        job.forget()  # what the last run did was to the mail that is gone
         return ""
 
     @app.post("/settings/chat-model")

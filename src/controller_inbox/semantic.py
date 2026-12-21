@@ -67,6 +67,11 @@ def embedding_model(settings: Settings) -> str:
     return found
 
 
+def forget_model() -> None:
+    """Look for the embedding model again at the next use ("Check again"), not at what was found in the last minute."""
+    _model_cache.clear()
+
+
 def _find_model(settings: Settings, base: str) -> str:
     root = lm_studio_root(base)
     try:
@@ -414,7 +419,7 @@ def search_step(how: str, settings: Settings, meaning_hits: int) -> str:
         found = f"{meaning_hits} email{'s' if meaning_hits != 1 else ''} found by meaning" if meaning_hits else "nothing extra by meaning"
         return f"Searched your mail by words and meaning ({embedding_model(settings)}): {found}"
     if how == "no_index":
-        return "Searched your mail by words only: it isn't indexed for meaning yet (Setup → Index all mail now)"
+        return "Searched your mail by words only: it isn't indexed for meaning yet (Settings → Search by meaning → Index all mail now)"
     if how == "no_model":
         return "Searched your mail by words only (no embedding model loaded)"
     return "Searched your mail by words (every word matched)"

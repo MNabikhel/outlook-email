@@ -290,7 +290,7 @@ def recommendation(settings: Settings, store: Store, status: ModelStatus | None 
         message = f"{current} takes about {_whole(seconds)} an email on this computer. {suggested} would fit and answer faster."
     else:
         # It loaded and answers: only what is known is said, not that it will fail or that the other is faster.
-        context = f" with a {tokens:,}-token context" if tokens else ""
+        context = f" with {local_llm.token_context(tokens)}" if tokens else ""
         # With a graphics card, the suggestion is always one that runs on it (faster_model).
         where = "on its graphics card" if budget.gpu else "in its memory"
         message = (

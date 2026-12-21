@@ -3,11 +3,15 @@
    endpoint and events the classic chat uses. The question is about the open email unless you un-scope it. */
 
 import { h, icon, append, replace, toast, plural, reducedMotion } from "./dom.js";
-import { getJSON, inSentence, postJSON, postStream } from "./api.js";
+import { getJSON, inSentence, postJSON, postStream, unanswered } from "./api.js";
 import { formatAnswer, mailHref, fileHref, lookedAt } from "./format.js";
 
 const CHAT_KEY = "closedesk-chat-id";
 const OPEN_KEY = "closedesk-ws-chat";
+// The conversation something was just asked, answered or added in, and when: other windows showing it look again.
+const NEWS_KEY = "closedesk-chat-news";
+const HINT = "Enter to send · Shift+Enter for a new line";
+const LOOK_AGAIN_MS = 2500;
 
 const store = {
   get(key) {
@@ -35,7 +39,10 @@ export function createChat({ root, onToggle, visionRead }) {
   let loadRound = 0; // a later load wins over an earlier one
   let busy = false;
   let controller = null;
-  let round = 0; // the answer showing in the panel; an older one stops updating it
+  let live = null; // the conversation an answer is being written in: { id, title, turns, files }, kept while another is shown
+  let files = []; // the files added to the conversation shown
+  let missed = false; // something was asked or added in another window while this one was busy: look again after
+  let lookTimer = 0;
   let scope = null; // { id, subject }
   let scopeOff = false;
   let model = { active: false, name: "" };
@@ -62,9 +69,11 @@ export function createChat({ root, onToggle, visionRead }) {
   const scopeBox = h("div", { class: "chat-scope" });
   const suggest = h("div", { class: "chat-suggest" });
   const input = h("textarea", { rows: "1", maxlength: "1000", placeholder: "Ask about your mail…", "aria-label": "Your question" });
+  const filesBox = h("ul", { class: "chat-files", hidden: true, "aria-label": "Files in this conversation" });
+  const hint = h("p", { class: "chat-hint", role: "status" }, HINT);
   const send = h("button", { type: "submit", class: "chat-send", title: "Send (Enter)", "aria-label": "Send" }, icon("send"));
   const form = h("form", { class: "chat-form" }, input, send);
-  const foot = h("div", { class: "chat-foot" }, scopeBox, suggest, form, h("p", { class: "chat-hint" }, "Enter to send · Shift+Enter for a new line"));
+  const foot = h("div", { class: "chat-foot" }, scopeBox, suggest, filesBox, form, hint);
   replace(root, head, h("div", { class: "chat-body" }, log, history), foot);
 
   /* ---------- Rendering ---------- */
@@ -103,9 +112,12 @@ export function createChat({ root, onToggle, visionRead }) {
       ...notes.map((note) => h("li", { class: "noted" }, `Noted: ${note}`)),
     ];
     const label = `${plural(steps.length, "step")}${notes.length ? `, noted ${notes.length}` : ""}`;
-    const box = h("details", { class: "msg-steps" }, h("summary", null, label), h("ol", { class: "timeline" }, items));
-    if (turn.pending || turn.stepsOpen) box.open = true;
-    box.addEventListener("toggle", () => (turn.stepsOpen = box.open));
+    const summary = h("summary", null, label);
+    const box = h("details", { class: "msg-steps" }, summary, h("ol", { class: "timeline" }, items));
+    // Open while it works and closed once the answer is there, unless the user opened or closed it: only their own
+    // click is kept, as for the thinking below.
+    box.open = turn.stepsOpen === undefined ? Boolean(turn.pending) : turn.stepsOpen;
+    summary.addEventListener("click", () => (turn.stepsOpen = !box.open));
     return box;
   }
 
@@ -132,6 +144,7 @@ export function createChat({ root, onToggle, visionRead }) {
     const now = turn.progress;
     if (!now) return null;
     if (now.state === "writing") return h("span", { class: "typing" }, "Writing the answer…");
+    if (now.state === "elsewhere") return h("span", { class: "typing" }, "Still being answered. The answer shows here once it is written…");
     if (now.state === "thinking") return turn.thinking && turn.thinking.text ? null : h("span", { class: "typing" }, "Thinking…");
     const elapsed = Math.max(0, (Date.now() - now.at) / 1000);
     const timed = Number(now.seconds) > 0;
@@ -279,6 +292,7 @@ export function createChat({ root, onToggle, visionRead }) {
       const free = () => {
         busy = false;
         send.disabled = false;
+        hint.textContent = HINT;
       };
       try {
         const reply = await postJSON("/chat/step-back", { model: offer.model, size: offer.size, chat_id: chatId });
@@ -406,7 +420,9 @@ export function createChat({ root, onToggle, visionRead }) {
 
   const nearBottom = () => log.scrollHeight - log.scrollTop - log.clientHeight < 80;
 
-  function renderLog() {
+  function renderLog(problem = "") {
+    renderFiles();
+    if (problem) return replace(log, h("div", { class: "chat-empty" }, h("p", null, problem)));
     if (!turns.length) {
       replace(
         log,
@@ -458,6 +474,37 @@ export function createChat({ root, onToggle, visionRead }) {
     input.placeholder = current ? "Ask about this email…" : "Ask about your mail…";
   }
 
+  /* The files added to this conversation (in the classic chat): every answer here reads them, so they are named. */
+  function renderFiles() {
+    filesBox.hidden = !files.length;
+    replace(
+      filesBox,
+      files.map((file) =>
+        h(
+          "li",
+          { class: file.text ? "" : "no-text", title: file.text ? null : "No readable text found" },
+          icon("file", 13),
+          h("a", { href: file.href, target: "_blank", rel: "noopener" }, file.name),
+          h("button", { type: "button", title: "Remove from this conversation", "aria-label": `Remove ${file.name}`, onclick: () => removeFile(file) }, icon("x", 12))
+        )
+      )
+    );
+  }
+
+  async function removeFile(file) {
+    const id = chatId;
+    try {
+      const reply = await postJSON(`/chats/${encodeURIComponent(id)}/files/${Number(file.n)}/delete`);
+      if (id !== chatId) return;
+      files = reply.files || [];
+      if (live && live.turns === turns) live.files = files;
+      renderFiles();
+      news(id);
+    } catch (error) {
+      toast(inSentence(error, () => "That file couldn't be removed."), { tone: "error" });
+    }
+  }
+
   function renderStatus() {
     status.textContent = model.active ? `Answers from ${model.name} on this computer` : "No local model: answers come from looking things up";
   }
@@ -469,6 +516,13 @@ export function createChat({ root, onToggle, visionRead }) {
     send.setAttribute("aria-label", value ? "Stop answering" : "Send");
     send.classList.toggle("stop", value);
     root.classList.toggle("busy", value);
+    hint.textContent = HINT;
+  }
+
+  /** Enter while an answer is written: the question stays in the box, and the line below it says why. */
+  function notYet() {
+    const why = send.disabled ? "the model is being reloaded" : live && live.turns !== turns ? "an answer in another conversation is still being written" : "the answer above is still being written";
+    hint.textContent = `Not sent yet: ${why}. Press Enter again once it is done${send.disabled ? "" : ", or Stop to end it"}.`;
   }
 
   /* ---------- Conversations ---------- */
@@ -478,32 +532,89 @@ export function createChat({ root, onToggle, visionRead }) {
     store.set(CHAT_KEY, id || null);
   }
 
-  /** Show conversation ``id``. ``switching``: another conversation was picked, so an answer still streaming
-   * belongs to the old one and stops updating the panel. Opening the panel only fills it in. */
-  function load(id, switching = true) {
+  /** Tell CloseDesk's other windows that conversation ``id`` has something new. */
+  const news = (id) => id && store.set(NEWS_KEY, `${id} ${Date.now()}`);
+
+  /** An answer to a saved conversation's last question is still being written: by another window, or by this page
+   * before it was reloaded. */
+  const stillAnswering = (saved) => Boolean(saved.answering && saved.turns.length && saved.turns[saved.turns.length - 1].role === "user");
+
+  /** Put a saved conversation on screen. An answer still being written elsewhere has a line saying so, and the
+   * conversation is looked at again until the answer is there. */
+  function show(saved) {
+    remember(saved.id);
+    turns = saved.turns.map((turn) => ({ ...turn, pending: false }));
+    files = saved.files || [];
+    title.textContent = saved.title || "Ask CloseDesk";
+    if (stillAnswering(saved)) turns.push({ role: "assistant", text: "", pending: true, elsewhere: true, progress: { state: "elsewhere" } });
+    if (saved.answering) lookLater(saved.id, LOOK_AGAIN_MS);
+  }
+
+  function lookLater(id, wait) {
+    clearTimeout(lookTimer);
+    lookTimer = setTimeout(() => look(id), wait);
+  }
+
+  /** This page writes an answer in the conversation shown, or reloads the model for it: nothing is drawn over it. */
+  const atWork = () => busy && (!live || live.turns === turns);
+
+  /** Look at the conversation shown again, and draw it when something was added to it elsewhere. */
+  async function look(id) {
+    if (id !== chatId || atWork()) return;
     const mine = ++loadRound;
-    if (switching) ++round;
+    clearTimeout(lookTimer);
+    let saved = null;
+    try {
+      saved = await getJSON(`/chats/${encodeURIComponent(id)}`);
+    } catch (error) {
+      if (mine === loadRound && unanswered(error)) lookLater(id, LOOK_AGAIN_MS * 4);
+      return;
+    }
+    if (mine !== loadRound || id !== chatId || atWork()) return;
+    const own = turns.filter((turn) => !turn.elsewhere).length;
+    const same = own === saved.turns.length && files.length === saved.files.length && stillAnswering(saved) === own < turns.length;
+    if (same && saved.answering) return lookLater(id, LOOK_AGAIN_MS); // nothing new yet
+    const top = nearBottom() ? null : log.scrollTop;
+    show(saved);
+    renderLog();
+    if (top !== null) log.scrollTop = top;
+  }
+
+  /** Show conversation ``id``. The one an answer is being written in is put back as it stands, the answer still
+   * coming; another leaves that answer going on behind it. */
+  function load(id) {
+    const mine = ++loadRound;
+    clearTimeout(lookTimer);
     loaded = false;
     const done = (async () => {
+      let problem = "";
       if (!id) {
         turns = [];
+        files = [];
         title.textContent = "Ask CloseDesk";
+      } else if (live && live.id === id) {
+        turns = live.turns;
+        files = live.files;
+        remember(id);
+        title.textContent = live.title;
       } else {
         try {
           const saved = await getJSON(`/chats/${encodeURIComponent(id)}`);
           if (mine !== loadRound) return;
-          remember(saved.id);
-          turns = (saved.turns || []).map((turn) => ({ ...turn, pending: false }));
-          title.textContent = saved.title || "Ask CloseDesk";
+          show(saved);
         } catch (error) {
           if (mine !== loadRound) return;
-          remember(null);
+          // Only a conversation that is gone is forgotten: when CloseDesk isn't answering, it is still there.
+          if (unanswered(error)) problem = error.message;
+          remember(problem ? id : null);
+          missed = Boolean(problem);
           turns = [];
+          files = [];
           title.textContent = "Ask CloseDesk";
         }
       }
       loaded = true;
-      renderLog();
+      renderLog(problem);
     })();
     loading = done;
     done.finally(() => {
@@ -514,7 +625,7 @@ export function createChat({ root, onToggle, visionRead }) {
 
   /** Wait for the conversation to be on screen: a question asked while it loads goes after its earlier turns. */
   async function ready() {
-    while (!loaded) await (loading || load(chatId, false));
+    while (!loaded) await (loading || load(chatId));
   }
 
   function newChat() {
@@ -529,27 +640,36 @@ export function createChat({ root, onToggle, visionRead }) {
 
   async function ask(question, emailId) {
     question = (question || "").trim();
-    if (!question || busy) return;
+    if (!question) return;
+    if (busy) {
+      // Asked from somewhere else in CloseDesk meanwhile (Quick find, an email): it waits in the box.
+      open();
+      input.value = input.value.trim() ? `${input.value}\n${question}` : question;
+      grow();
+      return notYet();
+    }
     open(false);
     closeHistory();
     setBusy(true);
     await ready();
-    const mine = ++round;
+    clearTimeout(lookTimer);
+    turns = turns.filter((turn) => !turn.elsewhere);
     // null: about all mail, whatever is open; none given: the email in scope.
     const about = emailId === null ? null : emailId || (scope && !scopeOff ? scope.id : null);
     turns.push({ role: "user", text: question });
     const answer = { role: "assistant", text: "", sources: [], steps: [], notes: [], pending: true };
     turns.push(answer);
+    const talk = (live = { id: chatId, title: title.textContent, turns, files });
+    const onScreen = () => talk.turns === turns; // not while another conversation is looked at: the answer goes on
     renderLog();
-    const bubble = log.lastElementChild;
-    elements.set(answer, bubble);
     let frame = 0;
     const paint = () => {
-      if (frame) return;
+      if (frame || !onScreen()) return;
       const pinned = nearBottom();
       frame = requestAnimationFrame(() => {
         frame = 0;
-        turnEl(answer, bubble);
+        if (!onScreen()) return;
+        repaint(answer);
         if (pinned) log.scrollTop = log.scrollHeight;
       });
     };
@@ -560,11 +680,15 @@ export function createChat({ root, onToggle, visionRead }) {
         "/chat",
         { message: question, chat_id: chatId, email_id: about },
         (event) => {
-          if (mine !== round) return;
           switch (event.type) {
             case "chat":
-              remember(event.id);
-              if (event.title) title.textContent = event.title;
+              talk.id = event.id;
+              if (event.title) talk.title = event.title;
+              if (onScreen()) {
+                remember(event.id);
+                title.textContent = talk.title;
+              }
+              news(event.id);
               break;
             case "sources":
               answer.sources = event.sources || [];
@@ -642,14 +766,21 @@ export function createChat({ root, onToggle, visionRead }) {
     clearTimeout(lateTimer);
     if (frame) cancelAnimationFrame(frame);
     frame = 0;
+    live = null;
     setBusy(false);
-    if (mine !== round && !answer.stopped) return;
     answer.pending = false;
     if (!answer.text && !answer.stopped) answer.text = "I didn't get an answer. Try asking another way.";
-    const pinned = nearBottom();
-    turnEl(answer, bubble);
-    if (pinned) log.scrollTop = log.scrollHeight;
-    if (isOpen()) input.focus({ preventScroll: true });
+    news(talk.id);
+    if (onScreen()) {
+      const pinned = nearBottom();
+      repaint(answer);
+      if (pinned) log.scrollTop = log.scrollHeight;
+      if (isOpen()) input.focus({ preventScroll: true });
+    }
+    if (missed && chatId) {
+      missed = false;
+      look(chatId);
+    }
   }
 
   function stop() {
@@ -686,7 +817,9 @@ export function createChat({ root, onToggle, visionRead }) {
     try {
       saved = (await getJSON(`/chats?q=${encodeURIComponent(query)}`)).chats || [];
     } catch (error) {
-      saved = [];
+      const why = inSentence(error, (said) => `Past conversations couldn't be loaded (${said}).`);
+      replace(historyList, h("li", { class: "chat-history-empty", role: "status" }, why));
+      return;
     }
     if (!saved.length) {
       replace(historyList, h("li", { class: "chat-history-empty" }, query ? "No conversation mentions that." : "Your conversations will show up here."));
@@ -702,7 +835,7 @@ export function createChat({ root, onToggle, visionRead }) {
             "button",
             { type: "button", class: "chat-history-open", onclick: () => { closeHistory(); load(item.id); } },
             h("b", null, item.title || "Files only"),
-            h("small", null, `${new Date(item.updated_at).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: document.body.dataset.tz || undefined })} · ${plural(item.questions, "question")}`)
+            h("small", null, `${new Date(item.updated_at).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: document.body.dataset.tz || undefined })} · ${plural(item.questions, "question")}${item.files ? ` · ${plural(item.files, "file")}` : ""}`)
           ),
           h("button", { type: "button", class: "icon-btn", title: "Delete this conversation", "aria-label": "Delete this conversation", onclick: () => remove(item.id) }, icon("x", 14))
         )
@@ -717,6 +850,7 @@ export function createChat({ root, onToggle, visionRead }) {
     } catch (error) {
       return toast("That conversation couldn't be deleted.", { tone: "error" });
     }
+    if (live && live.id === id) stop();
     if (id === chatId) newChat();
     showHistory();
   }
@@ -744,7 +878,7 @@ export function createChat({ root, onToggle, visionRead }) {
   }
 
   function open(focus = true) {
-    if (!loaded && !loading) load(chatId, false);
+    if (!loaded && !loading) load(chatId);
     if (root.hidden) {
       root.hidden = false;
       document.documentElement.dataset.chat = "open";
@@ -772,7 +906,8 @@ export function createChat({ root, onToggle, visionRead }) {
 
   form.addEventListener("submit", (event) => {
     event.preventDefault();
-    if (busy) return stop();
+    // Only a click on Stop stops an answer: Enter on the next question keeps the question, and the answer.
+    if (busy) return event.submitter === send ? stop() : input.value.trim() ? notYet() : undefined;
     const question = input.value;
     input.value = "";
     grow();
@@ -794,12 +929,18 @@ export function createChat({ root, onToggle, visionRead }) {
     clearTimeout(searchTimer);
     searchTimer = setTimeout(showHistory, 200);
   });
-  // Another window (the classic pop-out or a second tab) switched conversations: follow it when idle.
+  // Another window (the classic pop-out or a second tab) switched conversations: follow it when idle. When it asked
+  // something in this one, or its answer is there, look at the conversation again.
   window.addEventListener("storage", (event) => {
     if (event.key === CHAT_KEY && !busy && event.newValue !== chatId) {
       chatId = event.newValue;
       if (isOpen()) load(chatId);
       else loaded = false;
+    }
+    if (event.key === NEWS_KEY && event.newValue && event.newValue.split(" ")[0] === chatId) {
+      if (atWork()) missed = true;
+      else if (!isOpen()) loaded = false;
+      else if (loaded) look(chatId);
     }
   });
 
@@ -807,7 +948,7 @@ export function createChat({ root, onToggle, visionRead }) {
   renderStatus();
   if (document.documentElement.dataset.chat === "open") {
     root.hidden = false;
-    load(chatId, false);
+    load(chatId);
     onToggle(true); // its button says it's open
   }
 

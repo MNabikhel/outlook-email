@@ -210,6 +210,23 @@ def why_not_reader(settings: Settings, model: str | None = None) -> str:
     return "OvisOCR2 isn't downloaded in LM Studio (search OvisOCR2, ATH-MaaS build, Q8_0, about 1 GB)."
 
 
+def why_unused(models: list[str]) -> str:
+    """With Automatic and nothing reading pages (``reading_model``): what the models that can look at pictures
+    (``models``) are and why none is used, for Settings; "" when there are none."""
+    if not models:
+        return ""
+    for model in models:
+        if reader_for(model) is not GENERAL and (problem := reader_load_problem(model)):
+            return f"{problem.rstrip('.')}, so scans are read with OCR only for now. CloseDesk tries it again in half an hour, or when this is saved."
+    named = ", ".join(models[:-1]) + " and " + models[-1] if len(models) > 1 else models[0]
+    return (
+        f"Scans are read with OCR only. {named} can look at pictures, but Automatic reads pages only with a document "
+        f"reader or the model that answers your questions. Choose {'it' if len(models) == 1 else 'one'} below to read "
+        "pages with it, if this computer has the memory, or download OvisOCR2 in LM Studio, a small model made for "
+        "reading document pages."
+    )
+
+
 def shown_by(row: dict) -> str:
     """Which reading a page read by a model is shown as: "reader" (a document reader's), "model" (a general model's,
     the older method) or "first" (OCR's or the PDF's own text), as ``shown_text`` shows it."""
