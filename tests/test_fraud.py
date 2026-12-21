@@ -1429,3 +1429,16 @@ def test_the_plain_part_is_kept_when_the_html_says_the_same():
     assert fuller_body(f"{PLAIN_PART} {change}", f"{PLAIN_PART} {change}") == f"{PLAIN_PART} {change}"
     warning = f"{PLAIN_PART} We will never change our bank details by email."
     assert fuller_body(PLAIN_PART, warning) == PLAIN_PART, "a notice about fraud asks for nothing"
+
+
+@pytest.mark.parametrize(("own", "attached", "level"), [
+    ("What do you make of the attached?", "Our bank details have changed. Please pay the new account from now on.", "caution"),
+    ("It was not them, I called Dana and the request is fake.", "Our bank details have changed. Please pay the new account from now on.", "none"),
+    ("For your records.", "We will never change our bank details by email. If you receive such an email, call us.", "none"),
+    ("For your records.", "Your invoice INV-5521 is attached. Payment terms are Net 30.", "none"),
+])
+def test_an_email_attached_by_someone_trusted_counts_as_one_they_quote(own, attached, level):
+    mail = f"Forwarded message\nSubject: Invoice\nFrom: Dana Ortiz <dana@northwind-payments.net>\nDate: Mon, 21 Sep 2026\n\n{attached}"
+    check = assess(TrustContext(domains=["taz.com"]), subject="Have a look", body=own, sender_name="Priya Raman", sender_email="priya@taz.com",
+                   attachments=[("Invoice.txt", mail)], history=4)
+    assert check.level == level, check

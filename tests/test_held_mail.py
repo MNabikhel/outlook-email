@@ -498,3 +498,311 @@ def test_a_correction_that_lets_an_invoice_go_finds_its_duplicate(store, setting
     record_fraud_verdict(store, settings, ids["cleared"][1], verdict="safe")
     flagged = {how: ["duplicate_invoice" in store.get_email(email_id).flags for email_id in pair] for how, pair in ids.items()}
     assert flagged == {"corrected": [True, True], "cleared": [True, True]}
+
+
+# What a colleague's reply quotes from held mail: not its words, and not the figures the scripts read in them.
+ONLY_IN_THE_QUOTE = ("QUOKKAWIRE", "73,415", "73415", "90210", "3322", "PO-77812", "77812", "2026-10-09")
+
+
+def _reply_with_figures(store, settings, *, threaded=True, forward=False, own=None, sender=("Priya Raman", "priya@taz.com")) -> tuple[str, str]:
+    """A held bank change with an amount, an invoice, a PO, a due date and an account, and a reply that quotes it.
+    The subject says none of it. Returns the held email's id and the reply's."""
+    from datetime import datetime, timezone
+
+    from controller_inbox.folder_mail import ingest_folder
+    from msgfactory import write_msg
+
+    settings.trusted_domains = "taz.com"
+    settings.ensure_data_dir()
+    day = lambda n: datetime(2026, 9, n, 14, tzinfo=timezone.utc)  # noqa: E731
+    asks = ("QUOKKAWIRE Please note our bank details have changed. Please wire $73,415.22 for invoice INV-90210 (PO-77812), "
+            "due October 9, 2026, to account 5566773322.")
+    write_msg(settings.inbox_incoming / "b.msg", "Quick question", asks, sender_name="Dana Ortiz", sender_email="dana@northwind-payments.net",
+              sent=day(21), message_id="<q1@x.net>")
+    quote = f"-----Original Message-----\nFrom: Dana Ortiz <dana@northwind-payments.net>\nSubject: Quick question\n\n{asks}"
+    own = "" if forward else own or "Marcus, can you confirm this for INV-4410 ($1,250.00) by September 25, 2026? Thanks, Priya\n\n"
+    headers = ["In-Reply-To: <q1@x.net>", "References: <q1@x.net>"] if threaded else []
+    write_msg(settings.inbox_incoming / "c.msg", "FW: Quick question" if forward else "RE: Quick question", own + quote,
+              sender_name=sender[0], sender_email=sender[1], sent=day(22), message_id="<q2@taz.com>", headers=headers)
+    got = {email.sender_email: email.id for email in ingest_folder(store, settings)}
+    held, reply = got["dana@northwind-payments.net"], got[sender[1]]
+    assert attachments_locked(store.get_email(held)) and not attachments_locked(store.get_email(reply))
+    return held, reply
+
+
+def _leaks(text) -> list[str]:
+    return [word for word in ONLY_IN_THE_QUOTE if word in str(text)]
+
+
+def test_a_drafted_reply_doesnt_give_the_model_the_held_email_it_quotes(store, settings, monkeypatch):
+    from controller_inbox.web import create_app
+
+    _held, reply = _reply_with_figures(store, settings)
+    asked = []
+    monkeypatch.setattr(assistant, "llm_active", lambda _s: True)
+    monkeypatch.setattr(assistant, "complete_text", lambda _s, messages, **_k: asked.append(str(messages)) or "Hi Priya, $73,415.22 is right.")
+    got = TestClient(create_app(settings, store), headers=PAGE).post(f"/inbox/{reply}/draft", json={}).json()
+    assert asked and "INV-4410" in asked[0] and not _leaks(asked), "only what Priya wrote"
+    assert got["mode"] == "template" and "73,415" not in got["text"], "an amount only the held email gives is not in this email"
+
+
+def test_the_overnight_facts_of_a_reply_are_its_own(store, settings):
+    from controller_inbox.fraud import as_model_reads
+    from controller_inbox.local_llm import build_prompt
+    from controller_inbox.reading import build_packet
+
+    _held, reply = _reply_with_figures(store, settings)
+    prompt = str(build_prompt(build_packet(as_model_reads(store, store.get_email(reply)))))
+    assert "INV-4410" in prompt and "$1,250.00" in prompt and not _leaks(prompt), _leaks(prompt)
+    stored = store.get_email(reply)
+    assert 73415.22 in stored.extracted.amounts, "what is stored and shown to the user is left as it was"
+
+
+def test_the_replys_own_files_still_give_their_facts(store, settings):
+    from datetime import datetime, timezone
+
+    from controller_inbox.folder_mail import ingest_folder
+    from controller_inbox.fraud import as_model_reads
+    from msgfactory import write_msg
+
+    _held, _reply = _reply_with_figures(store, settings)
+    write_msg(settings.inbox_incoming / "d.msg", "RE: Quick question",
+              "The right invoice is attached. Lee\n\n-----Original Message-----\nFrom: Dana Ortiz\nSubject: Quick question\n\n"
+              "QUOKKAWIRE Please wire $73,415.22 for invoice INV-90210 to account 5566773322.",
+              sender_name="Lee Park", sender_email="lee@taz.com", sent=datetime(2026, 9, 23, 14, tzinfo=timezone.utc), message_id="<q3@taz.com>",
+              headers=["In-Reply-To: <q1@x.net>", "References: <q1@x.net>"],
+              attachments=[("invoice.txt", b"Invoice INV-55120\nTotal due $12,450.00\nRemit to account 1234569981", "text/plain")])
+    email = as_model_reads(store, ingest_folder(store, settings)[0])
+    assert email.extracted.invoice_numbers == ["INV-55120"] and email.extracted.amounts == [12450.0]
+    assert email.extracted.account_last4 == ["9981"]
+
+
+@pytest.mark.parametrize("own", [None, "", "Marcus, please look at the wire request below. Priya\n\n"])
+@pytest.mark.parametrize("question", [
+    "What does this email want?", "What needs me today?", "Which payments are waiting for my approval?", "What is due this week?",
+    "How much is the invoice?",
+])
+def test_the_chat_isnt_given_the_held_figures_through_the_replys_tasks(store, settings, model, own, question):
+    _held, reply = _reply_with_figures(store, settings, own=own, forward=own == "")
+    for on_screen in (reply, None):
+        _answer(store, settings, question, on_screen)
+    assert not any(_leaks(prompt) for prompt in model), [_leaks(prompt) for prompt in model]
+
+
+def test_the_models_tools_give_none_of_it(store, settings):
+    held, reply = _reply_with_figures(store, settings)
+    ws = agent.Workspace(store, settings, [], question="What did Priya ask Marcus to confirm?")
+    said = [agent.run_tool(ws, "search_mail", {"query": query}, limit=6000) for query in ("Priya confirm", "Quick question", "INV-90210", "bank details")]
+    for ref in (reply, 1, 2, "RE: Quick question"):
+        said.append(agent.run_tool(ws, "open_email", {"email": ref}, limit=6000))
+        if ws.email(ref) is not None and not attachments_locked(ws.email(ref)):
+            said.append(str(ws.email(ref).body_text) + str(ws.email(ref).extracted))
+    assert any("confirm this for INV-4410" in text for text in said)
+    said = [text.replace("matching 'INV-90210'", "") for text in said]  # the words searched for, said back
+    assert not any(_leaks(text) for text in said), [(_leaks(text), text) for text in said if _leaks(text)]
+
+
+def test_the_link_judge_and_the_search_by_meaning_get_none_of_it(store, settings, monkeypatch):
+    from array import array
+
+    from controller_inbox import link_judge, semantic
+    from controller_inbox.fraud import as_model_reads
+
+    _held, reply = _reply_with_figures(store, settings)
+    shown = link_judge.shown(as_model_reads(store, store.get_email(reply)))
+    assert "INV-4410" in shown and not _leaks(shown), shown
+    embedded: list[str] = []
+    monkeypatch.setattr(semantic, "embedding_model", lambda _s: "text-embedding-test")
+    monkeypatch.setattr(semantic, "embed", lambda _s, texts, query=False: embedded.extend(texts) or [array("f", [1.0, 0.0]) for _ in texts])
+    semantic.index_mail(store, settings)
+    assert embedded and not _leaks(embedded)
+
+
+def _due_soon(store, settings):
+    """The digest's rows on a day the date in the held email is close: a task made from the reply's quote is on them."""
+    from datetime import date
+
+    from controller_inbox import services
+
+    return services.digest_now(store, settings, date(2026, 10, 6))["focus"]
+
+
+@pytest.mark.parametrize("forward", [True, False])
+def test_the_chats_focus_list_gives_none_of_it(store, settings, model, forward):
+    _held, reply = _reply_with_figures(store, settings, forward=forward)
+    focus = _due_soon(store, settings)
+    assert _leaks([row for row in focus if row["email_id"] == reply]), "the user's own focus list has the figures"
+    list(assistant.answer_stream(store, settings, "What needs me today?", focus=focus, today="2026-10-06"))
+    assert model and "Focus list" in model[0] and not any(_leaks(prompt) for prompt in model), [_leaks(prompt) for prompt in model]
+
+
+def test_the_agents_tools_give_none_of_it(store, settings):
+    """The JSON tools a Bionic agent calls: its lists, the digest and the ranked list for today."""
+    import json
+    from types import SimpleNamespace
+
+    from controller_inbox import tools
+
+    held, reply = _reply_with_figures(store, settings, forward=True)
+    for email_id in (held, reply):
+        email = store.get_email(email_id)
+        email.summary = "Dana asks to wire $73,415.22 to account 5566773322"  # what a model read before the hold
+        store.upsert_email(email)
+    for name in ("list_folder", "focus", "build_digest", "prepare_queue"):
+        args = SimpleNamespace(folder="important", limit=50, date="2026-10-06" if name == "focus" else "2026-09-23")
+        said = json.dumps(tools.dispatch(store, settings, name, args))
+        assert json.loads(said)["ok"] and not _leaks(said), (name, _leaks(said), said)
+    assert "73,415" in (settings.digest_dir / "2026-10-06.md").read_text(encoding="utf-8"), "the user's own digest is left as it was"
+    assert reply in json.dumps(tools.list_folder(store, "important"))
+
+
+def test_an_earlier_answer_from_the_whole_reply_is_left_out_and_a_new_one_is_not(store, settings, model):
+    from controller_inbox import chats
+
+    _held, reply = _reply_with_figures(store, settings)
+    store.create_chat("c1")
+    store.add_chat_turn("c1", "user", "What does the quick question reply ask?")
+    store.add_chat_turn("c1", "assistant", "To wire $73,415.22 for INV-90210 [1].", {"mode": "model", "sources": [{"n": 1, "id": reply}]})
+    assert not _leaks(chats.history_for_model(store, store.chat_turns("c1")))
+    assert not _leaks(chats.past_context(store, "What does the quick question reply ask?", exclude="c2"))
+    # An answer given since read only the reply's own words, so the conversation goes on from it.
+    events = list(assistant.answer_stream(store, settings, "What does this email want?", email_id=reply))
+    cards = [event["sources"] for event in events if event["type"] == "sources"][-1]
+    store.add_chat_turn("c1", "assistant", "Priya asks Marcus to confirm INV-4410 [1].", {"mode": "model", "sources": cards})
+    assert "INV-4410" in chats.history_for_model(store, store.chat_turns("c1"))[-1]["text"]
+
+
+def test_a_note_kept_on_the_reply_isnt_given_again(store, settings):
+    held, reply = _reply_with_figures(store, settings)
+    record_fraud_verdict(store, settings, held, verdict="safe")
+    store.add_finding(reply, "Priya's email says to wire $73,415.22 to 5566773322", question="Where does it go?", at="2026-09-22T15:00:00+00:00")
+    ws = agent.Workspace(store, settings, [store.get_email(reply)], question="Where does the wire go?", current_id=reply)
+    assert "73,415" in agent.earlier_findings(ws, ws.primary())
+    record_fraud_verdict(store, settings, held, verdict="fraud")
+    ws = agent.Workspace(store, settings, [store.get_email(reply)], question="Where does the wire go?", current_id=reply)
+    assert agent.earlier_findings(ws, ws.primary()) == ""
+
+
+@pytest.mark.parametrize("forward", [True, False])
+def test_a_reply_with_nothing_but_its_quote_to_tie_it_to_the_held_email(store, settings, forward):
+    """A phone's mail app or a pasted forward carries no In-Reply-To: the quote's own From and Subject lines name it."""
+    from controller_inbox.fraud import as_model_reads, held_neighbours
+
+    _held, reply = _reply_with_figures(store, settings, threaded=False, forward=forward)
+    for near in (None, held_neighbours(store)):
+        read = as_model_reads(store, store.get_email(reply), near=near)
+        assert not _leaks(vars(read)), _leaks(vars(read))
+
+
+def test_a_quote_of_other_mail_with_the_same_subject_or_sender_is_read_whole(store, settings):
+    from datetime import datetime, timezone
+
+    from controller_inbox.folder_mail import ingest_folder
+    from controller_inbox.fraud import as_model_reads
+    from msgfactory import write_msg
+
+    _reply_with_figures(store, settings, threaded=False)
+    for name, sender, subject in (("lee", "Lee Park <lee@taz.com>", "Quick question"), ("dana", "Dana Ortiz <dana@northwind-payments.net>", "Lunch on Friday")):
+        write_msg(settings.inbox_incoming / f"{name}.msg", f"RE: {subject}", f"Yes. Priya\n\n-----Original Message-----\nFrom: {sender}\nSubject: {subject}\n\n"
+                  "Is the ORANGEDOC folder yours?", sender_name="Priya Raman", sender_email="priya@taz.com",
+                  sent=datetime(2026, 9, 24, 14, tzinfo=timezone.utc), message_id=f"<{name}@taz.com>")
+    got = ingest_folder(store, settings)
+    assert len(got) == 2 and all(as_model_reads(store, email).body_text == email.body_text for email in got)
+
+
+def _passes_it_on(store, settings, *, attached: bool) -> tuple[str, str]:
+    """A held email with a file, and a colleague's email that passes it on: forwarded with its file and one of the
+    colleague's own, or attached as an email."""
+    from datetime import datetime, timezone
+    from email.message import EmailMessage
+
+    from controller_inbox.folder_mail import ingest_folder
+    from msgfactory import write_msg
+
+    settings.trusted_domains = "taz.com"
+    settings.ensure_data_dir()
+    letter = ("QUOKKAWIRE Invoice INV-90210 for PO-77812, total due $73,415.22 by October 9, 2026. Remit to account 5566773322.\n" * 20).encode()
+    asks = "QUOKKAWIRE Please note our bank details have changed, as in the letter. Please wire $73,415.22 to account 5566773322."
+    day = lambda n: datetime(2026, 9, n, 14, tzinfo=timezone.utc)  # noqa: E731
+    write_msg(settings.inbox_incoming / "b.msg", "Quick question", asks, sender_name="Dana Ortiz", sender_email="dana@northwind-payments.net",
+              sent=day(21), message_id="<q1@x.net>", attachments=[("letter.txt", letter, "text/plain")])
+    ours = b"Our own open items for the month: INV-4410 $1,250.00, still to be approved by Marcus."
+    if attached:
+        inner = EmailMessage()
+        inner["From"], inner["Subject"], inner["Message-ID"] = "Dana Ortiz <dana@northwind-payments.net>", "Quick question", "<q1@x.net>"
+        inner.set_content(asks)
+        inner.add_attachment(letter, maintype="text", subtype="plain", filename="letter.txt")
+        outer = EmailMessage()
+        outer["From"], outer["Subject"], outer["Message-ID"] = "Priya Raman <priya@taz.com>", "Have a look at this one", "<q2@taz.com>"
+        outer["Date"] = "Tue, 22 Sep 2026 10:00:00 -0400"
+        outer.set_content("Marcus, what do you make of the attached? Priya")
+        outer.add_attachment(inner)
+        outer.add_attachment(ours, maintype="text", subtype="plain", filename="ours.txt")
+        (settings.inbox_incoming / "c.eml").write_bytes(outer.as_bytes())
+    else:
+        write_msg(settings.inbox_incoming / "c.msg", "FW: Quick question", "Marcus, what do you make of this? Priya\n\n"
+                  f"From: Dana Ortiz <dana@northwind-payments.net>\nSubject: Quick question\n\n{asks}", sender_name="Priya Raman",
+                  sender_email="priya@taz.com", sent=day(22), message_id="<q2@taz.com>",
+                  attachments=[("letter.txt", letter, "text/plain"), ("ours.txt", ours, "text/plain")])
+    got = {email.sender_email: email.id for email in ingest_folder(store, settings)}
+    held, passed = got["dana@northwind-payments.net"], got["priya@taz.com"]
+    assert attachments_locked(store.get_email(held)) and not attachments_locked(store.get_email(passed))
+    return held, passed
+
+
+@pytest.mark.parametrize("attached", [True, False])
+def test_the_held_emails_files_passed_on_by_a_colleague_arent_read_either(store, settings, model, monkeypatch, attached):
+    from controller_inbox import file_summaries, vision
+    from controller_inbox.fraud import as_model_reads
+    from controller_inbox.local_llm import build_prompt
+    from controller_inbox.reading import build_packet
+
+    _held, passed = _passes_it_on(store, settings, attached=attached)
+    email = store.get_email(passed)
+    assert _leaks([att.extracted_text for att in email.attachments]), "it is there for the user"
+    read = as_model_reads(store, email)
+    assert not _leaks(vars(read)) and [att.filename for att in read.attachments] == [att.filename for att in email.attachments]
+    assert "INV-4410" in read.attachments[-1].extracted_text, "the colleague's own file is read"
+    assert not _leaks(build_prompt(build_packet(read)))
+    for question in ("What do the attached files say?", "How much is in letter.txt?"):
+        _answer(store, settings, question, passed)
+    assert "still to be approved" in str(model) and not any(_leaks(prompt) for prompt in model), [_leaks(prompt) for prompt in model]
+    ws = agent.Workspace(store, settings, [email], question="What does the letter say?", current_id=passed)
+    for number in range(1, len(email.attachments) + 1):
+        assert not _leaks(agent.run_tool(ws, "read_file", {"email": 1, "file": str(number)}, limit=6000))
+    asked = []
+    monkeypatch.setattr(file_summaries, "complete_text", lambda _s, messages, **_k: asked.append(str(messages)) or "")
+    monkeypatch.setattr(file_summaries, "SUMMARY_MIN_CHARS", 40)
+    file_summaries.summarize_files(store, settings, limit=5)
+    assert asked and not _leaks(asked), "only the colleague's own file is summarized overnight"
+    # Its scanned pages aren't given to the page reader either.
+    monkeypatch.setattr(vision, "readable_file", lambda _name: True)
+    monkeypatch.setattr(vision, "original_bytes", lambda _s, _e, att: att.filename.encode())
+    monkeypatch.setattr(vision, "unread_pages", lambda *_a, **_k: [1])
+    assert [att.filename for _n, att, _data, _pages in vision.files_to_read(store, settings, email)] == ["ours.txt"]
+    held_copy = next(att for att in email.attachments if att.filename.endswith("letter.txt"))
+    assert vision.offer(store, settings, email, held_copy)["reason"] == vision.LOCKED_COPY
+
+
+def test_a_held_email_attached_by_a_colleague_still_asks_for_a_phone_call(store, settings):
+    _held, passed = _passes_it_on(store, settings, attached=True)
+    assert "bank_change_caution" in store.get_email(passed).flags
+
+
+@pytest.mark.parametrize("reader", [True, False])
+def test_after_a_scan_is_read_for_the_question_the_reply_is_still_without_the_quote(store, settings, monkeypatch, reader):
+    """The email is taken from the store again once its pages were read, with what they say."""
+    from controller_inbox import vision
+
+    _held, passed = _passes_it_on(store, settings, attached=False)
+    email = store.get_email(passed)
+    ws = agent.Workspace(store, settings, [email], question="What does the attached file say?", current_id=passed)
+    settings.vision_mode = "auto"
+    for name, value in (
+        ("can_render", True), ("available", True), ("busy", False), ("reads_by_default", reader), ("trusted_reader", True), ("estimate", 5.0),
+        ("reading_model", "page-reader"), ("files_to_read", [(2, email.attachments[1], b"x", [1])]), ("read_pages", vision.Result()),
+    ):
+        monkeypatch.setattr(vision, name, lambda *_a, _value=value, **_k: _value)
+    outcome: dict = {}
+    list(assistant._vision_first(store, settings, ws, email, ws.question, outcome))
+    assert outcome.get("ran") and "Marcus" in ws.sources[0].body_text and not _leaks(vars(ws.sources[0]))

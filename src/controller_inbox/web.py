@@ -888,7 +888,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             raise HTTPException(status_code=404, detail="Message not found")
         data = await json_body(request)
         instructions = str(data.get("instructions") or "")[:300]
-        return JSONResponse(await run_in_threadpool(draft_reply, settings, email, instructions=instructions))
+        return JSONResponse(await run_in_threadpool(draft_reply, settings, email, instructions=instructions, store=store))
 
     def answer_lines(data: dict, question: str):
         """Saves the question and gathers what its answer needs, then gives the answer's lines to stream."""

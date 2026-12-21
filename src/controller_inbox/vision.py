@@ -1576,7 +1576,7 @@ def _read_pages(store, settings, email, att, data, pages, *, on_progress=None, s
                 continue
             first = stored[page]["first"]
         current = store.get_email(email.id)
-        if current is None or fraud.attachments_locked(current):
+        if current is None or fraud.attachments_locked(current) or att.id in fraud.held_files(store, current):
             break  # held since the read began (a fraud verdict, a reported domain): no more of its pages are sent
         if on_progress:
             on_progress(index - 1, len(todo), f"{att.filename}, page {page}")
@@ -1682,8 +1682,9 @@ def files_to_read(
     model = reading_model(settings)
     upgrade = trusted_reader(model)
     out = []
+    held = fraud.held_files(store, email)  # a held email's files that this one passes on
     for position, att in enumerate(email.attachments, start=1):
-        if not readable_file(att.filename) or (not doubtful and not looks_scanned(att)):
+        if att.id in held or not readable_file(att.filename) or (not doubtful and not looks_scanned(att)):
             continue
         data = original_bytes(settings, email, att)
         if data is None:
@@ -1862,6 +1863,7 @@ def _markdown_html(markdown: str, shown: set[str]) -> str:
 
 
 LOCKED = "This email may be payment fraud, so its files aren't given to the model."
+LOCKED_COPY = "This file is from an email held as possible payment fraud, so it isn't given to the model."
 
 
 def offer(store: Store, settings: Settings, email: EmailRecord, att: AttachmentRecord) -> dict:
@@ -1875,6 +1877,8 @@ def offer(store: Store, settings: Settings, email: EmailRecord, att: AttachmentR
         reason = "Only PDFs and pictures can be read with the vision model."
     elif fraud.attachments_locked(email):
         reason = LOCKED
+    elif att.id in fraud.held_files(store, email):
+        reason = LOCKED_COPY
     elif settings.vision_mode == "off":
         reason = "Reading scans with the vision model is turned off in Setup."
     elif not can_render():
@@ -1914,7 +1918,7 @@ def start(store: Store, settings: Settings, job, email: EmailRecord, att: Attach
     Returns the reply for the page and its HTTP status."""
     told = offer(store, settings, email, att)
     if told["reason"]:
-        return {"ok": False, "started": False, "message": told["reason"]}, 403 if told["reason"] == LOCKED else 409
+        return {"ok": False, "started": False, "message": told["reason"]}, 403 if told["reason"] in (LOCKED, LOCKED_COPY) else 409
     data = original_bytes(settings, email, att) or b""
     pages = told["pages"]
     if again:

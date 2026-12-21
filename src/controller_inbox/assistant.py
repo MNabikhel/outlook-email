@@ -30,7 +30,7 @@ import httpx
 
 from controller_inbox import agent, answer_check, chats, documents, memo, model_fit, semantic, table_lookup, vision
 from controller_inbox.config import Settings
-from controller_inbox.fraud import attachments_locked
+from controller_inbox.fraud import as_model_reads, attachments_locked, left_out_held, rows_as_model_reads
 from controller_inbox.local_llm import (
     AskedAgain,
     ContextOverflow,
@@ -1099,6 +1099,8 @@ def source_cards(sources: list[EmailRecord], settings: Settings | None = None) -
             "subject": email.subject,
             "sender": email.sender_name or email.sender_email,
             "fraud": is_fraud(email),
+            # The model was given it without the held mail it quotes or passes on (``chats._turn_cites_locked_mail``).
+            **({"held_left_out": True} if left_out_held(email) else {}),
             "chat": email.source == "chat",
             "calendar": email.source == "calendar",
             **({"meetings": email.meetings} if isinstance(email, CalendarSource) else {}),
@@ -1522,7 +1524,8 @@ def answer_stream(
         yield {"type": "done"}
         return
     use_model = llm_active(settings)
-    event: dict[str, Any] = {"type": "sources", "sources": source_cards(sources, settings), "mode": "model" if use_model else "lookup"}
+    shown = [as_model_reads(store, email) for email in sources] if use_model else sources
+    event: dict[str, Any] = {"type": "sources", "sources": source_cards(shown, settings), "mode": "model" if use_model else "lookup"}
     if any(is_fraud(email) for email in sources) or searched.get("held"):
         event["warning"] = FRAUD_WARNING
     current = next((email for email in sources if email.id == email_id), None)
@@ -1555,7 +1558,8 @@ def answer_stream(
         # Held mail is no source, so the model is told only that it is there.
         past = "\n\n".join(part for part in (_held_line(held, "about this meeting" if meeting is not None else "of this conversation")
                                                   + " Tell the user, and to verify by phone before acting on it.", past) if part)
-    ws = agent.Workspace(store, settings, list(sources), question=question, current_id=email_id, past=past)
+    ws = agent.Workspace(store, settings, list(shown), question=question, current_id=email_id, past=past)
+    focus = rows_as_model_reads(store, focus)
     # How long the model answering may take, worked out for it or set by the user (model_fit): every call waits that.
     wait = model_fit.chat_wait(store, settings)
     ws.wait = wait.seconds
@@ -1774,7 +1778,7 @@ def _vision_first(
                 break
         fresh = chats.chat_mail(store, chats.chat_id_of(current.id)) if chats.chat_id_of(current.id) else store.get_email(current.id)
         if fresh is not None:
-            ws.sources[:] = [fresh if email.id == current.id else email for email in ws.sources]
+            ws.sources[:] = [as_model_reads(store, fresh) if email.id == current.id else email for email in ws.sources]
         if not left and stopped != "failed":
             left = beyond  # a file longer than one read takes: the rest is offered
         if not left:
@@ -1797,7 +1801,7 @@ def _vision_first(
                 outcome["failed"] = f"{reader} couldn't read {att.filename} ({why})"
         fresh = chats.chat_mail(store, chats.chat_id_of(current.id)) if chats.chat_id_of(current.id) else store.get_email(current.id)
         if fresh is not None:
-            ws.sources[:] = [fresh if email.id == current.id else email for email in ws.sources]
+            ws.sources[:] = [as_model_reads(store, fresh) if email.id == current.id else email for email in ws.sources]
         return None
     position, att, _data, todo = files[0]
     single = vision.estimate(store, settings, len(todo))
@@ -2584,10 +2588,13 @@ def _tool_loop(ws: agent.Workspace, messages: list[dict], budget: int):
     return ""
 
 
-def draft_reply(settings: Settings, email: EmailRecord, *, instructions: str = "") -> dict[str, Any]:
-    """A reply to copy or open in the mail app. Payment-change emails get safety advice instead."""
+def draft_reply(settings: Settings, email: EmailRecord, *, instructions: str = "", store: Store | None = None) -> dict[str, Any]:
+    """A reply to copy or open in the mail app. Payment-change emails get safety advice instead. With ``store``, a
+    reply quoting held mail is read without the quote (``fraud.as_model_reads``), as the chat reads it."""
     if is_fraud(email):
         return {"mode": "safety", "text": FRAUD_REPLY, "mailto": "", "note": "This looks like a payment-change request."}
+    if store is not None:
+        email = as_model_reads(store, email)
     note = ""
     text = ""
     mode = "template"

@@ -191,11 +191,14 @@ def _cites_locked_mail(store: Store, pair: dict[str, Any], turns: dict[str, list
 
 
 def _turn_cites_locked_mail(store: Store, turn: dict[str, Any]) -> bool:
-    from controller_inbox.fraud import attachments_locked
+    """Whether the answer drew on an email held as possible payment fraud, or on one that quotes it or passes its
+    files on. Of those, not when the model was given the email without the held part, as the source's card says
+    (``assistant.source_cards``)."""
+    from controller_inbox.fraud import attachments_locked, carries_held_mail
 
     for card in turn.get("sources") or []:
         email = store.get_email(str(card.get("id") or "")) if isinstance(card, dict) else None
-        if email is not None and attachments_locked(email):
+        if email is not None and (attachments_locked(email) or (not card.get("held_left_out") and carries_held_mail(store, email))):
             return True
     return False
 

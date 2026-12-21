@@ -18,7 +18,7 @@ import httpx
 from controller_inbox import answer_check, documents, model_fit
 from controller_inbox.agent import CHARS_PER_TOKEN, SUMMARY_MIN_CHARS, clip, prompt_budget, prompt_size, summary_key
 from controller_inbox.config import Settings
-from controller_inbox.fraud import attachments_locked
+from controller_inbox.fraud import attachments_locked, held_files, held_neighbours
 from controller_inbox.local_llm import (
     ContextOverflow,
     EmptyReply,
@@ -120,7 +120,14 @@ def summarize_files(
     """
     written = 0
     aside = model_fit.set_aside(store, model)
-    queue = store.files_to_summarize(min_chars=SUMMARY_MIN_CHARS, limit=limit + len(aside), model=model)
+    # A held email's files that a colleague's email passes on aren't summarized either, and don't use up the quota.
+    near = held_neighbours(store)
+    queue = [
+        (email_id, attachment_id)
+        for email_id, attachment_id in store.files_to_summarize(
+            min_chars=SUMMARY_MIN_CHARS, limit=limit + len(aside) + (50 if near.heads else 0), model=model)
+        if (email := store.get_email(email_id)) is not None and attachment_id not in held_files(store, email, near=near)
+    ][: limit + len(aside)]
     status = check_model(settings) if queue and model else None
     queue = _in_turn(store, settings, queue, aside, model=model, status=status)[:limit]
     for index, (email_id, attachment_id) in enumerate(queue, start=1):

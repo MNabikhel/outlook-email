@@ -32,7 +32,7 @@ from pathlib import Path
 
 from controller_inbox import answer_check, documents, memo, money, semantic, table_lookup, table_query
 from controller_inbox.config import Settings
-from controller_inbox.fraud import as_model_reads, attachments_locked
+from controller_inbox.fraud import HELD_FILE, as_model_reads, attachments_locked, carries_held_mail
 from controller_inbox.models import AttachmentRecord, EmailRecord
 from controller_inbox.store import Store
 
@@ -429,9 +429,8 @@ class Workspace:
             index = int(text) - 1
             return self.sources[index] if 0 <= index < len(self.sources) else None
         email = self.store.get_email(str(ref).strip())
-        if email is not None:
-            self.number(email)
-        return email
+        # The copy the model may read, as ``number`` keeps it: never a reply with the held mail it quotes.
+        return self.sources[self.number(email) - 1] if email is not None else None
 
     def primary(self) -> EmailRecord | None:
         """The email the question is about: the one on screen, else the best match."""
@@ -462,6 +461,8 @@ class Workspace:
         return max(inside, key=lambda att: len(Path(att.filename).stem)) if inside else None
 
     def original(self, email: EmailRecord, att: AttachmentRecord) -> bytes | None:
+        if att.extracted_text == HELD_FILE:  # a held email's file, passed on by a colleague's
+            return None
         path = original_file(self.settings, email, att)
         if path is not None:
             return path.read_bytes()
@@ -996,8 +997,8 @@ def earlier_findings(ws: Workspace, email: EmailRecord, limit: int = 5) -> str:
     """Notes from earlier questions on this email that share a word with this one (others only distract).
 
     None for an email now flagged as possible payment fraud: notes made before it was flagged may quote
-    its files, which the model must not be given."""
-    if attachments_locked(email):
+    its files, which the model must not be given. Nor for one that quotes it or passes its files on."""
+    if attachments_locked(email) or carries_held_mail(ws.store, ws.store.get_email(email.id) or email):
         return ""
     asked = set(documents.terms(ws.question, stop=_STOP))
     rows = [row for row in ws.store.findings(email.id, limit=20) if asked & set(documents.terms(row["text"], stop=_STOP))][:limit]
