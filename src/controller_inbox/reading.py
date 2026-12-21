@@ -86,6 +86,8 @@ def script_folder(category: DocumentType, importance: Importance, flags: list[st
         return "informational"
     if category == DocumentType.WORKPAPER and "month_end" in flags:
         return "important"
+    if category == DocumentType.CONTRACT and "deadline" in flags:
+        return "important"  # it renews by itself unless you say no in time
     if category in REFERENCE_CATEGORIES or category == DocumentType.WORKPAPER:
         return "reference"
     if category in ACTION_CATEGORIES or importance in {Importance.CRITICAL, Importance.HIGH}:

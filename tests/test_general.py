@@ -139,7 +139,7 @@ def test_setup_page_switches_profile_and_month_end_chip(settings: Settings, load
             "Re: budget",
             "Thanks, all set.\n\nOn Mon, Sep 21, 2026 at 9:00 AM Bob <bob@example.com> wrote:\n> Can you send the budget by Friday?",
             "Bob <bob@example.com>",
-            DocumentType.OTHER,
+            DocumentType.INTERNAL_FYI,
         ),
         (
             "Please sign in to review your account",
