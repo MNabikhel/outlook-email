@@ -689,11 +689,13 @@ def assess(
     score = max(0, sum(item.points for item in signals))
     keys = {item.key for item in signals}
     verdict = "fraud" if "fraud_confirmed" in flags else "safe" if "fraud_cleared" in flags else ""
-    if verdict == "fraud" or "reported" in keys:
+    if verdict == "fraud" or ("reported" in keys and verdict != "safe"):
+        # Reporting a sender takes back an earlier "Not fraud" on their mail (``_take_back_cleared``), so one that is
+        # still here was given after the report, for this email.
         level = "high"
     elif verdict == "safe":
-        # "Not fraud" lifts the block, but a request to change bank details still gets a phone call before
-        # anyone pays, as it would from someone you trust.
+        # "Not fraud" lifts the block, a reported sender's too, but a request to change bank details still gets a
+        # phone call before anyone pays, as it would from someone you trust.
         level = "caution" if keys & ({"bank_change"} | SOFT_BANK) else "none"
     elif keys & CORE:
         # The sender asks, in their own words, to change bank details or buy gift cards: that blocks
@@ -893,6 +895,16 @@ def refile_checked(store: "Store", settings: "Settings", email: "EmailRecord", *
     return email
 
 
+def _take_back_cleared(store: "Store", email_ids: list[str]) -> None:
+    """The user reported whoever sent these: an earlier "Not fraud" on one no longer opens it. Saved here, because the
+    check that follows writes the email only when its level changes."""
+    for email_id in dict.fromkeys(email_ids):
+        email = store.get_email(email_id)
+        if email is not None and "fraud_cleared" in email.flags:
+            email.flags = [flag for flag in email.flags if flag != "fraud_cleared"]
+            store.upsert_email(email)
+
+
 def record_fraud_verdict(
     store: "Store",
     settings: "Settings",
@@ -953,6 +965,8 @@ def record_fraud_verdict(
         targets += store.email_ids_from(sender=sender)
     elif scope == "domain":
         targets += store.email_ids_from(domain=domain)
+    if verdict == "fraud":
+        _take_back_cleared(store, targets)
     changed = 0
     for target in dict.fromkeys(targets):
         record = store.get_email(target)
@@ -987,11 +1001,14 @@ def set_domain_trust(store: "Store", settings: "Settings", domain: str, *, verdi
         }
     )
     ctx = trust_context(store, settings)
-    for email_id in store.email_ids_from(domain=domain):
+    targets = store.email_ids_from(domain=domain)
+    if verdict == "fraud" and not remove:
+        _take_back_cleared(store, targets)
+    for email_id in targets:
         record = store.get_email(email_id)
         if record is not None:
             reassess_email(store, settings, record, ctx=ctx, now=now)
-    return len(store.email_ids_from(domain=domain))
+    return len(targets)
 
 
 def remove_sender_trust(store: "Store", settings: "Settings", sender: str, *, now: datetime | None = None) -> None:

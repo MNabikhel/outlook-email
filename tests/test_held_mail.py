@@ -359,3 +359,142 @@ def test_with_a_held_email_open_a_question_about_other_things_is_answered_as_usu
     assert "held as possible payment fraud [1], so I don't read it" not in calendar
     assert model and not any(word in prompt.lower() for prompt in model for word in SAYS)
     assert "held as possible payment fraud" in _answer(loaded, settings, "Is this legit?", HELD)
+
+
+# "Not fraud" and a report of the same sender, in either order. What the panel says about the files, whether they
+# open, and whether the model reads the email go together.
+LETTER = "ZEBRALETTER Fenwick Labs. Please find the letter about account 5512098834."
+
+
+def _two_from_one_sender(store, settings) -> list[str]:
+    from controller_inbox.folder_mail import ingest_folder
+    from msgfactory import write_msg
+
+    settings.ensure_data_dir()
+    for n in (1, 2):
+        write_msg(settings.inbox_incoming / f"f{n}.msg", f"Fenwick bank update {n}",
+                  f"ZEBRABODY{n} Our bank details have changed. Please pay to our new account 5512098834.",
+                  sender_name="Fenwick Labs", sender_email="ar@fenwicklabs.com", message_id=f"<f{n}@fenwicklabs.com>",
+                  attachments=[(f"letter {n}.txt", LETTER.encode(), "text/plain")])
+    ids = [email.id for email in sorted(ingest_folder(store, settings), key=lambda email: email.subject)]
+    assert len(ids) == 2 and all(attachments_locked(store.get_email(email_id)) for email_id in ids)
+    return ids
+
+
+def _opens(store, settings, model, email_id, body_word) -> dict[str, bool]:
+    """Where the email or its file comes out: its file, its original, its page, the model, and what the panel says."""
+    from controller_inbox.web import create_app
+
+    client = TestClient(create_app(settings, store), headers=PAGE)
+    page = html.unescape(client.get(f"/inbox/{email_id}").text)
+    model.clear()
+    _answer(store, settings, "What does this email and its letter say?", email_id)
+    return {
+        "file": client.get(f"/inbox/{email_id}/files/1/download").status_code == 200,
+        "original": client.get(f"/inbox/{email_id}/original").status_code == 200,
+        "text on the page": "ZEBRALETTER" in page,
+        "read by the model": any(body_word in prompt or "ZEBRALETTER" in prompt for prompt in model),
+        "panel says unlocked": "its files are locked" not in page,
+        "workspace unlocked": not client.get(f"/api/mail/{email_id}").json()["locked"],
+        "not held": email_id not in store.held_ids(),
+    }
+
+
+@pytest.mark.parametrize("how", ["sender", "domain", "fraud page"])
+def test_reporting_a_sender_locks_an_email_marked_not_fraud_before(store, settings, model, how):
+    from controller_inbox.fraud import set_domain_trust
+
+    first, second = _two_from_one_sender(store, settings)
+    record_fraud_verdict(store, settings, first, verdict="safe")
+    assert set(_opens(store, settings, model, first, "ZEBRABODY1").values()) == {True}, "marked safe"
+    if how == "fraud page":
+        set_domain_trust(store, settings, "fenwicklabs.com", verdict="fraud")
+    else:
+        record_fraud_verdict(store, settings, second, verdict="fraud", scope=how)
+    opens = _opens(store, settings, model, first, "ZEBRABODY1")
+    assert set(opens.values()) == {False}, opens
+    email = store.get_email(first)
+    assert "fraud_cleared" not in email.flags and store.fraud_check(first)["level"] == "high"
+    assert [task.title for task in email.actions] == ["Verify payment-instruction change by phone before doing anything"]
+
+
+def test_not_fraud_after_reporting_the_sender_lets_that_one_email_go(store, settings, model):
+    first, second = _two_from_one_sender(store, settings)
+    record_fraud_verdict(store, settings, first, verdict="fraud", scope="sender")
+    assert set(_opens(store, settings, model, first, "ZEBRABODY1").values()) == {False}
+    record_fraud_verdict(store, settings, first, verdict="safe")
+    opens = _opens(store, settings, model, first, "ZEBRABODY1")
+    assert set(opens.values()) == {True}, opens
+    assert store.fraud_check(first)["level"] == "caution", "changed bank details still get a phone call"
+    assert {"payment_caution", "bank_change_caution"} <= set(store.get_email(first).flags)
+    assert attachments_locked(store.get_email(second)), "the sender is still reported"
+
+
+def test_an_email_left_both_cleared_and_held_is_locked_by_the_next_report(store, settings, model):
+    """What reporting its sender used to leave behind."""
+    first, second = _two_from_one_sender(store, settings)
+    email = store.get_email(first)
+    email.flags = [*email.flags, "fraud_cleared"]
+    store.upsert_email(email)
+    page_says = _opens(store, settings, model, first, "ZEBRABODY1")
+    assert len(set(page_says.values())) == 1, f"the panel follows the lock: {page_says}"
+    record_fraud_verdict(store, settings, second, verdict="fraud", scope="sender")
+    assert set(_opens(store, settings, model, first, "ZEBRABODY1").values()) == {False}
+
+
+@pytest.mark.parametrize("category", ["wire_ach_request", "ap_invoice", "other"])
+def test_correcting_a_held_emails_category_leaves_what_not_fraud_leaves(store, settings, category):
+    """The correction used to let a held bank change go with no caution, no phone call first, and a panel that still
+    said its files were locked."""
+    from controller_inbox.learn import record_correction
+
+    corrected, cleared = _two_from_one_sender(store, settings)
+    record_correction(store, settings, email_id=corrected, corrected_category=category, reason="Called them, it is real")
+    record_fraud_verdict(store, settings, cleared, verdict="safe")
+    ours, theirs = store.get_email(corrected), store.get_email(cleared)
+    verdict_flags = {"fraud_risk", "do_not_process", "fraud_cleared", "payment_caution", "bank_change_caution"}
+    assert set(ours.flags) & verdict_flags == set(theirs.flags) & verdict_flags == {"fraud_cleared", "payment_caution", "bank_change_caution"}
+    assert ours.actions and ours.actions[0].title == theirs.actions[0].title == "Confirm the bank-detail change by phone before paying"
+    assert store.fraud_check(corrected)["level"] == store.fraud_check(cleared)["level"] == "caution"
+    assert "bank_change" in {signal["key"] for signal in store.fraud_check(corrected)["signals"]}
+    assert {row["email_id"]: row["level"] for row in store.flagged(limit=10)} == {corrected: "caution", cleared: "caution"}
+    assert "marked_safe" in {row["event"] for row in store.fraud_log(limit=20) if row["email_id"] == corrected}
+
+
+def test_correcting_an_email_to_a_payment_change_saves_the_check_that_holds_it(store, settings):
+    from controller_inbox.folder_mail import ingest_folder
+    from controller_inbox.learn import record_correction
+    from msgfactory import write_msg
+
+    settings.ensure_data_dir()
+    write_msg(settings.inbox_incoming / "a.msg", "Statement for September", "Please see the statement.",
+              sender_name="Vendor AR", sender_email="ar@vendor-x.com", message_id="<a@vendor-x.com>")
+    email_id = ingest_folder(store, settings)[0].id
+    assert store.fraud_check(email_id)["level"] == "none"
+    record_correction(store, settings, email_id=email_id, corrected_category="payment_instruction_change", reason="a scam, I called them")
+    assert attachments_locked(store.get_email(email_id)) and store.fraud_check(email_id)["level"] == "high"
+
+
+def test_a_correction_that_lets_an_invoice_go_finds_its_duplicate(store, settings):
+    """As Not fraud does: held mail is no duplicate of anything, so both are compared again."""
+    from controller_inbox.folder_mail import ingest_folder
+    from controller_inbox.learn import record_correction
+    from msgfactory import write_msg
+
+    settings.ensure_data_dir()
+    ids = {}
+    for how, number in (("corrected", "INV-48810"), ("cleared", "INV-55920")):
+        sender = {"sender_name": "Fenwick Labs", "sender_email": f"ar@{how}-labs.com"}
+        write_msg(settings.inbox_incoming / f"{how} a.msg", f"Invoice {number}", f"Invoice {number} for $1,200.00 is due October 30.",
+                  message_id=f"<a@{how}-labs.com>", **sender)
+        plain = ingest_folder(store, settings)[0].id
+        write_msg(settings.inbox_incoming / f"{how} b.msg", f"Invoice {number}",
+                  f"Invoice {number} for $1,200.00 is due October 30. Our bank details have changed, please pay to our new account 5512098834.",
+                  message_id=f"<b@{how}-labs.com>", **sender)
+        held = ingest_folder(store, settings)[0].id
+        assert attachments_locked(store.get_email(held))
+        ids[how] = (plain, held)
+    record_correction(store, settings, email_id=ids["corrected"][1], corrected_category="ap_invoice", reason="Called them, it is real")
+    record_fraud_verdict(store, settings, ids["cleared"][1], verdict="safe")
+    flagged = {how: ["duplicate_invoice" in store.get_email(email_id).flags for email_id in pair] for how, pair in ids.items()}
+    assert flagged == {"corrected": [True, True], "cleared": [True, True]}
