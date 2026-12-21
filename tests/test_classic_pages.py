@@ -81,6 +81,65 @@ def test_show_200_more_goes_on_from_the_last_row_shown(client, loaded):
     assert f'id="{last}"' in client.get("/folder/important?limit=400").text
 
 
+# One number for what needs you ------------------------------------------------------------------------------------
+
+
+def test_done_and_put_away_mail_leaves_the_lists_of_what_came_in(loaded, settings, as_of_now):
+    def digest():
+        return build_digest(loaded, as_of=TODAY, generated_at=as_of_now, tz=settings.tz, save=False)
+
+    before = digest()
+    assert "demo-inv-10482" in [row["id"] for row in before["invoices_to_enter"]]
+    loaded.set_done("demo-inv-10482", True)
+    later.put_away(loaded, "demo-tax", "2026-09-28", TODAY)
+    loaded.set_done("demo-newsletter", True)
+    loaded.set_done("demo-bec-wire", True)  # held: it needs its phone check still, so it stays
+    after = digest()
+    kept = {name: [row["id"] for row in rows] for name, rows in after["new_mail"].items()}
+    assert not {"demo-inv-10482", "demo-tax", "demo-newsletter"} & {id for ids in kept.values() for id in ids}
+    assert "demo-bec-wire" in kept["important"]
+    assert after["kpis"]["need_you"] == len(kept["important"]) == before["kpis"]["need_you"] - 2
+    assert after["kpis"]["dealt_with"] == 3 and after["kpis"]["emails"] == before["kpis"]["emails"]
+    assert "demo-inv-10482" not in [row["id"] for row in after["invoices_to_enter"]]
+    saved = build_digest(loaded, as_of=TODAY, generated_at=as_of_now, tz=settings.tz)
+    assert f"### Needs you ({after['kpis']['need_you']})" in saved["markdown"]
+
+
+def test_today_and_the_digest_say_one_number_of_emails_that_need_you(client, loaded):
+    loaded.set_done("demo-inv-10482", True)
+    client.post("/digest/rebuild")
+    for path, card in (("/", r"<span>Needs you</span>\s*<b>(\d+)</b>"), ("/digest", r'Needs you <small class="muted">(\d+)</small>')):
+        page = client.get(path).text
+        headline = re.search(r'<p class="headline">(\d+) of \d+ emails', page).group(1)
+        assert re.search(card, page).group(1) == headline, path
+        assert "1 done or put away" in page, path
+        # The strip counts all mail, not only what came in since the last day: the menu's name and number for it.
+        strip, menu = re.search(r'<a class="kpi-link" href="/folder/important"><span>(.+?)</span><b>(\d+)</b>', page).groups(), loaded.counts()["important"]
+        assert strip == ("Important", str(menu)), path
+
+
+def test_the_digest_says_when_it_was_written_and_what_to_do(client, loaded, settings):
+    client.post("/digest/rebuild")
+    page = client.get("/digest").text
+    at = datetime.fromisoformat(loaded.get_digest("2026-09-22")["generated_at"]).astimezone(settings.tz)
+    assert f"Written at {at:%H:%M}." in page
+    assert "What you have done since is still on it" in page
+    build_digest(loaded, as_of=date(2026, 9, 21), generated_at=datetime(2026, 9, 21, 12, tzinfo=timezone.utc), tz=settings.tz)
+    older = client.get("/digest?date=2026-09-21").text
+    assert re.search(r"Written Sep 21\S*( 2026)? at \d\d:\d\d\.", older) and "still on it" not in older
+
+
+def test_today_doesnt_ask_for_what_is_running(client):
+    assert "click <b>Process new mail</b>" in client.get("/").text
+    end = threading.Event()
+    assert client.app.state.job.start(lambda progress: (progress("reading", 1, 4, "An email"), end.wait(30)) and {})
+    try:
+        page = client.get("/").text
+        assert "<b>Process new mail</b>" not in page and "brought up to date when this is done" in page
+    finally:
+        end.set()
+
+
 # Find in this file --------------------------------------------------------------------------------------------------
 
 
@@ -159,3 +218,59 @@ def test_a_find_in_a_file_read_in_part_says_there_may_be_more(client, loaded):
     missed = _page(client, "/inbox/demo-newsletter/files/1?q=zenith")
     assert "isn't in the part of this file CloseDesk read. This file wasn't read to its end" in missed
     assert client.get("/api/mail/demo-newsletter/files/1").json()["in_part"] is True
+
+
+# Plain words ----------------------------------------------------------------------------------------------------------
+
+
+def test_a_held_email_isnt_said_to_wait_for_the_model(client, loaded):
+    held = _page(client, "/inbox/demo-bec-wire")
+    assert "Held as possible payment fraud, so the local model doesn't read it." in held
+    assert "it reads this and may refine" not in held and "needs model" not in held
+    assert "it reads this and may refine" in client.get("/inbox/demo-inv-10482").text
+    row = re.search(r'<tr [^>]*id="mail-demo-bec-wire".*?</tr>', client.get("/folder/important").text, re.S).group(0)
+    assert "Script draft" not in row
+    assert "Script draft" in re.search(r'<tr [^>]*id="mail-demo-inv-10482".*?</tr>', client.get("/folder/important").text, re.S).group(0)
+
+
+def test_what_the_model_did_is_said_in_plain_words(client, loaded):
+    email = loaded.get_email("demo-inv-10482")
+    email = replace(
+        email, model_status="bionic", summary="", flags=[*[f for f in email.flags if f != "needs_model"], "bionic"],
+        importance_reasons=["Bionic: Vendor bill.", "Guard: Kept in Important: it is due Fri Sep 25.", "Amount is high"],
+    )
+    loaded.upsert_email(email)
+    page, row = _page(client, "/inbox/demo-inv-10482"), _page(client, "/folder/important")
+    row = re.search(r'<tr [^>]*id="mail-demo-inv-10482".*?</tr>', row, re.S).group(0)
+    assert ">bionic<" not in page + row and "Bionic:" not in page + row and "Guard:" not in page + row
+    assert "Local model: Vendor bill." in page and "Local model: Vendor bill." in row and "Read by local model" in row
+    assert "CloseDesk's check of it: Kept in Important" in page and "<li>Amount is high</li>" in page
+    reasons = client.get("/api/mail/demo-inv-10482").json()["reasons"]
+    assert reasons[0] == "Local model: Vendor bill." and reasons[2] == "Amount is high"
+    # What is kept stays as it was: the next reading finds its own reasons by it.
+    assert loaded.get_email("demo-inv-10482").importance_reasons[0] == "Bionic: Vendor bill."
+
+
+def test_a_file_with_no_readable_text_can_be_opened_unless_it_is_held(client, loaded):
+    _with_file(loaded, "", name="scan.png")
+    link = '/inbox/demo-newsletter/files/1">Open</a>'
+    assert link in client.get("/inbox/demo-newsletter").text and link in client.get("/inbox/demo-newsletter/preview").text
+    _with_file(loaded, "", name="scan.png", id="demo-bec-wire")
+    for path in ("/inbox/demo-bec-wire", "/inbox/demo-bec-wire/preview"):
+        assert "/inbox/demo-bec-wire/files/1" not in client.get(path).text
+
+
+def test_the_chat_in_its_own_window_names_the_email_it_is_about(client, loaded):
+    page = client.get("/chat/window?email=demo-tax").text
+    assert 'data-email-id="demo-tax"' in page and "About <a href=\"/inbox/demo-tax\">" in page and "Summarize this email" in page
+    for path in ("/chat/window", "/chat/window?email=gone"):
+        page = client.get(path)
+        assert page.status_code == 200 and "data-email-id" not in page.text and "chat-about" not in page.text
+
+
+def test_a_narrow_window_names_the_figures_of_a_row(client, settings, loaded):
+    services.write_digest(loaded, settings, TODAY, datetime(2026, 9, 22, 12, tzinfo=timezone.utc))
+    row = client.get("/digests").text
+    assert [m for m in re.findall(r'<td data-label="([^"]+)">\d', row)] == ["New mail", "Needed you", "Open tasks", "Overdue"]
+    folder = client.get("/folder/important").text
+    assert re.search(r'<td data-label="Files">[1-9]', folder) and re.search(r'<td data-label="Files" class="empty">0', folder)

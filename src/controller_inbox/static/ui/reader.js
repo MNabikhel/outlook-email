@@ -150,7 +150,7 @@ function facts(d) {
   const reasons = d.reasons.length
     ? h("ul", { class: "rd-why" }, d.reasons.map((reason) => h("li", null, reason)))
     : h("p", { class: "muted" }, "No particular reason: filed by its category.");
-  const flags = (d.flags || []).filter((flag) => !["needs_model"].includes(flag));
+  const flags = (d.flags || []).filter((flag) => !["needs_model", "bionic"].includes(flag)); // CloseDesk's own marks
   return h(
     "div",
     { class: "rd-grid2" },

@@ -48,6 +48,9 @@
   {% if payload.window %}Covers mail since {{ payload.window.since_label }}; open tasks carry over until you mark them done.{% endif %}
   {% if payload.kpis.waiting_on_bionic %}{{ payload.kpis.waiting_on_bionic }} were sorted by the scripts alone; no local model had read them yet.{% endif %}
 </p>
+{% if written %}
+<p class="muted digest-written">{{ written }}.{% if payload.date == as_of %} <span class="written-hint">What you have done since is still on it: <b>Rebuild today's digest</b> writes it again.</span>{% endif %}</p>
+{% endif %}
 
 {% if payload.critical_alerts %}
 <section class="panel alert">
@@ -79,7 +82,7 @@
 {% endif %}
 
 {% if payload.new_mail is defined %}
-<h2 class="section-title">What came in since {{ payload.window.since_label }} <small>{{ payload.kpis.emails }}</small></h2>
+<h2 class="section-title">What came in since {{ payload.window.since_label }} <small>{{ payload.kpis.emails }} email{{ '' if payload.kpis.emails == 1 else 's' }}{% if payload.kpis.dealt_with %}, {{ payload.kpis.dealt_with }} done or put away{% endif %}</small></h2>
 <section class="split three">
   {% for folder, heading in [('important', 'Needs you'), ('informational', 'Worth knowing'), ('reference', 'Filed for reference')] %}
   <article class="panel">

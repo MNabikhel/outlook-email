@@ -17,7 +17,9 @@
       <h2>{{ email.subject }}</h2>
       <p>{{ email.sender_name or email.sender_email }}{% if email.sender_name and email.sender_email %} &lt;{{ email.sender_email }}&gt;{% endif %} · {{ email.received_at | shortdt }}</p>
       {% if email.summary %}<p class="summary">{{ email.summary }}</p>{% endif %}
-      {% if email.model_status == 'script_draft' %}
+      {% if email.model_status == 'script_draft' and locked %}
+      <p class="note">Held as possible payment fraud, so the local model doesn't read it. Its folder and summary are from the fast scripts.</p>
+      {% elif email.model_status == 'script_draft' %}
       <p class="note">Sorted by the fast scripts. When a local model is running, it reads this and may refine the folder and summary.</p>
       {% elif email.model_status == 'bionic' %}
       <p class="note">Read by the local model.</p>
@@ -39,9 +41,10 @@
   {% include "_mail_tools.html" %}
   {% with back="/inbox/" ~ email.id %}{% include "_done.html" %}{% endwith %}
 
-  {% if email.flags %}
+  {% set flags = email.flags | flags_shown %}
+  {% if flags %}
   <div class="flags big">
-    {% for flag in email.flags %}
+    {% for flag in flags %}
     <span class="flag {{ flag }}">{{ flag.replace('_', ' ') }}</span>
     {% endfor %}
   </div>
@@ -54,7 +57,7 @@
     <h3>Why this was flagged</h3>
     <ul class="plain">
       {% for reason in email.importance_reasons %}
-      <li>{{ reason }}</li>
+      <li>{{ reason | reason_shown }}</li>
       {% endfor %}
     </ul>
   </section>
@@ -122,7 +125,7 @@
         <pre class="clip">{{ att.extracted_text[:320] if card.chars else card.no_text }}</pre>
         {% endif %}
         <div class="file-actions">
-          {% if card.chars and not card.locked %}<a class="ghost" href="/inbox/{{ email.id }}/files/{{ card.n }}">Read text</a>{% endif %}
+          {% if not card.locked %}<a class="ghost" href="/inbox/{{ email.id }}/files/{{ card.n }}">{{ 'Read text' if card.chars else 'Open' }}</a>{% endif %}
           {% if card.locked %}
           <span class="muted small">Download locked</span>
           {% elif card.downloadable %}

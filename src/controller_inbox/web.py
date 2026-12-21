@@ -66,17 +66,19 @@ from controller_inbox.models import DOCUMENT_LABELS, FOLDER_LABELS, IMPORTANCE_L
 from controller_inbox.profile import active_profile, set_profile
 from controller_inbox.services import Invalid, Missing
 from controller_inbox.store import Store
-from controller_inbox.web_api import register_workspace, ui_import_map
+from controller_inbox.web_api import register_workspace, ui_import_map, written_at
 from controller_inbox.web_common import (
     DOWNLOADABLE,
     MAIL_FILES,
     NOTICES,
     attachment_or_404,
+    flags_shown,
     host_name,
     json_body,
     nearest_step,
     no_text_said,
     original_downloads,
+    reason_shown,
     require_page,
     same_origin,
 )
@@ -124,6 +126,9 @@ templates.env.globals["ui_import_map"] = ui_import_map()
 templates.env.globals["coding_choices"] = cost_codes.choices
 templates.env.filters["money"] = lambda value: "" if value is None else f"${value:,.2f}"
 templates.env.filters["files_read"] = files_read_said
+templates.env.filters["flags_shown"] = flags_shown
+templates.env.filters["reason_shown"] = reason_shown
+templates.env.tests["held"] = fraud.attachments_locked
 templates.env.filters["label_doc"] = lambda value: DOCUMENT_LABELS.get(
     value if isinstance(value, DocumentType) else DocumentType(value), value
 )
@@ -1319,6 +1324,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             newer=view["newer"],
             older=view["older"],
             as_of=as_of.isoformat(),
+            written=written_at((view["row"] or {}).get("generated_at", ""), settings.tz),
         )
 
     @app.get("/digest/{period}.html", response_class=HTMLResponse)

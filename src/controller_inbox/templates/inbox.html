@@ -55,8 +55,7 @@
         </td>
         <td class="words long">
           <a class="subj" href="/inbox/{{ email.id }}">{{ email.subject }}</a>
-          {# "Script draft" below says the email waits for the model: its "Needs model" flag would say it again. #}
-          {% set flags = email.flags | reject('equalto', 'needs_model') | list if email.model_status == 'script_draft' else email.flags %}
+          {% set flags = email.flags | flags_shown %}
           {% if flags %}
           <div class="flags">
             {% for flag in flags %}
@@ -67,10 +66,11 @@
           {% if email.summary %}
           <small class="summary">{{ email.summary }}</small>
           {% elif email.importance_reasons %}
-          <small class="why">{{ email.importance_reasons[0] }}</small>
+          <small class="why">{{ email.importance_reasons[0] | reason_shown }}</small>
           {% endif %}
-          {# On a line of its own with room above it, not against the summary's last line. #}
-          {% if email.model_status in ('script_draft', 'bionic', 'corrected') %}
+          {# On a line of its own with room above it, not against the summary's last line. A held email is no draft for
+             the model to finish: it never reads it. #}
+          {% if email.model_status in ('bionic', 'corrected') or (email.model_status == 'script_draft' and email is not held) %}
           <div class="flags model-flags">
           {% if email.model_status == 'script_draft' %}
           <span class="flag needs_model">Script draft</span>
