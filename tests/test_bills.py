@@ -661,7 +661,7 @@ def test_one_bill_of_several_and_what_is_no_bill_in_the_browser(site, page, load
     assert page.locator("#bills-off").inner_text().startswith("Taken off this list")
     page.click("#bills-off summary")
     page.click("#bills-off tr:has-text('M-1003') button:has-text('Put back')")
-    page.wait_for_url("**/bills?notice=bill-back")
+    page.wait_for_selector("#toast:has-text('Put back: M-1003')")
     assert page.locator("#bills-off").count() == 0
 
 
