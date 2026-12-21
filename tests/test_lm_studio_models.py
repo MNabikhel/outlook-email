@@ -139,15 +139,15 @@ def test_a_busy_lm_studio_is_still_answering_and_one_that_is_gone_is_not(setting
     assert llm_active(settings)
     # Loading a model or reading a long prompt, LM Studio takes longer than a status check waits.
     server.slow = True
-    key, (at, status) = next(iter(local_llm._status_cache.items()))
-    local_llm._status_cache[key] = (at - local_llm._STATUS_TTL_SECONDS - 1, status)
+    key, (at, status, _busy) = next(iter(local_llm._status_cache.items()))
+    local_llm._status_cache[key] = (at - local_llm._STATUS_TTL_SECONDS - 1, status, 0.0)
     assert llm_active(settings) and check_model(settings).model == CHAT
     # Gone for good (the server refuses), or silent for longer than the grace: not answering.
     server.slow, server.down = False, True
-    local_llm._status_cache[key] = (at - local_llm._STATUS_TTL_SECONDS - 1, status)
+    local_llm._status_cache[key] = (at - local_llm._STATUS_TTL_SECONDS - 1, status, 0.0)
     assert not llm_active(settings)
     server.down, server.slow = False, True
-    local_llm._status_cache[key] = (time.monotonic() - local_llm.BUSY_GRACE_SECONDS - 1, status)
+    local_llm._status_cache[key] = (time.monotonic() - local_llm.BUSY_GRACE_SECONDS - 1, status, 0.0)
     assert not llm_active(settings)
 
 
@@ -343,3 +343,34 @@ def test_the_workspace_settings_offer_the_chat_models_and_load_the_one_chosen(se
     local_llm._status_cache.clear()
     chat = client.get("/api/settings", headers=page).json()["chat"]
     assert chat["pinned"] and chat["env_model"] == CODER
+
+
+def test_a_busy_lm_studio_is_waited_for_once_not_at_every_check(settings, monkeypatch):
+    """A question asks what is loaded a dozen times: with the list slow to come, each waited 2 to 4 seconds, and the
+    answer's first word came after 24."""
+    settings.llm = None
+    server = LMStudio(loaded=[CHAT])
+    asked = []
+
+    def counting(request):
+        asked.append(request.url.path)
+        return server(request)
+
+    _serve(monkeypatch, counting)
+    check_model(settings)
+    server.slow = True
+    key, (at, status, _busy) = next(iter(local_llm._status_cache.items()))
+    old = at - local_llm._STATUS_TTL_SECONDS - 1
+    local_llm._status_cache[key] = (old, status, 0.0)
+    asked.clear()
+    assert check_model(settings).model == CHAT
+    once = len(asked)
+    for fresh in (False, True, False):
+        assert check_model(settings, use_cache=not fresh).model == CHAT
+    assert once and len(asked) == once
+    # A moment later it is asked again, and the time it has been silent isn't counted from the last check.
+    at, status, busy = local_llm._status_cache[key]
+    assert at == old and busy <= time.monotonic() + local_llm.BUSY_KEEP_SECONDS
+    local_llm._status_cache[key] = (at, status, time.monotonic() - 1)
+    server.slow, server.loaded = False, []
+    assert not check_model(settings, use_cache=False).loaded
