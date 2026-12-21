@@ -20,6 +20,8 @@ from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from typing import TYPE_CHECKING
 
+from controller_inbox import pay_accounts
+from controller_inbox.held_text import HeldText, begins, carried, held_texts
 from controller_inbox.classify import (
     AUTOMATED_SENDERS,
     PAYMENT_CHANGE_RE,
@@ -32,6 +34,8 @@ from controller_inbox.classify import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from controller_inbox.config import Settings
     from controller_inbox.models import EmailRecord
     from controller_inbox.store import Store
@@ -52,6 +56,8 @@ POINTS = {
     "pressure": 10,
     "first_contact": 10,
     "model_said_bank_change": 12,
+    "carries_held": 20,
+    "account_changed": 20,
     "reported": 60,
     "automated_sender": -20,
     "trusted_domain": -30,
@@ -74,6 +80,8 @@ LABELS = {
     "pressure": "Urgency or secrecy",
     "first_contact": "First email from this address",
     "model_said_bank_change": "The local model read a bank-detail change",
+    "carries_held": "Passes on an email held as possible payment fraud",
+    "account_changed": "Gives another account to pay than this sender did before",
     "reported": "You reported this sender as fraud",
     "automated_sender": "Automated sender",
     "trusted_domain": "Trusted domain",
@@ -87,10 +95,10 @@ SOFT_BANK = {"bank_change_quoted", "bank_change_attachment", "model_said_bank_ch
 # Worth a phone call before paying, from anyone and whatever the score: never enough to hold an email.
 CALL_FIRST = {"bank_change_told", "payment_route"}
 CONTEXT = CORE | SOFT_BANK | CALL_FIRST | {"account_numbers", "payment_request", "lookalike_domain", "display_name_spoof", "reported"}
-LEARNABLE = {key for key, points in POINTS.items() if points > 0 and key != "reported"}
+LEARNABLE = {key for key, points in POINTS.items() if points > 0 and key not in {"reported", "carries_held", "account_changed"}}
 
 # What a check puts on an email besides the hold itself: all of it goes when the check comes out otherwise.
-CAUTION_FLAGS = {"payment_caution", "bank_change_caution", "gift_card_request", "reported_sender"}
+CAUTION_FLAGS = {"payment_caution", "bank_change_caution", "gift_card_request", "reported_sender", "carries_held_mail", "quotes_held_mail"}
 
 HIGH_AT = 50
 CAUTION_AT = 20
@@ -341,9 +349,17 @@ class FraudCheck:
     signals: list[Signal] = field(default_factory=list)
     trust: str = ""
     verdict: str = ""
+    # What it passes on of mail held as possible payment fraud. "Not fraud" on this email itself puts that aside: the
+    # user looked at it and knows.
+    carried: Carried | None = None
+
+    @property
+    def passes_on(self) -> bool:
+        return self.level != "high" and self.verdict != "safe" and self.carried is not None and bool(self.carried.passes_on)
 
     @property
     def flags(self) -> list[str]:
+        passed_on = ["quotes_held_mail" if self.carried.own_invoice else "carries_held_mail"] if self.passes_on else []
         if self.level == "high":
             # What it is held for, when that isn't changed bank details, so the summary and the task say so
             # (actions.held_words).
@@ -352,9 +368,9 @@ class FraudCheck:
             return ["fraud_risk", "do_not_process", *([why] if why else [])]
         if self.level == "caution":
             # "bank_change_caution" says the caution is about changed bank details, so the summary and tasks say so.
-            bank = {item.key for item in self.signals} & ({"bank_change"} | SOFT_BANK | CALL_FIRST)
-            return ["payment_caution", "bank_change_caution"] if bank else ["payment_caution"]
-        return []
+            bank = {item.key for item in self.signals} & ({"bank_change", "account_changed"} | SOFT_BANK | CALL_FIRST)
+            return ["payment_caution", *(["bank_change_caution"] if bank else []), *passed_on]
+        return passed_on
 
     def signal_dicts(self) -> list[dict]:
         return [{**asdict(item), "label": item.label} for item in self.signals]
@@ -458,6 +474,11 @@ def _requests(text: str) -> list[int]:
     """Where in the text a bank change or gift cards are asked for."""
     starts = [match.start() for match in PAYMENT_CHANGE_RE.finditer(text)]
     return starts + [match.start() for match in _gift_asks(text)]
+
+
+def asks_in(text: str) -> bool:
+    """Whether the text asks to change bank details or to buy gift cards, as the check reads it."""
+    return bool(_requests(strip_notices(normalize_text(text))))
 
 
 def _is_notice(sentence: str) -> bool:
@@ -880,8 +901,10 @@ def dropped_file_body(email_id: str, sender_email: str, body: str, files: list[t
 
 
 def assess_email(store: "Store", ctx: TrustContext, email: "EmailRecord") -> FraudCheck:
+    """The check of an email stored, or about to be: what it says itself (``assess``), and whether it passes on one
+    that is held, which nobody should pay from either."""
     files = [(att.filename, att.extracted_text) for att in email.attachments]
-    return assess(
+    check = assess(
         ctx,
         subject=email.subject,
         body=dropped_file_body(email.id, email.sender_email, email.body_text, files),
@@ -894,6 +917,27 @@ def assess_email(store: "Store", ctx: TrustContext, email: "EmailRecord") -> Fra
         domain_history=store.domain_history(domain_of(email.sender_email), exclude=email.id),
         reply_domain_history=store.domain_history(domain_of(email.reply_to), exclude=email.id),
     )
+    if check.level == "high":
+        return check
+    check.carried = carried = _carried(store, email)
+    if carried.passes_on:
+        passed = carried.passes_on[0]
+        check.signals.append(Signal("carries_held", POINTS["carries_held"], f"“{passed.subject}” from {passed.sender_name or passed.sender_email}"))
+        check.score += POINTS["carries_held"]
+        # Someone you trust saying it was fake passes on nothing to pay.
+        told = check.trust and DISAVOW_RE.search(strip_notices(own_words(normalize_text(carried.own(email.body_text)))))
+        if check.level == "none" and check.verdict != "safe" and not told:
+            check.level = "caution"
+    if check.verdict != "safe":
+        # Not one the wording gives away: a vendor's invoice that looks as it always did, with another account on it.
+        another = pay_accounts.changed(store, email, leave_out=carried.files,
+                                       own=dropped_file_body(email.id, email.sender_email, own_words(carried.own(email.body_text)), files))
+        if another:
+            check.signals.append(Signal("account_changed", POINTS["account_changed"], another))
+            check.score += POINTS["account_changed"]
+            if check.level == "none":
+                check.level = "caution"
+    return check
 
 
 # What a page says when it won't open, show or download a held email's files (or its original, which has them).
@@ -932,12 +976,30 @@ ATTACHED_MAIL = "Forwarded message\nSubject: "
 
 
 @dataclass
+class Carried:
+    """What an email has of mail held as possible payment fraud."""
+
+    quotes: bool = False  # its text quotes some, or may: the conversation has a held email, and it quotes a thread
+    cut: int | None = None  # where in its text what its sender wrote ends and the quote begins
+    files: set[str] = field(default_factory=set)  # the ids of its files that are a held email's
+    passes_on: list[HeldText] = field(default_factory=list)  # the held emails that are in it for certain, the latest first
+    own_invoice: bool = False  # it brings an invoice that isn't a held email's
+    numbers: set[str] = field(default_factory=set)  # the held emails' invoice numbers (``links.number_key``)
+    same_subject: bool = False  # its subject is a held email's
+
+    def own(self, body: str) -> str:
+        """What its sender wrote of ``body``."""
+        body = (body or "").replace("\r\n", "\n")
+        return body if self.cut is None else body[: self.cut].rstrip()
+
+
+@dataclass
 class HeldNear:
     """The mail held as possible payment fraud, for telling which other emails carry its words. Worked out once for a
     run over much mail, such as indexing it for search by meaning (``held_neighbours``)."""
 
     ids: set[str]  # the emails in a conversation with a held one, not the held ones themselves
-    heads: list  # the held emails (``Store.email_heads``)
+    heads: list[HeldText]  # the held emails
 
 
 def held_neighbours(store: "Store") -> HeldNear:
@@ -949,7 +1011,7 @@ def held_neighbours(store: "Store") -> HeldNear:
         email = store.get_email(email_id)
         if email is not None:
             near |= conversation_members(store, email.id, email.threading, email.internet_message_id, email.conversation_id)
-    return HeldNear(near - set(held), store.email_heads(held))
+    return HeldNear(near - set(held), held_texts(store))
 
 
 _QUOTED_SUBJECT_RE = re.compile(r"^[ \t>*]*subject[ \t]*:[ \t*]*(\S.*)$", re.I | re.M)
@@ -964,7 +1026,7 @@ def _plain_subject(subject: str) -> str:
     return text
 
 
-def _held_named(store: "Store", text: str, heads: list, subject: str = "") -> set[str]:
+def _held_named(text: str, heads: list[HeldText], subject: str = "") -> set[str]:
     """The held emails that ``text`` (a quoted thread, or an email attached to another) carries, going by its header
     lines: the subject is a held one's, and its sender is named. ``subject``: of the email quoting it, for the mail
     programs that write only "On Monday, Dana wrote:"."""
@@ -974,53 +1036,150 @@ def _held_named(store: "Store", text: str, heads: list, subject: str = "") -> se
     for head in heads:
         if _plain_subject(head.subject) not in subjects:
             continue
-        held = store.get_email(head.id)
-        name = (held.sender_name or "").strip().lower() if held is not None else ""
-        if (head.sender_email and head.sender_email.lower() in said) or (len(name) >= 4 and name in said):
+        name = head.sender_name.lower()
+        if (head.sender_email and head.sender_email in said) or (len(name) >= 4 and name in said):
             found.add(head.id)
     return found
 
 
-def _held_in(store: "Store", email: "EmailRecord", near: HeldNear | None = None) -> tuple[bool, set[str]]:
-    """What the email carries of mail held as possible payment fraud: whether it quotes some, and the ids of those of
-    its files that are a held email's.
+def _held_in(store: "Store", email: "EmailRecord", near: HeldNear | None = None) -> Carried:
+    """What an email has of the mail held as possible payment fraud (``_carried``); a held one isn't asked."""
+    return Carried() if attachments_locked(email) else _carried(store, email, near)
 
-    Outlook quotes the earlier emails under a reply or forward, the held one's text included: known by the
-    conversation, or by the quote's own header lines when nothing else ties the two together (a forward from a phone).
-    A forward brings the held email's files too, and an email attached to another is one of its files."""
-    from controller_inbox.links import conversation_members
 
-    if attachments_locked(email):
-        return False, set()
-    body = email.body_text or ""
+def _carried(store: "Store", email: "EmailRecord", near: HeldNear | None = None) -> Carried:
+    """What the email has of mail held as possible payment fraud: whether it quotes some and from where on, and those
+    of its files that are a held email's.
+
+    Outlook quotes the earlier emails under a reply or forward, the held one's text included: known by the held
+    email's own sentences, whatever the line above them looks like (``held_text``), by the conversation, or by the
+    quote's own header lines when nothing else ties the two together. A forward brings the held email's files too, and
+    an email attached to another is one of its files. A colleague may also send on the file alone."""
+    from controller_inbox.links import conversation_members, number_key
+    from controller_inbox.models import DocumentType
+
+    out = Carried()
+    held = [text for text in (near.heads if near is not None else held_texts(store)) if text.id != email.id]
+    if not held:
+        return out
+    body = (email.body_text or "").replace("\r\n", "\n")
     quote = QUOTE_START_RE.search(body)
-    attached = [att for att in email.attachments if (att.extracted_text or "").startswith(ATTACHED_MAIL)]
-    if not quote and not attached:
-        return False, set()
-    heads = near.heads if near is not None else store.email_heads(store.held_ids())
-    if not heads:
-        return False, set()
-    quoted: set[str] = set()
+    sent = email.received_at or ""
+    colleague = _colleague(email)
+    passed = {text.id for text in carried(body, held, sender_email=email.sender_email, received_at=sent, colleague=colleague)}
+    starts = [at for text in held if text.id in passed and (at := begins(body, text)) is not None]
+    quoted = set(passed)
     if quote:
         if near is None or email.id in near.ids:
             members = conversation_members(store, email.id, email.threading, email.internet_message_id, email.conversation_id)
-            quoted |= members & {head.id for head in heads}
-        quoted |= _held_named(store, body[quote.start():], heads, email.subject)
-    files = set()
+            quoted |= members & {text.id for text in held}
+        named = _held_named(body[quote.start():], held, email.subject)
+        quoted |= named
+        # One with no sentence to know it by ("See attached.") is known by its header lines alone.
+        passed |= {text.id for text in held if text.id in named and not text.sentences and text.before(sent)}
+        if quoted:
+            starts.append(quote.start())
+    out.quotes, out.cut = bool(quoted), min(starts, default=None)
+
     for held_id in quoted:
-        held = store.get_email(held_id)
-        theirs = {att.sha256 for att in held.attachments if att.sha256} if held is not None else set()
-        files |= {att.id for att in email.attachments if att.sha256 in theirs}
-    for att in attached:
-        if _held_named(store, att.extracted_text[:2_000], heads):
-            inside = att.filename.removesuffix(".txt") + " › "
-            files |= {att.id} | {other.id for other in email.attachments if other.filename.startswith(inside)}
-    return bool(quoted), files
+        other = store.get_email(held_id)
+        if other is not None:
+            theirs = {att.sha256 for att in other.attachments if att.sha256}
+            said = {text for att in other.attachments if len(text := " ".join((att.extracted_text or "").split())) >= 40}
+            out.files |= {att.id for att in email.attachments
+                          if att.sha256 in theirs or " ".join((att.extracted_text or "").split()) in said}
+    if colleague:
+        for held_id, digest in _held_files_alone(store, email, held):
+            passed.add(held_id)
+            out.files |= {att.id for att in email.attachments if att.sha256 == digest}
+    for att in email.attachments:
+        inner = att.extracted_text or ""
+        if not inner.startswith(ATTACHED_MAIL):
+            continue
+        inside = {text.id for text in carried(inner, held, sender_email=email.sender_email, received_at=sent, colleague=colleague)}
+        named = _held_named(inner[:2_000], held)
+        if inside or named:
+            passed |= inside | {text.id for text in held if text.id in named and not text.sentences}
+            under = att.filename.removesuffix(".txt") + " › "
+            out.files |= {att.id} | {other.id for other in email.attachments if other.filename.startswith(under)}
+    out.passes_on = sorted((text for text in held if text.id in passed), key=lambda text: text.came, reverse=True)
+    if passed:
+        others = store.get_emails(sorted(passed)).values()
+        out.numbers = {number_key(number) for other in others for number in other.extracted.invoice_numbers} - {""}
+        out.same_subject = _plain_subject(email.subject) in {_plain_subject(text.subject) for text in out.passes_on}
+        for att in email.attachments:
+            if att.id not in out.files and att.document_type == DocumentType.AP_INVOICE:
+                numbers = {number_key(number) for number in att.extracted_fields.invoice_numbers} - {""}
+                out.own_invoice |= bool(numbers) and not numbers & out.numbers
+    return out
+
+
+def _colleague(email: "EmailRecord") -> bool:
+    from controller_inbox.pipeline import _colleague as at_the_same_company
+
+    return at_the_same_company(email)
+
+
+# A signature's logo is on everyone's mail.
+_LOGO_BYTES = 60_000
+
+
+def _held_files_alone(store: "Store", email: "EmailRecord", held: list[HeldText]) -> list[tuple[str, str]]:
+    """The held emails, and which file of theirs, that a colleague sends on without a word of the email itself. Not a
+    file that also came with mail that isn't held: a lookalike copies the vendor's own invoice."""
+    hashes = [att.sha256 for att in email.attachments
+              if att.sha256 and not ((att.content_type or "").startswith("image/") and att.size_bytes < _LOGO_BYTES)]
+    if not hashes:
+        return []
+    came = {text.id: text for text in held}
+    ours = domain_of(email.sender_email)
+    rows = [row for row in store.mail_with_files(hashes) if row["id"] != email.id and domain_of(row["sender_email"]) != ours]
+    clean = {row["sha256"] for row in rows if not row["held"]}
+    return [(row["id"], row["sha256"]) for row in rows
+            if row["held"] and row["sha256"] not in clean and row["id"] in came and came[row["id"]].before(email.received_at or "")]
+
+
+def recheck_passed_on(store: "Store", settings: "Settings", email_ids: "Iterable[str]", *, ctx: TrustContext | None = None,
+                      now: datetime | None = None) -> None:
+    """The mail that passes these emails on, checked and filed again now that they are held or no longer held: its
+    tasks to enter or pay wait for the check, and come back with it."""
+    from controller_inbox import calendar_events
+    from controller_inbox.agent import is_invitation
+    from controller_inbox.links import conversation_members
+
+    changed = set(email_ids)
+    if not changed:
+        return
+    targets = set(store.passing_on_held())
+    held = [text for text in held_texts(store) if text.id in changed]
+    if held:
+        # A word of each sentence that others are unlikely to use finds the few emails worth comparing.
+        words = {max(sentence.said.split(), key=len) for text in held for sentence in text.sentences}
+        for row in store.mail_since(min(text.came for text in held)):
+            text = row["text"] or ""
+            low = text.lower()
+            if row["id"] not in targets and any(word in low for word in words):
+                if carried(text.replace("\r\n", "\n"), held, sender_email=row["sender_email"], received_at=row["received_at"], colleague=True):
+                    targets.add(row["id"])
+        hashes = []
+        for text in held:
+            email = store.get_email(text.id)
+            if email is not None:
+                targets |= conversation_members(store, email.id, email.threading, email.internet_message_id, email.conversation_id)
+                hashes += [att.sha256 for att in email.attachments]
+        targets |= {row["id"] for row in store.mail_with_files(hashes) if not row["held"]}
+    ctx = ctx or trust_context(store, settings)
+    for email_id in sorted(targets - changed):
+        email = store.get_email(email_id)
+        if email is not None and not attachments_locked(email):
+            email, _check = reassess_email(store, settings, email, ctx=ctx, now=now)
+            if any(is_invitation(att) for att in email.attachments):
+                calendar_events.follow_hold(store, settings, email, now=now, again=True)
 
 
 def held_files(store: "Store", email: "EmailRecord", *, near: HeldNear | None = None) -> set[str]:
     """The ids of the email's files that are those of an email held as possible payment fraud (``_held_in``)."""
-    return _held_in(store, email, near)[1]
+    return _held_in(store, email, near).files
 
 
 def hide_held_copies(store: "Store", rows: list[dict]) -> None:
@@ -1060,8 +1219,8 @@ def why_original_locked(store: "Store", email: "EmailRecord") -> str:
 def carries_held_mail(store: "Store", email: "EmailRecord") -> bool:
     """Whether the email quotes mail held as possible payment fraud, or has it or its files attached: what a model
     said of the whole of it may be the held email's words."""
-    quotes, files = _held_in(store, email)
-    return quotes or bool(files)
+    held = _held_in(store, email)
+    return held.quotes or bool(held.files)
 
 
 def as_model_reads(store: "Store", email: "EmailRecord", *, near: HeldNear | None = None) -> "EmailRecord":
@@ -1069,17 +1228,16 @@ def as_model_reads(store: "Store", email: "EmailRecord", *, near: HeldNear | Non
     quote, and an email with held mail or its files attached goes without those, so a colleague's ordinary reply
     doesn't hand the model the held email's text, nor what the scripts read in it: its amounts and numbers, summary
     and tasks are those of what is kept (``_without_held``)."""
-    quotes, files = _held_in(store, email, near)
+    held = _held_in(store, email, near)
+    quotes, files = held.quotes, held.files
     if not quotes and not files:
         return email
     from dataclasses import replace
 
     from controller_inbox.models import ExtractedFields
 
-    body = (email.body_text or "").replace("\r\n", "\n") if quotes else email.body_text or ""
-    quote = QUOTE_START_RE.search(body) if quotes else None
-    mine = body[: quote.start()].rstrip() if quote else body
-    text = f"{mine}\n\n{QUOTED_HELD}".strip() if quotes else body
+    mine = held.own(email.body_text) if quotes else email.body_text or ""
+    text = f"{mine}\n\n{QUOTED_HELD}".strip() if quotes else mine
     # Left in its place, so the files keep their numbers, with nothing in it to read.
     files_kept = [
         replace(att, extracted_text=HELD_FILE, extracted_fields=ExtractedFields(), sha256="", classification_reasons=[])
@@ -1368,6 +1526,10 @@ def record_fraud_verdict(
 
     ctx = trust_context(store, settings)
     targets = [email.id]
+    if verdict == "safe" and domain:
+        # An account the user says is right is known from now on: later mail cautioned for giving it is checked again.
+        targets += [row["email_id"] for row in store.flagged(limit=1000)
+                    if domain_of(row["sender_email"]) == domain and any(item.get("key") == "account_changed" for item in row["signals"] or [])]
     if scope == "sender":
         targets += store.email_ids_from(sender=sender)
     elif scope == "domain":
@@ -1375,13 +1537,16 @@ def record_fraud_verdict(
     if verdict == "fraud":
         _take_back_cleared(store, targets)
     changed = 0
+    turned = []
     for target in dict.fromkeys(targets):
         record = store.get_email(target)
         if record is None:
             continue
+        turned.append(target)
         level_before = "high" if "fraud_risk" in record.flags else "caution" if "payment_caution" in record.flags else "none"
         _, check = reassess_email(store, settings, record, ctx=ctx, now=now)
         changed += check.level != level_before
+    recheck_passed_on(store, settings, turned, ctx=ctx, now=now)
     email = store.get_email(email.id) or email
     return {"email": email, "check": store.fraud_check(email.id), "changed": changed, "scope": scope, "verdict": verdict}
 
@@ -1415,6 +1580,7 @@ def set_domain_trust(store: "Store", settings: "Settings", domain: str, *, verdi
         record = store.get_email(email_id)
         if record is not None:
             reassess_email(store, settings, record, ctx=ctx, now=now)
+    recheck_passed_on(store, settings, targets, ctx=ctx, now=now)
     return len(targets)
 
 
@@ -1423,10 +1589,12 @@ def remove_sender_trust(store: "Store", settings: "Settings", sender: str, *, no
     store.remove_trust("sender", sender)
     store.log_fraud({"at": _stamp(now), "event": "untrusted", "sender_email": sender})
     ctx = trust_context(store, settings)
-    for email_id in store.email_ids_from(sender=sender):
+    targets = store.email_ids_from(sender=sender)
+    for email_id in targets:
         record = store.get_email(email_id)
         if record is not None:
             reassess_email(store, settings, record, ctx=ctx, now=now)
+    recheck_passed_on(store, settings, targets, ctx=ctx, now=now)
 
 
 def suggested_domains(store: "Store", settings: "Settings", *, limit: int = 8) -> list[tuple[str, int]]:

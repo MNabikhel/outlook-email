@@ -21,7 +21,7 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image, ImageDraw
 
-from controller_inbox import agent, answer_check, assistant, local_llm, ocr, table_lookup, vision, web
+from controller_inbox import agent, answer_check, answers, assistant, local_llm, ocr, table_lookup, vision, web
 from controller_inbox.folder_mail import ingest_folder
 from controller_inbox.local_llm import check_model
 from controller_inbox.store import shown_text
@@ -1602,7 +1602,7 @@ def test_files_with_their_own_text_need_no_reading_note(mail, store, settings):
 
 
 def test_the_reading_an_answer_used_is_kept_with_the_conversation():
-    log = web._AnswerLog()
+    log = answers.AnswerLog()
     log.take({"type": "reading", "state": "running", "reader": "OvisOCR2", "text": "OvisOCR2 is reading x, page 1 (1 of 1)"})
     assert "reading" not in log.data, "the indicator while it reads isn't kept"
     log.take({"type": "reading", "state": "vision", "reader": "OvisOCR2", "label": "Read by OvisOCR2", "text": "This answer uses ..."})

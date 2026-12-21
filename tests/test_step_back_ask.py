@@ -18,7 +18,7 @@ import httpx
 from fastapi.testclient import TestClient
 from test_context_memory import BIG, GB, SMALL, MacLMStudio, _ask, _serve
 
-from controller_inbox import local_llm, model_fit, web
+from controller_inbox import answers, local_llm, model_fit, web
 
 PAGE = {"X-CloseDesk": "1"}
 QUESTION = "What is the total in this budget?"
@@ -76,7 +76,7 @@ def test_an_answer_cut_off_by_memory_offers_the_reload_too(store, settings, mail
 
 
 def test_the_offer_is_saved_with_the_conversation():
-    log = web._AnswerLog()
+    log = answers.AnswerLog()
     log.take({"type": "step_back", "model": BIG, "loaded": 16384, "size": 8192, "text": OFFER_TEXT, "question": "q", "email_id": "7"})
     assert log.data["step_back"] == {"model": BIG, "loaded": 16384, "size": 8192, "text": OFFER_TEXT, "question": "q", "email_id": "7"}
 

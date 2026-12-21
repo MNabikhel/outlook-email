@@ -15,7 +15,7 @@ from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone, tzinfo
 
 from controller_inbox import documents
-from controller_inbox.actions import BANK_CHANGE_HELD, HELD_FOR, VERIFY_TITLE, held_words, received_day
+from controller_inbox.actions import BANK_CHANGE_HELD, CARRIED_SUMMARY, HANDING_ON_RE, HELD_FOR, VERIFY_TITLE, held_words, received_day
 from controller_inbox.classify import QUOTE_START_RE
 from controller_inbox.clock import day_words
 from controller_inbox.fraud import attachments_locked
@@ -98,9 +98,16 @@ def script_folder(category: DocumentType, importance: Importance, flags: list[st
     return "informational"
 
 
-def script_summary(email: EmailRecord) -> str:
+def script_summary(email: EmailRecord, said: str | None = None) -> str:
+    """One line on the email. ``said``: what its sender wrote, where that is known better than from the text itself (an
+    email that passes on a held one)."""
     if "fraud_risk" in email.flags or email.category == DocumentType.PAYMENT_INSTRUCTION_CHANGE:
         return held_words(email.flags).summary
+    if "carries_held_mail" in email.flags:
+        if any(item.source == "caution_rule" and item.status != ActionStatus.DONE for item in email.actions):
+            return CARRIED_SUMMARY
+        lead = lead_sentence(email.body_text if said is None else said)
+        return f"{lead} (Passes on an email held as possible payment fraud.)".strip()
     if "bank_change_caution" in email.flags:
         return "Bank details may have changed. Confirm by phone with a number you already have before any payment."
     label = DOCUMENT_LABELS.get(email.category, email.category.value)
@@ -172,9 +179,9 @@ def lead_sentence(body: str, limit: int = 160) -> str:
     return flat[:1].upper() + flat[1:]
 
 
-def assign_script_draft(email: EmailRecord) -> EmailRecord:
+def assign_script_draft(email: EmailRecord, said: str | None = None) -> EmailRecord:
     email.folder = script_folder(email.category, email.importance, email.flags)
-    email.summary = script_summary(email)
+    email.summary = script_summary(email, said)
     if "user_trained" in email.flags:
         email.model_status = "corrected"
     else:
@@ -331,6 +338,15 @@ def overlay_reading(
                 f"Removed {len(dropped)} task(s): on a held email the only task is “{held_words(email.flags).title}”."
             )
         email.actions = verify[:1] or [_verify_action(email, today, now)]
+    elif "carries_held_mail" in email.flags:
+        # Entering or paying it waits for the held email's check, whatever its sender asks and the model repeats.
+        waiting = [item for item in email.actions if item.status == ActionStatus.OPEN and item.source not in SAFEGUARD_SOURCES
+                   and HANDING_ON_RE.search(item.title)]
+        if waiting:
+            guard_notes.append(f"Left out {len(waiting)} task(s) to enter or pay: this passes on an email held as possible payment fraud.")
+            email.actions = [item for item in email.actions if item not in waiting]
+        if script_line and any(item.source in SAFEGUARD_SOURCES and item.status == ActionStatus.OPEN for item in email.actions):
+            email.summary = script_line
     elif email.folder != "important":
         soon = (today + timedelta(days=7)).isoformat()
         pressing = [

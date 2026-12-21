@@ -490,7 +490,8 @@ def refresh(store, settings, *, email_ids: list[str] | None = None, force: bool 
             if current and current["status"] == "confirmed":
                 continue
             email = emails.get(email_id)
-            if email is None or not is_ap_invoice(email) or attachments_locked(email):
+            # One that passes on a held invoice has nothing to code until that is checked.
+            if email is None or not is_ap_invoice(email) or attachments_locked(email) or "carries_held_mail" in email.flags:
                 if current:
                     store.delete_cost_coding(email_id)
                     codings.pop(email_id, None)

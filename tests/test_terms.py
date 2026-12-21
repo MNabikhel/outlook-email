@@ -22,7 +22,7 @@ from controller_inbox.documents import STOP_WORDS, search_parts, singular, terms
         ("O'Brien Supply", ["o'brien", "supply"]),
         ("ap@vendor.com sent INV-2024-0457", ["ap@vendor.com", "sent", "inv-2024-0457"]),
         ("F-150 at 12.5% for AT&T", ["f-150", "12.5%", "at&t"]),
-        ("$4,210.00 owed", ["4", "210.00", "owed"]),
+        ("$4,210.00 owed", ["4,210.00", "owed"]),
         ("Is it 7 or 42?", ["7", "42"]),
         ("invoice invoices INVOICE", ["invoice"]),
         ("", []),

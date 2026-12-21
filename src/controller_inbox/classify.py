@@ -45,8 +45,19 @@ class Rule:
     loose_needs: re.Pattern[str] | None = None
 
 
+# Where a quoted email begins, as mail programs mark it. "Von:", "De :" and the like count only with a line for the
+# sent date or the subject close below; "On ... wrote:" may be long and broken over lines, with a day or a time in it.
+_SENT_OR_SUBJECT = (
+    r"(?:sent|gesendet|envoy[ée]|enviad[oa](?:\s+el|\s+em)?|inviato|verzonden|sendt|skickat|date|datum|data|fecha|"
+    r"subject|betreff|objet|asunto|oggetto|onderwerp|assunto|emne|[äa]mne)"
+)
 QUOTE_START_RE = re.compile(
-    r"^\s*(?:-{2,}\s*(?:original|forwarded)\s+message|_{5,}\s*$|from:\s|sent:\s|on .{6,120} wrote:|>|begin forwarded message)",
+    r"^[^\S\n]*(?:-{2,}\s*(?:original|forwarded)\s+message|_{5,}[^\S\n]*$|\*?(?:from|sent):\*?\s|on .{6,120} wrote:|>|begin forwarded message|"
+    r"\*?(?:von|de|da|van|fra|fr[åa]n)\s?:\*?\s[^\n]{1,200}\n(?:[^\n]{0,300}\n){0,3}?[ \t]*\*?" + _SENT_OR_SUBJECT + r"\s?:|"
+    r"on\s(?=[^\n]{0,60}\d)[^\n]{0,250}(?:\n[^\n]{1,250}){0,2}?\bwrote:[ \t]*$|"
+    r"\d{1,4}[/.-]\d{1,2}[/.-]\d{1,4}\b[^\n]{0,200}?\b(?:wrote|schrieb|a\s+[ée]crit)\b[^\n]{0,200}?:[ \t]*$|"
+    r"(?:am|le|el|il|op|em)\s(?=[^\n]{0,60}\d)[^\n]{0,250}(?:\n[^\n]{1,250}){0,2}?\b(?:schrieb|a\s+[ée]crit|escribi[óo]|ha\s+scritto|schreef|escreveu)\b"
+    r"[^\n]{0,200}?:[ \t]*$)",
     re.I | re.M,
 )
 

@@ -679,3 +679,17 @@ def test_the_total_and_the_spreadsheet_stay_in_a_narrow_window(site, page, loade
             "(box) => [...document.querySelectorAll(box + ' b')].filter((b) => b.getClientRects().length && (b.offsetHeight > 30 || b.scrollWidth > b.closest('.bill-week').clientWidth)).map((b) => b.textContent)", box
         )
         assert broken == [], f"a total on two lines, or out of its box, at {width}px"
+
+
+@pytest.mark.browser
+def test_a_day_in_another_year_stays_in_its_column_on_the_classic_page(site, page, loaded, settings):
+    ahead = date(datetime.now(timezone.utc).year + 1, 9, 22)
+    _bill(loaded, settings, "FAR-1", f"Amount due: $10.00\nDue date: {ahead:%B} {ahead.day}, {ahead.year}", days=(NOW - datetime.now(timezone.utc)).days)
+    for width in (1000, 1366):
+        page.set_viewport_size({"width": width, "height": 900})
+        page.goto(f"{site}/bills")
+        row = page.locator("table.bills tr:has-text('FAR-1')")
+        cells = row.evaluate("(row) => [...row.cells].map((cell) => [cell.scrollWidth - cell.clientWidth, cell.textContent.trim().slice(0, 20)])")
+        assert [text for over, text in cells if over > 0] == [], f"runs into the next column at {width}px"
+    done, off = row.locator("button:has-text('Done')").bounding_box(), row.locator("button:has-text('Not a bill')").bounding_box()
+    assert done["y"] == off["y"], "side by side where there is room"
