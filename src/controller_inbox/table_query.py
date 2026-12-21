@@ -198,6 +198,7 @@ class Sheet:
     across: str = ""  # its columns that were laid out (the first ... the last)
     caution: str = ""  # its printed totals that don't match its rows as read
     left_out: int = 0  # rows of the sheet past the last one read: the table is not the whole sheet
+    cut: bool = False  # the reading of a very long file stopped in it: how many rows follow isn't known
 
 
 @dataclass
@@ -348,7 +349,7 @@ class Tables:
             caution = "; ".join(
                 part for part in (caution, f"its formulas were saved without their results, so {', '.join(unworked)} holds no figures") if part
             )
-        self._register(Sheet(name, title, _notes(lines), columns, len(values), caution=caution, left_out=table.left_out))
+        self._register(Sheet(name, title, _notes(lines), columns, len(values), caution=caution, left_out=table.left_out, cut=table.cut))
         family = _family(columns)
         if family:
             self._load_cells(self.sheets[-1], family, values, _over(headings, columns, family))
@@ -392,7 +393,7 @@ class Tables:
         if over:
             for index in family:
                 columns[index].under = over
-        self._register(Sheet(name, sheet.title, "", cells_columns, len(rows), of=sheet.name, across=across, left_out=sheet.left_out))
+        self._register(Sheet(name, sheet.title, "", cells_columns, len(rows), of=sheet.name, across=across, left_out=sheet.left_out, cut=sheet.cut))
 
     def _register(self, sheet: Sheet) -> None:
         self.sheets.append(sheet)
@@ -444,7 +445,7 @@ class Tables:
             comma = "," if index < len(sheet.columns) - 1 else ""
             lines.append(f"  {column.name} {_sql_type(column.kind)}{comma}  -- {_describe(column, names)}")
         notes = [f"caution: {sheet.caution}, so its figures may be misread"] if sheet.caution else []
-        notes += [f"note: it {_partial(sheet)}"] if sheet.left_out and not sheet.of else []
+        notes += [f"note: it {_partial(sheet)}"] if (sheet.left_out or sheet.cut) and not sheet.of else []
         notes += [f"note: {sheet.note}"] if sheet.note else []
         lines.append(");" + (f"  -- {'; '.join(notes)}" if notes else ""))
         return "\n".join(lines)
@@ -502,7 +503,7 @@ class Tables:
         for sheet in self.sheets:
             if sheet.name in used and sheet.caution:
                 lines.append(f"Caution: {sheet.caution} ({sheet.title}); its figures may be misread, so say so if you use them.")
-            if sheet.name in used and sheet.left_out and not sheet.of:
+            if sheet.name in used and (sheet.left_out or sheet.cut) and not sheet.of:
                 lines.append(f"Caution: {sheet.name} {_partial(sheet)}; say so if you use them.")
         lines.append(f"Result ({len(found.rows)} row{'s' if len(found.rows) != 1 else ''}{', more not shown' if found.more else ''}):")
         for row in found.rows:
@@ -771,7 +772,12 @@ _codes = table_lookup.codes
 
 
 def _partial(sheet: Sheet) -> str:
-    """What a table of a sheet too long to read whole leaves out."""
+    """What a table of a sheet or a file too long to read whole leaves out."""
+    if not sheet.left_out:
+        return (
+            "holds only the first rows of its table: the file is very long and reading it stopped there, "
+            "so a total or count over it is not the whole table"
+        )
     return (
         f"holds only the first rows of its sheet: the file has {sheet.left_out} more rows that were not read, "
         "so a total or count over it is not the whole sheet"

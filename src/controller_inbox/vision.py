@@ -1631,7 +1631,8 @@ def original_bytes(settings: Settings, email: EmailRecord, att: AttachmentRecord
 
     path = agent.original_file(settings, email, att)
     if path is None:
-        return None
+        data = agent.original_data(settings, email, att)  # inside a zip kept for the email
+        return data if data is not None and same_file(att, data) else None
     try:
         data = path.read_bytes()
     except OSError:

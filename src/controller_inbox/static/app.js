@@ -163,6 +163,7 @@
       const html = await response.text();
       if (openId !== id) return;
       drawerBody.innerHTML = html;
+      bringBackReplies(drawerBody);
       drawerBody.scrollTop = 0;
       $(".drawer-close", drawer).focus({ preventScroll: true });
     } catch (error) {
@@ -251,35 +252,123 @@
   });
   document.addEventListener("submit", keepPlace);
 
+  /* A reply being written is kept in the tab's own storage until the tab is closed, so reading another email, marking
+     this one done or loading the page again loses nothing. The workspace keeps its replies in the same place
+     (ui/kept.js), under the same names. */
+  const KEPT_KEY = "closedesk-kept";
+  // A mail link longer than this doesn't open in every mail app (assistant.draft_reply cuts at the same length).
+  const MAIL_CHARS = 1500;
+
+  function keptNotes() {
+    try {
+      return new Map(JSON.parse(sessionStorage.getItem(KEPT_KEY) || "[]"));
+    } catch (error) {
+      return new Map();
+    }
+  }
+
+  // Held as possible fraud, an email's reply is the advice for such mail, kept apart from one written before.
+  const replyKey = (box) => `${box.dataset.held ? "held-reply" : "reply"}:${box.dataset.draftFor}`;
+
+  /** The mail app gets the words in the box, not the first draft's. */
+  function linkReply(box) {
+    const words = [...$(".draft-text", box).value].slice(0, MAIL_CHARS).join("").replace(/\r?\n/g, "\r\n");
+    const mailto = $(".draft-mailto", box);
+    mailto.hidden = !box.dataset.mail || Boolean(box.dataset.held);
+    if (box.dataset.mail) mailto.href = `${box.dataset.mail}&body=${encodeURIComponent(words)}`;
+  }
+
+  function keepReply(box) {
+    linkReply(box);
+    const notes = keptNotes();
+    notes.set(replyKey(box), {
+      text: $(".draft-text", box).value,
+      ask: $(".draft-ask", box).value,
+      note: $(".draft-note", box).textContent,
+      mail: box.dataset.mail || "",
+      safety: box.classList.contains("safety"),
+    });
+    try {
+      sessionStorage.setItem(KEPT_KEY, JSON.stringify([...notes]));
+    } catch (error) {
+      /* no storage: it lasts as long as the page */
+    }
+  }
+
+  function fillReply(box, reply) {
+    $(".draft-text", box).value = reply.text;
+    $(".draft-ask", box).value = reply.ask || "";
+    $(".draft-note", box).textContent = reply.note || "";
+    box.dataset.mail = /^mailto:/i.test(reply.mail || "") ? reply.mail : "";
+    box.classList.toggle("safety", Boolean(reply.safety));
+    linkReply(box);
+  }
+
+  /** The replies left on the emails now on the page, back as they were. */
+  function bringBackReplies(root = document) {
+    const notes = keptNotes();
+    $$(".draft-box[data-draft-for]", root).forEach((box) => {
+      const reply = notes.get(replyKey(box));
+      if (!reply || !(reply.text || "").trim()) return;
+      fillReply(box, reply);
+      box.hidden = false;
+    });
+  }
+  bringBackReplies();
+
+  document.addEventListener("input", (event) => {
+    const box = event.target.closest(".draft-box[data-draft-for]");
+    if (box) keepReply(box);
+  });
+  document.addEventListener("click", (event) => {
+    const box = event.target.closest(".draft-mailto") && event.target.closest(".draft-box");
+    if (box && [...$(".draft-text", box).value].length > MAIL_CHARS)
+      toast("A mail app gets only the first 1,500 characters of a reply this long. Use Copy for all of it.", 9000);
+  });
+
   async function draftReply(id, button) {
     const scope = button.closest(".preview, .detail") || document;
     const box = $(`.draft-box[data-draft-for="${CSS.escape(id)}"]`, scope);
     if (!box) return;
     const text = $(".draft-text", box);
     const note = $(".draft-note", box);
-    const ask = $(".draft-ask", box);
+    const back = $("[data-action='undo-draft']", box);
     box.hidden = false;
-    text.value = "";
+    // A reply is there already: back to it, as it was left. Redo asks for another.
+    if (text.value.trim() && !box.contains(button)) return text.focus({ preventScroll: true });
+    const before = { text: text.value, note: note.textContent, mail: box.dataset.mail, safety: box.classList.contains("safety") };
+    // What is there stays until the new draft has come, and can't be typed over by it meanwhile.
+    text.readOnly = true;
     text.placeholder = "Writing a draft…";
-    note.textContent = "";
+    note.textContent = before.text ? "Writing a new draft…" : "";
     $$("button[data-action='draft']", scope).forEach((b) => (b.disabled = true));
     try {
       const response = await fetch(`/inbox/${encodeURIComponent(id)}/draft`, {
         method: "POST",
         headers: JSON_HEADERS,
-        body: JSON.stringify({ instructions: ask.value }),
+        body: JSON.stringify({ instructions: $(".draft-ask", box).value }),
       });
       if (!response.ok) throw new Error(`the server said ${response.status}`);
       const data = await response.json();
-      text.value = data.text || "";
-      note.textContent = data.mode === "model" ? "Written by your local model. Check it before sending." : data.note || "";
-      const mailto = $(".draft-mailto", box);
-      mailto.hidden = !data.mailto;
-      if (data.mailto) mailto.href = data.mailto;
-      box.classList.toggle("safety", data.mode === "safety");
+      fillReply(box, {
+        text: data.text || before.text,
+        ask: $(".draft-ask", box).value,
+        note: data.mode === "model" ? "Written by your local model. Check it before sending." : data.note || "",
+        mail: (data.mailto || "").split("&body=")[0],
+        safety: data.mode === "safety",
+      });
+      keepReply(box);
+      back.hidden = !before.text.trim() || before.text === text.value;
+      back.onclick = () => {
+        fillReply(box, { ...before, ask: $(".draft-ask", box).value });
+        keepReply(box);
+        back.hidden = true;
+        text.focus({ preventScroll: true });
+      };
     } catch (error) {
       note.textContent = "Couldn't write a draft: " + error.message;
     } finally {
+      text.readOnly = false;
       text.placeholder = "";
       $$("button[data-action='draft']", scope).forEach((b) => (b.disabled = false));
     }

@@ -12,7 +12,7 @@ from controller_inbox.actions import extract_actions, keep_task_status, received
 from controller_inbox.classify import Classification, classify_document, classify_email, is_data_file, own_words
 from controller_inbox.clock import aware_utc, parse_stamp
 from controller_inbox.config import Settings
-from controller_inbox.documents import MAX_TEXT
+from controller_inbox.documents import MAX_TEXT, cap
 from controller_inbox.extract import (
     ATTACHMENT_MENTION_RE,
     explode_archives,
@@ -54,7 +54,7 @@ class Mailbox(Protocol):
 
 def attachment_text(filename: str, content_type: str, data: bytes) -> str:
     """An attachment's text as stored: account and card numbers masked, capped in length."""
-    return redact_financial_secrets(extract_text_from_bytes(filename, content_type, data))[:MAX_TEXT]
+    return cap(redact_financial_secrets(extract_text_from_bytes(filename, content_type, data)))
 
 
 def process_message(
@@ -118,7 +118,7 @@ def process_message(
     )
     for att in kept:
         att_records.append(att)
-        att_classifications.append(_classify_file(raw, att.filename, att.content_type, att.extracted_text))
+        att_classifications.append(_classify_file(raw, att.filename, att.content_type, att.extracted_text, att.size_bytes))
     for raw_att in attachments_raw:
         record, classified = _file_record(raw, raw_att, anchor)
         _read_as_taught(store, raw.sender_email, record, anchor)
@@ -332,7 +332,7 @@ def _vendor_hint(raw: RawMessage) -> str:
 def _file_record(raw: RawMessage, raw_att, anchor) -> tuple[AttachmentRecord, Classification]:
     """One attachment read, classified and its fields pulled, as stored."""
     unmasked = extract_text_from_bytes(raw_att.filename, raw_att.content_type, raw_att.content)
-    text = redact_financial_secrets(unmasked)[:MAX_TEXT]
+    text = cap(redact_financial_secrets(unmasked))
     fields = extract_fields(f"{raw_att.filename}\n{text}", as_of=anchor, extra_vendor=_vendor_hint(raw))
     # The masked text holds no bank number to read, so a bank letter's account is read before masking. Only its
     # last four are kept; every other field comes from the masked text, so no whole number is stored.
@@ -342,7 +342,7 @@ def _file_record(raw: RawMessage, raw_att, anchor) -> tuple[AttachmentRecord, Cl
         account_last4=bank.account_last4,
         mentions_routing_or_account=fields.mentions_routing_or_account or bank.mentions_routing_or_account,
     )
-    classified = _classify_file(raw, raw_att.filename, raw_att.content_type, text)
+    classified = _classify_file(raw, raw_att.filename, raw_att.content_type, text, raw_att.size_bytes or len(raw_att.content))
     record = AttachmentRecord(
         id=f"{raw.id}:{raw_att.id}",
         email_id=raw.id,
@@ -389,7 +389,7 @@ def merged_files(fields: ExtractedFields, files: list[tuple[AttachmentRecord, Do
     return fields
 
 
-def _classify_file(raw: RawMessage, filename: str, content_type: str, text: str) -> Classification:
+def _classify_file(raw: RawMessage, filename: str, content_type: str, text: str, size: int) -> Classification:
     return classify_document(
         subject=raw.subject,
         body=raw.body_text,
@@ -398,6 +398,7 @@ def _classify_file(raw: RawMessage, filename: str, content_type: str, text: str)
         extracted_text=text,
         content_type=content_type,
         has_text=bool(text.strip()),
+        empty=not size,
         payment_rule=False,
     )
 
@@ -857,6 +858,7 @@ def rescore_stored(
             extracted_text=att.extracted_text,
             content_type=att.content_type,
             has_text=bool((att.extracted_text or "").strip()),
+            empty=not att.size_bytes,
             payment_rule=False,
         )
         for att in email.attachments

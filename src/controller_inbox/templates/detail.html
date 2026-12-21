@@ -119,7 +119,7 @@
         {% if card.locked %}
         <p class="muted small">{{ 'Text not shown while the email is held.' if locked else 'From an email held as possible payment fraud: not shown, downloaded or read by Ask CloseDesk until that email is marked safe.' }}</p>
         {% else %}
-        <pre class="clip">{{ att.extracted_text[:320] if card.chars else 'No readable text (a scan or a picture).' }}</pre>
+        <pre class="clip">{{ att.extracted_text[:320] if card.chars else card.no_text }}</pre>
         {% endif %}
         <div class="file-actions">
           {% if card.chars and not card.locked %}<a class="ghost" href="/inbox/{{ email.id }}/files/{{ card.n }}">Read text</a>{% endif %}

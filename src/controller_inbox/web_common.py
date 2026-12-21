@@ -9,6 +9,7 @@ from pathlib import Path
 from fastapi import HTTPException, Request
 
 from controller_inbox import agent, chats, fraud
+from controller_inbox.extract import extraction_failed
 
 NOTICES = {
     "sample-blocked": "The sample mailbox was not loaded: it would erase your own mail. "
@@ -123,6 +124,25 @@ async def json_body(request: Request) -> dict:
 def nearest_step(tokens: int) -> int:
     """The context-size step (``agent.CONTEXT_STEPS``) closest to ``tokens``, as Setup's slider shows it."""
     return min(range(len(agent.CONTEXT_STEPS)), key=lambda i: abs(agent.CONTEXT_STEPS[i] - tokens))
+
+
+UNREADABLE = "This file couldn't be read: it looks damaged or cut short. Download it to check, or ask the sender for it again."
+EMPTY = "This file is empty (0 bytes). Ask the sender to send it again."
+
+
+def why_unreadable(att) -> str:
+    """Why nothing of a file can be shown (it is empty, or damaged), or ""."""
+    if not att.size_bytes and not (att.extracted_text or "").strip():
+        return EMPTY
+    return UNREADABLE if extraction_failed(att.extracted_text) else ""
+
+
+def no_text_said(att) -> str:
+    """What the pages say in place of the text of a file that has none."""
+    if why := why_unreadable(att):
+        return why
+    pictured = agent.file_kind(att).lower() in {"pdf", "picture", "heic", "heif", "webp"}
+    return "No readable text (a scan or a picture)." if pictured else "No readable text."
 
 
 def attachment_or_404(store, email_id: str, n: int, *, allow_locked: bool = False, allow_chat: bool = True, missing: str = "Message not found"):

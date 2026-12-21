@@ -17,6 +17,7 @@ import hashlib
 import json
 import logging
 import platform
+import re
 import threading
 import time
 from contextlib import contextmanager
@@ -32,7 +33,6 @@ from controller_inbox import (
     agent, appearance, backups, bills, calendar_events, cost_codes, documents, fixes, fraud, later, link_judge, links, local_llm, model_choice, model_fit, model_roles, ocr, outlook_desktop, outlook_sync, page_details, page_view,
     semantic, services, shortcut, table_lookup, updates, version, vision,
 )
-from controller_inbox.extract import extraction_failed
 from controller_inbox.local_llm import check_model
 from controller_inbox.models import DOCUMENT_LABELS, FOLDER_LABELS, IMPORTANCE_LABELS, ActionStatus, EmailRecord
 from controller_inbox.profile import active_profile, set_profile
@@ -40,7 +40,7 @@ from controller_inbox.clock import effective_timezone, format_when, offset_label
 from controller_inbox.config import PROFILES
 from controller_inbox.services import Invalid, Missing
 from controller_inbox.web_common import (
-    DOWNLOADABLE, NOTICES, attachment_or_404, json_body, nearest_step, original_downloads, require_page, same_origin,
+    DOWNLOADABLE, EMPTY, NOTICES, attachment_or_404, json_body, nearest_step, original_downloads, require_page, same_origin, why_unreadable,
 )
 from controller_inbox import sheet_preview, teach  # noqa: E402 - the Preview tab and teaching a field
 from controller_inbox.store import QUICK_FILTERS  # noqa: E402
@@ -65,7 +65,6 @@ OUTLOOK_TICK_SECONDS = 30
 MAX_TABLES = 40
 MAX_TABLE_ROWS = 1500
 CLIP_CHARS = 280
-UNREADABLE = "This file couldn't be read: it looks damaged or cut short. Download it to check, or ask the sender for it again."
 # When CloseDesk last ran overnight, read the drop folder and synced Outlook, as Setup shows them.
 RUN_STATES = {"last_run": "last_overnight_at", "last_folder": "last_folder_ingest", "last_sync": "last_sync_at"}
 STAGES = {
@@ -222,6 +221,9 @@ def table_json(table: table_lookup.Table, number: int) -> dict[str, Any]:
         "kinds": [table.kinds.get(label, "text") for label in labels],
         "rows": rows,
         "truncated": max(0, len(table.rows) - MAX_TABLE_ROWS),
+        # A sheet or file too long to read to its end: how many of its rows were not read (0 when that isn't known).
+        "partial": bool(table.missing),
+        "unread": table.left_out,
         "check": {"matched": verdict.matched, "mismatched": verdict.mismatched, "checked": verdict.checked},
     }
 
@@ -495,14 +497,15 @@ def register_workspace(
             att = card["att"]
             suffix = Path(att.filename).suffix.lower()
             # A damaged file has no text and no pages to show; it can still be downloaded to check it.
-            broken = extraction_failed(att.extracted_text)
+            unreadable = why_unreadable(att)
+            broken = bool(unreadable)
+            kept = not card["locked"] and agent.has_original(settings, email, att)
             item = {
                 "n": card["n"],
                 "name": att.filename,
                 "kind": card["kind"],
                 "size": _size(att.size_bytes),
-                "type_label": DOCUMENT_LABELS.get(att.document_type, att.document_type.value),
-                "confidence": round((att.document_confidence or 0) * 100),
+                **file_type(att),
                 # A held email's file: on it, or passed on by this one, whose other files are shown as usual.
                 "locked": card["locked"],
                 "invoice": att.extracted_fields.primary_invoice or "",
@@ -515,12 +518,13 @@ def register_workspace(
             if not card["locked"]:
                 text = att.extracted_text or ""
                 item.update(
-                    clip=UNREADABLE if broken else text[:CLIP_CHARS],
+                    clip=unreadable or text[:CLIP_CHARS],
                     tables=len(table_lookup.tables_in(text)) if text.strip() and not broken else 0,
                     download=bool(card["downloadable"]),
-                    view=suffix in agent.VIEWABLE and agent.original_file(settings, email, att) is not None,
-                    preview=not broken and vision.readable_file(att.filename) and vision.can_render() and agent.original_file(settings, email, att) is not None,
-                    show="" if broken else show_as(att, agent.original_file(settings, email, att)),
+                    view=suffix in agent.VIEWABLE and kept and unreadable != EMPTY,
+                    preview=not broken and vision.readable_file(att.filename) and vision.can_render() and kept,
+                    show=show_as(att) if kept and not broken else "",
+                    zip=came_in(att),
                 )
             files.append(item)
         coding = store.cost_coding(email.id)
@@ -671,13 +675,14 @@ def register_workspace(
     def mail_file(email_id: str, n: int):
         email, att = file_of(email_id, n)
         text = att.extracted_text or ""
-        broken = extraction_failed(text)
+        unreadable = why_unreadable(att)
+        broken = bool(unreadable)
         if broken:
             text = ""
         found = table_lookup.tables_in(text) if text.strip() else []
         suffix = Path(att.filename).suffix.lower()
-        original = agent.original_file(settings, email, att)
-        show = "" if broken else show_as(att, original)
+        kept = agent.has_original(settings, email, att)
+        show = show_as(att) if kept and not broken else ""
         return {
             "email": {"id": email.id, "subject": email.subject, "sender": email.sender_name or email.sender_email},
             "file": {
@@ -685,18 +690,18 @@ def register_workspace(
                 "name": att.filename,
                 "kind": agent.file_kind(att),
                 "size": _size(att.size_bytes),
-                "type_label": DOCUMENT_LABELS.get(att.document_type, att.document_type.value),
+                "type_label": file_type(att)["type_label"],
                 "search": semantic.file_states(store, settings, email).get(att.id, "no_text"),
-                "view": suffix in agent.VIEWABLE and original is not None,
-                "download": suffix in DOWNLOADABLE and original is not None,
+                "view": suffix in agent.VIEWABLE and kept and unreadable != EMPTY,
+                "download": suffix in DOWNLOADABLE and kept,
                 # Its pages can be shown as pictures, with where each piece of text was read (the Page tab).
-                "preview": not broken and vision.readable_file(att.filename) and original is not None and vision.can_render(),
+                "preview": not broken and vision.readable_file(att.filename) and kept and vision.can_render(),
                 # How the Preview tab shows the file as it came: "pdf", "image", "pages", "sheet", "doc" or "".
                 # A file that couldn't be read has none.
                 "show": show,
                 # How many pages the Preview tab draws a TIFF or HEIC as, counted without reading any of them.
                 "pages": page_count(email, att) if show == "pages" else 0,
-                "unreadable": UNREADABLE if broken else "",
+                "unreadable": unreadable,
             },
             "parts": [{"label": part.label, "text": part.text} for part in documents.split_parts(text)] if text.strip() else [],
             "tables": [table_json(table, number) for number, table in enumerate(found[:MAX_TABLES], start=1)],
@@ -714,14 +719,23 @@ def register_workspace(
         except Exception:
             return 0
 
-    def show_as(att, original: Path | None) -> str:
+    def file_type(att) -> dict[str, Any]:
+        """What kind of document a file is, and how sure that is; an empty file is none."""
+        if why_unreadable(att) == EMPTY:
+            return {"type_label": "Empty file", "confidence": 0}
+        return {"type_label": DOCUMENT_LABELS.get(att.document_type, att.document_type.value), "confidence": round((att.document_confidence or 0) * 100)}
+
+    def came_in(att) -> str:
+        """The zip a file was taken out of ("pack.zip"; its id starts with it), or ""."""
+        found = re.match(r"(?i)(.+?\.zip):", att.id.removeprefix(f"{att.email_id}:"))
+        return found.group(1) if found else ""
+
+    def show_as(att) -> str:
         """How the Preview tab shows a file as it came: the browser's own PDF viewer ("pdf"), the picture itself
         ("image"), its pages drawn as pictures ("pages": a TIFF or HEIC the browser can't show), a workbook or CSV as
         a grid ("sheet"), a Word document's text and tables ("doc"), a PowerPoint deck slide by slide ("slides"), a text,
         RTF, web page or calendar file as its text ("text"), a zip kept whole as its list of files ("zip"); "" when it
         has no preview."""
-        if original is None:
-            return ""
         suffix = Path(att.filename).suffix.lower()
         if suffix == ".pdf":
             return "pdf"
@@ -738,11 +752,11 @@ def register_workspace(
         email, att = file_of(email_id, n)
         if not sheet_preview.kind(att.filename):
             raise HTTPException(status_code=404, detail="Only a workbook, a CSV or a Word document is shown this way.")
-        original = agent.original_file(settings, email, att)
+        original = agent.original_data(settings, email, att)
         if original is None:
             raise HTTPException(status_code=404, detail="The original file wasn't kept for this email.")
         try:
-            return sheet_preview.preview(original.read_bytes(), att.filename, rows=rows, cols=cols)
+            return sheet_preview.preview(original, att.filename, rows=rows, cols=cols)
         except Exception as exc:
             log.warning("Couldn't preview %s", att.filename, exc_info=True)
             raise HTTPException(status_code=422, detail=f"This file couldn't be shown ({type(exc).__name__}). Its Text tab has what was read from it.") from None
@@ -818,6 +832,7 @@ def register_workspace(
             on_page = page_details.page_tables(boxes, found["source"], att.extracted_text or "", p, model_text, seen)
             on_page = fixes.tables(boxes, on_page, own, learnt)
             details = page_details.key_details(boxes, found["source"], model_text, extracted)
+            details = page_details.with_taught(details, boxes, [fix for fix in own if fix["kind"] == "field"])
         except Exception:
             # Tables and details only help to read the page; the page and its boxes still show without them.
             log.exception("Couldn't find the tables and key details on page %s of %s", p, att.filename)

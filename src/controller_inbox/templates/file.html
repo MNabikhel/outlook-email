@@ -62,7 +62,7 @@
   {% endif %}
   {% if locked %}
   {% elif not parts %}
-  <section class="panel"><p class="muted">No readable text in this file. It is probably a scan or a picture; open it from Outlook.</p></section>
+  <section class="panel"><p class="muted">{{ no_text }}{% if viewable %} Open the original to see it.{% endif %}</p></section>
   {% else %}
   {% if q %}
   <p class="notice">{% if matches %}{{ matches | length }} section{{ '' if matches | length == 1 else 's' }} mention “{{ q }}” (highlighted).{% else %}No section mentions “{{ q }}”.{% endif %}</p>

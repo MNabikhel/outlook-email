@@ -17,7 +17,7 @@ from email.utils import formataddr, format_datetime
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from pathlib import Path
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 
 import anyio
 from jinja2 import pass_context
@@ -74,6 +74,7 @@ from controller_inbox.web_common import (
     host_name,
     json_body,
     nearest_step,
+    no_text_said,
     original_downloads,
     require_page,
     same_origin,
@@ -675,9 +676,10 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
                     "kind": agent.file_kind(att),
                     "sections": len(documents.split_parts(text)) if text.strip() else 0,
                     "chars": len(text),
-                    "downloadable": suffix in DOWNLOADABLE and agent.original_file(settings, email, att) is not None,
+                    "downloadable": suffix in DOWNLOADABLE and agent.has_original(settings, email, att),
                     "blocked_type": suffix not in DOWNLOADABLE,
                     "search": states.get(att.id, "no_text"),
+                    "no_text": no_text_said(att),
                     # A held email's file, on it or passed on by this one: named, not shown, opened or downloaded.
                     "locked": att.id in locked,
                 }
@@ -706,6 +708,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             att=att,
             n=n,
             kind=agent.file_kind(att),
+            no_text=no_text_said(att),
             parts=parts,
             matches=matches,
             q=query,
@@ -713,8 +716,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             marked=marked,
             locked=locked,
             locked_copy=locked and not fraud.attachments_locked(email),
-            downloadable=Path(att.filename).suffix.lower() in DOWNLOADABLE and agent.original_file(settings, email, att) is not None,
-            viewable=Path(att.filename).suffix.lower() in agent.VIEWABLE and agent.original_file(settings, email, att) is not None,
+            downloadable=Path(att.filename).suffix.lower() in DOWNLOADABLE and agent.has_original(settings, email, att),
+            viewable=Path(att.filename).suffix.lower() in agent.VIEWABLE and agent.has_original(settings, email, att),
             search="" if email.source == "chat" else semantic.file_states(store, settings, email).get(att.id, "no_text"),
             readings=[] if locked else vision.side_by_side(store.page_readings(att.id, att.sha256)),
             vision_offer=vision.offer(store, settings, email, att) if vision.readable_file(att.filename) and not locked else None,
@@ -732,26 +735,34 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             notice = "index-failed" if semantic.index_mail(store, settings, emails=[email]) < 0 else "indexed"
         return RedirectResponse(f"/inbox/{email_id}?notice={notice}#files", status_code=303)
 
-    def original_or_refuse(email, att, allowed) -> Path:
+    def original_or_refuse(email, att, allowed) -> Path | bytes:
+        """The file as it arrived: where it is kept, or its bytes when it is kept inside a zip."""
         if why := fraud.why_file_locked(store, email, att):
             raise HTTPException(status_code=403, detail=why)
         if Path(att.filename).suffix.lower() not in allowed:
             raise HTTPException(status_code=403, detail="This kind of file only opens from Outlook.")
-        path = agent.original_file(settings, email, att)
-        if path is None:
+        found = agent.original_file(settings, email, att) or agent.original_data(settings, email, att)
+        if found is None:
             raise HTTPException(status_code=404, detail="The original file wasn't kept for this email.")
-        return path
+        return found
+
+    def send_original(found: Path | bytes, name: str, *, media_type: str, how: str, headers: dict[str, str]) -> Response:
+        if isinstance(found, Path):
+            return FileResponse(found, media_type=media_type, content_disposition_type=how, filename=name, headers=headers)
+        # The name as FileResponse writes it: any name as it is, one with letters past ASCII in UTF-8.
+        plain = quote(name)
+        said = f'filename="{name}"' if plain == name else f"filename*=utf-8''{plain}"
+        return Response(found, media_type=media_type, headers={**headers, "Content-Disposition": f"{how}; {said}"})
 
     @app.get("/inbox/{email_id}/files/{n}/view")
     def file_view(email_id: str, n: int):
         """The original PDF or picture shown in the browser; a citation adds #page=N to open at the page."""
         email, att = email_file(email_id, n)
-        path = original_or_refuse(email, att, agent.VIEWABLE)
-        return FileResponse(
-            path,
+        return send_original(
+            original_or_refuse(email, att, agent.VIEWABLE),
+            att.filename,
             media_type=agent.VIEWABLE[Path(att.filename).suffix.lower()],
-            content_disposition_type="inline",
-            filename=att.filename,
+            how="inline",
             # Shown inside CloseDesk's own Preview tab, and in no other site's page.
             headers={"X-Content-Type-Options": "nosniff", "Content-Security-Policy": "frame-ancestors 'self'", "X-Frame-Options": "SAMEORIGIN"},
         )
@@ -772,11 +783,11 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     @app.get("/inbox/{email_id}/files/{n}/download")
     def file_download(email_id: str, n: int):
         email, att = email_file(email_id, n)
-        path = original_or_refuse(email, att, DOWNLOADABLE)
-        return FileResponse(
-            path,
-            filename=att.filename,
+        return send_original(
+            original_or_refuse(email, att, DOWNLOADABLE),
+            att.filename,
             media_type="application/octet-stream",
+            how="attachment",
             headers={"X-Content-Type-Options": "nosniff"},
         )
 

@@ -1076,9 +1076,14 @@ def classify_document(
     extracted_text: str = "",
     content_type: str = "",
     has_text: bool | None = None,
+    empty: bool = False,
     payment_rule: bool = True,
 ) -> Classification:
-    """``payment_rule=False`` leaves bank-change wording to the fraud check in ``fraud.py``."""
+    """``payment_rule=False`` leaves bank-change wording to the fraud check in ``fraud.py``. ``empty``: the file has no
+    bytes."""
+    if empty and not extracted_text.strip():
+        # Its name says what it was meant to be ("statement.pdf"), but there is nothing in it to work on.
+        return Classification(DocumentType.OTHER, 0.2, ["empty file"], importance=Importance.LOW, importance_score=20)
     scores = score_rules(
         subject=subject,
         body=body,
@@ -1098,7 +1103,8 @@ def classify_document(
             return Classification(DocumentType.IMAGE_SCAN, 0.45, ["image attachment"], importance=Importance.MEDIUM, importance_score=35)
         if name.endswith((".xlsx", ".xlsm", ".csv")) or "spreadsheet" in ctype:
             return Classification(DocumentType.SPREADSHEET, 0.4, ["spreadsheet without a stronger document type"], importance=Importance.MEDIUM, importance_score=40)
-        if has_text is False:
+        if has_text is False and ("pdf" in ctype or name.endswith((".pdf", ".gif", ".bmp", ".webp", ".heic", ".heif"))):
+            # Its pages are pictures. Another file with no text (a program, an empty one) is no scan.
             return Classification(DocumentType.IMAGE_SCAN, 0.3, ["no extractable text"], importance=Importance.LOW, importance_score=25)
         return Classification(DocumentType.OTHER, 0.2, ["no stronger pattern matched"], importance=Importance.LOW, importance_score=20)
 

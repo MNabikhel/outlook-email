@@ -958,11 +958,14 @@ def reread_attachments(store: Store, settings: Settings, *, on_progress: Callabl
     OCR text, and classifications stay as they are. Returns how many files changed."""
     from controller_inbox.documents import READER_VERSION
 
-    if store.get_state(READER_KEY) == READER_VERSION:
+    before = store.get_state(READER_KEY)
+    if before == READER_VERSION:
         return 0
     todo = []
     for attachment_id, email_id, filename, sha, text in store.attachment_files():
         if Path(filename).suffix.lower() not in _REREAD or "read with OCR" in text[:400] or text.startswith("[This PDF looks scanned"):
+            continue
+        if _reads_the_same(before, text):
             continue
         if sha and (settings.inbox_extracted / email_id).is_dir():
             todo.append((attachment_id, settings.inbox_extracted / email_id, filename, sha, text))
@@ -990,6 +993,15 @@ def reread_attachments(store: Store, settings: Settings, *, on_progress: Callabl
             changed += 1
     store.set_state(READER_KEY, READER_VERSION)
     return changed
+
+
+def _reads_the_same(before: str | None, text: str) -> bool:
+    """Whether a file read by version ``before`` of the reader reads the same now. Version 20 only cuts a very long
+    file elsewhere (sheet by sheet), so after 19 a file that wasn't cut isn't read again: reading every file can
+    take an hour. A later version that reads files differently must leave this out."""
+    from controller_inbox.documents import MAX_TEXT, READER_VERSION, STOPPED
+
+    return (before, READER_VERSION) == ("19", "20") and len(text) < 0.9 * MAX_TEXT and STOPPED not in text[-200:]
 
 
 def _kept_file(path: Path, sha: str) -> bytes | None:

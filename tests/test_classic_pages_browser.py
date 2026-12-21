@@ -370,6 +370,40 @@ def test_save_and_confirm_with_no_code_ticked_says_so_beside_it(desk, page, sett
     page.wait_for_selector("#coding .notice:has-text('Cost code changed and confirmed')")
 
 
+def test_a_reply_typed_in_the_preview_is_kept_and_is_what_the_mail_app_gets(desk, page, monkeypatch):
+    """Reading another email, loading the page again or asking for a draft again loses nothing typed; the mail link
+    carries the words in the box, not the first draft's."""
+    from urllib.parse import unquote
+
+    drafts = iter(["First draft.", "Second draft."])
+    monkeypatch.setattr(web, "draft_reply", lambda *_a, **_k: {
+        "mode": "model", "text": next(drafts), "note": "", "mailto": "mailto:dana%40x.com?subject=RE%3A%20Hi&body=from%20the%20server"})
+    box = ".draft-box[data-draft-for='demo-newsletter']"
+    page.goto(f"{desk.url}/inbox/demo-newsletter")
+    page.click(".mail-tools [data-action='draft']")
+    page.wait_for_function("box => document.querySelector(box + ' .draft-text').value === 'First draft.'", arg=box)
+    page.fill(f"{box} .draft-text", "My own words, Dana & co.")
+    href = page.get_attribute(f"{box} .draft-mailto", "href")
+    assert href.startswith("mailto:dana%40x.com?subject=RE%3A%20Hi&body=") and unquote(href.split("&body=")[1]) == "My own words, Dana & co."
+
+    page.goto(f"{desk.url}/inbox/demo-inv-10482")
+    assert not page.locator(".draft-box").is_visible(), "another email's reply isn't here"
+    page.goto(f"{desk.url}/inbox/demo-newsletter")
+    assert page.input_value(f"{box} .draft-text") == "My own words, Dana & co."
+    page.click(".mail-tools [data-action='draft']")
+    page.wait_for_timeout(300)
+    assert page.input_value(f"{box} .draft-text") == "My own words, Dana & co.", "back to it, not a new draft over it"
+
+    page.click(f"{box} button:has-text('Redo')")
+    page.wait_for_function("box => document.querySelector(box + ' .draft-text').value === 'Second draft.'", arg=box)
+    page.click(f"{box} button:has-text('Bring back what I had')")
+    assert page.input_value(f"{box} .draft-text") == "My own words, Dana & co."
+    # The workspace, in the same tab, has it too.
+    page.goto(f"{desk.url}/app/mail/demo-newsletter")
+    page.wait_for_selector(".draft .draft-text")
+    assert page.input_value(".draft .draft-text") == "My own words, Dana & co."
+
+
 def test_the_full_email_page_can_mark_it_done_and_undo_it(desk, page):
     page.goto(f"{desk.url}/inbox/demo-newsletter")
     page.click(".preview-done button:has-text('Mark done')")

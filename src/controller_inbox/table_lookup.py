@@ -33,10 +33,15 @@ MAX_CHARS = 1800
 
 FOUND_HEAD = "Rows that match the question, copied from the table (the file is above):"
 WORKED_HEAD = "Worked out from the table, exactly (check it is what was asked; the file is above):"
-# The same, over a sheet too long to read whole: what is worked out covers only the rows that were read.
+# The same two, over a table that wasn't read to its end (``Table.missing``): what is worked out covers only the rows
+# that were read, and more rows may match.
 PARTIAL_HEAD = (
-    "Worked out from the first {read} rows of the table only: the file has {left} more rows CloseDesk did not read, "
-    "so a total or count here is not the whole sheet; say so (the file is above):"
+    "Worked out from the first {read} rows of the table only: {missing}, "
+    "so a total or count here is not the whole table's; say so (the file is above):"
+)
+PARTIAL_FOUND_HEAD = (
+    "Rows that match the question, copied from the first {read} rows of the table only: {missing}, "
+    "so other rows may match too (the file is above):"
 )
 
 # Words that carry no meaning for matching a column or a row.
@@ -172,6 +177,8 @@ _LEADING_FIGURE = re.compile(
 )
 # The line a sheet too long to read whole ends with ("[501 more rows not shown; ask for a range ...]").
 _LEFT_OUT = re.compile(r"^\[(\d+) more rows not shown\b")
+# The line where the reading of a file that is very long stopped (``documents.cap``, and a PDF's pages).
+_STOPPED = re.compile(r"^\[CloseDesk (?:stopped reading here\b|read the first \d+ of \d+ pages\b)")
 _CREDIT_DEBIT = re.compile(r"(CR|DR)\.?", re.I)
 
 When = tuple  # (year or None, month, day)
@@ -212,6 +219,8 @@ class Table:
     kinds: dict[str, str] = field(default_factory=dict)
     # Rows of the sheet past the last one read ("[501 more rows not shown ...]"): the table is not the whole sheet.
     left_out: int = 0
+    # The file is so long that its reading stopped in this table: it may go on, for how many rows isn't known.
+    cut: bool = False
     # The columns whose dates are written day first (31/10/2026), as some of their cells can only be read.
     day_first: set[str] = field(default_factory=set)
 
@@ -222,6 +231,13 @@ class Table:
     @property
     def body(self) -> list[Row]:
         return [row for row in self.rows if not row.total]
+
+    @property
+    def missing(self) -> str:
+        """What of the table was not read, in words, or "" when all of it was."""
+        if self.left_out:
+            return f"the file has {self.left_out} more rows CloseDesk did not read"
+        return "the file is very long and CloseDesk stopped reading it there" if self.cut else ""
 
     @property
     def where(self) -> str:
@@ -266,6 +282,10 @@ class Answer:
     # The points are a largest, a smallest or a change worked out from the rows: an answer giving another figure
     # for them is wrong. A total is not: the table's own total row may hold more than its rows (tax on an invoice).
     exact: bool = False
+    # Over a table that wasn't read to its end: how many of its rows were read, and how many more there are (0 when
+    # that isn't known). ``read`` is 0 when the whole table was read.
+    read: int = 0
+    left: int = 0
 
 
 def lookup(text: str, question: str, *, limit: int = MAX_CHARS) -> str:
@@ -285,8 +305,14 @@ def answer(text: str, question: str) -> Answer | None:
         found = _answer(table, asked)
         if not found:
             continue
-        if table.left_out and found.head == WORKED_HEAD:
-            found.head = PARTIAL_HEAD.format(read=len(table.body), left=table.left_out)
+        if table.missing:
+            found.read, found.left = len(table.body), table.left_out
+            if found.head == WORKED_HEAD:
+                # Each point carries it too: it is listed for the model, and added to an answer that leaves it out.
+                found.points = [(f"{point} (over the first {found.read} rows only, not the whole table)", value) for point, value in found.points]
+                found.head = PARTIAL_HEAD.format(read=found.read, missing=table.missing)
+            else:
+                found.head = PARTIAL_FOUND_HEAD.format(read=found.read, missing=table.missing)
             found.exact = False
         # The table whose rows the question names more of wins ("Sales" and "travel" on a detail tab over "Sales"
         # alone on the summary); the better match breaks a tie.
@@ -392,6 +418,8 @@ def _tables_in(text: str) -> list[Table]:
     heading = False
     # Each sheet's rows left out at its end, by its marker.
     cut: dict[str, int] = {}
+    # The page or sheet the reading of the whole file stopped on, when it was too long.
+    stopped: str | None = None
     for at, raw in enumerate((text or "").splitlines()):
         line = raw.strip()
         marker = MARKER_RE.match(line)
@@ -401,6 +429,9 @@ def _tables_in(text: str) -> list[Table]:
             continue
         if left := _LEFT_OUT.match(line):
             cut[page] = int(left.group(1))
+            continue
+        if _STOPPED.match(line):
+            stopped = page
             continue
         if line == "[heading]":
             heading = True
@@ -433,6 +464,8 @@ def _tables_in(text: str) -> list[Table]:
         last = next((table for table in reversed(found) if table.rows and table.rows[-1].page == page), None)
         if last is not None:
             last.left_out = left
+    if stopped is not None and found and found[-1].rows[-1].page == stopped:
+        found[-1].cut = True
     for table in found:
         _name_rows(table)
         table.kinds = _kinds(table)

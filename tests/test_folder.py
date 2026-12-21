@@ -159,6 +159,23 @@ def test_attachments_read_by_an_older_reader_are_read_again_once(store, settings
     assert reread_attachments(store, settings) == 0
 
 
+def test_only_files_that_were_cut_short_are_read_again_after_version_19(store, settings, mail):
+    from controller_inbox import documents
+    from controller_inbox.folder_mail import READER_KEY, reread_attachments
+
+    budget = mail["Q4 budget draft"]
+    sheet = next(att for att in budget.attachments if att.filename == "Q4 budget.xlsx")
+    seen = []
+    # Version 20 cuts a very long file elsewhere: the rest of the mail isn't read again for that.
+    store.set_state(READER_KEY, "19")
+    assert reread_attachments(store, settings, on_progress=lambda i, n, name: seen.append(name)) == 0 and not seen
+    store.set_attachment_text(sheet.id, f'[sheet "Budget" A1:E4]\nA2: Ads | B2: 1,000\n{documents.STOPPED}')
+    store.set_state(READER_KEY, "19")
+    assert reread_attachments(store, settings, on_progress=lambda i, n, name: seen.append(name)) == 1 and seen == ["Q4 budget.xlsx"]
+    again = next(att for att in store.get_email(budget.id).attachments if att.filename == "Q4 budget.xlsx")
+    assert "A2 (Line): Ads" in again.extracted_text
+
+
 def test_reading_again_keeps_account_numbers_masked(store, settings, mail):
     from controller_inbox.folder_mail import READER_KEY, reread_attachments
 

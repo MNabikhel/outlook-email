@@ -34,7 +34,7 @@ logging.getLogger("pypdf").setLevel(logging.ERROR)
 logging.getLogger("pdfminer").setLevel(logging.ERROR)
 
 # Raise when attachments read differently, so text stored by an older reader is read again.
-READER_VERSION = "19"
+READER_VERSION = "20"
 MAX_TEXT = 400_000
 MAX_PDF_PAGES = 300
 MAX_SHEETS = 40
@@ -60,20 +60,20 @@ def extract_document(filename: str, content_type: str, data: bytes) -> str:
     name = (filename or "").lower()
     ctype = (content_type or "").lower()
     if name.endswith(".pdf") or "pdf" in ctype:
-        return _cap(pdf_text(data))
+        return cap(pdf_text(data))
     office = name.endswith((".docx", ".pptx", *SPREADSHEET_SUFFIXES)) or "openxmlformats" in ctype
     if office and _password_protected(data):
         return _PROTECTED_NOTE
     if name.endswith(".docx") or "wordprocessingml" in ctype:
-        return _cap(docx_text(data))
+        return cap(docx_text(data))
     if name.endswith(SPREADSHEET_SUFFIXES) or "spreadsheetml" in ctype:
-        return _cap(xlsx_text(data))
+        return cap(xlsx_text(data))
     if name.endswith(".xls") or ctype == "application/vnd.ms-excel":
-        return _cap(_excel_named_text(data, filename or "table.csv"))
+        return cap(_excel_named_text(data, filename or "table.csv"))
     if name.endswith(".pptx") or "presentationml" in ctype:
-        return _cap(pptx_text(data))
+        return cap(pptx_text(data))
     if name.endswith((".csv", ".tsv")) or ctype in {"text/csv", "application/csv", "text/tab-separated-values"}:
-        return _cap(csv_text(data, filename or "table.csv"))
+        return cap(csv_text(data, filename or "table.csv"))
     return ""
 
 
@@ -97,10 +97,68 @@ def _password_protected(data: bytes) -> bool:
         return False
 
 
-def _cap(text: str) -> str:
+# The last line of a file's text that is longer than is kept.
+STOPPED = "[CloseDesk stopped reading here: the file is very long.]"
+# The line after a sheet's last row that says how many more it has.
+_ROWS_LEFT = re.compile(r"\[(\d+) more rows not shown(; ask for a range such as rows )?.*\]")
+# Room kept in a sheet cut short for the lines that say what was left out.
+_NOTES_ROOM = 250
+
+
+def cap(text: str) -> str:
+    """A file's text cut to ``MAX_TEXT`` characters, saying so where it stops. A workbook is cut sheet by sheet, so
+    every sheet is there and one that is cut says how many of its rows are missing (``_cut_sheets``)."""
     if len(text) <= MAX_TEXT:
         return text
-    return text[:MAX_TEXT].rsplit("\n", 1)[0] + "\n[CloseDesk stopped reading here: the file is very long.]"
+    text = _cut_sheets(text)
+    if len(text) <= MAX_TEXT:
+        return text
+    return text[: MAX_TEXT - len(STOPPED) - 1].rsplit("\n", 1)[0] + "\n" + STOPPED
+
+
+def _cut_sheets(text: str) -> str:
+    """The first sheets whole, as many as fit, and at least the first rows of every other one."""
+    starts = [marker.start() for marker in MARKER_RE.finditer(text) if marker.group(1).startswith("sheet")]
+    if not starts:
+        return text
+    head = text[: starts[0]]
+    sheets = [text[start:end] for start, end in zip(starts, [*starts[1:], len(text)])]
+    room = MAX_TEXT - len(head)
+    least = [min(len(sheet), max(0, room) // (4 * len(sheets))) for sheet in sheets]
+    spare = room - sum(least)
+    out = [head]
+    for sheet, given in zip(sheets, least):
+        more = max(0, min(len(sheet) - given, spare))
+        spare -= more
+        out.append(sheet if given + more >= len(sheet) else _cut_sheet(sheet, given + more))
+    return "".join(out).strip()
+
+
+def _cut_sheet(sheet: str, room: int) -> str:
+    """One sheet's text cut after a row, to ``room`` characters, with how many rows of it were left out."""
+    lines = sheet.rstrip().split("\n")
+    notes: list[str] = []
+    while len(lines) > 1 and lines[-1].startswith("["):
+        notes.insert(0, lines.pop())
+    size, kept = _NOTES_ROOM, 0
+    while kept < len(lines) and (kept == 0 or size + len(lines[kept]) + 1 <= room):
+        size += len(lines[kept]) + 1
+        kept += 1
+    dropped = [line for line in lines[kept:] if line and not line.startswith("[")]
+    out = lines[:kept]
+    while len(out) > 1 and out[-1] in {"", "[heading]"}:
+        out.pop()
+    ask = False
+    left = len(dropped)
+    for note in notes:
+        if rows := _ROWS_LEFT.fullmatch(note):
+            left += int(rows.group(1))
+            ask = bool(rows.group(2))
+    first = re.match(r"[A-Z]{1,3}(\d+)\b", dropped[0]) if ask and dropped else None
+    where = f"; ask for a range such as rows {first.group(1)}–{int(first.group(1)) + 199}" if first else ""
+    out.append(f"[{left} more rows not shown{where}.]")
+    out += [note for note in notes if not _ROWS_LEFT.fullmatch(note)]
+    return "\n".join(out) + "\n\n"
 
 
 # PDF -----------------------------------------------------------------------------------------

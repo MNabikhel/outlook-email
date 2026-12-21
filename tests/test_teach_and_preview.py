@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill
 
-from controller_inbox import sheet_preview, teach, web
+from controller_inbox import page_details, sheet_preview, teach, web
 from controller_inbox.folder_mail import ingest_folder
 from controller_inbox.models import ExtractedFields
 from controller_inbox.sheet_preview import display
@@ -264,6 +264,29 @@ def test_taking_a_taught_field_back(client, store, mail):
     stored = store.get_email(email.id)
     assert stored.extracted.primary_amount == 10000.0 and "total" not in stored.extracted.taught
     assert teach.templates(store, SENDER) == []
+
+
+def test_a_taught_field_is_the_one_in_the_pages_key_details(client, mail):
+    email = mail["Your Keystone invoice"]
+
+    def view() -> dict:
+        return client.get(f"/api/mail/{email.id}/files/1/pages/1/regions", headers=PAGE).json()
+
+    before = {field["label"]: field["value"] for field in view()["fields"]}
+    assert before.get("Total due") != "$2,118.40", "its label is one the scripts don't know"
+    _teach(client, email, "invoice_number", "KP-55120")
+    reply = _teach(client, email, "total", "$2,118.40")
+    shown = view()
+    fields = {field["label"]: field for field in shown["fields"]}
+    assert fields["Invoice no."]["value"] == "KP-55120" and fields["Total due"]["value"] == "$2,118.40"
+    assert fields["Total due"]["taught"] is True
+    # It points at the box it was shown in, the balance and not the line above with the same figure.
+    assert shown["regions"][fields["Total due"]["region"]] == _region(shown, "$2,118.40")
+    assert [field["label"] for field in shown["fields"]] == sorted(fields, key=[name for name, *_ in page_details.DETAILS].index)
+
+    client.post(f"/api/mail/{email.id}/files/1/pages/1/fixes/{reply['id']}/undo", headers=PAGE)
+    after = {field["label"]: field["value"] for field in view()["fields"]}
+    assert after.get("Total due") == before.get("Total due"), "taken back, the page's own reading shows again"
 
 
 def test_words_that_dont_read_as_the_field_are_refused(client, mail):
