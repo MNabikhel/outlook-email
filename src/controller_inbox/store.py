@@ -1138,6 +1138,29 @@ class Store:
                 rows.extend(conn.execute(f"SELECT * FROM emails WHERE id IN ({marks})", chunk).fetchall())
             return {email.id: email for email in _hydrate(conn, rows)}
 
+    def came_since_last_read(self, today: str, earliest: str, before: str) -> str:
+        """When the first email came in that was received before ``before`` but after mail was last read on an earlier
+        day than ``today`` (UTC stamps): it came while CloseDesk was closed. "" when none did, or nothing was read before
+        today. No further back than ``earliest``."""
+        with self.connect() as conn:
+            last = conn.execute("SELECT MAX(created_at) AS at FROM emails WHERE created_at != '' AND created_at < ?", (today,)).fetchone()["at"]
+            if not last or last >= before:
+                return ""
+            row = conn.execute(
+                "SELECT MIN(received_at) AS at FROM emails WHERE received_at >= ? AND received_at < ? AND created_at >= ?",
+                (max(last, earliest), before, today),
+            ).fetchone()
+        return row["at"] or ""
+
+    def unlooked_ids(self) -> set[str]:
+        """The emails in Important with no task, neither marked done nor put away: nothing else says they wait."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                f"SELECT id FROM emails WHERE folder = 'important' AND {_TO_DO_SQL}"
+                " AND NOT EXISTS (SELECT 1 FROM action_items a WHERE a.email_id = emails.id)"
+            )
+            return {row["id"] for row in rows.fetchall()}
+
     def has_email(self, email_id: str) -> bool:
         """Whether an email with this id is stored (``get_email(email_id) is not None``, without reading it)."""
         with self.connect() as conn:
@@ -3498,6 +3521,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     for sql in (
         "CREATE INDEX IF NOT EXISTS idx_att_email ON attachments(email_id)",
         "CREATE INDEX IF NOT EXISTS idx_actions_email ON action_items(email_id)",
+        "CREATE INDEX IF NOT EXISTS idx_emails_created ON emails(created_at)",
         "CREATE INDEX IF NOT EXISTS idx_emails_message_id ON emails(internet_message_id, source)",
         "CREATE INDEX IF NOT EXISTS idx_emails_sender ON emails(lower(sender_email))",
         "CREATE INDEX IF NOT EXISTS idx_emails_domain ON emails(lower(substr(sender_email, instr(sender_email, '@') + 1)))",

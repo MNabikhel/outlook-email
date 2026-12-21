@@ -58,7 +58,7 @@ from controller_inbox.clock import (
     zone_option,
 )
 from controller_inbox.config import PROFILES, Settings
-from controller_inbox.digest import page_to_show
+from controller_inbox.digest import more_said, page_to_show
 from controller_inbox.local_llm import check_model, set_min_context, use_chat_model
 from controller_inbox.models import DOCUMENT_LABELS, FOLDER_LABELS, IMPORTANCE_LABELS, DocumentType, Importance
 from controller_inbox.profile import active_profile, set_profile
@@ -408,6 +408,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
 
     def ctx(request: Request, **extra):
         sample = store.only_sample()
+        today = board_date(sample)  # first: what comes back today is in the counts
         counts = store.counts()
         profile = active_profile(settings, store)
         base_job = job.snapshot()
@@ -416,7 +417,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             "settings": settings,
             "display_tz": settings.tz,
             "counts": counts,
-            **services.today_fields(board_date(sample), sample=sample),
+            **services.today_fields(today, sample=sample),
             "graph_configured": settings.graph_configured,
             "outlook_connected": bool(outlook_sync.routes(store, settings)),
             "model": check_model(settings),
@@ -538,6 +539,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             "reference": "Notifications, receipts, statements, and files to keep. Not a task.",
         }
         limit = max(1, min(limit, MAX_PAGE_ROWS))
+        board_date()  # what comes back today is back in its list, also when this is the first page opened today
         emails = store.list_emails(folder=name, order="score", done=bool(done), limit=limit)
         return render(
             request,
@@ -960,7 +962,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
                 before = []  # files added since the last answer: the question is about those
             email_id = str(data.get("email_id") or "") or None
             as_of = board_date()
-            focus = services.digest_now(store, settings, as_of)["focus"]
+            now = services.digest_now(store, settings, as_of)
             first = {"type": "chat", "id": chat_id, "title": (store.chat(chat_id) or {}).get("title", "")}
         except BaseException:
             writing.drop(answer)
@@ -973,7 +975,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
                 question,
                 history=history,
                 email_id=email_id,
-                focus=focus,
+                focus=now["focus"],
+                more=more_said(now),
                 today=as_of.isoformat(),
                 uploads=uploads,
                 past=past,
@@ -1225,9 +1228,10 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     @app.get("/actions", response_class=HTMLResponse)
     def actions_page(request: Request, status: str = "open"):
         status = status if status in ("open", "done", "all") else "open"
+        today = board_date()
         rows = store.list_actions(status=status if status != "all" else None)
         # Open tasks due before today, on every tab: the Done tab lists none of them.
-        overdue = store.list_actions(status="open", due_on_or_before=(board_date() - timedelta(days=1)).isoformat())
+        overdue = store.list_actions(status="open", due_on_or_before=(today - timedelta(days=1)).isoformat())
         return render(
             request,
             "actions.html",

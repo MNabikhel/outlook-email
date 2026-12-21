@@ -429,7 +429,8 @@ export function digestView(data, { rebuild } = {}) {
             "Your focus",
             p.focus.length
               ? h("ol", { class: "plain-list ranked" }, p.focus.map((row) => h("li", { class: edgeClass(row) || null }, h("span", { class: `tag tag-${row.kind}` }, row.label), " ", levelTag(row), " ", mailLink(row.email_id, row.title), h("small", null, `${row.sender}${row.more_tasks ? ` · +${row.more_tasks} more` : ""}`))))
-              : h("p", { class: "muted" }, "Nothing needed you.")
+              : h("p", { class: "muted" }, p.more && (p.more.tasks || p.more.emails) ? "Nothing new needed you." : "Nothing needed you."),
+            p.more && (p.more.tasks || p.more.emails) ? h("p", { class: "muted small" }, [p.more.tasks_said, p.more.emails_said].filter(Boolean).join(" · ")) : null
           )
         : null,
       p.new_mail

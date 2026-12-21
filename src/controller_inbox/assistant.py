@@ -1463,6 +1463,7 @@ def offline_answer(
     follows: bool = False,
     added: bool = False,
     calendar_empty: str = "",
+    more: str = "",
 ) -> str:
     """The answer with no model: the emails, lines and file passages that match, as a list.
 
@@ -1472,7 +1473,8 @@ def offline_answer(
     linked to it. ``listed``: the mail that falls due when the question asks, or whose amount is what it asks, which
     ``sources`` is then. ``meeting``: the meeting asked about (as ``calendar_events.shown`` gives it), whose mail
     ``sources`` are. ``follows``: a question about the last answer's emails, ``found``. ``added``: a question about the
-    files added to the chat, ``sources``' only entry. ``calendar_empty``: what to say to a question for a calendar with
+    files added to the chat, ``sources``' only entry. ``more``: what
+    still needs the reader beside the focus list. ``calendar_empty``: what to say to a question for a calendar with
     no meetings."""
     found = found or set()
     current = next((email for email in sources if email.id == current_id), None)
@@ -1544,12 +1546,14 @@ def offline_answer(
     if calendar_empty and not found:
         return calendar_empty
     if about_today and not focus and not found:
-        return f"{note} Nothing needs you right now."
+        return f"{note} Nothing new needs you. {more}" if more else f"{note} Nothing needs you right now."
     if about_today and focus and not found:
         lines = [f"{note} Your focus list:"]
-        for row in focus[:6]:
+        for row in focus:
             ref = f" [{numbers[row['email_id']]}]" if row["email_id"] in numbers else ""
             lines.append(f"{row['rank']}. **{row['label']}** — {row['title']}{ref}")
+        if more:
+            lines += ["", more]
         return "\n".join(lines)
     if found:
         window, limit = due_window(question, today), amount_window(question)
@@ -1846,13 +1850,15 @@ def answer_stream(
     uploads: EmailRecord | None = None,
     past: str = "",
     before: list[str] | None = None,
+    more: str = "",
 ) -> Iterator[dict[str, Any]]:
     """Events for the chat box: ``sources``, then ``delta`` pieces, then ``done``.
 
     ``uploads``: the files added to the conversation, as a stand-in email. They lead unless the question is
     about the email on screen (it points there, or only that email has its words). ``past``: what earlier conversations
     found, as background for the model. ``before``: the ids of the emails the conversation's last answer was about, in
-    its order (``chats.last_cited``): with no email open, a follow-up ("when is it due?") is about those alone.
+    its order (``chats.last_cited``): with no email open, a follow-up ("when is it due?") is about those alone. ``more``:
+    what still needs the reader and isn't on the focus list, in words (``digest.more_said``).
     """
     question = (question or "").strip()[:MAX_QUESTION]
     focus = focus or []
@@ -1947,6 +1953,7 @@ def answer_stream(
         "conversation": searched.get("conversation"), "unlinked": searched.get("unlinked", False),
         "listed": searched.get("listed"), "follows": bool(follows), "added": searched.get("added", False),
         "calendar_empty": _calendar_empty(store) if for_calendar and calendar is None else "",
+        "more": more if about_today else "",
     }
     if not use_model:
         yield {"type": "delta", "text": offline_answer(question, sources, **lookup)}
@@ -1968,6 +1975,8 @@ def answer_stream(
         # works a due day or a total out for itself.
         head = "CloseDesk's Bills to pay page:" if listed.bills is not None else "CloseDesk's own list:"
         past = "\n\n".join(part for part in (_listed_answer(head, listed, shown, numbers, for_model=True), past) if part)
+    if lookup["more"]:
+        past = "\n\n".join(part for part in (f"Not on the focus list: {more}", past) if part)
     if lookup["calendar_empty"]:
         past = "\n\n".join(part for part in (lookup["calendar_empty"], past) if part)
     ws = agent.Workspace(store, settings, list(shown), question=question, current_id=email_id, past=past)

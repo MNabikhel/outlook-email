@@ -3,8 +3,10 @@
 One page that answers, in order: is anything dangerous, what must I do today,
 what came in since yesterday and what was it about, and what is coming up.
 The window is "since the start of the previous working day", so Monday's
-digest covers the weekend. Open tasks carry over until they are marked done,
-whenever the email arrived.
+digest covers the weekend, or since mail was last read when that is longer ago
+(the laptop was closed for a week). Open tasks carry over until they are marked
+done, whenever the email arrived: what waits for an answer stays on the list,
+and what is older, or past the list's end, is counted with where it is.
 """
 
 from __future__ import annotations
@@ -15,7 +17,7 @@ from datetime import date, datetime, time, timedelta, timezone, tzinfo
 from typing import Any
 
 from controller_inbox.classify import month_end
-from controller_inbox.clock import aware_utc, day_words
+from controller_inbox.clock import aware_utc, day_words, parse_stamp
 from controller_inbox.fraud import attachments_locked
 from controller_inbox.models import (
     DOCUMENT_LABELS,
@@ -30,6 +32,12 @@ from controller_inbox.money import fmt_money
 from controller_inbox.store import Store
 
 FOCUS_LIMIT = 7
+# How long a task with no date stays on the list after its email came ("Waiting since Mon Sep 14"); older ones are counted.
+WAITING_DAYS = 21
+# How far back "what came in" goes after days away, however long the laptop was closed.
+AWAY_DAYS = 31
+# How many emails of a folder the digest as a file lists; the rest are counted.
+LISTED = 25
 # Mail put away until today (later.py): the person asked to see it today, so it is on the list however much is overdue.
 BACK_TODAY = 900
 
@@ -56,6 +64,15 @@ def digest_window(as_of: date, tz: tzinfo, lookback_days: int = 1) -> tuple[date
     return start, end
 
 
+def _since_last_read(store: Store, start: datetime, as_of: date, tz: tzinfo) -> datetime:
+    """``start``, or the day the first mail came in that was read only today, when that is earlier: CloseDesk was closed
+    for days, and what came meanwhile is new. Mail from before the last reading (an old folder added now) isn't."""
+    today = datetime.combine(as_of, time.min, tzinfo=tz)
+    first = store.came_since_last_read(_utc_stamp(today), _utc_stamp(today - timedelta(days=AWAY_DAYS)), _utc_stamp(start))
+    came = parse_stamp(first)
+    return datetime.combine(came.astimezone(tz).date(), time.min, tzinfo=tz) if came else start
+
+
 def build_digest(
     store: Store,
     *,
@@ -70,6 +87,7 @@ def build_digest(
     tz = tz or generated_at.tzinfo or timezone.utc
     store.wake_later(as_of.isoformat())  # what was put away until today is back
     start, end = digest_window(as_of, tz, lookback_days)
+    start = _since_last_read(store, start, as_of, tz)
     window_emails = store.list_emails(
         received_from=_utc_stamp(start),
         received_before=_utc_stamp(end),
@@ -128,7 +146,8 @@ def build_digest(
         )
     ]
 
-    focus = _focus(as_of, window_emails, open_actions, full, done, store.back_days())
+    focus = _focus(as_of, window_emails, open_actions, full, done, store.back_days(), start=start)
+    more = _more(focus, open_actions, today, store.unlooked_ids())
     by_folder = {name: [e for e in to_do if (e.folder or "informational") == name] for name in FOLDER_LABELS}
     newsletters = sum(1 for e in by_folder["informational"] if e.category == DocumentType.NEWSLETTER)
 
@@ -166,6 +185,7 @@ def build_digest(
         "close_date": close_day.isoformat(),
         "kpis": kpis,
         "focus": focus,
+        "more": more,
         "new_mail": {name: [_email_card(e, as_of) for e in rows] for name, rows in by_folder.items()},
         "folder_counts": {name: len(rows) for name, rows in by_folder.items()},
         "category_counts": dict(Counter(e.category.value for e in window_emails)),
@@ -191,15 +211,17 @@ def build_digest(
 
 def _focus(
     as_of: date, window_emails, open_actions, full, done: set[str] | frozenset[str] = frozenset(),
-    back: dict[str, str] | None = None,
+    back: dict[str, str] | None = None, *, start: datetime,
 ) -> list[dict[str, Any]]:
     """Rank what the manager should do first. One row per email, best reason wins.
 
     Mail marked done is left out, except a payment-change warning: it stays until its phone check is done. ``back``:
     mail put away until a day that has come (the day, by email): on the list until it is dealt with, however old it is.
+    ``start``: where the window of new mail starts; a request from before it that is still open says since when it waits.
     """
     back = back or {}
     today = as_of.isoformat()
+    waiting_from = datetime.combine(as_of - timedelta(days=WAITING_DAYS), time.min, tzinfo=start.tzinfo)
     window_ids = {e.id for e in window_emails}
     best: dict[str, dict[str, Any]] = {}
     task_counts: Counter[str] = Counter()
@@ -230,6 +252,9 @@ def _focus(
             score, kind, label = 200, "due_week", f"Due {_short_day(due)}"
         elif email.id in window_ids and email.folder == "important":
             score, kind, label = 100, "new_task", "New task"
+        elif not due and email.folder == "important" and (came := parse_stamp(email.received_at)) and waiting_from <= came < start:
+            # Not new any more, and still waiting for an answer: below what is new.
+            score, kind, label = 40, "waiting", f"Waiting since {_long_date(came.astimezone(start.tzinfo).date(), short=True)}"
         else:
             continue
         score += _PRIORITY_WEIGHT.get(action.priority.value, 0) + email.importance_score // 10
@@ -258,6 +283,35 @@ def _focus(
         row["rank"] = index
         row["more_tasks"] = max(0, task_counts.get(row["email_id"], 0) - (1 if row.get("action_id") else 0))
     return ranked[:FOCUS_LIMIT]
+
+
+def _more(focus: list[dict[str, Any]], open_actions, today: str, unlooked: set[str]) -> dict[str, Any]:
+    """What still needs the reader and isn't on the list (past its end, or older): how many open tasks, and how many
+    emails in Important with no task that nobody marked done, in words too, for every view to link to where they are."""
+    listed = {row["email_id"] for row in focus}
+    tasks = [action for action, stub in open_actions if stub.id not in listed]
+    overdue = sum(1 for action in tasks if action.source != "fraud_rule" and action.due_date and action.due_date < today)
+    emails = len(unlooked - listed)
+    also = " more" if focus else ""
+    return {
+        "tasks": len(tasks),
+        "overdue": overdue,
+        "emails": emails,
+        "tasks_said": f"{len(tasks)}{also} open task{'' if len(tasks) == 1 else 's'}" + (f" ({overdue} overdue)" if overdue else "") if tasks else "",
+        "emails_said": f"{emails}{also} email{'' if emails == 1 else 's'} in Important to look at" if emails else "",
+    }
+
+
+def more_said(payload: dict[str, Any]) -> str:
+    """"6 more open tasks (2 overdue). 1 more email in Important to look at."; "" when there is nothing more, and for a
+    digest saved before it was counted."""
+    more = payload.get("more") or {}
+    return " ".join(f"{more[key]}." for key in ("tasks_said", "emails_said") if more.get(key))
+
+
+def _nothing_said(payload: dict[str, Any]) -> str:
+    """The empty list's line: nothing at all, or nothing but what is older."""
+    return f"Nothing new needs you. {more}" if (more := more_said(payload)) else "Nothing needs you right now."
 
 
 def _back_label(day: str, today: str) -> str:
@@ -384,8 +438,10 @@ def render_markdown(payload: dict[str, Any]) -> str:
             lines.append(f"{row['rank']}. **{row['title']}** — {row['label']}{extra}")
             detail = row["summary"] or row["subject"]
             lines.append(f"   {detail} · from {row['sender']}")
+        if more := more_said(payload):
+            lines += ["", more]
     else:
-        lines.append("Nothing needs you right now.")
+        lines.append(_nothing_said(payload))
     lines.append("")
     lines += [f"## What came in since {since}", ""]
     for folder, heading in FOLDER_HEADINGS.items():
@@ -393,11 +449,11 @@ def render_markdown(payload: dict[str, Any]) -> str:
         lines.append(f"### {heading} ({len(rows)})")
         if not rows:
             lines.append("- None.")
-        for item in rows[:25]:
+        for item in rows[:LISTED]:
             summary = f" — {item['summary']}" if item["summary"] and folder != "reference" else ""
             lines.append(f"- **{item['subject']}** · {item['sender']}{summary}")
-        if len(rows) > 25:
-            lines.append(f"- …and {len(rows) - 25} more in the dashboard.")
+        if len(rows) > LISTED:
+            lines.append(f"- …and {len(rows) - LISTED} more in CloseDesk.")
         lines.append("")
     lines += ["## Coming up in the next 7 days", ""]
     lines += _md_actions(payload["due_this_week"], "Nothing else is dated this week.")
@@ -469,11 +525,11 @@ def render_html(payload: dict[str, Any]) -> str:
     k = payload["kpis"]
     since = payload["window"]["since_label"]
 
-    def rows(items: list[dict[str, Any]], empty: str, *, summary: bool = True) -> str:
+    def rows(items: list[dict[str, Any]], empty: str, *, summary: bool = True, most: int = 0) -> str:
         if not items:
             return f"<p class='empty'>{_esc(empty)}</p>"
         out = []
-        for item in items:
+        for item in items[:most or None]:
             title = item.get("title") or item.get("subject")
             meta = [item.get("sender") or ""]
             if item.get("due_label") or item.get("due"):
@@ -486,14 +542,16 @@ def render_html(payload: dict[str, Any]) -> str:
                 + (f"<p>{_esc(text)}</p>" if text else "")
                 + "</li>"
             )
-        return "<ul class='list'>" + "".join(out) + "</ul>"
+        rest = f"<p class='empty'>…and {len(items) - most} more in CloseDesk.</p>" if most and len(items) > most else ""
+        return "<ul class='list'>" + "".join(out) + "</ul>" + rest
 
     focus = "".join(
         f"<li><b class='rank'>{row['rank']}</b><div><strong>{_esc(row['title'])}</strong>"
         f"<em class='tag {row['kind']}'>{_esc(row['label'])}</em>"
         f"<p>{_esc(row['summary'] or row['subject'])}</p><span>{_esc(row['sender'])}</span></div></li>"
         for row in payload["focus"]
-    ) or "<li class='empty'>Nothing needs you right now.</li>"
+    ) or f"<li class='empty'>{_esc(_nothing_said(payload))}</li>"
+    more = f"<p class='empty'>{_esc(more_said(payload))}</p>" if payload["focus"] and more_said(payload) else ""
     alerts = ""
     if payload["critical_alerts"]:
         alerts = (
@@ -521,7 +579,7 @@ def render_html(payload: dict[str, Any]) -> str:
     )
     new_mail = "".join(
         f"<h3>{heading} <small>{len(payload['new_mail'].get(folder, []))}</small></h3>"
-        + rows(payload["new_mail"].get(folder, []), "None.", summary=folder != "reference")
+        + rows(payload["new_mail"].get(folder, []), "None.", summary=folder != "reference", most=LISTED)
         for folder, heading in FOLDER_HEADINGS.items()
     )
     return f"""<!DOCTYPE html>
@@ -562,6 +620,7 @@ def render_html(payload: dict[str, Any]) -> str:
   {alerts}
   <h2>Your focus today</h2>
   <ol class="focus">{focus}</ol>
+  {more}
   <h2>What came in since {_esc(since)}</h2>
   {new_mail}
   <h2>Coming up in the next 7 days</h2>
