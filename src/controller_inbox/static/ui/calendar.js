@@ -227,7 +227,8 @@ function timeGrid(data, view, date, open) {
   );
   const columns = days.map((day) => {
     const meetings = onDay(timed, day);
-    const lanes = layout(meetings);
+    // A short meeting is drawn taller than it lasts (20 px at least), so the next one goes beside it, not over it.
+    const lanes = layout(meetings, (22 / hourPx) * 60);
     // A list of the day's meetings, each a button in its place on the day.
     return h(
       "ul",
@@ -255,12 +256,16 @@ function timeGrid(data, view, date, open) {
   return h("div", { class: `cal-week view-${view}` }, head, allDay, grid);
 }
 
-/** Meetings at the same time side by side: each gets a lane, and every meeting in a cluster the cluster's lanes. */
-function layout(meetings) {
+/** Meetings at the same time side by side: each gets a lane, and every meeting in a cluster the cluster's lanes.
+    ``least``: the minutes the shortest block takes on the page. */
+function layout(meetings, least) {
   const out = new Map();
-  const sorted = [...meetings].sort((a, b) => a.start.localeCompare(b.start) || b.end.localeCompare(a.end));
+  const at = (stamp) => Date.parse(stamp) / 60000;
+  const sorted = meetings
+    .map((m) => ({ id: m.id, start: at(m.start), end: Math.max(at(m.end), at(m.start) + least) }))
+    .sort((a, b) => a.start - b.start || b.end - a.end);
   let cluster = [];
-  let clusterEnd = "";
+  let clusterEnd = 0;
   const flush = () => {
     const lanes = [];
     for (const m of cluster) {

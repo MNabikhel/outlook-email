@@ -4,9 +4,9 @@
 
 import { $, h, icon, replace, toast, plural, isTyping, keepTabIn, reducedMotion, skeletonList, skeletonReader } from "./dom.js";
 import { getJSON, inSentence, postJSON } from "./api.js";
-import { MAIL_PAGE, listSpec, loadList, needsReview, rowEl } from "./lists.js";
-import { emailView, fileView, errorView, closeTip } from "./reader.js";
-import { todayView, todayBrief, fraudView, codingView, billsView, billWeeks, digestView, emptyReader } from "./pages.js";
+import { MAIL_PAGE, hasWords, listSpec, loadList, needsReview, rowEl } from "./lists.js";
+import { emailView, fileView, errorView, closeTip, showPosition } from "./reader.js";
+import { todayView, todayBrief, getStarted, fraudView, codingView, billsView, billWeeks, digestView, emptyReader } from "./pages.js";
 import { createSettings } from "./settings.js";
 import { createChat } from "./chat.js";
 import { createOverlays } from "./palette.js";
@@ -100,7 +100,7 @@ window.addEventListener("popstate", () => sync());
 /* ---------- The side bar ---------- */
 
 const NAV = [
-  { id: "today", label: "Today", icon: "today", url: "/app", count: () => (S.cache.get("today") ? S.cache.get("today").items.length : "") },
+  { id: "today", label: "Today", icon: "today", url: "/app", count: () => S.todayCount ?? "" },
   { id: "tasks", label: "Tasks", icon: "tasks", url: "/app/tasks", count: (m) => m.counts.open_actions },
   { id: "later", label: "Later", icon: "later", url: "/app/later", count: (m) => m.counts.later || "" },
   { id: "calendar", label: "Calendar", icon: "calendar", url: "/app/calendar" },
@@ -223,7 +223,7 @@ function renderTop() {
   const running = job.state === "running";
   const button = $("#process-btn");
   button.disabled = running;
-  button.textContent = running ? "Processing…" : "Process new mail";
+  nameProcess(running ? "Processing…" : "Process new mail");
   $("#top").toggleAttribute("data-busy", running);
   // How long the step has taken, once it is a minute: a file's summary can keep the same line up for many minutes.
   const minutes = Math.floor((job.step_seconds || 0) / 60);
@@ -360,7 +360,20 @@ function visible() {
   if (!S.list || !S.list.items) return [];
   const filter = S.list.spec.filters.find((f) => f.id === S.filter);
   const words = S.query.toLowerCase().split(/\s+/).filter(Boolean);
-  return S.list.items.filter((item) => (!filter || !filter.test || filter.test(item.data)) && words.every((word) => item.text.includes(word)));
+  return S.list.items.filter((item) => (!filter || !filter.test || filter.test(item.data)) && hasWords(item.text, words));
+}
+
+/** A quick filter chosen. A list longer than the rows sent so far is asked for again with it, so the filter finds
+    every email it should, not only those among the first 200. */
+function pickFilter(id) {
+  if (S.filter === id) return renderItems();
+  S.filter = id;
+  const { spec, data } = S.list;
+  if (!data || !data.filters) return renderItems();
+  S.want.delete(spec.key);
+  S.list.loading = true;
+  renderItems();
+  ensureList(spec.key, { force: true, quiet: true });
 }
 
 function listHeader(spec) {
@@ -382,7 +395,8 @@ function listHeader(spec) {
     if (event.key === "Enter") {
       event.preventDefault();
       const q = search.value.trim();
-      if (q && spec.kind === "mail") navigate(`/app/all?q=${enc(q)}`);
+      // Today, Tasks and the like only filter what they list; with nothing left there, Enter looks in all mail too.
+      if (q && (spec.kind === "mail" || !visible().length)) navigate(`/app/all?q=${enc(q)}`);
       else focusList();
     } else if (event.key === "Escape") {
       event.preventDefault();
@@ -394,8 +408,11 @@ function listHeader(spec) {
       } else focusList();
     } else if (event.key === "ArrowDown") {
       event.preventDefault();
+      // Into the list, on its first row; a row already chosen moves on to the next.
+      const chosen = visible().some((item) => item.key === S.sel);
+      if (!chosen) S.sel = null;
       focusList();
-      move(1);
+      if (chosen) move(1);
     }
   });
   const chips = h(
@@ -403,7 +420,7 @@ function listHeader(spec) {
     { class: "filters", role: "group", "aria-label": "Quick filters" },
     spec.filters.length > 1
       ? spec.filters.map((f) =>
-          h("button", { type: "button", class: `fchip${S.filter === f.id ? " on" : ""}`, "aria-pressed": String(S.filter === f.id), dataset: { filter: f.id }, onclick: () => { S.filter = f.id; renderItems(); } }, f.label, h("span", { class: "fcount" }))
+          h("button", { type: "button", class: `fchip${S.filter === f.id ? " on" : ""}`, "aria-pressed": String(S.filter === f.id), dataset: { filter: f.id }, onclick: () => pickFilter(f.id) }, f.label, h("span", { class: "fcount" }))
         )
       : null
   );
@@ -453,12 +470,18 @@ function refreshHeader() {
   const spec = S.list.spec;
   const old = $(".list-head", listPane);
   if (!old) return renderList();
-  const typing = document.activeElement && document.activeElement.classList.contains("list-search");
-  if (typing) return;
+  const query = S.query;
   const fresh = listHeader(spec);
-  const search = $(".list-search", old);
-  if (search && !spec.q) $(".list-search", fresh).value = search.value;
-  old.replaceWith(fresh);
+  S.query = query;
+  // The box being typed in and the quick filters stay as they are (renderItems counts those); the title, its links and
+  // the line under it are drawn again, with the keys left where they were.
+  const at = document.activeElement;
+  const link = at && $(".list-title", old).contains(at) ? at.getAttribute("href") : "";
+  $(".list-title", old).replaceWith($(".list-title", fresh));
+  if (link) $(`.list-title a[href="${CSS.escape(link)}"]`, old)?.focus({ preventScroll: true });
+  const said = $(".list-sub", fresh);
+  $(".list-sub", old)?.remove();
+  if (said) $(".list-title", old).after(said);
 }
 
 function renderItems() {
@@ -473,25 +496,41 @@ function renderItems() {
     replace(body, skeletonList());
     return;
   }
+  if (S.list.loading) {
+    // Another quick filter was chosen, and its rows are on their way.
+    for (const chip of listPane.querySelectorAll("button.fchip[data-filter]")) {
+      chip.classList.toggle("on", chip.dataset.filter === S.filter);
+      chip.setAttribute("aria-pressed", String(chip.dataset.filter === S.filter));
+    }
+    replace(body, skeletonList());
+    return;
+  }
   const shown = visible();
+  // A list longer than the rows sent so far: how many there are in all, and of each quick filter, as the server counted.
+  const every = (S.list.data && S.list.data.filters) || null;
+  const total = every ? every.all : items.length;
   // Only the quick-filter buttons: the coding status links carry their own counts from the server.
   for (const chip of listPane.querySelectorAll("button.fchip[data-filter]")) {
     const f = spec.filters.find((x) => x.id === chip.dataset.filter);
     if (!f) continue;
-    const n = f && f.test ? items.filter((item) => f.test(item.data)).length : items.length;
+    const n = every && every[f.id] !== undefined ? every[f.id] : f.test ? items.filter((item) => f.test(item.data)).length : items.length;
     chip.classList.toggle("on", chip.dataset.filter === S.filter);
     chip.setAttribute("aria-pressed", String(chip.dataset.filter === S.filter));
     $(".fcount", chip).textContent = n ? ` ${n}` : "";
     chip.disabled = !n && f.id !== "all";
   }
   const count = $(".list-count", listPane);
-  if (count) count.textContent = shown.length === items.length ? String(items.length) : `${shown.length} of ${items.length}`;
+  // What the words typed keep is of the rows here; what a quick filter keeps, of them all.
+  const kept = every && !S.query.trim() ? S.list.data.total : shown.length;
+  if (count) count.textContent = kept === total ? String(total) : `${kept} of ${total}`;
   // A phone shows Today's list without the overview beside it: its warnings and meetings come first here. So do
   // what the bills of each week add up to.
-  const brief = !S.list.data ? [] : spec.kind === "focus" ? todayBrief(S.list.data, S.meta, { loadModel, keepModel }) : spec.kind === "bill" ? [billWeeks(S.list.data, showGroup)].filter(Boolean) : [];
+  const empty = (spec.kind === "focus" || spec.key === "all") && S.meta && !S.meta.counts.emails;
+  const brief = !S.list.data ? [] : empty ? [getStarted(S.meta, { processMail, loadSample })] : spec.kind === "focus" ? todayBrief(S.list.data, S.meta, { loadModel, keepModel }) : spec.kind === "bill" ? [billWeeks(S.list.data, showGroup)].filter(Boolean) : [];
   const top = brief.length ? h("div", { class: "list-brief" }, ...brief) : null;
   if (!shown.length) {
-    replace(body, top, h("div", { class: "list-empty" }, icon(spec.kind === "focus" ? "ok" : "all", 24), h("p", null, items.length ? "Nothing matches this filter." : spec.empty)));
+    replace(body, top, h("div", { class: "list-empty" }, icon(spec.kind === "focus" ? "ok" : "all", 24), h("p", null, !items.length && S.filter === "all" ? spec.empty : S.query.trim() ? `Nothing ${every ? `in the first ${items.length}` : "here"} matches. Press Enter in the box to search all mail.` : "Nothing matches this filter.")));
+    drawPosition();
     return;
   }
   const openId = S.email && S.route && S.route.emailId ? S.email.id : null;
@@ -506,13 +545,13 @@ function renderItems() {
       updateSelection();
     }
   });
-  const total = S.list.data && S.list.data.total;
+  const matching = S.list.data && S.list.data.total;
   const more =
-    total > items.length
+    matching > items.length
       ? h(
           "div",
           { class: "list-more" },
-          `Showing ${items.length} of ${total} · `,
+          `Showing ${items.length} of ${matching} · `,
           h("button", { type: "button", class: "btn btn-sm", onclick: () => loadMore(spec) }, "Load more"),
           " or search to narrow."
         )
@@ -523,6 +562,13 @@ function renderItems() {
   body.scrollTop = scrolled;
   if (hadFocus) ul.focus({ preventScroll: true });
   updateSelection(false);
+  drawPosition();
+}
+
+/** Where the open email stands in the list ("4 of 12"), as the list loads and changes. */
+function drawPosition() {
+  const box = S.email && $(".rd-pos", reader);
+  if (box) showPosition(box, ctx);
 }
 
 function updateSelection(scroll = true) {
@@ -567,21 +613,25 @@ async function ensureList(key, { force = false, quiet = false } = {}) {
     S.list.error = "";
   }
   try {
-    const data = await loadList(spec, undefined, S.want.get(spec.key));
+    // The quick filter chosen, for a list whose rows weren't all sent (nothing to ask for on the others).
+    const only = S.list.data && S.list.data.filters && S.filter !== "all" ? S.filter : "";
+    const data = await loadList(spec, undefined, S.want.get(spec.key), only);
     if (token !== S.listToken) return S.list;
     const items = spec.items(data);
-    S.cache.set(spec.key, { data, items });
-    const hadData = Boolean(S.list.data);
+    if (only) S.cache.delete(spec.key);
+    else S.cache.set(spec.key, { data, items });
+    if (spec.key === "today") S.todayCount = items.length;
     S.list = { spec, data, items };
-    if (hadData) {
-      refreshHeader();
-      renderItems();
-    } else renderList();
+    // Its title says what only the data knows (Today's headline, how many are done), also the first time.
+    refreshHeader();
+    renderItems();
     updateRail(navId());
     if (S.route && !S.route.emailId && S.route.list) showOverview();
   } catch (error) {
     if (token !== S.listToken) return S.list;
-    if (!S.list.items) {
+    S.list.loading = false;
+    if (S.list.items) renderItems();
+    else {
       S.list.error = inSentence(error, (why) => `Couldn't load this list (${why}).`);
       renderItems();
     }
@@ -615,7 +665,10 @@ function move(dir) {
     // Reading: the next email opens as you move, like a mail app's reading pane.
     clearTimeout(stepTimer);
     const target = shown[i];
-    stepTimer = setTimeout(() => navigate(mailUrl(target.emailId), { replace: true }), 90);
+    stepTimer = setTimeout(() => {
+      stepTimer = 0;
+      navigate(mailUrl(target.emailId), { replace: true });
+    }, 90);
   }
 }
 
@@ -695,7 +748,20 @@ function showOverview() {
   else if (spec.kind === "fraud") setReader(fraudView(data), key);
   else if (spec.kind === "coding") setReader(codingView(data), key);
   else if (spec.kind === "bill") setReader(billsView(data, { clearOld: clearOldBills, show: showGroup }), key);
-  else setReader(emptyReader(spec.q ? `${plural(data.items.length, "email")} mention “${spec.q}”. Choose one to read it.` : "Choose an email to read it here."), key);
+  else setReader(emptyReader(spec.q ? foundSaid(data.filters ? data.filters.all : data.total, spec) : "Choose an email to read it here."), key);
+}
+
+/** What the top bar's button says; a narrow window has room for its icon alone, with this as its name. */
+function nameProcess(said) {
+  const button = $("#process-btn");
+  $(".process-label", button).textContent = said;
+  button.setAttribute("aria-label", said);
+  button.title = said;
+}
+
+function foundSaid(n, spec) {
+  if (!n) return spec.empty;
+  return `${plural(n, "email")} ${n === 1 ? "mentions" : "mention"} “${spec.q}”. ${n === 1 ? "Choose it to read it." : "Choose one to read it."}`;
 }
 
 /* The open email's row: the selected one when it is this email's (an email can have several task rows). */
@@ -1066,46 +1132,88 @@ function afterChange(counts) {
   }
   // Other lists changed too; the current one is already right.
   for (const key of [...S.cache.keys()]) if (key !== currentKey()) S.cache.delete(key);
+  countToday();
   clearTimeout(S.poll);
   S.poll = setTimeout(poll, 400);
 }
 
-function leave(item) {
-  // Take a row out of the current list; returns how to put it back.
+/** How many Today lists, for the side bar on every page: read again after a change made while another list shows. */
+function countToday() {
+  clearTimeout(S.countingToday);
+  S.countingToday = setTimeout(async () => {
+    if (currentKey() === "today") return;
+    try {
+      const spec = listSpec("today");
+      const data = await loadList(spec);
+      const items = spec.items(data);
+      S.todayCount = items.length;
+      if (currentKey() !== "today") S.cache.set("today", { data, items });
+      updateRail(navId());
+    } catch (error) {
+      /* the count stays as it was until the next change */
+    }
+  }, 500);
+}
+
+/** Take a row out of the current list; returns how to put it back. ``stay``: its email stays open (one of its tasks
+    was ticked, and others are still to do). */
+function leave(item, { stay = false } = {}) {
   const list = S.list;
   const at = list.items.indexOf(item);
-  if (at < 0) return () => {};
-  const shown = visible();
+  if (at < 0 || item.leaving) return () => {};
+  const shown = visible().filter((x) => x === item || !x.leaving);
   const i = shown.indexOf(item);
-  const next = shown[i + 1] || shown[i - 1] || null;
+  const next = (stay && shown.find((x) => x !== item && x.emailId === item.emailId)) || shown[i + 1] || shown[i - 1] || null;
   const wasOpen = S.email && S.route.emailId === item.emailId && !S.route.file;
   const li = $(`.item[data-key="${CSS.escape(item.key)}"]`, listPane);
+  // How many there are in all, for a list whose rows weren't all sent.
+  const counted = (by) => {
+    if (!list.data) return;
+    if (typeof list.data.total === "number") list.data.total += by;
+    if (list.data.filters) list.data.filters.all += by;
+  };
+  let timer = 0;
   const drop = () => {
-    list.items.splice(list.items.indexOf(item), 1);
-    if (S.sel === item.key) S.sel = next ? next.key : null;
+    timer = 0;
+    item.leaving = false;
+    const now = list.items.indexOf(item);
+    if (now >= 0) list.items.splice(now, 1);
     if (S.list === list) renderItems();
   };
+  item.leaving = true;
+  counted(-1);
+  // The keys are on the next row at once: pressed again while this one fades, they act on that.
+  if (S.sel === item.key) S.sel = next ? next.key : null;
   if (li && !reducedMotion()) {
     li.classList.add("leaving");
-    setTimeout(drop, 170);
+    timer = setTimeout(drop, 170);
+    updateSelection(false);
   } else drop();
-  if (wasOpen && next && next.emailId !== item.emailId) navigate(mailUrl(next.emailId), { replace: true });
+  if (wasOpen && !stay && next && next.emailId !== item.emailId) navigate(mailUrl(next.emailId), { replace: true });
   return () => {
+    // Put back before it had gone (the change was refused at once): it doesn't go after all.
+    clearTimeout(timer);
+    item.leaving = false;
+    counted(1);
     if (!list.items.includes(item)) list.items.splice(Math.min(at, list.items.length), 0, item);
     S.sel = item.key;
     if (S.list === list) renderItems();
   };
 }
 
-async function optimistic({ apply, revert, request, undo, message }) {
+async function optimistic({ apply, revert, request, undo, message, item }) {
   apply();
   let result;
+  // A second click or key while the first is on its way does nothing (doneItem).
+  if (item) item.busy = true;
   try {
     result = await request();
   } catch (error) {
     revert();
     toast(error.message, { tone: "error" });
     return;
+  } finally {
+    if (item) item.busy = false;
   }
   afterChange(result && result.counts);
   toast(message, {
@@ -1135,6 +1243,7 @@ function setEmailDone(id, done, item = null) {
     }
   };
   return optimistic({
+    item,
     apply() {
       setOpen(done);
       if (!item) return;
@@ -1161,6 +1270,9 @@ function setEmailDone(id, done, item = null) {
 
 function setTask(actionId, status, item = null) {
   const spec = S.list ? S.list.spec : null;
+  // Ticked on the open email: it stays open while it has other tasks to do, or a reply being written. Done on its row
+  // in the list moves on.
+  const stay = !item && Boolean(S.email && (S.email.tasks.some((t) => t.id !== actionId && t.status === "open") || $(".draft", reader)));
   item = item || (S.list && S.list.items ? S.list.items.find((x) => (x.kind === "task" && x.key === actionId) || (x.kind === "focus" && x.data.action_id === actionId)) : null);
   const leaves = Boolean(item && spec && (item.kind === "focus" ? status === "done" : spec.status !== "all"));
   let putBack = () => {};
@@ -1173,10 +1285,11 @@ function setTask(actionId, status, item = null) {
   };
   const back = status === "done" ? "open" : "done";
   return optimistic({
+    item,
     apply() {
       setOpen(status);
       if (!item) return;
-      if (leaves) putBack = leave(item);
+      if (leaves) putBack = leave(item, { stay });
       else if (item.kind === "task") {
         item.done = status === "done";
         item.data.status = status;
@@ -1281,15 +1394,36 @@ async function setLater(id, until, { undo = false } = {}) {
   toast(result.message, undo ? {} : { action: "Undo", ms: 8000, onAction: () => setLater(id, result.was, { undo: true }) });
 }
 
+/** What the keys act on: the email being read (``email``), with its row in the list when it has one there, or else the
+    row chosen in the list. Never a row whose email isn't the one being read. */
+function underKeys() {
+  const shown = visible();
+  const chosen = shown.find((x) => x.key === S.sel) || null;
+  // In a list, or stepping through it with an email open (the next one opens a moment after the key): the row chosen.
+  if (!S.route || !S.route.emailId || stepTimer) return { email: null, item: chosen };
+  if (S.email && S.email.id === S.route.emailId) return { email: S.email, item: shown[openIndex(shown)] || null };
+  return { email: null, item: chosen && chosen.emailId === S.route.emailId ? chosen : null }; // still opening
+}
+
+/** A held email is dealt with in its fraud check: shown there, with why. */
+function showCheck() {
+  toast("Held as possible payment fraud: check it by phone first.");
+  const box = $("#rd-fraud", reader);
+  if (box) {
+    if (box.tagName === "DETAILS") box.open = true;
+    box.scrollIntoView({ behavior: reducedMotion() ? "auto" : "smooth", block: "start" });
+  }
+}
+
 function laterSelected() {
-  const item = visible().find((x) => x.key === S.sel) || (S.email ? visible().find((x) => x.emailId === S.email.id) : null);
-  const id = item ? item.emailId : S.email && S.email.id;
-  if (!id) return;
-  if (item ? needsReview(item) : S.email.locked) return toast("Held as possible payment fraud: check it by phone first.");
-  askLater(id);
+  const { email, item } = underKeys();
+  if (!email && !item) return;
+  if (email ? email.locked : needsReview(item)) return email ? showCheck() : toast("Held as possible payment fraud: check it by phone first.");
+  askLater(email ? email.id : item.emailId);
 }
 
 function doneItem(item) {
+  if (item.leaving || item.busy) return;
   if (needsReview(item)) return navigate(mailUrl(item.emailId));
   const spec = S.list.spec;
   if (spec.later) return setLater(item.emailId, "");
@@ -1301,9 +1435,11 @@ function doneItem(item) {
 }
 
 function doneSelected() {
-  const item = visible().find((x) => x.key === S.sel) || (S.email ? visible().find((x) => x.emailId === S.email.id) : null);
-  if (item) return doneItem(item);
-  if (S.email && S.email.folder) return setEmailDone(S.email.id, !S.email.done);
+  const { email, item } = underKeys();
+  if (email && email.locked) return showCheck();
+  // Fraud check and AP coding list mail without a Done of their own: the open email's own is meant.
+  if (item && !(email && (item.kind === "fraud" || item.kind === "coding"))) return doneItem(item);
+  if (email && email.folder) return setEmailDone(email.id, !email.done);
 }
 
 /* ---------- Live status ---------- */
@@ -1373,7 +1509,7 @@ function updating(reply) {
   $("#top-update")?.remove();
   const button = $("#process-btn");
   button.disabled = true;
-  button.textContent = "Updating…";
+  nameProcess("Updating…");
   const line = h("p", { class: "lede" }, reply.message);
   const bar = h("div", { class: "job" }, h("span", { class: "spin", "aria-hidden": "true" }), h("span", { class: "job-bar" }, h("span", { class: "indeterminate", style: { width: "30%" } })));
   setReader(
@@ -1435,6 +1571,7 @@ function anotherHere() {
 
 function refreshData() {
   for (const key of [...S.cache.keys()]) if (key !== currentKey()) S.cache.delete(key);
+  countToday();
   S.files.clear();
   if (S.list && S.route && S.route.list !== null) ensureList(S.list.spec.key, { force: true, quiet: true });
 }
@@ -1641,7 +1778,7 @@ function localMail(words) {
   const out = [];
   for (const { items } of S.cache.values()) {
     for (const item of items || []) {
-      if (!words.every((word) => item.text.includes(word))) continue;
+      if (!hasWords(item.text, words)) continue;
       out.push({ id: item.emailId, subject: item.data.subject || item.data.title, sender: item.data.sender, locked: item.data.locked });
     }
   }
@@ -1797,6 +1934,7 @@ document.addEventListener("keydown", (event) => {
       return openSelected();
     case "e":
       event.preventDefault();
+      if (event.repeat) return; // held down: once
       return doneSelected();
     case "l":
       event.preventDefault();
@@ -1836,6 +1974,7 @@ async function boot() {
   replace($("[data-cmd=help]"), icon("help", 17));
   replace($(".top-back"), icon("back", 17));
   replace($(".chat-icon"), icon("chat", 16));
+  replace($(".process-icon"), icon("refresh", 16));
   try {
     S.meta = await getJSON("/api/state");
   } catch (error) {
@@ -1851,6 +1990,7 @@ async function boot() {
   chat.setModel(S.meta.model);
   modelDot(S.meta.model);
   await sync();
+  countToday();
   S.poll = setTimeout(poll, S.meta.job.state === "running" ? 1500 : 15000);
   document.body.classList.add("ready");
   // In the CloseDesk window: the workspace is up (CI's check of the real window waits for this).

@@ -48,7 +48,7 @@ export function emptyReader(text, hints = true) {
 }
 
 /* With no mail at all, Today says how to get some in, as the classic "Get started" page does. */
-function getStarted(meta, actions) {
+export function getStarted(meta, actions) {
   const running = meta.job && meta.job.state === "running";
   return h(
     "div",
@@ -196,6 +196,13 @@ function meetingsCard(meetings) {
   );
 }
 
+/* The same two numbers as the side bar (held) and the emails' own notes (caution): mail the user cleared is neither. */
+function flaggedSaid({ held, caution }) {
+  if (!held && !caution) return "Nothing is flagged right now.";
+  if (!held) return `${plural(caution, "email")} to double-check before paying.`;
+  return `${plural(held, "email")} blocked right now${caution ? `, ${caution} more to double-check` : ""}.`;
+}
+
 export function fraudView(data) {
   return h(
     "div",
@@ -204,7 +211,8 @@ export function fraudView(data) {
       "div",
       { class: "page-inner" },
       h("p", { class: "kicker" }, "Fraud check"),
-      h("h1", { class: "page-title" }, data.flagged.length ? `${plural(data.flagged.length, "email")} flagged right now.` : "Nothing is flagged right now."),
+      h("h1", { class: "page-title" }, flaggedSaid(data.counts)),
+      data.counts.all > data.flagged.length ? h("p", { class: "muted small" }, `The list shows the first ${data.flagged.length} of ${data.counts.all}.`) : null,
       h(
         "p",
         { class: "lede" },
@@ -213,8 +221,9 @@ export function fraudView(data) {
       h(
         "div",
         { class: "kpis" },
-        kpi("Blocked", data.flagged.filter((f) => f.level === "high").length, "danger"),
-        kpi("Caution", data.flagged.filter((f) => f.level === "caution").length, "warn"),
+        kpi("Blocked", data.counts.held, "danger"),
+        kpi("Caution", data.counts.caution, "warn"),
+        data.counts.cleared ? kpi("Cleared by you", data.counts.cleared) : null,
         kpi("Trusted domains", data.trusted_domains),
         kpi("Trusted senders", data.trusted_senders),
         kpi("Reported", data.reported)

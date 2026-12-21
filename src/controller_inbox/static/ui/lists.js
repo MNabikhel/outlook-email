@@ -23,7 +23,20 @@ const focusFilters = [
   { id: "fraud", label: "Verify", test: (d) => d.kind === "fraud" },
 ];
 
-const mailText = (d) => `${d.subject} ${d.sender} ${d.sender_email || ""} ${d.summary || ""} ${d.why || ""} ${d.invoice || ""} ${d.category_label || ""}`.toLowerCase();
+const mailText = (d) => `${d.subject} ${d.sender} ${d.sender_email || ""} ${d.summary || ""} ${d.why || ""} ${d.invoice || ""} ${d.amount_label || ""} ${d.category_label || ""}`.toLowerCase();
+
+/** What to look for when an amount is typed: "8400", "8,400", "$8400.00" and "8,400.00" each find "$8,400.00" and
+    "8400". Any other word is looked for as typed (the server's search does the same: store.amount_spellings). */
+function spellings(word) {
+  const match = word.match(/^[$€£]?([1-9]\d{0,2}(?:,\d{3})+|[1-9]\d{3,11})(\.\d{1,2})?$/);
+  if (!match) return [word];
+  const whole = match[1].replace(/,/g, "");
+  const cents = /^\.0+$/.test(match[2] || "") ? "" : match[2] || "";
+  return [whole + cents, whole.replace(/\B(?=(\d{3})+$)/g, ",") + cents];
+}
+
+/** Whether a row's text has every word typed. */
+export const hasWords = (text, words) => words.every((word) => spellings(word).some((spelling) => text.includes(spelling)));
 
 const asMail = (listKey) => (d) => ({ key: d.id, emailId: d.id, kind: "mail", data: d, text: mailText(d), done: Boolean(d.done), listKey });
 
@@ -105,8 +118,9 @@ export function listSpec(key) {
       kind: "fraud",
       filters: [
         { id: "all", label: "All" },
-        { id: "high", label: "Blocked", test: (d) => d.level === "high" },
-        { id: "caution", label: "Caution", test: (d) => d.level === "caution" },
+        { id: "high", label: "Blocked", test: (d) => d.level === "high" && !d.cleared },
+        { id: "caution", label: "Caution", test: (d) => d.level === "caution" && !d.cleared },
+        { id: "cleared", label: "Cleared", test: (d) => d.cleared },
       ],
       empty: "Nothing is flagged right now.",
       items: (data) =>
@@ -193,9 +207,10 @@ export function listSpec(key) {
 /** Mail lists come 200 at a time; ``want`` asks for more of them, a page at a time. */
 export const MAIL_PAGE = 200;
 
-export async function loadList(spec, signal, want = MAIL_PAGE) {
+export async function loadList(spec, signal, want = MAIL_PAGE, only = "") {
   if (spec.kind !== "mail" || spec.later) return getJSON(spec.api, { signal });
-  const sep = spec.api.includes("?") ? "&" : "?";
+  // A quick filter on a list longer than the rows sent so far (``only``): the server picks its rows from all of them.
+  const sep = `${spec.api.includes("?") ? "&" : "?"}${only ? `only=${only}&` : ""}`;
   const data = await getJSON(`${spec.api}${sep}limit=${Math.min(want, 500)}`, { signal });
   const seen = new Set(data.items.map((d) => d.id));
   // The server's offset moves by the rows it sent, not the rows kept: a page of repeats mustn't ask for itself again.
@@ -409,6 +424,8 @@ export function rowEl(item, spec, { selected, open, onDone }) {
             onclick: (event) => {
               event.preventDefault();
               event.stopPropagation();
+              // The second click of a double-click: the first has done it, and the next row may stand here by now.
+              if (event.detail > 1) return;
               onDone(item);
             },
           },

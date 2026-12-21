@@ -17,8 +17,28 @@ function btn(label, attrs = {}, iconName = "") {
 
 /* ---------- Header and toolbar ---------- */
 
-function toolbar(d, ctx) {
+/** "4 of 12" and its arrows: where the open email stands in the list beside it. Drawn again as the list loads or
+    changes; nothing to say for an email that isn't in it (opened from a search, a link, a meeting). */
+export function showPosition(box, ctx) {
   const pos = ctx.position();
+  const known = pos.total > 0 && pos.index >= 0;
+  box.hidden = !known;
+  if (!known) return;
+  box.querySelector(".rd-pos-text").textContent = `${pos.index + 1} of ${pos.total}`;
+  const [up, down] = box.querySelectorAll("button");
+  up.disabled = pos.index <= 0;
+  down.disabled = pos.index >= pos.total - 1;
+}
+
+function toolbar(d, ctx) {
+  const place = h(
+    "span",
+    { class: "rd-pos" },
+    h("button", { type: "button", class: "icon-btn", title: "Previous (k)", "aria-label": "Previous email", onclick: () => ctx.step(-1) }, icon("up")),
+    h("span", { class: "rd-pos-text" }),
+    h("button", { type: "button", class: "icon-btn", title: "Next (j)", "aria-label": "Next email", onclick: () => ctx.step(1) }, icon("down"))
+  );
+  showPosition(place, ctx);
   const doneBtn = btn(d.done ? "Undo done" : "Done", { class: d.done ? "btn-quiet" : "btn-primary", title: d.done ? "Put it back in its list" : "Mark done (e)", onclick: () => ctx.emailDone(d, !d.done) }, d.done ? "undo" : "check");
   return h(
     "div",
@@ -35,15 +55,7 @@ function toolbar(d, ctx) {
     d.locked ? null : btn("Open in Outlook", { class: "btn-quiet", title: d.has_original ? "Open the original file with your mail app" : "Opens a copy of this email in your mail app", onclick: () => openOriginal(d) }, "mail"),
     d.locked || d.original_downloads === false ? null : h("a", { class: "btn btn-quiet", href: `${mailPath(d.id)}/original`, download: true, title: d.has_original ? "Download original" : "Download .eml" }, icon("download", 15), h("span", { class: "hide-narrow" }, "Download")),
     h("span", { class: "rd-bar-gap" }),
-    pos.total
-      ? h(
-          "span",
-          { class: "rd-pos" },
-          h("button", { type: "button", class: "icon-btn", title: "Previous (k)", "aria-label": "Previous email", disabled: pos.index <= 0 ? true : null, onclick: () => ctx.step(-1) }, icon("up")),
-          h("span", { class: "rd-pos-text" }, pos.index >= 0 ? `${pos.index + 1} of ${pos.total}` : `${pos.total}`),
-          h("button", { type: "button", class: "icon-btn", title: "Next (j)", "aria-label": "Next email", disabled: pos.index >= pos.total - 1 ? true : null, onclick: () => ctx.step(1) }, icon("down"))
-        )
-      : null
+    place
   );
 }
 

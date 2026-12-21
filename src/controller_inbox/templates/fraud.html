@@ -74,7 +74,7 @@
 </section>
 
 <section class="panel">
-  <h3>Flagged now <small>{{ flagged | length }} email{{ '' if flagged | length == 1 else 's' }}</small></h3>
+  <h3>Flagged now <small>{{ flagged_counts.held }} held, {{ flagged_counts.caution }} with a caution{% if flagged_counts.cleared %}, {{ flagged_counts.cleared }} you cleared{% endif %}{% if flagged_counts.all > flagged | length %} (the first {{ flagged | length }} are listed){% endif %}</small></h3>
   {% if flagged %}
   <div class="table-wrap">
     <table class="mail">
