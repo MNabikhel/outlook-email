@@ -396,13 +396,19 @@ def fuller_body(plain: str, html_text: str) -> str:
     """The plain-text part, unless the HTML part (as text) says much more. Mail programs show the HTML, and a
     plain alternative can be a stub ("View this message in HTML") or a cut-down copy: a bank-change request
     written only in the HTML must still reach the fraud check and the fields. The plain part is kept when it
-    holds at least half the HTML's words, so a signature or a footer in the HTML alone doesn't swap it."""
+    holds at least half the HTML's words, so a signature or a footer in the HTML alone doesn't swap it, unless the
+    HTML asks to change bank details or buy gift cards and the plain part doesn't: then what is checked, checked
+    again later and shown is what the mail program shows."""
+    from controller_inbox.fraud import asks_for_more
+
     if not plain:
         return html_text
-    plain_words, html_words = len(plain.split()), len((html_text or "").split())
+    if not html_text:
+        return plain
+    plain_words, html_words = len(plain.split()), len(html_text.split())
     if html_words >= 12 and plain_words * 2 < html_words:
         return html_text
-    return plain
+    return html_text if asks_for_more(html_text, plain) else plain
 
 
 def _eml_leaves(part):

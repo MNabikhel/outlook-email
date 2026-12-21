@@ -24,6 +24,7 @@ from controller_inbox.classify import (
     AUTOMATED_SENDERS,
     PAYMENT_CHANGE_RE,
     QUOTE_START_RE,
+    account_only_opened,
     normalize_text,
     normalize_with_spans,
     own_words,
@@ -210,15 +211,33 @@ ACCOUNT_RE = re.compile(
     r"\b(?:routing|account|iban)\s+\*{4}\d{4}\b|\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b)",
     re.I,
 )
+# Up to an amount's figures too ("release the $96,200.00 ACH batch"): a point between digits ends no sentence.
 PAYMENT_ASK_RE = re.compile(
-    r"\b(?:process|send|release|make|initiate|pay|wire|transfer|remit|expedite)\b[^.\n]{0,60}"
-    r"\b(?:wire|payment|invoice|funds|transfer|ach|balance|\$\s?\d)",
+    r"\b(?:process|send|release|make|initiate|pay|wire|transfer|remit|expedite)\b(?:[^.\n]|\.(?=\d)){0,60}"
+    r"(?:\b(?:wire|payment|invoice|funds|transfer|ach|balance)|[$£€]\s?\d)",
     re.I,
 )
+# A wire, an ACH or a sum to send is itself what is asked for: "process a wire of $61,200.00", "release the ACH
+# batch". Not "please make payment by ACH or wire transfer", which is how an ordinary invoice says to pay it.
+WIRE_ASK_RE = re.compile(
+    r"\b(?:process|send|release|make|initiate|expedite)\s+(?:(?:an?|the|this|that|our|my|attached|following|outgoing|urgent|quick|"
+    r"immediate|confidential|same[- ]day|bank|[$£€]?\d[\d,.]*)\s+){0,4}(?:wire|ach|transfer)\b"
+    r"(?!\s+(?:confirmations?|details|instructions|information|info|forms?|receipts?|advice|reports?|numbers?|fees?)\b)|"
+    r"(?<!wire )(?<!bank )\b(?:wire|transfer)\s+(?:(?:me|us|them|the|out|outstanding|remaining)\s+){0,2}(?:funds|money|payment|balance|[$£€]\s?\d)",
+    re.I,
+)
+# "Keep this between us", not "the contract between us and Acme".
+_BETWEEN_US = r"keep\s+(?:this|it)\s+quiet|(?:keep\s+(?:this|it)|stays?|remains?|just|strictly)\s+(?:just\s+|strictly\s+)?between\s+us"
 PRESSURE_RE = re.compile(
     r"\b(?:urgent(?:ly)?|asap|immediately|right\s+away|today|within\s+the\s+hour|before\s+(?:noon|eod|cob)|"
-    r"confidential|keep\s+this\s+(?:between\s+us|quiet)|don'?t\s+(?:tell|mention|call)|"
+    r"confidential|" + _BETWEEN_US + r"|don'?t\s+call|(?:don'?t|do\s+not)\s+(?:tell|mention|discuss)|"
     r"in\s+(?:a\s+)?meetings?|can'?t\s+(?:talk|take\s+calls?)|quick\s+favou?r)\b",
+    re.I,
+)
+# Of those, the ones that keep the reader from checking: a secret, or a sender who can't be reached.
+SECRECY_RE = re.compile(
+    r"\b(?:confidential|" + _BETWEEN_US + r"|don'?t\s+call|(?:don'?t|do\s+not)\s+(?:tell|mention|discuss)|"
+    r"in\s+(?:a\s+)?meetings?|can'?t\s+(?:talk|take\s+calls?))\b",
     re.I,
 )
 REPLY_PREFIX_RE = re.compile(r"^\s*(?:(?:re|fw|fwd|aw|wg|tr)\s*:\s*)+", re.I)
@@ -496,6 +515,17 @@ def _gift_asks(text: str) -> tuple[re.Match[str], ...]:
     return tuple(found)
 
 
+def asks_for_more(text: str, other: str) -> bool:
+    """``text`` asks to change bank details or buy gift cards where ``other``, a copy of the same email, doesn't:
+    in the sender's own words, or anywhere in it."""
+
+    def asks(words: str) -> tuple[bool, bool]:
+        words = normalize_text(words)
+        return tuple(bool(_requests(strip_notices(part))) for part in (own_words(words, keep_disclaimers=True), words))
+
+    return any(here and not there for here, there in zip(asks(text), asks(other), strict=True))
+
+
 def assess(
     ctx: TrustContext,
     *,
@@ -549,18 +579,26 @@ def assess(
         and ctx.senders.get(sender) != "safe"
         and not DISAVOW_RE.search(mine)
     )
+    known = history > 0 or bool(trusted_domain) or ctx.senders.get(sender) == "safe"
+
+    def change_in(words: str) -> re.Match[str] | None:
+        """The bank change the words ask for. That a new account was opened, with nothing to pay there, is only
+        news from someone the user hears from."""
+        found = PAYMENT_CHANGE_RE.finditer(words)
+        return next((item for item in found if not (known and account_only_opened(words, item))), None)
+
     text = own
-    match = PAYMENT_CHANGE_RE.search(own)
+    match = change_in(own)
     if not match:
         text = own_full
-        match = PAYMENT_CHANGE_RE.search(own_full)
+        match = change_in(own_full)
     if not match and stranger:
         text = strip_notices(body or "") if is_reply else everything
-        match = PAYMENT_CHANGE_RE.search(text)
+        match = change_in(text)
     if match:
         add("bank_change", evidence.quote(text, match))
     else:
-        quoted = PAYMENT_CHANGE_RE.search(everything)
+        quoted = change_in(everything)
         if quoted:
             add("bank_change_quoted", evidence.quote(everything, quoted))
         for filename, text in attachments or []:
@@ -591,7 +629,10 @@ def assess(
     keys = {item.key for item in signals}
     if domain in FREEMAIL and keys & (CORE | SOFT_BANK | {"payment_request", "account_numbers"}):
         add("freemail_request", domain)
-    if history == 0 and keys & (CORE | {"bank_change_attachment"}) and sender:
+    # A first email that asks for money in secret, or for a wire: the "boss" who writes from an unknown address and
+    # is in meetings all day. Not a new vendor's first invoice, whatever it says about calling today.
+    secret_ask = "payment_request" in keys and bool(SECRECY_RE.search(own) or WIRE_ASK_RE.search(own))
+    if history == 0 and (keys & (CORE | {"bank_change_attachment"}) or secret_ask) and sender:
         add("first_contact", sender)
 
     reply_domain = domain_of(reply_to)
@@ -607,7 +648,10 @@ def assess(
     # A free-mail provider is a company of its own, not a lookalike of another ("mail.com", "gmail.com").
     look = ""
     if domain and not trusted_domain and domain not in FREEMAIL:
-        look = _lookalike(domain, ctx, established=domain_history > 0)
+        # A known name under another ending ("yourcompany.net") counts only when there is something to pay: the first
+        # email from a real amazon.co.uk asks for nothing.
+        money = bool(keys & (CORE | SOFT_BANK | {"payment_request", "account_numbers"}))
+        look = _lookalike(domain, ctx, established=domain_history > 0, money=money)
         if look:
             add("lookalike_domain", f"{domain} looks like {look}")
     # Answers go to the Reply-To, so it is checked as a sender would be. A domain you already get mail from
@@ -996,18 +1040,35 @@ def _cell(value) -> str:
     return "'" + text if text[:1] in {"=", "+", "-", "@", "\t", "\r"} else text
 
 
-def _lookalike(domain: str, ctx: TrustContext, *, established: bool = False) -> str:
+# The ending of a domain: "com", or two parts such as "co.uk" and "com.co".
+_ENDING_RE = re.compile(r"\.(?:(?:com|co|net|org|gov|gob|ac|edu|ltd|plc|or|ne)\.[a-z]{2}|[^.]+)$")
+
+
+def _name_and_ending(domain: str) -> tuple[str, str]:
+    """A domain's own name, as it reads on screen, and its ending: ("harborpointgroup", ".com.co") for
+    "mail.harborpointgroup.com.co"."""
+    domain = canonical_domain(domain)
+    ending = _ENDING_RE.search(domain)
+    name = domain[: ending.start()].rsplit(".", 1)[-1] if ending else domain
+    return _skeleton(name), ending.group(0) if ending else ""
+
+
+def _lookalike(domain: str, ctx: TrustContext, *, established: bool = False, money: bool = False) -> str:
     """The trusted or frequent domain this one passes for, or "".
 
     ``established``: you already have mail from this domain. Then being one letter off another name is not
     a sign by itself: with "pnc.com" trusted, your auditor at "pwc.com", or "usps.com" next to "ups.com", is
     a real company of its own. Domains that read the same ("tаz.com" with a Cyrillic "а") still count.
+
+    ``money``: the email asks for a payment or gives bank details. Then a name you hear from under another ending
+    ("harborpointgroup.net" for "harborpointgroup.com") is a lookalike too, unless you already have mail from it.
     """
     mine = ctx.known.get(domain, 0)
     candidates = [(item, True) for item in ctx.domains] + [
         (item, False) for item, count in ctx.known.items() if count > max(mine, 1)
     ]
     shown = _skeleton(domain)
+    name, ending = _name_and_ending(domain)
     tokens = re.split(r"[.-]", shown.rsplit(".", 1)[0])
     for other, trusted in candidates:
         if same_or_under(domain, other) or same_or_under(other, domain):
@@ -1024,6 +1085,11 @@ def _lookalike(domain: str, ctx: TrustContext, *, established: bool = False) -> 
         # A trusted name inside another domain ("taz-payments.net"), both read the same way.
         if trusted and len(label) >= 3 and theirs.split(".")[0] in tokens:
             return other
+        # The same name with another ending. A short one ("ups.net") is often another company's own.
+        if money and not established and len(name) >= 6 and other not in FREEMAIL:
+            known_name, known_ending = _name_and_ending(other)
+            if name == known_name and ending != known_ending:
+                return other
     return ""
 
 
