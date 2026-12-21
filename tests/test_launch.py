@@ -40,6 +40,9 @@ def launch(tmp_path, monkeypatch):
     monkeypatch.setattr(module, "STATE", root / ".venv" / "closedesk-setup.json")
     monkeypatch.setattr(module, "LOG", root / ".venv" / "closedesk-setup.log")
     monkeypatch.setattr(module, "runs_this_folder", lambda: True)
+    # The real one rewrites a line in the environment it runs in: here, the one running the tests.
+    module.really_point_at_this_folder = module.point_at_this_folder
+    monkeypatch.setattr(module, "point_at_this_folder", lambda: False)
     for name in ("CLOSEDESK_MANAGED_TRIED", "CLOSEDESK_PYTHON", "CLOSEDESK_REBUILT", "CLOSEDESK_UPDATE_URL"):
         monkeypatch.delenv(name, raising=False)
     module.installs = []

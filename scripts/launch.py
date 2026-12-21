@@ -603,7 +603,10 @@ def point_at_this_folder() -> bool:
         src = os.path.join(*[os.pardir] * (len(site.relative_to(sys.prefix).parts) + 1), "src")
         pointers = sorted(site.glob("__editable__.controller_inbox-*.pth"))
         for pointer in pointers:
-            pointer.write_text(src + "\n", encoding="utf-8")
+            # A new file in its place: uv shares one file between its cache and the environments it makes.
+            new = pointer.with_name(pointer.name + ".new")
+            new.write_text(src + "\n", encoding="utf-8")
+            os.replace(new, pointer)
         if not pointers:
             return False
         # Asked of a new Python: this one read the line when it started.
@@ -612,8 +615,8 @@ def point_at_this_folder() -> bool:
             "raise SystemExit(not (spec and spec.origin and pathlib.Path(spec.origin).resolve().is_relative_to(pathlib.Path(sys.argv[1]).resolve())))"
         )
         done = subprocess.run(
-            [_console_python(), "-c", look, str(ROOT / "src")], cwd=ROOT, stdin=subprocess.DEVNULL, capture_output=True,
-            timeout=120, **_quiet(),
+            [_console_python(), "-c", look, str(ROOT / "src")], cwd=ROOT, capture_output=True, timeout=120,
+            **{"stdin": subprocess.DEVNULL, **_quiet()},
         )
         return done.returncode == 0
     except (OSError, ValueError, subprocess.SubprocessError):
