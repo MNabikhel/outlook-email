@@ -20,6 +20,7 @@ from email.utils import parseaddr, parsedate_to_datetime
 from pathlib import Path
 
 from controller_inbox import links, tnef
+from controller_inbox.body_pictures import BodyPictures, is_picture
 from controller_inbox.config import Settings
 from controller_inbox.documents import decode_text
 from controller_inbox.extract import _rtf_text, explode_archives, html_to_text, sha256_bytes
@@ -78,6 +79,7 @@ def ingest_folder(
         try:
             raw = _read_batch(path, sidecars)
             existing = find_existing(store, raw)
+            raw.attachments = without_quoted(store, existing.id if existing is not None else raw.id, raw.attachments)
             if existing is not None:
                 # Another copy of a stored message: only files it doesn't hold yet are read and added.
                 raw.attachments = _new_files(settings, raw, existing)
@@ -384,12 +386,12 @@ def _eml_content(message, prefix: str = "", depth: int = 0) -> tuple[str, list[R
     html_fallback = ""
     calendar = b""
     ics_attached = False
-    # A picture is shown inside the body only when the HTML refers to its Content-ID, as the .msg reader checks.
     html = "\n".join(
         _decode_text_part(part, part.get_payload(decode=True) or b"")
         for part in _eml_leaves(message)
         if part.get_content_type() == "text/html" and not part.get_filename()
     )
+    pictures = BodyPictures(html, _split_address(_address_header(message, "from"))[0], bulk=_sent_to_a_list(message))
     for part in _eml_leaves(message):
         filename = part.get_filename()
         ctype = part.get_content_type()
@@ -401,10 +403,12 @@ def _eml_content(message, prefix: str = "", depth: int = 0) -> tuple[str, list[R
             continue
         disposition = (part.get_content_disposition() or "").lower()
         payload = part.get_payload(decode=True) or b""
-        cid = str(part.get("content-id") or "").strip().strip("<>")
-        if inline_picture(ctype, filename or "", len(payload), disposition != "attachment" and bool(cid and cid in html)):
+        cid = _header(part, "content-id").strip().strip("<>")
+        # A picture is shown inside the body only when the HTML refers to its Content-ID, as the .msg reader checks.
+        shown = disposition != "attachment" and is_picture(ctype, filename or "") and pictures.shows(cid)
+        if shown and not pictures.keeps(filename or "", payload, cid):
             continue
-        if filename or disposition == "attachment":
+        if filename or disposition == "attachment" or shown:
             mail = mail_file_attachments(filename or "", ctype, payload, prefix, depth)
             if mail is not None:
                 attachments.extend(mail)
@@ -416,6 +420,7 @@ def _eml_content(message, prefix: str = "", depth: int = 0) -> tuple[str, list[R
                     content_type=ctype,
                     size_bytes=len(payload),
                     content=payload,
+                    quoted=shown and pictures.quotes(cid),
                 )
             )
             ics_attached = ics_attached or (filename or "").lower().endswith(".ics")
@@ -535,7 +540,10 @@ def parse_msg(path: Path) -> RawMessage:
         body = _msg_body(message)
         received = _coerce_date(getattr(message, "date", None))
         attachments = _msg_attachments(message)
-        header = getattr(message, "header", None)
+        header = _msg_property(message, "header")
+        # A message without the time it was sent (imported mail, one marked unsent) has the Date in its headers, or
+        # the time it was delivered.
+        received = received or _email_date(header.get("Date") if header is not None else None) or _coerce_date(_msg_property(message, "receivedTime"))
         reply_to = _reply_address(str(header.get("Reply-To") or "")) if header is not None else ""
         message_id = str(getattr(message, "messageId", None) or "").strip()
         threading = msg_threading(message)
@@ -658,14 +666,26 @@ def _decode_with(data: bytes, charset: str | None) -> str:
         return decode_text(data)
 
 
+def _sent_to_a_list(headers) -> bool:
+    """Whether an email's headers say it is a newsletter or another mailing. ``headers``: a MIME message, or a .msg's."""
+    try:
+        return bool(headers.get("List-Unsubscribe") or str(headers.get("Precedence") or "").strip().lower() in {"bulk", "list"})
+    except Exception:
+        return False
+
+
 def _msg_attachments(message, prefix: str = "", depth: int = 0) -> list[RawAttachment]:
     """Files on a .msg, and the files inside any email attached to it (named "forwarded › file.pdf"). One that can't be
     read is listed as a note that says so (``_not_read``): it never fails the email, and is never left out unsaid."""
-    html = _msg_html(message)
+    files = _msg_files(message)
+    if not files:
+        return []
+    sender = _split_address(str(_msg_property(message, "sender") or ""))[0]
+    pictures = BodyPictures(_msg_html(message), sender, bulk=_sent_to_a_list(_msg_property(message, "header")))
     found: list[RawAttachment] = []
-    for att in _msg_files(message):
+    for att in files:
         try:
-            found.extend(_msg_attachment(message, att, html, prefix, depth))
+            found.extend(_msg_attachment(message, att, pictures, prefix, depth))
         except Exception:
             log.warning("Couldn't read an attachment of a .msg file", exc_info=True)
             found.append(_not_read(att, prefix))
@@ -681,7 +701,7 @@ def _msg_name(att) -> str:
     return tidy(att.longFilename or att.shortFilename or getattr(att, "displayName", None))
 
 
-def _msg_attachment(message, att, html: str, prefix: str, depth: int) -> list[RawAttachment]:
+def _msg_attachment(message, att, pictures: BodyPictures, prefix: str, depth: int) -> list[RawAttachment]:
     """One attachment of a .msg: the file, [] for a picture that is only decoration, or an attached email's text and
     files."""
     filename = _msg_name(att) or "attachment"
@@ -706,10 +726,12 @@ def _msg_attachment(message, att, html: str, prefix: str, depth: int) -> list[Ra
         if mail is not None:
             return mail
         cid = str(getattr(att, "cid", None) or getattr(att, "contentId", None) or "")
-        inline = bool(getattr(att, "hidden", False)) or bool(cid and cid.strip("<>") in html)
-        if inline_picture(content_type, filename, len(payload), inline):
-            return []
-        return [_attachment(prefix + filename, content_type, payload)]
+        file = _attachment(prefix + filename, content_type, payload)
+        if is_picture(content_type, filename) and (getattr(att, "hidden", False) or pictures.shows(cid)):
+            if not pictures.keeps(filename, payload, cid):
+                return []
+            file.quoted = pictures.quotes(cid)
+        return [file]
     # A forwarded email attached as an item: keep its text, then the files it carried.
     stem = _forward_stem(filename, "")
     text = _embedded_message_text(payload, [_msg_name(inner) for inner in _msg_files(payload)])
@@ -836,10 +858,17 @@ def _attachment(filename: str, content_type: str, payload: bytes) -> RawAttachme
     return RawAttachment(id=filename, filename=filename, content_type=content_type, size_bytes=len(payload), content=payload)
 
 
-def inline_picture(content_type: str, filename: str, size: int, inline: bool) -> bool:
-    """Signature logos and pasted pictures shown inside the body, not files anyone sent."""
-    picture = content_type.startswith("image/") or filename.lower().endswith((".png", ".jpg", ".jpeg", ".gif", ".bmp"))
-    return picture and inline and size < 400_000
+def without_quoted(store: Store, email_id: str, files: list[RawAttachment]) -> list[RawAttachment]:
+    """An email's files without the pictures it only quotes from an earlier email that has them here: a reply to a photo
+    of an invoice brings no second one. One quoted from mail held as possible payment fraud stays, so what the email
+    passes on is checked."""
+    hashes = {sha256_bytes(att.content): att for att in files if att.quoted and att.content}
+    if not hashes:
+        return files
+    rows = [row for row in store.mail_with_files(hashes) if row["id"] != email_id]
+    held = {row["sha256"] for row in rows if row["held"]}
+    here = {row["sha256"] for row in rows} - held
+    return [att for att in files if not (att.quoted and att.content and sha256_bytes(att.content) in here)]
 
 
 def _msg_smtp_address(message) -> str:

@@ -90,8 +90,10 @@ def process_message(
         body_preview=redact_financial_secrets(raw.body_preview or raw.body_text[:240]),
     )
     files = list(raw.attachments)
-    if mailbox is not None and not files and raw.has_attachments:
-        files = list(mailbox.get_attachments(raw.id))
+    if mailbox is not None and not files and (raw.has_attachments or raw.has_pictures):
+        from controller_inbox.folder_mail import without_quoted
+
+        files = without_quoted(store, raw.id, list(mailbox.get_attachments(raw.id)))
     if mailbox is not None and existing is None and files:
         # Mail read from a mailbox (Microsoft 365, the sample) keeps its files as they came, as the drop folder and
         # classic Outlook keep theirs: the Preview tab, Download and the page view open them.
