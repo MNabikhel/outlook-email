@@ -46,7 +46,7 @@
     {% endfor %}
   </div>
   {% endif %}
-  {% if check.level != 'none' or check.held %}{{ say(fraud_said) }}{% include "_fraud_panel.html" %}{% endif %}
+  {% if check.level != 'none' or check.held %}<div id="fraud">{{ say(fraud_said) }}{% include "_fraud_panel.html" %}</div>{% endif %}
   {% with back="/inbox/" ~ email.id, coding_class="panel" %}{% include "_coding_panel.html" %}{% endwith %}
 
   {% if email.importance_reasons %}
@@ -119,7 +119,7 @@
         {% if card.locked %}
         <p class="muted small">{{ 'Text not shown while the email is held.' if locked else 'From an email held as possible payment fraud: not shown, downloaded or read by Ask CloseDesk until that email is marked safe.' }}</p>
         {% else %}
-        <pre class="clip">{{ att.extracted_text[:320] if card.chars else card.no_text }}</pre>
+        <pre class="clip">{{ (att.extracted_text | opening(320)) if card.chars else card.no_text }}</pre>
         {% endif %}
         <div class="file-actions">
           {% if card.chars and not card.locked %}<a class="ghost" href="/inbox/{{ email.id }}/files/{{ card.n }}">Read text</a>{% endif %}
@@ -157,7 +157,7 @@
   </section>
   {% endif %}
 
-  {% if check.level == 'none' and not check.held %}{{ say(fraud_said) }}{% include "_fraud_panel.html" %}{% endif %}
+  {% if check.level == 'none' and not check.held %}<div id="fraud">{{ say(fraud_said) }}{% include "_fraud_panel.html" %}</div>{% endif %}
   <section class="panel correct" id="correct">
     <h3>Wrong category?</h3>
     {{ say(correct_said) }}

@@ -455,6 +455,31 @@ function lookButton(d, ctx) {
   return button;
 }
 
+const THREAD_ROWS = 6;
+
+/** The conversation's emails: of a long one, those nearest the open email and any with a warning, with a button for
+    the rest. */
+function threadList(thread) {
+  const list = h("ol", { class: "rel-list rel-thread" });
+  const all = () => replace(list, thread.map(relatedRow));
+  if (thread.length <= THREAD_ROWS + 1) {
+    all();
+    return list;
+  }
+  const at = Math.max(0, thread.findIndex((r) => r.here));
+  const from = Math.max(0, Math.min(at - 2, thread.length - THREAD_ROWS + 1));
+  const kept = (r, i) => (i >= from && i < from + THREAD_ROWS - 1) || r.here || r.locked || r.caution || r.new_domain;
+  const more = h("button", { type: "button", class: "btn btn-sm", onclick: () => {
+    all();
+    row.remove();
+    const link = list.querySelector("a");
+    if (link) link.focus({ preventScroll: true });
+  } }, `Show all ${thread.length}`);
+  const row = h("p", { class: "rel-more" }, more);
+  replace(list, thread.filter(kept).map(relatedRow));
+  return h("div", null, list, row);
+}
+
 function related(d, ctx) {
   const rel = d.related || { thread: [], groups: [] };
   if (!rel.thread.length && !rel.groups.length) {
@@ -476,7 +501,7 @@ function related(d, ctx) {
   return section(
     "Related",
     { id: "rd-related", aside },
-    rel.thread.length ? h("div", { class: "rel-block" }, h("h3", { class: "rel-h" }, "This conversation, oldest first"), h("ol", { class: "rel-list rel-thread" }, rel.thread.map(relatedRow))) : null,
+    rel.thread.length ? h("div", { class: "rel-block" }, h("h3", { class: "rel-h" }, "This conversation, oldest first"), threadList(rel.thread)) : null,
     ...rel.groups.map((g) => h("div", { class: "rel-block" }, h("h3", { class: "rel-h" }, g.label), h("ul", { class: "rel-list" }, g.emails.map(relatedRow))))
   );
 }
@@ -718,9 +743,10 @@ export function emailView(d, ctx) {
         facts(d),
         tasks(d, ctx),
         attachments(d, ctx),
-        related(d, ctx),
         coding(d, ctx),
+        // Before the rest of its conversation, which can be long.
         section("Message", { class: "rd-body-sec" }, h("div", { class: "rd-body" }, body || "(no text)")),
+        related(d, ctx),
         fraudPanel(d, ctx),
         findings(d, ctx),
         correction(d, ctx)

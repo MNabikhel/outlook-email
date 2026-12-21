@@ -1,7 +1,7 @@
 {% set signal_keys = check.signals | map(attribute='key') | list %}
 {# What is said about the files goes by whether they are locked (check.held), never by the check's level alone. #}
 {% set doubt = 'caution' if check.level == 'high' and not check.held else check.level %}
-<section class="panel fraud-panel {{ 'high' if check.held else doubt }}" id="fraud">
+<section class="panel fraud-panel {{ 'high' if check.held else doubt }}">
   <h3>Fraud check
     <small>
       {% if doubt == 'high' %}possible payment fraud{% elif check.held %}held as possible payment fraud{% elif doubt == 'caution' %}double-check before paying{% elif check.verdict == 'safe' %}marked not fraud{% else %}nothing suspicious{% endif %}

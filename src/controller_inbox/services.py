@@ -102,6 +102,14 @@ def digest_view(store: Store, as_of: date, wanted: str = "", *, history: int = 3
     }
 
 
+def write_digest(store: Store, settings: Settings, as_of: date, now: datetime) -> None:
+    """Write the digest of ``as_of`` again as things are now, and its files with it."""
+    from controller_inbox.cli import make_digest
+    from controller_inbox.digest import write_digest_files
+
+    write_digest_files(make_digest(store, settings, as_of=as_of, now=now), settings.digest_dir, as_of.isoformat())
+
+
 def _give_focus_rows_their_importance(store: Store, payload: dict) -> None:
     """Each focus row's email as it is now: whether it is held as possible payment fraud, so one reported as fraud
     since the digest was saved says "Held for fraud" and has the held edge, as on Today (and one cleared since its
@@ -153,10 +161,11 @@ def coding_rows(store: Store, settings: Settings, status: str, q: str = "", *, l
 # Changes ---------------------------------------------------------------------------------------------------
 
 
-def mark_done(store: Store, email_id: str, done: bool) -> None:
+def mark_done(store: Store, email_id: str, done: bool) -> int:
+    """Mark an email done, or not done after all. How many of its tasks that closed or opened with it."""
     if not store.has_email(email_id):
         raise Missing(email_id)
-    store.set_done(email_id, done)
+    return store.set_done(email_id, done)
 
 
 def clear_old_bills(store: Store, settings: Settings, today: date) -> list[str]:

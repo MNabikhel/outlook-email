@@ -164,20 +164,20 @@ def build_digest(
         "close_date": close_day.isoformat(),
         "kpis": kpis,
         "focus": focus,
-        "new_mail": {name: [_email_card(e) for e in rows] for name, rows in by_folder.items()},
+        "new_mail": {name: [_email_card(e, as_of) for e in rows] for name, rows in by_folder.items()},
         "folder_counts": {name: len(rows) for name, rows in by_folder.items()},
         "category_counts": dict(Counter(e.category.value for e in window_emails)),
         "attachment_counts": dict(Counter(att.document_type.value for e in window_emails for att in e.attachments)),
-        "critical_alerts": [_email_card(e) for e in critical_alerts],
-        "other_critical": [_email_card(e) for e in other_critical],
-        "high_importance": [_email_card(e) for e in high],
+        "critical_alerts": [_email_card(e, as_of) for e in critical_alerts],
+        "other_critical": [_email_card(e, as_of) for e in other_critical],
+        "high_importance": [_email_card(e, as_of) for e in high],
         "overdue_actions": [_action_card(a, e, as_of) for a, e in overdue],
         "due_today": [_action_card(a, e, as_of) for a, e in due_today],
         "due_this_week": [_action_card(a, e, as_of) for a, e in due_week],
         "undated_actions": [_action_card(a, e, as_of) for a, e in undated],
-        "invoices_to_enter": [_email_card(e) for e in invoices],
-        "cash_to_apply": [_email_card(e) for e in cash],
-        "close_items": [_email_card(e) for e in close_items],
+        "invoices_to_enter": [_email_card(e, as_of) for e in invoices],
+        "cash_to_apply": [_email_card(e, as_of) for e in cash],
+        "close_items": [_email_card(e, as_of) for e in close_items],
     }
     if not save:
         return payload
@@ -293,7 +293,7 @@ def _headline(kpis: dict[str, int], since: str) -> str:
     if not emails and not kpis["open_actions"]:
         return f"Nothing new since {since}, and no open tasks."
     if emails:
-        parts = [f"{kpis['need_you']} of {emails} email{'s' if emails != 1 else ''} since {since} need you"]
+        parts = [f"{kpis['need_you']} of {emails} email{'s' if emails != 1 else ''} since {since} need{'s' if kpis['need_you'] == 1 else ''} you"]
     else:
         tasks = kpis["open_actions"]
         parts = [f"No new email since {since}", f"{tasks} open task{'s' if tasks != 1 else ''}"]
@@ -318,7 +318,7 @@ def _is_fraud(email: EmailRecord) -> bool:
     return "fraud_risk" in email.flags or email.category == DocumentType.PAYMENT_INSTRUCTION_CHANGE
 
 
-def _email_card(email: EmailRecord) -> dict[str, Any]:
+def _email_card(email: EmailRecord, as_of: date | None = None) -> dict[str, Any]:
     return {
         "id": email.id,
         "subject": email.subject,
@@ -339,6 +339,7 @@ def _email_card(email: EmailRecord) -> dict[str, Any]:
         "amount": email.extracted.primary_amount,
         "amount_label": email.extracted.primary_amount_text,
         "due": email.extracted.primary_due,
+        "due_label": day_words(email.extracted.primary_due, as_of) if email.extracted.primary_due else "",
         "attachment_count": len(email.attachments),
         "reasons": email.importance_reasons,
     }

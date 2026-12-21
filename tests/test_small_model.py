@@ -249,7 +249,7 @@ def test_task_due_this_week_stays_in_important(loaded):
     )
     assert email.folder == "important"
     assert email.importance.value == "medium"
-    assert any("Kept in Important" in r and "2026-09-25" in r for r in email.importance_reasons)
+    assert any("Kept in Important" in r and "Sep 25" in r for r in email.importance_reasons)
 
 
 def test_model_can_file_mail_without_pressing_tasks_as_fyi(loaded):
