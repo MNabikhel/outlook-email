@@ -260,9 +260,8 @@ export function codingView(data) {
   );
 }
 
-/** What the bills of each week add up to, each a button that narrows the list to them (``show``). A phone, which
-    shows the list on its own, has them above it (main.js). */
-export function billWeeks(data, show) {
+/** What the bills of each week add up to, each a button that narrows the list to them (``show``). */
+function billWeeks(data, show) {
   if (!data.count) return null;
   return h(
     "div",
@@ -281,11 +280,49 @@ export function billWeeks(data, show) {
   );
 }
 
-/** Bills to pay: what each week adds up to, the ones not to pay, and what is long past due. ``clearOld`` marks
-    those done; ``show`` narrows the list beside it to a group. */
-export function billsView(data, { clearOld, show }) {
+const billsTotal = (data) => (data.count ? `${data.totals.join(" + ") || "No amounts read"} in ${plural(data.count - data.uncounted, "bill")}` : "No bills to pay.");
+
+/** What the total leaves out, and the bills as a spreadsheet. */
+function billsNotes(data) {
   const old = data.groups.find((group) => group.key === "old");
-  const counted = data.count - data.uncounted;
+  return [
+    data.no_amount || data.uncounted
+      ? h(
+          "p",
+          { class: "muted small" },
+          [data.uncounted ? `${plural(data.uncounted, "more email")} not added up: another copy of a bill, or one that says nothing is due.` : "", data.no_amount ? `No amount was read on ${plural(data.no_amount, "bill")}.` : ""].filter(Boolean).join(" ")
+        )
+      : null,
+    data.count || (old && old.count) ? h("p", { class: "small" }, h("a", { href: "/bills.csv", download: true }, "Download as a spreadsheet (CSV)")) : null,
+  ];
+}
+
+/** What was marked not a bill, and the done bills of emails with another to pay, each with a way back. */
+function takenOff(data, putBack) {
+  if (!data.off.length) return null;
+  return h(
+    "details",
+    { class: "card taken-off" },
+    h("summary", null, `Taken off this list (${data.off.length})`),
+    itemList(data.off, "", (bill) => [
+      mailLink(bill.id, bill.vendor, "bills"),
+      h("small", null, [bill.mark === "done" ? "Done" : "Not a bill", bill.invoice || bill.file || bill.subject, bill.amount_label].filter(Boolean).join(" · ")),
+      h("button", { type: "button", class: "btn btn-sm", "aria-label": `Put back ${bill.vendor} ${bill.invoice || bill.file || bill.subject}`, onclick: (event) => putBack(bill, event.currentTarget) }, "Put back"),
+    ])
+  );
+}
+
+/** Bills to pay above its list, in a window too narrow for the overview beside it: the total, the weeks, what the
+    total leaves out and the spreadsheet, and what was taken off. */
+export function billsBrief(data, { show, putBack }) {
+  return [data.count ? h("p", { class: "bills-total" }, billsTotal(data)) : null, billWeeks(data, show), ...billsNotes(data), takenOff(data, putBack)].filter(Boolean);
+}
+
+/** Bills to pay: what each week adds up to, the ones not to pay, and what is long past due. ``clearOld`` marks
+    those done; ``show`` narrows the list beside it to a group; ``putBack`` puts back one that was taken off. */
+export function billsView(data, { clearOld, show, putBack }) {
+  const old = data.groups.find((group) => group.key === "old");
+  const [notes, csv] = billsNotes(data);
   return h(
     "div",
     { class: "page" },
@@ -293,16 +330,10 @@ export function billsView(data, { clearOld, show }) {
       "div",
       { class: "page-inner bills-overview" },
       h("p", { class: "kicker" }, "Bills to pay"),
-      h("h1", { class: "page-title" }, data.count ? `${data.totals.join(" + ") || "No amounts read"} in ${plural(counted, "bill")}` : "No bills to pay."),
+      h("h1", { class: "page-title" }, billsTotal(data)),
       h("p", { class: "lede" }, "The invoices vendors sent you, by the day they are due. CloseDesk can't see what has been paid: mark a bill done once it is."),
       billWeeks(data, show),
-      data.no_amount || data.uncounted
-        ? h(
-            "p",
-            { class: "muted small" },
-            [data.uncounted ? `${plural(data.uncounted, "more email")} not added up: another copy of a bill, or one that says nothing is due.` : "", data.no_amount ? `No amount was read on ${plural(data.no_amount, "bill")}.` : ""].filter(Boolean).join(" ")
-          )
-        : null,
+      notes,
       data.held.length
         ? h(
             "section",
@@ -324,7 +355,8 @@ export function billsView(data, { clearOld, show }) {
             )
           )
         : null,
-      data.count || (old && old.count) ? h("p", { class: "small" }, h("a", { href: "/bills.csv", download: true }, "Download as a spreadsheet (CSV)")) : null
+      takenOff(data, putBack),
+      csv
     )
   );
 }

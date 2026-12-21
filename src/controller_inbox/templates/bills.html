@@ -1,15 +1,16 @@
 {% extends "base.html" %}
 {% block title %}Bills to pay · CloseDesk{% endblock %}
 {% block heading %}Bills to pay{% endblock %}
+{% macro mark_form(bill, mark, label) %}<form method="post" action="/bills/{{ bill.id }}/mark"><input type="hidden" name="bill" value="{{ bill.key }}"><button type="submit" name="mark" value="{{ mark }}" class="tiny ghost" aria-label="{{ label }}: {{ bill.vendor }} {{ bill.invoice or bill.file or bill.subject }}">{{ label }}</button></form>{% endmacro %}
 {% macro bill_rows(bills, held) %}
       {% for bill in bills %}
       <tr class="{{ bill.importance }}{{ ' uncounted' if not bill.counted and not held }}" data-email="{{ bill.id }}">
         <td class="nowrap">{% if bill.due %}<b>{{ bill.due_label }}</b><small class="muted">{{ bill.due_in }}</small>{% else %}—{% endif %}{% if bill.due_note %}<small class="muted">{{ bill.due_note }}</small>{% endif %}</td>
-        <td class="words"><div class="from">{{ bill.vendor }}</div>{% if bill.vendor != bill.vendor_email %}<small class="muted">{{ bill.vendor_email }}</small>{% endif %}</td>
+        <td class="words"><div class="from">{{ bill.vendor }}</div>{% if bill.via or bill.vendor != bill.vendor_email %}<small class="muted">{{ bill.via or bill.vendor_email }}</small>{% endif %}</td>
         <td class="words"><a class="subj" href="/inbox/{{ bill.id }}">{{ bill.invoice or bill.subject }}</a>{% if bill.invoice or bill.file %}<small class="muted">{{ bill.file or bill.subject }}</small>{% endif %}{% if bill.note %}<small class="bill-note">{{ bill.note }}</small>{% endif %}{% if bill.warned %}<small class="bill-note bad">{{ warned }}</small>{% endif %}{% if bill.caution %}<small class="bill-note">Check before paying</small>{% endif %}{% if bill.later %}<small class="muted">Put away until {{ bill.later }}</small>{% endif %}</td>
         <td class="nowrap num">{{ bill.amount_label or '—' }}</td>
-        <td{% if not bill.codes %} class="empty"{% endif %}>{% for code in bill.codes %}<code class="cost-code">{{ code }}</code> {% else %}<span class="muted">—</span>{% endfor %}</td>
-        <td>{% if held %}<a class="review-warning" href="/inbox/{{ bill.id }}">Review warning</a>{% else %}<form method="post" action="/inbox/{{ bill.id }}/done?next=/bills"><button type="submit" class="tiny ghost">Done</button></form>{% endif %}</td>
+        <td{% if not bill.codes %} class="empty"{% endif %}>{% for code in bill.codes %}<code class="cost-code">{{ code }}</code> {% else %}<span class="muted">—</span>{% endfor %}{% if bill.codes_status == 'suggested' %}<small class="muted">suggested</small>{% endif %}</td>
+        <td>{% if held %}<a class="review-warning" href="/inbox/{{ bill.id }}">Review warning</a>{% elif bill.mark %}<small class="muted">{{ 'Done' if bill.mark == 'done' else 'Not a bill' }}</small>{{ mark_form(bill, '', 'Put back') }}{% else %}{{ mark_form(bill, 'done', 'Done') }}{{ mark_form(bill, 'not_bill', 'Not a bill') }}{% endif %}</td>
       </tr>
       {% endfor %}
 {% endmacro %}
@@ -55,4 +56,13 @@
   {% endif %}
 </section>
 {% endfor %}
+{% if found.off %}
+<section class="bill-group" id="bills-off">
+  <details>
+    <summary><h3>Taken off this list <small>{{ found.off | length }}</small></h3></summary>
+    <p class="muted">What you marked not a bill, and the bills marked done of an email that has another to pay. None is in the totals.</p>
+    {{ bill_table(found.off) }}
+  </details>
+</section>
+{% endif %}
 {% endblock %}
