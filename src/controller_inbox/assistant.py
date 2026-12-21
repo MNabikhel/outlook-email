@@ -1178,7 +1178,7 @@ _ONLY_PAYING = {"pay", "paid", "payable", "payment", "payments", "vendor", "vend
 def _due_dates(email: EmailRecord) -> list[date]:
     """The days an email falls due: the date printed on it, and its open tasks'."""
     found = []
-    for value in [email.extracted.primary_due, *(a.due_date for a in email.actions if a.status == ActionStatus.OPEN)]:
+    for value in [email.due_day, *(a.due_date for a in email.actions if a.status == ActionStatus.OPEN)]:
         try:
             found.append(date.fromisoformat(str(value)[:10]))
         except ValueError:
@@ -1262,7 +1262,7 @@ def _due_answer(note: str, sources: list[EmailRecord], window: tuple[date, date,
 
 def _due_on(email: EmailRecord) -> date | None:
     """When the email falls due: the date printed on it (an invoice's due date), else its earliest open task's."""
-    dates = [email.extracted.primary_due] if email.extracted.primary_due else sorted(
+    dates = [email.due_day] if email.due_day else sorted(
         a.due_date for a in email.actions if a.status == ActionStatus.OPEN and a.due_date
     )[:1]
     try:

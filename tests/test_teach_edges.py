@@ -57,7 +57,7 @@ def test_undo_takes_back_what_was_spread_to_the_senders_other_emails(client, sto
     assert teach.templates(store, SENDER) == []
     after = store.get_email(other.id)
     assert "total" not in after.extracted.taught, f"still learnt: {after.extracted.taught}"
-    assert after.extracted.primary_amount == 10000.0
+    assert after.extracted.primary_amount is None
 
 
 def test_undo_of_the_second_teach_of_a_field_keeps_the_first(client, store, mail):

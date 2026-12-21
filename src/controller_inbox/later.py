@@ -93,7 +93,7 @@ def put_away(store: Store, email_id: str, until: str, today: date, *, undo: bool
         raise Invalid("Pick a day after today, within a year.", notice="later-day")
     store.set_later(email_id, day.isoformat())
     said = f"Put away until {day_label(day, today)}."
-    due = min((a.due_date for a in email.actions if a.due_date and a.due_date >= today.isoformat()), default="") or email.extracted.primary_due or ""
+    due = min((a.due_date for a in email.actions if a.due_date and a.due_date >= today.isoformat()), default="") or email.due_day
     try:
         due_day = date.fromisoformat(str(due)[:10])
     except ValueError:
