@@ -65,7 +65,7 @@ def test_chat_intents_and_help_without_a_model(settings: Settings, loaded: Store
     reply = _answer(list(answer_stream(loaded, settings, "What needs a reply from me?")))
     assert "Quick question on the Q4 headcount numbers" in reply
     assert "password" not in reply.lower()
-    assert "Setup" in _answer(list(answer_stream(loaded, settings, "How do I set up the local model?")))
+    assert "Settings shows the status" in _answer(list(answer_stream(loaded, settings, "How do I set up the local model?")))
     assert "couldn't find" in _answer(list(answer_stream(loaded, settings, "zebra migration")))
 
 

@@ -134,3 +134,23 @@ def test_settings_name_the_models_that_can_see_when_none_reads_pages(settings, l
     status.vision_models = [OVIS]
     monkeypatch.setattr(vision, "reader_load_problem", lambda _model: "LM Studio couldn't load it.")
     assert client.get("/api/settings", headers=PAGE).json()["vision"]["unused"].startswith("LM Studio couldn't load it, so")
+
+
+@pytest.mark.parametrize(
+    ("failure", "said"),
+    [
+        (httpx.ConnectError("[Errno 111] Connection refused"), "LM Studio isn't answering. Start its server, then press Redo."),
+        (httpx.ReadTimeout("timed out"), "Press Redo in a minute"),
+    ],
+)
+def test_a_reply_the_model_didnt_write_says_why_in_plain_words(settings, loaded, monkeypatch, failure, said):
+    """The note under the starter template was "The local model didn't answer ([Errno 111] Connection refused)"."""
+
+    def fail(*args, **kwargs):
+        raise failure
+
+    monkeypatch.setattr(assistant, "llm_active", lambda settings: True)
+    monkeypatch.setattr(assistant, "complete_text", fail)
+    note = assistant.draft_reply(settings, loaded.get_email("demo-question"))["note"]
+    assert note.startswith("This is a starter template.") and said in note
+    assert "Errno" not in note and "sk again" not in note

@@ -2653,7 +2653,8 @@ def draft_reply(settings: Settings, email: EmailRecord, *, instructions: str = "
             )
             mode = "model"
         except Exception as exc:  # any model failure falls back to the template
-            note = f"The local model didn't answer ({str(exc)[:100]}), so this is a starter template."
+            why = failure_note(exc, settings).replace("Ask again", "Press Redo").replace("ask again", "press Redo")
+            note = f"This is a starter template. {why}"
         if text and ungrounded_amounts(text, email):
             text, mode = "", "template"
             note = "The model's draft quoted an amount that isn't in the email, so this is a starter template."
