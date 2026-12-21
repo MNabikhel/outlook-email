@@ -1233,7 +1233,8 @@ def step_label(name: str, args, ws: Workspace) -> str:
     if name == "compare_columns":
         return f"Comparing {_sheet_ref(args)}{args.get('from', '')} → {args.get('to', '')} in {fname}"
     if name == "calculate":
-        return f"Working out {str(args.get('expression', ''))[:80]}"
+        asked = " ".join(str(args.get("expression", "")).split())
+        return "Working out " + (asked if len(asked) <= 80 else asked[:80].rsplit(" ", 1)[0] + " …")
     return name.replace("_", " ")
 
 
@@ -1493,14 +1494,25 @@ _DATE_FORMATS = ("%Y-%m-%d", "%d %B %Y", "%d %b %Y", "%B %d, %Y", "%b %d, %Y", "
 _DATE_STEP = re.compile(r"^(.+?)\s*([+-])\s*(\d{1,5})\s*(day|week|month|year)s?$", re.I)
 _MINUS = re.compile(r"^(.+?)\s+[-–]\s+(.+)$")
 _BETWEEN = re.compile(r"^(?:(?:number of\s+)?days?\s+)?(?:between|from)\s+(.+?)\s+(?:and|to|until)\s+(.+)$", re.I)
+MAX_EXPRESSION = 4_000  # characters: some three hundred amounts to add up
+_LONG_EXPRESSION = 120  # from here the result comes first, with only the ends of what was worked out beside it
 CALC_HELP = "Write numbers with + - * / ( ) and %, or dates like 2026-12-31 - 90 days, or days between 2026-10-02 and 2026-12-31."
+
+
+_TOO_LONG = (
+    f"That is too long to work out at once (over {MAX_EXPRESSION:,} characters), so nothing was worked out. "
+    "Add the figures up in parts, each figure once, then add up the parts."
+)
 
 
 def calculate(expression: str) -> str:
     """Arithmetic and date offsets a small model shouldn't do in its head."""
-    text = " ".join(expression.split())[:200].rstrip("=? ")
+    text = " ".join(expression.split()).rstrip("=? ")
     if not text:
         return CALC_HELP
+    if len(text) > MAX_EXPRESSION:
+        # Never the total of a part of it.
+        return _TOO_LONG
     step = _DATE_STEP.match(text)
     if step and _parse_date(step.group(1)):
         start = _parse_date(step.group(1))
@@ -1539,7 +1551,13 @@ def calculate(expression: str) -> str:
         value = _evaluate(ast.parse(cleaned, mode="eval").body)
     except (SyntaxError, ValueError, TypeError, ZeroDivisionError, OverflowError) as exc:
         return f"Couldn't work that out ({type(exc).__name__}). {CALC_HELP}"
-    return f"{text} = {_number(value)}"
+    except (RecursionError, MemoryError):
+        return _TOO_LONG
+    if len(text) <= _LONG_EXPRESSION:
+        return f"{text} = {_number(value)}"
+    figures = [match.span() for match in re.finditer(r"\d[\d,.]*", text)]
+    start, end = text[: figures[min(3, len(figures) - 1)][1]], text[figures[-1][0]:]
+    return f"= {_number(value)}, worked out from all {len(figures)} figures of {start} … {end}"
 
 
 def _parse_date(text: str) -> date | None:
@@ -1556,19 +1574,30 @@ def _evaluate(node):
     if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
         return node.value
     if isinstance(node, ast.BinOp) and type(node.op) in _OPS:
-        left, right = _evaluate(node.left), _evaluate(node.right)
-        # A power is worked out only when its result stays a figure a schedule could hold: (9**12)**12 nested a
-        # few times would keep the computer busy for minutes. Bounded by the result's size, so compound growth over
-        # many periods (1.05**30, a mortgage's (1+r)**360) is worked out.
-        if isinstance(node.op, ast.Pow) and left and right * math.log10(abs(left)) > 15:
-            raise ValueError("exponent too large")
-        value = _OPS[type(node.op)](left, right)
-        if isinstance(value, complex):  # (-2)**0.5
-            raise ValueError("no real result")
+        # A sum of three hundred amounts is nested three hundred deep on its left: walked down, not called for each.
+        steps = []
+        while isinstance(node, ast.BinOp) and type(node.op) in _OPS:
+            steps.append(node)
+            node = node.left
+        value = _evaluate(node)
+        for step in reversed(steps):
+            value = _operate(step.op, value, _evaluate(step.right))
         return value
     if isinstance(node, ast.UnaryOp) and type(node.op) in _OPS:
         return _OPS[type(node.op)](_evaluate(node.operand))
     raise ValueError("only numbers and + - * / ( ) are allowed")
+
+
+def _operate(op, left, right):
+    # A power is worked out only when its result stays a figure a schedule could hold: (9**12)**12 nested a
+    # few times would keep the computer busy for minutes. Bounded by the result's size, so compound growth over
+    # many periods (1.05**30, a mortgage's (1+r)**360) is worked out.
+    if isinstance(op, ast.Pow) and left and right * math.log10(abs(left)) > 15:
+        raise ValueError("exponent too large")
+    value = _OPS[type(op)](left, right)
+    if isinstance(value, complex):  # (-2)**0.5
+        raise ValueError("no real result")
+    return value
 
 
 def _number(value: float) -> str:
