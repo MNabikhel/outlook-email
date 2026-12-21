@@ -1366,13 +1366,14 @@ def _empty_reply(settings: Settings, model: str, budget: int, reply: Reply) -> E
 
 def complete_text(
     settings: Settings, messages: list[dict], *, max_tokens: int = 400, temperature: float | None = None, think: bool = False,
-    limit: float | Callable[[int], float] | None = None,
+    limit: float | Callable[[int], float] | None = None, finished: dict | None = None,
 ) -> str:
     """One plain-text answer. Raises ``httpx.HTTPError`` or ``EmptyReply`` when there is none. ``temperature``:
     other than the usual 0.2, for a second, differently worded try; ``think``: see ``_chat_plan``. ``limit``: how
     long the model may take, worked out for it (``model_fit.chat_wait``), in place of the usual ``CHAT_TIMEOUT``; or
     what works that out for the tokens a try may write (``model_fit.background_wait``), since nothing comes back
-    until they are all written: a try asked again with more room to think then waits as long as that room needs."""
+    until they are all written: a try asked again with more room to think then waits as long as that room needs.
+    ``finished`` gets why the model stopped writing ("reason": "length" when it ran out of room)."""
     model, effort, budget = _chat_plan(settings, max_tokens, think=think)
     for _attempt in range(2):
         url, payload = _chat_request(settings, messages, budget, stream=False)
@@ -1391,6 +1392,8 @@ def complete_text(
         reply = _reply_from(data, opened=model in _opens_think)
         _learn_think_tags(model, reply)
         if reply.content:
+            if finished is not None:
+                finished["reason"] = reply.finish
             return reply.content
         plan = _retry_plan(settings, model, payload.get("reasoning_effort"), budget, reply)
         if plan is None:

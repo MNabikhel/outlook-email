@@ -596,8 +596,8 @@ def pick_sources(
     question about how the open email came about, the ids of its conversation, oldest first ("thread").
 
     With an email open, a question stays on it unless it asks about other mail: on the email alone when it points
-    there or the email answers it, on the email and its conversation when their words do. When all mail was looked
-    at, ``report`` gets what it was looked at for: the words ("terms") and the kinds of mail ("kinds") it names.
+    there or the email answers it, on the email and its conversation when their words do. When all mail was looked at
+    for what falls due or has an amount, ``report`` gets the words ("terms") and the kinds of mail ("kinds") it names.
     """
     deadline, limit = _names_deadline(question), amount_window(question)
     about_today = bool(_TODAY.search(question) or _MY_DAY.search(question) or deadline)
@@ -648,7 +648,7 @@ def pick_sources(
     terms = keywords(_HOW.sub(" ", _HELP.sub(" ", stripped)) if _HELP.search(stripped) else stripped)
     if terms:
         terms = keywords(stripped)
-    if report is not None:
+    if report is not None and (deadline or limit):
         report.update(terms=[term for term in terms if term not in _SAYS_NOTHING], kinds=kinds)
     by_search, by_meaning, how = semantic.find_mail(store, settings, stripped, terms, limit=MAX_SOURCES)
     if terms and report is not None:
@@ -2477,6 +2477,11 @@ def _record_speed(state: dict, messages: list[dict], finished: dict) -> None:
     )
 
 
+# Under an answer the model ran out of room for partway: the user is told, rather than given half of one as if it were
+# whole.
+CUT_OFF = "\n\n(The answer was cut off here: the model ran out of room. Ask about one part at a time for the rest.)"
+
+
 def _stream(settings: Settings, messages: list[dict], state: dict) -> Iterator[dict[str, Any]]:
     before = len(state["text"])
     wrote = state["wrote"]
@@ -2550,10 +2555,8 @@ def _stream(settings: Settings, messages: list[dict], state: dict) -> Iterator[d
             state["wrote"] = wrote
             raise EmptyReply("the model wrote only its reasoning")
     if finished.get("reason") == "length" and len(state["text"]) > before and (not echoed or _lone_close(raw.text)):
-        # The model ran out of room partway: the user is told, rather than given half an answer as if it were whole.
-        cut = "\n\n(The answer was cut off here: the model ran out of room. Ask about one part at a time for the rest.)"
-        state["text"] += cut
-        event = {"type": "delta", "text": cut}
+        state["text"] += CUT_OFF
+        event = {"type": "delta", "text": CUT_OFF}
         if not _lone_close(raw.text) and not finished.get("thought"):
             # Nothing set reasoning apart: a model whose template opens <think> itself may have been cut off while it
             # still reasoned. Once it is known to (``local_llm._opens_think``), this isn't sent back as its answer.
@@ -2736,13 +2739,14 @@ def _read_and_answer(ws: agent.Workspace, question: str, state: dict, *, history
         budget = _budget(settings, tools=True) // shrink
     known = len(ws.sources)
     draft = ""
+    finished: dict[str, Any] = {}
     try:
-        draft = yield from _tool_loop(ws, messages, budget)
+        draft = yield from _tool_loop(ws, messages, budget, finished)
     except ToolsUnsupported:
         messages = build_messages(question, ws.sources, budget=budget, files=files, **base)
         _calling(ws.call, messages)
         yield _reading_progress(ws.store, ws.call, written=reply_budget(settings, settings.chat_max_tokens))
-        draft = complete_text(settings, messages, max_tokens=settings.chat_max_tokens, limit=ws.wait or None)
+        draft = complete_text(settings, messages, max_tokens=settings.chat_max_tokens, limit=ws.wait or None, finished=finished)
     except EmptyReply:
         # A turn with no answer (a thinking model out of room) after the tools have read something: answer
         # from what was read below, rather than drop it all for the lookup answer.
@@ -2754,11 +2758,13 @@ def _read_and_answer(ws: agent.Workspace, question: str, state: dict, *, history
     if len(ws.sources) > known:
         yield {"type": "sources", "sources": source_cards(ws.sources, settings), "mode": "model"}
     draft = _TODAY_LINE.sub("", _ECHO_RE.split(draft, maxsplit=1)[0].rstrip()).rstrip()
+    # The draft as it is shown when nothing rewrites it.
+    whole = draft + (CUT_OFF if draft and finished.get("reason") == "length" else "")
     if not ws.read_files and not ws.evidence:
         if draft:
             state["wrote"] = True
-            state["text"] += draft
-            yield {"type": "delta", "text": draft}
+            state["text"] += whole
+            yield {"type": "delta", "text": whole}
             return
         yield from _stream(settings, build_messages(question, ws.sources, budget=budget, **base), state)
         return
@@ -2766,8 +2772,8 @@ def _read_and_answer(ws: agent.Workspace, question: str, state: dict, *, history
         # Every figure in it is in what was read: a second pass over the whole prompt would only cost time.
         yield {"type": "step", "text": "Checked the answer's figures against what was read"}
         state["wrote"] = True
-        state["text"] += draft
-        yield {"type": "delta", "text": draft}
+        state["text"] += whole
+        yield {"type": "delta", "text": whole}
         return
 
     check_budget = _budget(settings, tools=False) // shrink
@@ -2795,8 +2801,8 @@ def _read_and_answer(ws: agent.Workspace, question: str, state: dict, *, history
         if not draft or state["text"][before:]:
             raise
         state["wrote"] = True
-        state["text"] += draft
-        yield {"type": "delta", "text": draft}
+        state["text"] += whole
+        yield {"type": "delta", "text": whole}
         return
     except httpx.HTTPError as exc:
         # The model server stopped partway through the check pass: the finished draft is the answer, not half a
@@ -2812,7 +2818,7 @@ def _read_and_answer(ws: agent.Workspace, question: str, state: dict, *, history
             # smaller, or every later question about files would run out of memory in the same place.
             why = "ran out of memory"
             state["ran_out"] = True
-        added = draft + f"\n\n(The local model {why} while checking this answer, so it wasn't read over a second time.)"
+        added = whole + f"\n\n(The local model {why} while checking this answer, so it wasn't read over a second time.)"
         state["wrote"] = True
         state["text"] += added
         yield {"type": "delta", "text": added}
@@ -2823,7 +2829,7 @@ def _read_and_answer(ws: agent.Workspace, question: str, state: dict, *, history
     )
     kept = _keep_stated_figures(state["text"][before:], draft, file_text)
     if kept != state["text"][before:]:
-        state["text"] = state["text"][:before] + kept
+        state["text"] = state["text"][:before] + (whole if kept == draft else kept)
         yield {"type": "revise", "text": state["text"]}
 
 
@@ -2860,8 +2866,9 @@ def _whole_files(ws: agent.Workspace, question: str, room: int) -> dict[str, str
     return None
 
 
-def _tool_loop(ws: agent.Workspace, messages: list[dict], budget: int):
-    """Let the model call tools until it answers. Returns its draft answer ("" if it ran out of steps or room)."""
+def _tool_loop(ws: agent.Workspace, messages: list[dict], budget: int, finished: dict | None = None):
+    """Let the model call tools until it answers. Returns its draft answer ("" if it ran out of steps or room);
+    ``finished`` gets why it stopped writing it ("reason": "length" when it was cut off)."""
     used = prompt_chars(messages)
     asked: set[str] = set()  # the calls already run: a small model can ask for the same one again and again
     for _step in range(agent.MAX_STEPS):
@@ -2869,6 +2876,8 @@ def _tool_loop(ws: agent.Workspace, messages: list[dict], budget: int):
         yield _reading_progress(ws.store, ws.call, written=reply_budget(ws.settings, ws.settings.chat_max_tokens))
         reply = chat_with_tools(ws.settings, messages, agent.TOOLS, max_tokens=ws.settings.chat_max_tokens, limit=ws.wait or None)
         if not reply.calls:
+            if finished is not None:
+                finished["reason"] = reply.finish
             return reply.content
         problems = [agent.argument_problem(call["name"], call["arguments"]) for call in reply.calls]
         for call in reply.calls:
