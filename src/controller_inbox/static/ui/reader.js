@@ -5,7 +5,7 @@ import { h, icon, replace, toast, plural, isTyping, keepTabIn, saveFrom, $ } fro
 import { getJSON, getBlob, postJSON, mailPath, filePath, inSentence } from "./api.js";
 import { previewPane, thumb } from "./preview.js";
 import { keep, kept } from "./kept.js";
-import { findInParts } from "./find.js";
+import { findInParts, piecesFound } from "./find.js";
 
 const enc = encodeURIComponent;
 
@@ -841,7 +841,7 @@ function tableCard(table) {
 }
 
 function highlight(text, pattern) {
-  return text.split(pattern).map((piece, i) => (i % 2 ? h("mark", null, piece) : piece));
+  return piecesFound(text, pattern).map(([piece, hit]) => (hit ? h("mark", null, piece) : piece));
 }
 
 /* ---------- Pages read two ways (OCR and the vision model) ---------- */

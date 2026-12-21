@@ -147,22 +147,27 @@ def test_today_doesnt_ask_for_what_is_running(client):
 LINES = [
     "Total 12,850.00 due", "Total 12850", "Total $12,850.75", "112,850.00", "INV-128501", "12.850,00 EUR",
     "net terms 30 days", "Terms: Net 30", "harbor | packaging", "-450.5", "450.50", "450.55", "c++ (beta)",
+    "Müller & O’Brien – Zürich", "12\u00a0850,00 and 3½ ﬁles",
 ]
 FINDS = [
-    ("12850", True, [0, 1, 2, 4, 5]),  # figures alone: also part of an invoice's number
-    ("12,850", True, [0, 1, 2, 5]),
-    ("$12,850.00", True, [0, 1, 5]),
-    ("12850.00", True, [0, 1, 5]),
+    ("12850", True, [0, 1, 2, 4, 5, 14]),  # figures alone: also part of an invoice's number
+    ("12,850", True, [0, 1, 2, 5, 14]),
+    ("$12,850.00", True, [0, 1, 5, 14]),
+    ("12850.00", True, [0, 1, 5, 14]),
     ("net 30", True, [7]),  # as typed, before every word of it
     ("days net", False, [6]),
     ("HARBOR  packaging", True, [8]),
+    ("muller", True, [13]),  # without the accent, a curly quote or a long dash
+    ("MÜLLER & O'Brien - zurich", True, [13]),
     ("(450.50)", True, [9, 10]),
     ("C++ (", True, [12]),
     ("part 3", True, [2]),  # a section's name
-    ("3", True, [6, 7]),  # but figures alone aren't its name
+    ("3", True, [6, 7, 14]),  # but figures alone aren't its name
     ("remittance", True, []),
     ("no such words", False, []),
 ]
+# What each marks in the lines it finds, as the lines have it.
+MARKED = {"muller": ["Müller"], "MÜLLER & O'Brien - zurich": ["Müller & O’Brien – Zürich"], "days net": ["net", "days"]}
 
 
 @pytest.mark.parametrize("typed, whole, hits", FINDS)
@@ -171,6 +176,8 @@ def test_find_in_a_file_finds_what_was_typed_and_nothing_else(typed, whole, hits
     found = documents.find_in_parts(parts, typed)
     assert (found.whole, found.hits) == (whole, hits)
     assert all("".join(piece for piece, _ in found.pieces(line)) == line for line in LINES)
+    if typed in MARKED:
+        assert [piece for i in hits for piece, hit in found.pieces(LINES[i]) if hit] == MARKED[typed]
 
 
 def test_nothing_typed_finds_nothing():

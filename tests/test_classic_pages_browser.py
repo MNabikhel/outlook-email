@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from controller_inbox import web
+from controller_inbox import documents, web
 from controller_inbox.digest import build_digest
 from controller_inbox.models import AttachmentRecord, DocumentType
 from liveserver import serving
@@ -684,10 +684,17 @@ def test_the_workspace_finds_in_a_file_as_the_classic_page_does(desk, page):
     page.goto(f"{desk.url}/app")
     parts = [{"label": f"part {i}", "text": line} for i, line in enumerate(LINES, start=1)]
     found = page.evaluate(
-        "async ([parts, all]) => { const { findInParts } = await import('/static/ui/find.js'); return all.map((typed) => { const f = findInParts(parts, typed); return [f.whole, f.hits]; }); }",
+        """async ([parts, all]) => {
+          const { findInParts, piecesFound } = await import('/static/ui/find.js');
+          return all.map((typed) => {
+            const f = findInParts(parts, typed);
+            return [f.whole, f.hits, f.hits.map((i) => piecesFound(parts[i].text, f.pattern))];
+          });
+        }""",
         [parts, [typed for typed, _, _ in FINDS]],
     )
-    assert found == [[whole, hits] for _, whole, hits in FINDS]
+    here = [documents.find_in_parts([documents.Part(p["label"], p["text"]) for p in parts], typed) for typed, _, _ in FINDS]
+    assert found == [[f.whole, f.hits, [[list(piece) for piece in f.pieces(LINES[i])] for i in f.hits]] for f in here]
 
 
 def _ledger(store, pages=30, end=""):
