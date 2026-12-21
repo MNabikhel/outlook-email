@@ -226,6 +226,22 @@ def test_a_category_you_chose_stays(store, settings, drop, chosen):
     assert {item.id for item in again.actions} == {item.id for item in before.actions}
 
 
+def test_a_category_you_chose_for_one_email_does_not_move_the_senders_older_mail(store, settings, drop):
+    """A correction is for the email and the mail that comes after it: a purchase order you saw and left is no contract
+    because you filed the sender's next email as one."""
+    older = drop("Invoice 7710", INVOICE, day=10)
+    newer = drop("Terms", "The signed terms are attached.", day=11)
+    learn.record_correction(store, settings, email_id=newer.id, corrected_category="contract", reason="It is one")
+    follows = drop("Terms again", "The new terms.", day=12)
+    assert follows.category == DocumentType.CONTRACT
+    with store.connect() as conn:  # read before you corrected the other, as it was
+        conn.execute("UPDATE emails SET created_at = '2026-12-10T10:00:00+00:00' WHERE id = ?", (older.id,))
+        conn.execute("UPDATE emails SET created_at = '2099-01-01T10:00:00+00:00' WHERE id = ?", (follows.id,))
+    aged(store)
+    sort(store, settings)
+    assert [store.get_email(one.id).category for one in (older, newer, follows)] == [DocumentType.AP_INVOICE, DocumentType.CONTRACT, DocumentType.CONTRACT]
+
+
 def test_a_category_you_chose_stays_after_the_correction_itself_is_gone(store, settings, drop):
     email = drop("Payment received", RECEIPT)
     learn.record_correction(store, settings, email_id=email.id, corrected_category="contract", reason="It is one")
@@ -709,3 +725,27 @@ def test_the_sample_is_not_asked_about_on_the_pages(client, loaded):
     aged(loaded)
     assert client.get("/api/state", headers=PAGE).json()["sort_again"] is None
     assert 'id="sort-offer"' not in client.get("/").text and "Sort my mail again" not in client.get("/settings").text
+
+
+@pytest.mark.parametrize("size", [{"width": 1280, "height": 900}, {"width": 390, "height": 844}], ids=["wide", "phone"])
+def test_today_asks_in_a_browser_and_says_what_changed(store, settings, drop, page, size):
+    from controller_inbox.web import create_app
+    from liveserver import serving
+
+    as_a_bill(store, drop("Payment received", RECEIPT))
+    held = drop("New bank details", SCAM)
+    held.flags, held.category, held.actions = [], DocumentType.OTHER, []
+    store.upsert_email(held)
+    aged(store)
+    page.set_viewport_size(size)
+    with serving(create_app(settings, store)) as site:
+        page.goto(f"{site}/app")
+        page.wait_for_selector(".sort-offer:visible")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        page.locator(".sort-offer:visible button", has_text="Sort again").click()
+        page.wait_for_selector(".toast:has-text('2 emails sorted again.')")
+        assert not page.locator(".sort-offer:visible").count()
+        page.locator(".toast-action", has_text="Fraud check").click()
+        page.wait_for_function("() => location.pathname === '/app/fraud'")
+        page.goto(f"{site}/app/settings#set-outlook")
+        assert "Your mail was all read by this version." in page.locator("#set-sort-again").inner_text()
