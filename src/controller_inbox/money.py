@@ -68,6 +68,15 @@ def _decimals_only(figure: str, grouped: re.Match, marks: str) -> bool:
     return figure.startswith("0") or (grouped.group(1) == "." and bool(_POINT_CURRENCY.search(marks)))
 
 
+# How an amount in a currency other than US dollars is written: "€1,200.00", "CA$1,200.00".
+SYMBOLS = {"EUR": "€", "GBP": "£", "CAD": "CA$"}
+
+
+def symbol_for(currency: str) -> str:
+    """The mark of a currency by its code; "$" for dollars, and where the mail didn't say."""
+    return SYMBOLS.get(currency, "$")
+
+
 def fmt_money(value: float | Decimal | int | None, *, symbol: str = "$") -> str:
     """An amount as the page and messages show it: "$4,210.00", a credit "-$450.00"; nothing for no amount."""
     if value is None:

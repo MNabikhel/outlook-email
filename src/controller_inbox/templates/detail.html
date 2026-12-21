@@ -23,7 +23,7 @@
       <div><span>Folder</span><b>{{ email.folder|capitalize if email.folder else '—' }}</b></div>
       <div><span>Category</span><b>{{ email.category.value | label_doc }}</b> <a class="tiny-link" href="#correct">Wrong?</a></div>
       <div><span>Invoice</span><b>{{ email.extracted.primary_invoice or '—' }}</b></div>
-      <div><span>Amount</span><b>{{ email.extracted.primary_amount | money or '—' }}</b></div>
+      <div><span>Amount</span><b>{{ email.extracted.primary_amount_text or '—' }}</b></div>
       <div><span>Due</span><b>{{ email.extracted.primary_due or '—' }}</b></div>
       {% if coding %}
       <div><span>Cost code</span><b>{{ coding.codes | map(attribute='code') | join(', ') or '—' }}</b> <a class="tiny-link" href="#coding">{{ 'Confirmed' if coding.status == 'confirmed' else 'Review' }}</a></div>
@@ -111,7 +111,7 @@
         <p class="file-type">
           <span class="tag">{{ att.document_type.value | label_doc }} · {{ '%.0f'|format(att.document_confidence * 100) }}%</span>
           {% if att.extracted_fields.primary_invoice %}<span class="tag">Invoice {{ att.extracted_fields.primary_invoice }}</span>{% endif %}
-          {% if att.extracted_fields.primary_amount %}<span class="tag">{{ att.extracted_fields.primary_amount | money }}</span>{% endif %}
+          {% if att.extracted_fields.primary_amount %}<span class="tag">{{ att.extracted_fields.primary_amount_text }}</span>{% endif %}
         </p>
         {% if locked %}
         <p class="muted small">Text not shown while the email is held.</p>

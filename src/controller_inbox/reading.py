@@ -28,7 +28,6 @@ from controller_inbox.models import (
     EmailRecord,
     Importance,
 )
-from controller_inbox.money import fmt_money
 
 # Per attachment in the overnight packet: the section list, the opening, and what matches the email.
 PACKET_FILE_CHARS = 1500
@@ -113,7 +112,7 @@ def script_summary(email: EmailRecord) -> str:
         bits.append(email.extracted.primary_invoice)
     amount = email.extracted.primary_amount
     if amount is not None:
-        bits.append(fmt_money(amount))
+        bits.append(email.extracted.primary_amount_text)
     if email.extracted.primary_due:
         bits.append(f"due {email.extracted.primary_due}")
     line = " · ".join(bits)

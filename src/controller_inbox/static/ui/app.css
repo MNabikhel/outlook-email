@@ -1748,3 +1748,15 @@ dialog.update-ask progress { width: 100%; }
   .item.is-sel { outline: 2px solid Highlight; outline-offset: -2px; }
   .pv-sheet :is(.pv-box, .pv-tbl, .pv-taught, .pv-rubber), .pv-swatch, .pv-dot { forced-color-adjust: none; }
 }
+
+/* ---------- Bills to pay ---------- */
+.item-amount.uncounted { text-decoration: line-through; color: var(--muted); font-weight: 500; }
+.kind-bill .item-row1 .item-when + .item-amount { margin-left: 8px; }
+.kind-bill .chip { height: auto; min-height: 20px; white-space: normal; }
+.bill-weeks { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; margin: 14px 0; }
+.bill-week { display: grid; align-content: start; gap: 2px; padding: 10px 12px; text-align: left; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); color: inherit; font: inherit; cursor: pointer; }
+.bill-week:hover:enabled { border-color: var(--border-strong); background: var(--surface-2, var(--surface)); }
+.bill-week:disabled { cursor: default; opacity: 0.65; }
+.bill-week span, .bill-week small { font-size: 11.5px; color: var(--muted); font-weight: 550; }
+.bill-week b { font-size: 17px; font-weight: 650; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.bill-week.late b { color: var(--danger); }

@@ -49,10 +49,13 @@ PO_RE = re.compile(
 # An amount written European style ("4.210,50", "€48.000", "12,50"): thousands dots or decimal cents, so it
 # reads the same with a currency mark or without.
 _EU_FIGURE = r"[0-9]{1,3}(?:\.[0-9]{3})+(?:,[0-9]{2})?|[0-9]+,[0-9]{2}"
+# Canadian dollars: "CA$1,200", "C$1,200", "CAD $1,200", "CDN$1,200". With no "$" the figure needs its thousands mark or
+# cents, as "CAD 2024" is a drawing program.
+_CANADIAN = r"(?:CA|C|CAD\s?|CDN\s?)\$|(?:CAD|CDN)(?=\s*(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+\.[0-9]{2})(?![\w]|[.,]\d))"
 # After a currency mark, cents are optional ("$48,000"). Not followed by a further digit group,
 # so "$1,2345" is not read as $1.
 AMOUNT_RE = re.compile(
-    r"(?<!\w)(?:USD|US\$|\$|EUR|€|GBP|£)\s*([0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]{2})?|[0-9]+(?:\.[0-9]{2})?|"
+    r"(?<!\w)(?:USD|US\$|\$|EUR|€|GBP|£|" + _CANADIAN + r")\s*([0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]{2})?|[0-9]+(?:\.[0-9]{2})?|"
     + _EU_FIGURE
     + r")(?![\w]|[.,]\d)"
 )
@@ -60,14 +63,14 @@ AMOUNT_RE = re.compile(
 # thousands separators or cents.
 _BARE_FIGURE = r"[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]{2})?|[0-9]+\.[0-9]{2}|" + _EU_FIGURE
 AMOUNT_WORDS_RE = re.compile(
-    r"\b(?:amount(?:\s+due)?|total(?:\s+due)?|balance(?:\s+due)?|grand\s+total)\s*[:\-]?\s*(?:[$€£]|USD|EUR|GBP)?\s*"
+    r"\b(?:amount(?:\s+due)?|total(?:\s+due)?|balance(?:\s+due)?|grand\s+total)\s*[:\-]?\s*(?:[$€£]|USD|US\$|EUR|GBP|" + _CANADIAN + r")?\s*"
     r"(" + _BARE_FIGURE + r")(?![\w]|[.,]\d)",
     re.IGNORECASE,
 )
 # A table row read from a file ("Qty: Amount Due | Price: not listed | Ext: 250.00"): the label is one cell and
 # its amount the next filled one, as the Page tab reads it.
 AMOUNT_CELL_RE = re.compile(
-    r":\s*((?:amount|total|balance)(?:\s+due)?|grand\s+total)\s*(?:\|[^|:\n]*:\s*not listed\s*)*\|[^|:\n]*:\s*\$?\s*"
+    r":\s*((?:amount|total|balance)(?:\s+due)?|grand\s+total)\s*(?:\|[^|:\n]*:\s*not listed\s*)*\|[^|:\n]*:\s*(?:[$€£]|USD|US\$|EUR|GBP|" + _CANADIAN + r")?\s*"
     r"(" + _BARE_FIGURE + r")(?![\w]|[.,]\d)",
     re.IGNORECASE,
 )
@@ -496,8 +499,46 @@ def _basename(filename: str) -> str:
     return filename.replace("\\", "/").split("/")[-1]
 
 
-_MARK_BEFORE = re.compile(r"(?i)(US\$|\$|USD|EUR|€|GBP|£)\s*$")
-_MARK_AFTER = re.compile(r"(?i)\s*(USD|EUR|GBP|CAD)\b")
+_MARK_BEFORE = re.compile(r"(?i)((?:CA|C|CAD\s?|CDN\s?)\$|CAD|CDN|US\$|\$|USD|EUR|€|GBP|£)\s*$")
+_MARK_AFTER = re.compile(r"(?i)\s*((?:USD|EUR|GBP|CAD|CDN)\b|[€£])")
+# The currency each mark says. A "$" alone is some dollar: the code after it, or what the document says of all its
+# amounts, tells which.
+_CURRENCY_OF = {"€": "EUR", "EUR": "EUR", "£": "GBP", "GBP": "GBP", "CAD": "CAD", "CDN": "CAD", "CA$": "CAD", "C$": "CAD", "USD": "USD", "US$": "USD", "$": "$"}
+# "All amounts are in Canadian dollars", "Currency: EUR", "Amount (GBP)".
+_STATED_CURRENCY = re.compile(
+    r"\b(?:amounts?|prices?|figures|values|totals?|invoiced|payable)\b[^.;\n]{0,30}?\bin\s+(CAD|EUR|GBP|USD|canadian\s+dollars|us\s+dollars|euros?|pounds\s+sterling)\b"
+    r"|\bcurrency\s*[:\-]?\s*(CAD|EUR|GBP|USD)\b"
+    r"|\b(?:amount|total|price|balance)(?:\s+due)?\s*\((CAD|EUR|GBP|USD)\)",
+    re.IGNORECASE,
+)
+_CURRENCY_WORDS = {"CANADIAN DOLLARS": "CAD", "US DOLLARS": "USD", "EURO": "EUR", "EUROS": "EUR", "POUNDS STERLING": "GBP"}
+
+
+def _currency(match: re.Match, group: int) -> str:
+    """The currency a figure is marked with: "EUR", "GBP", "CAD", "USD", "$" for a dollar sign alone, "" for no mark."""
+    before = _MARK_BEFORE.search(match.string, match.start(), match.start(group))
+    after = _MARK_AFTER.match(match.string, match.end(group))
+    mark = re.sub(r"\s", "", before.group(1)).upper() if before else ""
+    found = _CURRENCY_OF.get(mark.removesuffix("$") if mark in ("CAD$", "CDN$") else mark, "")
+    if found in ("", "$") and after:
+        return _CURRENCY_OF[after.group(1).upper()]
+    return found
+
+
+def _currencies(marked: list[tuple[float, str]], text: str) -> dict[str, str]:
+    """The figures that aren't in dollars, each with its currency (``ExtractedFields.currencies``), from every figure
+    read and its mark. One with no mark is in what the document says of all its amounts, or in the one currency its
+    other figures are marked with; a "$" alone is Canadian only when the document says so."""
+    stated = {_CURRENCY_WORDS.get(re.sub(r"\s+", " ", word).upper(), word.upper()) for m in _STATED_CURRENCY.finditer(text) for word in m.groups() if word}
+    said = stated.pop() if len(stated) == 1 else ""
+    marks = {mark for _amount, mark in marked if mark}
+    unmarked = said or (marks.pop() if len(marks) == 1 else "")
+    out: dict[str, str] = {}
+    for amount, mark in marked:
+        currency = (said if said == "CAD" else "") if mark == "$" else (mark or unmarked)
+        if currency in money.SYMBOLS:
+            out.setdefault(f"{amount:.2f}", currency)
+    return out
 
 
 def _marked(match: re.Match, group: int) -> str:
@@ -505,7 +546,10 @@ def _marked(match: re.Match, group: int) -> str:
     it ("12.500 USD"): the mark says whether "3.459" is three and a bit (dollars) or three thousand (euros)."""
     before = _MARK_BEFORE.search(match.string, match.start(), match.start(group))
     after = _MARK_AFTER.match(match.string, match.end(group))
-    return (before.group(1) if before else "") + match.group(group) + (" " + after.group(1) if after and not before else "")
+    mark = before.group(1) if before else ""
+    if mark.upper().startswith("C"):  # Canadian dollars, however written: printed with a point, as dollars are
+        mark = "CAD "
+    return mark + match.group(group) + (" " + after.group(1) if after and not before else "")
 
 
 def parse_amount(raw: str) -> float | None:
@@ -567,17 +611,15 @@ def extract_fields(text: str, *, as_of: date, extra_vendor: str | None = None) -
     invoices = _unique(_normalize_id(m.group(1)) for m in INVOICE_RE.finditer(text) if not _is_date(m.group(1)))
     invoices += [v for v in _unique(_normalize_id(m.group(1)) for m in INVOICE_BARE_RE.finditer(text)) if v not in invoices]
     pos = _unique(_normalize_id(m.group(1)) for m in PO_RE.finditer(text))
-    amounts: list[float] = []
-    cells = [(m.group(1), _marked(m, 2)) for m in AMOUNT_CELL_RE.finditer(text)]
-    for match in list(AMOUNT_RE.finditer(text)) + list(AMOUNT_WORDS_RE.finditer(text)):
-        amount = parse_amount(_marked(match, 1))
+    marked: list[tuple[float, str]] = []  # every figure read, with the currency it is marked with
+    in_cells = list(AMOUNT_CELL_RE.finditer(text))
+    cells = [(m.group(1), _marked(m, 2)) for m in in_cells]
+    figures = [(m, 1) for pattern in (AMOUNT_RE, AMOUNT_WORDS_RE) for m in pattern.finditer(text)] + [(m, 2) for m in in_cells]
+    for match, group in figures:
+        amount = parse_amount(_marked(match, group))
         if amount is not None and 0.01 <= amount <= 10_000_000:
-            amounts.append(amount)
-    for _label, raw in cells:
-        amount = parse_amount(raw)
-        if amount is not None and 0.01 <= amount <= 10_000_000:
-            amounts.append(amount)
-    amounts = _unique(amounts)
+            marked.append((amount, _currency(match, group)))
+    amounts = _unique(amount for amount, _mark in marked)
     # A long schedule (an aging, a statement) prints its grand total after the first eight amounts kept: the
     # largest amount labelled as a total is kept too, so the schedule's amount is its total, not its first row's.
     # Only a label that says "Total" counts here, not "Amount due" or "Balance due" (``due=False``).
@@ -612,12 +654,21 @@ def extract_fields(text: str, *, as_of: date, extra_vendor: str | None = None) -
         invoice_numbers=invoices[:8],
         po_numbers=pos[:8],
         amounts=amounts[:8],
+        currencies={key: code for key, code in _currencies(marked, text).items() if key in {f"{amount:.2f}" for amount in amounts[:8]}},
         due_dates=due_dates[:6],
         vendor_candidates=vendors[:6],
         account_last4=_unique(last4)[:6],
         mentions_routing_or_account=mentions_account,
         mentions_attachment=bool(ATTACHMENT_MENTION_RE.search(text)),
     )
+
+
+def currencies_in(text: str) -> dict[str, str]:
+    """The amounts of a text that aren't in dollars, each with its currency, as ``extract_fields`` reads them. Cheap
+    for the text that names no other currency, which is nearly all of it."""
+    if not re.search(r"[€£]|\bC(?:A|DN)?\$|\b(?:EUR|GBP|CAD|CDN)\b|canadian\s+dollars|\beuros?\b|pounds\s+sterling", text, re.I):
+        return {}
+    return extract_fields(text, as_of=date.today()).currencies
 
 
 def _normalize_id(value: str) -> str:

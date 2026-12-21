@@ -65,7 +65,7 @@
         </small>
       </div>
       <div class="focus-action">
-        {% if row.amount is not none %}<strong>{{ row.amount | money }}</strong>{% endif %}
+        {% if row.amount is not none %}<strong>{{ row.amount_label or (row.amount | money) }}</strong>{% endif %}
         {% if row.locked or row.kind == 'fraud' %}
         <a data-full href="/inbox/{{ row.email_id }}#fraud" class="review-warning">Review warning</a>
         {% elif row.action_id %}

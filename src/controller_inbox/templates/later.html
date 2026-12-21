@@ -14,7 +14,7 @@
         <td class="nowrap"><b>{{ day }}</b></td>
         <td><div class="from">{{ email.sender_name or email.sender_email }}</div></td>
         <td><a class="subj" href="/inbox/{{ email.id }}">{{ email.subject }}</a>{% if email.summary %}<small class="summary">{{ email.summary }}</small>{% endif %}</td>
-        <td class="nowrap">{{ email.extracted.primary_amount | money }}</td>
+        <td class="nowrap">{{ email.extracted.primary_amount_text }}</td>
         <td class="nowrap">{{ email.extracted.primary_due or '—' }}</td>
         <td>{{ bring_back(email.id, '/later') }}</td>
       </tr>

@@ -29,7 +29,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from controller_inbox import (
-    agent, appearance, calendar_events, cost_codes, documents, fixes, fraud, later, link_judge, links, local_llm, model_choice, model_fit, model_roles, ocr, outlook_desktop, outlook_sync, page_details, page_view,
+    agent, appearance, bills, calendar_events, cost_codes, documents, fixes, fraud, later, link_judge, links, local_llm, model_choice, model_fit, model_roles, ocr, outlook_desktop, outlook_sync, page_details, page_view,
     semantic, services, shortcut, table_lookup, updates, version, vision,
 )
 from controller_inbox.extract import extraction_failed
@@ -95,10 +95,6 @@ def _yes(value) -> bool:
     if isinstance(value, str):
         return value.strip().lower() in ("1", "true", "on", "yes")
     return value is True or value == 1
-
-
-def _money(value: float | None) -> str:
-    return "" if value is None else f"${value:,.2f}"
 
 
 def _size(size: int) -> str:
@@ -182,7 +178,7 @@ def mail_card(email: EmailRecord, tz, today: date, *, done: bool | None = None, 
         "summary": email.summary,
         "why": next((reason for reason in email.importance_reasons if reason), ""),
         "amount": email.extracted.primary_amount,
-        "amount_label": _money(email.extracted.primary_amount),
+        "amount_label": email.extracted.primary_amount_text,
         "invoice": email.extracted.primary_invoice or "",
         "due": email.extracted.primary_due or "",
         "files": len(email.attachments),
@@ -339,7 +335,6 @@ def register_workspace(
             rows.append(
                 {
                     **row,
-                    "amount_label": _money(row.get("amount")),
                     "importance": email.importance.value if email else "",
                     "importance_label": IMPORTANCE_LABELS.get(email.importance, email.importance.value) if email else "",
                     "files": len(email.attachments) if email else 0,
@@ -495,7 +490,7 @@ def register_workspace(
                 "type_label": DOCUMENT_LABELS.get(att.document_type, att.document_type.value),
                 "confidence": round((att.document_confidence or 0) * 100),
                 "invoice": att.extracted_fields.primary_invoice or "",
-                "amount_label": _money(att.extracted_fields.primary_amount),
+                "amount_label": att.extracted_fields.primary_amount_text,
                 "has_text": bool(card["chars"]) and not broken,
                 "sections": 0 if broken else card["sections"],
                 "search": card["search"],
@@ -534,14 +529,14 @@ def register_workspace(
             "fields": {
                 "invoices": fields.invoice_numbers,
                 "pos": fields.po_numbers,
-                "amounts": [_money(amount) for amount in fields.amounts],
+                "amounts": [fields.amount_text(amount) for amount in fields.amounts],
                 "due_dates": fields.due_dates,
                 "vendors": fields.vendor_candidates,
                 "accounts": [f"••{last4}" for last4 in fields.account_last4],
                 "bank_details": fields.mentions_routing_or_account,
                 # Fields shown on a file's page (teach.py): {field: {value, by: "you" | "learnt", label}}.
                 "taught": {
-                    key: {**entry, "shown": teach.shown(key, str(entry.get("value") or ""))}
+                    key: {**entry, "shown": teach.shown(key, str(entry.get("value") or ""), fields)}
                     for key, entry in fields.taught.items()
                     if entry.get("value")
                 },
@@ -925,7 +920,7 @@ def register_workspace(
             return ""
         after = email.extracted.primary_amount
         if after != before and after is not None:
-            return f" The email was read again from it: its amount is {teach.shown('total', str(after))} now."
+            return f" The email was read again from it: its amount is {email.extracted.primary_amount_text} now."
         return " The email's details were read again from it."
 
     @api.post("/mail/{email_id}/files/{n}/pages/{p}/fixes/{fix_id}/undo")
@@ -942,7 +937,7 @@ def register_workspace(
             still = (email.attachments[n - 1].extracted_fields.taught.get(field) or {}) if n <= len(email.attachments) else {}
             if still.get("by") == "you":
                 # An earlier fix of the same field on this file is used again.
-                return {"ok": True, "message": f"Taken back. {name} is {teach.shown(field, str(still.get('value') or ''))} again, as you showed it before."}
+                return {"ok": True, "message": f"Taken back. {name} is {teach.shown(field, str(still.get('value') or ''), email.attachments[n - 1].extracted_fields)} again, as you showed it before."}
             if any(t["field"] == field for t in teach.templates(store, email.sender_email)):
                 return {"ok": True, "message": f"Taken back. {name} is read as the sender's other files taught it."}
             return {"ok": True, "message": f"Taken back. {name} is read as before, and isn't learnt for this sender."}
@@ -1051,7 +1046,7 @@ def register_workspace(
                     "sender": row["sender_name"] or row["sender_email"],
                     "when": short_when(row["received_at"], settings.tz, today),
                     "invoice": row["extracted"].primary_invoice or "",
-                    "amount_label": _money(row["extracted"].primary_amount),
+                    "amount_label": row["extracted"].primary_amount_text,
                     "codes": [{"code": item.get("code", ""), "description": item.get("description", "")} for item in row["codes"]],
                     "status": row["status"],
                     **_importance(emails.get(row["email_id"])),
@@ -1059,6 +1054,23 @@ def register_workspace(
                 for row in rows
             ],
         }
+
+    @api.get("/bills")
+    def bills_to_pay():
+        """The AP invoices not marked done, by when they are due, with what each week adds up to (bills.py)."""
+        return {**bills.board(store, settings, board_date()), "warned": bills.WARNED}
+
+    @api.post("/bills/old/done")
+    async def old_bills_done(request: Request):
+        """Mark the long past due bills done, or put back the ones it marked (``undo``: their emails)."""
+        data = await json_body(request)
+        undo = data.get("undo")
+        if isinstance(undo, list):
+            for email_id in [str(one) for one in undo][:5000]:
+                if store.has_email(email_id):
+                    store.set_done(email_id, False)
+            return {"ok": True, "ids": [], "counts": store.counts()}
+        return {"ok": True, "ids": services.clear_old_bills(store, settings, board_date()), "counts": store.counts()}
 
     @api.get("/digest")
     def digest(date: str = ""):

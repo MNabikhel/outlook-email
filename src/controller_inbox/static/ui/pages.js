@@ -251,6 +251,75 @@ export function codingView(data) {
   );
 }
 
+/** What the bills of each week add up to, each a button that narrows the list to them (``show``). A phone, which
+    shows the list on its own, has them above it (main.js). */
+export function billWeeks(data, show) {
+  if (!data.count) return null;
+  return h(
+    "div",
+    { class: "bill-weeks" },
+    data.groups
+      .filter((group) => group.key !== "old")
+      .map((group) =>
+        h(
+          "button",
+          { type: "button", class: `bill-week${group.key === "overdue" && group.count ? " late" : ""}`, disabled: !group.count, onclick: () => show(group.key) },
+          h("span", null, group.label),
+          (group.totals.length ? group.totals : ["—"]).map((total) => h("b", null, total)),
+          h("small", null, plural(group.owed, "bill"))
+        )
+      )
+  );
+}
+
+/** Bills to pay: what each week adds up to, the ones not to pay, and what is long past due. ``clearOld`` marks
+    those done; ``show`` narrows the list beside it to a group. */
+export function billsView(data, { clearOld, show }) {
+  const old = data.groups.find((group) => group.key === "old");
+  const counted = data.count - data.uncounted;
+  return h(
+    "div",
+    { class: "page" },
+    h(
+      "div",
+      { class: "page-inner bills-overview" },
+      h("p", { class: "kicker" }, "Bills to pay"),
+      h("h1", { class: "page-title" }, data.count ? `${data.totals.join(" + ") || "No amounts read"} in ${plural(counted, "bill")}` : "No bills to pay."),
+      h("p", { class: "lede" }, "The invoices vendors sent you, by the day they are due. CloseDesk can't see what has been paid: mark a bill done once it is."),
+      billWeeks(data, show),
+      data.no_amount || data.uncounted
+        ? h(
+            "p",
+            { class: "muted small" },
+            [data.uncounted ? `${plural(data.uncounted, "more email")} not added up: another copy of a bill, or one that says nothing is due.` : "", data.no_amount ? `No amount was read on ${plural(data.no_amount, "bill")}.` : ""].filter(Boolean).join(" ")
+          )
+        : null,
+      data.held.length
+        ? h(
+            "section",
+            { class: "card card-danger" },
+            h("h2", { class: "rd-h" }, icon("alert", 14), " Do not pay — verify by phone"),
+            itemList(data.held, "", (bill) => [mailLink(bill.id, bill.vendor, "bills"), h("small", null, [bill.subject, bill.amount_label].filter(Boolean).join(" · "))]),
+            h("p", { class: "muted small" }, "Held as possible payment fraud, and not in the totals.")
+          )
+        : null,
+      old && old.count
+        ? card(
+            old.label,
+            h("p", null, `${plural(old.count, "bill")}${old.totals.length ? `, ${old.totals.join(" + ")}` : ""}. Most likely paid already, so not in the totals.`),
+            h(
+              "div",
+              { class: "row-actions" },
+              h("button", { type: "button", class: "btn btn-sm", onclick: () => show("old") }, "Show them"),
+              h("button", { type: "button", class: "btn btn-sm", onclick: (event) => clearOld(event.currentTarget) }, icon("check", 14), old.count === 1 ? "Mark it done" : `Mark all ${old.count} done`)
+            )
+          )
+        : null,
+      data.count || (old && old.count) ? h("p", { class: "small" }, h("a", { href: "/bills.csv", download: true }, "Download as a spreadsheet (CSV)")) : null
+    )
+  );
+}
+
 /* ---------- Digest ---------- */
 
 export function digestView(data) {
@@ -284,7 +353,7 @@ export function digestView(data) {
     itemList(items || [], empty, (item) => [
       levelTag(item),
       mailLink(item.email_id || item.id, item.title || item.subject),
-      h("small", null, [item.sender || item.priority || "", item.due_label || item.due_date || item.due ? `due ${item.due_label || item.due_date || item.due}` : "", item.amount ? `$${Number(item.amount).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : ""].filter(Boolean).join(" · ")),
+      h("small", null, [item.sender || item.priority || "", item.due_label || item.due_date || item.due ? `due ${item.due_label || item.due_date || item.due}` : "", item.amount ? item.amount_label || `$${Number(item.amount).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : ""].filter(Boolean).join(" · ")),
       summary && item.summary ? h("p", { class: "muted small" }, item.summary) : null,
     ]);
   const copy = async () => {

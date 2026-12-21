@@ -16,7 +16,6 @@ from controller_inbox.models import (
     ExtractedFields,
     Importance,
 )
-from controller_inbox.money import fmt_money
 
 
 ACTION_RE = re.compile(
@@ -133,7 +132,7 @@ def extract_actions(
     due = fields.primary_due
     amount = fields.primary_amount
     invoice = fields.primary_invoice
-    amount_txt = fmt_money(amount) if amount is not None else "an amount"
+    amount_txt = fields.amount_text(amount) if amount is not None else "an amount"
     if category == DocumentType.AP_INVOICE and entered_elsewhere:
         pass
     elif category == DocumentType.AP_INVOICE:

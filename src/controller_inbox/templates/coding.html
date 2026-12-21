@@ -60,7 +60,7 @@
         <td class="nowrap">{{ row.received_at | shortdt }}</td>
         <td>{{ row.sender_name or row.sender_email }}<br/><small class="muted">{{ row.sender_email if row.sender_name else '' }}</small></td>
         <td><a href="/inbox/{{ row.email_id }}">{{ row.subject }}</a>{% if row.extracted.primary_invoice %}<br/><small class="muted">{{ row.extracted.primary_invoice }}</small>{% endif %}</td>
-        <td class="nowrap">{{ row.extracted.primary_amount | money or '—' }}</td>
+        <td class="nowrap">{{ row.extracted.primary_amount_text or '—' }}</td>
         <td>
           {% for item in row.codes %}
           <div class="coding-cell"><code class="cost-code">{{ item.code }}</code> {{ item.description }}<small class="muted">{{ item.source }}</small></div>

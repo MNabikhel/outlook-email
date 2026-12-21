@@ -782,3 +782,34 @@ body[data-updating] :is(.rail, .top, .chat-fab) { opacity: 0.55; }
 .update-ask-bar span { display: block; width: 35%; height: 100%; border-radius: 2px; background: var(--navy); animation: update-ask-go 1.4s ease-in-out infinite; }
 @keyframes update-ask-go { from { transform: translateX(-100%); } to { transform: translateX(290%); } }
 @media (prefers-reduced-motion: reduce) { .update-ask-bar span { animation: none; width: 100%; opacity: 0.5; } }
+
+/* Bills to pay (bills.html): what each week adds up to, then a table for each. */
+.bill-totals { display: flex; flex-wrap: wrap; border-block: 1px solid var(--line); margin: 14px 0 20px; }
+.bill-totals a { flex: 1 1 140px; display: grid; align-content: start; gap: 2px; padding: 12px 16px; color: var(--muted); font-size: 13px; }
+.bill-totals a + a { border-left: 1px solid var(--line); }
+.bill-totals a:hover { text-decoration: none; background: var(--card); }
+.bill-totals b { font-size: 19px; font-weight: 650; color: var(--ink); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.bill-totals .late b { color: var(--danger); }
+.bill-group { margin-top: 22px; }
+.bill-group h3 { font-family: var(--serif); font-size: 18px; font-weight: 600; margin: 0 0 8px; }
+.bill-group h3 small { font-family: var(--sans); font-size: 14px; font-weight: 600; color: var(--muted); margin-left: 6px; font-variant-numeric: tabular-nums; }
+.bill-group summary { cursor: pointer; }
+.bill-group summary h3 { display: inline; }
+.bill-group details form { margin-bottom: 12px; }
+.bill-held { border-left: 3px solid var(--danger); }
+.bill-held h3 { color: var(--danger); }
+table.bills { table-layout: fixed; }
+table.bills th:nth-child(1) { width: 15%; } table.bills th:nth-child(2) { width: 22%; } table.bills th:nth-child(4) { width: 15%; }
+table.bills th:nth-child(5) { width: 15%; } table.bills th:nth-child(6) { width: 13%; }
+table.bills .review-warning { display: inline-block; white-space: nowrap; }
+table.bills .num { text-align: right; font-variant-numeric: tabular-nums; }
+table.bills td.num { font-weight: 600; }
+table.bills td small { display: block; overflow-wrap: anywhere; }
+table.bills .bill-note { color: var(--warn); font-weight: 600; }
+table.bills .bill-note.bad { color: var(--danger); }
+table.bills .uncounted td.num { text-decoration: line-through; color: var(--muted); font-weight: normal; }
+@media (max-width: 760px) {
+  .bill-totals a { flex-basis: 45%; }
+  .bill-totals a + a { border-left: 0; }
+  table.bills td.empty { display: none; }
+}

@@ -128,14 +128,15 @@ def value_of(field: str, text: str, *, as_of: date) -> str | None:
     raise ValueError(field)
 
 
-def shown(field: str, value: str) -> str:
-    """The value as the page and messages show it."""
+def shown(field: str, value: str, fields: ExtractedFields | None = None) -> str:
+    """The value as the page and messages show it; a total with the mark of its currency, from the ``fields`` it is
+    one of."""
     if field == "total":
         try:
             amount = float(value)
         except ValueError:
             return value
-        return fmt_money(amount)
+        return fields.amount_text(amount) if fields is not None else fmt_money(amount)
     return value
 
 

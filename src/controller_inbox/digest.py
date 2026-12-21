@@ -281,6 +281,7 @@ def _focus_row(email: EmailRecord, kind: str, label: str, score: int, *, action=
         "action_id": action.id if action else "",
         "due": action.due_date if action else email.extracted.primary_due,
         "amount": email.extracted.primary_amount,
+        "amount_label": email.extracted.primary_amount_text,
         "folder": email.folder,
         "model_status": email.model_status,
         "why": next((r for r in email.importance_reasons if r), ""),
@@ -336,6 +337,7 @@ def _email_card(email: EmailRecord) -> dict[str, Any]:
         "model_status": email.model_status,
         "invoice": email.extracted.primary_invoice,
         "amount": email.extracted.primary_amount,
+        "amount_label": email.extracted.primary_amount_text,
         "due": email.extracted.primary_due,
         "attachment_count": len(email.attachments),
         "reasons": email.importance_reasons,
@@ -412,7 +414,7 @@ def render_markdown(payload: dict[str, Any]) -> str:
                 continue
             lines.append(f"### {heading}")
             for item in rows:
-                amount = f" · {fmt_money(item['amount'])}" if item["amount"] is not None else ""
+                amount = f" · {_amount(item)}" if item["amount"] is not None else ""
                 due = f" · due {item['due']}" if item["due"] else ""
                 lines.append(f"- {item['invoice'] or item['subject']}{amount}{due}")
             lines.append("")
@@ -425,6 +427,11 @@ def render_markdown(payload: dict[str, Any]) -> str:
         "",
     ]
     return "\n".join(lines)
+
+
+def _amount(item: dict[str, Any]) -> str:
+    """An item's amount with its currency's mark (one saved before the mark was kept: in dollars, as it was)."""
+    return item.get("amount_label") or fmt_money(item.get("amount"))
 
 
 def _md_actions(items: list[dict[str, Any]], empty: str) -> list[str]:
@@ -469,7 +476,7 @@ def render_html(payload: dict[str, Any]) -> str:
             if item.get("due_label") or item.get("due"):
                 meta.append("due " + str(item.get("due_label") or item.get("due")))
             if item.get("amount") is not None:
-                meta.append(fmt_money(item["amount"]))
+                meta.append(_amount(item))
             text = item.get("summary") if summary else ""
             out.append(
                 f"<li><strong>{_esc(title)}</strong><span>{_esc(' · '.join(m for m in meta if m))}</span>"

@@ -6,7 +6,7 @@ import { $, h, icon, replace, toast, plural, isTyping, keepTabIn, reducedMotion,
 import { getJSON, inSentence, postJSON } from "./api.js";
 import { MAIL_PAGE, listSpec, loadList, needsReview, rowEl } from "./lists.js";
 import { emailView, fileView, errorView, closeTip } from "./reader.js";
-import { todayView, todayBrief, fraudView, codingView, digestView, emptyReader } from "./pages.js";
+import { todayView, todayBrief, fraudView, codingView, billsView, billWeeks, digestView, emptyReader } from "./pages.js";
 import { createSettings } from "./settings.js";
 import { createChat } from "./chat.js";
 import { createOverlays } from "./palette.js";
@@ -63,6 +63,7 @@ function parse() {
   else if (first === "tasks") route.list = `tasks:${q.get("status") || "open"}`;
   else if (first === "later") route.list = "later";
   else if (first === "fraud") route.list = "fraud";
+  else if (first === "bills") route.list = "bills";
   else if (first === "coding") route.list = `coding:${q.get("status") || "review"}`;
   else if (first === "digest" || first === "settings") route.list = null;
   else if (first === "calendar") {
@@ -111,6 +112,7 @@ const NAV = [
   { heading: "Review" },
   { id: "fraud", label: "Fraud check", icon: "fraud", url: "/app/fraud", count: (m) => m.counts.fraud_alerts, tone: "danger" },
   { id: "coding", label: "AP coding", icon: "coding", url: "/app/coding", count: (m) => m.coding.review },
+  { id: "bills", label: "Bills to pay", icon: "bills", url: "/app/bills" },
   { heading: "" },
   { id: "digest", label: "Daily digest", icon: "digest", url: "/app/digest" },
   { id: "settings", label: "Settings", icon: "settings", url: "/app/settings" },
@@ -484,8 +486,9 @@ function renderItems() {
   }
   const count = $(".list-count", listPane);
   if (count) count.textContent = shown.length === items.length ? String(items.length) : `${shown.length} of ${items.length}`;
-  // A phone shows Today's list without the overview beside it: its warnings and meetings come first here.
-  const brief = spec.kind === "focus" && S.list.data ? todayBrief(S.list.data, S.meta, { loadModel, keepModel }) : [];
+  // A phone shows Today's list without the overview beside it: its warnings and meetings come first here. So do
+  // what the bills of each week add up to.
+  const brief = !S.list.data ? [] : spec.kind === "focus" ? todayBrief(S.list.data, S.meta, { loadModel, keepModel }) : spec.kind === "bill" ? [billWeeks(S.list.data, showGroup)].filter(Boolean) : [];
   const top = brief.length ? h("div", { class: "list-brief" }, ...brief) : null;
   if (!shown.length) {
     replace(body, top, h("div", { class: "list-empty" }, icon(spec.kind === "focus" ? "ok" : "all", 24), h("p", null, items.length ? "Nothing matches this filter." : spec.empty)));
@@ -691,6 +694,7 @@ function showOverview() {
   if (spec.kind === "focus") setReader(todayView(data, S.meta, { processMail, loadSample, loadModel, keepModel }), key);
   else if (spec.kind === "fraud") setReader(fraudView(data), key);
   else if (spec.kind === "coding") setReader(codingView(data), key);
+  else if (spec.kind === "bill") setReader(billsView(data, { clearOld: clearOldBills, show: showGroup }), key);
   else setReader(emptyReader(spec.q ? `${plural(data.items.length, "email")} mention “${spec.q}”. Choose one to read it.` : "Choose an email to read it here."), key);
 }
 
@@ -1195,6 +1199,56 @@ function setTask(actionId, status, item = null) {
   });
 }
 
+/* ---------- Bills to pay ---------- */
+
+/** Narrow the list to one of the overview's groups; again, back to all. */
+function showGroup(group) {
+  S.filter = S.filter === group ? "all" : group;
+  renderItems();
+}
+
+/** Mark the long past due bills done, with Undo. */
+async function clearOldBills(button) {
+  button.disabled = true;
+  try {
+    const done = await postJSON("/api/bills/old/done");
+    afterChange(done.counts);
+    ensureList("bills", { force: true });
+    toast(`${plural(done.ids.length, "email")} marked done.`, {
+      action: "Undo",
+      ms: 8000,
+      onAction: async () => {
+        try {
+          afterChange((await postJSON("/api/bills/old/done", { undo: done.ids })).counts);
+          if (currentKey() === "bills") ensureList("bills", { force: true });
+        } catch (error) {
+          toast(error.message, { tone: "error" });
+        }
+      },
+    });
+  } catch (error) {
+    button.disabled = false;
+    toast(error.message, { tone: "error" });
+  }
+}
+
+/** A bill dealt with: its email is marked done, and every bill of that email goes. The totals beside the list are
+    worked out again. */
+function setBillDone(id, done = true) {
+  if (done) for (const item of S.list.items.filter((x) => x.emailId === id)) leave(item);
+  return postJSON(`/api/mail/${enc(id)}/done`, { done }).then(
+    (result) => {
+      afterChange(result.counts);
+      setTimeout(() => currentKey() === "bills" && ensureList("bills", { force: true }), 200);
+      if (done) toast("Marked done.", { action: "Undo", ms: 6500, onAction: () => setBillDone(id, false) });
+    },
+    (error) => {
+      ensureList("bills", { force: true });
+      toast(error.message, { tone: "error" });
+    }
+  );
+}
+
 /* ---------- Later ---------- */
 
 /** Ask until when to put an email away. */
@@ -1217,7 +1271,7 @@ async function setLater(id, until, { undo = false } = {}) {
     return;
   }
   const spec = S.list && S.list.spec;
-  const stays = !spec || spec.key === "all" || spec.q || spec.key === "tasks:all" || spec.kind === "fraud" || spec.kind === "coding";
+  const stays = !spec || spec.key === "all" || spec.q || spec.key === "tasks:all" || spec.kind === "fraud" || spec.kind === "coding" || spec.kind === "bill";
   const goes = !stays && Boolean(until) !== Boolean(spec.later);
   if (goes && S.list.items) for (const item of S.list.items.filter((x) => x.emailId === id)) leave(item);
   afterChange(result.counts);
@@ -1242,6 +1296,7 @@ function doneItem(item) {
   if (item.kind === "task") return setTask(item.data.id, item.done ? "open" : "done", item);
   if (item.kind === "focus") return item.data.action_id ? setTask(item.data.action_id, "done", item) : setEmailDone(item.emailId, true, item);
   if (item.kind === "mail") return setEmailDone(item.emailId, !(spec.done || item.done), item);
+  if (item.kind === "bill") return setBillDone(item.emailId);
   toast("Nothing to mark done in this list. Open the email to act on it.");
 }
 
@@ -1652,7 +1707,7 @@ document.addEventListener("click", (event) => {
 });
 
 let goPending = 0;
-const GO = { t: "/app", m: "/app/calendar", i: "/app/folder/important", n: "/app/folder/informational", r: "/app/folder/reference", a: "/app/all", k: "/app/tasks", l: "/app/later", f: "/app/fraud", c: "/app/coding", d: "/app/digest", s: "/app/settings" };
+const GO = { t: "/app", m: "/app/calendar", i: "/app/folder/important", n: "/app/folder/informational", r: "/app/folder/reference", a: "/app/all", k: "/app/tasks", l: "/app/later", f: "/app/fraud", c: "/app/coding", b: "/app/bills", d: "/app/digest", s: "/app/settings" };
 
 document.addEventListener("keydown", (event) => {
   if (S.updating) return; // nothing to go to or start while CloseDesk is down to update

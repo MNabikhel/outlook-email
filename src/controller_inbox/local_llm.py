@@ -33,8 +33,7 @@ from typing import TYPE_CHECKING
 import httpx
 
 from controller_inbox.config import Settings
-from controller_inbox.models import FOLDERS, DocumentType, Importance
-from controller_inbox.money import fmt_money
+from controller_inbox.models import FOLDERS, DocumentType, ExtractedFields, Importance
 
 if TYPE_CHECKING:
     from controller_inbox.store import Store
@@ -2687,7 +2686,8 @@ def _facts_line(extracted: dict) -> str:
     if extracted.get("po_numbers"):
         bits.append("POs " + ", ".join(map(str, extracted["po_numbers"][:4])))
     if extracted.get("amounts"):
-        bits.append("amounts " + ", ".join(fmt_money(float(a)) for a in extracted["amounts"][:5]))
+        fields = ExtractedFields.from_dict(extracted)
+        bits.append("amounts " + ", ".join(fields.amount_text(float(a)) for a in fields.amounts[:5]))
     if extracted.get("due_dates"):
         bits.append("dates " + ", ".join(map(str, extracted["due_dates"][:4])))
     if extracted.get("account_last4"):

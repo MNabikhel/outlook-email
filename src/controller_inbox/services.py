@@ -148,6 +148,19 @@ def mark_done(store: Store, email_id: str, done: bool) -> None:
     store.set_done(email_id, done)
 
 
+def clear_old_bills(store: Store, settings: Settings, today: date) -> list[str]:
+    """Mark done the bills due too long ago to be still owed (``bills.OLD_DAYS``), as the Bills page offers: the
+    emails, so Undo can put them back. An email with another bill that isn't old stays."""
+    from controller_inbox import bills
+
+    groups = {group["key"]: {bill["id"] for bill in group["bills"]} for group in bills.board(store, settings, today)["groups"]}
+    old = groups.pop("old")
+    ids = sorted(old - set().union(*groups.values()))
+    for email_id in ids:
+        store.set_done(email_id, True)
+    return ids
+
+
 def set_task_status(store: Store, action_id: str, status: str) -> None:
     """Tick a task off ("done") or put it back ("open")."""
     if status not in TASK_STATUSES:

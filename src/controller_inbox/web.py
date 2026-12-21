@@ -36,7 +36,7 @@ from fastapi.templating import Jinja2Templates
 from starlette.concurrency import run_in_threadpool
 
 from controller_inbox import (
-    agent, appearance, chats, cost_codes, documents, fraud, later, local_llm, model_choice, model_fit, model_roles, ocr, semantic, services,
+    agent, appearance, bills, chats, cost_codes, documents, fraud, later, local_llm, model_choice, model_fit, model_roles, ocr, semantic, services,
     shortcut, updates, version, vision,
 )
 from controller_inbox.actions import local_today
@@ -1094,6 +1094,24 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             codebook=cost_codes.load(settings),
             workbook=str(cost_codes.workbook_path(settings)),
             coding_folder=str(settings.cost_codes_folder),
+        )
+
+    @app.get("/bills", response_class=HTMLResponse)
+    def bills_page(request: Request):
+        return render(request, "bills.html", page="bills", found=bills.board(store, settings, board_date()), warned=bills.WARNED)
+
+    @app.post("/bills/old/done")
+    def old_bills_done():
+        services.clear_old_bills(store, settings, board_date())
+        return RedirectResponse("/bills?notice=bills-cleared", status_code=303)
+
+    @app.get("/bills.csv")
+    def bills_csv():
+        # With the mark that says it is UTF-8, so Excel shows "€" and "é" as they are.
+        return Response(
+            content="\ufeff" + bills.as_csv(bills.board(store, settings, board_date())),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": "attachment; filename=closedesk-bills.csv"},
         )
 
     @app.post("/coding/check")

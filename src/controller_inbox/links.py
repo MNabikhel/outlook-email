@@ -554,17 +554,19 @@ def when(record: EmailRecord) -> datetime | None:
 
 def catch_up(store, settings, *, limit: int = 20_000, seconds: float | None = None) -> dict:
     """File mail stored before links were kept: its keys from what is stored, then its conversation headers from
-    the .eml or .msg it was read from (kept in the inbox folder), a batch at a time. Runs with the run lock held, so
+    the .eml or .msg it was read from (kept in the inbox folder), then its amounts' currencies, a batch at a time. Runs with the run lock held, so
     a dropped email isn't read twice over. Stops after ``seconds`` when given; the next call carries on. Returns how
     many emails each step did."""
     import time
 
     deadline = time.monotonic() + seconds if seconds is not None else None
-    filed = headers = 0
+    filed = headers = currencies = 0
     while filed < limit and (deadline is None or time.monotonic() < deadline) and (done := store.file_link_keys(batch=500)):
         filed += done
     while headers < limit and (deadline is None or time.monotonic() < deadline) and (done := _headers_from_files(store, settings, batch=200)):
         headers += done
+    while currencies < limit and (deadline is None or time.monotonic() < deadline) and (done := store.read_currencies(batch=500)):
+        currencies += done
     return {"filed": filed, "headers": headers}
 
 

@@ -42,6 +42,7 @@ NOTICES = {
     "later-back": "It is back: on Today, and in its folder.",
     "later-day": "Pick a day after today, within a year.",
     "later-held": "This email is held as possible payment fraud, so it stays in sight. Check it by phone first.",
+    "bills-cleared": "Marked done: the bills due more than 30 days ago. They are in their folder under Done.",
     "corrected": "Category corrected. Mail from this sender follows it, and the example is saved for the local model.",
     "findings-cleared": "Notes cleared. Ask CloseDesk reads the files fresh next time.",
     "indexing": "Indexing started. This page updates as it goes.",

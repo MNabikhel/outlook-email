@@ -114,6 +114,40 @@ export function listSpec(key) {
       title: () => "Fraud check",
     };
   }
+  if (base === "bills") {
+    const due = (...groups) => (d) => groups.includes(d.group);
+    return {
+      key: "bills",
+      nav: "bills",
+      url: "/app/bills",
+      api: "/api/bills",
+      kind: "bill",
+      filters: [
+        { id: "all", label: "All" },
+        { id: "overdue", label: "Overdue", test: due("overdue") },
+        { id: "this_week", label: "This week", test: due("this_week") },
+        { id: "next_week", label: "Next week", test: due("next_week") },
+        { id: "after", label: "After that", test: due("after") },
+        { id: "undated", label: "No date", test: due("undated") },
+        { id: "held", label: "Held", test: (d) => d.locked },
+        { id: "old", label: "Older", test: due("old") },
+      ],
+      empty: "No bills to pay. An invoice a vendor sends you is listed here until you mark it done.",
+      // Held ones first, as Today shows them: they are the ones not to pay.
+      items: (data) =>
+        [
+          ...data.held.map((d) => ({ ...d, group: "held" })),
+          ...data.groups.flatMap((group) => group.bills.map((d) => ({ ...d, warned: d.warned ? data.warned : "" }))),
+        ].map((d) => ({
+          key: `${d.id}#${d.file || ""}`,
+          emailId: d.id,
+          kind: "bill",
+          data: d,
+          text: `${d.vendor} ${d.vendor_email} ${d.subject} ${d.invoice} ${d.po} ${d.amount_label} ${d.codes.join(" ")}`.toLowerCase(),
+        })),
+      title: () => "Bills to pay",
+    };
+  }
   if (base === "coding") {
     const status = ["review", "suggested", "unmatched", "confirmed", "all"].includes(arg) ? arg : "review";
     return {
@@ -299,11 +333,42 @@ function codingRow(d) {
   ];
 }
 
-const ROWS = { mail: mailRow, focus: focusRow, task: taskRow, fraud: fraudRow, coding: codingRow };
+function billRow(d) {
+  const late = d.group === "overdue" || d.group === "old";
+  return [
+    h(
+      "div",
+      { class: "item-row1" },
+      d.locked
+        ? h("span", { class: "tag tag-fraud" }, "Do not pay")
+        : h("span", { class: `tag${late ? " tag-overdue" : d.group === "this_week" ? " tag-due_week" : ""}`, title: d.due_note || null }, d.due ? `Due ${d.due_label}` : "No due date"),
+      levelTag(d),
+      d.due && !d.locked ? h("span", { class: "item-when" }, d.due_in) : null,
+      d.amount_label ? h("span", { class: `item-amount${d.counted ? "" : " uncounted"}` }, d.amount_label) : null
+    ),
+    h("div", { class: "item-subj" }, d.vendor),
+    h("div", { class: "item-snip" }, [d.invoice, d.file || d.subject].filter(Boolean).join(" · ")),
+    d.locked || d.note || d.warned || d.caution || d.later || d.due_note || d.codes.length
+      ? h(
+          "div",
+          { class: "item-meta" },
+          d.locked ? heldChip(d) : null,
+          d.warned ? chip(d.warned, "chip-danger", "fraud") : null,
+          d.note ? chip(d.note, "chip-warn", "info") : null,
+          d.caution ? chip("Check before paying", "chip-warn", "alert") : null,
+          d.later ? chip(`Back ${d.later}`, "chip-later", "later") : null,
+          d.due_note ? chip(d.due_note) : null,
+          d.codes.map((code) => h("code", { class: "cost-code" }, code))
+        )
+      : null,
+  ];
+}
+
+const ROWS = { mail: mailRow, bill: billRow, focus: focusRow, task: taskRow, fraud: fraudRow, coding: codingRow };
 
 // A quick action on a payment warning should open it for review. Undo remains available.
 export function needsReview(item) {
-  if (item.kind === "mail") return item.data.locked && !item.done;
+  if (item.kind === "mail" || item.kind === "bill") return item.data.locked && !item.done;
   return item.kind === "focus" && (item.data.locked || item.data.kind === "fraud");
 }
 
@@ -311,6 +376,7 @@ function doneLabel(item, spec) {
   if (item.kind === "task") return item.done ? "Reopen task" : "Mark task done";
   if (item.kind === "focus") return item.data.action_id ? "Mark task done" : "Mark email done";
   if (spec.later) return "Bring back now";
+  if (item.kind === "bill") return "Mark done";
   if (item.kind === "mail") return spec.done || item.done ? "Put back in the list" : "Mark done";
   return "";
 }

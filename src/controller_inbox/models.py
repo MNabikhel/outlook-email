@@ -5,6 +5,8 @@ from datetime import date, datetime
 from enum import Enum
 from typing import Any
 
+from controller_inbox.money import fmt_money, symbol_for
+
 
 class DocumentType(str, Enum):
     REPLY_NEEDED = "reply_needed"
@@ -127,6 +129,28 @@ class ExtractedFields:
     # A taught value is also put first in its list (``TAUGHT_LISTS``). The list as the scripts read it is kept here,
     # by field, so taking the taught value back (Undo) puts the list back as it was read.
     as_read: dict[str, list] = field(default_factory=dict)
+    # The amounts that aren't in dollars, by the figure: {"1234.56": "EUR"}. One that isn't here is written with "$".
+    currencies: dict[str, str] = field(default_factory=dict)
+
+    def currency_of(self, amount: float | None) -> str:
+        """"EUR", "GBP" or "CAD" for an amount the mail prints in it; "" for dollars, or when it doesn't say. A total
+        you showed that the scripts hadn't read has the currency of the others, when they all have the same."""
+        if amount is None:
+            return ""
+        read = self.as_read.get("total", self.amounts)
+        found = self.currencies.get(f"{amount:.2f}", "")
+        if found or not self.currencies or amount in read:
+            return found
+        others = {self.currencies.get(f"{other:.2f}", "") for other in read}
+        return others.pop() if len(others) == 1 else ""
+
+    def amount_text(self, amount: float | None) -> str:
+        """The amount as it is shown, with its currency's mark: "$4,210.00", "€4,210.00"; "" for none."""
+        return fmt_money(amount, symbol=symbol_for(self.currency_of(amount)))
+
+    @property
+    def primary_amount_text(self) -> str:
+        return self.amount_text(self.primary_amount)
 
     def _taught(self, key: str) -> str | None:
         value = (self.taught.get(key) or {}).get("value")
@@ -178,6 +202,7 @@ class ExtractedFields:
                 for key in {**self.as_read, **other.as_read}
                 if key in TAUGHT_LISTS
             },
+            currencies={**other.currencies, **self.currencies},
         )
 
     def to_dict(self) -> dict[str, Any]:
