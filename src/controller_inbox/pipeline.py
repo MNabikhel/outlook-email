@@ -359,6 +359,11 @@ def _file_record(raw: RawMessage, raw_att, anchor) -> tuple[AttachmentRecord, Cl
     return record, classified
 
 
+# Files whose "Amount due" is what is to be paid (or taken off, on a credit memo): a tax notice and an insurance
+# instalment ask for it as an invoice does. The total of a purchase order or a report is no amount to pay.
+ASKS_TO_BE_PAID = frozenset({DocumentType.AP_INVOICE, DocumentType.CREDIT_MEMO, DocumentType.TAX_DOCUMENT, DocumentType.INSURANCE})
+
+
 def _email_fields(att: AttachmentRecord, document_type: DocumentType) -> ExtractedFields:
     """What a file adds to its email's fields. A workbook or CSV that is no invoice of its own (a close workbook,
     an AP export) lists invoice numbers that were already seen, so they don't make the email about that invoice. Nor
@@ -371,9 +376,9 @@ def _email_fields(att: AttachmentRecord, document_type: DocumentType) -> Extract
         return replace(fields, due_dates=[])  # those of the invoices on it: the statement itself has none
     if fields.payable is None:
         return fields
-    if document_type in {DocumentType.AP_INVOICE, DocumentType.CREDIT_MEMO}:
+    if document_type in ASKS_TO_BE_PAID:
         return replace(fields, payable_in_file=True)
-    return replace(fields, payable=None)  # the total of a purchase order or a report is no amount to pay
+    return replace(fields, payable=None)
 
 
 def merged_files(fields: ExtractedFields, files: list[tuple[AttachmentRecord, DocumentType]]) -> ExtractedFields:
