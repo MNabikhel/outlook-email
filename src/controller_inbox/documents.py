@@ -1634,6 +1634,75 @@ def search_parts(text: str, query: str, *, limit: int = 3, stop: set[str] | froz
     return [item[2] for item in scored[:limit]]
 
 
+_TYPED_AMOUNT = re.compile(r"[-(]?(?:US\$|[$€£])?(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?\)?", re.I)
+# The lines a file's text has where part of the file was not read.
+_LEFT_OUT = re.compile(
+    r"^\[(?:CloseDesk stopped reading here|CloseDesk read the first \d|\d+ more rows not shown|More slides not shown"
+    r"|The workbook has \d+ sheets; CloseDesk read|Columns [A-Z]+–[A-Z]+ not shown)", re.M
+)
+
+
+def read_in_part(text: str) -> bool:
+    """Whether the file has more than CloseDesk read of it: rows, columns, sheets, slides, pages or its end."""
+    return bool(_LEFT_OUT.search(text or ""))
+
+
+@dataclass
+class Found:
+    """What "Find in this file" found: the sections (their numbers in ``split_parts``) that hold what was typed as it is
+    or, when none does (``whole`` false), every word of it; and the pattern of what to mark in them."""
+
+    hits: list[int]
+    whole: bool
+    pattern: re.Pattern
+
+    def pieces(self, text: str) -> list[tuple[str, bool]]:
+        """``text`` in pieces, each with whether it is one to mark."""
+        return [(piece, i % 2 == 1) for i, piece in enumerate(self.pattern.split(text)) if piece]
+
+
+def find_in_parts(parts: list[Part], typed: str) -> Found | None:
+    """Find what was typed in a file's sections: a find, not a search by meaning, so every section that holds it and no
+    other. The workspace's reader finds the same way (static/ui/find.js). None when nothing was typed."""
+    words = typed.split()
+    if not words:
+        return None
+    patterns = [_word_pattern(word) for word in words]
+    # The heading of a section counts too ("page 3", a sheet's name), but figures alone aren't its cell range.
+    named = any(ch.isalpha() for ch in typed)
+
+    def having(tests: list[str]) -> list[int]:
+        found = [re.compile(test, re.I) for test in tests]
+        return [
+            i for i, part in enumerate(parts)
+            if all(test.search(part.text) or (named and test.search(part.label)) for test in found)
+        ]
+
+    phrase = r"[\s|]+".join(patterns)
+    hits = having([phrase])
+    if hits or len(words) == 1:
+        return Found(hits, True, re.compile(f"({phrase})", re.I))
+    return Found(having(patterns), False, re.compile(f"({'|'.join(patterns)})", re.I))
+
+
+def _word_pattern(word: str) -> str:
+    """A word as a pattern. An amount is found however it is written: 12850, 12,850 and $12,850.00 are one; typed
+    without cents, with any cents. Figures alone may also be part of a longer number (an invoice's)."""
+    amount = _TYPED_AMOUNT.fullmatch(word)
+    if not amount:
+        return re.escape(word)
+    whole, cents = amount.group(1).replace(",", ""), amount.group(2)
+    grouped = re.sub(r"\B(?=(?:\d{3})+$)", "[,.'’\u00a0\u202f]?", whole)
+    if cents is None:
+        after = r"(?:[.,]\d{1,2})?"
+    elif cents.strip("0"):
+        after = rf"[.,]{cents[0] + cents[1:].rstrip('0')}0?"
+    else:
+        after = "(?:[.,]00?)?"
+    written = rf"(?<!\d)(?<!\d[.,]){grouped}{after}(?!\d)(?![.,]\d)"
+    return f"(?:{written}|{re.escape(word)})" if word == whole else written
+
+
 def excerpt(text: str, query: str, size: int) -> str:
     """At most ``size`` characters: the whole text if it fits, else its section list, its opening, and the matching sections."""
     text = (text or "").strip()

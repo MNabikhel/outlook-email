@@ -716,7 +716,6 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         text = "" if locked else att.extracted_text or ""
         parts = documents.split_parts(text) if text.strip() else []
         query = q.strip()[:120]
-        matches = {part.label for part in documents.search_parts(text, query, limit=12)} if query else set()
         target, marked = documents.locate(parts, at) or (None, "")
         return render(
             request,
@@ -728,7 +727,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             kind=agent.file_kind(att),
             no_text=no_text_said(att),
             parts=parts,
-            matches=matches,
+            found=documents.find_in_parts(parts, query),
+            in_part=documents.read_in_part(text),
             q=query,
             target=target,
             marked=marked,

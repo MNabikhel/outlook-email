@@ -504,7 +504,8 @@ src/controller_inbox/
                     elsewhere), and made again from Settings
   templates/        The classic pages
   static/app.js     Open-in-place preview, chat box, search shortcut (answers formatted by static/ui/format.js)
-  static/ui/        The workspace's scripts and styles (no build step, no CDN); update_ask.js, the update question
+  static/ui/        The workspace's scripts and styles (no build step, no CDN); find.js, "Find in this file" by the same
+                    rules as documents.find_in_parts; update_ask.js, the update question
                     as CloseDesk opens, and in_window.js, what leaves CloseDesk from its window, are the classic pages' too
   static/closedesk.* CloseDesk's icon: .ico (Windows), .icns (macOS; -full for macOS 26), .png; and static/icon.svg
 CloseDesk.bat / CloseDesk.command   Double-click launchers: find the computer's Python, then run launch.py (--get-python downloads one, only when asked); after Settings' Update button, update and start again

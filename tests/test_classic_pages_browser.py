@@ -13,8 +13,9 @@ import pytest
 
 from controller_inbox import web
 from controller_inbox.digest import build_digest
-from controller_inbox.models import AttachmentRecord
+from controller_inbox.models import AttachmentRecord, DocumentType
 from liveserver import serving
+from test_classic_pages import FINDS, LINES
 
 AFTER_POLL = 2500  # ms: the pages ask every 1.2 s whether the run is over
 
@@ -23,7 +24,7 @@ AFTER_POLL = 2500  # ms: the pages ask every 1.2 s whether the run is over
 def desk(settings, loaded):
     app = web.create_app(settings, loaded)
     with serving(app) as base:
-        yield SimpleNamespace(url=base, job=app.state.job, store=loaded)
+        yield SimpleNamespace(url=base, job=app.state.job, store=loaded, settings=settings)
 
 
 @contextmanager
@@ -408,7 +409,52 @@ def test_the_full_email_page_can_mark_it_done_and_undo_it(desk, page):
     page.goto(f"{desk.url}/inbox/demo-newsletter")
     page.click(".preview-done button:has-text('Mark done')")
     page.wait_for_selector(".preview-done:has-text('Marked done')")
+    page.wait_for_timeout(600)  # Undo done stands where Mark done did: a click there at once is a double-click's second
     assert desk.store.is_done("demo-newsletter")
     page.click(".preview-done button:has-text('Undo done')")
     page.wait_for_selector(".preview-done button:has-text('Mark done')")
     assert not desk.store.is_done("demo-newsletter")
+
+
+# Find in this file ------------------------------------------------------------------------------------------------
+
+
+def test_the_workspace_finds_in_a_file_as_the_classic_page_does(desk, page):
+    page.goto(f"{desk.url}/app")
+    parts = [{"label": f"part {i}", "text": line} for i, line in enumerate(LINES, start=1)]
+    found = page.evaluate(
+        "async ([parts, all]) => { const { findInParts } = await import('/static/ui/find.js'); return all.map((typed) => { const f = findInParts(parts, typed); return [f.whole, f.hits]; }); }",
+        [parts, [typed for typed, _, _ in FINDS]],
+    )
+    assert found == [[whole, hits] for _, whole, hits in FINDS]
+
+
+def _ledger(store, pages=30, end=""):
+    text = "\n".join(f"[page {i}]\n" + "Line of the ledger\n" * 30 + ("Harbor 12,850.00\n" if i > 9 else "") for i in range(1, pages + 1)) + end
+    att = AttachmentRecord(
+        id="demo-newsletter:ledger.pdf", email_id="demo-newsletter", filename="ledger.pdf", content_type="application/pdf", size_bytes=2_000,
+        extracted_text=text, sha256="b" * 64, document_type=DocumentType.OTHER, document_confidence=0.5,
+    )
+    store.upsert_email(replace(store.get_email("demo-newsletter"), attachments=[att]))
+
+
+@pytest.mark.parametrize("scripts", [True, False])
+def test_find_goes_to_the_first_place_it_found(browser, desk, scripts):
+    _ledger(desk.store)
+    context = browser.new_context(java_script_enabled=scripts, viewport={"width": 1280, "height": 800})
+    page = context.new_page()
+    page.goto(f"{desk.url}/inbox/demo-newsletter/files/1")
+    page.fill(".file-search input", "$12,850")
+    page.click(".file-search button")
+    page.wait_for_url("**/files/1?q=*#found")
+    assert "is in 21 of 30 sections" in page.inner_text(".notice")
+    assert 0 < page.locator("mark").first.bounding_box()["y"] < 700
+    context.close()
+
+
+def test_the_workspaces_find_says_when_the_file_wasnt_read_to_its_end(desk, page):
+    _ledger(desk.store, end="\n[CloseDesk stopped reading here: the file is very long.]")
+    page.goto(f"{desk.url}/app/mail/demo-newsletter/file/1?tab=text")
+    page.fill("input[aria-label='Find in this file']", "12850.00")
+    page.wait_for_function("() => document.querySelector('.find').innerText.includes('21 sections of 30')")
+    assert "wasn't read to its end" in page.inner_text(".find-note") and page.locator(".part mark").count() == 21

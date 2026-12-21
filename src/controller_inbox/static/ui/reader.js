@@ -5,6 +5,7 @@ import { h, icon, replace, toast, plural, isTyping, keepTabIn, saveFrom, $ } fro
 import { getJSON, getBlob, postJSON, mailPath, filePath, inSentence } from "./api.js";
 import { previewPane, thumb } from "./preview.js";
 import { keep, kept } from "./kept.js";
+import { findInParts } from "./find.js";
 
 const enc = encodeURIComponent;
 
@@ -813,9 +814,7 @@ function tableCard(table) {
   );
 }
 
-function highlight(text, words) {
-  if (!words.length) return [text];
-  const pattern = new RegExp(`(${words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})`, "gi");
+function highlight(text, pattern) {
   return text.split(pattern).map((piece, i) => (i % 2 ? h("mark", null, piece) : piece));
 }
 
@@ -1722,16 +1721,25 @@ export function fileView(data, tab, ctx) {
   } else {
     const find = h("input", { type: "search", placeholder: "Find in this file", "aria-label": "Find in this file" });
     const parts = h("div", { class: "parts" });
-    const count = h("span", { class: "muted small" });
+    const count = h("span", { class: "muted small", role: "status" });
+    const note = h("p", { class: "muted small find-note", hidden: true });
     const draw = () => {
-      const words = find.value.toLowerCase().split(/\s+/).filter((w) => w.length > 1);
-      const shown = data.parts.filter((part) => !words.length || words.every((w) => `${part.label}\n${part.text}`.toLowerCase().includes(w)));
-      count.textContent = words.length ? `${plural(shown.length, "section")} of ${data.parts.length}` : "";
+      const typed = find.value.trim();
+      const found = typed.length > 1 ? findInParts(data.parts, typed) : null;
+      const shown = found ? found.hits.map((i) => data.parts[i]) : data.parts;
+      count.textContent = found ? `${plural(shown.length, "section")} of ${data.parts.length}` : "";
+      note.textContent = !found
+        ? ""
+        : [
+            found.whole || !shown.length ? "" : "None has it as you typed it; these have all its words.",
+            data.in_part ? "This file wasn't read to its end, so look in the original too." : "",
+          ].join(" ").trim();
+      note.hidden = !note.textContent;
       replace(
         parts,
         shown.length
-          ? shown.map((part) => h("section", { class: "part" }, part.label ? h("h3", null, part.label) : null, h("pre", null, highlight(part.text, words))))
-          : h("p", { class: "muted" }, data.parts.length ? "No section mentions that." : file.unreadable || (PICTURED.test(file.kind) ? "No readable text in this file. It is probably a scan or a picture." : "No readable text in this file."))
+          ? shown.map((part) => h("section", { class: "part" }, part.label ? h("h3", null, part.label) : null, h("pre", null, found ? highlight(part.text, found.pattern) : part.text)))
+          : h("p", { class: "muted" }, data.parts.length ? "No section has that." : file.unreadable || (PICTURED.test(file.kind) ? "No readable text in this file. It is probably a scan or a picture." : "No readable text in this file."))
       );
     };
     let timer = 0;
@@ -1740,7 +1748,7 @@ export function fileView(data, tab, ctx) {
       timer = setTimeout(draw, 120);
     });
     draw();
-    content = h("div", { class: "text-view" }, h("div", { class: "find" }, icon("search", 14), find, count), parts);
+    content = h("div", { class: "text-view" }, h("div", { class: "find" }, icon("search", 14), find, count), note, parts);
   }
   return h(
     "article",
