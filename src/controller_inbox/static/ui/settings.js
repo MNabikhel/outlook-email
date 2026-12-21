@@ -3,7 +3,7 @@
    Each change goes to the same server code as the classic form; the page is then drawn again from what the
    server says now, with a line under the change saying what happened. */
 
-import { $, $$, h, icon, plural, replace, skeletonReader } from "./dom.js";
+import { $, $$, h, icon, plural, replace, skeletonReader, toast } from "./dom.js";
 import { getJSON, inSentence, postJSON, unanswered } from "./api.js";
 
 const SHORTCUTS = [
@@ -30,7 +30,9 @@ const SECTIONS = [
 
 const STATE_LABELS = { on: "Ready", fallback: "Older method", off: "Off" };
 // The section a change's message shows in, when it isn't the change's own name.
-const SECTION_OF = { chat: "model", wait: "model", "step-back": "context", "outlook-more": "outlook", colors: "appearance" };
+const SECTION_OF = { "step-back": "context", "outlook-more": "outlook", colors: "appearance" };
+// The model section's two forms, each kept as it is while something in it isn't saved; the rest is drawn again.
+const MODEL_FORMS = { chat: "#set-chat-model", wait: "#set-model-wait" };
 const b = (text) => h("b", null, text);
 const code = (text) => h("code", null, text);
 
@@ -61,7 +63,10 @@ export function createSettings(ctx) {
   let lastFinished = ""; // when the last run ended, as the page last saw it
   let observer = null;
   let root = null; // the page drawn now
-  const dirty = new Set(); // sections changed here and not saved yet: drawing again leaves them as they are
+  const dirty = new Set(); // sections (or MODEL_FORMS) changed here and not saved yet: drawing again leaves them as they are
+  // What a button that takes a while is doing (a model loading), by its line's id, wherever the user has gone since:
+  // { text, body }. The page drawn again, or opened again, still shows it under way.
+  const underWay = new Map();
   // A box that saves as it is ticked, by its id, while its save is on its way: drawn as it was ticked. The answer to
   // the other Colors box's save draws the page again from the colors in use, which this one hasn't changed yet.
   const asked = new Map();
@@ -125,19 +130,21 @@ export function createSettings(ctx) {
       for (const [id, build] of Object.entries(BUILDERS)) {
         const old = $(`#set-${id}`, root);
         if (!old) continue;
-        // The model section's only control is the chat-model choice: keep that as it is and draw the rest
-        // (the banner, Check again, the table) from what the server says now.
-        const kept = dirty.has(id) && id === "model" ? $("#set-chat-model", old) : null;
-        if (dirty.has(id) && !kept) continue;
+        if (dirty.has(id)) continue;
         const fresh = build();
         // A part opened here (Advanced) stays open when the section is drawn again after a change.
         for (const part of $$("details[id]", old)) {
           const again = part.open ? $(`#${CSS.escape(part.id)}`, fresh) : null;
           if (again) again.open = true;
         }
-        const slot = kept ? $("#set-chat-model", fresh) : null;
-        if (slot) slot.replaceWith(kept);
-        else if (kept) dirty.delete(id); // no choice to make any more
+        for (const [name, form] of Object.entries(id === "model" ? MODEL_FORMS : {})) {
+          if (!dirty.has(name)) continue;
+          const kept = $(form, old);
+          const slot = $(form, fresh);
+          // A wait typed for a model that no longer answers isn't the next one's.
+          if (kept && slot && kept.dataset.model === slot.dataset.model) slot.replaceWith(kept);
+          else dirty.delete(name);
+        }
         // The lines saying what happened stay the same elements, with new words: a screen reader reads out a change
         // to one it knows, and often not a new one.
         for (const line of $$("[data-status]", fresh)) {
@@ -187,6 +194,8 @@ export function createSettings(ctx) {
       line.className = "set-status";
       line.textContent = "";
     }
+    const slow = busyText !== "Saving…";
+    if (slow) underWay.set(id, { text: busyText, body });
     let unanswered = false;
     try {
       const reply = await postJSON(path, body);
@@ -198,8 +207,13 @@ export function createSettings(ctx) {
       flash = { id, tone: "error", text: error.message };
       unanswered = error.status === 0;
     }
+    underWay.delete(id);
     if (settled) settled();
-    if (!ctx.isShown()) return;
+    if (!ctx.isShown()) {
+      // The user went elsewhere meanwhile: how a model's loading ended is told there, and what couldn't be saved.
+      if (slow || flash.tone === "error") toast(flash.text, { tone: flash.tone, ms: 9000 });
+      return;
+    }
     if (box) {
       box.removeAttribute("aria-busy");
       // And the box as the page shows it now, when it was drawn again meanwhile.
@@ -500,6 +514,7 @@ export function createSettings(ctx) {
           {
             type: "button",
             class: "btn btn-primary btn-sm",
+            disabled: underWay.has("chat"),
             onclick: (event) => save("chat", "/api/settings/chat-model", { model: tip.suggested }, event.currentTarget, { busyText: "Loading in LM Studio…" }),
           },
           `Load ${tip.suggested}`
@@ -520,17 +535,19 @@ export function createSettings(ctx) {
         h("p", { class: "set-help" }, "The model that answers (", b(chat.env_model), ") is fixed in CloseDesk's settings file, ", code(".env"), " in its folder. Delete the line naming it there to choose it here.")
       );
     }
+    const loading = underWay.get("chat");
+    const current = loading ? loading.body.model : chat.current;
     const select = h(
       "select",
       { id: "set-chat", class: "set-select", name: "model", required: true },
       chat.current ? null : h("option", { value: "" }, "Choose a model"),
       chat.models.map((item) =>
-        h("option", { value: item.key, selected: item.key === chat.current }, `${item.key}${item.loaded ? " (loaded)" : ""}${item.too_big ? " (likely too big for this computer)" : ""}`)
+        h("option", { value: item.key, selected: item.key === current }, `${item.key}${item.loaded ? " (loaded)" : ""}${item.too_big ? " (likely too big for this computer)" : ""}`)
       )
     );
     // A model too big for this computer's memory is still offered; choosing it says why it will likely fail.
     const tooBig = (key) => (chat.models.find((item) => item.key === key) || {}).too_big || "";
-    const warning = h("p", { class: "set-help set-warn", id: "set-chat-too-big", role: "status", hidden: !tooBig(chat.current) }, tooBig(chat.current));
+    const warning = h("p", { class: "set-help set-warn", id: "set-chat-too-big", role: "status", hidden: !tooBig(current) }, tooBig(current));
     select.addEventListener("change", () => {
       warning.textContent = tooBig(select.value);
       warning.hidden = !warning.textContent;
@@ -549,12 +566,12 @@ export function createSettings(ctx) {
       },
       h("h3", { class: "set-sub" }, "Model that answers your questions"),
       modelTip(chat.tip),
-      h("div", { class: "set-inline" }, select, h("button", { type: "submit", class: "btn btn-primary btn-sm" }, "Load and use")),
+      h("div", { class: "set-inline" }, select, h("button", { type: "submit", class: "btn btn-primary btn-sm", disabled: Boolean(loading) }, loading ? loading.text : "Load and use")),
       warning,
       h(
         "p",
         { class: "set-help" },
-        `CloseDesk has LM Studio load it${min ? ` with up to a ${min.toLocaleString("en-US")}-token context (less for a model too big for that on this computer, or the most it supports)` : ""} and unload the other chat model, so the two don't share the memory. The page reader and the search model are left as they are. Loading can take a minute or two, and an answer being written then stops.`
+        `CloseDesk has LM Studio load it${min ? ` with a context of up to ${min.toLocaleString("en-US")} tokens (less for a model too big for that on this computer, or the most it supports)` : ""} and unload the other chat model, so the two don't share the memory. The page reader and the search model are left as they are. Loading can take a minute or two. Not while an answer is being written: stop it or let it finish first.`
       ),
       h("div", { class: "set-actions" }, status("chat"))
     );
@@ -571,6 +588,7 @@ export function createSettings(ctx) {
       {
         class: "set-form set-block",
         id: "set-model-wait",
+        dataset: { model: fit.model },
         novalidate: true,
         onsubmit: (event) => {
           event.preventDefault();
@@ -597,6 +615,7 @@ export function createSettings(ctx) {
           type: "button",
           class: "btn btn-primary btn-sm",
           id: "set-step-back",
+          disabled: underWay.has("step-back"),
           onclick: (event) => save("step-back", "/api/settings/step-back", { model: offer.model, size: offer.size }, event.currentTarget, { busyText: "Reloading…" }),
         },
         `Reload with ${Number(offer.size).toLocaleString("en-US")}`
@@ -675,6 +694,8 @@ export function createSettings(ctx) {
           : "Scanned PDFs and pictures are read by OCR and by the model side by side: figures both read the same way are confirmed, and the file's page shows where they differ. ",
         v.speed || "The first page read shows how long one takes on this computer; a laptop without a graphics card can take a few minutes.",
       ];
+    } else if (v.unused) {
+      state = [v.unused];
     } else {
       state = ["No model in LM Studio can look at pictures, so scans are read with OCR only. Download ", b("OvisOCR2"), " in LM Studio (a small model made for reading document pages: the most accurate and fastest we measured), or load one that can see (Qwen3.5 9B, Gemma 3), to read them both ways."];
     }
@@ -1222,7 +1243,9 @@ export function createSettings(ctx) {
     // A control changed and not saved yet keeps its section as it is when the page is drawn again.
     const touched = (event) => {
       const sec = event.target.closest(".set-sec");
-      if (sec && sec.id !== "set-appearance") dirty.add(sec.id.slice(4));
+      const form = Object.keys(MODEL_FORMS).find((name) => event.target.closest(MODEL_FORMS[name]));
+      if (form) dirty.add(form);
+      else if (sec && sec.id !== "set-appearance") dirty.add(sec.id.slice(4));
     };
     node.addEventListener("input", touched);
     node.addEventListener("change", touched);
@@ -1281,6 +1304,9 @@ export function createSettings(ctx) {
       wasRunning = running;
       // "Copying your mail now" is said until the copy is done.
       if (ended && flash && flash.untilDone) flash = null;
+      // "Indexing started" is said until it ends, and an index that stopped says so here.
+      if (!running && flash && flash.id === "search") flash = null;
+      if (!running && now.state === "error" && now.about && now.about.kind === "index") flash = { id: "search", tone: "error", text: `Indexing stopped: ${now.error}` };
       return load({ keepScroll: true });
     }
     const bar = running ? $("#set-index-progress") : null;

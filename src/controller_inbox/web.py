@@ -368,6 +368,13 @@ class ProcessJob:
                 self._since = self.clock()
             self.stage, self.done, self.total, self.note = stage, done, total, note
 
+    def forget(self) -> None:
+        """Put the last run's result away, so no page goes on showing it."""
+        with self._lock:
+            if self.state != "running":
+                self.state, self.stage, self.result, self.error, self.about = "idle", "", None, "", None
+                self.done, self.total, self.note, self.finished_at = 0, 0, "", ""
+
     def _run(self, target) -> None:
         try:
             with local_llm.stop_slot(self._slot):
@@ -1267,6 +1274,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
 
     @app.get("/settings", response_class=HTMLResponse)
     def settings_page(request: Request, recheck: int = 0):
+        if recheck:
+            semantic.forget_model()
         model = check_model(settings, use_cache=not recheck)
         return render(
             request,
@@ -1341,6 +1350,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             "chosen": settings.vision_model or "auto",
             "missing": missing,
             "choices": [*model.vision_models, *([missing] if missing else [])],
+            # Some can look at pictures, and none is used: named, with why.
+            "unused": "" if reader or missing else vision.why_unused(model.vision_models),
             "renderer": vision.can_render(),
             "mode": settings.vision_mode,
             "pages_read": store.vision_pages_read(),
@@ -1370,9 +1381,12 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
 
         def run(progress):
             progress("indexing", 0, 0, "")
-            return {"kind": "index", "indexed": max(0, semantic.index_mail(store, settings, on_progress=lambda i, n, _name: progress("indexing", i, n, "")))}
+            indexed = semantic.index_mail(store, settings, on_progress=lambda i, n, _name: progress("indexing", i, n, ""))
+            if indexed < 0:
+                raise RuntimeError("the search model stopped answering. Check that LM Studio's server is running, then index again.")
+            return {"kind": "index", "indexed": indexed}
 
-        return "indexing" if job.start(run) else "busy"
+        return "indexing" if job.start(run, about={"kind": "index"}) else "busy"
 
     def save_context_step(step: int) -> str:
         if not 0 <= step < len(agent.CONTEXT_STEPS):
@@ -1397,6 +1411,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             load_sample(store, settings)
         except RunBusy:
             return "sample-busy"
+        job.forget()  # what the last run did was to the mail that is gone
         return ""
 
     @app.post("/settings/chat-model")
