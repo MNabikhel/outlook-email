@@ -442,6 +442,7 @@ src/controller_inbox/
   pipeline.py       Ingest → classify → store (scripts only, fast)
   extract.py        Attachment text + invoice/amount/due-date parsing
   classify.py       Finance document rules + importance
+  mail_words.py     What an email's own words say it is for: a question, a request, a thank-you, a receipt, a quote
   actions.py        Action-item extraction
   learn.py          Corrections that teach the classifier
   reading.py        Script drafts, model packets, and the guard rails on a model reading
@@ -504,7 +505,8 @@ src/controller_inbox/
                     elsewhere), and made again from Settings
   templates/        The classic pages
   static/app.js     Open-in-place preview, chat box, search shortcut (answers formatted by static/ui/format.js)
-  static/ui/        The workspace's scripts and styles (no build step, no CDN); update_ask.js, the update question
+  static/ui/        The workspace's scripts and styles (no build step, no CDN); find.js, "Find in this file" by the same
+                    rules as documents.find_in_parts; update_ask.js, the update question
                     as CloseDesk opens, and in_window.js, what leaves CloseDesk from its window, are the classic pages' too
   static/closedesk.* CloseDesk's icon: .ico (Windows), .icns (macOS; -full for macOS 26), .png; and static/icon.svg
 CloseDesk.bat / CloseDesk.command   Double-click launchers: find the computer's Python, then run launch.py (--get-python downloads one, only when asked); after Settings' Update button, update and start again

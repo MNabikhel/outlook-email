@@ -166,7 +166,7 @@ def test_the_estimate_fills_a_bar_then_says_it_is_taking_longer_then_writing(set
         assert "animation-duration:1.5s" in (bar.locator("i").get_attribute("style") or "").replace(" ", "")
         # Past the estimate: said, and the bar keeps moving instead of sitting full.
         page.wait_for_selector(".msg-progress.late", timeout=4000)
-        assert "Taking longer than usual…" in page.inner_text(".msg-progress")
+        page.wait_for_selector(".msg-waiting:has-text('Taking longer than usual…')", timeout=4000)
         assert "busy" in page.get_attribute(".msg-progress .progress-bar", "class")
         page.wait_for_selector(".msg.bot .typing:has-text('Writing the answer…')", timeout=5000)
         page.wait_for_selector(".msg.bot .msg-text:has-text('due Friday')")

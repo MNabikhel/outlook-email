@@ -115,7 +115,7 @@ def test_reader_stops_when_the_server_is_down(settings):
     reader = _reader(settings, handler)
     assert reader.read({"subject": "a"}) is None
     assert reader.stopped
-    assert "stopped answering" in reader.stats.stopped_reason
+    assert reader.stats.stopped_reason.startswith("LM Studio isn't answering. ")
     assert reader.read({"subject": "b"}) is None
     assert len(calls) == 1, "no more calls after the server went away"
 
@@ -190,7 +190,7 @@ def test_invented_amount_keeps_the_script_summary(loaded):
     script_line = email.summary
     overlay_reading(email, {**GOOD, "summary": "Pay Northwind $99,999.00 today."})
     assert email.summary == script_line
-    assert any(r.startswith("Guard:") and "$99,999.00" in r for r in email.importance_reasons)
+    assert any(r.startswith("Checked:") and "$99,999.00" in r for r in email.importance_reasons)
 
 
 def test_real_amount_summary_is_kept(loaded):
@@ -199,7 +199,7 @@ def test_real_amount_summary_is_kept(loaded):
     line = f"Northwind invoice INV-10482 for ${amount:,.2f} needs entering."
     overlay_reading(email, {**GOOD, "summary": line})
     assert email.summary == line
-    assert not any(r.startswith("Guard:") for r in email.importance_reasons)
+    assert not any(r.startswith("Checked:") for r in email.importance_reasons)
 
 
 def test_made_up_due_date_is_dropped(loaded):
@@ -286,7 +286,7 @@ def test_model_treating_a_bank_change_as_routine_is_overruled(loaded):
     titles = [a.title for a in email.actions]
     # Only the fixed verify-by-phone task survives; the model's own tasks (even a "call to verify") are dropped.
     assert titles == [VERIFY_TITLE]
-    guards = [r for r in email.importance_reasons if r.startswith("Guard:")]
+    guards = [r for r in email.importance_reasons if r.startswith("Checked:")]
     assert any("Kept in Important as critical" in g and "informational" in g for g in guards)
     assert any("Removed 2 task" in g for g in guards)
     assert any("fraud warning" in g for g in guards)

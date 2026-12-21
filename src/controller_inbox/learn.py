@@ -12,6 +12,7 @@ import uuid
 from dataclasses import replace
 from datetime import datetime, timezone
 
+from controller_inbox import invoices
 from controller_inbox.actions import extract_actions, keep_task_status, local_today, received_day
 from controller_inbox.calendar_events import all_over, invitation_method
 from controller_inbox.classify import _INVOICE_TYPES as INVOICE_TYPES
@@ -210,11 +211,11 @@ def record_correction(
     stored = list(email.actions)
     meetings = store.email_meetings(email.id)  # an Outlook meeting request has no file to say what it is
     # One that passes on a held email is filed by what is its own, as when it was read.
-    said, fields = email.body_text, email.extracted
+    said, fields, files = email.body_text, email.extracted, email.attachments
     if {"carries_held_mail", "quotes_held_mail"} & set(email.flags):
         passed = recheck or fraud.assess_email(store, fraud.trust_context(store, settings), email)
         if passed.passes_on:
-            said, fields, _files = pipeline.without_held(passed, email.subject, email.body_text, email.attachments, anchor=received_on)
+            said, fields, files = pipeline.without_held(passed, email.subject, email.body_text, email.attachments, anchor=received_on)
     email.actions = extract_actions(
         email_id=email.id,
         subject=email.subject,
@@ -222,12 +223,13 @@ def record_correction(
         category=email.category,
         importance=email.importance,
         fields=fields,
+        bills=invoices.of([(att, att.document_type) for att in files], fields, said or "", received_on),
         flags=email.flags,
         as_of=today,
         received_on=received_on,
         invitation=invitation_method(email.attachments, meetings),
         meeting_over=all_over(meetings, datetime.now(timezone.utc)),
-        entered_elsewhere=pipeline.entered_elsewhere(store, email),
+        entered_elsewhere=pipeline.only_asks_when_paid(email) or pipeline.entered_elsewhere(store, email),
     )
     # The tasks are written again for the new category; one it still asks for keeps what the user did with it.
     # A snoozed task it no longer asks for goes (it would come back when the snooze ends); a finished one stays.

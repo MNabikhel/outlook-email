@@ -22,6 +22,7 @@ from controller_inbox.models import (
     EmailRecord,
     ExtractedFields,
     Importance,
+    plain_reasons,
 )
 
 # Python 3.12 deprecated sqlite3's built-in datetime adapter; this is the same format it wrote.
@@ -85,7 +86,20 @@ CREATE TABLE IF NOT EXISTS action_items (
     status TEXT,
     source TEXT,
     created_at TEXT,
+    bill TEXT DEFAULT '',
     FOREIGN KEY(email_id) REFERENCES emails(id)
+);
+
+-- The bills of an email dealt with one by one (Bills to pay): 'done', or 'not_bill' for a receipt, a quote, an invoice
+-- of our own. ``bill`` is which of the email's invoices (``invoices.Invoice.key``); ``tasks`` the tasks closed with it,
+-- which Undo opens again.
+CREATE TABLE IF NOT EXISTS bill_marks (
+    email_id TEXT NOT NULL,
+    bill TEXT NOT NULL,
+    mark TEXT NOT NULL,
+    tasks TEXT DEFAULT '',
+    at TEXT DEFAULT '',
+    PRIMARY KEY (email_id, bill)
 );
 
 CREATE TABLE IF NOT EXISTS digests (
@@ -373,6 +387,35 @@ SETTING_KEYS = frozenset(
 
 BUSY_TIMEOUT_SECONDS = 30.0
 
+# The invoices each email holds, a row for each number: (email_id, sender_email, sha256 of its file, number as
+# ``invoice_key`` gives it). ``emails`` narrows it to some of them.
+_INVOICES_HELD = """
+    SELECT e.id AS email_id, e.sender_email, '' AS sha256, invoice_key(n.value) AS number
+    FROM (SELECT id, sender_email, category, CASE WHEN json_valid(extracted) THEN extracted ELSE '{{}}' END AS extracted FROM emails {emails}) e,
+        json_each(e.extracted, '$.invoice_numbers') n
+    -- A credit memo holds a repeat of its own number only, and a vendor's statement of none it lists.
+    WHERE COALESCE(e.category, '') != 'vendor_statement'
+        AND NOT (COALESCE(e.category, '') = 'credit_memo' AND COALESCE(invoice_key(json_extract(e.extracted, '$.credit_number')), '') != invoice_key(n.value))
+        -- Mail that is no invoice and lists several (a vendor's statement, a remittance) holds no repeat of one.
+        AND NOT (COALESCE(e.category, '') NOT IN ('ap_invoice', 'credit_memo') AND json_array_length(e.extracted, '$.invoice_numbers') > 1)
+    UNION ALL
+    SELECT e.id, e.sender_email, a.sha256, invoice_key(n.value)
+    FROM (SELECT id, sender_email FROM emails {emails}) e JOIN (
+            SELECT email_id, filename, document_type, sha256, CASE WHEN json_valid(extracted_fields) THEN extracted_fields ELSE '{{}}' END AS extracted_fields
+            FROM attachments
+        ) a ON a.email_id = e.id, json_each(a.extracted_fields, '$.invoice_numbers') n
+    WHERE COALESCE(a.document_type, '') != 'vendor_statement'
+        AND NOT (COALESCE(a.document_type, '') = 'credit_memo' AND COALESCE(invoice_key(json_extract(a.extracted_fields, '$.credit_number')), '') != invoice_key(n.value))
+        -- A workbook or CSV that is no invoice of its own, or lists several, holds no repeat of one;
+        -- nor does any other file listing several that is no invoice (a statement or remittance PDF).
+        AND NOT ((COALESCE(a.document_type, '') IN ('spreadsheet', 'other') OR json_array_length(a.extracted_fields, '$.invoice_numbers') > 1) AND (
+            lower(a.filename) LIKE '%.xlsx' OR lower(a.filename) LIKE '%.xlsm' OR lower(a.filename) LIKE '%.xls'
+            OR lower(a.filename) LIKE '%.csv' OR lower(a.filename) LIKE '%.tsv'))
+        AND NOT (COALESCE(a.document_type, '') NOT IN ('ap_invoice', 'credit_memo') AND json_array_length(a.extracted_fields, '$.invoice_numbers') > 1)
+"""
+_EVERY_INVOICE = _INVOICES_HELD.format(emails="")
+_DONE_INVOICES = _INVOICES_HELD.format(emails="WHERE COALESCE(done_at, '') != ''")
+
 # Every table with rows about one email, and the column that names it: what was read from its files by
 # attachment_id (removed before the attachments themselves), the rest by email_id. Removing mail goes through this
 # list, so a table added here is cleared by clear_mail, clear_sample and delete_emails alike.
@@ -391,6 +434,7 @@ EMAIL_ROWS = (
     ("action_items", "email_id"),
     ("fraud_checks", "email_id"),
     ("cost_codings", "email_id"),
+    ("bill_marks", "email_id"),
     ("outlook_items", "email_id"),
     ("corrections", "email_id"),
     ("fraud_log", "email_id"),
@@ -440,6 +484,8 @@ class Store:
     def __init__(self, path: Path):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        # What Done took out of Later: the day each email was put away until and the day it had come back (set_done).
+        self._later_before_done: dict[str, tuple[str, str]] = {}
         self._init()
 
     def _init(self) -> None:
@@ -618,14 +664,15 @@ class Store:
                 conn.execute(
                     """
                     INSERT INTO action_items (
-                        id, email_id, title, detail, due_date, priority, status, source, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        id, email_id, title, detail, due_date, priority, status, source, created_at, bill
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(id) DO UPDATE SET
                         title=excluded.title,
                         detail=excluded.detail,
                         due_date=excluded.due_date,
                         priority=excluded.priority,
-                        source=excluded.source
+                        source=excluded.source,
+                        bill=excluded.bill
                     """,
                     (
                         action.id,
@@ -637,8 +684,10 @@ class Store:
                         action.status.value,
                         action.source,
                         action.created_at,
+                        action.bill,
                     ),
                 )
+            self._close_marked(conn, email.id)
             self._file_keys(conn, email)
 
     def _file_keys(self, conn: sqlite3.Connection, email: EmailRecord) -> None:
@@ -1221,7 +1270,8 @@ class Store:
                 " total(rowid * (length(COALESCE(flags, '')) + length(COALESCE(model_status, '')) + length(COALESCE(summary, '')))) FROM emails"
             ).fetchone()
             tasks = conn.execute("SELECT status, COUNT(*), total(rowid) FROM action_items GROUP BY status ORDER BY status").fetchall()
-        return repr([tuple(mail), [tuple(row) for row in tasks]])
+            bills = conn.execute("SELECT COUNT(*), total(rowid * length(mark)) FROM bill_marks").fetchone()
+        return repr([tuple(mail), [tuple(row) for row in tasks], tuple(bills)])
 
     def search_ranked(self, terms: list[str], *, limit: int = 6, received_from: str = "", received_before: str = "") -> list[EmailRecord]:
         """Emails that mention the most of ``terms``; subject and sender hits count more. ``received_from`` /
@@ -1386,46 +1436,70 @@ class Store:
             return []
         with self.connect() as conn:
             rows = conn.execute(
-                """
-                SELECT DISTINCT e.id
-                FROM emails e
-                WHERE e.id != ?
-                  AND (
-                    (EXISTS (
-                        SELECT 1 FROM json_each(CASE WHEN json_valid(e.extracted) THEN e.extracted ELSE '{}' END,
-                                                '$.invoice_numbers') n
-                        WHERE invoice_key(n.value) = ?
-                    )
-                    -- A credit memo holds a repeat of its own number only, and a vendor's statement of none it lists.
-                    AND NOT (COALESCE(e.category, '') = 'vendor_statement')
-                    AND NOT (COALESCE(e.category, '') = 'credit_memo' AND COALESCE(invoice_key(json_extract(
-                        CASE WHEN json_valid(e.extracted) THEN e.extracted ELSE '{}' END, '$.credit_number')), '') != ?)
-                    -- Mail that is no invoice and lists several (a vendor's statement, a remittance) holds no repeat of one.
-                    AND NOT (COALESCE(e.category, '') NOT IN ('ap_invoice', 'credit_memo') AND json_array_length(
-                        CASE WHEN json_valid(e.extracted) THEN e.extracted ELSE '{}' END, '$.invoice_numbers') > 1))
-                    OR EXISTS (
-                        SELECT 1 FROM attachments a,
-                            json_each(CASE WHEN json_valid(a.extracted_fields) THEN a.extracted_fields ELSE '{}' END,
-                                      '$.invoice_numbers') n
-                        WHERE a.email_id = e.id AND invoice_key(n.value) = ?
-                          AND NOT (COALESCE(a.document_type, '') = 'vendor_statement')
-                          AND NOT (COALESCE(a.document_type, '') = 'credit_memo' AND COALESCE(invoice_key(json_extract(
-                              a.extracted_fields, '$.credit_number')), '') != ?)
-                          -- A workbook or CSV that is no invoice of its own, or lists several, holds no repeat of one;
-                          -- nor does any other file listing several that is no invoice (a statement or remittance PDF).
-                          AND NOT ((COALESCE(a.document_type, '') IN ('spreadsheet', 'other')
-                                    OR json_array_length(a.extracted_fields, '$.invoice_numbers') > 1) AND (
-                            lower(a.filename) LIKE '%.xlsx' OR lower(a.filename) LIKE '%.xlsm' OR lower(a.filename) LIKE '%.xls'
-                            OR lower(a.filename) LIKE '%.csv' OR lower(a.filename) LIKE '%.tsv'))
-                          AND NOT (COALESCE(a.document_type, '') NOT IN ('ap_invoice', 'credit_memo')
-                                   AND json_array_length(a.extracted_fields, '$.invoice_numbers') > 1)
-                    )
-                  )
-                """,
+                f"SELECT DISTINCT email_id FROM ({_EVERY_INVOICE}) WHERE number = ? AND email_id != ?",
                 # Only an invoice number counts: the same digits as a PO number or an account ending are not a repeat.
-                (exclude_email_id, *[_invoice_key(invoice_number)] * 4),
+                (_invoice_key(invoice_number), exclude_email_id),
             ).fetchall()
-        return [row["id"] for row in rows]
+        return [row["email_id"] for row in rows]
+
+    def done_invoices(self) -> list[tuple[str, str, str]]:
+        """The invoices of the emails marked done, as ``find_duplicate_invoices`` finds them, in one go: (number, its
+        sender's address, the file's SHA-256)."""
+        with self.connect() as conn:
+            rows = conn.execute(f"SELECT number, sender_email, sha256 FROM ({_DONE_INVOICES}) WHERE COALESCE(number, '') != ''").fetchall()
+        return [(row["number"], row["sender_email"] or "", row["sha256"] or "") for row in rows]
+
+    # Bills dealt with one by one ------------------------------------------------------------------------------
+
+    def bill_marks(self, email_ids: list[str]) -> dict[str, dict[str, dict[str, str]]]:
+        """What was marked done or not a bill of emails that stay, by email, then by which of its bills."""
+        out: dict[str, dict[str, dict[str, str]]] = {}
+        with self.connect() as conn:
+            for chunk in _chunks(list(dict.fromkeys(email_ids))):
+                marks = ", ".join("?" for _ in chunk)
+                for row in conn.execute(f"SELECT email_id, bill, mark, at FROM bill_marks WHERE email_id IN ({marks})", chunk):
+                    out.setdefault(row["email_id"], {})[row["bill"]] = {"mark": row["mark"], "at": row["at"] or ""}
+        return out
+
+    def mark_bill(self, email_id: str, bill: str, mark: str, *, tasks: list[str]) -> int:
+        """Remember one bill of an email as done or not a bill, and close its own ``tasks``. How many were open."""
+        with self.transaction() as conn:
+            closed = [
+                task for task in tasks
+                if conn.execute("UPDATE action_items SET status = 'done' WHERE id = ? AND email_id = ? AND status != 'done'", (task, email_id)).rowcount
+            ]
+            # Marked again (done, then not a bill): what the first closed is still what putting it back opens.
+            before = conn.execute("SELECT tasks FROM bill_marks WHERE email_id = ? AND bill = ?", (email_id, bill)).fetchone()
+            kept = list(dict.fromkeys([*(_ids(before["tasks"]) if before else []), *closed]))
+            conn.execute(
+                "INSERT OR REPLACE INTO bill_marks (email_id, bill, mark, tasks, at) VALUES (?, ?, ?, ?, ?)",
+                (email_id, bill, mark, json.dumps(kept), datetime.now(timezone.utc).isoformat(timespec="microseconds")),
+            )
+        return len(closed)
+
+    def unmark_bill(self, email_id: str, bill: str) -> int:
+        """One bill of an email is to pay again: its mark goes, and the tasks closed with it are open again."""
+        with self.transaction() as conn:
+            row = conn.execute("SELECT tasks FROM bill_marks WHERE email_id = ? AND bill = ?", (email_id, bill)).fetchone()
+            opened = 0
+            for task in _ids(row["tasks"]) if row else []:
+                opened += conn.execute("UPDATE action_items SET status = 'open' WHERE id = ? AND email_id = ? AND status = 'done'", (task, email_id)).rowcount
+            conn.execute("DELETE FROM bill_marks WHERE email_id = ? AND bill = ?", (email_id, bill))
+        return opened
+
+    @staticmethod
+    def _close_marked(conn: sqlite3.Connection, email_id: str) -> None:
+        """An email read again: the task to enter a bill marked done or not a bill stays closed, also under the new
+        title a new reading gives it. An email marked whole ("email": none of its files was read as an invoice then) is
+        that for whichever are now."""
+        for row in conn.execute("SELECT bill, tasks FROM bill_marks WHERE email_id = ?", (email_id,)).fetchall():
+            again = [task["id"] for task in conn.execute(
+                "SELECT id FROM action_items WHERE email_id = ? AND status != 'done' AND (bill = ? OR (? = 'email' AND bill != ''))",
+                (email_id, row["bill"], row["bill"]),
+            )]
+            if again:
+                conn.executemany("UPDATE action_items SET status = 'done' WHERE id = ?", [(task,) for task in again])
+                conn.execute("UPDATE bill_marks SET tasks = ? WHERE email_id = ? AND bill = ?", (json.dumps(_ids(row["tasks"]) + again), email_id, row["bill"]))
 
     def counts(self) -> dict[str, int]:
         # One pass over the emails; each sum counts what a COUNT(*) ... WHERE <condition> would.
@@ -1484,6 +1558,24 @@ class Store:
                 (limit,),
             ).fetchall()
         return [row[0] for row in rows]
+
+    def amounts_read(self) -> list[dict[str, Any]]:
+        """Every email with an amount read from it, newest first: its id, kind, amount, currency and invoice number, and
+        whether it is done or held as possible payment fraud. For a question about amounts ("bills over $5,000")."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT id, category, received_at, extracted, COALESCE(done_at, '') != '' AS done, {_HELD_SQL} AS held FROM emails
+                WHERE COALESCE(extracted, '') LIKE '%"amounts": [%' ORDER BY received_at DESC
+                """
+            ).fetchall()
+        found = []
+        for row in rows:
+            fields = ExtractedFields.from_dict(_loads(row["extracted"], {}))
+            if (amount := fields.primary_amount) is not None:
+                found.append({"id": row["id"], "category": row["category"], "received_at": row["received_at"], "amount": amount,
+                              "currency": fields.currency_of(amount), "invoice": fields.primary_invoice or "", "done": bool(row["done"]), "held": bool(row["held"])})
+        return found
 
     def read_currencies(self, *, batch: int = 500) -> int:
         """Mail stored before an amount's currency was kept (``ExtractedFields.currencies``) gets it from the text it
@@ -2083,11 +2175,17 @@ class Store:
     def set_done(self, email_id: str, done: bool) -> int:
         """Done: handled, so it leaves its folder's list (it stays in All mail and search), and its open tasks are done
         with it, or Today and Tasks would go on calling them overdue. A call to make about a payment stays open: marking
-        an email done doesn't verify it. Not done after all: the tasks closed with it are open again, and no others.
-        How many tasks that was."""
+        an email done doesn't verify it. Not done after all: the tasks closed with it are open again, and no others, and
+        an email that was put away until later is again (known until CloseDesk closes). How many tasks that was."""
         stamp = datetime.now(timezone.utc).isoformat(timespec="seconds") if done else ""
         with self.connect() as conn:
             if done:  # handled: nothing to bring back either
+                was = conn.execute(
+                    "SELECT COALESCE(later_until, '') AS until, COALESCE(later_back, '') AS back FROM emails "
+                    "WHERE id = ? AND COALESCE(done_at, '') = ''", (email_id,)
+                ).fetchone()
+                if was:
+                    self._later_before_done[email_id] = (was["until"], was["back"])
                 self._not_later(conn, [email_id], back="")
                 tasks = [row["id"] for row in conn.execute(
                     f"SELECT id FROM action_items WHERE email_id = ? AND status = 'open' AND COALESCE(source, '') NOT IN {_PHONE_CHECKS}",
@@ -2098,16 +2196,17 @@ class Store:
                 tasks = list(dict.fromkeys(self._closed_with(conn, email_id) + tasks))
                 conn.execute("UPDATE emails SET done_at = ?, done_tasks = ? WHERE id = ?", (stamp, json.dumps(tasks), email_id))
                 return len(tasks)
-            return self._not_done(conn, email_id)
+            opened = self._not_done(conn, email_id)
+        until, back = self._later_before_done.pop(email_id, ("", ""))
+        if until or back:
+            self.set_later(email_id, until, back=back)
+        return opened
 
     @staticmethod
     def _closed_with(conn: sqlite3.Connection, email_id: str) -> list[str]:
         """The tasks that were done with their email, not ticked one by one."""
         row = conn.execute("SELECT done_tasks FROM emails WHERE id = ?", (email_id,)).fetchone()
-        try:
-            return [str(task) for task in json.loads((row and row["done_tasks"]) or "[]")]
-        except ValueError:
-            return []
+        return _ids(row and row["done_tasks"])
 
     def _not_done(self, conn: sqlite3.Connection, email_id: str) -> int:
         opened = 0
@@ -2995,6 +3094,13 @@ def _coding_from_row(row: sqlite3.Row) -> dict[str, Any]:
     }
 
 
+def _ids(stored: str | None) -> list[str]:
+    try:
+        return [str(item) for item in json.loads(stored or "[]")]
+    except ValueError:
+        return []
+
+
 def _action_from_row(row: sqlite3.Row) -> ActionItem:
     return ActionItem(
         id=row["id"],
@@ -3006,6 +3112,7 @@ def _action_from_row(row: sqlite3.Row) -> ActionItem:
         status=ActionStatus(row["status"]),
         source=row["source"] or "body",
         created_at=row["created_at"] or "",
+        bill=row["bill"] or "",
     )
 
 
@@ -3170,8 +3277,9 @@ def _email_from_rows(
         category_confidence=row["category_confidence"] or 0,
         importance=Importance(row["importance"]),
         importance_score=row["importance_score"] or 0,
-        importance_reasons=_loads(row["importance_reasons"], []),
-        flags=_loads(row["flags"], []),
+        importance_reasons=plain_reasons(_loads(row["importance_reasons"], [])),
+        # An older CloseDesk also tagged what the model read, beside "Read by local model".
+        flags=[flag for flag in _loads(row["flags"], []) if flag != "bionic"],
         extracted=ExtractedFields.from_dict(_loads(row["extracted"], {})),
         source=row["source"] or "graph",
         conversation_id=row["conversation_id"] or "",
@@ -3348,6 +3456,8 @@ def _migrate(conn: sqlite3.Connection) -> None:
         _add_column(conn, "ALTER TABLE emails ADD COLUMN reply_to TEXT DEFAULT ''")
     if "threading" not in cols:
         _add_column(conn, "ALTER TABLE emails ADD COLUMN threading TEXT DEFAULT ''")
+    if "bill" not in {row[1] for row in conn.execute("PRAGMA table_info(action_items)")}:
+        _add_column(conn, "ALTER TABLE action_items ADD COLUMN bill TEXT DEFAULT ''")
     # Every column of the meetings table the schema has and an older database doesn't (a calendar build kept fewer).
     meeting_cols = {row[1] for row in conn.execute("PRAGMA table_info(meetings)")}
     for name, definition in _schema_columns("meetings"):
@@ -3356,8 +3466,10 @@ def _migrate(conn: sqlite3.Connection) -> None:
     if not conn.execute("SELECT 1 FROM sync_state WHERE key = 'link_keys_version'").fetchone() and not conn.execute("SELECT 1 FROM emails LIMIT 1").fetchone():
         # A new, empty store files every email under this version's keys as it is read: nothing to file again.
         from controller_inbox.links import KEYS_VERSION
+        from controller_inbox.teach import FIGURES_VERSION
 
         conn.execute("INSERT INTO sync_state(key, value) VALUES ('link_keys_version', ?)", (KEYS_VERSION,))
+        conn.execute("INSERT OR REPLACE INTO sync_state(key, value) VALUES ('figures_read', ?)", (f"{FIGURES_VERSION}:all",))
     if "model" not in {row[1] for row in conn.execute("PRAGMA table_info(page_failures)")}:
         _add_column(conn, "ALTER TABLE page_failures ADD COLUMN model TEXT NOT NULL DEFAULT ''")
     if not conn.execute("SELECT 1 FROM sync_state WHERE key = 'attachment_text_without_nul'").fetchone():

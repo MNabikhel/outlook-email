@@ -49,7 +49,7 @@
       <li>
         <span><b>{{ card.att.filename }}</b> <small class="muted">· {{ card.kind }} · {{ card.att.document_type.value | label_doc }}</small></span>
         <span class="file-actions">
-          {% if card.chars and not card.locked %}<a class="ghost tiny" data-full href="/inbox/{{ email.id }}/files/{{ card.n }}">Read</a>{% endif %}
+          {% if not card.locked %}<a class="ghost tiny" data-full href="/inbox/{{ email.id }}/files/{{ card.n }}">{{ 'Read' if card.chars else 'Open' }}</a>{% endif %}
           {% if card.chars and not card.locked %}
           <button type="button" class="tiny" data-action="ask-file" data-mode="summary" data-id="{{ email.id }}" data-file="{{ card.att.filename }}">Summarize</button>
           <button type="button" class="tiny ghost" data-action="ask-file" data-id="{{ email.id }}" data-file="{{ card.att.filename }}">Ask…</button>

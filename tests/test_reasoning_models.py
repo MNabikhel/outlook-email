@@ -193,7 +193,8 @@ def test_unusable_replies_say_what_came_back(auto, monkeypatch):
     reader = LocalReader(auto, model="tiny", client=client)
     for subject in ("a", "b", "c"):
         assert reader.read({"subject": subject}) is None
-    assert reader.stats.stopped_reason == "three messages in a row failed (reply was not the JSON shape: “I think this is an invoice.”)"
+    assert reader.stats.last_error == "reply was not the JSON shape: “I think this is an invoice.”", "for the log"
+    assert reader.stats.stopped_reason.startswith("the local model's answers for three emails in a row couldn't be used. ")
 
     assert local_llm.Reply("", "hmm", "length").why_unusable() == "the model used its whole reply budget thinking"
     assert local_llm.Reply("", "hmm", "stop").why_unusable() == "the model sent only its reasoning, no answer"

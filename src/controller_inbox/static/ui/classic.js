@@ -5,11 +5,12 @@
 
 import { fileHref, formatAnswer } from "./format.js";
 import { postStream } from "./api.js";
+import { asked, questionId, stopWriting, watchAnswer } from "./waiting.js";
 import { icon, isTyping } from "./dom.js";
 // In the CloseDesk window, what leaves CloseDesk opens where it would from a browser.
 import { pageLoaded } from "./in_window.js";
 
-window.CloseDeskShared = { fileHref, formatAnswer, postStream, isTyping };
+window.CloseDeskShared = { fileHref, formatAnswer, postStream, isTyping, asked, questionId, stopWriting, watchAnswer };
 pageLoaded();
 
 // Share the workspace icons. Navigation stays available if scripts are disabled.

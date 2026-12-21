@@ -6,6 +6,22 @@
   <title>{% block title %}CloseDesk{% endblock %}</title>
   <link rel="icon" href="/static/icon.svg" type="image/svg+xml"/>
   <link rel="stylesheet" href="/static/app.css?v={{ static_version }}"/>
+  <script>
+    // The second click of a double-click does nothing. The first has sent a form (Done), and where its button was, the
+    // next row stands on the page it comes back to: a click there does nothing until that page has been up half a
+    // second. Here, not in app.js, which runs only once the page shows.
+    (function () {
+      var sent = null, until = Infinity;
+      try { sent = JSON.parse(sessionStorage.getItem('closedesk-place')); } catch (error) { /* no storage here */ }
+      document.addEventListener('DOMContentLoaded', function () { until = performance.now() + 500; });
+      addEventListener('click', function (event) {
+        var button = event.target.closest && event.target.closest('button');
+        var sends = button && button.type === 'submit' && button.form && button.form.method === 'post';
+        var again = sent && performance.now() < until && Math.abs(event.clientX - sent.x) < 8 && Math.abs(event.clientY - sent.y) < 8;
+        if (again || (sends && event.detail > 1)) { event.preventDefault(); event.stopImmediatePropagation(); }
+      }, true);
+    })();
+  </script>
 </head>
 <body{% if email is defined and email %} data-email-id="{{ email.id }}"{% endif %}{% if display_tz %} data-tz="{{ display_tz.key }}"{% endif %}{% if notice %} data-said="{{ notice }}"{% endif %}>
   <div class="shell">
@@ -76,7 +92,7 @@
           </button>
         </div>
         <div class="kpis">
-          <a class="kpi-link" href="/folder/important"><span>Needs you</span><b>{{ counts.important }}</b></a>
+          <a class="kpi-link" href="/folder/important"><span>Important</span><b>{{ counts.important }}</b></a>
           <a class="kpi-link" href="/actions"><span>Open tasks</span><b>{{ counts.open_actions }}</b></a>
           {% if model.active %}
           <div><span>Waiting on model</span><b>{{ counts.waiting_on_bionic }}</b></div>

@@ -20,6 +20,7 @@ import re
 import socket
 import sqlite3
 import statistics
+import textwrap
 import threading
 import weakref
 import time
@@ -537,6 +538,16 @@ def llm_active(settings: Settings) -> bool:
     return check_model(settings).active
 
 
+def ask_again_if_silent(settings: Settings) -> None:
+    """Forget a last check that found no model answering: the next one asks the server again. For a question the user
+    just asked, maybe right after starting LM Studio's server as the last answer said to (``check_model`` keeps what it
+    found for half a minute, for the pages)."""
+    key = f"{settings.llm_base_url.rstrip('/')}|{settings.llm_model}"
+    cached = _status_cache.get(key)
+    if cached and not cached[1].active:
+        _status_cache.pop(key, None)
+
+
 def resolve_model(settings: Settings) -> str:
     """Use the configured model, or the one LM Studio currently has loaded."""
     status = check_model(settings, timeout=3, use_cache=False)
@@ -913,6 +924,10 @@ class ReaderStats:
         return statistics.median(self.times) if self.times else self.average_seconds
 
 
+# What happens to the mail a stopped reading left, said with why it stopped.
+READ_NEXT_TIME = "The emails not read yet are read the next time mail is processed."
+
+
 class LocalReader:
     """One reader per run. Holds the resolved model and stops on a dead server."""
 
@@ -978,7 +993,10 @@ class LocalReader:
             return None
         except httpx.HTTPError as exc:
             if not ran_out_of_memory(exc):
-                return self._failed(_short_error(exc))
+                words = _said_briefly(exc)
+                return self._failed(
+                    _short_error(exc), stopped=f"the local model didn't answer for three emails in a row{f' ({words})' if words else ''}"
+                )
             offer = step_back_offer(self.settings)
             self._failed("the local model ran out of memory", memory=True)
             if offer and not self.stats.stopped_reason:
@@ -990,12 +1008,18 @@ class LocalReader:
                 )
             return None
         except ContextOverflow as exc:
-            return self._failed(str(exc))
+            return self._failed(
+                str(exc), stopped="three emails in a row were longer than the local model can read at once. Give it a "
+                "longer context in Settings → Local model",
+            )
         if parsed is None:
             if isinstance(stuck := _empty_reply(self.settings, self.model, self._max_tokens, reply), ThinksTooLong):
                 # Every email would go the same way, minutes each: the run stops, and says why once.
                 self.stats.stopped_reason = str(stuck)
-            return self._failed(reply.why_unusable())
+            return self._failed(
+                reply.why_unusable(), stopped="the local model's answers for three emails in a row couldn't be used. "
+                "Another model may do better: choose one in Settings → Local model",
+            )
         self._consecutive_failures = self._memory_failures = 0
         took = time.monotonic() - started
         self.stats.read += 1
@@ -1023,7 +1047,9 @@ class LocalReader:
             write_seconds=reply.last_at - reply.first_at, counted=_cache_said(usage),
         )
 
-    def _failed(self, reason: str, *, memory: bool = False) -> None:
+    def _failed(self, reason: str, *, memory: bool = False, stopped: str = "") -> None:
+        """One email the model didn't read: ``reason`` is for the log, ``stopped`` for the page, when it is the third
+        in a row and the reading stops."""
         self.stats.failed += 1
         self.stats.memory_failed += 1 if memory else 0
         self.stats.last_error = reason
@@ -1036,7 +1062,7 @@ class LocalReader:
                     f"the local model ran out of memory on three messages in a row. {memory_advice(self.settings)}"
                 )
             else:
-                self.stats.stopped_reason = f"three messages in a row failed ({reason})"
+                self.stats.stopped_reason = f"{stopped or 'three emails in a row failed'}. {READ_NEXT_TIME}"
         return None
 
     def _adapt(self, reply: Reply) -> bool:
@@ -1067,7 +1093,7 @@ class LocalReader:
             try:
                 return self._ask(url, user)
             except (httpx.ConnectError, httpx.ConnectTimeout, httpx.RemoteProtocolError) as exc:
-                raise ModelUnavailable(f"the local model server stopped answering ({_short_error(exc)})") from exc
+                raise ModelUnavailable(_server_gone(exc)) from exc
             except httpx.TimeoutException as exc:
                 # Nothing came for the whole wait: asked again once the reason is known, or the reading stops.
                 loads_waited += self._after_timeout(exc, loads_waited)
@@ -1077,7 +1103,7 @@ class LocalReader:
         0 when it is to be asked again with the longer wait. Raises ``ModelUnavailable`` to stop the reading."""
         root = lm_studio_root(self.settings.llm_base_url.rstrip("/"))
         if _gone(self.settings, root):
-            raise ModelUnavailable(f"the local model server stopped answering ({_short_error(exc)})") from exc
+            raise ModelUnavailable(_server_gone(exc)) from exc
         status = check_model(self.settings, use_cache=False)
         if status.lm_studio and not _is_loaded(self.settings, self.model) and loads_waited < 2:
             # LM Studio unloaded the model (idle auto-unload, a restart) and this request had it load it again: the
@@ -1366,13 +1392,14 @@ def _empty_reply(settings: Settings, model: str, budget: int, reply: Reply) -> E
 
 def complete_text(
     settings: Settings, messages: list[dict], *, max_tokens: int = 400, temperature: float | None = None, think: bool = False,
-    limit: float | Callable[[int], float] | None = None,
+    limit: float | Callable[[int], float] | None = None, finished: dict | None = None,
 ) -> str:
     """One plain-text answer. Raises ``httpx.HTTPError`` or ``EmptyReply`` when there is none. ``temperature``:
     other than the usual 0.2, for a second, differently worded try; ``think``: see ``_chat_plan``. ``limit``: how
     long the model may take, worked out for it (``model_fit.chat_wait``), in place of the usual ``CHAT_TIMEOUT``; or
     what works that out for the tokens a try may write (``model_fit.background_wait``), since nothing comes back
-    until they are all written: a try asked again with more room to think then waits as long as that room needs."""
+    until they are all written: a try asked again with more room to think then waits as long as that room needs.
+    ``finished`` gets why the model stopped writing ("reason": "length" when it ran out of room)."""
     model, effort, budget = _chat_plan(settings, max_tokens, think=think)
     for _attempt in range(2):
         url, payload = _chat_request(settings, messages, budget, stream=False)
@@ -1391,6 +1418,8 @@ def complete_text(
         reply = _reply_from(data, opened=model in _opens_think)
         _learn_think_tags(model, reply)
         if reply.content:
+            if finished is not None:
+                finished["reason"] = reply.finish
             return reply.content
         plan = _retry_plan(settings, model, payload.get("reasoning_effort"), budget, reply)
         if plan is None:
@@ -2834,6 +2863,20 @@ def ran_out_of_memory(exc: Exception) -> bool:
     return out_of_memory(said) or out_of_memory(getattr(exc, "said", "")) or out_of_memory(str(exc))
 
 
+def _said_briefly(exc: Exception) -> str:
+    """The server's own words about a failure (LM Studio's "Model is reloading"), short enough for a line on the page:
+    "" when it said nothing, never httpx's "Server error '500 ...' for url ..."."""
+    said = _server_words(exc) if isinstance(exc, httpx.HTTPError) else str(exc)
+    return textwrap.shorten(said, 120, placeholder="…")
+
+
+def _server_gone(exc: Exception) -> str:
+    """Why the reading of the mail stopped when the model's server is no longer there, and what to do."""
+    if isinstance(exc, httpx.ConnectError):
+        return f"LM Studio isn't answering. Start its server. {READ_NEXT_TIME}"
+    return f"LM Studio stopped answering. Check that its server is running. {READ_NEXT_TIME}"
+
+
 def failure_note(exc: Exception, settings: Settings | None = None, offer: dict | None = None) -> str:
     """Why the chat's model didn't answer (it wrote nothing), in words a person can act on. With ``settings``, the
     memory advice is fitted to the model loaded and to ``offer`` (``memory_advice``)."""
@@ -2857,6 +2900,6 @@ def failure_note(exc: Exception, settings: Settings | None = None, offer: dict |
         return "LM Studio isn't answering. Start its server, then ask again."
     if isinstance(exc, httpx.TransportError):  # the connection broke off: "peer closed connection without sending…"
         return "LM Studio stopped answering. Check that its server is running, then ask again."
-    # The server's own words (LM Studio's "Model is reloading"), not httpx's "Server error '500 ...' for url ...".
-    said = _lm_studio_said(exc) if isinstance(exc, httpx.HTTPError) else str(exc)
-    return f"The local model didn't answer ({' '.join(said.split())[:120]})."
+    if said := _said_briefly(exc):
+        return f"The local model didn't answer ({said})."
+    return "LM Studio had an error and didn't answer. Look at LM Studio, then ask again."

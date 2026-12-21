@@ -1,10 +1,12 @@
 /* Ask CloseDesk, docked beside the reading pane. Answers stream in as newline-delimited JSON events
-   (sources, step, note, delta, revise, check, context, vision, more_time, step_back, reading, mode, error, done) from POST /chat, the same
-   endpoint and events the classic chat uses. The question is about the open email unless you un-scope it. */
+   (sources, warning, step, note, delta, revise, check, context, vision, more_time, step_back, reading, mode, error, done) from
+   POST /chat, the same endpoint and events the classic chat uses. The question is about the open email unless you
+   un-scope it. An answer is written to its end when the page is left; Stop ends it (waiting.js). */
 
 import { h, icon, append, replace, toast, plural, reducedMotion } from "./dom.js";
 import { getJSON, inSentence, postJSON, postStream, unanswered } from "./api.js";
 import { formatAnswer, mailHref, fileHref, lookedAt } from "./format.js";
+import { asked, questionId, stopWriting, watchAnswer } from "./waiting.js";
 
 const CHAT_KEY = "closedesk-chat-id";
 const OPEN_KEY = "closedesk-ws-chat";
@@ -31,7 +33,7 @@ const store = {
   },
 };
 
-export function createChat({ root, onToggle, visionRead }) {
+export function createChat({ root, onToggle, visionRead, modelChanged }) {
   let chatId = store.get(CHAT_KEY);
   let turns = [];
   let loaded = false;
@@ -39,6 +41,7 @@ export function createChat({ root, onToggle, visionRead }) {
   let loadRound = 0; // a later load wins over an earlier one
   let busy = false;
   let controller = null;
+  let questionNo = ""; // the page's own number for the question being answered, to stop it by
   let live = null; // the conversation an answer is being written in: { id, title, turns, files }, kept while another is shown
   let files = []; // the files added to the conversation shown
   let missed = false; // something was asked or added in another window while this one was busy: look again after
@@ -144,7 +147,13 @@ export function createChat({ root, onToggle, visionRead }) {
     const now = turn.progress;
     if (!now) return null;
     if (now.state === "writing") return h("span", { class: "typing" }, "Writing the answer…");
-    if (now.state === "elsewhere") return h("span", { class: "typing" }, "Still being answered. The answer shows here once it is written…");
+    if (now.state === "elsewhere")
+      return h(
+        "div",
+        { class: "msg-elsewhere" },
+        h("span", { class: "typing" }, "Still being answered. The answer shows here once it is written…"),
+        h("button", { type: "button", class: "btn btn-sm", onclick: stopElsewhere }, icon("stop", 13), h("span", null, "Stop"))
+      );
     if (now.state === "thinking") return turn.thinking && turn.thinking.text ? null : h("span", { class: "typing" }, "Thinking…");
     const elapsed = Math.max(0, (Date.now() - now.at) / 1000);
     const timed = Number(now.seconds) > 0;
@@ -154,10 +163,12 @@ export function createChat({ root, onToggle, visionRead }) {
       "div",
       { class: `msg-progress${late ? " late" : ""}${timed ? "" : " untimed"}`, role: "status" },
       h("span", { class: "progress-text" }, going(now.text), !late && now.about ? h("span", { class: "progress-about" }, ` ${now.about}`) : null),
-      late ? h("span", { class: "progress-late" }, "Taking longer than usual…") : null,
       h("span", { class: `progress-bar${timed && !late ? "" : " busy"}`, "aria-hidden": "true" }, h("i", fill))
     );
   }
+
+  /* What is said when the model takes longer than it should, under whatever there is of the answer (waiting.js). */
+  const waitingEl = (turn) => (turn.pending && turn.waiting ? h("p", { class: "msg-waiting", role: "status" }, turn.waiting) : null);
 
   /* A model that reasons before it answers: its reasoning as it streams, in a small box showing the last few lines,
      which closes when the answer starts and stays there as "Thought for 40 s" (click to read it). Model output:
@@ -391,6 +402,7 @@ export function createChat({ root, onToggle, visionRead }) {
       stepsEl(turn),
       thinkingEl(turn),
       answer,
+      waitingEl(turn),
       checksEl(turn.checks),
       turn.context ? h("p", { class: "msg-context" }, turn.context, " ", h("a", { href: "/app/settings", dataset: { nav: "" } }, "Settings")) : null,
       visionEl(turn),
@@ -548,6 +560,17 @@ export function createChat({ root, onToggle, visionRead }) {
     title.textContent = saved.title || "Ask CloseDesk";
     if (stillAnswering(saved)) turns.push({ role: "assistant", text: "", pending: true, elsewhere: true, progress: { state: "elsewhere" } });
     if (saved.answering) lookLater(saved.id, LOOK_AGAIN_MS);
+    else if (asked.get() === saved.id) asked.set(null); // the answer this tab asked for, before the page was loaded again
+  }
+
+  /** Stop the answer being written in the conversation shown, asked in another window or before the page was loaded
+   * again. */
+  async function stopElsewhere(event) {
+    if (event && event.currentTarget) event.currentTarget.disabled = true;
+    const id = chatId;
+    await stopWriting({ chatId: id });
+    news(id);
+    look(id);
   }
 
   function lookLater(id, wait) {
@@ -576,6 +599,7 @@ export function createChat({ root, onToggle, visionRead }) {
     if (same && saved.answering) return lookLater(id, LOOK_AGAIN_MS); // nothing new yet
     const top = nearBottom() ? null : log.scrollTop;
     show(saved);
+    if (!stillAnswering(saved)) hint.textContent = HINT;
     renderLog();
     if (top !== null) log.scrollTop = top;
   }
@@ -630,6 +654,9 @@ export function createChat({ root, onToggle, visionRead }) {
 
   function newChat() {
     stop();
+    // Asked in this tab before its page was loaded again: ended too, or the new question would wait behind it.
+    if (chatId && asked.get() === chatId && turns.some((turn) => turn.elsewhere)) stopWriting({ chatId });
+    asked.set(null);
     remember(null);
     closeHistory();
     load(null);
@@ -638,22 +665,31 @@ export function createChat({ root, onToggle, visionRead }) {
 
   /* ---------- Asking ---------- */
 
+  /** The question waits in the box, with a line below it that says why. */
+  function hold(question, why = "") {
+    open();
+    input.value = input.value.trim() ? `${input.value}\n${question}` : question;
+    grow();
+    if (why) hint.textContent = `Not sent yet. ${why}`;
+    else notYet();
+  }
+
   async function ask(question, emailId) {
     question = (question || "").trim();
     if (!question) return;
-    if (busy) {
-      // Asked from somewhere else in CloseDesk meanwhile (Quick find, an email): it waits in the box.
-      open();
-      input.value = input.value.trim() ? `${input.value}\n${question}` : question;
-      grow();
-      return notYet();
-    }
+    if (busy) return hold(question); // asked from somewhere else in CloseDesk meanwhile (Quick find, an email)
     open(false);
     closeHistory();
     setBusy(true);
     await ready();
+    if (turns.some((turn) => turn.elsewhere)) {
+      // An answer another window asked for, or this one before it was loaded again: one at a time in a conversation.
+      setBusy(false);
+      await look(chatId);
+      if (busy || turns.some((turn) => turn.elsewhere)) return hold(question);
+      setBusy(true);
+    }
     clearTimeout(lookTimer);
-    turns = turns.filter((turn) => !turn.elsewhere);
     // null: about all mail, whatever is open; none given: the email in scope.
     const about = emailId === null ? null : emailId || (scope && !scopeOff ? scope.id : null);
     turns.push({ role: "user", text: question });
@@ -674,15 +710,19 @@ export function createChat({ root, onToggle, visionRead }) {
       });
     };
     controller = new AbortController();
-    let lateTimer = 0; // repaints the answer when the model's estimate has passed, to say it is taking longer
+    questionNo = questionId();
+    const watch = watchAnswer(answer, paint);
+    let refused = "";
+    let lost = false; // the page is being left, or CloseDesk stopped: the answer may still be on its way
     try {
       await postStream(
         "/chat",
-        { message: question, chat_id: chatId, email_id: about },
+        { message: question, chat_id: chatId, email_id: about, ask: questionNo },
         (event) => {
           switch (event.type) {
             case "chat":
               talk.id = event.id;
+              asked.set(event.id);
               if (event.title) talk.title = event.title;
               if (onScreen()) {
                 remember(event.id);
@@ -694,6 +734,11 @@ export function createChat({ root, onToggle, visionRead }) {
               answer.sources = event.sources || [];
               if (event.warning) answer.warning = event.warning;
               answer.mode = event.mode;
+              // The line at the top says whether a model answers: this answer knows better.
+              if (modelChanged && ["model", "lookup"].includes(event.mode) && (event.mode === "model") !== Boolean(model.active)) modelChanged();
+              break;
+            case "warning":
+              answer.warning = event.text;
               break;
             case "step":
               answer.steps.push(event.text);
@@ -731,8 +776,6 @@ export function createChat({ root, onToggle, visionRead }) {
               // Writing, or reading again (asked again after the model stopped): the thinking so far has ended.
               if (event.state === "writing" || event.state === "reading") endThinking(answer);
               answer.progress = { ...event, at: Date.now() };
-              clearTimeout(lateTimer);
-              if (Number(event.seconds) > 0) lateTimer = setTimeout(paint, Number(event.seconds) * 1000 + 50);
               break;
             case "reading":
               if (event.state === "running") answer.readingNow = event;
@@ -751,24 +794,35 @@ export function createChat({ root, onToggle, visionRead }) {
             default:
               return;
           }
+          watch.event(event);
           paint();
         },
         { signal: controller.signal }
       );
     } catch (error) {
+      lost = error.name !== "AbortError" && !(error.status > 0);
       if (error.name === "AbortError") answer.stopped = true;
+      else if (error.status === 409) refused = error.message; // another answer is being written: nothing was asked
       else answer.text = (answer.text ? answer.text + "\n\n" : "") + inSentence(error, (why) => `Something went wrong (${why}). Try again.`);
     }
     // Stopped, out of time or failed while it still thought: the box closes and keeps how long it thought, rather
     // than count up to each later repaint.
     endThinking(answer);
     controller = null;
-    clearTimeout(lateTimer);
+    watch.end();
+    if (!lost) asked.set(null);
     if (frame) cancelAnimationFrame(frame);
     frame = 0;
     live = null;
     setBusy(false);
     answer.pending = false;
+    if (refused) {
+      talk.turns.splice(talk.turns.indexOf(answer) - 1, 2);
+      if (onScreen()) renderLog();
+      hold(question, refused);
+      if (chatId) look(chatId);
+      return;
+    }
     if (!answer.text && !answer.stopped) answer.text = "I didn't get an answer. Try asking another way.";
     news(talk.id);
     if (onScreen()) {
@@ -783,8 +837,11 @@ export function createChat({ root, onToggle, visionRead }) {
     }
   }
 
+  /** End the answer being written: leaving the page or its stream alone doesn't. */
   function stop() {
-    if (controller) controller.abort();
+    if (!controller) return;
+    stopWriting({ ask: questionNo });
+    controller.abort();
   }
 
   // The answer started: the thinking box closes, and says how long the model thought.

@@ -210,8 +210,10 @@ def test_a_second_window_shows_the_answer_written_in_the_first(settings, store, 
 
 @both
 def test_a_page_opened_again_while_its_answer_is_finished_elsewhere_shows_it(settings, store, page, scripted, where):
-    """The window that asked was closed: no word comes from it, so the other one looks for the answer itself."""
-    scripted([_says("The first words"), threading.Event()])
+    """The window that asked was closed: no word comes from it, so the other one looks for the answer itself, which is
+    written to its end all the same."""
+    rest = threading.Event()
+    scripted([_says("The first words"), rest, _says(" to the end.")])
     with serving(web.create_app(settings, store)) as base:
         _open(page, base, where)
         other = page.context.new_page()
@@ -219,7 +221,9 @@ def test_a_page_opened_again_while_its_answer_is_finished_elsewhere_shows_it(set
         _ask(other, "What is due?")
         _said(page, "Still being answered")
         other.close()
-        _said(page, "(Stopped before the answer finished.)")
+        rest.set()
+        _said(page, "The first words to the end.")
+        assert page.locator("#chat .msg", has_text="Stopped").count() == 0
 
 
 def test_what_was_asked_in_the_classic_pop_out_shows_in_the_docked_chat(settings, store, page, scripted):

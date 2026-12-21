@@ -1892,6 +1892,7 @@ CHAT_COVERS.addEventListener("change", coverPage);
 const chat = createChat({
   root: $("#chat"),
   visionRead: (emailId, n) => visionRead(emailId, n),
+  modelChanged: () => poll(),
   onToggle(open) {
     coverPage();
     const button = $("#chat-btn");

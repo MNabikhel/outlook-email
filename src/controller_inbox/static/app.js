@@ -9,13 +9,34 @@
   const escapeHtml = (text) =>
     String(text ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
-  function toast(message, ms = 3500) {
+  /* One line at the bottom of the page, gone after ``ms``. With ``undo`` it has a button that takes back what it says,
+     and one to put it away: it stays while the pointer or the keyboard is on it. */
+  function toast(message, ms = 3500, undo = null) {
     const box = $("#toast");
     if (!box) return;
-    box.textContent = message;
+    const go = () => (box.hidden = true);
+    const wait = (time) => {
+      clearTimeout(toast.timer);
+      toast.timer = setTimeout(go, time);
+    };
+    const said = document.createElement("span");
+    said.textContent = said.title = message;
+    box.replaceChildren(said);
+    if (undo) {
+      const button = (words, label, act) => {
+        const el = document.createElement("button");
+        el.type = "button";
+        el.textContent = words;
+        if (label) el.setAttribute("aria-label", label);
+        el.addEventListener("click", () => (go(), act()));
+        return el;
+      };
+      box.append(button("Undo", "", undo), button("×", "Dismiss", () => {}));
+    }
+    box.onpointerenter = box.onfocusin = undo && (() => clearTimeout(toast.timer));
+    box.onpointerleave = box.onfocusout = undo && (() => wait(3000));
     box.hidden = false;
-    clearTimeout(toast.timer);
-    toast.timer = setTimeout(() => (box.hidden = true), ms);
+    wait(ms);
   }
 
   /* Times on screen use the zone chosen in Setup, not the browser's. */
@@ -45,6 +66,9 @@
 
   const isTyping = (target) => shared().isTyping(target);
 
+  // What a button says when CloseDesk doesn't answer at all, instead of the browser's own words ("Failed to fetch").
+  const NOT_ANSWERING = "CloseDesk isn't answering. If it has closed, double-click CloseDesk to start it again.";
+
   /* ---------- The notice, and the place on the page ---------- */
 
   const shell = $(".shell");
@@ -53,8 +77,9 @@
   /* What an action did ("Category corrected…") is said once: the notice's name goes from the address, so a reload, Back
      or the next action doesn't say it again. */
   const noticed = new URLSearchParams(location.search).has("notice");
-  if (noticed) {
-    const query = location.search.slice(1).split("&").filter((part) => part.split("=")[0] !== "notice").join("&");
+  const closed = Number(new URLSearchParams(location.search).get("closed")) || 0; // tasks done with their email
+  if (noticed || closed) {
+    const query = location.search.slice(1).split("&").filter((part) => !["notice", "closed"].includes(part.split("=")[0])).join("&");
     history.replaceState(history.state, "", location.pathname + (query ? `?${query}` : "") + location.hash);
   }
   const forgetNotice = () => {
@@ -62,24 +87,67 @@
     if (said) $$(".notice").forEach((el) => el.textContent.trim() === said && el.remove());
   };
 
-  /* Done in the middle of a long list comes back to the same place in it. A form's address also names the row to come
-     back to, which is as near as it gets without this script. */
+  /* A form sent from the middle of a long list (Done, Later, a category or cost code from the preview) comes back to the
+     same place in it, with the groups that were open still open. A form's address also names the row to come back to,
+     which is as near as it gets without this script. */
   const PLACE_KEY = "closedesk-place";
+  const PLACES_KEY = "closedesk-places";
   const here = () => location.pathname + location.search;
+  const arrived = performance.getEntriesByType("navigation")[0] || {};
+  const placeNow = () => ({ at: here(), main: main.scrollTop, page: window.scrollY, open: $$("details[id][open]", main).map((part) => part.id) });
+
+  function goTo(place, lower = 0) {
+    for (const id of place.open || []) {
+      const part = document.getElementById(id);
+      if (part) part.open = true;
+    }
+    main.scrollTop = place.main && place.main + lower;
+    window.scrollTo(0, place.page && place.page + lower);
+  }
+
+  // Where the pointer sent the form: the page it comes back to leaves the second click of a double-click alone (base.html).
+  let pointer = {};
+  document.addEventListener("click", (event) => (pointer = event.detail ? { x: event.clientX, y: event.clientY } : {}), true);
+
+  /* What Done marked (or Undo and Reopen put back), as its row names it, and the address that takes a Done back. */
+  function doneBy(form, action) {
+    const [, item, how] = action.pathname.match(/^(\/(?:inbox|actions)\/[^/]+)\/(done|complete|reopen)$/) || [];
+    const row = form.closest("tr, li");
+    const named = row ? $(".subj, .focus-top a, strong", row) : $("h2", form.closest(".preview, .detail") || main);
+    const what = form.dataset.what || named?.textContent.trim();
+    if (!item || !what) return null;
+    const back = how === "reopen" || action.searchParams.has("undo");
+    return { what, undo: back ? "" : how === "done" ? `${item}/done?undo=1` : `${item}/reopen` };
+  }
 
   function keepPlace(event) {
     const form = event.target;
     if (event.defaultPrevented || !main || form.getAttribute("method") !== "post") return;
+    const action = new URL(form.getAttribute("action") || "", location.href);
     try {
-      sessionStorage.setItem(PLACE_KEY, JSON.stringify({ at: here(), main: main.scrollTop, page: window.scrollY }));
+      sessionStorage.setItem(PLACE_KEY, JSON.stringify({ ...placeNow(), ...pointer, done: doneBy(form, action) }));
     } catch (error) {
       return; // no storage here: the row in the form's address does
     }
-    const action = new URL(form.getAttribute("action") || "", location.href);
     const [back, row] = (action.searchParams.get("next") || "").split("#");
     if (!row || back !== here()) return;
     action.searchParams.set("next", back);
     form.setAttribute("action", action.pathname + action.search);
+  }
+
+  /* "Marked done: <subject>", with Undo for a few seconds: a slip on the wrong row is put back from where it was made. */
+  function sayDone({ what, undo }) {
+    if (!undo) return toast(`Put back: ${what}`);
+    const tasks = closed ? `, with its ${closed === 1 ? "open task" : `${closed} open tasks`}` : "";
+    toast(`Marked done${tasks}: ${what}`, 8000, () => {
+      const form = document.createElement("form");
+      form.method = "post";
+      form.action = `${undo}${undo.includes("?") ? "&" : "?"}next=${encodeURIComponent(here())}`;
+      form.dataset.what = what;
+      form.hidden = true;
+      document.body.append(form);
+      form.requestSubmit();
+    });
   }
 
   function backToPlace() {
@@ -90,12 +158,39 @@
     } catch (error) {
       return;
     }
-    // A notice is at the top of the page, or where the address points.
-    if (!place || !main || noticed || location.hash || place.at !== here()) return;
-    main.scrollTop = place.main;
-    window.scrollTo(0, place.page);
+    if (!place || !main) return;
+    // Only on the page the form's answer sent the browser to: a form CloseDesk never got did nothing.
+    if (place.done && arrived.redirectCount && !noticed) sayDone(place.done);
+    // An address that points at a part of this page goes there: what happened is said in it.
+    if (place.at !== here() || document.getElementById(decodeURIComponent(location.hash.slice(1)))) return;
+    const said = noticed && document.body.dataset.said;
+    const notice = said && $$(".main > .notice").find((el) => el.textContent.trim() === said);
+    // The notice at the top of the page pushes the rest down by its own height.
+    goTo(place, notice ? notice.nextElementSibling.offsetTop - notice.offsetTop : 0);
+    if (said && !(notice && notice.getBoundingClientRect().top >= 0)) toast(said, Math.max(6000, said.length * 60));
   }
   backToPlace();
+
+  /* Back (from an email's full page, say) and Reload come back to where the page was left. The browser does that by
+     itself only where the window scrolls; on a wide one the list scrolls inside it. */
+  const keptPlaces = () => {
+    try {
+      return JSON.parse(sessionStorage.getItem(PLACES_KEY)) || [];
+    } catch (error) {
+      return [];
+    }
+  };
+  if (main) {
+    const left = ["back_forward", "reload"].includes(arrived.type) && keptPlaces().find((place) => place.at === here());
+    if (left) goTo(left);
+    window.addEventListener("pagehide", () => {
+      try {
+        sessionStorage.setItem(PLACES_KEY, JSON.stringify([placeNow(), ...keptPlaces().filter((place) => place.at !== here())].slice(0, 40)));
+      } catch (error) {
+        /* no storage here: Back starts at the top */
+      }
+    });
+  }
 
   /* Whether the page is being used: an email's preview or the chat is open, an answer is being written, or something is
      typed or chosen and not sent. It isn't loaded again by itself then (_job.html, settings.html). */
@@ -158,10 +253,16 @@
     $(".drawer-full", drawer).href = "/inbox/" + encodeURIComponent(id);
     drawerBody.innerHTML = '<p class="muted">Opening…</p>';
     markOpen(id);
+    let html = null;
     try {
       const response = await fetch(`/inbox/${encodeURIComponent(id)}/preview?next=${encodeURIComponent(here())}`);
-      const html = await response.text();
-      if (openId !== id) return;
+      html = await response.text();
+    } catch (error) {
+      if (openId === id) drawerBody.innerHTML = `<p class="warn-box" role="status">${NOT_ANSWERING}</p>`;
+      return;
+    }
+    if (openId !== id) return;
+    try {
       drawerBody.innerHTML = html;
       bringBackReplies(drawerBody);
       drawerBody.scrollTop = 0;
@@ -210,7 +311,7 @@
       toast(data.message || "Opening…");
       if (!data.ok && data.download) saveFrom(data.download);
     } catch (error) {
-      saveFrom(`/inbox/${encodeURIComponent(id)}/original`);
+      toast(NOT_ANSWERING, 8000);
     }
   }
 
@@ -220,7 +321,7 @@
       const data = (await response.json().catch(() => null)) || {};
       toast(response.ok ? data.message || "Opening the workbook…" : refusal(response, data), 6000);
     } catch (error) {
-      toast("Couldn't open the workbook from here. Its location is on the AP coding page.", 6000);
+      toast(NOT_ANSWERING, 8000);
     }
   }
 
@@ -347,8 +448,9 @@
         method: "POST",
         headers: JSON_HEADERS,
         body: JSON.stringify({ instructions: $(".draft-ask", box).value }),
-      });
-      if (!response.ok) throw new Error(`the server said ${response.status}`);
+      }).catch(() => null);
+      if (!response) throw new Error(NOT_ANSWERING);
+      if (!response.ok) throw new Error(`Couldn't write a draft: the server said ${response.status}.`);
       const data = await response.json();
       fillReply(box, {
         text: data.text || before.text,
@@ -366,7 +468,7 @@
         text.focus({ preventScroll: true });
       };
     } catch (error) {
-      note.textContent = "Couldn't write a draft: " + error.message;
+      note.textContent = error.message;
     } finally {
       text.readOnly = false;
       text.placeholder = "";
@@ -397,7 +499,6 @@
   const chatHint = $("#chat .chat-hint");
   const chatWindow = document.body.classList.contains("chat-window");
   const CHAT_KEY = "closedesk-chat-id";
-  const NOT_ANSWERING = "CloseDesk isn't answering. If it has closed, double-click CloseDesk to start it again.";
   const SIZE_KEY = "closedesk-chat-size";
   // The conversation something was just asked, answered or added in, and when: other windows showing it look again.
   const NEWS_KEY = "closedesk-chat-news";
@@ -409,7 +510,8 @@
   let busy = false;
   let chatRound = 0; // a later load wins over an earlier one
   let live = null; // the conversation an answer is being written in, kept while another is shown
-  let answering = null; // what stops that answer
+  let answering = null; // what ends this page's reading of that answer
+  let questionNo = ""; // the page's own number for its question, to stop it by
   let missed = false; // something was asked or added in another window while this one was busy: look again after
   let lookTimer = 0;
   const bubbles = new WeakMap(); // each turn's element, so an answer is drawn where it is after coming back to it
@@ -452,7 +554,21 @@
     chatHint.textContent = `Not sent yet: ${why}. Press Enter again once it is done${chatSend.disabled ? "" : ", or Stop to end it"}.`;
   }
 
-  const stopAnswer = () => answering && answering.abort();
+  /* End the answer being written: leaving the page doesn't, it is finished and waiting in the conversation. */
+  function stopAnswer() {
+    if (!answering) return;
+    shared().stopWriting({ ask: questionNo });
+    answering.abort();
+  }
+
+  /* Stop the answer being written in the conversation shown, asked in another window or on the page before. */
+  async function stopElsewhere(button) {
+    button.disabled = true;
+    const id = chatId;
+    await shared().stopWriting({ chatId: id });
+    chatNews(id);
+    lookAgain(id);
+  }
 
   const mailHref = (source) =>
     source.calendar
@@ -463,7 +579,13 @@
 
   /* Answers are formatted, and their citations linked, by the workspace's format.js (static/ui/classic.js hands
      it over); a citation of an email opens its page here. Without it (the module didn't load), the plain text. */
-  const shared = () => window.CloseDeskShared || {};
+  const WITHOUT = {
+    asked: { get: () => null, set() {} },
+    questionId: () => "",
+    stopWriting: async () => null,
+    watchAnswer: () => ({ event() {}, end() {} }),
+  };
+  const shared = () => window.CloseDeskShared || WITHOUT;
   const formatAnswer = (text, sources) =>
     shared().formatAnswer ? shared().formatAnswer(text, sources, { mailHref, nav: false }) : escapeHtml(text).replace(/\n/g, "<br>");
   const fileHref = (source, file, context) => shared().fileHref(source, file, context);
@@ -506,8 +628,9 @@
     if (now.state === "elsewhere") return "Still being answered. The answer shows here once it is written…";
     if (now.state === "writing") return "Writing the answer…";
     if (now.state === "thinking") return "Thinking…";
+    // Past its estimate, the line below says so instead (static/ui/waiting.js).
     const late = Number(now.seconds) > 0 && (Date.now() - now.at) / 1000 >= Number(now.seconds);
-    return late ? `${going(now.text)} Taking longer than usual…` : `${going(now.text)}${now.about ? ` ${now.about}` : ""}`;
+    return `${going(now.text)}${now.about && !late ? ` ${now.about}` : ""}`;
   }
 
   /* The model thinks: a new box, or after it was asked again, the same box going on below a blank line. "Thought for
@@ -557,6 +680,8 @@
       const thinking = turn.pending && turn.thinking && turn.thinking.text && !turn.thinking.ended;
       if (turn.text) html += `<div class="msg-text">${formatAnswer(turn.text, turn.sources)}</div>`;
       else if (!now && !turn.stopped) html += `<div class="msg-text">${thinking ? "" : `<span class="typing">${escapeHtml(waiting)}</span>`}</div>`;
+      if (turn.pending && turn.waiting) html += `<p class="msg-waiting" role="status">${escapeHtml(turn.waiting)}</p>`;
+      if (turn.elsewhere) html += '<p class="msg-elsewhere"><button type="button" class="ghost" data-action="stop-elsewhere">Stop</button></p>';
       if (turn.checks && turn.checks.length) {
         // A correction has the tick, and a figure to check (a warning) the warning sign and makes the box amber.
         const warned = turn.checks.some((item) => item.warning);
@@ -655,6 +780,7 @@
     chatFiles = saved.files || [];
     setTitle(saved.title);
     if (saved.answering) lookLater(saved.id, LOOK_AGAIN_MS);
+    else if (shared().asked.get() === saved.id) shared().asked.set(null); // what was asked on the page before
   }
 
   /* This page writes an answer in the conversation shown, or reloads the model for it: nothing is drawn over it. */
@@ -676,6 +802,7 @@
     if (same && saved.answering) return lookLater(id, LOOK_AGAIN_MS); // nothing new yet
     const top = chatLog.scrollHeight - chatLog.scrollTop - chatLog.clientHeight < 80 ? null : chatLog.scrollTop;
     showSaved(saved);
+    if (!stillAnswering(saved)) chatHint.textContent = "";
     renderChat();
     if (top !== null) chatLog.scrollTop = top;
   }
@@ -718,6 +845,10 @@
 
   function newChat() {
     stopAnswer();
+    // Asked on the page before this one: ended too, or the new question would wait behind it.
+    const { asked, stopWriting } = shared();
+    if (chatId && asked.get() === chatId && turns.some((turn) => turn.elsewhere)) stopWriting({ chatId });
+    asked.set(null);
     rememberChat(null);
     closeHistory();
     loadChat(null);
@@ -740,6 +871,7 @@
   function closeChat() {
     if (chatWindow) return window.close();
     if (!chat || chat.hidden) return false;
+    if (!busy) shared().asked.set(null); // closed by the user: it doesn't come back on the next page
     chat.hidden = true;
     chatToggle.setAttribute("aria-expanded", "false");
     chatToggle.classList.remove("hidden-fab");
@@ -751,25 +883,45 @@
 
   const currentEmailId = () => openId || document.body.dataset.emailId || null;
 
+  /* The line at the top says whether a model answers, as the page was loaded: an answer ("mode") that knows better (LM
+     Studio's server was started or stopped since) has it written again. */
+  async function modelLine(mode) {
+    const line = $("[data-chat-model]");
+    if (!line || !["model", "lookup"].includes(mode) || (mode === "model") === line.hasAttribute("data-active")) return;
+    const response = await fetch("/api/state", { headers: JSON_HEADERS }).catch(() => null);
+    if (!response || !response.ok) return;
+    const { model } = await response.json();
+    line.toggleAttribute("data-active", Boolean(model.active));
+    line.textContent = model.active ? `Answers from ${model.name} on this computer` : "No local model running: I'll look things up instead";
+  }
+
+  /* The question waits in the box, and the line above it says why. */
+  function hold(question, emailId, why = "") {
+    openChat();
+    const typed = chatInput.value.trim();
+    chatInput.value = typed ? `${chatInput.value}\n${question}` : question;
+    if (!typed && emailId) chatInput.dataset.emailId = emailId;
+    if (why) chatHint.textContent = `Not sent yet. ${why}`;
+    else notYet();
+  }
+
   async function ask(question, emailId) {
     question = (question || "").trim();
     if (!question) return;
-    if (busy) {
-      // Asked from somewhere else on the page meanwhile (a file, an email): it waits in the box.
-      openChat();
-      const typed = chatInput.value.trim();
-      chatInput.value = typed ? `${chatInput.value}\n${question}` : question;
-      if (!typed && emailId) chatInput.dataset.emailId = emailId;
-      return notYet();
-    }
+    if (busy) return hold(question, emailId); // asked from somewhere else on the page meanwhile (a file, an email)
     setBusy(true);
     closeHistory();
     // Load the saved conversation first: its earlier turns go above this question.
     await chatLoaded();
+    if (turns.some((turn) => turn.elsewhere)) {
+      // An answer another window asked for, or the page before this one: one at a time in a conversation.
+      setBusy(false);
+      await lookAgain(chatId);
+      if (busy || turns.some((turn) => turn.elsewhere)) return hold(question, emailId);
+      setBusy(true);
+    }
     clearTimeout(lookTimer);
     openChat(false);
-    const elsewhere = turns.findIndex((turn) => turn.elsewhere);
-    if (elsewhere >= 0) bubbles.get(turns.splice(elsewhere, 1)[0]).remove();
     if (!turns.length) chatLog.innerHTML = "";
     const answer = { role: "assistant", text: "", sources: [], steps: [], notes: [], pending: true };
     for (const turn of [{ role: "user", text: question }, answer]) {
@@ -781,13 +933,18 @@
     const onScreen = () => talk.turns === turns; // not while another conversation is looked at: the answer goes on
     const paint = () => onScreen() && renderTurn(answer, bubbles.get(answer));
     answering = new AbortController();
+    questionNo = shared().questionId();
+    const watch = shared().watchAnswer(answer, paint);
+    let refused = "";
+    let lost = false; // the page is being left, or CloseDesk stopped: the answer may still be on its way
     try {
       // null: about all mail, whatever is open; none given: the email open.
       const about = emailId === null ? null : emailId || chatInput.dataset.emailId || currentEmailId();
-      const body = { message: question, chat_id: chatId, email_id: about };
+      const body = { message: question, chat_id: chatId, email_id: about, ask: questionNo };
       await shared().postStream("/chat", body, (event) => {
         if (event.type === "chat") {
           talk.id = event.id;
+          shared().asked.set(event.id);
           talk.title = event.title || talk.title;
           if (onScreen()) {
             rememberChat(event.id);
@@ -798,6 +955,10 @@
           answer.sources = event.sources || [];
           if (event.warning) answer.warning = event.warning;
           answer.mode = event.mode;
+          modelLine(event.mode);
+        } else if (event.type === "warning") {
+          answer.warning = event.text;
+          paint();
         } else if (event.type === "step" || event.type === "note") {
           const list = event.type === "step" ? (answer.steps = answer.steps || []) : (answer.notes = answer.notes || []);
           list.push(event.text);
@@ -824,8 +985,6 @@
           if (event.state === "writing" || event.state === "reading") endThinking(answer);
           answer.progress = { ...event, at: Date.now() };
           paint();
-          clearTimeout(answer.lateTimer);
-          if (Number(event.seconds) > 0) answer.lateTimer = setTimeout(() => answer.pending && paint(), Number(event.seconds) * 1000 + 50);
         } else if (event.type === "more_time") {
           answer.more_time = event;
           paint();
@@ -848,18 +1007,31 @@
           answer.text += event.text;
           paint();
         }
+        const said = answer.waiting;
+        watch.event(event);
+        if (said) paint(); // the model goes on: the line that it took long goes
       }, { signal: answering.signal });
     } catch (error) {
+      lost = error.name !== "AbortError" && !(error.status > 0);
       if (error.name === "AbortError") answer.stopped = true;
+      else if (error.status === 409) refused = error.message; // another answer is being written: nothing was asked
       // CloseDesk not answering says so, and what to do, in its own words: not in brackets, nor with "Try again".
       else answer.text = (answer.text ? answer.text + "\n\n" : "") + (error.status === 0 ? error.message : `Something went wrong (${error.message}). Try again.`);
     }
     // Ended while it still thought (out of time, an error): the box keeps how long it thought, not a growing count.
     endThinking(answer);
-    clearTimeout(answer.lateTimer);
+    watch.end();
+    if (!lost) shared().asked.set(null);
     live = answering = null;
     setBusy(false);
     answer.pending = false;
+    if (refused) {
+      talk.turns.splice(talk.turns.indexOf(answer) - 1, 2);
+      if (onScreen()) renderChat();
+      hold(question, emailId, refused);
+      if (chatId) lookAgain(chatId);
+      return;
+    }
     if (!answer.text && !answer.stopped) answer.text = "I didn't get an answer. Try asking another way.";
     paint();
     chatNews(talk.id);
@@ -1285,7 +1457,8 @@
   }
 
   function popOut() {
-    const popup = window.open("/chat/window", "closedesk-chat", "popup,width=560,height=820");
+    const about = currentEmailId();
+    const popup = window.open("/chat/window" + (about ? `?email=${encodeURIComponent(about)}` : ""), "closedesk-chat", "popup,width=560,height=820");
     if (!popup) return toast("Your browser blocked the window. Allow pop-ups for CloseDesk and try again.");
     closeChat();
     loaded = false; // what is asked in that window shows here when the chat is opened again
@@ -1374,6 +1547,8 @@
       }
     });
     if (chatWindow) openChat();
+    // Asked on the page before this one, and its answer still being written: the panel is there on this page too.
+    else if (chatId && shared().asked.get() === chatId) openChat(false);
   }
 
   /* ---------- One click handler for the whole page ---------- */
@@ -1404,10 +1579,17 @@
           return closeChat();
         case "new-chat":
           return newChat();
+        case "stop-elsewhere":
+          return stopElsewhere(actionButton);
         case "chat-history":
           return toggleHistory();
         case "expand-chat":
           return toggleLarge();
+        case "about-all-mail":
+          delete document.body.dataset.emailId;
+          $$(".chat-about, [data-ask^='Summarize this email']").forEach((el) => el.remove());
+          history.replaceState(history.state, "", "/chat/window");
+          return chatInput.focus();
         case "popout-chat":
           return popOut();
         case "attach-file":
@@ -1420,7 +1602,8 @@
     const suggestion = target.closest("[data-ask]");
     if (suggestion) return ask(suggestion.dataset.ask, suggestion.dataset.askEmail);
 
-    if (target === backdrop) return closePreview();
+    // Not the second click of the double-click that opened it, which lands here.
+    if (target === backdrop) return event.detail > 1 ? undefined : closePreview();
 
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
 
