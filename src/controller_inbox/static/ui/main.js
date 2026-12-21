@@ -6,7 +6,7 @@ import { $, h, icon, replace, toast, plural, isTyping, keepTabIn, reducedMotion,
 import { getJSON, inSentence, postJSON } from "./api.js";
 import { hasWords, listSpec, loadList, needsReview, pageOf, rowEl } from "./lists.js";
 import { emailView, fileView, errorView, closeTip, showPosition } from "./reader.js";
-import { todayView, todayBrief, getStarted, fraudView, codingView, billsView, billWeeks, digestView, emptyReader } from "./pages.js";
+import { todayView, todayBrief, getStarted, fraudView, codingView, billsView, billsBrief, digestView, emptyReader } from "./pages.js";
 import { createSettings } from "./settings.js";
 import { createChat } from "./chat.js";
 import { createOverlays } from "./palette.js";
@@ -527,7 +527,7 @@ function renderItems() {
   // A phone shows Today's list without the overview beside it: its warnings and meetings come first here. So do
   // what the bills of each week add up to.
   const empty = (spec.kind === "focus" || spec.key === "all") && S.meta && !S.meta.counts.emails;
-  const brief = !S.list.data ? [] : empty ? [getStarted(S.meta, { processMail, loadSample })] : spec.kind === "focus" ? todayBrief(S.list.data, S.meta, { loadModel, keepModel }) : spec.kind === "bill" ? [billWeeks(S.list.data, showGroup)].filter(Boolean) : [];
+  const brief = !S.list.data ? [] : empty ? [getStarted(S.meta, { processMail, loadSample })] : spec.kind === "focus" ? todayBrief(S.list.data, S.meta, { loadModel, keepModel }) : spec.kind === "bill" ? billsBrief(S.list.data, { show: showGroup, putBack: putBillBack }) : [];
   const top = brief.length ? h("div", { class: "list-brief" }, ...brief) : null;
   const more =
     matching > items.length
@@ -554,7 +554,7 @@ function renderItems() {
   const ul = h(
     "ul",
     { class: "items", role: "listbox", "aria-label": spec.title(S.list.data), tabindex: "0" },
-    shown.map((item) => rowEl(item, spec, { selected: item.key === S.sel, open: item.emailId === openId && (item.kind !== "task" || item.key === S.sel || !S.sel), onDone: doneItem }))
+    shown.map((item) => rowEl(item, spec, { selected: item.key === S.sel, open: item.emailId === openId && (item.kind !== "task" || item.key === S.sel || !S.sel), onDone: doneItem, onNotBill: (bill) => setBill(bill, "not_bill") }))
   );
   ul.addEventListener("focus", () => {
     if (!S.sel && shown.length) {
@@ -753,7 +753,7 @@ function showOverview() {
   if (spec.kind === "focus") setReader(todayView(data, S.meta, { processMail, loadSample, loadModel, keepModel }), key);
   else if (spec.kind === "fraud") setReader(fraudView(data), key);
   else if (spec.kind === "coding") setReader(codingView(data), key);
-  else if (spec.kind === "bill") setReader(billsView(data, { clearOld: clearOldBills, show: showGroup }), key);
+  else if (spec.kind === "bill") setReader(billsView(data, { clearOld: clearOldBills, show: showGroup, putBack: putBillBack }), key);
   else setReader(emptyReader(spec.q ? foundSaid(data.filters ? data.filters.all : data.total, spec) : "Choose an email to read it here."), key);
 }
 
@@ -1382,15 +1382,13 @@ async function clearOldBills(button) {
   button.disabled = true;
   try {
     const done = await postJSON("/api/bills/old/done");
-    afterChange(done.counts);
-    ensureList("bills", { force: true });
-    toast(`${plural(done.ids.length, "email")} marked done.`, {
+    billsChanged(done.counts);
+    toast(`${plural(done.bills.length, "bill")} marked done.`, {
       action: "Undo",
       ms: 8000,
       onAction: async () => {
         try {
-          afterChange((await postJSON("/api/bills/old/done", { undo: done.ids })).counts);
-          if (currentKey() === "bills") ensureList("bills", { force: true });
+          billsChanged((await postJSON("/api/bills/old/done", { undo: done.bills })).counts);
         } catch (error) {
           toast(error.message, { tone: "error" });
         }
@@ -1402,21 +1400,45 @@ async function clearOldBills(button) {
   }
 }
 
-/** A bill dealt with: its email is marked done, and every bill of that email goes. The totals beside the list are
-    worked out again. */
-function setBillDone(id, done = true) {
-  if (done) for (const item of S.list.items.filter((x) => x.emailId === id)) leave(item);
-  return postJSON(`/api/mail/${enc(id)}/done`, { done }).then(
+/** Bills changed: the totals beside the list are worked out again. The check for changes, made at once, reads the list
+    again (``poll``): asked for here as well, it would be worked out twice. */
+function billsChanged(counts) {
+  afterChange(counts);
+  poll();
+}
+
+const billName = (bill) => bill.invoice || bill.file || "The bill";
+
+/** One bill marked "done" or "not_bill", and only that one: another in the same email stays to pay, and says so.
+    The email is marked done with its last. */
+function setBill(item, mark) {
+  if (item.leaving) return;
+  const bill = item.data;
+  const back = leave(item);
+  return postJSON("/api/bills/mark", { id: bill.id, bill: bill.key, mark }).then(
     (result) => {
-      afterChange(result.counts);
-      setTimeout(() => currentKey() === "bills" && ensureList("bills", { force: true }), 200);
-      if (done) toast(doneSaid(result), { action: "Undo", ms: 6500, onAction: () => setBillDone(id, false) });
+      billsChanged(result.counts);
+      const more = result.left ? ` ${plural(result.left, "other bill")} of this email ${result.left === 1 ? "stays" : "stay"} to pay.` : "";
+      const said = mark === "not_bill" ? `${billName(bill)} is taken off: not a bill.${more}` : more ? `${billName(bill)} marked done.${more}` : doneSaid(result);
+      toast(said, { action: "Undo", ms: 6500, onAction: () => putBillBack(bill) });
     },
     (error) => {
+      back();
       ensureList("bills", { force: true });
       toast(error.message, { tone: "error" });
     }
   );
+}
+
+/** A bill to pay after all: Undo, and Put back in "Taken off this list". */
+async function putBillBack(bill, button) {
+  if (button) button.disabled = true;
+  try {
+    billsChanged((await postJSON("/api/bills/mark", { id: bill.id, bill: bill.key, mark: "" })).counts);
+  } catch (error) {
+    if (button) button.disabled = false;
+    toast(error.message, { tone: "error" });
+  }
 }
 
 /* ---------- Later ---------- */
@@ -1487,7 +1509,7 @@ function doneItem(item) {
   if (item.kind === "task") return setTask(item.data.id, item.done ? "open" : "done", item);
   if (item.kind === "focus") return item.data.action_id ? setTask(item.data.action_id, "done", item) : setEmailDone(item.emailId, true, item);
   if (item.kind === "mail") return setEmailDone(item.emailId, !(spec.done || item.done), item);
-  if (item.kind === "bill") return setBillDone(item.emailId);
+  if (item.kind === "bill") return setBill(item, "done");
   toast("Nothing to mark done in this list. Open the email to act on it.");
 }
 
@@ -1518,8 +1540,12 @@ async function poll() {
   clearTimeout(S.poll);
   if (S.updating) return; // CloseDesk is stopping to update: updating() waits for it instead
   // One loop: a call while a check is still on its way (the tab shown again, a job started) leaves it to that one.
-  if (S.polling) return;
+  if (S.polling) {
+    S.askAgain = true; // what changed since that one was asked is looked for as soon as it is back
+    return;
+  }
   S.polling = true;
+  S.askAgain = false;
   const seq = S.jobSeq;
   const lookSeq = S.lookSeq;
   try {
@@ -1547,7 +1573,7 @@ async function poll() {
   }
   const running = S.meta && S.meta.job.state === "running";
   clearTimeout(S.poll);
-  S.poll = setTimeout(poll, document.hidden ? 60000 : running ? 1500 : 15000);
+  S.poll = setTimeout(poll, S.askAgain ? 50 : document.hidden ? 60000 : running ? 1500 : 15000);
 }
 
 /* ---------- Updating ---------- */

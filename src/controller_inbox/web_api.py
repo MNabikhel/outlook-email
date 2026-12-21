@@ -192,9 +192,9 @@ def mail_card(email: EmailRecord, tz, today: date, *, done: bool | None = None, 
         "why": next((reason for reason in email.importance_reasons if reason), ""),
         "amount": email.extracted.primary_amount,
         "amount_label": email.extracted.primary_amount_text,
-        "invoice": email.extracted.primary_invoice or "",
-        "due": email.extracted.primary_due or "",
-        "due_label": day_words(email.extracted.primary_due, today),
+        "invoice": email.extracted.invoice_label,
+        "due": email.due_day,
+        "due_label": day_words(email.due_day, today),
         "files": len(email.attachments),
         "open_tasks": sum(1 for action in email.actions if action.status == ActionStatus.OPEN),
         "caution": "payment_caution" in email.flags,
@@ -483,7 +483,7 @@ def register_workspace(
         email = known(email_id)
         today = board_date()
         dated = [a.due_date for a in email.actions if a.due_date and a.status == ActionStatus.OPEN and a.due_date >= today.isoformat()]
-        due = min(dated, default="") or email.extracted.primary_due or ""
+        due = min(dated, default="") or email.due_day
         return {
             "subject": email.subject or "(no subject)",
             "choices": later.choices(today, due),
@@ -522,7 +522,7 @@ def register_workspace(
                 **file_type(att),
                 # A held email's file: on it, or passed on by this one, whose other files are shown as usual.
                 "locked": card["locked"],
-                "invoice": att.extracted_fields.primary_invoice or "",
+                "invoice": att.extracted_fields.invoice_label,
                 "amount_label": att.extracted_fields.primary_amount_text,
                 "has_text": bool(card["chars"]) and not broken,
                 "sections": 0 if broken else card["sections"],
@@ -1097,7 +1097,7 @@ def register_workspace(
                     "subject": row["subject"] or "(no subject)",
                     "sender": row["sender_name"] or row["sender_email"],
                     "when": short_when(row["received_at"], settings.tz, today),
-                    "invoice": row["extracted"].primary_invoice or "",
+                    "invoice": row["extracted"].invoice_label,
                     "amount_label": row["extracted"].primary_amount_text,
                     "codes": [{"code": item.get("code", ""), "description": item.get("description", "")} for item in row["codes"]],
                     "status": row["status"],
@@ -1114,15 +1114,21 @@ def register_workspace(
 
     @api.post("/bills/old/done")
     async def old_bills_done(request: Request):
-        """Mark the long past due bills done, or put back the ones it marked (``undo``: their emails)."""
+        """Mark the long past due bills done, or put back the ones it marked (``undo``: those it answered with)."""
         data = await json_body(request)
         undo = data.get("undo")
         if isinstance(undo, list):
-            for email_id in [str(one) for one in undo][:5000]:
-                if store.has_email(email_id):
-                    store.set_done(email_id, False)
-            return {"ok": True, "ids": [], "counts": store.counts()}
-        return {"ok": True, "ids": services.clear_old_bills(store, settings, board_date()), "counts": store.counts()}
+            services.restore_bills(store, settings, undo[:5000], board_date())
+            return {"ok": True, "bills": [], "counts": store.counts()}
+        return {"ok": True, "bills": services.clear_old_bills(store, settings, board_date()), "counts": store.counts()}
+
+    @api.post("/bills/mark")
+    async def mark_bill(request: Request):
+        """One bill done, not a bill, or put back: ``{"id": its email, "bill": its key, "mark": "done"|"not_bill"|""}``."""
+        data = await json_body(request)
+        with service_errors(missing="That email isn't here any more."):
+            said = services.mark_bill(store, settings, str(data.get("id") or ""), str(data.get("bill") or ""), str(data.get("mark") or ""), board_date())
+        return {"ok": True, **said, "counts": store.counts()}
 
     @api.get("/digest")
     def digest(date: str = ""):

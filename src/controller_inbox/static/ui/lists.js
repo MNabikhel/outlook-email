@@ -153,7 +153,7 @@ export function listSpec(key) {
           ...data.held.map((d) => ({ ...d, group: "held" })),
           ...data.groups.flatMap((group) => group.bills.map((d) => ({ ...d, warned: d.warned ? data.warned : "" }))),
         ].map((d) => ({
-          key: `${d.id}#${d.file || ""}`,
+          key: `${d.id}#${d.key || ""}`,
           emailId: d.id,
           kind: "bill",
           data: d,
@@ -363,7 +363,7 @@ function billRow(d) {
       d.amount_label ? h("span", { class: `item-amount${d.counted ? "" : " uncounted"}` }, d.amount_label) : null
     ),
     h("div", { class: "item-subj" }, d.vendor),
-    h("div", { class: "item-snip" }, [d.invoice, d.file || d.subject].filter(Boolean).join(" · ")),
+    h("div", { class: "item-snip" }, [d.invoice, d.file || d.subject, d.via].filter(Boolean).join(" · ")),
     d.locked || d.note || d.warned || d.caution || d.later || d.due_note || d.codes.length
       ? h(
           "div",
@@ -374,7 +374,8 @@ function billRow(d) {
           d.caution ? chip("Check before paying", "chip-warn", "alert") : null,
           d.later ? chip(`Back ${d.later}`, "chip-later", "later") : null,
           d.due_note ? chip(d.due_note) : null,
-          d.codes.map((code) => h("code", { class: "cost-code" }, code))
+          d.codes.map((code) => h("code", { class: "cost-code" }, code)),
+          d.codes_status === "suggested" ? h("span", { class: "item-cat" }, "suggested") : null
         )
       : null,
   ];
@@ -397,13 +398,31 @@ function doneLabel(item, spec) {
   return "";
 }
 
-export function rowEl(item, spec, { selected, open, onDone }) {
+export function rowEl(item, spec, { selected, open, onDone, onNotBill }) {
   const d = item.data;
   const importance = d.importance || d.priority || "";
   const href = `/app/mail/${enc(item.emailId)}?in=${enc(spec.key)}`;
   const review = needsReview(item);
   const label = review ? "Review warning" : doneLabel(item, spec);
   const undoing = label === "Put back in the list" || label === "Reopen task" || label === "Bring back now";
+  const button = (label, shows, kind, act) =>
+    h(
+      "button",
+      {
+        type: "button",
+        class: kind,
+        title: act === onDone ? `${label} (e)` : label,
+        "aria-label": [label, d.title || (item.kind === "bill" && d.invoice) || d.subject, d.sender || d.vendor].filter(Boolean).join(", "),
+        onclick: (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          // The second click of a double-click: the first has done it, and the next row may stand here by now.
+          if (event.detail > 1) return;
+          act(item);
+        },
+      },
+      shows
+    );
   const li = h(
     "li",
     {
@@ -414,25 +433,8 @@ export function rowEl(item, spec, { selected, open, onDone }) {
     },
     item.kind === "focus" ? h("span", { class: "item-rank", "aria-hidden": "true" }, String(d.rank || "")) : null,
     h("a", { class: "item-main", href, dataset: { nav: "", key: item.key }, tabindex: "-1" }, ROWS[item.kind](d)),
-    label
-      ? h(
-          "button",
-          {
-            type: "button",
-            class: `item-done${review ? " review" : undoing ? " undo" : ""}`,
-            title: `${label} (e)`,
-            "aria-label": [label, d.title || d.subject, d.sender].filter(Boolean).join(", "),
-            onclick: (event) => {
-              event.preventDefault();
-              event.stopPropagation();
-              // The second click of a double-click: the first has done it, and the next row may stand here by now.
-              if (event.detail > 1) return;
-              onDone(item);
-            },
-          },
-          icon(review ? "fraud" : undoing ? "undo" : "check", 16)
-        )
-      : null
+    label ? button(label, icon(review ? "fraud" : undoing ? "undo" : "check", 16), `item-done${review ? " review" : undoing ? " undo" : ""}`, onDone) : null,
+    item.kind === "bill" && !review ? button("Not a bill", "Not a bill", "item-off", onNotBill) : null
   );
   return li;
 }

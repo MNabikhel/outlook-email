@@ -820,7 +820,7 @@ body[data-updating] :is(.rail, .top, .chat-fab) { opacity: 0.55; }
 .bill-totals a { flex: 1 1 140px; display: grid; align-content: start; gap: 2px; padding: 12px 16px; color: var(--muted); font-size: 13px; }
 .bill-totals a + a { border-left: 1px solid var(--line); }
 .bill-totals a:hover { text-decoration: none; background: var(--card); }
-.bill-totals b { font-size: 19px; font-weight: 650; color: var(--ink); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.bill-totals b { font-size: 19px; font-weight: 650; color: var(--ink); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .bill-totals .late b { color: var(--danger); }
 .bill-group { margin-top: 22px; }
 .bill-group h3 { font-family: var(--serif); font-size: 18px; font-weight: 600; margin: 0 0 8px; }
@@ -831,9 +831,11 @@ body[data-updating] :is(.rail, .top, .chat-fab) { opacity: 0.55; }
 .bill-held { border-left: 3px solid var(--danger); }
 .bill-held h3 { color: var(--danger); }
 table.bills { table-layout: fixed; }
-table.bills th:nth-child(1) { width: 15%; } table.bills th:nth-child(2) { width: 22%; } table.bills th:nth-child(4) { width: 15%; }
-table.bills th:nth-child(5) { width: 15%; } table.bills th:nth-child(6) { width: 13%; }
+table.bills th:nth-child(1) { width: 15%; } table.bills th:nth-child(2) { width: 21%; } table.bills th:nth-child(4) { width: 14%; }
+table.bills th:nth-child(5) { width: 12%; } table.bills th:nth-child(6) { width: 17%; }
 table.bills .review-warning { display: inline-block; white-space: nowrap; }
+table.bills td:last-child form { display: inline-block; margin: 0 6px 4px 0; }
+table.bills td:last-child button { white-space: nowrap; }
 table.bills .num { text-align: right; font-variant-numeric: tabular-nums; }
 table.bills td.num { font-weight: 600; }
 table.bills td small { display: block; overflow-wrap: anywhere; }
