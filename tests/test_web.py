@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from datetime import datetime, timezone
@@ -650,11 +651,56 @@ def test_actions_export_writes_formulas_as_text(settings: Settings, store: Store
     ingest_folder(store, settings)
 
     response = TestClient(create_app(settings, store)).get("/export/actions.csv")
-    rows = list(csv.DictReader(io.StringIO(response.text)))
+    # With the mark that says it is UTF-8: without it Excel shows "—" and "é" as other characters.
+    assert response.content.startswith(b"\xef\xbb\xbf")
+    rows = list(csv.DictReader(io.StringIO(response.content.decode("utf-8-sig"))))
     assert rows and response.headers["content-type"].startswith("text/csv")
     assert {row["subject"] for row in rows} == {"'" + subject}
     assert {row["sender"] for row in rows} == {"'+cmd@vendor.example"}
     assert all(row["title"][:1] not in {"=", "+", "-", "@"} for row in rows)
+
+
+@pytest.fixture
+def _windows_text_files(monkeypatch):
+    """Text files written as Windows writes them ("\\n" becomes "\\r\\n"), whatever this computer is."""
+    import _pyio
+
+    monkeypatch.setattr(os, "linesep", "\r\n")
+    monkeypatch.setattr(io, "open", _pyio.open)
+
+
+def test_the_export_command_writes_a_file_excel_reads(settings, loaded, tmp_path, monkeypatch, capsys, _windows_text_files):
+    """On Windows every row was followed by a blank one, and "—" came out as other characters."""
+    monkeypatch.setenv("CONTROLLER_INBOX_DATA_DIR", str(settings.data_dir))
+    monkeypatch.setenv("CONTROLLER_INBOX_INBOX_DIR", str(settings.inbox_dir))
+    out = tmp_path / "actions.csv"
+    assert cli.main(["export", "--output", str(out)]) == 0
+    written = out.read_bytes()
+    assert written == TestClient(create_app(settings, loaded)).get("/export/actions.csv").content
+    assert written.startswith(b"\xef\xbb\xbf") and b"\r\r\n" not in written and written.count(b"\r\n") == written.count(b"\n") > 3
+    assert f"Wrote {out}" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("where", ["no such folder/actions.csv", "."])
+def test_an_export_that_cant_be_written_says_so(settings, loaded, tmp_path, monkeypatch, capsys, where):
+    monkeypatch.setenv("CONTROLLER_INBOX_DATA_DIR", str(settings.data_dir))
+    monkeypatch.setenv("CONTROLLER_INBOX_INBOX_DIR", str(settings.inbox_dir))
+    assert cli.main(["export", "--output", str(tmp_path / where)]) == 1
+    said = capsys.readouterr().out
+    assert "Couldn't write" in said and "open in Excel" in said and "Wrote" not in said
+    assert not (tmp_path / "no such folder").exists()
+
+
+@pytest.mark.parametrize("command", [["export"], ["fraud-log", "--csv"]])
+def test_csv_sent_to_a_file_by_the_shell_has_no_blank_rows(settings, loaded, tmp_path, monkeypatch, command):
+    monkeypatch.setenv("CONTROLLER_INBOX_DATA_DIR", str(settings.data_dir))
+    monkeypatch.setenv("CONTROLLER_INBOX_INBOX_DIR", str(settings.inbox_dir))
+    out = tmp_path / "out.csv"
+    with open(out, "w", encoding="utf-8", newline="\r\n") as stdout:  # as Windows opens it for "> out.csv"
+        monkeypatch.setattr(sys, "stdout", stdout)
+        assert cli.main(command) == 0
+    written = out.read_bytes()
+    assert written.count(b"\r\n") >= 1 and b"\r\r\n" not in written and not written.startswith(b"\xef\xbb\xbf")
 
 
 # A chat answer gets ready in a worker thread, so other pages answer meanwhile.

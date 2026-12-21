@@ -788,8 +788,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     @app.get("/fraud/log.csv")
     def fraud_log_csv():
         return Response(
-            content=fraud.log_csv(store),
-            media_type="text/csv",
+            content=fraud.log_csv(store).encode("utf-8-sig"),  # with the mark that says it is UTF-8, for Excel (bills.csv)
+            media_type="text/csv; charset=utf-8",
             headers={"Content-Disposition": "attachment; filename=closedesk-fraud-log.csv"},
         )
 
@@ -1486,10 +1486,9 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
 
     @app.get("/export/actions.csv")
     def export_csv():
-        text = export_actions_csv(store)
         return Response(
-            content=text,
-            media_type="text/csv",
+            content=export_actions_csv(store).encode("utf-8-sig"),  # with the mark that says it is UTF-8, for Excel (bills.csv)
+            media_type="text/csv; charset=utf-8",
             headers={"Content-Disposition": "attachment; filename=closedesk-actions.csv"},
         )
 

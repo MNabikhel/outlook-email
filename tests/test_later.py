@@ -36,6 +36,19 @@ def test_the_days_offered_are_the_next_working_day_next_week_after_the_close_and
     assert [c["day"] for c in later.choices(date(2026, 12, 30))] == ["Thu Dec 31", "Mon Jan 4, 2027"], "not New Year's Day"
 
 
+@pytest.mark.parametrize("due", ["0001-01-01", "9999-12-31"])
+def test_an_email_due_on_the_first_or_last_date_there_is_doesnt_stop_today(client, loaded, due):
+    """Software that sends a blank date writes 0001-01-01: with one such email, Today was an error page, since the day
+    before it is due was asked for."""
+    email = loaded.get_email("demo-approval")
+    with loaded.connect() as conn:
+        conn.execute("UPDATE action_items SET due_date = ? WHERE email_id = ?", (due, email.id))
+    assert later.choices(date(2026, 9, 22), "0001-01-01") == later.choices(date(2026, 9, 22))
+    for page in ("/", "/actions", "/bills", f"/inbox/{email.id}", f"/inbox/{email.id}/preview", "/api/focus", "/api/bills", f"/api/mail/{email.id}",
+                 f"/api/mail/{email.id}/later"):
+        assert client.get(page, headers=PAGE).status_code == 200, page
+
+
 def test_an_email_put_away_leaves_today_its_folder_and_the_open_tasks_and_comes_back_on_its_day(loaded):
     email = _find(loaded, "Payroll register")
     before, tasks = loaded.counts(), len([a for a in email.actions])

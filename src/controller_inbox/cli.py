@@ -238,6 +238,8 @@ def main(argv: list[str] | None = None) -> int:
         now = datetime.now(settings.tz)
         try:
             as_of = datetime.strptime(args.date, "%Y-%m-%d").date() if args.date else local_today(settings.tz, now)
+            if not 1970 <= as_of.year <= 2200:  # the days around the first and last dates there are can't be counted
+                raise ValueError(args.date)
         except ValueError:
             print(f"Not a real date: {args.date}. Use YYYY-MM-DD, for example 2026-02-28.")
             return 2
@@ -287,7 +289,7 @@ def main(argv: list[str] | None = None) -> int:
         from controller_inbox.fraud import log_csv
 
         if args.csv:
-            sys.stdout.write(log_csv(store))
+            _print_csv(log_csv(store))
             return 0
         rows = store.fraud_log(limit=args.limit)
         if not rows:
@@ -325,10 +327,16 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "export":
         text = export_actions_csv(store)
         if args.output:
-            Path(args.output).write_text(text, encoding="utf-8")
+            try:
+                # As the page's download: with the mark that says it is UTF-8, for Excel, and each row's own line end kept.
+                Path(args.output).write_text(text, encoding="utf-8-sig", newline="")
+            except OSError as exc:
+                print(f"Couldn't write {args.output} ({exc.strerror or exc}). Check that its folder is there and that the "
+                      "file isn't open in Excel, then try again.")
+                return 1
             print(f"Wrote {args.output}")
         else:
-            sys.stdout.write(text)
+            _print_csv(text)
         return 0
 
     if args.cmd == "export-fixes":
@@ -980,6 +988,13 @@ def _watch(settings: Settings, store: Store, *, once: bool) -> int:
     while True:
         time.sleep(max(30, settings.poll_seconds))
         tick()
+
+
+def _print_csv(text: str) -> None:
+    """Print a CSV as it is: its rows end as a CSV's do already, and Windows would add to that (a blank row after each)."""
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(newline="")
+    sys.stdout.write(text)
 
 
 def export_actions_csv(store: Store) -> str:
