@@ -188,7 +188,7 @@ That part is optional. The drop folder is enough. When you want Graph as well, r
 These are the pieces beyond "classify and summarize," because a long inbox fails when everything looks the same.
 
 - **Three folders plus the digest and the action list.** Important is the pile you work. Informational is the pile you can skip. Reference is the nearby folder for "keep this, don't do it tonight," so statements and purchase orders do not sit on top of invoices.
-- **A visible queue.** Rows say Waiting on Bionic until the model has read them. You can see in the morning whether the night finished.
+- **A visible queue.** Rows say **Script draft** until the model has read them. You can see in the morning whether the night finished.
 - **One-line summaries** on the list, so you are not opening every message to find out what it is.
 - **An overnight log** at `data/overnight/YYYY-MM-DD.md`.
 - **A batch cap** so one huge night does not run until noon. Raise `CONTROLLER_INBOX_OVERNIGHT_BATCH` if the laptop and the model can take more.

@@ -72,7 +72,6 @@ def test_a_model_that_names_it_partway_brings_the_warning(loaded, settings, monk
     events = _stream(loaded, settings)
     kinds = [event["type"] for event in events if event["type"] in ("sources", "warning", "delta")]
     assert kinds == ["sources", "delta", "delta", "warning", "delta"] and _warned(events)
-    assert not any("held" in event for event in events), "for CloseDesk alone"
 
 
 def test_a_model_that_doesnt_name_it_brings_none(loaded, settings, monkeypatch):

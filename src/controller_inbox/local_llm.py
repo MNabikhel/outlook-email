@@ -104,9 +104,9 @@ def http_method(name: str):
 
 
 class HangUp:
-    """The connections to the model that one chat answer has open, to hang up on at once when the user stops it or
-    closes the page (``now``). LM Studio stops reading a prompt only once the connection closes; until then the next
-    question waits behind an answer nobody will read, and that wait is kept as the model's speed."""
+    """The connections to the model that one chat answer has open, to hang up on at once when the user stops it (``now``). LM
+    Studio stops reading a prompt only once the connection closes; until then the next question waits behind an answer
+    nobody will read, and that wait is kept as the model's speed."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
