@@ -39,7 +39,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from controller_inbox import (
     agent, answers, appearance, backups, bills, chats, cost_codes, documents, fraud, later, links, local_llm, model_choice, model_fit, model_roles, ocr,
-    outlook_sync, semantic, services, shortcut, updates, version, vision,
+    outlook_sync, semantic, services, shortcut, sort_again, updates, version, vision,
 )
 from controller_inbox.assistant import answer_stream, draft_reply
 from controller_inbox.cli import DEMO_NOW, export_actions_csv, files_read_said, load_sample
@@ -58,7 +58,7 @@ from controller_inbox.clock import (
     zone_option,
 )
 from controller_inbox.config import PROFILES, Settings
-from controller_inbox.digest import page_to_show
+from controller_inbox.digest import more_said, page_to_show
 from controller_inbox.local_llm import check_model, set_min_context, use_chat_model
 from controller_inbox.models import DOCUMENT_LABELS, FOLDER_LABELS, IMPORTANCE_LABELS, DocumentType, Importance
 from controller_inbox.profile import active_profile, set_profile
@@ -302,9 +302,13 @@ class ProcessJob:
                 "stopping": self._stop.is_set(),
                 # How long the step being done has taken: a summary can keep the same line up for many minutes.
                 "step_seconds": max(0, int(self.clock() - self._since)) if running else 0,
-                # Stop would hang up on the model now (the pages offer it then, as they do while scans are read).
-                "can_stop": running and handle is not None and not handle.done,
+                # Stop would hang up on the model now (the pages offer it then, as they do while scans are read), or
+                # stops sorting the mail again after the email it is at.
+                "can_stop": running and ((handle is not None and not handle.done) or (self._sorting() and not self._stop.is_set())),
             }
+
+    def _sorting(self) -> bool:
+        return (self.about or {}).get("kind") == "sort" and self.stage != "digest"
 
     def close(self, *, stopping_automatic: bool = False) -> bool:
         """No job starts after this (CloseDesk stops to update). False, and nothing closed, while one is running;
@@ -408,6 +412,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
 
     def ctx(request: Request, **extra):
         sample = store.only_sample()
+        today = board_date(sample)  # first: what comes back today is in the counts
         counts = store.counts()
         profile = active_profile(settings, store)
         base_job = job.snapshot()
@@ -416,7 +421,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             "settings": settings,
             "display_tz": settings.tz,
             "counts": counts,
-            **services.today_fields(board_date(sample), sample=sample),
+            **services.today_fields(today, sample=sample),
             "graph_configured": settings.graph_configured,
             "outlook_connected": bool(outlook_sync.routes(store, settings)),
             "model": check_model(settings),
@@ -496,8 +501,17 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             page="home",
             heading="Today",
             payload=payload,
+            sort_offer=services.sort_offer(store, job.snapshot()),
             model_tip=model_choice.recommendation(settings, store),
         )
+
+    @app.post("/sort-again")
+    def sort_mail_again(answer: str = Form("")):
+        try:
+            notice = services.answer_sorting(store, settings, job, answer)
+        except services.Invalid as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        return RedirectResponse(f"/?notice={notice}", status_code=303)
 
     def more_link(request: Request, emails: list, total: int, limit: int) -> dict:
         """What the page says when a long list stops short, and the link that shows another 200, from the last row shown
@@ -538,6 +552,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             "reference": "Notifications, receipts, statements, and files to keep. Not a task.",
         }
         limit = max(1, min(limit, MAX_PAGE_ROWS))
+        board_date()  # what comes back today is back in its list, also when this is the first page opened today
         emails = store.list_emails(folder=name, order="score", done=bool(done), limit=limit)
         return render(
             request,
@@ -962,7 +977,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
                 before = []  # files added since the last answer: the question is about those
             email_id = str(data.get("email_id") or "") or None
             as_of = board_date()
-            focus = services.digest_now(store, settings, as_of)["focus"]
+            now = services.digest_now(store, settings, as_of)
             first = {"type": "chat", "id": chat_id, "title": (store.chat(chat_id) or {}).get("title", "")}
         except BaseException:
             writing.drop(answer)
@@ -975,7 +990,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
                 question,
                 history=history,
                 email_id=email_id,
-                focus=focus,
+                focus=now["focus"],
+                more=more_said(now),
                 today=as_of.isoformat(),
                 uploads=uploads,
                 past=past,
@@ -1227,9 +1243,10 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     @app.get("/actions", response_class=HTMLResponse)
     def actions_page(request: Request, status: str = "open"):
         status = status if status in ("open", "done", "all") else "open"
+        today = board_date()
         rows = store.list_actions(status=status if status != "all" else None)
         # Open tasks due before today, on every tab: the Done tab lists none of them.
-        overdue = store.list_actions(status="open", due_on_or_before=(board_date() - timedelta(days=1)).isoformat())
+        overdue = store.list_actions(status="open", due_on_or_before=(today - timedelta(days=1)).isoformat())
         return render(
             request,
             "actions.html",
@@ -1346,6 +1363,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             wait_problem=wait_problem["said"] if request.query_params.get("notice") == "model-wait-refused" else "",
             step_back_said=step_back_said["said"] if request.query_params.get("notice") in ("step-back", "step-back-refused") else "",
             shortcut=shortcut.offer(),
+            sort_again=sort_again.describe(store),
             backup=backups.describe(store, settings),
             shortcut_said=shortcut_said if request.query_params.get("notice") == "shortcut" else None,
             vision_setup=vision_setup(model),

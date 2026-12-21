@@ -94,6 +94,22 @@ function modelTip(tip, actions) {
   );
 }
 
+/* After an update: mail an older version read can be sorted again. Asked once; either answer puts it away. */
+function sortOffer(offer, actions) {
+  if (!offer || !actions || !actions.sortAgain) return null;
+  return h(
+    "div",
+    { class: "sort-offer", role: "status" },
+    h("p", null, offer.message, " ", h("span", { class: "muted" }, offer.detail)),
+    h(
+      "div",
+      { class: "model-tip-actions" },
+      h("button", { type: "button", class: "btn btn-sm", onclick: (event) => actions.sortAgain("yes", event.currentTarget) }, "Sort again"),
+      h("button", { type: "button", class: "btn btn-sm btn-quiet", onclick: (event) => actions.sortAgain("no", event.currentTarget) }, "Not now")
+    )
+  );
+}
+
 export function todayView(data, meta, actions) {
   if (!meta.counts.emails && actions) return getStarted(meta, actions);
   const k = data.kpis;
@@ -145,10 +161,11 @@ export function todayView(data, meta, actions) {
   );
 }
 
-/** The top of Today: a model that would fit better, the payment warnings and today's meetings. A phone, which
+/** The top of Today: whether to sort the mail again after an update, a model that would fit better, the payment warnings and today's meetings. A phone, which
     shows the list on its own, shows these above it (main.js). */
 export function todayBrief(data, meta, actions) {
   return [
+    sortOffer(meta && meta.sort_again, actions),
     modelTip(meta && meta.model_tip, actions),
     data.alerts && data.alerts.length
       ? h(
@@ -280,7 +297,8 @@ function billWeeks(data, show) {
   );
 }
 
-const billsTotal = (data) => (data.count ? `${data.totals.join(" + ") || "No amounts read"} in ${plural(data.count - data.uncounted, "bill")}` : "No bills to pay.");
+const billsTotal = (data) =>
+  !data.count ? "No bills to pay." : data.count === data.uncounted ? "Nothing here is added up: each bill says why." : `${data.totals.join(" + ") || "No amounts read"} in ${plural(data.count - data.uncounted, "bill")}`;
 
 /** What the total leaves out, and the bills as a spreadsheet. */
 function billsNotes(data) {
@@ -432,7 +450,8 @@ export function digestView(data, { rebuild } = {}) {
             "Your focus",
             p.focus.length
               ? h("ol", { class: "plain-list ranked" }, p.focus.map((row) => h("li", { class: edgeClass(row) || null }, h("span", { class: `tag tag-${row.kind}` }, row.label), " ", levelTag(row), " ", mailLink(row.email_id, row.title), h("small", null, `${row.sender}${row.more_tasks ? ` · +${row.more_tasks} more` : ""}`))))
-              : h("p", { class: "muted" }, "Nothing needed you.")
+              : h("p", { class: "muted" }, p.more && (p.more.tasks || p.more.emails) ? "Nothing new needed you." : "Nothing needed you."),
+            p.more && (p.more.tasks || p.more.emails) ? h("p", { class: "muted small" }, [p.more.tasks_said, p.more.emails_said].filter(Boolean).join(" · ")) : null
           )
         : null,
       p.new_mail

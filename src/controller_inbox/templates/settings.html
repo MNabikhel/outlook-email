@@ -385,6 +385,16 @@
   <p>Keep your JDE cost codes in <code>{{ settings.cost_codes_folder / 'AP cost codes.xlsx' }}</code>: one row each, with <b>Description</b> and <b>Cost Code</b> (for example <code>1100.6110.100</code>). Every AP invoice is checked against it, and the email page shows the code with <b>Confirm</b> and <b>Revise</b>.</p>
   <p><button type="button" data-action="open-codes">Open workbook</button> <a href="/coding">Go to AP coding →</a></p>
 </section>
+{% if sort_again.message %}
+<section class="panel" id="sort-again">
+  <h3>Sort my mail again</h3>
+  <p>{{ sort_again.message }}</p>
+  {% if sort_again.left %}
+  <p class="muted">Reads the mail you have again, the way this version of CloseDesk reads new mail. What you did stays: done, Later, the categories you chose, ticked tasks, and what you said about fraud. No file is opened and nothing leaves this computer. A copy of your mail is made first.</p>
+  <form method="post" action="/sort-again"><button type="submit" name="answer" value="yes" {{ 'disabled' if job.state == 'running' else '' }}>{{ sort_again.button }}</button></form>
+  {% endif %}
+</section>
+{% endif %}
 <section class="split">
   <article class="panel">
     <h3>Outlook direct connection (optional, needs IT)</h3>

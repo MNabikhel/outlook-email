@@ -24,7 +24,8 @@
 {% endmacro %}
 {% block body %}
 <p class="lede">
-  {% if found.count %}<b>{{ found.totals | join(' + ') or 'No amounts read' }}</b> in {{ found.count - found.uncounted }} bill{{ '' if found.count - found.uncounted == 1 else 's' }}{% if found.no_amount %}, {{ found.no_amount }} with no amount read{% endif %}.
+  {% if found.count and found.count == found.uncounted %}Nothing here is added up: each bill says why.
+  {% elif found.count %}<b>{{ found.totals | join(' + ') or 'No amounts read' }}</b> in {{ found.count - found.uncounted }} bill{{ '' if found.count - found.uncounted == 1 else 's' }}{% if found.no_amount %}, {{ found.no_amount }} with no amount read{% endif %}.
   {% else %}No bills to pay.{% endif %}
   CloseDesk can't see what has been paid: mark a bill done once it is.
   {% if found.count or found.old %}<a href="/bills.csv" download>Download as a spreadsheet (CSV)</a>{% endif %}

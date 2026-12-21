@@ -13,7 +13,7 @@ import logging
 import re
 from datetime import date, datetime
 
-from controller_inbox import cost_codes, fraud, vision
+from controller_inbox import cost_codes, fraud, sort_again, vision
 from controller_inbox.actions import held_words, local_today
 from controller_inbox.classify import month_end
 from controller_inbox.config import Settings
@@ -385,10 +385,42 @@ def start_processing(store: Store, settings: Settings, job) -> str:
     return "busy-vision" if (job.snapshot()["about"] or {}).get("kind") == "vision" else "busy"
 
 
+def start_sorting(store: Store, settings: Settings, job) -> str:
+    """Sort the stored mail again in the background (sort_again.py): "sorting", "sorted-already" when this version read
+    it all, or "busy" ("busy-vision") when something is running already."""
+    if not sort_again.waiting(store):
+        return "sorted-already"
+    started = job.start(
+        lambda progress: sort_again.run(store, settings, on_progress=progress, should_stop=lambda: job.stopping), about={"kind": "sort"}
+    )
+    if started:
+        return "sorting"
+    return "busy-vision" if (job.snapshot()["about"] or {}).get("kind") == "vision" else "busy"
+
+
+def answer_sorting(store: Store, settings: Settings, job, answer: str) -> str:
+    """Today's question whether to sort the mail again, answered "yes" or "no"; Settings' button says "yes"."""
+    if answer == "yes":
+        return start_sorting(store, settings, job)
+    if answer != "no":
+        raise Invalid("Sort the mail again, or not now.")
+    sort_again.answered(store)
+    return "sort-later"
+
+
+def sort_offer(store: Store, job) -> dict | None:
+    """What Today asks after an update, unless it is being done."""
+    return None if job["state"] == "running" and (job["about"] or {}).get("kind") == "sort" else sort_again.offer(store)
+
+
 def stop_processing(job) -> str:
     """Ask the running job to stop: "stopping" (reading scans stops after its page), "stopping-model" (the model was
-    hung up on: a file's summary or a related-mail question), or "" when nothing is running."""
-    model = bool((job.snapshot() or {}).get("can_stop"))
+    hung up on: a file's summary or a related-mail question), "stopping-sort" (sorting the mail again stops after its
+    email), or "" when nothing is running."""
+    now = job.snapshot() or {}
+    model = bool(now.get("can_stop"))
     if not job.request_stop():
         return ""
+    if (now.get("about") or {}).get("kind") == "sort":
+        return "stopping-sort"
     return "stopping-model" if model else "stopping"

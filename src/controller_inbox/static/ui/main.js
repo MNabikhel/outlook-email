@@ -4,7 +4,7 @@
 
 import { $, h, icon, replace, toast, plural, isTyping, keepTabIn, reducedMotion, skeletonList, skeletonReader } from "./dom.js";
 import { getJSON, inSentence, postJSON } from "./api.js";
-import { hasWords, listSpec, loadList, needsReview, pageOf, rowEl, rowId, typedWords } from "./lists.js";
+import { alsoWaiting, hasWords, listSpec, loadList, needsReview, pageOf, rowEl, rowId, typedWords } from "./lists.js";
 import { emailView, fileView, errorView, closeTip, showPosition } from "./reader.js";
 import { todayView, todayBrief, getStarted, fraudView, codingView, billsView, billsBrief, digestView, emptyReader } from "./pages.js";
 import { createSettings } from "./settings.js";
@@ -268,7 +268,9 @@ function renderTop() {
                 {
                   type: "button",
                   class: "btn btn-sm btn-quiet",
-                  title: job.can_stop
+                  title: job.about && job.about.kind === "sort"
+                    ? "Stop after the email being read now: what is sorted stays so, and Settings goes on from there"
+                    : job.can_stop
                     ? "Stop the local model now: the rest of the run carries on, and what it didn't get to is done next run"
                     : "Stop reading pages with the vision model after the page being read now",
                   onclick: stopJob,
@@ -557,10 +559,14 @@ function renderItems() {
   // A phone shows Today's list without the overview beside it: its warnings and meetings come first here. So do
   // what the bills of each week add up to.
   const empty = (spec.kind === "focus" || spec.key === "all") && S.meta && !S.meta.counts.emails;
-  const brief = !S.list.data ? [] : empty ? [getStarted(S.meta, { processMail, loadSample })] : spec.kind === "focus" ? todayBrief(S.list.data, S.meta, { loadModel, keepModel }) : spec.kind === "bill" ? billsBrief(S.list.data, { show: showGroup, putBack: putBillBack }) : [];
+  const brief = !S.list.data ? [] : empty ? [getStarted(S.meta, { processMail, loadSample })] : spec.kind === "focus" ? todayBrief(S.list.data, S.meta, { loadModel, keepModel, sortAgain }) : spec.kind === "bill" ? billsBrief(S.list.data, { show: showGroup, putBack: putBillBack }) : [];
   const top = brief.length ? h("div", { class: "list-brief" }, ...brief) : null;
+  const whole = S.filter === "all" && !S.query.trim();
+  // What still needs the reader and isn't on Today's list (past its end, or older): counted, with where it is.
+  const also = spec.kind === "focus" && whole ? alsoWaiting(S.list.data.more) : null;
   const more =
-    matching > items.length
+    also ||
+    (matching > items.length
       ? h(
           "div",
           { class: "list-more" },
@@ -568,11 +574,13 @@ function renderItems() {
           h("button", { type: "button", class: "btn btn-sm", onclick: () => loadMore(spec) }, "Load more"),
           spec.kind === "coding" ? " to filter them too." : " or search to narrow."
         )
-      : null;
+      : null);
   if (!shown.length) {
     const none =
       !items.length && S.filter === "all"
-        ? spec.empty
+        ? also
+          ? "Nothing new needs you."
+          : spec.empty
         : S.query.trim()
           ? `Nothing ${more ? `in the first ${items.length}` : "here"} matches. Press Enter in the box to search all mail.`
           : "Nothing matches this filter.";
@@ -813,7 +821,7 @@ function showOverview() {
   const key = `overview:${spec.key}:${data ? "data" : "none"}:${S.meta ? S.meta.version : ""}`;
   if (S.shown === key) return;
   if (!data) return setReader(skeletonReader(), key, { animate: false });
-  if (spec.kind === "focus") setReader(todayView(data, S.meta, { processMail, loadSample, loadModel, keepModel }), key);
+  if (spec.kind === "focus") setReader(todayView(data, S.meta, { processMail, loadSample, loadModel, keepModel, sortAgain }), key);
   else if (spec.kind === "fraud") setReader(fraudView(data), key);
   else if (spec.kind === "coding") setReader(codingView(data), key);
   else if (spec.kind === "bill") setReader(billsView(data, { clearOld: clearOldBills, show: showGroup, putBack: putBillBack }), key);
@@ -1118,7 +1126,7 @@ const settings = createSettings({
     if (reply.tz) document.body.dataset.tz = reply.tz;
     if (reply.job && S.meta) {
       S.jobSeq += 1;
-      S.meta.job = { ...reply.job, stage_label: reply.job.state === "running" ? "Indexing for search" : "" };
+      S.meta.job = { ...reply.job, stage_label: reply.job.state !== "running" ? "" : reply.job.about && reply.job.about.kind === "sort" ? "Sorting your mail again" : "Indexing for search" };
       renderTop();
     }
     S.cache.clear();
@@ -1638,7 +1646,9 @@ async function poll() {
     chat.setModel(meta.model);
     modelDot(meta.model);
     if (before && meta.job.state !== "running" && meta.job.finished_at && meta.job.finished_at !== before.job.finished_at) finished(meta.job);
+    S.looked = Date.now();
     if (before && before.version !== meta.version) refreshData();
+    if (before && (before.today !== meta.today || before.tz !== meta.tz)) newDay(before.today, meta.today);
     if (S.route && S.route.view === "settings") settings.job(meta.job);
   } catch (error) {
     /* offline for a moment: try again later */
@@ -1733,6 +1743,19 @@ function refreshData() {
   refreshEmail();
 }
 
+/** Midnight passed with the page open (or the laptop slept through it): the pages with days in them that aren't a list or
+    an email (the calendar's "today", today's digest, a matter's times) are drawn again too. */
+function newDay(was, today) {
+  if (!S.route) return;
+  if (S.route.view === "calendar") {
+    // The calendar was on the day that is over, as "today": it goes on to the new one, unless a meeting is open there.
+    if (S.route.date === was && was !== today && !S.route.meeting) navigate(`/app/calendar?${new URLSearchParams({ view: S.route.calView, date: today })}`, { replace: true });
+    else showCalendar(S.route);
+  }
+  else if (S.route.view === "digest") showDigest(S.route.date);
+  else if (S.route.view === "trace") showTrace(S.route.traceId);
+}
+
 // The run whose end this browser has said, so a run that went wrong is said once to a page opened after it.
 const TOLD_KEY = "closedesk-run-told";
 
@@ -1766,7 +1789,8 @@ function toldOnOpening(job) {
       Boolean(result.model && result.model_note) ||
       Boolean(result.model_load && result.model_load.failed) ||
       Boolean((result.outlook && result.outlook.note) || (result.failed_files || []).length));
-  if (wrong) finished(job);
+  // What sorting the mail again changed is said even so: it may have gone on after the page was closed.
+  if (wrong || result.kind === "sort") finished(job);
   else remember(job);
 }
 
@@ -1778,8 +1802,12 @@ function finished(job) {
   if (job.state === "error" && job.about && job.about.kind === "vision") {
     return visionDone({ ...job.about, pages: 0, message: `The read stopped: ${job.error}` });
   }
-  if (job.state === "error") return toast(`${job.about && job.about.kind === "index" ? "Indexing" : "Processing"} stopped: ${job.error}`, { tone: "error", ms: 9000 });
+  if (job.state === "error") return toast(`${{ index: "Indexing", sort: "Sorting" }[job.about && job.about.kind] || "Processing"} stopped: ${job.error}`, { tone: "error", ms: 9000 });
   const result = job.result || {};
+  // Sorted again after an update: what changed, and where to look at what is held now.
+  if (result.kind === "sort") {
+    return toast(result.message, { tone: "ok", ms: 20000, ...(result.held ? { action: "Fraud check", onAction: () => navigate("/app/fraud") } : {}) });
+  }
   if (result.kind === "index") return toast(result.indexed ? `Indexed for search: ${plural(result.indexed, "email or file section", "emails and file sections")}.` : "Nothing new to index.", { tone: "ok" });
   if (result.kind === "vision") return visionDone(result);
   if (result.kind === "outlook") {
@@ -1880,6 +1908,25 @@ function keepModel(tip, button) {
   return modelTipAction("/api/settings/chat-model/keep", { model: tip.current }, button, "Saving…");
 }
 
+/* Today's question after an update, whether to sort the mail again: begun, or put away. */
+async function sortAgain(answer, button) {
+  button.disabled = true;
+  try {
+    const reply = await postJSON("/api/sort-again", { answer });
+    toast(reply.message, { ms: 7000 });
+    if (S.meta && reply.started) {
+      S.jobSeq += 1;
+      S.meta.job = { ...reply.job, stage_label: "Starting" };
+      renderTop();
+    }
+  } catch (error) {
+    button.disabled = false;
+    toast(error.message, { tone: "error", ms: 9000 });
+  }
+  // Today is drawn again without the question.
+  await poll();
+}
+
 async function processMail() {
   try {
     const result = await postJSON("/api/process");
@@ -1905,6 +1952,10 @@ async function processMail() {
 
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) poll();
+});
+// Back at a laptop that slept with this window in front: nothing was hidden, and the next check may be a while away.
+window.addEventListener("focus", () => {
+  if (S.looked && Date.now() - S.looked > 15000) poll();
 });
 
 /* ---------- Chat, palette, help ---------- */

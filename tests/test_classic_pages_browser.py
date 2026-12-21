@@ -286,7 +286,8 @@ def test_a_notice_is_said_once(desk, page):
     page.click(".focus-item:not(.fraud) .focus-top a")
     page.click(".preview-done button:has-text('Mark done')")
     page.wait_for_function("() => !document.querySelector('#drawer:not([hidden])')")
-    assert page.locator(".notice").count() == 0 and page.url == f"{desk.url}/"
+    page.wait_for_url(f"{desk.url}/")
+    assert page.locator(".notice").count() == 0
     page.goto(f"{desk.url}/inbox?q=invoice&notice=mail-gone")
     assert page.url == f"{desk.url}/inbox?q=invoice"
     page.goto(f"{desk.url}/actions")

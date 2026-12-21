@@ -61,13 +61,15 @@ def board(store: Store, settings: Settings, today: date) -> dict[str, Any]:
     # Held mail that names an invoice is shown too, whatever it is filed as: "our bank details changed" about a bill
     # here is the reason not to pay it as that email says.
     warnings = [email for email in store.list_emails(held=True, done=False, limit=200) if email.extracted.primary_invoice and email.id not in emails]
+    # Marking a held email done doesn't make it safe: what it says of a bill here is still not to be followed.
+    put_aside = [email for email in store.list_emails(held=True, done=True, limit=200) if email.extracted.primary_invoice]
     away = store.later_days()
     coded = store.cost_codings_for(list(emails))
     marks = store.bill_marks(list(emails))
     bills: list[dict[str, Any]] = []
     dealt: list[dict[str, Any]] = []  # marked done one by one, of emails that bring another
     aside: list[dict[str, Any]] = []
-    held = [_held_bill(email, today, today, settings) for email in warnings]
+    held = [_held_bill(email, received_day(email.received_at, settings.tz, fallback=today), today, settings) for email in warnings]
     near = fraud.held_neighbours(store)
     # The ones that bring no invoice file: a reply about an invoice that has its own email is no bill.
     bare = [email.id for email in emails.values() if not any(att.document_type == DocumentType.AP_INVOICE for att in email.attachments)]
@@ -94,7 +96,7 @@ def board(store: Store, settings: Settings, today: date) -> dict[str, Any]:
     _mark_copies(store, bills, dealt)
     for bill in [*bills, *dealt, *aside, *held]:
         bill.pop("_from"), bill.pop("_sha256")  # only to tell copies by
-    doubted = {invoice_key(bill["invoice"]) for bill in held if bill["invoice"]}
+    doubted = {invoice_key(bill["invoice"]) for bill in held if bill["invoice"]} | {invoice_key(email.extracted.primary_invoice) for email in put_aside}
     for bill in bills:
         bill["warned"] = bool(bill["invoice"]) and invoice_key(bill["invoice"]) in doubted
     groups = []
@@ -172,6 +174,7 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
         "due_note": invoice.due_note,
         "group": _group(day, received, today),
         "received_at": email.received_at,
+        "received_on": received.isoformat(),
         "caution": "payment_caution" in email.flags or "bank_change_caution" in email.flags,
         "importance": email.importance.value,
         "locked": locked,
@@ -243,8 +246,8 @@ def _group(day: date | None, received: date, today: date) -> str:
 
 
 def _mark_copies(store: Store, bills: list[dict[str, Any]], dealt: list[dict[str, Any]]) -> None:
-    """Another copy of a bill (the same number and amount) is counted once: the first received is the bill. One with
-    the same number and another amount says so, and so does one whose invoice was marked done already (an email, or one
+    """Another copy of a bill (the same number and amount) is counted once: the first received is the bill, or, when
+    that one is from too long ago to be in the total, the first that is ("Second notice", with a new day). One with the same number and another amount says so, and so does one whose invoice was marked done already (an email, or one
     bill of it: ``dealt``). A number of digits alone is one sender's (``links.one_senders``): two vendors' invoice 1001
     are two bills, unless it is the same file."""
     by_number: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -252,12 +255,15 @@ def _mark_copies(store: Store, bills: list[dict[str, Any]], dealt: list[dict[str
         if key := invoice_key(bill["invoice"]):
             by_number[key].append(bill)
     done: dict[str, list[tuple[str, str]]] = defaultdict(list)  # by number, where each done one came from and its file
-    for number, address, sha256 in store.done_invoices() if by_number else []:
-        done[number].append((_place(address), sha256))
+    known = [one for one in store.done_invoices() if one[0] in by_number] if by_number else []
+    talk = _only_about_one(store, [email_id for _number, _address, _sha256, email_id in known])
+    for number, address, sha256, email_id in known:
+        if email_id not in talk:
+            done[number].append((_place(address), sha256))
     for bill in dealt:
         done[invoice_key(bill["invoice"]) or ""].append((bill["_from"], bill["_sha256"]))
     for key, same in by_number.items():
-        same.sort(key=lambda bill: bill["received_at"] or "")
+        same.sort(key=lambda bill: (bill["group"] == "old", bill["received_at"] or ""))
         anyones = not links.one_senders(same[0]["invoice"])
 
         def alike(bill: dict[str, Any], place: str, sha256: str) -> bool:
@@ -284,6 +290,21 @@ def _mark_copies(store: Store, bills: list[dict[str, Any]], dealt: list[dict[str
                 bill["note"] = "You marked an email with this invoice number done: check it isn't paid already"
 
 
+def is_owed(bill: dict[str, Any]) -> bool:
+    """Whether a bill is in the page's total: not another copy, not one that says nothing is due, and not one due (or
+    received) so long ago that it is most likely paid."""
+    return bill["counted"] and bill["group"] != "old"
+
+
+def _only_about_one(store: Store, email_ids: list[str]) -> set[str]:
+    """Which of these emails write about an invoice that has its own email ("when will ACM-1001 be paid?"), as ``board``
+    leaves them out: marked done, they say nothing about the bill."""
+    from controller_inbox.pipeline import entered_elsewhere
+
+    heads = {head.id: head for head in store.email_heads(email_ids) if not head.invoice_file}
+    return {email.id for email in store.get_emails(list(heads)).values() if entered_elsewhere(store, email, head=heads[email.id])} if heads else set()
+
+
 def totals(bills: list[dict[str, Any]]) -> list[str]:
     """What the counted bills add up to, a sum for each currency: "$4,210.00", "€980.00"; none when none has an amount."""
     sums: dict[str, Decimal] = defaultdict(Decimal)
@@ -304,8 +325,8 @@ def as_csv(found: dict[str, Any]) -> str:
             cell = fraud._cell
             writer.writerow([
                 bill["due"], label, cell(bill["vendor"]), cell(bill["vendor_email"]), cell(bill["invoice"]), cell(bill["po"]),
-                "" if bill["amount"] is None else f"{bill['amount']:.2f}", bill["currency"] or "USD", "yes" if bill["counted"] and bill["group"] != "old" else "no",
+                "" if bill["amount"] is None else f"{bill['amount']:.2f}", bill["currency"] or "USD", "yes" if is_owed(bill) else "no",
                 "; ".join(bill["codes"]), bill["codes_status"], cell("; ".join(part for part in (bill["via"], bill["due_note"], bill["note"], WARNED if bill["warned"] else "") if part)), cell(bill["subject"]),
-                (bill["received_at"] or "")[:10], bill["id"],
+                bill["received_on"] if bill["received_at"] else "", bill["id"],
             ])
     return buf.getvalue()

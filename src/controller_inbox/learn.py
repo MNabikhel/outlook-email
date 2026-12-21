@@ -23,13 +23,17 @@ from controller_inbox.profile import is_finance
 from controller_inbox.store import Store
 
 
-def match_correction(store: Store, *, sender_email: str, subject: str, email_id: str = "") -> dict | None:
+def match_correction(store: Store, *, sender_email: str, subject: str, email_id: str = "", read_at: str = "") -> dict | None:
     """The correction saved for this email itself, else the latest for this sender, else one for the same subject
     from the same company. An email you corrected keeps your correction when it is filed again, even after you
     corrected another email from the sender differently.
 
     A subject match never crosses to another company's mail (or to another person's
     free-mail address): one vendor's "Invoice" correction must not refile everyone's invoices.
+
+    ``read_at``: the email was read then, and is sorted again now (sort_again.py). A correction of another email made
+    since is for the mail that came after it: you saw this one, and left it. One that holds mail (a payment-instruction
+    change) counts all the same.
     """
     from controller_inbox.fraud import FREEMAIL, domain_of
 
@@ -40,14 +44,18 @@ def match_correction(store: Store, *, sender_email: str, subject: str, email_id:
     sender = (sender_email or "").strip().lower()
     if not sender:
         return None
-    row = store.latest_correction(sender_email=sender)
+    held = DocumentType.PAYMENT_INSTRUCTION_CHANGE.value
+    known = None
+    if read_at:
+        known = [row for row in store.list_corrections() if (row["created_at"] or "") <= read_at or row["corrected_category"] == held]
+    row = store.latest_correction(sender_email=sender) if known is None else next((row for row in known if (row["sender_email"] or "").lower() == sender), None)
     if row:
         return row
     normalized = _norm(subject)
     domain = domain_of(sender)
     if not normalized or not domain or domain in FREEMAIL:
         return None
-    for row in store.list_corrections():
+    for row in store.list_corrections() if known is None else known:
         if _norm(row["subject"]) == normalized and domain_of(row.get("sender_email") or "") == domain:
             return row
     return None

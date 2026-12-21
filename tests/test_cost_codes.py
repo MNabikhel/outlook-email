@@ -251,7 +251,7 @@ def test_an_invoice_dropped_in_the_inbox_is_coded_when_processed(settings, store
         attachments=[("INV-2231.pdf", pdf, PDF)],
     )
     [email] = ingest_folder(store, settings)
-    assert cost_codes.is_ap_invoice(email)
+    assert store.bringing_invoices([email.id]) == {email.id}
     coding = store.cost_coding(email.id)
     assert [item["code"] for item in coding["codes"]] == ["1100.6420"]
     assert coding["codes"][0]["where"] == "INV-2231.pdf"
