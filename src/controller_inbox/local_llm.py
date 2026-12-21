@@ -155,6 +155,13 @@ def hanging_up(handle: HangUp | None):
         _hang_up.reset(token)
 
 
+def hung_up() -> bool:
+    """Whether the chat answer being written here was stopped (``HangUp.now``): a model call that fails then failed
+    because CloseDesk hung up on it, not because of the model."""
+    handle = _hang_up.get()
+    return handle is not None and handle.done
+
+
 class StopSlot:
     """Where a background job (``web.ProcessJob``) finds the model calls its Stop button can hang up on now: the
     ``HangUp`` of the step running inside ``stoppable``, or None."""

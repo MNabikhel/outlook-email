@@ -48,6 +48,7 @@ from controller_inbox.local_llm import (
     ensure_context,
     step_back_offer,
     failure_note,
+    hung_up,
     memory_advice,
     ran_out_of_memory,
     llm_active,
@@ -1620,6 +1621,8 @@ def answer_stream(
                 _wait_again(store, settings, ws, state)  # for the longer prompt the longer context takes
         yield from _model_answer(ws, question, state, history=history, focus=focus if about_today else None, today=today)
     except Exception as exc:  # any model failure falls back to the lookup answer
+        if hung_up():  # the user stopped the answer: the call failed for that, and nobody reads what would follow
+            return
         # Out of time (not out of memory: then the memory advice stands): the chat offers the model more time, with
         # how long it likely needs, under the answer.
         more_time = _more_time(state, settings, exc, question, asked_about)
@@ -2477,8 +2480,8 @@ def _read_and_answer(ws: agent.Workspace, question: str, state: dict, *, history
         return
     except httpx.HTTPError as exc:
         # The model server stopped partway through the check pass: the finished draft is the answer, not half a
-        # sentence of its check, and the user is told it wasn't read over again.
-        if not draft:
+        # sentence of its check, and the user is told it wasn't read over again. (Not when the user stopped it.)
+        if not draft or hung_up():
             raise
         if state["text"][before:]:
             state["text"] = state["text"][:before]

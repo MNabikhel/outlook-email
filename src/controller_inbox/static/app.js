@@ -218,15 +218,26 @@
   const chatLog = $("#chat .chat-log");
   const chatForm = $("#chat .chat-form");
   const chatInput = $("#chat textarea");
+  const chatSend = $("#chat .chat-form button[type='submit']");
+  const chatHint = $("#chat .chat-hint");
   const chatWindow = document.body.classList.contains("chat-window");
   const CHAT_KEY = "closedesk-chat-id";
+  const NOT_ANSWERING = "CloseDesk isn't answering. If it has closed, double-click CloseDesk to start it again.";
   const SIZE_KEY = "closedesk-chat-size";
+  // The conversation something was just asked, answered or added in, and when: other windows showing it look again.
+  const NEWS_KEY = "closedesk-chat-news";
+  const LOOK_AGAIN_MS = 2500;
   let chatId = null;
   let turns = [];
   let chatFiles = [];
   let loaded = false;
   let busy = false;
-  let chatRound = 0;
+  let chatRound = 0; // a later load wins over an earlier one
+  let live = null; // the conversation an answer is being written in, kept while another is shown
+  let answering = null; // what stops that answer
+  let missed = false; // something was asked or added in another window while this one was busy: look again after
+  let lookTimer = 0;
+  const bubbles = new WeakMap(); // each turn's element, so an answer is drawn where it is after coming back to it
   try {
     chatId = localStorage.getItem(CHAT_KEY);
   } catch (error) {
@@ -242,6 +253,31 @@
       /* private mode: the conversation is still saved, just not reopened on the next page */
     }
   };
+
+  /* Tells CloseDesk's other windows that this conversation has something new. */
+  const chatNews = (id) => {
+    try {
+      if (id) localStorage.setItem(NEWS_KEY, `${id} ${Date.now()}`);
+    } catch (error) {
+      /* private mode: they show it when the conversation is opened again */
+    }
+  };
+
+  /* While an answer is written, Send is Stop; while the model is reloaded, neither. */
+  function setBusy(value, reloading = false) {
+    busy = value;
+    chatSend.disabled = reloading;
+    chatSend.textContent = value && !reloading ? "Stop" : "Send";
+    chatHint.textContent = "";
+  }
+
+  /* A question sent while an answer is written stays in the box, and the line above it says why. */
+  function notYet() {
+    const why = chatSend.disabled ? "the model is being reloaded" : live && live.turns !== turns ? "an answer in another conversation is still being written" : "the answer above is still being written";
+    chatHint.textContent = `Not sent yet: ${why}. Press Enter again once it is done${chatSend.disabled ? "" : ", or Stop to end it"}.`;
+  }
+
+  const stopAnswer = () => answering && answering.abort();
 
   const mailHref = (source) =>
     source.calendar
@@ -292,6 +328,7 @@
   const going = (text) => (/[.…]$/.test(text) ? text : `${text}…`);
 
   function progressLine(now) {
+    if (now.state === "elsewhere") return "Still being answered. The answer shows here once it is written…";
     if (now.state === "writing") return "Writing the answer…";
     if (now.state === "thinking") return "Thinking…";
     const late = Number(now.seconds) > 0 && (Date.now() - now.at) / 1000 >= Number(now.seconds);
@@ -344,7 +381,7 @@
       // While the model thinks, the box above says "Thinking…": the line below doesn't say it again.
       const thinking = turn.pending && turn.thinking && turn.thinking.text && !turn.thinking.ended;
       if (turn.text) html += `<div class="msg-text">${formatAnswer(turn.text, turn.sources)}</div>`;
-      else if (!now) html += `<div class="msg-text">${thinking ? "" : `<span class="typing">${escapeHtml(waiting)}</span>`}</div>`;
+      else if (!now && !turn.stopped) html += `<div class="msg-text">${thinking ? "" : `<span class="typing">${escapeHtml(waiting)}</span>`}</div>`;
       if (turn.checks && turn.checks.length) {
         // A correction has the tick, and a figure to check (a warning) the warning sign and makes the box amber.
         const warned = turn.checks.some((item) => item.warning);
@@ -373,6 +410,7 @@
             .join("") +
           "</ul>";
       }
+      if (turn.stopped) html += '<p class="msg-note">Stopped.</p>';
       el.innerHTML = html;
       const box = $(".msg-thinking", el);
       if (box) {
@@ -393,10 +431,11 @@
     return el;
   }
 
-  function renderChat() {
+  function renderChat(problem = "") {
     if (!chatLog) return;
     chatLog.innerHTML = "";
-    if (!turns.length) {
+    if (problem) renderTurn({ role: "assistant", text: problem });
+    else if (!turns.length) {
       renderTurn({
         role: "assistant",
         text:
@@ -405,7 +444,7 @@
           "Click a [number] in my answers to open that email.",
       });
     }
-    turns.forEach((turn) => renderTurn(turn));
+    turns.forEach((turn) => bubbles.set(turn, renderTurn(turn)));
     chat.classList.toggle("has-turns", turns.length > 0);
     renderFiles();
   }
@@ -417,32 +456,83 @@
     box.title = title || "";
   }
 
+  /* A saved conversation: { saved }, or { gone } when it isn't here any more, or { why } CloseDesk didn't give it. */
+  async function savedChat(id) {
+    const response = await fetch(`/chats/${encodeURIComponent(id)}`).catch(() => null);
+    if (!response) return { why: NOT_ANSWERING };
+    const saved = response.ok ? await response.json().catch(() => null) : null;
+    return saved ? { saved } : { gone: true };
+  }
+
+  /* An answer to its last question is still being written: by another window, or by this page before it was reloaded. */
+  const stillAnswering = (saved) => Boolean(saved.answering && saved.turns.length && saved.turns[saved.turns.length - 1].role === "user");
+
+  function lookLater(id, wait) {
+    clearTimeout(lookTimer);
+    lookTimer = setTimeout(() => lookAgain(id), wait);
+  }
+
+  /* An answer still being written elsewhere has a line saying so, and the conversation is looked at until it is there. */
+  function showSaved(saved) {
+    rememberChat(saved.id);
+    turns = saved.turns;
+    if (stillAnswering(saved)) turns = [...turns, { role: "assistant", text: "", pending: true, elsewhere: true, progress: { state: "elsewhere" } }];
+    chatFiles = saved.files || [];
+    setTitle(saved.title);
+    if (saved.answering) lookLater(saved.id, LOOK_AGAIN_MS);
+  }
+
+  /* This page writes an answer in the conversation shown, or reloads the model for it: nothing is drawn over it. */
+  const atWork = () => busy && (!live || live.turns === turns);
+
+  /* Look at the conversation shown again, and draw it when something was added to it elsewhere. */
+  async function lookAgain(id) {
+    if (id !== chatId || atWork()) return;
+    const round = ++chatRound;
+    clearTimeout(lookTimer);
+    const { saved, why } = await savedChat(id);
+    if (round !== chatRound || id !== chatId || atWork()) return;
+    if (!saved) {
+      if (why) lookLater(id, LOOK_AGAIN_MS * 4);
+      return;
+    }
+    const own = turns.filter((turn) => !turn.elsewhere).length;
+    const same = own === saved.turns.length && chatFiles.length === saved.files.length && stillAnswering(saved) === own < turns.length;
+    if (same && saved.answering) return lookLater(id, LOOK_AGAIN_MS); // nothing new yet
+    const top = chatLog.scrollHeight - chatLog.scrollTop - chatLog.clientHeight < 80 ? null : chatLog.scrollTop;
+    showSaved(saved);
+    renderChat();
+    if (top !== null) chatLog.scrollTop = top;
+  }
+
+  /* The conversation an answer is being written in is put back as it stands, the answer still coming; another leaves
+     that answer going on behind it. */
   async function loadChat(id) {
     const round = ++chatRound;
-    if (!id) {
-      turns = [];
-      chatFiles = [];
-      setTitle("");
-      loaded = true;
-      return renderChat();
-    }
-    try {
-      const response = await fetch(`/chats/${encodeURIComponent(id)}`);
+    clearTimeout(lookTimer);
+    let problem = "";
+    if (id && live && live.id === id) {
+      rememberChat(id);
+      turns = live.turns;
+      chatFiles = live.files;
+      setTitle(live.title);
+    } else {
+      const { saved, why } = id ? await savedChat(id) : {};
       if (round !== chatRound) return;
-      if (!response.ok) throw new Error(String(response.status));
-      const saved = await response.json();
-      rememberChat(saved.id);
-      turns = saved.turns || [];
-      chatFiles = saved.files || [];
-      setTitle(saved.title);
-    } catch (error) {
-      rememberChat(null);
-      turns = [];
-      chatFiles = [];
-      setTitle("");
+      if (saved) showSaved(saved);
+      else {
+        // Only a conversation that is gone is forgotten: when CloseDesk isn't answering, it is still there.
+        problem = why || "";
+        rememberChat(problem ? id : null);
+        missed = Boolean(problem);
+        turns = [];
+        chatFiles = [];
+        setTitle("");
+      }
     }
     loaded = true;
-    renderChat();
+    chatHint.textContent = "";
+    renderChat(problem);
   }
 
   /* Until the saved conversation is loaded. A load started meanwhile (the chat button clicked while it loads)
@@ -452,6 +542,7 @@
   }
 
   function newChat() {
+    stopAnswer();
     rememberChat(null);
     closeHistory();
     loadChat(null);
@@ -487,31 +578,47 @@
 
   async function ask(question, emailId) {
     question = (question || "").trim();
-    if (!question || busy) return;
-    busy = true;
+    if (!question) return;
+    if (busy) {
+      // Asked from somewhere else on the page meanwhile (a file, an email): it waits in the box.
+      openChat();
+      const typed = chatInput.value.trim();
+      chatInput.value = typed ? `${chatInput.value}\n${question}` : question;
+      if (!typed && emailId) chatInput.dataset.emailId = emailId;
+      return notYet();
+    }
+    setBusy(true);
     closeHistory();
-    // Load the saved conversation first: loading it afterwards would start a new round and drop this answer.
+    // Load the saved conversation first: its earlier turns go above this question.
     await chatLoaded();
-    const round = ++chatRound;
+    clearTimeout(lookTimer);
     openChat(false);
+    const elsewhere = turns.findIndex((turn) => turn.elsewhere);
+    if (elsewhere >= 0) bubbles.get(turns.splice(elsewhere, 1)[0]).remove();
     if (!turns.length) chatLog.innerHTML = "";
-    turns.push({ role: "user", text: question });
-    chat.classList.add("has-turns");
-    renderTurn(turns[turns.length - 1]);
     const answer = { role: "assistant", text: "", sources: [], steps: [], notes: [], pending: true };
-    const bubble = renderTurn(answer);
-    $("button[type='submit']", chatForm).disabled = true;
-    // A newer round (a new or another conversation opened meanwhile) stops reading this answer.
-    const stop = new AbortController();
+    for (const turn of [{ role: "user", text: question }, answer]) {
+      turns.push(turn);
+      bubbles.set(turn, renderTurn(turn));
+    }
+    chat.classList.add("has-turns");
+    const talk = (live = { id: chatId, title: $("[data-chat-title]", chat).textContent, turns, files: chatFiles });
+    const onScreen = () => talk.turns === turns; // not while another conversation is looked at: the answer goes on
+    const paint = () => onScreen() && renderTurn(answer, bubbles.get(answer));
+    answering = new AbortController();
     try {
       // null: about all mail, whatever is open; none given: the email open.
       const about = emailId === null ? null : emailId || chatInput.dataset.emailId || currentEmailId();
       const body = { message: question, chat_id: chatId, email_id: about };
       await shared().postStream("/chat", body, (event) => {
-        if (round !== chatRound) return stop.abort();
         if (event.type === "chat") {
-          rememberChat(event.id);
-          setTitle(event.title);
+          talk.id = event.id;
+          talk.title = event.title || talk.title;
+          if (onScreen()) {
+            rememberChat(event.id);
+            setTitle(talk.title);
+          }
+          chatNews(event.id);
         } else if (event.type === "sources") {
           answer.sources = event.sources || [];
           if (event.warning) answer.warning = event.warning;
@@ -519,35 +626,34 @@
         } else if (event.type === "step" || event.type === "note") {
           const list = event.type === "step" ? (answer.steps = answer.steps || []) : (answer.notes = answer.notes || []);
           list.push(event.text);
-          renderTurn(answer, bubble);
+          paint();
         } else if (event.type === "revise") {
           answer.text = event.text;
-          renderTurn(answer, bubble);
+          paint();
         } else if (event.type === "check") {
           answer.checks = event.items || [];
-          renderTurn(answer, bubble);
+          paint();
         } else if (event.type === "context") {
           answer.context = event.text;
-          renderTurn(answer, bubble);
+          paint();
         } else if (event.type === "mode") {
           answer.mode = event.mode;
           answer.note = event.note || "";
-          renderTurn(answer, bubble);
+          paint();
         } else if (event.type === "thinking") {
           startThinking(answer);
           answer.thinking.text += event.text || "";
-          renderTurn(answer, bubble);
+          paint();
         } else if (event.type === "progress") {
           // Writing, or reading again (asked again after the model stopped): the thinking so far has ended.
           if (event.state === "writing" || event.state === "reading") endThinking(answer);
           answer.progress = { ...event, at: Date.now() };
-          renderTurn(answer, bubble);
+          paint();
           clearTimeout(answer.lateTimer);
-          // Only while this conversation is still the one shown: another opened meanwhile isn't redrawn or scrolled.
-          if (Number(event.seconds) > 0) answer.lateTimer = setTimeout(() => answer.pending && round === chatRound && bubble.isConnected && renderTurn(answer, bubble), Number(event.seconds) * 1000 + 50);
+          if (Number(event.seconds) > 0) answer.lateTimer = setTimeout(() => answer.pending && paint(), Number(event.seconds) * 1000 + 50);
         } else if (event.type === "more_time") {
           answer.more_time = event;
-          renderTurn(answer, bubble);
+          paint();
         } else if (event.type === "step_back") {
           answer.step_back = event;
         } else if (event.type === "vision") {
@@ -558,31 +664,35 @@
             if (event.label) answer.reading = event;
             answer.readingNow = null;
           }
-          renderTurn(answer, bubble);
+          paint();
         } else if (event.type === "error") {
           answer.text = (answer.text ? answer.text + "\n\n" : "") + event.text;
-          renderTurn(answer, bubble);
+          paint();
         } else if (event.type === "delta") {
           endThinking(answer);
           answer.text += event.text;
-          renderTurn(answer, bubble);
+          paint();
         }
-      }, { signal: stop.signal });
+      }, { signal: answering.signal });
     } catch (error) {
+      if (error.name === "AbortError") answer.stopped = true;
       // CloseDesk not answering says so, and what to do, in its own words: not in brackets, nor with "Try again".
-      answer.text = (answer.text ? answer.text + "\n\n" : "") + (error.status === 0 ? error.message : `Something went wrong (${error.message}). Try again.`);
+      else answer.text = (answer.text ? answer.text + "\n\n" : "") + (error.status === 0 ? error.message : `Something went wrong (${error.message}). Try again.`);
     }
     // Ended while it still thought (out of time, an error): the box keeps how long it thought, not a growing count.
     endThinking(answer);
     clearTimeout(answer.lateTimer);
-    busy = false;
-    $("button[type='submit']", chatForm).disabled = false;
-    if (round !== chatRound) return;
+    live = answering = null;
+    setBusy(false);
     answer.pending = false;
-    if (!answer.text) answer.text = "I didn't get an answer. Try asking another way.";
-    turns.push(answer);
-    renderTurn(answer, bubble);
-    chatInput.focus({ preventScroll: true });
+    if (!answer.text && !answer.stopped) answer.text = "I didn't get an answer. Try asking another way.";
+    paint();
+    chatNews(talk.id);
+    if (onScreen()) chatInput.focus({ preventScroll: true });
+    if (missed && chatId) {
+      missed = false;
+      lookAgain(chatId);
+    }
   }
 
   /* ---------- More time for a slow model ---------- */
@@ -648,8 +758,11 @@
     if (!button) return;
     const box = button.closest("[data-step-back]");
     if (!box) return;
+    // Answered: not offered again when this conversation is drawn again.
+    const settled = () => turns.forEach((turn) => turn.step_back && (turn.step_back.closed = true));
     if (button.dataset.action === "step-back-keep") {
       box.remove(); // nothing changes: the model stays as it is
+      settled();
       // Kept for good: not offered again when the conversation is opened again.
       if (chatId) fetch(`/chats/${encodeURIComponent(chatId)}/step-back-closed`, { method: "POST", headers: JSON_HEADERS, body: "{}" }).catch(() => {});
       return;
@@ -663,13 +776,8 @@
     buttons.forEach((each) => (each.disabled = true));
     status.textContent = `Reloading ${box.dataset.model} in LM Studio with ${Number(box.dataset.size).toLocaleString("en-US")} tokens…`;
     // No other question while it reloads: it would go to the model mid-reload, and this one wouldn't be asked again.
-    busy = true;
-    const sendButton = $("button[type='submit']", chatForm);
-    if (sendButton) sendButton.disabled = true;
-    const free = () => {
-      busy = false;
-      if (sendButton) sendButton.disabled = false;
-    };
+    setBusy(true, true);
+    const free = () => setBusy(false);
     try {
       const response = await fetch("/chat/step-back", {
         method: "POST",
@@ -680,6 +788,7 @@
       if (!response.ok) throw new Error(reply.detail || `the server said ${response.status}`);
       status.textContent = reply.message || "Reloaded.";
       buttons.forEach((each) => each.remove());
+      settled();
       free();
       // The same question about the same email, or about all mail (null) if it was: not whatever is open now.
       ask(box.dataset.question, box.dataset.email || null);
@@ -788,7 +897,12 @@
   async function showHistory() {
     const query = historySearch.value.trim();
     const response = await fetch(`/chats?q=${encodeURIComponent(query)}`).catch(() => null);
-    const saved = response && response.ok ? (await response.json()).chats : [];
+    if (!response || !response.ok) {
+      const why = response ? `Past conversations couldn't be loaded (the server said ${response.status}).` : NOT_ANSWERING;
+      historyList.innerHTML = `<li class="chat-history-empty" role="status">${escapeHtml(why)}</li>`;
+      return;
+    }
+    const saved = (await response.json()).chats;
     if (!saved.length) {
       historyList.innerHTML = `<li class="chat-history-empty">${query ? "No conversation mentions that." : "Your conversations will show up here."}</li>`;
       return;
@@ -835,6 +949,7 @@
     if (!window.confirm("Delete this conversation and the files added to it?")) return;
     const response = await fetch(`/chats/${encodeURIComponent(id)}/delete`, { method: "POST", headers: JSON_HEADERS }).catch(() => null);
     if (!response || !response.ok) return toast("That conversation couldn't be deleted.");
+    if (live && live.id === id) stopAnswer();
     if (id === chatId) {
       rememberChat(null);
       loadChat(null);
@@ -889,10 +1004,12 @@
       if (!response.ok) throw new Error(`the server said ${response.status}`);
       const result = await response.json();
       chatFiles = result.files || [];
-      if (result.problems && result.problems.length) toast(result.problems.join(" "), 6000);
-      else toast(`Added ${files.length === 1 ? files[0].name : `${files.length} files`}. Ask away.`);
+      if (live && live.turns === turns) live.files = chatFiles;
+      chatNews(id);
+      // Said in the chat, above the box: a message over the page lay on the box it asks to type in.
+      chatHint.textContent = result.problems && result.problems.length ? result.problems.join(" ") : `Added ${files.length === 1 ? files[0].name : `${files.length} files`}. Ask away.`;
     } catch (error) {
-      toast(`The files weren't added (${error.message}).`);
+      chatHint.textContent = `The files weren't added (${error.message}).`;
     }
     renderFiles();
     chatInput.focus();
@@ -900,8 +1017,11 @@
 
   async function removeFile(n) {
     const response = await fetch(`/chats/${encodeURIComponent(chatId)}/files/${n}/delete`, { method: "POST", headers: JSON_HEADERS }).catch(() => null);
-    if (!response || !response.ok) return toast("That file couldn't be removed.");
+    chatHint.textContent = response && response.ok ? "" : "That file couldn't be removed.";
+    if (chatHint.textContent) return;
     chatFiles = (await response.json()).files || [];
+    if (live && live.turns === turns) live.files = chatFiles;
+    chatNews(chatId);
     renderFiles();
   }
 
@@ -984,13 +1104,15 @@
     const popup = window.open("/chat/window", "closedesk-chat", "popup,width=560,height=820");
     if (!popup) return toast("Your browser blocked the window. Allow pop-ups for CloseDesk and try again.");
     closeChat();
+    loaded = false; // what is asked in that window shows here when the chat is opened again
   }
 
   if (chat) {
     applySize();
     chatForm.addEventListener("submit", (event) => {
       event.preventDefault();
-      if (busy) return;
+      // Only a click on Stop stops an answer: Enter on the next question keeps the question, and the answer.
+      if (busy) return event.submitter === chatSend ? stopAnswer() : chatInput.value.trim() ? notYet() : undefined;
       const question = chatInput.value;
       const emailId = chatInput.dataset.emailId;
       chatInput.value = "";
@@ -1059,6 +1181,12 @@
         chatId = event.newValue;
         if (!chat.hidden || chatWindow) loadChat(chatId);
         else loaded = false;
+      }
+      // Something was asked in this conversation, or its answer is there: look at it again.
+      if (event.key === NEWS_KEY && event.newValue && event.newValue.split(" ")[0] === chatId) {
+        if (atWork()) missed = true;
+        else if (chat.hidden && !chatWindow) loaded = false;
+        else if (loaded) lookAgain(chatId);
       }
     });
     if (chatWindow) openChat();

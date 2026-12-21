@@ -196,8 +196,8 @@ def test_bill_is_a_name_not_an_invoice_intent():
 def test_help_words_still_search_when_there_is_more_to_go_on(settings: Settings, loaded: Store):
     _sources, _today, found = pick_sources(loaded, "anything about the payroll export?")
     assert found
-    assert "Setup" not in _answer(list(answer_stream(loaded, settings, "anything about the payroll export?")))
-    assert "Setup" in _answer(list(answer_stream(loaded, settings, "How do I export from Outlook?")))
+    assert "Quick help:" not in _answer(list(answer_stream(loaded, settings, "anything about the payroll export?")))
+    assert "Quick help:" in _answer(list(answer_stream(loaded, settings, "How do I export from Outlook?")))
 
 
 def test_search_treats_percent_and_underscore_literally(loaded: Store):
@@ -245,7 +245,7 @@ def test_pages_ship_the_fixed_chat_script(settings: Settings, loaded: Store, pat
     client = TestClient(create_app(settings, loaded))
     assert client.get(path).status_code == 200
     script = client.get("/static/app.js").text
-    assert "chatRound" in script and 'event.type === "error"' in script and "if (busy) return;" in script
+    assert "chatRound" in script and 'event.type === "error"' in script and "if (busy)" in script
 
 
 def test_a_name_search_prefers_whole_words(settings: Settings, store: Store):
