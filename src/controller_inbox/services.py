@@ -9,16 +9,19 @@ into its own reply.
 from __future__ import annotations
 
 import json
+import logging
 from datetime import date, datetime
 
 from controller_inbox import cost_codes, fraud, vision
-from controller_inbox.actions import local_today
+from controller_inbox.actions import held_words, local_today
 from controller_inbox.classify import month_end
 from controller_inbox.config import Settings
 from controller_inbox.digest import build_digest
 from controller_inbox.models import IMPORTANCE_LABELS, DocumentType
 from controller_inbox.profile import is_finance
 from controller_inbox.store import Store
+
+log = logging.getLogger(__name__)
 
 TASK_STATUSES = {"open", "done"}
 CODING_STATUSES = {"review", "suggested", "unmatched", "confirmed", "all"}
@@ -110,6 +113,18 @@ def write_digest(store: Store, settings: Settings, as_of: date, now: datetime) -
     write_digest_files(make_digest(store, settings, as_of=as_of, now=now), settings.digest_dir, as_of.isoformat())
 
 
+def refresh_digest(store: Store, settings: Settings) -> None:
+    """Today's digest, when one is saved, written again after the user reported, cleared or corrected mail: its
+    headline, "Do not process" box and "Invoices to enter" say what is held now, on screen and printed."""
+    day = board_day(store, settings)
+    if not store.get_digest(day.isoformat()):
+        return
+    try:
+        write_digest(store, settings, day, datetime.now(settings.tz))
+    except Exception:  # the verdict is saved either way; Rebuild on the Digest page says what is wrong
+        log.warning("Couldn't write today's digest again", exc_info=True)
+
+
 def _give_focus_rows_their_importance(store: Store, payload: dict) -> None:
     """Each focus row's email as it is now: whether it is held as possible payment fraud, so one reported as fraud
     since the digest was saved says "Held for fraud" and has the held edge, as on Today (and one cleared since its
@@ -126,6 +141,9 @@ def _give_focus_rows_their_importance(store: Store, payload: dict) -> None:
             row["importance"] = email.importance.value
             row["importance_label"] = IMPORTANCE_LABELS.get(email.importance, email.importance.value)
         row["locked"] = fraud.attachments_locked(email)
+        if row["locked"] and row.get("kind") != "fraud":  # held since: what it asked for then is not to be done
+            words = held_words(email.flags)
+            row.update(kind="fraud", label="Verify by phone", title=words.title, summary=words.summary)
 
 
 def _say_which_are_held(store: Store, payload: dict) -> None:
@@ -144,9 +162,24 @@ def _say_which_are_held(store: Store, payload: dict) -> None:
     for item in items:
         email = emails.get(str(item.get("email_id") or item.get("id") or ""))
         if email is not None:
-            item["locked"] = fraud.attachments_locked(email)
+            held = fraud.attachments_locked(email)
+            if held and not item.get("locked"):
+                item["summary"] = email.summary
+            item["locked"] = held
         else:
             item.setdefault("locked", False)
+    # One held since isn't there to enter or to post cash from: it is listed with those not to process.
+    alerts = payload.get("critical_alerts")
+    if isinstance(alerts, list):
+        listed = {str(item.get("id") or "") for item in alerts if isinstance(item, dict)}
+        for name in ("invoices_to_enter", "cash_to_apply"):
+            rows = payload.get(name)
+            if not isinstance(rows, list):
+                continue
+            held = [item for item in rows if isinstance(item, dict) and item.get("locked")]
+            payload[name] = [item for item in rows if item not in held]
+            alerts += [item for item in held if str(item.get("id") or "") not in listed]
+            listed |= {str(item.get("id") or "") for item in held}
 
 
 def coding_rows(store: Store, settings: Settings, status: str, q: str = "", *, limit: int = 200, offset: int = 0) -> tuple[str, list[dict], int]:
@@ -199,6 +232,7 @@ def fraud_verdict(store: Store, settings: Settings, email_id: str, choice: str, 
         raise Missing(email_id) from None
     except ValueError as exc:
         raise Invalid(notice="fraud-freemail" if "free email" in str(exc) else "fraud-invalid") from None
+    refresh_digest(store, settings)
     return "fraud-safe" if verdict == "safe" else "fraud-reported"
 
 
@@ -212,6 +246,7 @@ def correct_category(store: Store, settings: Settings, email_id: str, category: 
     except ValueError as exc:
         # A category that isn't one is no slip of the person's: the pages offer the ones there are.
         raise Invalid(str(exc), notice="correct-why" if category in {kind.value for kind in DocumentType} else "") from None
+    refresh_digest(store, settings)
     return "corrected"
 
 

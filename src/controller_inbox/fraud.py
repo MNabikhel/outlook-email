@@ -1131,6 +1131,8 @@ def recheck_passed_on(store: "Store", settings: "Settings", email_ids: "Iterable
                       now: datetime | None = None) -> None:
     """The mail that passes these emails on, checked and filed again now that they are held or no longer held: its
     tasks to enter or pay wait for the check, and come back with it."""
+    from controller_inbox import calendar_events
+    from controller_inbox.agent import is_invitation
     from controller_inbox.links import conversation_members
 
     changed = set(email_ids)
@@ -1158,7 +1160,9 @@ def recheck_passed_on(store: "Store", settings: "Settings", email_ids: "Iterable
     for email_id in sorted(targets - changed):
         email = store.get_email(email_id)
         if email is not None and not attachments_locked(email):
-            reassess_email(store, settings, email, ctx=ctx, now=now)
+            email, _check = reassess_email(store, settings, email, ctx=ctx, now=now)
+            if any(is_invitation(att) for att in email.attachments):
+                calendar_events.follow_hold(store, settings, email, now=now, again=True)
 
 
 def held_files(store: "Store", email: "EmailRecord", *, near: HeldNear | None = None) -> set[str]:

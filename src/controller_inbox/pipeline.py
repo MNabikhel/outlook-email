@@ -163,7 +163,10 @@ def process_message(
         invoice_key=invoice_key(fields.primary_invoice),
     )
     invitation = invitation_method([*raw.attachments, *att_records], raw.meetings)
-    # The meetings its invitations name. Read before the write lock is taken, so a long one keeps nobody waiting.
+    # The meetings its invitations name, but not those of a held email's invitation that it passes on. Read before the
+    # write lock is taken, so a long one keeps nobody waiting.
+    theirs = {att.sha256 for att in att_records if check.carried is not None and att.id in check.carried.files}
+    came_with = [att for att in came_with if not theirs or sha256_bytes(att.content or b"") not in theirs]
     found = invites(replace(raw, attachments=came_with), raw.id, now)
     holders = _holders(store, fields.primary_invoice)
     classified_email = _classify(

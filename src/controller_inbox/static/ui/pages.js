@@ -216,7 +216,7 @@ export function fraudView(data) {
       h(
         "p",
         { class: "lede" },
-        `Each email gets a score from its signals. At ${data.high_at} or more it is blocked as possible payment fraud: nothing on it is processed and its files are locked. From ${data.caution_at} it gets a “double-check before paying” note that doesn't block work.`
+        `An email is blocked as possible payment fraud when its sender asks, in their own words, to change bank details or to buy gift cards and you haven't said you trust them, when such a request in a file or a quoted email comes with other warning signs, or when you report it. Nothing on it is processed and its files are locked. Other signs add up to a score: from ${data.caution_at}, and for any other word of changed bank details, an email gets a “double-check before paying” note that doesn't block work.`
       ),
       h(
         "div",
