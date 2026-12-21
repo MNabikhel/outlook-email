@@ -56,7 +56,7 @@ def choices(today: date, due: str | None = None) -> list[dict[str, str]]:
     ]
     try:
         before = _working(date.fromisoformat(str(due or "")[:10]) - timedelta(days=1), -1)
-    except ValueError:
+    except (ValueError, OverflowError):  # no date, or the first there is (0001-01-01, how some software writes none)
         before = today
     if before > tomorrow:
         found.append((before, "The day before it is due"))

@@ -29,7 +29,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from controller_inbox import (
-    agent, appearance, bills, calendar_events, cost_codes, documents, fixes, fraud, later, link_judge, links, local_llm, model_choice, model_fit, model_roles, ocr, outlook_desktop, outlook_sync, page_details, page_view,
+    agent, appearance, backups, bills, calendar_events, cost_codes, documents, fixes, fraud, later, link_judge, links, local_llm, model_choice, model_fit, model_roles, ocr, outlook_desktop, outlook_sync, page_details, page_view,
     semantic, services, shortcut, table_lookup, updates, version, vision,
 )
 from controller_inbox.extract import extraction_failed
@@ -369,6 +369,9 @@ def register_workspace(
             return True
         return meeting["start"][:10] <= last.isoformat() and meeting["end"][:10] > first.isoformat()
 
+    # The days the calendar is asked for: before the first dates there are and after the last, no day can be counted.
+    first_day, last_day = date(1970, 1, 1), date(2200, 12, 31)
+
     @api.get("/calendar")
     def calendar(start: str = "", end: str = ""):
         """The meetings between two days (the app's time zone), and where the calendar comes from."""
@@ -378,6 +381,8 @@ def register_workspace(
             last = date.fromisoformat(end) if end else first
         except ValueError:
             raise HTTPException(status_code=400, detail="Dates are written 2026-10-05.") from None
+        if first < first_day or last > last_day:
+            raise HTTPException(status_code=400, detail="Ask for days between 1970 and 2200.")
         if last < first or (last - first).days > 62:
             raise HTTPException(status_code=400, detail="Ask for up to two months at a time.")
         cfg = outlook_sync.config(store)
@@ -402,7 +407,7 @@ def register_workspace(
         if meeting is None:
             raise HTTPException(status_code=404, detail="That meeting isn't in the calendar any more.")
         # Doubted as on the calendar: beside the other invitations with its id (a lookalike's), or for its email.
-        around = date.fromisoformat(meeting["start"][:10])
+        around = min(max(date.fromisoformat(meeting["start"][:10]), first_day), last_day)
         with_its_kind = store.meetings_between((around - timedelta(days=90)).isoformat(), (around + timedelta(days=90)).isoformat(),
                                                outlook=outlook_sync.calendar_on(store), uid=meeting["uid"])
         same = [m for m in with_its_kind if m["uid"] == meeting["uid"] and m["id"] != meeting["id"]]
@@ -1229,6 +1234,7 @@ def register_workspace(
                 "can_load": not (counts["emails"] and store.real_mail_count()),
             },
             "job": {**snapshot, "stage_label": STAGES.get(snapshot["stage"], snapshot["stage"])},
+            "backups": backups.describe(store, settings),
             "about": {
                 "version": version.label(), "python": platform.python_version(), "folder": str(version.ROOT),
                 # "Add the CloseDesk shortcut again" (Windows and macOS).
@@ -1288,6 +1294,15 @@ def register_workspace(
         if not said.ok:
             raise HTTPException(status_code=409, detail=said.message)
         return {"ok": True, "message": said.message}
+
+    @api.post("/backup")
+    def back_up():
+        """Settings' "Back up now": the zip is made, then downloaded from ``download`` (what went wrong is said here)."""
+        try:
+            path, said = backups.make_zip(store, settings)
+        except RuntimeError as exc:
+            raise HTTPException(status_code=507, detail=str(exc)) from None
+        return {"ok": True, "message": said, "download": f"/backup.zip?file={path.name}"}
 
     @api.get("/settings/check")
     def settings_check():

@@ -1171,7 +1171,10 @@ def related_mail(store, meeting: dict, *, limit: int = 8) -> list:
     when = datetime.fromisoformat(meeting["start"]) if "T" in meeting["start"] else datetime.combine(date.fromisoformat(meeting["start"][:10]), time(), tzinfo=timezone.utc)
     when = when if when.tzinfo else when.replace(tzinfo=timezone.utc)
     # Searched within the two weeks either side in the query itself: the best matches of all time may all be old.
-    low, high = (when - timedelta(days=14)).isoformat(), (when + timedelta(days=14)).isoformat()
+    try:
+        low, high = (when - timedelta(days=14)).isoformat(), (when + timedelta(days=14)).isoformat()
+    except OverflowError:  # on the first or last dates there are: no mail is from around then
+        return found
     candidates = store.search_ranked(words, limit=limit * 3, received_from=low, received_before=high) if words else []
     for email in candidates:
         try:

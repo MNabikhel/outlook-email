@@ -3,7 +3,7 @@
    Each change goes to the same server code as the classic form; the page is then drawn again from what the
    server says now, with a line under the change saying what happened. */
 
-import { $, $$, h, icon, plural, replace, skeletonReader } from "./dom.js";
+import { $, $$, h, icon, plural, replace, saveFrom, skeletonReader } from "./dom.js";
 import { getJSON, inSentence, postJSON, unanswered } from "./api.js";
 
 const SHORTCUTS = [
@@ -25,7 +25,7 @@ const SECTIONS = [
   ["Workspace", [["appearance", "Appearance"], ["profile", "Inbox profile"], ["timezone", "Time zone"]]],
   ["Local model", [["model", "Model and status"], ["context", "Context length"], ["vision", "Reading scans"], ["search", "Search by meaning"]]],
   ["Mail", [["mail-in", "Getting mail in"], ["schedule", "Every morning"], ["cost-codes", "AP cost codes"], ["teaching", "Teaching it"], ["outlook", "Sync inbox"], ["sample", "Sample mailbox"]]],
-  ["Help", [["about", "This copy and its check"], ["keys", "Keyboard"], ["classic", "Classic view"]]],
+  ["Help", [["backups", "Backups"], ["about", "This copy and its check"], ["keys", "Keyboard"], ["classic", "Classic view"]]],
 ];
 
 const STATE_LABELS = { on: "Ready", fallback: "Older method", off: "Off" };
@@ -1096,6 +1096,25 @@ export function createSettings(ctx) {
     );
   }
 
+  function backups() {
+    const kept = data.backups;
+    if (!kept) return null; // CloseDesk was updated and not started again yet: the one running knows nothing of these
+    // The zip is made first, so that what stops it is said here; then it is downloaded.
+    const now = (event) => save("backups", "/api/backup", {}, event.currentTarget, { busyText: "Making the copy…", after: (reply) => saveFrom(reply.download) });
+    return section(
+      "backups",
+      "Backups",
+      "copy",
+      "Once a day CloseDesk copies its database: your mail as filed, tasks, corrections and settings. If the database is ever damaged, CloseDesk says so and asks whether to put the newest copy back.",
+      facts([["Last copy", kept.last || "none yet: the first is made once your own mail is in"], pathRow("Copies", kept.folder), ["Kept", `the newest ${kept.keep}, one a day`]]),
+      // (Not twice: a backup that just failed says why beside its button.)
+      kept.problem && !(flash && flash.id === "backups" && flash.tone === "error") ? h("p", { class: "set-status error" }, icon("alert", 14), h("span", null, kept.problem)) : null,
+      h("p", { class: "set-help" }, "Mail held as possible payment fraud stays held in a copy. An email or conversation deleted since stays in the copies made before, until newer ones replace them."),
+      h("p", null, b("Back up now"), " downloads one zip to keep somewhere else: the database, your settings file (", code(".env"), ", with any keys in it) and your AP cost codes. It holds your mail, so keep it where you would keep your mail. The messages and attachments themselves stay in the ", code("inbox"), " folder and aren't in it."),
+      actions("backups", h("button", { type: "button", class: "btn btn-sm", onclick: now }, icon("download", 14), "Back up now"))
+    );
+  }
+
   function about() {
     const a = data.about || {};
     const list = h("ul", { class: "set-checks", "aria-live": "polite" });
@@ -1244,6 +1263,7 @@ export function createSettings(ctx) {
     teaching,
     outlook,
     sample,
+    backups,
     about,
     keys,
     classic,

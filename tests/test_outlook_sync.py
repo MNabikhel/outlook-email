@@ -14,7 +14,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from fastapi.testclient import TestClient
 
-from controller_inbox import folder_mail, outlook_desktop, outlook_sync, web
+from controller_inbox import cli, folder_mail, outlook_desktop, outlook_sync, web
 from controller_inbox.folder_mail import ingest_folder
 from controller_inbox.models import RawMessage
 from controller_inbox.outlook_desktop import FolderInfo, NotInOutlook, OutlookError, Seen
@@ -431,6 +431,115 @@ def test_outlook_missing_is_said_and_the_rest_of_the_run_happens(store, settings
     result = run_overnight(store, settings, sync_graph=False, now=NOW)
     assert result["outlook"] == {"note": "Classic Outlook didn't answer."} and result["ok"]
     assert outlook_run(store, settings, now=NOW)["message"] == "Classic Outlook didn't answer."
+
+
+# The commands (cli.py): watch and status ------------------------------------------------------------------
+
+
+def test_watch_reads_a_connected_outlook_at_the_interval_chosen(store, settings, connected, capsys):
+    """watch read only the Microsoft 365 sign-in and the drop folder: mail in a connected classic Outlook never came in."""
+    settings.ensure_data_dir()
+    settings.digest_hour = 0
+    outlook_sync.connect(store, calendar=False, now=NOW)
+    connected.add("e1", "Invoice INV-7741 from Northwind", minutes=1)
+    result = cli.watch_tick(settings, store, now=NOW)
+    assert [r.subject for r in result["records"]] == ["Invoice INV-7741 from Northwind"] and result["digest"] is not None
+    # Asked again every couple of minutes, it reads Outlook only as often as Settings says (15 minutes).
+    connected.add("e2", "Vendor statement", minutes=-1)
+    result = cli.watch_tick(settings, store, now=NOW + timedelta(minutes=2))
+    assert result["records"] == [] and result["digest"] is None
+    result = cli.watch_tick(settings, store, now=NOW + timedelta(minutes=16))
+    assert [r.subject for r in result["records"]] == ["Vendor statement"] and result["digest"] is not None
+    # Something deleted in Outlook changes the digest too, though nothing new came in.
+    del connected.messages["e2"]
+    result = cli.watch_tick(settings, store, now=NOW + timedelta(minutes=32))
+    assert result["records"] == [] and result["digest"] is not None and set(emails(store)) == {"Invoice INV-7741 from Northwind"}
+    assert cli._watch(settings, store, once=True) == 0
+    assert "Watching classic Outlook and the drop folder" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("switch", ["not agreed", "automatic sync off"])
+def test_watch_leaves_outlook_alone_unless_agreed_and_kept_up_to_date_by_itself(store, settings, monkeypatch, capsys, switch):
+    @contextmanager
+    def connect(**_options):
+        raise AssertionError("watch reached for Outlook")
+        yield
+
+    monkeypatch.setattr(outlook_desktop, "available", lambda: "")
+    monkeypatch.setattr(outlook_desktop, "connect", connect)
+    settings.ensure_data_dir()
+    outlook_sync.connect(store, calendar=False, now=NOW)
+    if switch == "not agreed":
+        outlook_sync.disconnect(store)
+        store.set_state(outlook_sync.AUTO_KEY, "1")
+    else:
+        store.set_state(outlook_sync.AUTO_KEY, "0")
+    assert cli.watch_tick(settings, store, now=NOW)["records"] == []
+    assert cli._watch(settings, store, once=True) == 0
+    assert "Watching the drop folder" in capsys.readouterr().out
+
+
+def test_watch_never_starts_outlook_and_says_once_that_it_is_closed(store, settings, monkeypatch, capsys):
+    asked, checks = [], []
+
+    @contextmanager
+    def connect(*, start=True):
+        asked.append(start)
+        raise outlook_desktop.OutlookUnavailable("Outlook isn't open, so it wasn't synced. It syncs once Outlook is open.")
+        yield
+
+    class Stop(Exception):
+        pass
+
+    def sleep(_seconds):
+        checks.append(1)
+        if len(checks) == 3:
+            raise Stop
+
+    monkeypatch.setattr(outlook_desktop, "available", lambda: "")
+    monkeypatch.setattr(outlook_desktop, "connect", connect)
+    monkeypatch.setattr(cli.time, "sleep", sleep)
+    settings.ensure_data_dir()
+    outlook_sync.connect(store, calendar=False)
+    with pytest.raises(Stop):
+        cli._watch(settings, store, once=False)
+    assert asked == [False, False, False]
+    assert capsys.readouterr().out.count("Outlook isn't open") == 1
+
+
+def test_status_and_the_sidebar_say_that_classic_outlook_is_connected(store, settings, monkeypatch, capsys):
+    """Both knew only of the Microsoft 365 sign-in, and said Outlook wasn't connected while it synced."""
+    monkeypatch.setenv("CONTROLLER_INBOX_DATA_DIR", str(settings.data_dir))
+    monkeypatch.setenv("CONTROLLER_INBOX_INBOX_DIR", str(settings.inbox_dir))
+    monkeypatch.setenv("CONTROLLER_INBOX_TIMEZONE", settings.timezone)
+    client = TestClient(web.create_app(settings, store))
+
+    def status() -> tuple[dict, str]:
+        assert cli.main(["status", "--json"]) == 0
+        said = json.loads(capsys.readouterr().out)
+        assert cli.main(["status"]) == 0
+        return said, next(line for line in capsys.readouterr().out.splitlines() if line.startswith("Outlook connected"))
+
+    outlook_sync.disconnect(store)
+    said, line = status()
+    assert line == "Outlook connected: no" and said["outlook_connected"] is False and said["outlook_through"] == []
+    assert ">Drop folder" in client.get("/").text
+
+    outlook_sync.connect(store, calendar=False, now=NOW)
+    said, line = status()
+    assert line == "Outlook connected: yes, classic Outlook on this computer (not synced yet)"
+    store.set_state(outlook_sync.LAST_SYNC_KEY, NOW.isoformat())
+    said, line = status()
+    when = NOW.astimezone(settings.tz).strftime("%Y-%m-%d %H:%M")
+    assert line == f"Outlook connected: yes, classic Outlook on this computer (last synced {when})"
+    assert said["outlook_connected"] is True and said["outlook_through"] == ["classic"] and said["outlook_last_sync"] == NOW.isoformat()
+    assert said["graph_configured"] is False and "last_sync" in said
+    assert ">Outlook connected" in client.get("/").text
+
+    outlook_sync.disconnect(store)
+    monkeypatch.setenv("CONTROLLER_INBOX_AZURE_CLIENT_ID", "client-id")
+    said, line = status()
+    assert line == "Outlook connected: yes, Microsoft 365 sign-in (not synced yet)" and said["outlook_through"] == ["graph"]
 
 
 def test_a_sync_that_didnt_work_shows_on_settings_until_one_does(store, settings, outlook, monkeypatch):

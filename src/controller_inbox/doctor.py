@@ -11,6 +11,7 @@ import socket
 import sqlite3
 import sys
 from dataclasses import dataclass
+from pathlib import Path
 
 from controller_inbox import app_log, version
 
@@ -24,6 +25,7 @@ class Check:
     state: str
     text: str
     todo: str = ""
+    copy: Path | None = None  # a damaged database: the copy that can be put back (backups.py)
 
 
 def listening(host: str, port: int) -> bool:
@@ -139,21 +141,35 @@ def _folders(settings) -> Check:
 
 
 def _database(settings) -> Check:
+    from controller_inbox import backups
     from controller_inbox.store import Store
 
     try:
         store = Store(settings.db_path)
-        with store.connect() as conn:
-            verdict = conn.execute("PRAGMA quick_check").fetchone()[0]
-        if verdict != "ok":
-            raise sqlite3.DatabaseError(str(verdict))
+        backups.look(settings)
         emails = store.counts()["emails"]
     except (sqlite3.Error, OSError) as exc:
+        if not backups.is_damage(exc):  # in use, out of reach, no room on the disk
+            return Check(
+                PROBLEM,
+                f"Database: {settings.db_path} can't be read ({exc})",
+                "Close any other CloseDesk window and open it again. If this stays, restart the computer, and check that "
+                "the disk isn't full and that you can change files in that folder.",
+            )
+        copy = backups.newest_good(settings)
+        if copy is None:
+            return Check(
+                PROBLEM,
+                f"Database: {settings.db_path} is damaged ({exc}), and there is no copy of it in {backups.folder(settings)}",
+                "Put back a copy of the data folder from a backup of your own (a zip from Settings → Backups, say), or move "
+                "the database file aside to start with an empty board.",
+            )
         return Check(
             PROBLEM,
-            f"Database: {settings.db_path} can't be read ({exc})",
-            "Close any other CloseDesk window and open it again. If this stays, put back a copy of the data folder "
-            "from a backup, or move the database file aside to start with an empty board.",
+            f"Database: {settings.db_path} is damaged ({exc})",
+            f"The newest copy in order is {copy.name}, from {backups.said_day(copy)}. Close CloseDesk, then double-click "
+            f"{backups.launcher()} in its folder: it asks whether to put that copy back. {backups.by_hand(settings, copy)}",
+            copy,
         )
     return Check(OK, f"Database: in order, {emails} email{'' if emails == 1 else 's'}")
 
@@ -307,7 +323,9 @@ def report(found: list[Check]) -> str:
     return "\n".join(lines)
 
 
-def main() -> int:
+def main(*, ask: bool = True) -> int:
+    """Say what was found. A damaged database that has a copy: with ``ask``, and a person at the window, whether to put
+    the copy back is asked, and what is found after that is said."""
     found = checks()
     # A Windows console writes in its own code page: a character it lacks is shown as "?" rather than stopping the
     # check with an error.
@@ -318,4 +336,30 @@ def main() -> int:
         except (ValueError, OSError):
             pass
     print(report(found))
+    copy = next((check.copy for check in found if check.copy), None)
+    if ask and copy and _someone_there() and _put_back(copy):
+        found = checks()
+        print()
+        print(report(found))
     return 1 if any(check.state == PROBLEM for check in found) else 0
+
+
+def _someone_there() -> bool:
+    """Whether there is a window a person can answer in (the scheduled run and the CloseDesk window have none)."""
+    try:
+        return bool(sys.stdin and sys.stdin.isatty() and sys.stdout.isatty())
+    except (ValueError, AttributeError):  # closed
+        return False
+
+
+def _put_back(copy: Path) -> bool:
+    from controller_inbox import backups
+
+    settings, _read = _settings()
+    if settings is None:
+        return False
+    host, port = settings.host, settings.port
+    if listening(host, port) and (closedesk_on(host, port) == "mine" or next_port(host, port)[1]):
+        print("\nCloseDesk is open: close it first, then open it again here to put the copy back.")
+        return False
+    return backups.ask(settings, copy)

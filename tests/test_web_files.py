@@ -148,7 +148,10 @@ def test_fraud_page_manages_trusted_domains_and_exports_the_log(client, store, s
     assert "Removed" in removed.text
     assert not store.trust_entries()
 
-    rows = list(csv.reader(io.StringIO(client.get("/fraud/log.csv").text)))
+    # With the mark that says it is UTF-8: without it Excel shows "—" and "é" as other characters.
+    download = client.get("/fraud/log.csv")
+    assert download.content.startswith(b"\xef\xbb\xbf") and download.headers["content-type"] == "text/csv; charset=utf-8"
+    rows = list(csv.reader(io.StringIO(download.content.decode("utf-8-sig"))))
     assert rows[0][:3] == ["at", "event", "level"]
     assert {"flagged", "trusted", "untrusted"} <= {row[1] for row in rows[1:]}
 

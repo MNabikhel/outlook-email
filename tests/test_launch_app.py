@@ -43,6 +43,9 @@ def launch(tmp_path, monkeypatch):
     monkeypatch.setattr(module, "STATE", root / ".venv" / "closedesk-setup.json")
     monkeypatch.setattr(module, "LOG", root / ".venv" / "closedesk-setup.log")
     monkeypatch.setattr(module, "runs_this_folder", lambda: True)
+    # The real one rewrites a line in the environment it runs in: here, the one running the tests.
+    module.really_point_at_this_folder = module.point_at_this_folder
+    monkeypatch.setattr(module, "point_at_this_folder", lambda: False)
     monkeypatch.setattr(module, "app_log_path", lambda: tmp_path / "logs" / "CloseDesk-app.log")
     monkeypatch.setattr(module, "NO_WINDOW", NO_WINDOW)
     monkeypatch.setattr(module, "APP_LOGS", True)  # as on Windows and macOS, where the app has no console
@@ -209,6 +212,31 @@ def test_installing_in_the_app_says_so_without_a_console(launch, monkeypatch):
     launch.write_state({"extras": {}, "python": "3.12.0"})
     assert launch.ensure_packages() == 0
     assert launch.noticed == [launch.INSTALLING], "nothing on screen for a minute would look like nothing happened"
+
+
+@pytest.mark.parametrize("app", [False, True], ids=["launcher", "shortcut"])
+def test_a_renamed_folders_set_up_is_pointed_at_it_from_the_launcher_and_the_shortcut(launch, monkeypatch, app):
+    if app:
+        monkeypatch.setenv("CLOSEDESK_APP", "1")
+        monkeypatch.setattr(launch, "NO_WINDOW", getattr(subprocess, "CREATE_NO_WINDOW", 0))  # a Python is really started
+    (launch.ROOT / "src" / "controller_inbox").mkdir(parents=True)
+    (launch.ROOT / "src" / "controller_inbox" / "__init__.py").write_text("", encoding="utf-8")
+    site = launch.VENV / "lib" / "python3.12" / "site-packages"
+    site.mkdir(parents=True)
+    pointer = site / "__editable__.controller_inbox-0.1.0.pth"
+    pointer.write_text("/where/it/was/src\n", encoding="utf-8")
+    # uv keeps one file for its cache and every environment made from it: only this folder's may change.
+    cached = launch.ROOT / "cached.pth"
+    os.link(pointer, cached)
+    monkeypatch.setattr(launch, "sysconfig", SimpleNamespace(get_path=lambda name: str(site)))
+    monkeypatch.setattr(launch, "sys", SimpleNamespace(prefix=str(launch.VENV), platform=sys.platform, executable=sys.executable))
+    monkeypatch.setattr(launch, "_console_python", lambda: sys.executable)
+    monkeypatch.setenv("PYTHONPATH", str(launch.ROOT / "src"))  # the Python asked reads this folder's line, had it one
+    assert launch.really_point_at_this_folder() is True
+    line = pointer.read_text(encoding="utf-8").strip()
+    assert not os.path.isabs(line) and (site / line).resolve() == (launch.ROOT / "src").resolve()
+    assert cached.read_text(encoding="utf-8") == "/where/it/was/src\n"
+    assert [path.name for path in site.iterdir()] == [pointer.name], "nothing half-written is left"
 
 
 def test_the_check_after_the_windows_update_installs_without_a_second_message(launch, monkeypatch):

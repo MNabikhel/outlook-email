@@ -53,6 +53,7 @@ import platform
 import re
 import shutil
 import subprocess
+import sysconfig
 import tempfile
 import threading
 import time
@@ -591,6 +592,37 @@ def runs_this_folder() -> bool:
         return False
 
 
+def point_at_this_folder() -> bool:
+    """Point the environment at this folder's code, without a download. Installed from a folder, a package is one line
+    in the environment that names the folder (setuptools' ``__editable__`` .pth file): installing it again to change
+    that line fetches setuptools each time, which fails without the internet. The line says where src is from the file
+    itself, so it stays right wherever the folder goes next (and holds no name an older Python would misread). False:
+    there is no such line, or it didn't do."""
+    try:
+        site = Path(sysconfig.get_path("purelib"))
+        src = os.path.join(*[os.pardir] * (len(site.relative_to(sys.prefix).parts) + 1), "src")
+        pointers = sorted(site.glob("__editable__.controller_inbox-*.pth"))
+        for pointer in pointers:
+            # A new file in its place: uv shares one file between its cache and the environments it makes.
+            new = pointer.with_name(pointer.name + ".new")
+            new.write_text(src + "\n", encoding="utf-8")
+            os.replace(new, pointer)
+        if not pointers:
+            return False
+        # Asked of a new Python: this one read the line when it started.
+        look = (
+            "import importlib.util, pathlib, sys; spec = importlib.util.find_spec('controller_inbox'); "
+            "raise SystemExit(not (spec and spec.origin and pathlib.Path(spec.origin).resolve().is_relative_to(pathlib.Path(sys.argv[1]).resolve())))"
+        )
+        done = subprocess.run(
+            [_console_python(), "-c", look, str(ROOT / "src")], cwd=ROOT, capture_output=True, timeout=120,
+            **{"stdin": subprocess.DEVNULL, **_quiet()},
+        )
+        return done.returncode == 0
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+
+
 def read_state() -> dict:
     try:
         state = json.loads(STATE.read_text(encoding="utf-8"))
@@ -631,6 +663,10 @@ def ensure_packages() -> int:
     wrong = [found for found in map(check_deps.problem, project["project"]["dependencies"]) if found]
     here = runs_this_folder()
     installed = False
+    moved = "This folder is new to its set-up (moved, renamed or replaced): putting that right..."
+    if not here and not wrong:
+        say(moved)
+        here = point_at_this_folder()
     if wrong or not here:
         installed = True
         if app_mode() and not _after_update:
@@ -639,12 +675,13 @@ def ensure_packages() -> int:
             notice(INSTALLING)
         if first:
             say("Installing what CloseDesk needs. This takes a minute or two.")
-        elif not here:
-            say("This folder is new to its set-up (moved, renamed or replaced): putting that right...")
-        else:
-            say("Installing what this update needs...")
+        elif wrong:
+            say("Installing what this update needs..." if here else moved)
         if not install("-e", "."):
-            if not os.environ.get("CLOSEDESK_REBUILT"):
+            # Made again only where a package is missing or too old: something in the environment may be in the way. With
+            # all it needs there, a download that failed is no reason to remove it: without the internet, nothing could
+            # take its place.
+            if wrong and not os.environ.get("CLOSEDESK_REBUILT"):
                 return REBUILD
             say()
             say(_log_tail())
@@ -652,7 +689,8 @@ def ensure_packages() -> int:
             say("CloseDesk couldn't install what it needs. The lines above say why; the whole log is in")
             say(f"  {LOG}")
             say("Most often the internet connection (or a company proxy) stopped a download: try again when it is back.")
-            say(f"If this Python ({sys.version_info[0]}.{sys.version_info[1]}) is very new, a package may not be built for it yet: Python 3.12 is the safe choice.")
+            if sys.version_info[:2] > (3, 12):
+                say(f"If this Python ({sys.version_info[0]}.{sys.version_info[1]}) is very new, a package may not be built for it yet: Python 3.12 is the safe choice.")
             return 1
     extras = project["project"].get("optional-dependencies", {})
     tried = dict(state.get("extras") or {})

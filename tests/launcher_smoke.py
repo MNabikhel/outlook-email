@@ -3,8 +3,8 @@
     python tests/launcher_smoke.py
 
 A copy of this checkout is unpacked as a download would be (into a folder with a space in its name), then:
-first start (set-up from nothing), second start (nothing to do), the folder renamed, the dashboard really
-answering, the CloseDesk shortcut made (CloseDesk.lnk on Windows, CloseDesk.app on a Mac, kept in a folder of the
+first start (set-up from nothing), second start (nothing to do), the folder renamed and opened without the internet
+(nothing is fetched, and the set-up stays), the dashboard really answering, the CloseDesk shortcut made (CloseDesk.lnk on Windows, CloseDesk.app on a Mac, kept in a folder of the
 check's, never on the computer's Desktop), the shortcut's start (launch.py --app, without its window), an update that
 keeps the mail, an update from Settings' Update button (CloseDesk stops, the launcher fetches the newer version and
 starts it again), a deleted shortcut left deleted until launch.py --shortcut, and the shortcut finding the folder again
@@ -66,6 +66,31 @@ def run(folder: Path, *args: str, env: dict | None = None) -> str:
             print("--- set-up log (end)\n" + "\n".join(log.read_text(errors="replace").splitlines()[-60:]), flush=True)
         raise SystemExit(f"FAILED: launcher {' '.join(args)} exited {done.returncode}")
     return done.stdout
+
+
+# Every download goes to a proxy that isn't there.
+NO_INTERNET = {name: "http://127.0.0.1:9" for name in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy")}
+
+
+def renamed_without_the_internet(folder: Path, work: Path) -> Path:
+    """The folder renamed, then opened with no connection: its set-up is pointed at the new place and kept. Asking for a
+    Python of its own then says the download didn't work, and leaves the set-up as it was too."""
+    moved = work / "Close Desk renamed"
+    folder.rename(moved)
+    mark = moved / ".venv" / "the-same-set-up.txt"
+    mark.write_text("", encoding="utf-8")
+    out = run(moved, "--check", env=NO_INTERNET)
+    assert "moved, renamed or replaced" in out and "Everything CloseDesk needs is in order." in out, out
+    assert "Installing" not in out and mark.exists(), "the renamed folder was set up again"
+    empty = {"UV_PYTHON_INSTALL_DIR": str(work / "no pythons"), "UV_CACHE_DIR": str(work / "no cache"),
+             "CLOSEDESK_UV_URL": "http://127.0.0.1:9/none"}
+    done = subprocess.run(
+        launcher(moved, "--get-python", "--check"), cwd=moved, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT, text=True, errors="replace", env={**os.environ, **NO_INTERNET, **empty}, timeout=600,
+    )
+    print(f"--- --get-python without the internet: exit {done.returncode}\n{done.stdout}", flush=True)
+    assert done.returncode == 1 and "Nothing was changed." in done.stdout and mark.exists(), done.stdout
+    return moved
 
 
 def while_updating(folder: Path) -> None:
@@ -1177,11 +1202,7 @@ def main() -> int:
     assert "Installing" not in out and "etting" not in out.split("ok ")[0], "the second start set something up again"
     while_updating(folder)
 
-    moved = work / "Close Desk renamed"
-    folder.rename(moved)
-    folder = moved
-    out = run(folder, "--check")
-    assert "moved, renamed or replaced" in out and "Everything CloseDesk needs is in order." in out
+    folder = renamed_without_the_internet(folder, work)
 
     port = free_port()
     process = subprocess.Popen(

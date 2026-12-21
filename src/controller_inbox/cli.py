@@ -157,17 +157,24 @@ def main(argv: list[str] | None = None) -> int:
         from controller_inbox import app_window
 
         return app_window.main(args)
+    opens = args.cmd in ("run", "serve")
     try:
-        settings = load_settings()
-        store = Store(settings.db_path)
-    except (ValueError, OSError, sqlite3.Error):
+        settings, store = _open_database(look=opens)
+    except (ValueError, OSError, sqlite3.Error) as exc:
         # A line in .env that isn't valid, a folder that can't be written, a database that can't be read: said in
-        # plain words with what to do, not as a traceback.
-        from controller_inbox import doctor
+        # plain words with what to do, not as a traceback. A damaged database can be put back from a copy there: then
+        # it opens after all. One damaged only in part opens as it is when the person leaves it so.
+        from controller_inbox import backups, doctor
 
         print("CloseDesk can't start yet:\n")
-        doctor.main()
-        return 1
+        doctor.main(ask=opens)
+        if not opens or not backups.is_damage(exc):
+            return 1
+        try:
+            settings, store = _open_database()
+        except (ValueError, OSError, sqlite3.Error):
+            return 1
+        print("\nCloseDesk opens now.\n")
     apply_saved_timezone(settings, store)
     apply_saved_mode(settings, store)
     local_llm.remember_thinking(store)
@@ -193,6 +200,10 @@ def main(argv: list[str] | None = None) -> int:
             print(exc)
             return 2
         _print_run_summary(records, payload)
+        from controller_inbox import backups
+
+        if backups.copies(settings):
+            print(f"\nCopies of the database from before are still in {backups.folder(settings)}, with the mail that was in it: delete that folder to be rid of them.")
         if args.serve:
             return _serve(settings, store, host=args.host, port=args.port)
         print("\nNext: python -m controller_inbox serve")
@@ -238,6 +249,8 @@ def main(argv: list[str] | None = None) -> int:
         now = datetime.now(settings.tz)
         try:
             as_of = datetime.strptime(args.date, "%Y-%m-%d").date() if args.date else local_today(settings.tz, now)
+            if not 1970 <= as_of.year <= 2200:  # the days around the first and last dates there are can't be counted
+                raise ValueError(args.date)
         except ValueError:
             print(f"Not a real date: {args.date}. Use YYYY-MM-DD, for example 2026-02-28.")
             return 2
@@ -287,7 +300,7 @@ def main(argv: list[str] | None = None) -> int:
         from controller_inbox.fraud import log_csv
 
         if args.csv:
-            sys.stdout.write(log_csv(store))
+            _print_csv(log_csv(store))
             return 0
         rows = store.fraud_log(limit=args.limit)
         if not rows:
@@ -325,10 +338,16 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "export":
         text = export_actions_csv(store)
         if args.output:
-            Path(args.output).write_text(text, encoding="utf-8")
+            try:
+                # As the page's download: with the mark that says it is UTF-8, for Excel, and each row's own line end kept.
+                Path(args.output).write_text(text, encoding="utf-8-sig", newline="")
+            except OSError as exc:
+                print(f"Couldn't write {args.output} ({exc.strerror or exc}). Check that its folder is there and that the "
+                      "file isn't open in Excel, then try again.")
+                return 1
             print(f"Wrote {args.output}")
         else:
-            sys.stdout.write(text)
+            _print_csv(text)
         return 0
 
     if args.cmd == "export-fixes":
@@ -344,13 +363,19 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "status":
+        from controller_inbox import outlook_sync
         from controller_inbox.local_llm import check_model
 
         counts = store.counts()
         model = check_model(settings, use_cache=False)
+        routes = outlook_sync.routes(store, settings)
+        synced = {"classic": store.get_state(outlook_sync.LAST_SYNC_KEY), "graph": store.get_state("last_sync_at")}
         info = {
             "database": str(settings.db_path),
             "drop_folder": str(settings.inbox_incoming),
+            "outlook_connected": bool(routes),
+            "outlook_through": routes,
+            "outlook_last_sync": synced["classic"],
             "graph_configured": settings.graph_configured,
             "local_model": model.to_dict(),
             "last_sync": store.get_state("last_sync_at"),
@@ -363,7 +388,12 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         print(f"Database: {info['database']}")
         print(f"Drop folder: {info['drop_folder']}")
-        print(f"Outlook connected: {settings.graph_configured}")
+        for route in routes:
+            last = parse_stamp(synced[route])
+            when = f"last synced {last.astimezone(settings.tz):%Y-%m-%d %H:%M}" if last else "not synced yet"
+            print(f"Outlook connected: yes, {OUTLOOK_ROUTES[route]} ({when})")
+        if not routes:
+            print("Outlook connected: no")
         print(model.describe())
         print(f"Last run: {info['last_run'] or 'never'}")
         for key, value in counts.items():
@@ -407,6 +437,17 @@ def make_digest(store: Store, settings: Settings, *, as_of, now: datetime) -> di
         lookback_days=settings.digest_lookback_days,
         finance=is_finance(settings, store),
     )
+
+
+def _open_database(*, look: bool = False) -> tuple[Settings, Store]:
+    """The settings and the database. ``look``: the whole of it is looked over first when the last copy found it damaged
+    (backups.py): SQLite opens a database damaged in part, and says so only once that part is read."""
+    settings = load_settings()
+    if look:
+        from controller_inbox import backups
+
+        backups.look_if_noted(settings)
+    return settings, Store(settings.db_path)
 
 
 def load_sample(store: Store, settings: Settings):
@@ -744,6 +785,10 @@ def _serve(settings: Settings, store: Store, host: str | None, port: int | None,
     # Mail stored by an older version is linked to its conversations, and its invitations put on the calendar, in the
     # background, once.
     threading.Thread(target=_link_stored_mail, args=(settings, store), name="link-mail", daemon=True).start()
+    # Today's copy of the database (Settings → Backups), beside the start.
+    from controller_inbox import backups
+
+    threading.Thread(target=backups.daily, args=(store, settings), name="daily-copy", daemon=True).start()
     if not is_loopback(settings.host):
         names = ", ".join(sorted(allowed_hosts(settings.host, settings.allowed_hosts)))
         print(
@@ -874,36 +919,50 @@ def _link_stored_mail(settings: Settings, store: Store) -> None:
         log.warning("Couldn't read the stored invitations yet", exc_info=True)
 
 
+# How Outlook can be connected (outlook_sync.routes), as the commands say it.
+OUTLOOK_ROUTES = {"classic": "classic Outlook on this computer", "graph": "Microsoft 365 sign-in"}
+
+
 def watch_tick(settings: Settings, store: Store, *, force_digest: bool = False, now: datetime | None = None) -> dict:
     """One watch cycle. Never touches the sample mailbox.
+
+    A connected classic Outlook is read as Settings → Sync inbox says: only once the user agreed, with automatic sync
+    on, and as often as chosen there (``force_digest``, a single check: now). It is only read, and never started.
 
     After the digest hour, today's digest is (re)built when there is none yet or new mail came in, even if
     another run already saved one.
     """
+    from controller_inbox import backups, outlook_sync
     from controller_inbox.folder_mail import ingest_folder
-    from controller_inbox.overnight import read_queue, run_lock
+    from controller_inbox.overnight import _sync_outlook, read_queue, run_lock
 
     records = []
+    outlook: dict = {}
     reading: dict = {"read_ids": []}
     graph_note = ""
     with run_lock(settings) as locked:
         if locked:
+            at = now or datetime.now(timezone.utc)
+            if force_digest or outlook_sync.due(store, at):
+                outlook = _sync_outlook(store, settings, None, at, None, start=False)
+                records = [email for email in map(store.get_email, outlook.get("new_ids") or []) if email]
             if settings.graph_configured:
                 try:
                     last = store.get_state("last_sync_at")
                     after = parse_stamp(last) or datetime.now(timezone.utc) - timedelta(hours=settings.lookback_hours)
-                    records = ingest_mailbox(_graph_mailbox(settings), store, settings, received_after=after)
+                    records.extend(ingest_mailbox(_graph_mailbox(settings), store, settings, received_after=after))
                 except Exception as exc:  # Outlook being down must not stop the drop folder or the digest
                     log.warning("Outlook sync failed", exc_info=True)
                     graph_note = str(exc)[:300]
             records.extend(ingest_folder(store, settings))
+            backups.daily(store, settings)
             if records or store.counts()["waiting_on_bionic"]:
                 reading = read_queue(store, settings)
     now = now or datetime.now(settings.tz)
     as_of = local_today(settings.tz, now)
     wrote = None
     if now.hour >= settings.digest_hour:
-        changed = bool(records or reading["read_ids"])
+        changed = bool(records or reading["read_ids"]) or outlook_sync.changed(outlook)
         if force_digest or changed or not store.get_digest(as_of.isoformat()):
             payload = make_digest(store, settings, as_of=as_of, now=now)
             write_digest_files(payload, settings.digest_dir, as_of.isoformat())
@@ -914,14 +973,22 @@ def watch_tick(settings: Settings, store: Store, *, force_digest: bool = False, 
         "digest": wrote,
         "busy": not locked,
         "graph_note": graph_note,
+        "outlook_note": outlook.get("note") or "",
     }
 
 
 def _watch(settings: Settings, store: Store, *, once: bool) -> int:
-    source = "Outlook and the drop folder" if settings.graph_configured else f"the drop folder {settings.inbox_incoming}"
+    from controller_inbox import outlook_sync
+
+    # A connected Outlook that Settings doesn't keep up to date by itself isn't read here either.
+    reads = [route for route in outlook_sync.routes(store, settings) if route != "classic" or outlook_sync.config(store)["auto"]]
+    names = {"classic": "classic Outlook", "graph": "Outlook (Microsoft 365)"}
+    source = " and ".join([*(names[route] for route in reads), f"the drop folder {settings.inbox_incoming}"])
     print(f"Watching {source}. Digest at {settings.digest_hour}:00 each day. Ctrl+C to stop.")
+    said = ""  # why classic Outlook couldn't be read, said once and not at every check while it is closed
 
     def tick() -> bool:
+        nonlocal said
         stamp = datetime.now(settings.tz).isoformat(timespec="seconds")
         try:
             result = watch_tick(settings, store, force_digest=once)
@@ -931,6 +998,10 @@ def _watch(settings: Settings, store: Store, *, once: bool) -> int:
                 print(f"{stamp} read {len(result['records'])} message(s); model read {result['read']}")
             if result.get("graph_note"):
                 print(f"{stamp} Outlook could not be read ({result['graph_note']}); the drop folder was still read.", flush=True)
+            note = result.get("outlook_note") or ""
+            if note and note != said:
+                print(f"{stamp} {note} The drop folder was still read.", flush=True)
+            said = note
             payload = result["digest"]
             if payload:
                 print(f"Digest {payload['date']} written: {payload['headline']}")
@@ -946,6 +1017,13 @@ def _watch(settings: Settings, store: Store, *, once: bool) -> int:
     while True:
         time.sleep(max(30, settings.poll_seconds))
         tick()
+
+
+def _print_csv(text: str) -> None:
+    """Print a CSV as it is: its rows end as a CSV's do already, and Windows would add to that (a blank row after each)."""
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(newline="")
+    sys.stdout.write(text)
 
 
 def export_actions_csv(store: Store) -> str:

@@ -94,6 +94,12 @@ def _connected(store: Store, conn=None) -> bool:
     return (store.get_state(CONSENT_KEY, conn=conn) or "") not in NO_CONSENT
 
 
+def routes(store: Store, settings: Settings) -> list[str]:
+    """How Outlook is connected, [] when it isn't: "classic" (the user agreed in Settings → Sync inbox) and "graph" (the
+    Microsoft 365 sign-in an IT team sets up). What ``status``, ``watch`` and the pages' sidebar say."""
+    return [name for name, on in (("classic", decided(store) not in NO_CONSENT), ("graph", settings.graph_configured)) if on]
+
+
 def decided(store: Store) -> str:
     """Whether the user agreed, decided once: someone who had turned the sync on, or synced, before this version
     asked had agreed to it and isn't asked again; anyone else hasn't. Recorded the first time it is asked (when

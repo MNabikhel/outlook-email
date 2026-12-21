@@ -3,11 +3,18 @@
 from __future__ import annotations
 
 from datetime import date, datetime, timezone
+from email.message import EmailMessage
 
 import re
 import threading
 
+import pytest
+from fastapi.testclient import TestClient
+
 from controller_inbox import calendar_events as cal
+from controller_inbox.folder_mail import ingest_folder
+from controller_inbox.web import create_app
+from helpers import PAGE
 
 NOW = datetime(2026, 10, 5, 12, 0, tzinfo=timezone.utc)
 
@@ -110,6 +117,12 @@ def test_the_calendar_page_s_data_and_a_meeting_with_its_mail(loaded, settings):
     invite = next(m for m in week["meetings"] if m["subject"] == "Q4 planning review")
     assert client.get(f"/api/calendar/{invite['id']}").json()["related"][0]["id"] == "demo-meeting"
     assert client.get("/api/calendar?start=2026-09-01&end=2026-12-31").status_code == 400
+    # The first and last dates there are, which nothing can be counted from: refused in words, not an error page.
+    for day in ("0001-01-01", "0001-01-02", "9999-12-31", "1969-12-31", "2201-01-01"):
+        refused = client.get(f"/api/calendar?start={day}&end={day}")
+        assert refused.status_code == 400 and "between 1970 and 2200" in refused.json()["detail"], day
+    for day in ("1970-01-01", "2200-12-31"):
+        assert client.get(f"/api/calendar?start={day}").json()["meetings"] == [], day
     assert client.get("/api/calendar/mtg-nope").status_code == 404
     today = client.get("/api/focus").json()["meetings_today"]
     assert [m["subject"] for m in today] == ["AP team standup", "Northwind invoice INV-10482 review"]
@@ -1266,3 +1279,21 @@ def test_the_sample_calendar_says_it_is_the_sample(loaded, settings):
 
     client = TestClient(create_app(settings, loaded), headers=PAGE)
     assert client.get("/api/calendar?start=2026-09-21&end=2026-09-27").json()["source"]["sample"] is True
+
+
+@pytest.mark.parametrize("day", ["00010101", "99991231"])
+def test_a_meeting_on_the_first_or_last_date_there_is_still_opens(store, settings, day):
+    """An invitation can name any date: two weeks before the first one, or after the last, there is none."""
+    settings.ensure_data_dir()
+    lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "METHOD:REQUEST", "BEGIN:VEVENT", "UID:far-away", "SUMMARY:Lease review",
+             "ORGANIZER:mailto:maya@taz.com", f"DTSTART:{day}T100000Z", f"DTEND:{day}T110000Z", "END:VEVENT", "END:VCALENDAR", ""]
+    message = EmailMessage()
+    message["Subject"], message["From"], message["Date"] = "Lease review", "Maya Chen <maya@taz.com>", "Tue, 22 Sep 2026 09:00:00 -0400"
+    message.set_content("See the invitation.")
+    message.add_attachment("\r\n".join(lines).encode(), maintype="text", subtype="calendar", filename="invite.ics")
+    (settings.inbox_incoming / "lease.eml").write_bytes(message.as_bytes())
+    [email] = ingest_folder(store, settings)
+    with store.connect() as conn:
+        [meeting] = [row["id"] for row in conn.execute("SELECT id FROM meetings")]
+    opened = TestClient(create_app(settings, store)).get(f"/api/calendar/{meeting}", headers=PAGE)
+    assert opened.status_code == 200 and [mail["id"] for mail in opened.json()["related"]] == [email.id]

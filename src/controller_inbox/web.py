@@ -33,11 +33,12 @@ from fastapi.responses import (
 )
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
 from controller_inbox import (
-    agent, appearance, bills, chats, cost_codes, documents, fraud, later, local_llm, model_choice, model_fit, model_roles, ocr, semantic, services,
-    shortcut, updates, version, vision,
+    agent, appearance, backups, bills, chats, cost_codes, documents, fraud, later, links, local_llm, model_choice, model_fit, model_roles, ocr,
+    outlook_sync, semantic, services, shortcut, updates, version, vision,
 )
 from controller_inbox.actions import local_today
 from controller_inbox.assistant import answer_stream, draft_reply
@@ -438,6 +439,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             "counts": counts,
             **services.today_fields(board_date(sample), sample=sample),
             "graph_configured": settings.graph_configured,
+            "outlook_connected": bool(outlook_sync.routes(store, settings)),
             "model": check_model(settings),
             "job": base_job,
             "inbox_incoming": str(settings.inbox_incoming),
@@ -787,19 +789,13 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     @app.get("/fraud/log.csv")
     def fraud_log_csv():
         return Response(
-            content=fraud.log_csv(store),
-            media_type="text/csv",
+            content=fraud.log_csv(store).encode("utf-8-sig"),  # with the mark that says it is UTF-8, for Excel (bills.csv)
+            media_type="text/csv; charset=utf-8",
             headers={"Content-Disposition": "attachment; filename=closedesk-fraud-log.csv"},
         )
 
     def original_path(email) -> Path | None:
-        if not email.source_path:
-            return None
-        path = Path(email.source_path).resolve()
-        root = settings.inbox_processed.resolve()
-        if not path.is_relative_to(root) or not path.is_file():
-            return None
-        return path
+        return links.filed_file(settings, email.source_path)
 
     @app.get("/inbox/{email_id}/preview", response_class=HTMLResponse)
     def email_preview(request: Request, email_id: str, next: str = "/"):
@@ -1275,6 +1271,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             wait_problem=wait_problem["said"] if request.query_params.get("notice") == "model-wait-refused" else "",
             step_back_said=step_back_said["said"] if request.query_params.get("notice") in ("step-back", "step-back-refused") else "",
             shortcut=shortcut.offer(),
+            backup=backups.describe(store, settings),
             shortcut_said=shortcut_said if request.query_params.get("notice") == "shortcut" else None,
             vision_setup=vision_setup(model),
             search=semantic.coverage(store, settings),
@@ -1491,12 +1488,25 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
 
     @app.get("/export/actions.csv")
     def export_csv():
-        text = export_actions_csv(store)
         return Response(
-            content=text,
-            media_type="text/csv",
+            content=export_actions_csv(store).encode("utf-8-sig"),  # with the mark that says it is UTF-8, for Excel (bills.csv)
+            media_type="text/csv; charset=utf-8",
             headers={"Content-Disposition": "attachment; filename=closedesk-actions.csv"},
         )
+
+    @app.get("/backup.zip")
+    def backup_zip(request: Request, file: str = ""):
+        """Settings → Backups → Back up now. ``file``: the zip the workspace had made just now (POST /api/backup), else
+        one is made here. It is removed once it was sent."""
+        if not same_origin(dict(request.scope["headers"]), request.headers.get("host", "")):
+            raise HTTPException(status_code=403, detail="Use the CloseDesk page for this.")
+        path = backups.made_zip(settings, file) if file else None
+        if path is None:
+            try:
+                path, _said = backups.make_zip(store, settings)
+            except RuntimeError as exc:  # said in Settings too: the browser shows only that the download failed
+                raise HTTPException(status_code=507, detail=str(exc)) from None
+        return FileResponse(path, media_type="application/zip", filename=path.name, background=BackgroundTask(path.unlink, missing_ok=True))
 
     @app.get("/health")
     def health():
