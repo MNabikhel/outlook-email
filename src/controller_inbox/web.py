@@ -44,7 +44,7 @@ from controller_inbox import (
     outlook_sync, semantic, services, shortcut, updates, version, vision,
 )
 from controller_inbox.assistant import answer_stream, draft_reply
-from controller_inbox.cli import DEMO_NOW, export_actions_csv, files_read_said, load_sample, make_digest
+from controller_inbox.cli import DEMO_NOW, export_actions_csv, files_read_said, load_sample
 from controller_inbox.clock import (
     AUTO,
     apply_saved_timezone,
@@ -60,7 +60,7 @@ from controller_inbox.clock import (
     zone_option,
 )
 from controller_inbox.config import PROFILES, Settings
-from controller_inbox.digest import page_to_show, write_digest_files
+from controller_inbox.digest import page_to_show
 from controller_inbox.local_llm import check_model, set_min_context, use_chat_model
 from controller_inbox.models import DOCUMENT_LABELS, FOLDER_LABELS, IMPORTANCE_LABELS, DocumentType, Importance
 from controller_inbox.profile import active_profile, set_profile
@@ -1334,10 +1334,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
 
     @app.post("/digest/rebuild")
     def digest_rebuild():
-        now = datetime.now(settings.tz)
-        as_of = board_date()
-        payload = make_digest(store, settings, as_of=as_of, now=now)
-        write_digest_files(payload, settings.digest_dir, as_of.isoformat())
+        services.write_digest(store, settings, board_date(), datetime.now(settings.tz))
         return RedirectResponse("/digest", status_code=303)
 
     # Why the last change of chat model in Setup didn't happen, shown with its notice.

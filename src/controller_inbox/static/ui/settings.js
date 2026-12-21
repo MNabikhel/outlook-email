@@ -16,7 +16,7 @@ const SHORTCUTS = [
   ["c", "Show or hide Ask CloseDesk"],
   ["u or Esc", "Back to the list"],
   ["[", "Collapse the side bar"],
-  ["g then t, i, n, r, a, k, l, f, c, b, d, s", "Go to Today, Important, Informational, Reference, All mail, Tasks, Later, Fraud, AP coding, Bills, Digest, Settings"],
+  ["g then t, i, n, r, a, k, l, m, f, c, b, d, s", "Go to Today, Important, Informational, Reference, All mail, Tasks, Later, Calendar, Fraud, AP coding, Bills, Digest, Settings"],
   ["?", "All shortcuts"],
 ];
 
