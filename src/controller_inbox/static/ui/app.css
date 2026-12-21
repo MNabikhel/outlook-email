@@ -1776,3 +1776,35 @@ dialog.update-ask progress { width: 100%; }
 .bill-week span, .bill-week small { font-size: 11.5px; color: var(--muted); font-weight: 550; }
 .bill-week b { font-size: 17px; font-weight: 650; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .bill-week.late b { color: var(--danger); }
+
+/* ---------- On paper ----------
+   The open email, digest or settings page in full; with none open, the list and its overview. On screen each scrolls
+   in its own pane, so paper would get the first screen only. In the light colours whatever the theme. */
+@media print {
+  :root:root:root {
+    color-scheme: light;
+    --bg: #ffffff; --surface: #ffffff; --surface-2: #ffffff; --surface-3: #eef0f4;
+    --border: #d5dae2; --border-strong: #9aa4b2;
+    --text: #17202c; --text-2: #3a4555; --muted: #4a5566; --faint: #4a5566;
+    --accent: #1d4688; --accent-soft: #e9f0fb; --selected: #ffffff;
+    --danger: #a8162b; --danger-soft: #ffffff; --danger-line: #a8162b;
+    --warn: #8a6400; --warn-soft: #ffffff; --warn-line: #b88100;
+    --ok: #17734a; --ok-soft: #ffffff; --ok-line: #17734a; --gold: #86672a;
+  }
+  html, body { height: auto; overflow: visible; background: #fff; }
+  .rail, .top, .chat, .toasts, .overlay, .skip,
+  .list-search, .list-search-wrap, .segs, .fchip, .item-done, .rd-bar, .keys, .btn, .icon-btn { display: none !important; }
+  .ws:not(.reading) .list-brief { display: none; } /* a narrow window's copy of the overview, which is printed too */
+  /* Paper has no filled labels (browsers leave backgrounds out), so white words on one would be gone. */
+  .tag, .chip, .pill, .pill.imp-high, .pill.imp-low, .rail-count { background: none; color: var(--text); box-shadow: inset 0 0 0 1px var(--border-strong); }
+  .tag-fraud, .tag-held, .tag-overdue, .tag-prio-critical, .pill.imp-critical { color: var(--danger); box-shadow: inset 0 0 0 1px var(--danger); }
+  .ws, .ws.reading { display: block; height: auto; overflow: visible; }
+  .ws .list-pane, .ws .reader-pane { display: block; height: auto; overflow: visible; border: 0; }
+  .ws.reading .list-pane, .ws .reader-pane:has(> .rd-empty) { display: none; }
+  .list-body, .grid-wrap, .xl-scroll, .text-file, .vision-first, .vision-reading, .md-copy { height: auto; max-height: none; overflow: visible; }
+  .page, .rd-inner { padding: 0; max-width: none; }
+  .item, .card, .file, .bill-weeks > * { break-inside: avoid; }
+  .item-main { padding-right: 0; }
+  .item-subj, .item-snip, .item-from { white-space: normal; overflow: visible; display: block; -webkit-line-clamp: none; }
+  .enter, .item.leaving { animation: none; }
+}

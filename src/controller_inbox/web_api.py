@@ -128,14 +128,27 @@ def short_when(value: str, tz, today: date) -> str:
     return f"{local.strftime('%b')} {local.day}, {local.year}"
 
 
-def due_label(due: str, today: date) -> str:
-    """``Due today``, ``Due tomorrow``, ``Due Fri Sep 25``, ``Overdue · Mon Sep 21``."""
+def written_at(value: str, tz) -> str:
+    """When a digest was written: ``Written at 21:54`` today, ``Written Dec 20 at 21:54`` before."""
+    local = _local(value, tz)
+    if local is None:
+        return ""
+    now = datetime.now(tz)
+    day = "" if local.date() == now.date() else f" {short_when(value, tz, now.date())}"
+    return f"Written{day} at {local:%H:%M}"
+
+
+def due_label(due: str, today: date, *, done: bool = False) -> str:
+    """``Due today``, ``Due tomorrow``, ``Due Fri Sep 25``, ``Overdue · Mon Sep 21``; ``Was due Mon Sep 21`` for a
+    task that is done, which nothing is late for any more."""
     if not due:
         return ""
     try:
         when = date.fromisoformat(due)
     except ValueError:
         return f"Due {due}"
+    if done:
+        return f"Was due {day_words(due, today)}"
     days = (when - today).days
     if days == 0:
         return "Due today"
@@ -569,7 +582,7 @@ def register_workspace(
                     "title": action.title,
                     "detail": action.detail,
                     "due": action.due_date or "",
-                    "due_label": due_label(action.due_date or "", today),
+                    "due_label": due_label(action.due_date or "", today, done=action.status == ActionStatus.DONE),
                     "overdue": bool(action.due_date and action.due_date < today.isoformat() and action.status == ActionStatus.OPEN),
                     "priority": action.priority.value,
                     "priority_label": IMPORTANCE_LABELS.get(action.priority, action.priority.value),
@@ -1002,7 +1015,7 @@ def register_workspace(
                     "title": action.title,
                     "detail": action.detail,
                     "due": action.due_date or "",
-                    "due_label": due_label(action.due_date or "", today),
+                    "due_label": due_label(action.due_date or "", today, done=action.status == ActionStatus.DONE),
                     "overdue": bool(action.due_date and action.due_date < today.isoformat() and action.status == ActionStatus.OPEN),
                     "priority": action.priority.value,
                     "priority_label": IMPORTANCE_LABELS.get(action.priority, action.priority.value),
@@ -1126,7 +1139,16 @@ def register_workspace(
             "newer": view["newer"],
             "older": view["older"],
             "printable": f"/digest/{current}.html" if current else "",
+            # Only today's can be written again; what was done since it was written is still on it.
+            "today": current == board_date().isoformat(),
+            "written": written_at((view["row"] or {}).get("generated_at", ""), settings.tz),
         }
+
+    @api.post("/digest/rebuild")
+    def digest_rebuild():
+        """Write today's digest again, as it is now."""
+        services.write_digest(store, settings, board_date(), datetime.now(settings.tz))
+        return {"ok": True, "counts": store.counts()}
 
     # Changes. The classic forms post to their own routes; these do the same work for the workspace.
 
@@ -1135,8 +1157,8 @@ def register_workspace(
         data = await json_body(request)
         done = bool(data.get("done", True))
         with service_errors():
-            services.mark_done(store, email_id, done)
-        return {"ok": True, "done": done, "counts": store.counts()}
+            tasks = services.mark_done(store, email_id, done)
+        return {"ok": True, "done": done, "tasks": tasks, "counts": store.counts()}
 
     @api.post("/tasks/{action_id}")
     async def task_status(request: Request, action_id: str):

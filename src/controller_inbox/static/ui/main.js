@@ -1004,11 +1004,25 @@ function showDigest(date) {
   const wanted = () => S.route.view === "digest" && S.route.date === date;
   getJSON(`/api/digest${date ? `?date=${enc(date)}` : ""}`)
     .then((data) => {
-      if (wanted()) setReader(digestView(data), key);
+      if (wanted()) setReader(digestView(data, { rebuild: rebuildDigest }), key);
     })
     .catch((error) => {
       if (wanted()) setReader(errorView(error.message), "error");
     });
+}
+
+/** Write today's digest again: what was done since it was written comes off it. */
+async function rebuildDigest(button) {
+  if (button.disabled) return;
+  button.disabled = true;
+  try {
+    await postJSON("/api/digest/rebuild");
+    toast("Today's digest is written again.");
+    if (S.route.view === "digest") showDigest(S.route.date);
+  } catch (error) {
+    button.disabled = false;
+    toast(error.message, { tone: "error" });
+  }
 }
 
 const settings = createSettings({
@@ -1237,7 +1251,7 @@ function leave(item, { stay = false } = {}) {
   };
 }
 
-async function optimistic({ apply, revert, request, undo, message, item }) {
+async function optimistic({ apply, revert, request, undo, message, item, changed = null }) {
   apply();
   let result;
   // A second click or key while the first is on its way does nothing (doneItem).
@@ -1252,13 +1266,15 @@ async function optimistic({ apply, revert, request, undo, message, item }) {
     if (item) item.busy = false;
   }
   afterChange(result && result.counts);
-  toast(message, {
+  if (changed) changed();
+  toast(typeof message === "function" ? message(result) : message, {
     action: "Undo",
     ms: 6500,
     onAction: async () => {
       revert();
       try {
         afterChange((await undo()).counts);
+        if (changed) changed();
       } catch (error) {
         apply();
         toast(error.message, { tone: "error" });
@@ -1266,6 +1282,9 @@ async function optimistic({ apply, revert, request, undo, message, item }) {
     },
   });
 }
+
+/** What marking an email done did: its open tasks are done with it. */
+const doneSaid = (result) => (result && result.tasks ? `Marked done, with its ${result.tasks === 1 ? "open task" : `${result.tasks} open tasks`}.` : "Marked done.");
 
 function setEmailDone(id, done, item = null) {
   const spec = S.list ? S.list.spec : null;
@@ -1300,7 +1319,9 @@ function setEmailDone(id, done, item = null) {
     },
     request: () => postJSON(`/api/mail/${enc(id)}/done`, { done }),
     undo: () => postJSON(`/api/mail/${enc(id)}/done`, { done: !done }),
-    message: done ? "Marked done." : "Back in its list.",
+    message: (result) => (done ? doneSaid(result) : "Back in its list."),
+    // Its open tasks were done with it, or are open again: the open email shows them.
+    changed: () => S.email && S.email.id === id && refreshEmail(),
   });
 }
 
@@ -1389,7 +1410,7 @@ function setBillDone(id, done = true) {
     (result) => {
       afterChange(result.counts);
       setTimeout(() => currentKey() === "bills" && ensureList("bills", { force: true }), 200);
-      if (done) toast("Marked done.", { action: "Undo", ms: 6500, onAction: () => setBillDone(id, false) });
+      if (done) toast(doneSaid(result), { action: "Undo", ms: 6500, onAction: () => setBillDone(id, false) });
     },
     (error) => {
       ensureList("bills", { force: true });

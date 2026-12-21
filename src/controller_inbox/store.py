@@ -2078,20 +2078,51 @@ class Store:
                     (email_id, at, question[:300], text[:1000]),
                 )
 
-    def set_done(self, email_id: str, done: bool) -> None:
-        """Done: handled, so it leaves its folder's list (it stays in All mail and search)."""
+    def set_done(self, email_id: str, done: bool) -> int:
+        """Done: handled, so it leaves its folder's list (it stays in All mail and search), and its open tasks are done
+        with it, or Today and Tasks would go on calling them overdue. A call to make about a payment stays open: marking
+        an email done doesn't verify it. Not done after all: the tasks closed with it are open again, and no others.
+        How many tasks that was."""
         stamp = datetime.now(timezone.utc).isoformat(timespec="seconds") if done else ""
         with self.connect() as conn:
-            conn.execute("UPDATE emails SET done_at = ? WHERE id = ?", (stamp, email_id))
-            if done:  # handled: nothing to bring back, and its tasks are as any other done email's
+            if done:  # handled: nothing to bring back either
                 self._not_later(conn, [email_id], back="")
+                tasks = [row["id"] for row in conn.execute(
+                    f"SELECT id FROM action_items WHERE email_id = ? AND status = 'open' AND COALESCE(source, '') NOT IN {_PHONE_CHECKS}",
+                    (email_id,),
+                )]
+                conn.executemany("UPDATE action_items SET status = 'done' WHERE id = ?", [(task,) for task in tasks])
+                # Marked done twice (a second window): what the first closed is still what an undo opens.
+                tasks = list(dict.fromkeys(self._closed_with(conn, email_id) + tasks))
+                conn.execute("UPDATE emails SET done_at = ?, done_tasks = ? WHERE id = ?", (stamp, json.dumps(tasks), email_id))
+                return len(tasks)
+            return self._not_done(conn, email_id)
+
+    @staticmethod
+    def _closed_with(conn: sqlite3.Connection, email_id: str) -> list[str]:
+        """The tasks that were done with their email, not ticked one by one."""
+        row = conn.execute("SELECT done_tasks FROM emails WHERE id = ?", (email_id,)).fetchone()
+        try:
+            return [str(task) for task in json.loads((row and row["done_tasks"]) or "[]")]
+        except ValueError:
+            return []
+
+    def _not_done(self, conn: sqlite3.Connection, email_id: str) -> int:
+        opened = 0
+        for task in self._closed_with(conn, email_id):
+            opened += conn.execute(
+                "UPDATE action_items SET status = 'open' WHERE id = ? AND email_id = ? AND status = 'done'", (task, email_id)
+            ).rowcount
+        conn.execute("UPDATE emails SET done_at = '', done_tasks = '' WHERE id = ?", (email_id,))
+        return opened
 
     def set_later(self, email_id: str, until: str, *, back: str = "") -> None:
         """Put the email away until the day ``until`` (later.py), or bring it back ("", with the day it came back).
         Put away, it isn't done any more: it comes back to be dealt with."""
         with self.connect() as conn:
             if until:
-                conn.execute("UPDATE emails SET later_until = ?, later_back = '', done_at = '' WHERE id = ?", (until, email_id))
+                self._not_done(conn, email_id)
+                conn.execute("UPDATE emails SET later_until = ?, later_back = '' WHERE id = ?", (until, email_id))
                 conn.execute("UPDATE action_items SET status = 'snoozed' WHERE email_id = ? AND status = 'open'", (email_id,))
             else:
                 self._not_later(conn, [email_id], back=back)
@@ -2876,6 +2907,8 @@ QUICK_FILTERS = {
 
 # Mail still to deal with: not marked done, and not put away until later (later.py).
 _TO_DO_SQL = "COALESCE(done_at, '') = '' AND COALESCE(later_until, '') = ''"
+# The tasks that ask for a phone call before a payment (actions.py): done only when the user ticks them.
+_PHONE_CHECKS = "('fraud_rule', 'caution_rule')"
 
 
 def _held_sql(alias: str) -> str:
@@ -3235,6 +3268,8 @@ def _migrate(conn: sqlite3.Connection) -> None:
             conn.execute("INSERT OR IGNORE INTO sync_state(key, value) VALUES ('profile', 'finance')")
     if "done_at" not in cols:
         _add_column(conn, "ALTER TABLE emails ADD COLUMN done_at TEXT DEFAULT ''")
+    if "done_tasks" not in cols:  # the tasks closed when the email was marked done, for its undo
+        _add_column(conn, "ALTER TABLE emails ADD COLUMN done_tasks TEXT DEFAULT ''")
     for name in ("later_until", "later_back"):  # put away until a day (later.py), and the day it came back
         if name not in cols:
             _add_column(conn, f"ALTER TABLE emails ADD COLUMN {name} TEXT DEFAULT ''")

@@ -473,6 +473,16 @@ def calendar_source(store: Store, settings: Settings, today: str = "", question:
     return _calendar_record(body, meetings)
 
 
+def _calendar_empty(store: Store) -> str:
+    """The answer to a question about a calendar with no meetings in the weeks around today."""
+    from controller_inbox import outlook_sync
+
+    if outlook_sync.calendar_on(store):
+        return "There are no meetings in your calendar in the weeks around today."
+    return ("There are no meetings in CloseDesk's calendar. It has only the invitations in your mail until you turn on "
+            "your Outlook calendar, in Settings → Sync inbox.")
+
+
 def _meetings_between(store: Store, start: str, end: str) -> list[dict]:
     """The calendar's meetings, Outlook's only while it is connected with the calendar on (outlook_sync.calendar_on)."""
     from controller_inbox import outlook_sync
@@ -582,11 +592,14 @@ _HELP = re.compile(
 # The words a help question asks with, left out with what it names: "how do I set up LM Studio?" searches nothing.
 _HOW = re.compile(r"\b(how (?:do|can|should) (?:i|we)|how to|set ?up|setting up|start|run|use|get|work|works)\b", re.I)
 
+# "Which bills are due next week?": the invoices to pay, as Bills to pay lists them.
+_BILLS_ASKED = re.compile(r"\b(?:invoices?|bills?)\b", re.I)
+
 _INTENTS = [
     (re.compile(r"\b(repl(?:y|ies)|respond|answer|get back)\b", re.I), [DocumentType.REPLY_NEEDED]),
     (re.compile(r"\b(approv\w*|sign[- ]?off)\b", re.I), [DocumentType.APPROVAL_REQUEST, DocumentType.EXPENSE_REPORT]),
     (re.compile(r"\b(meetings?|invite\w*|calendar)\b", re.I), [DocumentType.MEETING]),
-    (re.compile(r"\binvoices?\b", re.I), [DocumentType.AP_INVOICE]),
+    (_BILLS_ASKED, [DocumentType.AP_INVOICE]),
     (
         re.compile(r"\b(fraud|scam|phish\w*|suspicious|bank details?|wire change)\b", re.I),
         [DocumentType.PAYMENT_INSTRUCTION_CHANGE],
@@ -1158,6 +1171,8 @@ def due_window(question: str, today: str) -> tuple[date, date, str] | None:
 
 
 MAX_DUE = 12  # emails a "what's due next week?" answer lists
+# What is left of "do we have any bills we must pay that are due this week?" says nothing about which.
+_ONLY_PAYING = {"pay", "paid", "payable", "payment", "payments", "vendor", "vendors", "owe", "owed", "outstanding", "open", "unpaid", "many", "total"}
 
 
 def _due_dates(email: EmailRecord) -> list[date]:
@@ -1181,6 +1196,49 @@ def due_mail(store: Store, window: tuple[date, date, str]) -> list[EmailRecord]:
         if email is not None and (days := [day for day in _due_dates(email) if first <= day <= last]):
             dated.append((days[0], email.received_at or "", email))
     return [email for _day, _received, email in sorted(dated, key=lambda item: item[:2])][:MAX_DUE]
+
+
+def _bills_due(question: str, today: str) -> tuple[date, date, str] | None:
+    """The period of a question about every bill due in it ("what bills are due this week?"), not one that names a
+    vendor or a number: those are searched."""
+    window = due_window(question, today)
+    if window is None or not _BILLS_ASKED.search(question):
+        return None
+    rest = _TODAY.sub(" ", _BILLS_ASKED.sub(" ", _DUE_WHEN.sub(" ", question)))
+    return None if set(keywords(rest)) - _ONLY_PAYING else window
+
+
+def _bills_in(store: Store, settings: Settings, window: tuple[date, date, str], today: str) -> list[dict[str, Any]]:
+    """The bills due in ``window``, soonest first, as Bills to pay lists them (bills.py): the two always agree."""
+    from controller_inbox import bills
+
+    first, last = (day.isoformat() for day in window[:2])
+    rows = [bill for group in bills.board(store, settings, date.fromisoformat(today))["groups"] for bill in group["bills"]]
+    return sorted((bill for bill in rows if bill["due"] and first <= bill["due"] <= last), key=lambda bill: bill["due"])
+
+
+def _bills_answer(note: str, bills: list[dict[str, Any]], said: str, numbers: dict) -> str:
+    """The bills due in a period, with no model: what Bills to pay shows for each, soonest first."""
+    if not bills:
+        return f"{note} No bill is {said}."
+    lines = [f"{note} {'This bill is' if len(bills) == 1 else f'These {len(bills)} bills are'} {said}:"]
+    for bill in bills[:MAX_DUE]:
+        what = " ".join(part for part in (bill["invoice"], bill["amount_label"]) if part)
+        why = "; ".join(part for part in (bill["due_note"], bill["note"], bills_warned(bill)) if part)
+        ref = f" [{numbers[bill['id']]}]" if bill["id"] in numbers else ""
+        lines.append(f"- {day_words(bill['due'], date.fromisoformat(bill['due']))} · **{bill['vendor']}**"
+                     + (f" · {what}" if what else "") + (f" ({why})" if why else "") + ref)
+    if len(bills) > MAX_DUE:
+        lines.append(f"The first {MAX_DUE} are listed: Bills to pay, in the left menu, has them all.")
+    else:
+        lines.append("Bills to pay, in the left menu, adds them up.")
+    return "\n".join(lines)
+
+
+def bills_warned(bill: dict[str, Any]) -> str:
+    from controller_inbox import bills
+
+    return bills.WARNED if bill["warned"] else ""
 
 
 def _due_answer(note: str, sources: list[EmailRecord], window: tuple[date, date, str], numbers: dict, current_id: str | None) -> str:
@@ -1230,14 +1288,18 @@ def offline_answer(
     conversation: list[str] | None = None,
     unlinked: bool = False,
     due: tuple[date, date, str] | None = None,
+    bills: list[dict[str, Any]] | None = None,
+    calendar_empty: str = "",
 ) -> str:
     """The answer with no model: the emails, lines and file passages that match, as a list.
 
     ``tz``: the app's time zone, for when each email came and when a meeting is. ``thread``: the open email's
     conversation, oldest first, for a question about how it came about. ``conversation``: the ids of the emails of
     its conversation among ``sources``, for a question their words answer. ``unlinked``: the open email has no mail
-    linked to it. ``due``: the period (``due_window``) a question asks what falls due in, whose mail ``sources`` is. ``meeting``: the meeting asked about (as ``calendar_events.shown`` gives it), whose mail
-    ``sources`` are."""
+    linked to it. ``due``: the period (``due_window``) a question asks what falls due in, whose mail ``sources`` is. ``meeting``: the meeting
+    asked about (as ``calendar_events.shown`` gives it), whose mail ``sources`` are. ``bills``: the bills due
+    in ``due``, for a question about those. ``calendar_empty``: what to say to a question for a calendar with no
+    meetings."""
     found = found or set()
     current = next((email for email in sources if email.id == current_id), None)
     numbers = {email.id: index for index, email in enumerate(sources, start=1)}
@@ -1249,6 +1311,8 @@ def offline_answer(
     calendar = next((email for email in sources if email.source == "calendar"), None)
     if calendar is not None:
         return f"{note} " + _meetings_for(question, calendar.body_text, today, f" [{numbers[calendar.id]}]")
+    if bills is not None and due is not None:
+        return _bills_answer(note, bills, due[2], numbers)
     if due is not None:
         return _due_answer(note, sources, due, numbers, current_id)
     if current is not None and not found and not about_today:
@@ -1299,6 +1363,10 @@ def offline_answer(
             "Hi! I can find mail and walk you through today. Try *what's urgent today*, a person's name, "
             "or an invoice number." + ("" if model_failed else " Start LM Studio's server and I'll write full answers.")
         )
+    if calendar_empty and not found:
+        return calendar_empty
+    if about_today and not focus and not found:
+        return f"{note} Nothing needs you right now."
     if about_today and focus and not found:
         lines = [f"{note} Your focus list:"]
         for row in focus[:6]:
@@ -1515,13 +1583,23 @@ def answer_stream(
         found = {email.id for email in sources}
     else:
         sources, about_today, found = pick_sources(store, question, email_id=email_id, focus=focus, settings=settings, report=searched)
-        if about_today and not found and (window := due_window(question, today)) is not None:
-            # "What is due next week?", "anything overdue?": every email that falls due then, not the focus list's top.
+        bills_due = _bills_due(question, today) if about_today else None
+        if about_today and (bills_due or not found) and (window := bills_due or due_window(question, today)) is not None:
+            # "What is due next week?", "anything overdue?", "which bills are due this month?": every email that falls
+            # due then, not the focus list's top nor the first few invoices.
             current_first = sources[:1] if email_id and sources and sources[0].id == email_id else []
-            due = [email for email in due_mail(store, window) if email not in current_first]
+            if bills_due:
+                searched["bills"] = _bills_in(store, settings, window, today)
+                wanted = list(dict.fromkeys(bill["id"] for bill in searched["bills"][:MAX_DUE]))
+                by_id = store.get_emails(wanted)
+                due = [by_id[one] for one in wanted if one in by_id and by_id[one] not in current_first]
+            else:
+                due = [email for email in due_mail(store, window) if email not in current_first]
             sources, found = current_first + due, {email.id for email in due}
             searched["due"] = window
-    if meeting is None and _about_calendar(question, email_id) and (calendar := calendar_source(store, settings, today, question)) is not None:
+    for_calendar = meeting is None and _about_calendar(question, email_id)
+    calendar = calendar_source(store, settings, today, question) if for_calendar else None
+    if calendar is not None:
         # "What meetings do I have tomorrow?": the calendar answers it, beside the mail it may name.
         current_first = sources[:1] if email_id and sources and sources[0].id == email_id else []
         sources = current_first + [calendar] + [email for email in sources if email not in current_first][: MAX_SOURCES - 1]
@@ -1574,6 +1652,7 @@ def answer_stream(
         "about_today": about_today, "focus": focus, "found": found, "current_id": email_id, "today": today, "tz": settings.tz,
         "thread": searched.get("thread"), "meeting": _shown(meeting, settings) if meeting is not None else None, "held": searched.get("held", 0),
         "conversation": searched.get("conversation"), "unlinked": searched.get("unlinked", False), "due": searched.get("due"),
+        "bills": searched.get("bills"), "calendar_empty": _calendar_empty(store) if for_calendar and calendar is None else "",
     }
     if not use_model:
         yield {"type": "delta", "text": offline_answer(question, sources, **lookup)}
@@ -1590,6 +1669,11 @@ def answer_stream(
         # Held mail is no source, so the model is told only that it is there.
         past = "\n\n".join(part for part in (_held_line(held, "about this meeting" if meeting is not None else "of this conversation")
                                                   + " Tell the user, and to verify by phone before acting on it.", past) if part)
+    if (bills_due := searched.get("bills")) is not None:
+        # The same rows as Bills to pay, so that the model neither misses one nor works a due day out for itself.
+        past = "\n\n".join(part for part in (_bills_answer("CloseDesk's Bills to pay page:", bills_due, searched["due"][2], numbers), past) if part)
+    if lookup["calendar_empty"]:
+        past = "\n\n".join(part for part in (lookup["calendar_empty"], past) if part)
     ws = agent.Workspace(store, settings, list(shown), question=question, current_id=email_id, past=past)
     focus = rows_as_model_reads(store, focus)
     # How long the model answering may take, worked out for it or set by the user (model_fit): every call waits that.

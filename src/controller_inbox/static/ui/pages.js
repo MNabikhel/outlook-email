@@ -331,7 +331,7 @@ export function billsView(data, { clearOld, show }) {
 
 /* ---------- Digest ---------- */
 
-export function digestView(data) {
+export function digestView(data, { rebuild } = {}) {
   const p = data.payload;
   // The latest days are listed here; the classic page has every day with its numbers.
   const history = data.history || [];
@@ -383,6 +383,14 @@ export function digestView(data) {
       h("p", { class: "kicker" }, `Daily digest · ${p.date_long || p.date}`),
       h("h1", { class: "page-title" }, p.headline || `Digest for ${p.date}`),
       p.window ? h("p", { class: "lede" }, `Covers mail since ${p.window.since_label}; open tasks carry over until you mark them done.`) : null,
+      data.today && data.written
+        ? h(
+            "p",
+            { class: "muted small written" },
+            `${data.written}. What you have done since is still on it. `,
+            rebuild ? h("button", { type: "button", class: "btn btn-sm", onclick: (event) => rebuild(event.currentTarget) }, "Rebuild today's digest") : null
+          )
+        : null,
       p.critical_alerts && p.critical_alerts.length ? h("section", { class: "card card-danger" }, h("h2", { class: "rd-h" }, icon("alert", 14), " Do not process — verify by phone"), list(p.critical_alerts, "")) : null,
       p.focus
         ? card(
