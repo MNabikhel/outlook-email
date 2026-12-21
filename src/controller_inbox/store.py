@@ -4,6 +4,7 @@ import hashlib
 import json
 import re
 import sqlite3
+import unicodedata
 import uuid
 from types import SimpleNamespace
 from contextlib import contextmanager
@@ -1193,11 +1194,12 @@ class Store:
             # Flags are a JSON list of strings; match the quoted string so "fraud" doesn't match "fraud_risk".
             clauses.append(f"flags {_LIKE}")
             params.append(_json_contains(flag))
-        for word in (q or "").split()[:8]:
-            spellings = amount_spellings(_fold(word)[:_TERM_CHARS])
+        for word in search_words(q or "")[:8]:
+            spellings = amount_spellings(word)
             clauses.append(f"({' OR '.join([_MATCH_ANY] * len(spellings))})")
             for spelling in spellings:
-                params.extend([_contains(spelling)] * _MATCH_ANY.count("?"))
+                # A phrase in quotation marks may be broken over two lines in the email.
+                params.extend([_contains(spelling).replace(" ", "_")] * _MATCH_ANY.count("?"))
         return clauses, params
 
     def quick_counts(self, **filters: Any) -> dict[str, int]:
@@ -1591,8 +1593,8 @@ class Store:
         elif status:
             clauses.append("c.status = ?")
             params.append(status)
-        for word in (q or "").split()[:8]:
-            like = _contains(_fold(word)[:_TERM_CHARS])
+        for word in search_words(q or "")[:8]:
+            like = _contains(word).replace(" ", "_")
             clauses.append(
                 f"(fold(c.codes) {_LIKE} OR fold(e.subject) {_LIKE} OR fold(e.sender_name) {_LIKE}"
                 f" OR fold(e.sender_email) {_LIKE} OR fold(e.extracted) {_LIKE})"
@@ -3170,9 +3172,37 @@ _MATCH_ANY = (
 )
 
 
+# Letters whose mark isn't a separate accent, and the quotation marks and dashes Outlook types by itself.
+_TYPED_AS = str.maketrans({"ł": "l", "ø": "o", "đ": "d", "ħ": "h", "ı": "i", "æ": "ae", "œ": "oe", "ß": "ss",
+                           "’": "'", "‘": "'", "ʼ": "'", "“": '"', "”": '"', "–": "-", "—": "-", "‑": "-", "⁄": "/"})
+_NOT_ASCII = re.compile(r"[^\x00-\x7f]")
+
+
+@lru_cache(maxsize=4096)
+def _plain_letter(letter: str) -> str:
+    parts = unicodedata.normalize("NFKD", letter).lower()
+    return "".join(c for c in parts if not unicodedata.combining(c)).translate(_TYPED_AS)
+
+
 def _fold(text: str | None) -> str | None:
-    """Case-folded text for search, so "MÜLLER" finds "Müller" (SQLite folds only A-Z). Registered as fold()."""
-    return text.casefold() if isinstance(text, str) else text
+    """Text as search compares it: without capitals, accents or curly quotes, so "muller" finds "MÜLLER" and "O'Brien"
+    finds "O’Brien" (SQLite folds only A-Z). Registered as fold()."""
+    if not isinstance(text, str):
+        return text
+    text = text.lower().replace("\r\n", "\n")
+    if text.isascii():
+        return text
+    return _NOT_ASCII.sub(lambda m: _plain_letter(m[0]), text)
+
+
+def search_words(typed: str) -> list[str]:
+    """What a search box asks for: each word, and a phrase in quotation marks as one ("change order"). As ``_fold``
+    writes them, each at most ``_TERM_CHARS`` long; static/ui/lists.js reads the filter boxes the same way."""
+    found = []
+    for phrase, word in re.findall(r'"([^"]+)"|([^\s"]+)', _fold(typed) or ""):
+        if term := " ".join(phrase.split()) or word:
+            found.append(term[:_TERM_CHARS])
+    return found
 
 
 _AMOUNT_TYPED = re.compile(r"[$€£]?([1-9]\d{0,2}(?:,\d{3})+|[1-9]\d{3,11})(\.\d{1,2})?")

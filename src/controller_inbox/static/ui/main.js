@@ -4,7 +4,7 @@
 
 import { $, h, icon, replace, toast, plural, isTyping, keepTabIn, reducedMotion, skeletonList, skeletonReader } from "./dom.js";
 import { getJSON, inSentence, postJSON } from "./api.js";
-import { hasWords, listSpec, loadList, needsReview, pageOf, rowEl } from "./lists.js";
+import { hasWords, listSpec, loadList, needsReview, pageOf, rowEl, rowId, typedWords } from "./lists.js";
 import { emailView, fileView, errorView, closeTip, showPosition } from "./reader.js";
 import { todayView, todayBrief, getStarted, fraudView, codingView, billsView, billWeeks, digestView, emptyReader } from "./pages.js";
 import { createSettings } from "./settings.js";
@@ -33,6 +33,11 @@ const S = {
   filter: "all",
   query: "",
   sel: null, // selected row key
+  rows: 300, // how many of the list's rows are drawn (ROWS_DRAWN)
+  top: 0, // where a list gone back to was scrolled, until its rows are here
+  places: new Map(), // list key -> where it was left, for the browser's Back
+  readAt: new Map(), // email id -> how far down it was read, for the browser's Back
+  back: false, // the browser's Back or Forward is being followed
   email: null, // the open email's JSON
   shown: "", // what the reading pane shows, so a repeat visit doesn't redraw it
   listToken: 0,
@@ -95,7 +100,11 @@ function navigate(url, { replace: swap = false } = {}) {
 
 const openedFrom = () => (history.state && typeof history.state.from === "string" ? history.state.from : "");
 
-window.addEventListener("popstate", () => sync());
+window.addEventListener("popstate", () => {
+  S.back = true; // the list gone back to is shown where it was left (ensureList)
+  sync();
+  S.back = false;
+});
 
 /* ---------- The side bar ---------- */
 
@@ -359,7 +368,7 @@ async function toggleColors() {
 function visible() {
   if (!S.list || !S.list.items) return [];
   const filter = S.list.spec.filters.find((f) => f.id === S.filter);
-  const words = S.query.toLowerCase().split(/\s+/).filter(Boolean);
+  const words = typedWords(S.query);
   return S.list.items.filter((item) => (!filter || !filter.test || filter.test(item.data)) && hasWords(item.text, words));
 }
 
@@ -484,6 +493,27 @@ function refreshHeader() {
   if (said) $(".list-title", old).after(said);
 }
 
+// A list sent whole (Tasks, Bills) can have thousands of rows: this many are drawn, and as many again when asked for or
+// reached with the keys. Mail comes a page at a time already.
+const ROWS_DRAWN = 300;
+
+function drawMore() {
+  S.rows += ROWS_DRAWN;
+  renderItems();
+}
+
+// Paper gets them all.
+window.addEventListener("beforeprint", () => {
+  if (!S.list || !S.list.items || S.list.items.length <= S.rows) return;
+  const rows = S.rows;
+  S.rows = Infinity;
+  renderItems();
+  window.addEventListener("afterprint", () => {
+    S.rows = rows;
+    renderItems();
+  }, { once: true });
+});
+
 function renderItems() {
   const body = $(".list-body", listPane);
   if (!body) return;
@@ -551,10 +581,13 @@ function renderItems() {
     return;
   }
   const openId = S.email && S.route && S.route.emailId ? S.email.id : null;
+  const at = shown.findIndex((item) => item.key === S.sel);
+  if (at >= S.rows) S.rows = at + ROWS_DRAWN; // the chosen row is always drawn
+  const undrawn = shown.length - S.rows;
   const ul = h(
     "ul",
     { class: "items", role: "listbox", "aria-label": spec.title(S.list.data), tabindex: "0" },
-    shown.map((item) => rowEl(item, spec, { selected: item.key === S.sel, open: item.emailId === openId && (item.kind !== "task" || item.key === S.sel || !S.sel), onDone: doneItem }))
+    shown.slice(0, S.rows).map((item) => rowEl(item, spec, { selected: item.key === S.sel, open: item.emailId === openId && (item.kind !== "task" || item.key === S.sel || !S.sel), onDone: doneItem }))
   );
   ul.addEventListener("focus", () => {
     if (!S.sel && shown.length) {
@@ -564,8 +597,13 @@ function renderItems() {
   });
   const hadFocus = body.contains(document.activeElement);
   const scrolled = body.scrollTop;
-  replace(body, top, ul, more);
-  body.scrollTop = scrolled;
+  const rest = undrawn > 0
+    ? h("div", { class: "list-more" }, `Showing ${S.rows} of ${shown.length} · `, h("button", { type: "button", class: "btn btn-sm", onclick: drawMore }, "Show more"))
+    : more;
+  replace(body, top, ul, rest);
+  // A list gone back to is where it was left, once its rows are here.
+  body.scrollTop = S.top || scrolled;
+  S.top = 0;
   if (hadFocus) ul.focus({ preventScroll: true });
   updateSelection(false);
   drawPosition();
@@ -581,23 +619,34 @@ function updateSelection(scroll = true) {
   const ul = $(".items", listPane);
   if (!ul) return;
   const openId = S.email && S.route && S.route.emailId ? S.email.id : null;
-  let active = "";
-  for (const li of ul.children) {
-    const item = S.list.items.find((x) => x.key === li.dataset.key);
-    const sel = li.dataset.key === S.sel;
-    li.classList.toggle("is-sel", sel);
-    li.setAttribute("aria-selected", String(sel));
-    li.id = `row-${li.dataset.key}`.replace(/[^\w-]/g, "_");
-    if (sel) active = li.id;
-    li.classList.toggle("is-open", Boolean(item && openId && item.emailId === openId));
-    if (sel && scroll) li.scrollIntoView({ block: "nearest", behavior: reducedMotion() ? "auto" : "smooth" });
-  }
-  if (active) ul.setAttribute("aria-activedescendant", active);
+  // Only the rows that change are touched: a list of thousands stays quick under the keys.
+  const chosen = S.sel ? ul.querySelector(`#${CSS.escape(rowId(S.sel))}`) : null;
+  const choose = (li, on) => {
+    li.classList.toggle("is-sel", on);
+    li.setAttribute("aria-selected", String(on));
+    const button = $(".item-done", li);
+    if (button) button.tabIndex = on ? 0 : -1;
+  };
+  for (const li of ul.querySelectorAll(".is-sel")) if (li !== chosen) choose(li, false);
+  if (chosen) choose(chosen, true);
+  const open = new Set(openId ? S.list.items.filter((item) => item.emailId === openId).map((item) => rowId(item.key)) : []);
+  for (const li of ul.querySelectorAll(".is-open")) if (!open.delete(li.id)) li.classList.remove("is-open");
+  for (const id of open) ul.querySelector(`#${CSS.escape(id)}`)?.classList.add("is-open");
+  if (!chosen) return ul.removeAttribute("aria-activedescendant");
+  ul.setAttribute("aria-activedescendant", chosen.id);
+  // At once, not gliding: a key held down would start the glide again each time, and the list never got anywhere.
+  if (scroll) chosen.scrollIntoView({ block: "nearest" });
 }
 
 function focusList() {
   const ul = $(".items", listPane);
   if (ul) ul.focus({ preventScroll: true });
+}
+
+/** Where the list being left stands. */
+function keepPlace() {
+  const body = $(".list-body", listPane);
+  if (S.list && S.list.items && body) S.places.set(S.list.spec.key, { sel: S.sel, filter: S.filter, query: S.query, rows: S.rows, top: body.scrollTop });
 }
 
 async function ensureList(key, { force = false, quiet = false } = {}) {
@@ -609,9 +658,14 @@ async function ensureList(key, { force = false, quiet = false } = {}) {
   }
   const token = ++S.listToken;
   if (!same) {
-    S.filter = "all";
-    S.query = "";
-    S.sel = null;
+    keepPlace();
+    // Back (the browser's) shows the list as it was left: its filter, its row and how far down it was.
+    const place = S.back ? S.places.get(spec.key) : null;
+    S.filter = place ? place.filter : "all";
+    S.query = place ? place.query : "";
+    S.sel = place ? place.sel : null;
+    S.rows = Math.max(ROWS_DRAWN, place ? place.rows : 0);
+    S.top = place ? place.top : 0;
     const cached = S.cache.get(spec.key);
     S.list = cached ? { spec, ...cached } : { spec, data: null, items: null };
     renderList();
@@ -646,6 +700,7 @@ async function ensureList(key, { force = false, quiet = false } = {}) {
 }
 
 function loadMore(spec) {
+  S.rows = Infinity; // asked for a page at a time, and all of it drawn
   S.want.set(spec.key, S.list.items.length + pageOf(spec));
   for (const button of listPane.querySelectorAll(".list-more button")) button.disabled = true;
   return ensureList(spec.key, { force: true, quiet: true });
@@ -657,10 +712,18 @@ const navId = () => (S.route && !S.route.list && ["digest", "settings", "calenda
 
 let stepTimer = 0;
 
+/** At the last of the rows sent so far, the keys ask for the next page, as Load more does. */
+function moreBelow() {
+  const button = $(".list-more button", listPane);
+  if (button && !button.disabled) button.click();
+}
+
 function move(dir) {
   const shown = visible();
   if (!shown.length) return;
   let i = shown.findIndex((item) => item.key === S.sel);
+  if (dir > 0 && i === shown.length - 1) moreBelow();
+  if (dir > 0 && i + 1 === S.rows && i + 1 < shown.length) drawMore();
   if (i < 0 && S.email) i = shown.findIndex((item) => item.emailId === S.email.id);
   i = i < 0 ? (dir > 0 ? 0 : shown.length - 1) : Math.max(0, Math.min(shown.length - 1, i + dir));
   S.sel = shown[i].key;
@@ -891,7 +954,7 @@ function drawEmail({ keepScroll = false } = {}) {
   if (cursor) again.setSelectionRange(...cursor);
 }
 
-async function showEmail(id, file, tab) {
+async function showEmail(id, file, tab, back = false) {
   const token = ++S.emailToken;
   const have = S.email && S.email.id === id && S.staleEmail !== id ? S.email : null;
   if (S.staleEmail === id) S.staleEmail = "";
@@ -926,7 +989,11 @@ async function showEmail(id, file, tab) {
     await showFile(d, file, tab, token);
   } else {
     document.title = `${d.subject} · CloseDesk`;
-    if (S.shown !== `email:${d.id}`) drawEmail();
+    if (S.shown !== `email:${d.id}`) {
+      drawEmail();
+      // Gone back to (from a file, or an email of its conversation): where it was being read.
+      if (back) reader.scrollTop = S.readAt.get(d.id) || 0;
+    }
     focusOpened(d.id);
   }
   return d;
@@ -1131,6 +1198,8 @@ async function sync() {
   if (S.updating) return; // the updating page stays (setReader), and nothing is fetched from a CloseDesk that is down
   const route = parse();
   const before = S.route;
+  const back = S.back;
+  if (S.shown.startsWith("email:")) S.readAt.set(S.shown.slice(6), reader.scrollTop);
   S.route = route;
   // No email in the address now: one still on its way (a slow email, or its file) is dropped when it lands.
   if (!route.emailId) S.emailToken += 1;
@@ -1162,7 +1231,7 @@ async function sync() {
     }
   }
   if (route.emailId) {
-    const d = await showEmail(route.emailId, route.file, route.tab);
+    const d = await showEmail(route.emailId, route.file, route.tab, back);
     if (d && !key) {
       // Opened from a link: show the email's folder beside it.
       const folderKey = d.folder ? `folder:${d.folder}` : "all";
@@ -1233,7 +1302,8 @@ function leave(item, { stay = false } = {}) {
   item.leaving = true;
   counted(-1);
   // The keys are on the next row at once: pressed again while this one fades, they act on that.
-  if (S.sel === item.key) S.sel = next ? next.key : null;
+  // Also when no row was chosen (Done was clicked further down): the first row would be chosen, and scrolled to.
+  if (!S.sel || S.sel === item.key) S.sel = next ? next.key : null;
   if (li && !reducedMotion()) {
     li.classList.add("leaving");
     timer = setTimeout(drop, 170);
@@ -1887,6 +1957,9 @@ document.addEventListener("click", (event) => {
       event.preventDefault();
       if (target.tagName === "DETAILS") target.open = true;
       target.scrollIntoView({ behavior: reducedMotion() ? "auto" : "smooth", block: "start" });
+      // The keys go on from there; on a page of its own (Settings, the digest) there is no list to skip to.
+      const to = target === listPane && !target.offsetParent ? reader : target;
+      if (to.hasAttribute("tabindex")) to.focus({ preventScroll: true });
     }
     return;
   }

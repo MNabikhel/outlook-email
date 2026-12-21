@@ -208,3 +208,33 @@ def test_the_digests_emails_say_their_due_date_in_words(loaded, settings):
     payload = services.digest_now(loaded, settings, date.fromisoformat(TODAY))
     said = {item["subject"]: item["due_label"] for rows in payload["new_mail"].values() for item in rows if item["due"]}
     assert said["Notice CP2000 — Information mismatch"] == "Mon Oct 12", said
+
+
+# Searching -----------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("typed, found", [
+    ("muller", True), ("MÜLLER", True), ("Zoë Müller", True), ("zoe muller", True), ("O'Brien Drywall", True), ("o’brien", True),
+    ('"change order"', True), ("“change order”", True), ('"order change"', False), ("lukasz", True), ('pipe 5"', True), ("mueller", False),
+])
+def test_search_finds_a_name_however_it_is_typed(store, settings, typed, found):
+    _mail(store, settings, "co-7", "Please sign the change\norder for Séan O’Brien Drywall.\nThe 5\" pipe is in.\nŁukasz", vendor="Zoë Müller", subject="Lien waiver")
+    assert bool(store.list_emails(q=typed)) is found
+
+
+def test_a_percent_sign_or_underscore_is_looked_for_as_typed(store, settings):
+    _mail(store, settings, "pc", "The 10% retainage is held.", subject="Retainage")
+    assert store.list_emails(q="10%") and not store.list_emails(q="1_%") and not store.list_emails(q='"10_ retainage"')
+
+
+def test_a_phrase_is_found_across_a_line_break_of_either_kind(store, settings):
+    _mail(store, settings, "wrap", "Please sign the change\r\norder today.", subject="Papers")
+    assert store.list_emails(q='"change order"')
+
+
+def test_a_file_card_shows_the_files_words_not_the_labels_it_was_read_with(client, loaded):
+    clip = client.get("/api/mail/demo-inv-10482", headers={"X-CloseDesk": "1"}).json()["attachments"][0]["clip"]
+    assert clip.startswith("Northwind Supplies")
+    for path in ("/inbox/demo-inv-10482", "/attachments"):
+        page = client.get(path).text
+        assert "Northwind Supplies\nInvoice INV-10482" in page.replace("\r", "") and "[notes]" not in page, path
