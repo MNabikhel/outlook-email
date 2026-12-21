@@ -607,7 +607,7 @@ def register_workspace(
             },
             "coding": coding,
             "findings": [
-                {**row, "when": format_when(row.get("at") or "", settings.tz)} for row in store.findings(email.id, limit=20)
+                {**row, "when": format_when(row.get("at") or "", settings.tz)} for row in services.findings(store, email)
             ],
             "related": related_json(email, today),
         }
@@ -700,7 +700,7 @@ def register_workspace(
         kept = agent.has_original(settings, email, att)
         show = show_as(att) if kept and not broken else ""
         return {
-            "email": {"id": email.id, "subject": email.subject, "sender": email.sender_name or email.sender_email},
+            "email": {"id": email.id, "subject": email.titled, "sender": email.sender_name or email.sender_email},
             "file": {
                 "n": n,
                 "name": att.filename,
@@ -1022,7 +1022,7 @@ def register_workspace(
                     "priority": action.priority.value,
                     "priority_label": IMPORTANCE_LABELS.get(action.priority, action.priority.value),
                     "status": action.status.value,
-                    "subject": email.subject,
+                    "subject": email.titled,
                     "sender": email.sender_name or email.sender_email,
                     **_category(email.category),
                 }
@@ -1033,7 +1033,7 @@ def register_workspace(
     @api.get("/fraud")
     def fraud_overview():
         today = board_date()
-        checked = store.flagged(limit=1000)
+        checked = fraud.flagged(store, limit=1000)
         # Each email's importance, and whether it is held: a Caution email that is Critical or High has the edge of
         # its importance, and its word when Settings → Appearance asks, as in the mail lists.
         emails = store.get_emails([row["email_id"] for row in checked])
@@ -1046,7 +1046,7 @@ def register_workspace(
                 "when": short_when(row["received_at"], settings.tz, today),
                 "level": row["level"],
                 "score": row["score"],
-                "signals": [signal.get("label", "") for signal in row["signals"] if (signal.get("points") or 0) > 0],
+                "signals": row["why"],
                 "cleared": "fraud_cleared" in row["flags"],
                 **_importance(emails.get(row["email_id"])),
             }
@@ -1166,14 +1166,19 @@ def register_workspace(
         done = bool(data.get("done", True))
         with service_errors():
             tasks = services.mark_done(store, email_id, done)
-        return {"ok": True, "done": done, "tasks": tasks, "counts": store.counts()}
+        # Put away until later before it was done: away again, until that day.
+        until = "" if done else later.shown(store, email_id, board_date())
+        return {"ok": True, "done": done, "tasks": tasks, "counts": store.counts(), **({"message": f"Put away until {until} again."} if until else {})}
 
     @api.post("/tasks/{action_id}")
     async def task_status(request: Request, action_id: str):
         data = await json_body(request)
         status = str(data.get("status") or "")
         with service_errors(missing="That task isn't here any more."):
-            services.set_task_status(store, action_id, status)
+            until = services.set_task_status(store, action_id, status)
+        if until:
+            day = later.day_label(date.fromisoformat(until), board_date())
+            return {"ok": True, "status": "snoozed", "message": f"Its email is put away until {day}: the task comes back with it.", "counts": store.counts()}
         return {"ok": True, "status": status, "counts": store.counts()}
 
     @api.post("/mail/{email_id}/fraud")
@@ -1190,16 +1195,17 @@ def register_workspace(
         data = await json_body(request)
         with service_errors():
             notice = services.correct_category(
-                store, settings, email_id, str(data.get("category") or ""), str(data.get("reason") or "")[:500]
+                store, settings, email_id, str(data.get("category") or ""), str(data.get("reason") or "")[:500], now=board_now()
             )
         return answer(notice)
 
     @api.post("/mail/{email_id}/coding")
     async def mail_coding(request: Request, email_id: str):
         data = await json_body(request)
-        codes = data.get("codes")
+        # "codes": those picked; "shown", when the suggestion is confirmed: the codes the page suggested.
+        codes, shown = ([str(code) for code in data[name]][:20] if isinstance(data.get(name), list) else None for name in ("codes", "shown"))
         with service_errors():
-            notice = services.code_invoice(store, settings, email_id, [str(code) for code in codes][:20] if isinstance(codes, list) else None)
+            notice = services.code_invoice(store, settings, email_id, codes, shown=shown)
         return answer(notice)
 
     @api.post("/mail/{email_id}/findings/clear")

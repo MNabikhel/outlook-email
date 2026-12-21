@@ -1336,15 +1336,17 @@ async function optimistic({ apply, revert, request, undo, message, item, changed
     if (item) item.busy = false;
   }
   afterChange(result && result.counts);
-  if (changed) changed();
+  if (changed) changed(result);
   toast(typeof message === "function" ? message(result) : message, {
     action: "Undo",
     ms: 6500,
     onAction: async () => {
       revert();
       try {
-        afterChange((await undo()).counts);
-        if (changed) changed();
+        const back = await undo();
+        afterChange(back.counts);
+        if (changed) changed(back);
+        if (back.message) toast(back.message); // back as it was, which isn't in this list (put away until later)
       } catch (error) {
         apply();
         toast(error.message, { tone: "error" });
@@ -1389,7 +1391,7 @@ function setEmailDone(id, done, item = null) {
     },
     request: () => postJSON(`/api/mail/${enc(id)}/done`, { done }),
     undo: () => postJSON(`/api/mail/${enc(id)}/done`, { done: !done }),
-    message: (result) => (done ? doneSaid(result) : "Back in its list."),
+    message: (result) => (done ? doneSaid(result) : result.message || "Back in its list."),
     // Its open tasks were done with it, or are open again: the open email shows them.
     changed: () => S.email && S.email.id === id && refreshEmail(),
   });
@@ -1435,7 +1437,9 @@ function setTask(actionId, status, item = null) {
     },
     request: () => postJSON(`/api/tasks/${enc(actionId)}`, { status }),
     undo: () => postJSON(`/api/tasks/${enc(actionId)}`, { status: back }),
-    message: status === "done" ? "Task done." : "Task reopened.",
+    message: (result) => result.message || (status === "done" ? "Task done." : "Task reopened."),
+    // Its email is put away until later: the task waits with it, as the open email says.
+    changed: (result) => result.message && S.email && S.email.tasks.some((t) => t.id === actionId) && refreshEmail(),
   });
 }
 

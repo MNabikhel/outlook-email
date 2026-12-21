@@ -21,9 +21,10 @@ from dataclasses import replace
 from datetime import date
 from typing import TYPE_CHECKING
 
+from controller_inbox.actions import tasks_before
 from controller_inbox.extract import parse_due_date
 from controller_inbox.money import fmt_money, parse_amount
-from controller_inbox.models import TAUGHT_LISTS, ActionItem, ActionStatus, ExtractedFields
+from controller_inbox.models import TAUGHT_LISTS, ActionItem, ActionStatus, Changed, ExtractedFields
 
 if TYPE_CHECKING:
     from controller_inbox.models import AttachmentRecord, EmailRecord
@@ -392,14 +393,29 @@ def refile(store: Store, settings, email: EmailRecord, *, ctx=None, codes: bool 
     caller files several emails; ``codes=False`` leaves the cost codes for the caller to refresh."""
     from controller_inbox import cost_codes, fraud
 
-    before = list(email.actions)
+    # Reading the page can take a while, and meanwhile you may have corrected the email or given a verdict on it: the
+    # fields go on the email as it is now, and it is filed from that.
+    with store.transaction() as conn:
+        latest = store.get_email(email.id, conn=conn)
+        if latest is None:
+            return email  # deleted in Outlook meanwhile
+        latest.extracted = email.extracted
+        fields = {att.id: att.extracted_fields for att in email.attachments}
+        for att in latest.attachments:
+            att.extracted_fields = fields.get(att.id, att.extracted_fields)
+        store.upsert_email(latest, conn=conn)
+        email = store.get_email(email.id, conn=conn)
+    before = tasks_before(email)
     read = (email.folder, email.summary, email.model_status) if email.model_status != "script_draft" else None
     email = fraud.refile_checked(store, settings, email, ctx=ctx)
-    email.actions = _same_tasks(before, email.actions, keep_dropped=read is not None)
+    email.actions = _same_tasks(before, tasks_before(email), keep_dropped=read is not None)
     if read is not None:
         # The local model's reading (its folder, summary and tasks) stays: a field shown on the page doesn't undo it.
         email.folder, email.summary, email.model_status = read
-    store.upsert_email(email)
+    try:
+        store.upsert_email(email, unless_changed=True)
+    except Changed:
+        pass  # given a verdict or corrected this moment: it stays as that filed it, with the fields as taught
     if codes:
         cost_codes.refresh(store, settings, email_ids=[email.id])
     return store.get_email(email.id) or email
@@ -546,13 +562,13 @@ def _bill_read_again(store: Store, settings, email: EmailRecord) -> EmailRecord:
     for att in email.attachments:
         att.extracted_fields = _file_read_again(store, email, att, anchor)
     email.extracted = _email_read_again(email, anchor)
-    old = [item for item in email.actions if item.source == "invoice"]
+    old = [item for item in tasks_before(email) if item.source == "invoice"]
     if old:
         fresh = extract_actions(
             email_id=email.id, subject=email.subject, body=email.body_text, category=email.category, importance=email.importance,
             fields=email.extracted, flags=email.flags, as_of=today, received_on=anchor, bills=invoices.of_email(email, anchor),
         )
-        at = email.actions.index(old[0])
+        at = next(n for n, item in enumerate(email.actions) if item.source == "invoice")
         rest = [item for item in email.actions if item.source != "invoice"]
         email.actions = [*rest[:at], *keep_task_status([item for item in fresh if item.source == "invoice"], old), *rest[at:]]
     if email.extracted.to_dict() != before and email.model_status in ("script_draft", "corrected"):

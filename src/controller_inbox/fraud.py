@@ -18,6 +18,7 @@ from bisect import bisect_left, bisect_right
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 from controller_inbox import pay_accounts
@@ -32,6 +33,7 @@ from controller_inbox.classify import (
     own_words,
     pays_there,
 )
+from controller_inbox.models import Changed
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -454,14 +456,19 @@ def trust_context(store: "Store", settings: "Settings") -> TrustContext:
 
 
 def learned_weights(store: "Store") -> dict[str, float]:
-    """How much each signal counts, nudged by every "fraud" / "not fraud" verdict the user gave."""
+    """How much each signal counts, nudged by every "fraud" / "not fraud" verdict the user gave. One email is one
+    lesson, their latest word on it: "Not fraud" and then "Trust this sender" on the same email teach it once."""
+    said: dict[str, str] = {}
+    seen: dict[str, set[str]] = {}
+    for row in store.fraud_log(limit=2000, events=("marked_fraud", "marked_safe")):  # newest first
+        email_id = row["email_id"] or f"#{row['id']}"
+        said.setdefault(email_id, row["event"])
+        seen.setdefault(email_id, set()).update(item.get("key") for item in row["signals"] if isinstance(item, dict))
     tally: dict[str, list[int]] = {}
-    for row in store.fraud_log(limit=2000, events=("marked_fraud", "marked_safe")):
-        for item in row["signals"]:
-            key = item.get("key") if isinstance(item, dict) else None
-            if key in LEARNABLE:
-                counts = tally.setdefault(key, [0, 0])
-                counts[0 if row["event"] == "marked_fraud" else 1] += 1
+    for email_id, keys in seen.items():
+        for key in keys & set(LEARNABLE):
+            counts = tally.setdefault(key, [0, 0])
+            counts[0 if said[email_id] == "marked_fraud" else 1] += 1
     weights = {}
     for key, (fraud_n, safe_n) in tally.items():
         # A bank-change or gift-card request always blocks; "not fraud" answers never weaken it.
@@ -1391,6 +1398,21 @@ def hold_reasons(email: "EmailRecord", check: dict | None, *, limit: int = 5) ->
     return list(dict.fromkeys([*own, *(signal["label"] for signal in against)]))[:limit]
 
 
+def flagged(store: "Store", *, limit: int = 100, offset: int = 0) -> list[dict]:
+    """The Fraud check page's list (``Store.flagged``), each with ``why`` it is there: your own teaching when that is
+    what holds it, and the signals that count against it."""
+    from controller_inbox.actions import held_words
+
+    rows = store.flagged(limit=limit, offset=offset)
+    for row in rows:
+        filed = SimpleNamespace(flags=row["flags"], category=row["category"])
+        against = [signal.get("label", "") for signal in row["signals"] if (signal.get("points") or 0) > 0]
+        if taught_hold(filed):
+            against = [TAUGHT_HOLD, *(against if row["checked"] == "high" else [])]
+        row["why"] = against or ([held_words(row["flags"]).reason] if attachments_locked(filed) else [])
+    return rows
+
+
 def save_check(store: "Store", email: "EmailRecord", check: FraudCheck, *, now: datetime | None = None, event: str = "") -> None:
     """Remember the check; log it when it flags something new or changes level."""
     at = _stamp(now)
@@ -1421,21 +1443,29 @@ def reassess_email(store: "Store", settings: "Settings", email: "EmailRecord", *
     from controller_inbox.pipeline import rescore_stored
 
     ctx = ctx or trust_context(store, settings)
-    check = assess_email(store, ctx, email)
-    held = check.level == "high"
-    was_caution = "payment_caution" in email.flags
-    said = CAUTION_FLAGS - {"payment_caution"}
-    kept = [flag for flag in email.flags if flag not in CAUTION_FLAGS]
-    if (
-        held != ("fraud_risk" in email.flags)
-        or said & set(email.flags) != said & set(check.flags)
-        # Marked as fraud when it was held already: it says so now.
-        or (held and email.model_status == "script_draft" and email.summary != held_words([*kept, *check.flags]).summary)
-    ):
-        email = rescore_stored(store, settings, email, check, now=now)
-    elif (check.level == "caution") != was_caution:
-        email.flags = [flag for flag in email.flags if flag not in CAUTION_FLAGS] + check.flags
-        store.upsert_email(email)
+    while True:
+        check = assess_email(store, ctx, email)
+        held = check.level == "high"
+        was_caution = "payment_caution" in email.flags
+        said = CAUTION_FLAGS - {"payment_caution"}
+        kept = [flag for flag in email.flags if flag not in CAUTION_FLAGS]
+        try:
+            if (
+                held != ("fraud_risk" in email.flags)
+                or said & set(email.flags) != said & set(check.flags)
+                # Marked as fraud when it was held already: it says so now.
+                or (held and email.model_status == "script_draft" and email.summary != held_words([*kept, *check.flags]).summary)
+            ):
+                email = rescore_stored(store, settings, email, check, now=now)
+            elif (check.level == "caution") != was_caution:
+                email.flags = kept + check.flags
+                store.upsert_email(email, unless_changed=True)
+        except Changed:  # given a verdict or corrected while it was checked: checked again as it is now
+            if (latest := store.get_email(email.id)) is None:
+                return email, check  # deleted in Outlook meanwhile
+            email = latest
+            continue
+        break
     save_check(store, email, check, now=now, event=event)
     from controller_inbox import calendar_events
 
@@ -1451,8 +1481,17 @@ def refile_checked(store: "Store", settings: "Settings", email: "EmailRecord", *
     why it is held: the panel, the log and Ask CloseDesk give the signals that hold it."""
     from controller_inbox.pipeline import rescore_stored
 
-    check = assess_email(store, ctx or trust_context(store, settings), email)
-    email = rescore_stored(store, settings, email, check, now=now, settle=settle)
+    ctx = ctx or trust_context(store, settings)
+    while True:
+        check = assess_email(store, ctx, email)
+        try:
+            email = rescore_stored(store, settings, email, check, now=now, settle=settle)
+        except Changed:  # given a verdict or corrected while it was checked: filed again from what it is now
+            if (latest := store.get_email(email.id)) is None:
+                return email  # deleted in Outlook meanwhile
+            email = latest
+            continue
+        break
     save_check(store, email, check, now=now)
     from controller_inbox import calendar_events
 
@@ -1464,10 +1503,11 @@ def _take_back_cleared(store: "Store", email_ids: list[str]) -> None:
     """The user reported whoever sent these: an earlier "Not fraud" on one no longer opens it. Saved here, because the
     check that follows writes the email only when its level changes."""
     for email_id in dict.fromkeys(email_ids):
-        email = store.get_email(email_id)
-        if email is not None and "fraud_cleared" in email.flags:
-            email.flags = [flag for flag in email.flags if flag != "fraud_cleared"]
-            store.upsert_email(email)
+        with store.transaction() as conn:
+            email = store.get_email(email_id, conn=conn)
+            if email is not None and "fraud_cleared" in email.flags:
+                email.flags = [flag for flag in email.flags if flag != "fraud_cleared"]
+                store.upsert_email(email, conn=conn)
 
 
 def record_fraud_verdict(
@@ -1503,10 +1543,15 @@ def record_fraud_verdict(
     signals = before["signals"] if before else assess_email(store, ctx, email).signal_dicts()
 
     keep, drop = ("fraud_cleared", "fraud_confirmed") if verdict == "safe" else ("fraud_confirmed", "fraud_cleared")
-    email.flags = [flag for flag in email.flags if flag != drop]
-    if keep not in email.flags:
-        email.flags.append(keep)
-    store.upsert_email(email)
+    # On the email as it is this moment: a run may have read or filed it again while the check above was made.
+    with store.transaction() as conn:
+        email = store.get_email(email_id, conn=conn)
+        if email is None:
+            raise KeyError(email_id)
+        email.flags = [flag for flag in email.flags if flag != drop]
+        if keep not in email.flags:
+            email.flags.append(keep)
+        store.upsert_email(email, conn=conn)
     if scope != "email":
         value = sender if scope == "sender" else domain
         store.set_trust(scope, value, verdict, source="you", note=note[:300], at=at)
@@ -1555,7 +1600,9 @@ def set_domain_trust(store: "Store", settings: "Settings", domain: str, *, verdi
                      remove: bool = False, now: datetime | None = None) -> int:
     """Add or remove a trusted (or reported) domain from the fraud page, then recheck its mail."""
     domain = domain.strip().lower().lstrip("@").strip(".")
-    if "." not in domain or not re.fullmatch(r"[a-z0-9.-]+", domain):
+    # What is on the list can always be taken off it: "Trust everyone at" keeps a domain as the email spells it, also
+    # one with an accented letter or an underscore, which can't be typed in here.
+    if not remove and ("." not in domain or not re.fullmatch(r"[a-z0-9.-]+", domain)):
         raise ValueError("Enter a domain such as taz.com.")
     if not remove and verdict == "safe" and domain in FREEMAIL:
         raise ValueError(f"{domain} is a free email service anyone can use. Trust individual senders instead.")

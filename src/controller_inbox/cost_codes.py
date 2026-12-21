@@ -479,6 +479,7 @@ def refresh(store, settings, *, email_ids: list[str] | None = None, force: bool 
     # A confirmed coding is never touched below, so a full check doesn't read those invoices at all.
     ids = store.ap_invoice_ids(unconfirmed=True) if email_ids is None else list(email_ids)
     checked = 0
+    again: list[str] = []
     for start in range(0, len(ids), _BATCH):
         batch = ids[start : start + _BATCH]
         # Read a batch at a time; ``codings`` follows what is saved and deleted here, so an id listed twice is
@@ -493,27 +494,35 @@ def refresh(store, settings, *, email_ids: list[str] | None = None, force: bool 
             # One that passes on a held invoice has nothing to code until that is checked.
             if email is None or not is_ap_invoice(email) or attachments_locked(email) or "carries_held_mail" in email.flags:
                 if current:
-                    store.delete_cost_coding(email_id)
+                    store.drop_suggested_codes(email_id)
                     codings.pop(email_id, None)
                 continue
             stamp = _stamp(book, email)
             if current and current["signature"] == stamp and not force:
                 continue
             suggestion = suggest(store, email, book)
-            store.save_cost_coding(
+            saved = store.save_cost_coding(
                 email_id,
                 status=suggestion.status,
                 codes=suggestion.codes,
                 others=suggestion.others,
                 unlisted=suggestion.unlisted,
                 signature=stamp,
+                read_as=email.read_as,
             )
-            codings[email_id] = {"status": suggestion.status, "signature": stamp}
-            checked += 1
+            if saved:
+                codings[email_id] = {"status": suggestion.status, "signature": stamp}
+                checked += 1
+                continue
+            # Meanwhile you confirmed a code for it, which stays, or it was filed otherwise: checked as it is now.
+            codings[email_id] = store.cost_coding(email_id)
+            if not (codings[email_id] and codings[email_id]["status"] == "confirmed"):
+                again.append(email_id)
+    if again:
+        checked += refresh(store, settings, email_ids=again, force=force)
     if email_ids is None:
         store.set_state(SIGNATURE_KEY, book.signature)
     return checked
-
 
 def refresh_if_changed(store, settings) -> None:
     """Check every AP invoice again when the workbook has changed since the last check."""
@@ -521,8 +530,12 @@ def refresh_if_changed(store, settings) -> None:
         refresh(store, settings)
 
 
-def confirm(store, settings, email_id: str) -> None:
+def confirm(store, settings, email_id: str, shown: list[str] | None = None) -> None:
+    """Confirm the suggested codes. ``shown``: the codes the page had when Confirm was pressed. When the invoice was
+    checked again since and other codes are suggested now, the ones you saw are what you agreed to."""
     current = store.cost_coding(email_id)
+    if shown and [code_key(code) for code in shown] != [code_key(item["code"]) for item in (current or {}).get("codes", [])]:
+        return revise(store, settings, email_id, shown)
     if not current or not current["codes"]:
         raise ValueError("There is no code to confirm yet. Choose one first.")
     store.save_cost_coding(

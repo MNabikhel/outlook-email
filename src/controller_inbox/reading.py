@@ -15,7 +15,7 @@ from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone, tzinfo
 
 from controller_inbox import documents
-from controller_inbox.actions import BANK_CHANGE_HELD, CARRIED_SUMMARY, HANDING_ON_RE, HELD_FOR, VERIFY_TITLE, held_words, received_day
+from controller_inbox.actions import BANK_CHANGE_HELD, CARRIED_SUMMARY, HANDING_ON_RE, HELD_FOR, VERIFY_TITLE, held_words, received_day, tasks_before
 from controller_inbox.classify import QUOTE_START_RE
 from controller_inbox.clock import day_words
 from controller_inbox.fraud import attachments_locked
@@ -27,6 +27,7 @@ from controller_inbox.models import (
     MODEL_SAID,
     ActionItem,
     ActionStatus,
+    Changed,
     DocumentType,
     EmailRecord,
     Importance,
@@ -311,7 +312,7 @@ def overlay_reading(
     email.flags = [flag for flag in email.flags if flag != "needs_model"]
     # The day the message arrived where the user is: evening mail west of UTC is already tomorrow in UTC.
     as_of = received_day(email.received_at, tz)
-    previous_actions = list(email.actions)
+    previous_actions = tasks_before(email)
     provided = parsed.get("actions")
     if isinstance(provided, list) and provided:
         email.actions = _with_user_tasks(
@@ -373,14 +374,18 @@ def overlay_reading(
 
 def apply_bionic_reading(store, email_id: str, parsed: dict, tz: tzinfo | None = None) -> EmailRecord:
     """Save a model reading. A message the user corrected is never overwritten (``ReadingRefused``)."""
-    email = store.get_email(email_id)
-    if email is None:
-        raise KeyError(email_id)
-    if is_corrected(email):
-        raise ReadingRefused(f"Message {email_id} was corrected by you; the model reading was not saved.")
-    overlay_reading(email, parsed, tz=tz)
-    store.upsert_email(email)
-    return store.get_email(email_id) or email
+    while True:
+        email = store.get_email(email_id)
+        if email is None:
+            raise KeyError(email_id)
+        if is_corrected(email):
+            raise ReadingRefused(f"Message {email_id} was corrected by you; the model reading was not saved.")
+        overlay_reading(email, parsed, tz=tz)
+        try:
+            store.upsert_email(email, unless_changed=True)
+        except Changed:  # corrected or given a verdict this moment: on the email as it is now
+            continue
+        return store.get_email(email_id) or email
 
 
 def is_corrected(email: EmailRecord) -> bool:

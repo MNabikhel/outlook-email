@@ -2,7 +2,7 @@
 {% block title %}{{ att.filename }} · CloseDesk{% endblock %}
 {% block heading %}Attachment{% endblock %}
 {% block body %}
-<p class="crumb">{% if email.source == 'chat' %}Added to an Ask CloseDesk conversation{% else %}<a href="/inbox/{{ email.id }}">{{ email.subject }}</a>{% endif %} / {{ att.filename }}</p>
+<p class="crumb">{% if email.source == 'chat' %}Added to an Ask CloseDesk conversation{% else %}<a href="/inbox/{{ email.id }}">{{ email.titled }}</a>{% endif %} / {{ att.filename }}</p>
 <article class="detail file-view">
   <header class="detail-head">
     <div>

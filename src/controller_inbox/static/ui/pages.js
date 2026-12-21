@@ -216,7 +216,7 @@ export function fraudView(data) {
       h(
         "p",
         { class: "lede" },
-        `An email is blocked as possible payment fraud when its sender asks, in their own words, to change bank details or to buy gift cards and you haven't said you trust them, when such a request in a file or a quoted email comes with other warning signs, or when you report it. Nothing on it is processed and its files are locked. Other signs add up to a score: from ${data.caution_at}, and for any other word of changed bank details, an email gets a “double-check before paying” note that doesn't block work.`
+        `An email is blocked as possible payment fraud when its sender asks, in their own words, to change bank details or to buy gift cards and you haven't said you trust them, when such a request in a file or a quoted email comes with other warning signs, or when you report it or have taught its sender's mail as a payment-instruction change. Nothing on it is processed and its files are locked. Other signs add up to a score: from ${data.caution_at}, and for any other word of changed bank details, an email gets a “double-check before paying” note that doesn't block work.`
       ),
       h(
         "div",
@@ -351,8 +351,11 @@ export function billsView(data, { clearOld, show, putBack }) {
               "div",
               { class: "row-actions" },
               h("button", { type: "button", class: "btn btn-sm", onclick: () => show("old") }, "Show them"),
-              h("button", { type: "button", class: "btn btn-sm", onclick: (event) => clearOld(event.currentTarget) }, icon("check", 14), old.count === 1 ? "Mark it done" : `Mark all ${old.count} done`)
-            )
+              data.old_to_clear
+                ? h("button", { type: "button", class: "btn btn-sm", onclick: (event) => clearOld(event.currentTarget) }, icon("check", 14), old.count === 1 ? "Mark it done" : data.old_to_clear === old.count ? `Mark all ${old.count} done` : `Mark the other ${data.old_to_clear} done`)
+                : null
+            ),
+            data.old_to_clear < old.count ? h("p", { class: "muted small" }, `${old.count - data.old_to_clear} put away until later ${old.count - data.old_to_clear === 1 ? "stays" : "stay"} here.`) : null
           )
         : null,
       takenOff(data, putBack),

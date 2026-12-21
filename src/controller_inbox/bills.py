@@ -110,6 +110,8 @@ def board(store: Store, settings: Settings, today: date) -> dict[str, Any]:
         "totals": totals(owed),
         "count": len(owed),
         "old": sum(1 for bill in bills if bill["group"] == "old"),
+        # Those "Mark all done" takes: not one you put away until later (services.clear_old_bills).
+        "old_to_clear": sum(1 for bill in bills if bill["group"] == "old" and not bill["later"]),
         "uncounted": sum(1 for bill in owed if not bill["counted"]),
         "no_amount": sum(1 for bill in owed if bill["counted"] and bill["amount"] is None),
     }

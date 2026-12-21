@@ -18,6 +18,7 @@ from controller_inbox.models import (
     ActionItem,
     ActionStatus,
     AttachmentRecord,
+    Changed,
     DocumentType,
     EmailRecord,
     ExtractedFields,
@@ -222,7 +223,8 @@ CREATE TABLE IF NOT EXISTS cost_codings (
     unlisted TEXT DEFAULT '[]',
     signature TEXT DEFAULT '',
     decided_at TEXT DEFAULT '',
-    checked_at TEXT
+    checked_at TEXT,
+    sender_email TEXT DEFAULT ''
 );
 
 CREATE INDEX IF NOT EXISTS idx_cost_codings_status ON cost_codings(status);
@@ -371,6 +373,9 @@ CREATE INDEX IF NOT EXISTS idx_att_hash ON attachments(sha256);
 SETTING_KEYS = frozenset(
     {
         "timezone", "profile", "min_context_tokens", "vision_mode", "vision_model",
+        # How long to wait for a model, and the models kept when another was suggested (model_fit.py, model_choice.py);
+        # and how each did on this computer, which no mail changes
+        "model_wait", "model_kept", "model_rates", "model_speed", "model_ran_out", "model_background_ran_out", "model_thinking",
         # Settings → Appearance (appearance.py)
         "colors", "importance_words",
         # Settings → Sync inbox (outlook_sync.py)
@@ -440,11 +445,10 @@ EMAIL_ROWS = (
     ("fraud_log", "email_id"),
     ("attachments", "email_id"),
 )
-# Kept when an email deleted in Outlook is removed: what corrections taught stays learned, and the fraud log
-# stays the record of what was flagged.
-# Kept when an email is deleted in Outlook: what the user taught, the fraud log, and the meetings its invitation
-# named (Outlook deletes a meeting request once it is answered; the meeting is still on).
-HISTORY_TABLES = frozenset({"corrections", "fraud_log", "meetings"})
+# Kept when an email is deleted in Outlook: what the user taught (corrections, and what they showed or put right on its
+# files' pages: page_fixes), the fraud log, and the meetings its invitation named (Outlook deletes a meeting request
+# once it is answered; the meeting is still on). A cost code they confirmed for it is kept too (``delete_emails``).
+HISTORY_TABLES = frozenset({"corrections", "page_fixes", "fraud_log", "meetings"})
 # The calendar's meetings for a window (meetings_between): those starting from ``LONGEST_MEETING`` before it, read by
 # their start; and the few begun before that which end in the window, read by their end.
 LONGEST_MEETING = timedelta(days=31)
@@ -480,12 +484,19 @@ def _text(value: str | None) -> str:
     return (value or "").replace("\x00", "")
 
 
+def _filed_as(category: str | None, flags: str | None, model_status: str | None, extracted: str | None) -> bytes:
+    """A mark of how an email is filed, from its row: another one after a verdict, a correction, a field taught or a
+    reading by the model. A digest, so a copy of the email made without what is held in it doesn't carry it here."""
+    return hashlib.blake2b("\0".join(item or "" for item in (category, flags, model_status, extracted)).encode(errors="replace"), digest_size=16).digest()
+
+
+_FILED_COLUMNS = "category, flags, model_status, extracted"
+
+
 class Store:
     def __init__(self, path: Path):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        # What Done took out of Later: the day each email was put away until and the day it had come back (set_done).
-        self._later_before_done: dict[str, tuple[str, str]] = {}
         self._init()
 
     def _init(self) -> None:
@@ -553,142 +564,175 @@ class Store:
             conn.execute(f"DELETE FROM sync_state WHERE key NOT IN ({keep})", sorted(SETTING_KEYS))
         return removed
 
-    def upsert_email(self, email: EmailRecord, *, conn: sqlite3.Connection | None = None) -> None:
-        with self._use(conn) as conn:
+    def upsert_email(self, email: EmailRecord, *, conn: sqlite3.Connection | None = None, unless_changed: bool = False) -> None:
+        """Save an email as it was read or filed. What the user did with its tasks stays as it is here, whatever the
+        copy handed in says (``_put_tasks``): a click while the email was being read or filed again isn't undone.
+        ``unless_changed``: for a stored email filed again. Raises ``Changed``, with nothing saved, when it isn't filed
+        as it was when ``email`` was loaded, so what the user said about it meanwhile isn't written over."""
+        if conn is None:
+            with self.transaction() as conn:
+                return self.upsert_email(email, conn=conn, unless_changed=unless_changed)
+        filed = conn.execute(
+            f"SELECT {_FILED_COLUMNS}, COALESCE(done_at, '') AS done_at, COALESCE(later_until, '') AS later_until FROM emails WHERE id = ?",
+            (email.id,),
+        ).fetchone()
+        if unless_changed and email.read_as and (filed is None or _filed_as(*tuple(filed)[:4]) != email.read_as):
+            raise Changed(email.id)
+        conn.execute(
+            """
+            INSERT INTO emails (
+                id, subject, sender_name, sender_email, received_at, body_text,
+                body_preview, has_attachments, outlook_importance, is_read,
+                category, category_confidence, importance, importance_score,
+                importance_reasons, flags, extracted, source, conversation_id,
+                internet_message_id, writeback_status, created_at,
+                folder, summary, model_status, reply_to, threading
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                subject=excluded.subject,
+                sender_name=excluded.sender_name,
+                sender_email=excluded.sender_email,
+                received_at=excluded.received_at,
+                body_text=excluded.body_text,
+                body_preview=excluded.body_preview,
+                has_attachments=excluded.has_attachments,
+                outlook_importance=excluded.outlook_importance,
+                is_read=excluded.is_read,
+                category=excluded.category,
+                category_confidence=excluded.category_confidence,
+                importance=excluded.importance,
+                importance_score=excluded.importance_score,
+                importance_reasons=excluded.importance_reasons,
+                flags=excluded.flags,
+                extracted=excluded.extracted,
+                source=excluded.source,
+                conversation_id=excluded.conversation_id,
+                internet_message_id=excluded.internet_message_id,
+                writeback_status=excluded.writeback_status,
+                folder=excluded.folder,
+                summary=excluded.summary,
+                model_status=excluded.model_status,
+                reply_to=excluded.reply_to,
+                threading=excluded.threading
+            """,
+            (
+                email.id,
+                email.subject,
+                email.sender_name,
+                email.sender_email,
+                email.received_at,
+                email.body_text,
+                email.body_preview,
+                int(email.has_attachments),
+                email.outlook_importance,
+                int(email.is_read),
+                email.category.value,
+                email.category_confidence,
+                email.importance.value,
+                email.importance_score,
+                _dumps(email.importance_reasons),
+                _dumps(email.flags),
+                _dumps(email.extracted.to_dict()),
+                email.source,
+                email.conversation_id,
+                email.internet_message_id,
+                email.writeback_status,
+                email.created_at,
+                email.folder,
+                email.summary,
+                email.model_status or "script_draft",
+                email.reply_to,
+                _dumps(email.threading) if email.threading else "",
+            ),
+        )
+        stored = _first_readings(conn, email.id)
+        conn.execute("DELETE FROM attachments WHERE email_id = ?", (email.id,))
+        for att in email.attachments:
             conn.execute(
                 """
-                INSERT INTO emails (
-                    id, subject, sender_name, sender_email, received_at, body_text,
-                    body_preview, has_attachments, outlook_importance, is_read,
-                    category, category_confidence, importance, importance_score,
-                    importance_reasons, flags, extracted, source, conversation_id,
-                    internet_message_id, writeback_status, created_at,
-                    folder, summary, model_status, reply_to, threading
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(id) DO UPDATE SET
-                    subject=excluded.subject,
-                    sender_name=excluded.sender_name,
-                    sender_email=excluded.sender_email,
-                    received_at=excluded.received_at,
-                    body_text=excluded.body_text,
-                    body_preview=excluded.body_preview,
-                    has_attachments=excluded.has_attachments,
-                    outlook_importance=excluded.outlook_importance,
-                    is_read=excluded.is_read,
-                    category=excluded.category,
-                    category_confidence=excluded.category_confidence,
-                    importance=excluded.importance,
-                    importance_score=excluded.importance_score,
-                    importance_reasons=excluded.importance_reasons,
-                    flags=excluded.flags,
-                    extracted=excluded.extracted,
-                    source=excluded.source,
-                    conversation_id=excluded.conversation_id,
-                    internet_message_id=excluded.internet_message_id,
-                    writeback_status=excluded.writeback_status,
-                    folder=excluded.folder,
-                    summary=excluded.summary,
-                    model_status=excluded.model_status,
-                    reply_to=excluded.reply_to,
-                    threading=excluded.threading
+                INSERT INTO attachments (
+                    id, email_id, filename, content_type, size_bytes, sha256,
+                    extracted_text, document_type, document_confidence,
+                    extracted_fields, classification_reasons
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
+                    att.id,
                     email.id,
-                    email.subject,
-                    email.sender_name,
-                    email.sender_email,
-                    email.received_at,
-                    email.body_text,
-                    email.body_preview,
-                    int(email.has_attachments),
-                    email.outlook_importance,
-                    int(email.is_read),
-                    email.category.value,
-                    email.category_confidence,
-                    email.importance.value,
-                    email.importance_score,
-                    _dumps(email.importance_reasons),
-                    _dumps(email.flags),
-                    _dumps(email.extracted.to_dict()),
-                    email.source,
-                    email.conversation_id,
-                    email.internet_message_id,
-                    email.writeback_status,
-                    email.created_at,
-                    email.folder,
-                    email.summary,
-                    email.model_status or "script_draft",
-                    email.reply_to,
-                    _dumps(email.threading) if email.threading else "",
+                    att.filename,
+                    att.content_type,
+                    att.size_bytes,
+                    att.sha256,
+                    _text(_kept_text(att, stored.get(att.id))),
+                    att.document_type.value,
+                    att.document_confidence,
+                    _dumps(att.extracted_fields.to_dict()),
+                    _dumps(att.classification_reasons),
                 ),
             )
-            stored = _first_readings(conn, email.id)
-            conn.execute("DELETE FROM attachments WHERE email_id = ?", (email.id,))
-            for att in email.attachments:
-                conn.execute(
-                    """
-                    INSERT INTO attachments (
-                        id, email_id, filename, content_type, size_bytes, sha256,
-                        extracted_text, document_type, document_confidence,
-                        extracted_fields, classification_reasons
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        att.id,
-                        email.id,
-                        att.filename,
-                        att.content_type,
-                        att.size_bytes,
-                        att.sha256,
-                        _text(_kept_text(att, stored.get(att.id))),
-                        att.document_type.value,
-                        att.document_confidence,
-                        _dumps(att.extracted_fields.to_dict()),
-                        _dumps(att.classification_reasons),
-                    ),
-                )
-            done_titles = {
-                row["title"]
-                for row in conn.execute(
-                    "SELECT title FROM action_items WHERE email_id = ? AND status = 'done'",
-                    (email.id,),
-                )
-            }
+        self._put_tasks(conn, email, filed)
+        self._file_keys(conn, email)
+        if email.read_as:
+            email.read_as = _filed_as(email.category.value, _dumps(email.flags), email.model_status or "script_draft", _dumps(email.extracted.to_dict()))
+
+    def _put_tasks(self, conn: sqlite3.Connection, email: EmailRecord, filed: sqlite3.Row | None) -> None:
+        """Save an email's tasks as it is filed now. A task it had keeps the status it has here: ticked, reopened, put
+        away with its email or brought back while the email was being read, it stays so. ``filed`` is the email's row
+        as it was: a new task of an email put away waits with it, and one of an email marked done is done with it, or a
+        new reading would put finished work back in Tasks. Not a call to make about a payment, and not the tasks of an
+        email let go after it was held as possible payment fraud: nobody could have done those yet. The tasks done with
+        their email go when the new reading has others for it, as open ones do, so "Not done" opens each once."""
+        rows = conn.execute("SELECT id, title, status FROM action_items WHERE email_id = ?", (email.id,)).fetchall()
+        status = {row["id"]: row["status"] for row in rows}
+        done = filed is not None and bool(filed["done_at"])
+        with_it = set(self._closed_with(conn, email.id)) if done else set()
+        done_titles = {row["title"] for row in rows if row["status"] == "done" and row["id"] not in with_it}
+        away = filed is not None and bool(filed["later_until"])
+        conn.executemany("DELETE FROM action_items WHERE id = ?", [(row["id"],) for row in rows if row["status"] != "done" or row["id"] in with_it])
+        for action in email.actions:
+            if action.title in done_titles:
+                continue
+            kept = status.get(action.id, action.status.value)
+            if kept == "snoozed" and email.away and not away:
+                kept = "open"  # quiet only while its email was put away, and that is back
             conn.execute(
-                "DELETE FROM action_items WHERE email_id = ? AND status != 'done'",
-                (email.id,),
+                """
+                INSERT INTO action_items (
+                    id, email_id, title, detail, due_date, priority, status, source, created_at, bill
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    title=excluded.title,
+                    detail=excluded.detail,
+                    due_date=excluded.due_date,
+                    priority=excluded.priority,
+                    source=excluded.source,
+                    bill=excluded.bill
+                """,
+                (
+                    action.id,
+                    email.id,
+                    action.title,
+                    action.detail,
+                    action.due_date,
+                    action.priority.value,
+                    kept,
+                    action.source,
+                    action.created_at,
+                    action.bill,
+                ),
             )
-            for action in email.actions:
-                if action.title in done_titles:
-                    continue
-                conn.execute(
-                    """
-                    INSERT INTO action_items (
-                        id, email_id, title, detail, due_date, priority, status, source, created_at, bill
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(id) DO UPDATE SET
-                        title=excluded.title,
-                        detail=excluded.detail,
-                        due_date=excluded.due_date,
-                        priority=excluded.priority,
-                        source=excluded.source,
-                        bill=excluded.bill
-                    """,
-                    (
-                        action.id,
-                        email.id,
-                        action.title,
-                        action.detail,
-                        action.due_date,
-                        action.priority.value,
-                        action.status.value,
-                        action.source,
-                        action.created_at,
-                        action.bill,
-                    ),
-                )
-            self._close_marked(conn, email.id)
-            self._file_keys(conn, email)
+        self._close_marked(conn, email.id)
+        if away:
+            self._quiet(conn, email.id)
+        elif done:
+            now = conn.execute("SELECT id, status, COALESCE(source, '') AS source FROM action_items WHERE email_id = ?", (email.id,)).fetchall()
+            let_go = _waits_for_a_check(_loads(filed["flags"], []), filed["category"]) and not _waits_for_a_check(email.flags, email.category.value)
+            new = [] if let_go else [
+                row["id"] for row in now if row["status"] == "open" and row["id"] not in status and row["source"] not in _PHONE_SOURCES
+            ]
+            conn.executemany("UPDATE action_items SET status = 'done' WHERE id = ?", [(task,) for task in new])
+            kept = [row["id"] for row in now if row["id"] in with_it]
+            conn.execute("UPDATE emails SET done_tasks = ? WHERE id = ?", (json.dumps(kept + new), email.id))
 
     def _file_keys(self, conn: sqlite3.Connection, email: EmailRecord) -> None:
         """File ``email`` under its keys (links.py), replacing the ones it had."""
@@ -1383,12 +1427,24 @@ class Store:
         return results
 
     def set_action_status(self, action_id: str, status: str) -> bool:
+        """Tick a task off, or open it again: on an email put away until later it waits with the others ("snoozed") and
+        is open when its email is back."""
         with self.connect() as conn:
             cur = conn.execute(
-                "UPDATE action_items SET status = ? WHERE id = ?",
-                (status, action_id),
+                """UPDATE action_items SET status = CASE WHEN ? = 'open' AND EXISTS (
+                       SELECT 1 FROM emails e WHERE e.id = action_items.email_id AND COALESCE(e.later_until, '') != ''
+                   ) THEN 'snoozed' ELSE ? END WHERE id = ?""",
+                (status, status, action_id),
             )
             return cur.rowcount > 0
+
+    def later_day_of_task(self, action_id: str) -> str:
+        """The day the email of a task comes back, when it is put away; "" when it isn't."""
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT COALESCE(e.later_until, '') AS d FROM action_items a JOIN emails e ON e.id = a.email_id WHERE a.id = ?", (action_id,)
+            ).fetchone()
+        return row["d"] if row else ""
 
     def attachment_previews(self, *, document_type: str | None, limit: int, offset: int) -> list[dict[str, Any]]:
         """One page for Attachments. Keep full extracts and held text out of the page data."""
@@ -1425,10 +1481,13 @@ class Store:
         return [dict(row) for row in rows]
 
     def drop_open_tasks(self, email_id: str, *, source: str, conn: sqlite3.Connection | None = None) -> int:
-        """Remove an email's open tasks of one kind (``source``); finished and snoozed ones stay."""
+        """Remove an email's open tasks of one kind (``source``), also those that are only quiet while it is put away
+        until later: they would come back with it. Finished and snoozed ones stay."""
         with self._use(conn) as conn:
             return conn.execute(
-                "DELETE FROM action_items WHERE email_id = ? AND source = ? AND status = 'open'", (email_id, source)
+                """DELETE FROM action_items WHERE email_id = ? AND source = ? AND (status = 'open' OR (status = 'snoozed' AND EXISTS (
+                       SELECT 1 FROM emails e WHERE e.id = action_items.email_id AND COALESCE(e.later_until, '') != '')))""",
+                (email_id, source),
             ).rowcount
 
     def find_duplicate_invoices(self, invoice_number: str, exclude_email_id: str) -> list[str]:
@@ -1485,7 +1544,16 @@ class Store:
             for task in _ids(row["tasks"]) if row else []:
                 opened += conn.execute("UPDATE action_items SET status = 'open' WHERE id = ? AND email_id = ? AND status = 'done'", (task, email_id)).rowcount
             conn.execute("DELETE FROM bill_marks WHERE email_id = ? AND bill = ?", (email_id, bill))
+            self._quiet(conn, email_id)
         return opened
+
+    @staticmethod
+    def _quiet(conn: sqlite3.Connection, email_id: str) -> None:
+        """The open tasks of an email that is put away until later are quiet with it."""
+        conn.execute(
+            "UPDATE action_items SET status = 'snoozed' WHERE email_id = ? AND status = 'open' AND EXISTS ("
+            "SELECT 1 FROM emails e WHERE e.id = action_items.email_id AND COALESCE(e.later_until, '') != '')", (email_id,)
+        )
 
     @staticmethod
     def _close_marked(conn: sqlite3.Connection, email_id: str) -> None:
@@ -1629,22 +1697,32 @@ class Store:
         unlisted: list[str] | None = None,
         signature: str = "",
         decided_at: str = "",
-    ) -> None:
-        with self.connect() as conn:
-            conn.execute(
+        read_as: bytes = b"",
+    ) -> bool:
+        """Keep an invoice's cost codes. A suggestion never replaces a coding you confirmed, and isn't saved when the
+        email isn't filed any more as it was when it was read for it (``read_as``, ``EmailRecord.read_as``): it may be
+        held by now. Whether it was saved."""
+        with self.transaction() as conn:
+            filed = conn.execute(f"SELECT {_FILED_COLUMNS}, sender_email FROM emails WHERE id = ?", (email_id,)).fetchone()
+            if read_as and (filed is None or _filed_as(*tuple(filed)[:4]) != read_as):
+                return False
+            return conn.execute(
                 """
-                INSERT INTO cost_codings(email_id, status, codes, others, unlisted, signature, decided_at, checked_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO cost_codings(email_id, status, codes, others, unlisted, signature, decided_at, checked_at, sender_email)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(email_id) DO UPDATE SET status=excluded.status, codes=excluded.codes,
                     others=excluded.others, unlisted=excluded.unlisted, signature=excluded.signature,
-                    decided_at=excluded.decided_at, checked_at=excluded.checked_at
+                    decided_at=excluded.decided_at, checked_at=excluded.checked_at, sender_email=excluded.sender_email
+                WHERE excluded.status = 'confirmed' OR cost_codings.status != 'confirmed'
                 """,
-                (email_id, status, _dumps(codes), _dumps(others or []), _dumps(unlisted or []), signature, decided_at, _now()),
-            )
+                (email_id, status, _dumps(codes), _dumps(others or []), _dumps(unlisted or []), signature, decided_at, _now(),
+                 ((filed and filed["sender_email"]) or "").strip().lower()),
+            ).rowcount > 0
 
-    def delete_cost_coding(self, email_id: str) -> None:
+    def drop_suggested_codes(self, email_id: str) -> None:
+        """Forget what was suggested for an email; a coding you confirmed stays."""
         with self.connect() as conn:
-            conn.execute("DELETE FROM cost_codings WHERE email_id = ?", (email_id,))
+            conn.execute("DELETE FROM cost_codings WHERE email_id = ? AND status != 'confirmed'", (email_id,))
 
     def cost_codings(self, *, status: str | None = None, q: str | None = None, limit: int = 300, offset: int = 0) -> list[dict[str, Any]]:
         """AP invoices with their coding, newest first, joined with what the page shows of the email: up to ``limit``
@@ -1696,24 +1774,25 @@ class Store:
 
     def coding_counts(self) -> dict[str, int]:
         with self.connect() as conn:
-            rows = conn.execute("SELECT status, COUNT(*) AS n FROM cost_codings GROUP BY status").fetchall()
+            rows = conn.execute(
+                "SELECT c.status, COUNT(*) AS n FROM cost_codings c JOIN emails e ON e.id = c.email_id GROUP BY c.status"
+            ).fetchall()
         counts = {"suggested": 0, "unmatched": 0, "confirmed": 0, **{row["status"]: row["n"] for row in rows}}
         counts["review"] = counts["suggested"] + counts["unmatched"]
         counts["all"] = counts["review"] + counts["confirmed"]
         return counts
 
     def last_confirmed_codes(self, sender_email: str, *, exclude: str = "") -> list[dict]:
-        """The codes most recently confirmed for another invoice from this sender."""
+        """The codes most recently confirmed for another invoice from this sender, also one deleted in Outlook since."""
         if not sender_email:
             return []
         with self.connect() as conn:
             row = conn.execute(
                 """
-                SELECT c.codes FROM cost_codings c JOIN emails e ON e.id = c.email_id
-                WHERE c.status = 'confirmed' AND lower(e.sender_email) = ? AND c.email_id != ?
-                ORDER BY c.decided_at DESC LIMIT 1
+                SELECT codes FROM cost_codings WHERE status = 'confirmed' AND sender_email = ? AND email_id != ?
+                ORDER BY decided_at DESC LIMIT 1
                 """,
-                (sender_email.lower(), exclude),
+                (sender_email.strip().lower(), exclude),
             ).fetchone()
         return _loads(row["codes"], []) if row else []
 
@@ -1843,8 +1922,9 @@ class Store:
         return removed
 
     def delete_emails(self, email_ids: list[str], *, conn: sqlite3.Connection | None = None) -> int:
-        """Remove these emails and what was worked out from them (an email deleted in Outlook). Kept: corrections
-        (what they taught stays learned) and the fraud log (the record of what was flagged), ``HISTORY_TABLES``."""
+        """Remove these emails and what was worked out from them (an email deleted in Outlook). Kept: what the user
+        taught on them, which stays learned for the sender's next one (``HISTORY_TABLES``, and the cost codes they
+        confirmed), and the fraud log (the record of what was flagged)."""
         ids = [str(email_id) for email_id in email_ids if email_id]
         if not ids:
             return 0
@@ -1861,7 +1941,8 @@ class Store:
             ]
             for email_id in held:
                 self.hold_invites(email_id, conn=conn)
-            _delete_email_rows(conn, marks, ids, keep=HISTORY_TABLES)
+            conn.execute(f"DELETE FROM cost_codings WHERE email_id IN ({marks}) AND status != 'confirmed'", ids)
+            _delete_email_rows(conn, marks, ids, keep=HISTORY_TABLES | {"cost_codings"})
             return conn.execute(f"DELETE FROM emails WHERE id IN ({marks})", ids).rowcount
 
     def set_read(self, email_id: str, is_read: bool) -> None:
@@ -2128,9 +2209,11 @@ class Store:
             )
 
     def list_corrections(self) -> list[dict[str, Any]]:
+        """What you taught by correcting a category, newest first; not a payment-instruction change you took back since
+        (``_TAKEN_BACK``)."""
         with self.connect() as conn:
             rows = conn.execute(
-                "SELECT * FROM corrections ORDER BY created_at DESC, rowid DESC"
+                f"SELECT * FROM corrections WHERE NOT {_TAKEN_BACK} ORDER BY created_at DESC, rowid DESC"
             ).fetchall()
         return [dict(row) for row in rows]
 
@@ -2138,16 +2221,17 @@ class Store:
         """The latest correction saved for this email: the first of ``list_corrections`` with its id."""
         with self.connect() as conn:
             row = conn.execute(
-                "SELECT * FROM corrections WHERE email_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1", (email_id,)
+                f"SELECT * FROM corrections WHERE email_id = ? AND NOT {_TAKEN_BACK} ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                (email_id,),
             ).fetchone()
         return dict(row) if row else None
 
     def latest_correction(self, *, sender_email: str) -> dict[str, Any] | None:
         with self.connect() as conn:
             row = conn.execute(
-                """
+                f"""
                 SELECT * FROM corrections
-                WHERE lower(sender_email) = ?
+                WHERE lower(sender_email) = ? AND NOT {_TAKEN_BACK}
                 ORDER BY created_at DESC, rowid DESC
                 LIMIT 1
                 """,
@@ -2176,31 +2260,48 @@ class Store:
         """Done: handled, so it leaves its folder's list (it stays in All mail and search), and its open tasks are done
         with it, or Today and Tasks would go on calling them overdue. A call to make about a payment stays open: marking
         an email done doesn't verify it. Not done after all: the tasks closed with it are open again, and no others, and
-        an email that was put away until later is again (known until CloseDesk closes). How many tasks that was."""
-        stamp = datetime.now(timezone.utc).isoformat(timespec="seconds") if done else ""
-        with self.connect() as conn:
-            if done:  # handled: nothing to bring back either
-                was = conn.execute(
-                    "SELECT COALESCE(later_until, '') AS until, COALESCE(later_back, '') AS back FROM emails "
-                    "WHERE id = ? AND COALESCE(done_at, '') = ''", (email_id,)
-                ).fetchone()
-                if was:
-                    self._later_before_done[email_id] = (was["until"], was["back"])
-                self._not_later(conn, [email_id], back="")
-                tasks = [row["id"] for row in conn.execute(
-                    f"SELECT id FROM action_items WHERE email_id = ? AND status = 'open' AND COALESCE(source, '') NOT IN {_PHONE_CHECKS}",
-                    (email_id,),
-                )]
-                conn.executemany("UPDATE action_items SET status = 'done' WHERE id = ?", [(task,) for task in tasks])
-                # Marked done twice (a second window): what the first closed is still what an undo opens.
-                tasks = list(dict.fromkeys(self._closed_with(conn, email_id) + tasks))
-                conn.execute("UPDATE emails SET done_at = ?, done_tasks = ? WHERE id = ?", (stamp, json.dumps(tasks), email_id))
-                return len(tasks)
-            opened = self._not_done(conn, email_id)
-        until, back = self._later_before_done.pop(email_id, ("", ""))
-        if until or back:
-            self.set_later(email_id, until, back=back)
-        return opened
+        an email that was put away until later is again. How many tasks that was."""
+        stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        with self.transaction() as conn:
+            was = self._put_by(conn, email_id)
+            if not done:
+                opened = self._not_done(conn, email_id)
+                until, back = was["done_later"]
+                if until or back:
+                    conn.execute("UPDATE emails SET later_until = ?, later_back = ? WHERE id = ?", (until, back, email_id))
+                    self._quiet(conn, email_id)
+                return opened
+            # Handled: nothing to bring back either. Marked done twice (a second window): what the first took out of
+            # Later and closed is still what an undo puts back.
+            later = was["done_later"] if was["done_at"] else [was["until"], was["back"]]
+            self._not_later(conn, [email_id], back="")
+            tasks = [row["id"] for row in conn.execute(
+                f"SELECT id FROM action_items WHERE email_id = ? AND status = 'open' AND COALESCE(source, '') NOT IN {_PHONE_CHECKS}",
+                (email_id,),
+            )]
+            conn.executemany("UPDATE action_items SET status = 'done' WHERE id = ?", [(task,) for task in tasks])
+            tasks = list(dict.fromkeys(self._closed_with(conn, email_id) + tasks))
+            conn.execute(
+                "UPDATE emails SET done_at = ?, done_tasks = ?, done_later = ? WHERE id = ?",
+                (stamp, json.dumps(tasks), json.dumps(later) if any(later) else "", email_id),
+            )
+            return len(tasks)
+
+    @staticmethod
+    def _put_by(conn: sqlite3.Connection, email_id: str) -> dict[str, Any]:
+        """Whether an email is done or put away, and what each would be undone to: when it was marked done, the tasks
+        closed with it (``tasks``) and those still open, what that took out of Later (``done_later``: until, back), the
+        day it is put away until and the day it came back."""
+        row = conn.execute("SELECT done_at, done_tasks, done_later, later_until, later_back FROM emails WHERE id = ?", (email_id,)).fetchone()
+        later = _ids(row["done_later"]) if row else []
+        return {
+            "done_at": (row and row["done_at"]) or "",
+            "tasks": _ids(row["done_tasks"]) if row else [],
+            "open": [task["id"] for task in conn.execute("SELECT id FROM action_items WHERE email_id = ? AND status = 'open'", (email_id,))],
+            "done_later": later if len(later) == 2 else ["", ""],
+            "until": (row and row["later_until"]) or "",
+            "back": (row and row["later_back"]) or "",
+        }
 
     @staticmethod
     def _closed_with(conn: sqlite3.Connection, email_id: str) -> list[str]:
@@ -2214,19 +2315,50 @@ class Store:
             opened += conn.execute(
                 "UPDATE action_items SET status = 'open' WHERE id = ? AND email_id = ? AND status = 'done'", (task, email_id)
             ).rowcount
-        conn.execute("UPDATE emails SET done_at = '', done_tasks = '' WHERE id = ?", (email_id,))
+        conn.execute("UPDATE emails SET done_at = '', done_tasks = '', done_later = '' WHERE id = ?", (email_id,))
         return opened
 
     def set_later(self, email_id: str, until: str, *, back: str = "") -> None:
         """Put the email away until the day ``until`` (later.py), or bring it back ("", with the day it came back).
-        Put away, it isn't done any more: it comes back to be dealt with."""
-        with self.connect() as conn:
+        Put away, it isn't done any more: it comes back to be dealt with. How it was before is kept for
+        ``undo_later``."""
+        with self.transaction() as conn:
+            was = self._put_by(conn, email_id)
+            conn.execute("UPDATE emails SET later_was = ? WHERE id = ?", (json.dumps({"to": until, **was}), email_id))
             if until:
                 self._not_done(conn, email_id)
                 conn.execute("UPDATE emails SET later_until = ?, later_back = '' WHERE id = ?", (until, email_id))
-                conn.execute("UPDATE action_items SET status = 'snoozed' WHERE email_id = ? AND status = 'open'", (email_id,))
+                self._quiet(conn, email_id)
             else:
                 self._not_later(conn, [email_id], back=back)
+
+    def undo_later(self, email_id: str) -> bool:
+        """Put an email back as it was before it was last put away or brought back: done, with the same tasks closed,
+        put away until another day, or neither, saying again that it came back when it did. False, and nothing done,
+        when it has been marked done, put away or brought back in another way since."""
+        with self.transaction() as conn:
+            row = conn.execute("SELECT later_was FROM emails WHERE id = ?", (email_id,)).fetchone()
+            was = _loads(row["later_was"], None) if row else None
+            now = self._put_by(conn, email_id)
+            if not was or now["done_at"] or now["until"] != was["to"]:
+                return False
+            self._not_later(conn, [email_id], back="")
+            tasks = []
+            if was["done_at"]:
+                # Those closed with it, also under the new names a reading gave them meanwhile; one that was open stays.
+                tasks = [
+                    task["id"] for task in conn.execute(
+                        f"SELECT id FROM action_items WHERE email_id = ? AND status = 'open' AND COALESCE(source, '') NOT IN {_PHONE_CHECKS}", (email_id,)
+                    ) if task["id"] not in was["open"]
+                ]
+                conn.executemany("UPDATE action_items SET status = 'done' WHERE id = ?", [(task,) for task in tasks])
+            conn.execute(
+                "UPDATE emails SET done_at = ?, done_tasks = ?, done_later = ?, later_until = ?, later_back = ?, later_was = '' WHERE id = ?",
+                (was["done_at"], json.dumps(tasks) if was["done_at"] else "", json.dumps(was["done_later"]) if any(was["done_later"]) else "",
+                 was["until"], was["back"], email_id),
+            )
+            self._quiet(conn, email_id)
+            return True
 
     @staticmethod
     def _not_later(conn: sqlite3.Connection, email_ids: list[str], *, back: str) -> None:
@@ -2236,21 +2368,15 @@ class Store:
 
     def wake_later(self, today: str) -> int:
         """Bring back the emails put away until ``today`` or before, and any held as possible payment fraud since.
-        The tasks a new reading gave the others go quiet with the rest. How many came back."""
-        with self.connect() as conn:
-            if not conn.execute("SELECT 1 FROM emails WHERE COALESCE(later_until, '') != '' LIMIT 1").fetchone():
+        How many came back."""
+        due = f"SELECT id FROM emails WHERE COALESCE(later_until, '') != '' AND (later_until <= ? OR {_HELD_SQL})"
+        with self.connect() as conn:  # asked for every page: it waits on nothing being written unless one is due
+            if not conn.execute(due + " LIMIT 1", (today,)).fetchone():
                 return 0
-            due = [
-                row["id"] for row in conn.execute(
-                    f"SELECT id FROM emails WHERE COALESCE(later_until, '') != '' AND (later_until <= ? OR {_HELD_SQL})", (today,)
-                )
-            ]
-            self._not_later(conn, due, back=today)
-            conn.execute(
-                "UPDATE action_items SET status = 'snoozed' WHERE status = 'open' AND email_id IN "
-                "(SELECT id FROM emails WHERE COALESCE(later_until, '') != '')"
-            )
-        return len(due)
+        with self.transaction() as conn:
+            back = [row["id"] for row in conn.execute(due, (today,))]
+            self._not_later(conn, back, back=today)
+        return len(back)
 
     def later_day(self, email_id: str) -> str:
         """The day an email put away comes back; "" for one that isn't."""
@@ -2338,10 +2464,11 @@ class Store:
                 conn.execute("UPDATE chats SET updated_at = ? WHERE id = ?", (_now(), chat_id))
 
     def add_chat_turn(self, chat_id: str, role: str, text: str, data: dict[str, Any] | None = None) -> None:
+        """Keep what was said in a conversation; nothing when it was deleted while its answer was being written."""
         with self.connect() as conn:
             conn.execute(
-                "INSERT INTO chat_turns(chat_id, role, text, data, at) VALUES (?, ?, ?, ?, ?)",
-                (chat_id, role, text, _dumps(data or {}), _now()),
+                "INSERT INTO chat_turns(chat_id, role, text, data, at) SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM chats WHERE id = ?)",
+                (chat_id, role, text, _dumps(data or {}), _now(), chat_id),
             )
             conn.execute("UPDATE chats SET updated_at = ? WHERE id = ?", (_now(), chat_id))
 
@@ -2393,9 +2520,12 @@ class Store:
             conn.execute("DELETE FROM findings WHERE email_id = ?", (f"chat-{chat_id}",))
             conn.execute("DELETE FROM chats WHERE id = ?", (chat_id,))
 
-    def add_chat_file(self, chat_id: str, row: dict[str, Any]) -> None:
-        """Adds a file to the conversation, replacing one with the same name."""
-        with self.connect() as conn:
+    def add_chat_file(self, chat_id: str, row: dict[str, Any]) -> bool:
+        """Adds a file to the conversation, replacing one with the same name. False, and nothing kept, when the
+        conversation was deleted while the file was being read."""
+        with self.transaction() as conn:
+            if conn.execute("SELECT 1 FROM chats WHERE id = ?", (chat_id,)).fetchone() is None:
+                return False
             before = conn.execute("SELECT sha256 FROM chat_files WHERE chat_id = ? AND filename = ?", (chat_id, row["filename"])).fetchone()
             if before is not None and before["sha256"] != row.get("sha256", ""):
                 # Notes written from the file it replaces would come back as "notes from earlier reading".
@@ -2408,6 +2538,7 @@ class Store:
                 (chat_id, row["filename"], row.get("content_type", ""), row.get("size_bytes", 0), row.get("sha256", ""), row.get("text", ""), _now()),
             )
             conn.execute("UPDATE chats SET updated_at = ? WHERE id = ?", (_now(), chat_id))
+        return True
 
     def chat_files(self, chat_id: str) -> list[dict[str, Any]]:
         with self.connect() as conn:
@@ -2584,28 +2715,32 @@ class Store:
         return {**dict(row), "signals": _loads(row["signals"], [])}
 
     def flagged_counts(self) -> dict[str, int]:
-        """Of the emails whose latest check is caution or high: how many are held, how many have a caution, and how
-        many the user has cleared since."""
+        """Of the emails held as possible payment fraud, or whose latest check is caution or high: how many are held,
+        how many have a caution, and how many the user has cleared since."""
         with self.connect() as conn:
             row = conn.execute(
-                """
+                f"""
                 SELECT COUNT(*) AS every, COALESCE(SUM(e.flags LIKE '%"fraud_cleared"%'), 0) AS cleared,
-                       COALESCE(SUM(c.level = 'high' AND e.flags NOT LIKE '%"fraud_cleared"%'), 0) AS held
-                FROM fraud_checks c JOIN emails e ON e.id = c.email_id WHERE c.level IN ('high', 'caution')
+                       COALESCE(SUM({_HELD_SQL} OR (c.level = 'high' AND e.flags NOT LIKE '%"fraud_cleared"%')), 0) AS held
+                FROM emails e LEFT JOIN fraud_checks c ON c.email_id = e.id WHERE c.level IN ('high', 'caution') OR {_HELD_SQL}
                 """
             ).fetchone()
         return {"held": row["held"], "caution": row["every"] - row["held"] - row["cleared"], "cleared": row["cleared"], "all": row["every"]}
 
     def flagged(self, *, limit: int = 100, offset: int = 0) -> list[dict[str, Any]]:
-        """Emails whose latest check is caution or high: those the user cleared last, then the highest score first."""
+        """Emails held as possible payment fraud, or whose latest check is caution or high: those the user cleared
+        last, then the held ones, then the highest score first. ``level`` is "high" for one that is held, whatever its
+        own check found (``checked``): a correction you saved can hold it too."""
         with self.connect() as conn:
             rows = conn.execute(
-                """
-                SELECT c.email_id, c.level, c.score, c.signals, e.subject, e.sender_name, e.sender_email, e.received_at, e.flags
-                FROM fraud_checks c JOIN emails e ON e.id = c.email_id
-                WHERE c.level IN ('high', 'caution')
-                ORDER BY e.flags LIKE '%"fraud_cleared"%', CASE c.level WHEN 'high' THEN 0 ELSE 1 END, c.score DESC, e.received_at DESC,
-                         c.email_id LIMIT ? OFFSET ?
+                f"""
+                SELECT e.id AS email_id, CASE WHEN {_HELD_SQL} THEN 'high' ELSE c.level END AS level, COALESCE(c.level, 'none') AS checked,
+                       COALESCE(c.score, 0) AS score, COALESCE(c.signals, '[]') AS signals, e.subject, e.sender_name, e.sender_email,
+                       e.received_at, e.flags, e.category
+                FROM emails e LEFT JOIN fraud_checks c ON c.email_id = e.id
+                WHERE c.level IN ('high', 'caution') OR {_HELD_SQL}
+                ORDER BY e.flags LIKE '%"fraud_cleared"%', CASE WHEN {_HELD_SQL} OR c.level = 'high' THEN 0 ELSE 1 END, score DESC,
+                         e.received_at DESC, e.id LIMIT ? OFFSET ?
                 """,
                 (limit, offset),
             ).fetchall()
@@ -3051,6 +3186,13 @@ _HELD_SQL = (
     "((flags LIKE '%\"fraud_risk\"%' OR category = 'payment_instruction_change') AND flags NOT LIKE '%\"fraud_cleared\"%')"
 )
 
+# A correction to "Payment instruction change" on an email you then said is not fraud: your later word wins, so it no
+# longer holds that sender's mail, and what you had taught about them before it counts again.
+_TAKEN_BACK = (
+    "(corrected_category = 'payment_instruction_change' AND COALESCE((SELECT f.event = 'marked_safe' AND f.at >= corrections.created_at"
+    " FROM fraud_log f WHERE f.email_id = corrections.email_id AND f.event IN ('marked_safe', 'marked_fraud') ORDER BY f.id DESC LIMIT 1), 0))"
+)
+
 # The quick filters above the workspace's mail lists (static/ui/lists.js, ``mailFilters``), for a list too long to be
 # sent whole: what each keeps, as the page decides it for the rows it has.
 QUICK_FILTERS = {
@@ -3064,7 +3206,8 @@ QUICK_FILTERS = {
 # Mail still to deal with: not marked done, and not put away until later (later.py).
 _TO_DO_SQL = "COALESCE(done_at, '') = '' AND COALESCE(later_until, '') = ''"
 # The tasks that ask for a phone call before a payment (actions.py): done only when the user ticks them.
-_PHONE_CHECKS = "('fraud_rule', 'caution_rule')"
+_PHONE_SOURCES = ("fraud_rule", "caution_rule")
+_PHONE_CHECKS = f"({', '.join(repr(source) for source in _PHONE_SOURCES)})"
 
 
 def _held_sql(alias: str) -> str:
@@ -3113,6 +3256,12 @@ def _ids(stored: str | None) -> list[str]:
         return [str(item) for item in json.loads(stored or "[]")]
     except ValueError:
         return []
+
+
+def _waits_for_a_check(flags: list[str], category: str | None) -> bool:
+    """Whether an email is filed as possible payment fraud, or as passing such an email on: its other tasks wait until
+    that is cleared."""
+    return "fraud_risk" in flags or "carries_held_mail" in flags or category == DocumentType.PAYMENT_INSTRUCTION_CHANGE.value
 
 
 def _action_from_row(row: sqlite3.Row) -> ActionItem:
@@ -3308,6 +3457,9 @@ def _email_from_rows(
         threading=_loads(_col(row, "threading", "") or "{}", {}),
         attachments=attachments,
         actions=[_action_from_row(item) for item in action_rows],
+        away=bool(_col(row, "later_until", "")),
+        done_with=tuple(_ids(_col(row, "done_tasks", ""))) if _col(row, "done_at", "") else (),
+        read_as=_filed_as(row["category"], row["flags"], _col(row, "model_status", ""), row["extracted"]),
     )
 
 
@@ -3463,7 +3615,9 @@ def _migrate(conn: sqlite3.Connection) -> None:
         _add_column(conn, "ALTER TABLE emails ADD COLUMN done_at TEXT DEFAULT ''")
     if "done_tasks" not in cols:  # the tasks closed when the email was marked done, for its undo
         _add_column(conn, "ALTER TABLE emails ADD COLUMN done_tasks TEXT DEFAULT ''")
-    for name in ("later_until", "later_back"):  # put away until a day (later.py), and the day it came back
+    # Put away until a day (later.py), and the day it came back; what Done took out of Later, and how it was before it
+    # was last put away or brought back, for their Undo.
+    for name in ("later_until", "later_back", "done_later", "later_was"):
         if name not in cols:
             _add_column(conn, f"ALTER TABLE emails ADD COLUMN {name} TEXT DEFAULT ''")
     if "reply_to" not in cols:
@@ -3484,6 +3638,11 @@ def _migrate(conn: sqlite3.Connection) -> None:
 
         conn.execute("INSERT INTO sync_state(key, value) VALUES ('link_keys_version', ?)", (KEYS_VERSION,))
         conn.execute("INSERT OR REPLACE INTO sync_state(key, value) VALUES ('figures_read', ?)", (f"{FIGURES_VERSION}:all",))
+    if "sender_email" not in {row[1] for row in conn.execute("PRAGMA table_info(cost_codings)")}:
+        if _add_column(conn, "ALTER TABLE cost_codings ADD COLUMN sender_email TEXT DEFAULT ''"):
+            conn.execute(
+                "UPDATE cost_codings SET sender_email = COALESCE((SELECT lower(trim(e.sender_email)) FROM emails e WHERE e.id = cost_codings.email_id), '')"
+            )
     if "model" not in {row[1] for row in conn.execute("PRAGMA table_info(page_failures)")}:
         _add_column(conn, "ALTER TABLE page_failures ADD COLUMN model TEXT NOT NULL DEFAULT ''")
     if not conn.execute("SELECT 1 FROM sync_state WHERE key = 'attachment_text_without_nul'").fetchone():
@@ -3504,6 +3663,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
         "CREATE INDEX IF NOT EXISTS idx_corrections_email ON corrections(email_id)",
         "CREATE INDEX IF NOT EXISTS idx_corrections_sender ON corrections(lower(sender_email))",
         "CREATE INDEX IF NOT EXISTS idx_fraud_log_email ON fraud_log(email_id)",
+        "CREATE INDEX IF NOT EXISTS idx_cost_codings_sender ON cost_codings(sender_email)",
         "CREATE INDEX IF NOT EXISTS idx_embeddings_email ON embeddings(model, email_id)",
     ):
         conn.execute(sql)

@@ -20,6 +20,7 @@ from controller_inbox.digest import build_digest, write_digest_files
 from controller_inbox.file_summaries import summarize_files
 from controller_inbox.folder_mail import ingest_folder, reread_attachments
 from controller_inbox.local_llm import LocalReader, check_model, llm_active, stoppable
+from controller_inbox.models import Changed
 from controller_inbox.profile import is_finance
 from controller_inbox.fraud import as_model_reads, attachments_locked
 from controller_inbox.reading import build_packet, overlay_reading
@@ -167,7 +168,10 @@ def _read_waiting(
         if current is None or current.model_status != "script_draft" or build_packet(as_model_reads(store, current), corrections) != packet:
             continue
         overlay_reading(current, parsed, now=now, tz=settings.tz)
-        store.upsert_email(current)
+        try:
+            store.upsert_email(current, unless_changed=True)
+        except Changed:
+            continue
         result["read_ids"].append(email.id)
     result["stats"] = reader.stats
     # How long this model takes an email here, for Settings to suggest a faster one when it is slow.
