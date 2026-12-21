@@ -174,8 +174,8 @@ To see the check without starting, run `CloseDesk.command --check` (Mac) or `Clo
 
 3. **Read the Today page top to bottom.**
    - A red **Do not process — verify by phone** box means someone asked to change payment details. Call a number you already have before doing anything.
-   - **Your focus today** is the short ranked list. Click **Done** as you finish things; they drop off.
-   - **What came in since yesterday** splits the rest into *Needs you*, *Worth knowing*, and *Filed for reference*, each with a one-line summary.
+   - **Your focus today** is the short ranked list. Click **Done** as you finish things; they drop off. A request nobody answered yet stays on it (*Waiting since Mon Sep 14*), and the line under it counts what else is open, with a link to it.
+   - **What came in since yesterday** (after days away, since you last had CloseDesk open) splits the rest into *Needs you*, *Worth knowing*, and *Filed for reference*, each with a one-line summary.
 
 Every day's digest is kept under **Past digests**, so you can look back at what came in last Tuesday.
 

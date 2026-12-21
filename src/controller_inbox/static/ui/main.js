@@ -4,7 +4,7 @@
 
 import { $, h, icon, replace, toast, plural, isTyping, keepTabIn, reducedMotion, skeletonList, skeletonReader } from "./dom.js";
 import { getJSON, inSentence, postJSON } from "./api.js";
-import { hasWords, listSpec, loadList, needsReview, pageOf, rowEl, rowId, typedWords } from "./lists.js";
+import { alsoWaiting, hasWords, listSpec, loadList, needsReview, pageOf, rowEl, rowId, typedWords } from "./lists.js";
 import { emailView, fileView, errorView, closeTip, showPosition } from "./reader.js";
 import { todayView, todayBrief, getStarted, fraudView, codingView, billsView, billsBrief, digestView, emptyReader } from "./pages.js";
 import { createSettings } from "./settings.js";
@@ -559,8 +559,12 @@ function renderItems() {
   const empty = (spec.kind === "focus" || spec.key === "all") && S.meta && !S.meta.counts.emails;
   const brief = !S.list.data ? [] : empty ? [getStarted(S.meta, { processMail, loadSample })] : spec.kind === "focus" ? todayBrief(S.list.data, S.meta, { loadModel, keepModel }) : spec.kind === "bill" ? billsBrief(S.list.data, { show: showGroup, putBack: putBillBack }) : [];
   const top = brief.length ? h("div", { class: "list-brief" }, ...brief) : null;
+  const whole = S.filter === "all" && !S.query.trim();
+  // What still needs the reader and isn't on Today's list (past its end, or older): counted, with where it is.
+  const also = spec.kind === "focus" && whole ? alsoWaiting(S.list.data.more) : null;
   const more =
-    matching > items.length
+    also ||
+    (matching > items.length
       ? h(
           "div",
           { class: "list-more" },
@@ -568,11 +572,13 @@ function renderItems() {
           h("button", { type: "button", class: "btn btn-sm", onclick: () => loadMore(spec) }, "Load more"),
           spec.kind === "coding" ? " to filter them too." : " or search to narrow."
         )
-      : null;
+      : null);
   if (!shown.length) {
     const none =
       !items.length && S.filter === "all"
-        ? spec.empty
+        ? also
+          ? "Nothing new needs you."
+          : spec.empty
         : S.query.trim()
           ? `Nothing ${more ? `in the first ${items.length}` : "here"} matches. Press Enter in the box to search all mail.`
           : "Nothing matches this filter.";
@@ -1634,7 +1640,9 @@ async function poll() {
     chat.setModel(meta.model);
     modelDot(meta.model);
     if (before && meta.job.state !== "running" && meta.job.finished_at && meta.job.finished_at !== before.job.finished_at) finished(meta.job);
+    S.looked = Date.now();
     if (before && before.version !== meta.version) refreshData();
+    if (before && (before.today !== meta.today || before.tz !== meta.tz)) newDay(before.today, meta.today);
     if (S.route && S.route.view === "settings") settings.job(meta.job);
   } catch (error) {
     /* offline for a moment: try again later */
@@ -1727,6 +1735,19 @@ function refreshData() {
   S.files.clear();
   refreshLists();
   refreshEmail();
+}
+
+/** Midnight passed with the page open (or the laptop slept through it): the pages with days in them that aren't a list or
+    an email (the calendar's "today", today's digest, a matter's times) are drawn again too. */
+function newDay(was, today) {
+  if (!S.route) return;
+  if (S.route.view === "calendar") {
+    // The calendar was on the day that is over, as "today": it goes on to the new one, unless a meeting is open there.
+    if (S.route.date === was && was !== today && !S.route.meeting) navigate(`/app/calendar?${new URLSearchParams({ view: S.route.calView, date: today })}`, { replace: true });
+    else showCalendar(S.route);
+  }
+  else if (S.route.view === "digest") showDigest(S.route.date);
+  else if (S.route.view === "trace") showTrace(S.route.traceId);
 }
 
 // The run whose end this browser has said, so a run that went wrong is said once to a page opened after it.
@@ -1901,6 +1922,10 @@ async function processMail() {
 
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) poll();
+});
+// Back at a laptop that slept with this window in front: nothing was hidden, and the next check may be a while away.
+window.addEventListener("focus", () => {
+  if (S.looked && Date.now() - S.looked > 15000) poll();
 });
 
 /* ---------- Chat, palette, help ---------- */

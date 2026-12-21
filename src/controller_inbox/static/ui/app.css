@@ -418,7 +418,7 @@ a.rail-chip:hover { background: var(--surface-3); text-decoration: none; }
 .tag-overdue { background: var(--danger-soft); color: var(--danger); }
 .tag-due_today { background: var(--warn-soft); color: var(--warn); }
 .tag-due_soon, .tag-due_week { background: var(--warn-soft); color: var(--warn); font-weight: 500; }
-.tag-new_task, .tag-decide, .tag-back { background: var(--accent-soft); color: var(--accent); }
+.tag-new_task, .tag-decide, .tag-back, .tag-waiting { background: var(--accent-soft); color: var(--accent); }
 .tag-ok, .tag-coding-confirmed { background: var(--ok-soft); color: var(--ok); }
 .tag-coding-suggested { background: var(--accent-soft); color: var(--accent); }
 .tag-coding-unmatched { background: var(--warn-soft); color: var(--warn); }
