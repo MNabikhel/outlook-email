@@ -77,8 +77,8 @@ def digest_now(store: Store, settings: Settings, as_of: date) -> dict:
 
 def digest_view(store: Store, as_of: date, wanted: str = "", *, history: int = 30) -> dict:
     """A saved digest: the one for ``wanted`` (a date), else today's, else the latest. With the dates of the last
-    ``history`` saved, and the one just newer and older than it to step to. Raises ``Missing`` when there is none
-    saved for ``wanted``."""
+    ``history`` saved, and the one just newer and older than it to step to (of all of them, however old it is).
+    Raises ``Missing`` when there is none saved for ``wanted``."""
     row = store.get_digest(wanted) if wanted else (store.get_digest(as_of.isoformat()) or store.latest_digest())
     if wanted and row is None:
         raise Missing(f"No digest saved for {wanted}")
@@ -89,17 +89,16 @@ def digest_view(store: Store, as_of: date, wanted: str = "", *, history: int = 3
             _give_focus_rows_their_importance(store, payload)
             _say_which_are_held(store, payload)
     saved = store.list_digests(limit=history)
-    dates = [item["period_date"] for item in saved]
     current = row["period_date"] if row else ""
-    index = dates.index(current) if current in dates else -1
+    older, newer = store.digests_beside(current) if current else ("", "")
     return {
         "row": row,
         "payload": payload,
         "saved": saved,
-        "dates": dates,
+        "dates": [item["period_date"] for item in saved],
         "current": current,
-        "newer": dates[index - 1] if index > 0 else "",
-        "older": dates[index + 1] if 0 <= index < len(dates) - 1 else "",
+        "newer": newer,
+        "older": older,
     }
 
 
@@ -142,11 +141,13 @@ def _say_which_are_held(store: Store, payload: dict) -> None:
             item.setdefault("locked", False)
 
 
-def coding_rows(store: Store, settings: Settings, status: str, q: str = "") -> tuple[str, list[dict]]:
-    """The AP invoices the Coding page lists: (the status shown, an unknown one being "review"; its rows)."""
+def coding_rows(store: Store, settings: Settings, status: str, q: str = "", *, limit: int = 200, offset: int = 0) -> tuple[str, list[dict], int]:
+    """The AP invoices the Coding page lists: (the status shown, an unknown one being "review"; up to ``limit`` of its
+    rows after the first ``offset``; how many it has in all, which the page says when it doesn't show them all)."""
     cost_codes.refresh_if_changed(store, settings)
     status = status if status in CODING_STATUSES else "review"
-    return status, store.cost_codings(status=None if status == "all" else status, q=q or None)
+    wanted = dict(status=None if status == "all" else status, q=q or None)
+    return status, store.cost_codings(**wanted, limit=limit, offset=offset), store.count_cost_codings(**wanted)
 
 
 # Changes ---------------------------------------------------------------------------------------------------

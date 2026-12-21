@@ -983,7 +983,7 @@ def register_workspace(
     @api.get("/fraud")
     def fraud_overview():
         today = board_date()
-        checked = store.flagged(limit=100)
+        checked = store.flagged(limit=1000)
         # Each email's importance, and whether it is held: a Caution email that is Critical or High has the edge of
         # its importance, and its word when Settings → Appearance asks, as in the mail lists.
         emails = store.get_emails([row["email_id"] for row in checked])
@@ -1027,8 +1027,10 @@ def register_workspace(
         }
 
     @api.get("/coding")
-    def coding(status: str = "review", q: str = ""):
-        status, rows = services.coding_rows(store, settings, status, q[:200])
+    def coding(status: str = "review", q: str = "", limit: int = 500, offset: int = 0):
+        """The AP invoices of a status, ``limit`` at a time from the first ``offset`` on; ``total`` is how many it has."""
+        limit, offset = max(1, min(limit, 500)), max(0, min(offset, 10_000_000))
+        status, rows, total = services.coding_rows(store, settings, status, q[:200], limit=limit, offset=offset)
         today = board_date()
         book = cost_codes.load(settings)
         # Each invoice's importance, and whether it is held as possible payment fraud (a coding confirmed before it was
@@ -1036,6 +1038,7 @@ def register_workspace(
         emails = store.get_emails([row["email_id"] for row in rows])
         return {
             "status": status,
+            "total": total,
             "counts": store.coding_counts(),
             "codebook_size": len(book.codes),
             "warnings": book.warnings,

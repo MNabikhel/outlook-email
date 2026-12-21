@@ -502,6 +502,25 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         query["limit"] = str(limit + 200)
         return {"total": total, "more_url": f"{request.url.path}?{urlencode(query)}" if limit < MAX_PAGE_ROWS else ""}
 
+    def page_links(request: Request, page: int, total: int, size: int) -> dict:
+        """One page of a long list, for ``_pages.html`` to say which rows it shows and link the ones around it, with the
+        list's filters kept. A page past the last (its rows were dealt with meanwhile) is the last."""
+        page = max(1, min(page, (total + size - 1) // size))
+        offset = (page - 1) * size
+        query = {key: value for key, value in request.query_params.items() if key not in ("page", "notice")}
+
+        def link(number: int) -> str:
+            wanted = {**query, "page": number} if number > 1 else query
+            return request.url.path + (f"?{urlencode(wanted)}" if wanted else "")
+
+        return {
+            "total": total,
+            "offset": offset,
+            "page_size": size,
+            "previous_url": link(page - 1) if page > 1 else "",
+            "more_url": link(page + 1) if offset + size < total else "",
+        }
+
     @app.get("/folder/{name}", response_class=HTMLResponse)
     def folder_page(request: Request, name: str, done: int = 0, limit: int = 200):
         if name not in FOLDER_LABELS:
@@ -742,7 +761,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         return RedirectResponse(f"/inbox/{email_id}?notice={notice}#fraud", status_code=303)
 
     @app.get("/fraud", response_class=HTMLResponse)
-    def fraud_page(request: Request):
+    def fraud_page(request: Request, page: int = 1):
+        pages = page_links(request, page, store.flagged_count(), 200)
         entries = store.trust_entries()
         weights = fraud.learned_weights(store)
         return render(
@@ -757,7 +777,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
                 {"key": key, "label": fraud.LABELS.get(key, key), "points": fraud.POINTS[key], "weight": weights.get(key, 1.0)}
                 for key in sorted(fraud.LEARNABLE, key=lambda item: -fraud.POINTS[item])
             ],
-            flagged=store.flagged(limit=100),
+            flagged=store.flagged(limit=pages["page_size"], offset=pages["offset"]),
+            **pages,
             log=store.fraud_log(limit=60),
             high_at=fraud.HIGH_AT,
             caution_at=fraud.CAUTION_AT,
@@ -1083,8 +1104,12 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         return _back(next, f"/inbox/{email_id}", notice, "coding")
 
     @app.get("/coding", response_class=HTMLResponse)
-    def coding_page(request: Request, status: str = "review", q: str = ""):
-        status, rows = services.coding_rows(store, settings, status, q)
+    def coding_page(request: Request, status: str = "review", q: str = "", page: int = 1):
+        size, page = 200, max(1, min(page, 100_000))  # a longer number than the database takes is past the last page too
+        status, rows, total = services.coding_rows(store, settings, status, q, limit=size, offset=(page - 1) * size)
+        pages = page_links(request, page, total, size)
+        if total and not rows:
+            rows = services.coding_rows(store, settings, status, q, limit=size, offset=pages["offset"])[1]
         return render(
             request,
             "coding.html",
@@ -1095,6 +1120,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             codebook=cost_codes.load(settings),
             workbook=str(cost_codes.workbook_path(settings)),
             coding_folder=str(settings.cost_codes_folder),
+            **pages,
         )
 
     @app.get("/bills", response_class=HTMLResponse)
@@ -1179,16 +1205,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     @app.get("/attachments", response_class=HTMLResponse)
     def attachments_page(request: Request, type: str = "", page: int = 1):
         type_counts = store.attachment_type_counts()
-        total = type_counts.get(type, 0) if type else sum(type_counts.values())
-        size = 200
-        page = max(1, min(page, (total + size - 1) // size))
-        offset = (page - 1) * size
-        rows = store.attachment_previews(document_type=type or None, limit=size, offset=offset)
-
-        def page_url(number: int) -> str:
-            query = {"type": type} if type else {}
-            return "/attachments?" + urlencode({**query, "page": number})
-
+        pages = page_links(request, page, type_counts.get(type, 0) if type else sum(type_counts.values()), 200)
+        rows = store.attachment_previews(document_type=type or None, limit=pages["page_size"], offset=pages["offset"])
         return render(
             request,
             "attachments.html",
@@ -1196,11 +1214,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             rows=rows,
             type_counts=type_counts,
             selected_type=type,
-            total=total,
-            offset=offset,
-            page_size=size,
-            previous_url=page_url(page - 1) if page > 1 else "",
-            more_url=page_url(page + 1) if offset + size < total else "",
+            **pages,
         )
 
     @app.get("/digest", response_class=HTMLResponse)
@@ -1231,8 +1245,10 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         return HTMLResponse(appearance.on_saved_page(shown, appearance.current(store)), headers={"Cache-Control": "no-store"})
 
     @app.get("/digests", response_class=HTMLResponse)
-    def digests_page(request: Request):
-        return render(request, "digests.html", page="digests", history=store.list_digests(limit=120))
+    def digests_page(request: Request, page: int = 1):
+        pages = page_links(request, page, store.digest_count(), 100)
+        rows = store.list_digests(limit=pages["page_size"], offset=pages["offset"])
+        return render(request, "digests.html", page="digests", rows=rows, **pages)
 
     @app.post("/digest/rebuild")
     def digest_rebuild():

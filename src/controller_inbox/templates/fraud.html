@@ -73,8 +73,8 @@
   </article>
 </section>
 
-<section class="panel">
-  <h3>Flagged now <small>{{ flagged | length }} email{{ '' if flagged | length == 1 else 's' }}</small></h3>
+<section class="panel" id="flagged">
+  <h3>Flagged now <small>{{ total }} email{{ '' if total == 1 else 's' }}</small></h3>
   {% if flagged %}
   <div class="table-wrap">
     <table class="mail">
@@ -84,13 +84,14 @@
         <tr class="{{ 'critical' if row.level == 'high' else 'high' }}" data-email="{{ row.email_id }}">
           <td class="nowrap"><span class="tag {{ 'fraud' if row.level == 'high' else 'caution' }}">{{ 'Blocked' if row.level == 'high' else 'Caution' }}</span>
             {% if 'fraud_cleared' in row.flags %}<small class="muted">you cleared it</small>{% endif %}</td>
-          <td><a class="subj" href="/inbox/{{ row.email_id }}">{{ row.subject or '(no subject)' }}</a><small class="why">{{ row.sender_name or row.sender_email }} · {{ row.received_at | shortdt }}</small></td>
+          <td class="words long"><a class="subj" href="/inbox/{{ row.email_id }}">{{ row.subject or '(no subject)' }}</a><small class="why">{{ row.sender_name or row.sender_email }} · {{ row.received_at | shortdt }}</small></td>
           <td><small>{% for signal in row.signals if signal.points > 0 %}{{ signal.label }}{{ '' if loop.last else ' · ' }}{% endfor %}</small></td>
           <td>{{ row.score }}</td>
         </tr>
         {% endfor %}
       </tbody>
     </table>
+    {% with shown = flagged | length, part = "#flagged" %}{% include "_pages.html" %}{% endwith %}
   </div>
   {% else %}
   <p class="muted">Nothing is flagged right now.</p>

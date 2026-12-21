@@ -4,7 +4,7 @@
 
 import { $, h, icon, replace, toast, plural, isTyping, keepTabIn, reducedMotion, skeletonList, skeletonReader } from "./dom.js";
 import { getJSON, inSentence, postJSON } from "./api.js";
-import { MAIL_PAGE, listSpec, loadList, needsReview, rowEl } from "./lists.js";
+import { pageOf, listSpec, loadList, needsReview, rowEl } from "./lists.js";
 import { emailView, fileView, errorView, closeTip } from "./reader.js";
 import { todayView, todayBrief, fraudView, codingView, billsView, billWeeks, digestView, emptyReader } from "./pages.js";
 import { createSettings } from "./settings.js";
@@ -26,7 +26,7 @@ const S = {
   meta: null,
   route: null,
   cache: new Map(), // list key -> { data, items }
-  want: new Map(), // list key -> how many mail rows "Load more" has asked for
+  want: new Map(), // list key -> how many rows "Load more" has asked for
   files: new Map(), // "id:n" -> file JSON
   list: null, // { spec, data, items, error }
   headerKey: "",
@@ -490,8 +490,20 @@ function renderItems() {
   // what the bills of each week add up to.
   const brief = !S.list.data ? [] : spec.kind === "focus" ? todayBrief(S.list.data, S.meta, { loadModel, keepModel }) : spec.kind === "bill" ? [billWeeks(S.list.data, showGroup)].filter(Boolean) : [];
   const top = brief.length ? h("div", { class: "list-brief" }, ...brief) : null;
+  const total = S.list.data && S.list.data.total;
+  const more =
+    total > items.length
+      ? h(
+          "div",
+          { class: "list-more" },
+          `Showing ${items.length} of ${total} · `,
+          h("button", { type: "button", class: "btn btn-sm", onclick: () => loadMore(spec) }, "Load more"),
+          spec.kind === "coding" ? " to filter them too." : " or search to narrow."
+        )
+      : null;
   if (!shown.length) {
-    replace(body, top, h("div", { class: "list-empty" }, icon(spec.kind === "focus" ? "ok" : "all", 24), h("p", null, items.length ? "Nothing matches this filter." : spec.empty)));
+    const none = items.length ? "Nothing matches this filter." : spec.empty;
+    replace(body, top, h("div", { class: "list-empty" }, icon(spec.kind === "focus" ? "ok" : "all", 24), h("p", null, none)), more);
     return;
   }
   const openId = S.email && S.route && S.route.emailId ? S.email.id : null;
@@ -506,17 +518,6 @@ function renderItems() {
       updateSelection();
     }
   });
-  const total = S.list.data && S.list.data.total;
-  const more =
-    total > items.length
-      ? h(
-          "div",
-          { class: "list-more" },
-          `Showing ${items.length} of ${total} · `,
-          h("button", { type: "button", class: "btn btn-sm", onclick: () => loadMore(spec) }, "Load more"),
-          " or search to narrow."
-        )
-      : null;
   const hadFocus = body.contains(document.activeElement);
   const scrolled = body.scrollTop;
   replace(body, top, ul, more);
@@ -590,7 +591,7 @@ async function ensureList(key, { force = false, quiet = false } = {}) {
 }
 
 function loadMore(spec) {
-  S.want.set(spec.key, S.list.items.length + MAIL_PAGE);
+  S.want.set(spec.key, S.list.items.length + pageOf(spec));
   for (const button of listPane.querySelectorAll(".list-more button")) button.disabled = true;
   return ensureList(spec.key, { force: true, quiet: true });
 }

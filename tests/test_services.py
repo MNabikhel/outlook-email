@@ -92,6 +92,28 @@ def test_digest_view_steps_between_saved_digests(store, settings):
         services.digest_view(store, date(2026, 9, 25), "2026-01-01")
 
 
+def test_digest_view_steps_to_the_days_beside_it_however_old(store, settings):
+    """The days beside a digest are found among all of them, not only the latest ones."""
+    first = date(2026, 1, 1)
+    for i in range(0, 120, 2):  # every other day
+        day = (first + timedelta(days=i)).isoformat()
+        store.save_digest(day, NOW.isoformat(), f"# {day}", f"<p>{day}</p>", {"day": day})
+    oldest = services.digest_view(store, date(2026, 9, 25), "2026-01-01")
+    assert (oldest["newer"], oldest["older"]) == ("2026-01-03", "")
+    middle = services.digest_view(store, date(2026, 9, 25), "2026-01-31")
+    assert (middle["newer"], middle["older"]) == ("2026-02-02", "2026-01-29")
+    latest = services.digest_view(store, date(2026, 9, 25))
+    assert (latest["newer"], latest["older"]) == ("", "2026-04-27") and latest["current"] == "2026-04-29"
+
+
+def test_the_board_day_is_the_samples_while_only_it_is_loaded(settings, store, demo):
+    later = datetime(2026, 12, 21, 15, 0, tzinfo=timezone.utc)
+    assert services.board_day(demo, settings, later) == date(2026, 9, 22)
+    with demo.connect() as conn:
+        conn.execute("UPDATE emails SET source = 'folder' WHERE id = 'demo-newsletter'")
+    assert services.board_day(demo, settings, later) == date(2026, 12, 21)
+
+
 def test_coding_rows_falls_back_to_review_for_an_unknown_status(settings, demo):
     assert services.coding_rows(demo, settings, "everything")[0] == "review"
     assert services.coding_rows(demo, settings, "all")[0] == "all"

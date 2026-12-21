@@ -1517,29 +1517,18 @@ class Store:
         with self.connect() as conn:
             conn.execute("DELETE FROM cost_codings WHERE email_id = ?", (email_id,))
 
-    def cost_codings(self, *, status: str | None = None, q: str | None = None, limit: int = 300) -> list[dict[str, Any]]:
-        """AP invoices with their coding, newest first, joined with what the page shows of the email."""
-        clauses, params = ["1=1"], []
-        if status == "review":
-            clauses.append("c.status != 'confirmed'")
-        elif status:
-            clauses.append("c.status = ?")
-            params.append(status)
-        for word in (q or "").split()[:8]:
-            like = _contains(_fold(word)[:_TERM_CHARS])
-            clauses.append(
-                f"(fold(c.codes) {_LIKE} OR fold(e.subject) {_LIKE} OR fold(e.sender_name) {_LIKE}"
-                f" OR fold(e.sender_email) {_LIKE} OR fold(e.extracted) {_LIKE})"
-            )
-            params.extend([like] * 5)
+    def cost_codings(self, *, status: str | None = None, q: str | None = None, limit: int = 300, offset: int = 0) -> list[dict[str, Any]]:
+        """AP invoices with their coding, newest first, joined with what the page shows of the email: up to ``limit``
+        of them after the first ``offset`` (``count_cost_codings`` says how many there are)."""
+        where, params = self._coding_where(status, q)
         with self.connect() as conn:
             rows = conn.execute(
                 f"""
                 SELECT c.*, e.subject, e.sender_name, e.sender_email, e.received_at, e.extracted
                 FROM cost_codings c JOIN emails e ON e.id = c.email_id
-                WHERE {' AND '.join(clauses)} ORDER BY e.received_at DESC LIMIT ?
+                WHERE {where} ORDER BY e.received_at DESC, c.email_id LIMIT ? OFFSET ?
                 """,
-                [*params, limit],
+                [*params, limit, offset],
             ).fetchall()
         out = []
         for row in rows:
@@ -1553,6 +1542,28 @@ class Store:
             )
             out.append(item)
         return out
+
+    def count_cost_codings(self, *, status: str | None = None, q: str | None = None) -> int:
+        where, params = self._coding_where(status, q)
+        with self.connect() as conn:
+            return conn.execute(f"SELECT COUNT(*) FROM cost_codings c JOIN emails e ON e.id = c.email_id WHERE {where}", params).fetchone()[0]
+
+    @staticmethod
+    def _coding_where(status: str | None, q: str | None) -> tuple[str, list[Any]]:
+        clauses, params = ["1=1"], []
+        if status == "review":
+            clauses.append("c.status != 'confirmed'")
+        elif status:
+            clauses.append("c.status = ?")
+            params.append(status)
+        for word in (q or "").split()[:8]:
+            like = _contains(_fold(word)[:_TERM_CHARS])
+            clauses.append(
+                f"(fold(c.codes) {_LIKE} OR fold(e.subject) {_LIKE} OR fold(e.sender_name) {_LIKE}"
+                f" OR fold(e.sender_email) {_LIKE} OR fold(e.extracted) {_LIKE})"
+            )
+            params.extend([like] * 5)
+        return " AND ".join(clauses), params
 
     def coding_counts(self) -> dict[str, int]:
         with self.connect() as conn:
@@ -1614,12 +1625,26 @@ class Store:
             ).fetchone()
         return dict(row) if row else None
 
-    def list_digests(self, limit: int = 90) -> list[dict[str, Any]]:
+    def digests_beside(self, period_date: str) -> tuple[str, str]:
+        """The days of the saved digests just before and just after this one, however old it is ("" for none)."""
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT (SELECT MAX(period_date) FROM digests WHERE period_date < ?),"
+                " (SELECT MIN(period_date) FROM digests WHERE period_date > ?)",
+                (period_date, period_date),
+            ).fetchone()
+        return row[0] or "", row[1] or ""
+
+    def digest_count(self) -> int:
+        with self.connect() as conn:
+            return conn.execute("SELECT COUNT(*) FROM digests").fetchone()[0]
+
+    def list_digests(self, limit: int = 90, offset: int = 0) -> list[dict[str, Any]]:
         """Saved digests, newest first, without the rendered bodies."""
         with self.connect() as conn:
             rows = conn.execute(
-                "SELECT period_date, generated_at, payload FROM digests ORDER BY period_date DESC LIMIT ?",
-                (limit,),
+                "SELECT period_date, generated_at, payload FROM digests ORDER BY period_date DESC LIMIT ? OFFSET ?",
+                (limit, offset),
             ).fetchall()
         out = []
         for row in rows:
@@ -2391,7 +2416,13 @@ class Store:
             return None
         return {**dict(row), "signals": _loads(row["signals"], [])}
 
-    def flagged(self, *, limit: int = 100) -> list[dict[str, Any]]:
+    def flagged_count(self) -> int:
+        with self.connect() as conn:
+            return conn.execute(
+                "SELECT COUNT(*) FROM fraud_checks c JOIN emails e ON e.id = c.email_id WHERE c.level IN ('high', 'caution')"
+            ).fetchone()[0]
+
+    def flagged(self, *, limit: int = 100, offset: int = 0) -> list[dict[str, Any]]:
         """Emails whose latest check is caution or high, highest score first."""
         with self.connect() as conn:
             rows = conn.execute(
@@ -2399,9 +2430,9 @@ class Store:
                 SELECT c.email_id, c.level, c.score, c.signals, e.subject, e.sender_name, e.sender_email, e.received_at, e.flags
                 FROM fraud_checks c JOIN emails e ON e.id = c.email_id
                 WHERE c.level IN ('high', 'caution')
-                ORDER BY CASE c.level WHEN 'high' THEN 0 ELSE 1 END, c.score DESC, e.received_at DESC LIMIT ?
+                ORDER BY CASE c.level WHEN 'high' THEN 0 ELSE 1 END, c.score DESC, e.received_at DESC, c.email_id LIMIT ? OFFSET ?
                 """,
-                (limit,),
+                (limit, offset),
             ).fetchall()
         return [{**dict(row), "signals": _loads(row["signals"], []), "flags": _loads(row["flags"], [])} for row in rows]
 
