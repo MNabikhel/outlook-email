@@ -704,7 +704,7 @@ def test_each_app_formats_times_in_its_own_zone_even_when_another_renders_mid_pa
     app_ny, store_ny = _zoned_app(tmp_path / "ny", "America/New_York")
     app_la, _ = _zoned_app(tmp_path / "la", "America/Los_Angeles")
     client_ny, client_la = TestClient(app_ny), TestClient(app_la)
-    assert "Sep 22 · 09:00" in client_la.get("/").text
+    assert "· 09:00" in client_la.get("/").text
 
     real_get_state = store_ny.get_state
     interleaved = []
@@ -717,6 +717,6 @@ def test_each_app_formats_times_in_its_own_zone_even_when_another_renders_mid_pa
     store_ny.get_state = get_state_with_other_render
     page = client_ny.get("/").text
     assert interleaved == [200]
-    assert "Sep 22 · 12:00" in page
-    assert "Sep 22 · 09:00" not in page
+    assert "· 12:00" in page
+    assert "· 09:00" not in page
     assert 'data-tz="America/New_York"' in page

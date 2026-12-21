@@ -351,7 +351,7 @@ def _action_card(action, email, as_of: date | None = None) -> dict[str, Any]:
         "title": action.title,
         "detail": action.detail,
         "due_date": action.due_date,
-        "due_label": _short_day(action.due_date) if action.due_date else "",
+        "due_label": _short_day(action.due_date, as_of) if action.due_date else "",
         "priority": action.priority.value,
         "source": action.source,
         "subject": email.subject,
@@ -593,11 +593,13 @@ def _long_date(value: date, *, short: bool = False) -> str:
     return f"{value.strftime('%A')}, {value.strftime('%B')} {value.day}, {value.year}"
 
 
-def _short_day(iso: str) -> str:
+def _short_day(iso: str, today: date | None = None) -> str:
+    """``Tue Sep 22``, with the year when it isn't ``today``'s."""
     try:
-        return _long_date(date.fromisoformat(iso), short=True)
+        day = date.fromisoformat(iso)
     except (TypeError, ValueError):
         return iso or ""
+    return _long_date(day, short=True) + (f", {day.year}" if today is not None and day.year != today.year else "")
 
 
 def _esc(value: Any) -> str:

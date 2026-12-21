@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import os
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -233,8 +233,9 @@ def parse_stamp(text) -> datetime | None:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
-def format_when(value: str, zone: ZoneInfo | None = None) -> str:
-    """``Sep 22 · 16:00`` in ``zone``. A stamp with no offset is UTC, which is how mail is stored."""
+def format_when(value: str, zone: ZoneInfo | None = None, today: date | None = None) -> str:
+    """``Sep 22 · 16:00`` in ``zone``, or ``Dec 22, 2025 · 15:09`` when it is of another year than ``today`` (the
+    day it is there when none is given). A stamp with no offset is UTC, which is how mail is stored."""
     if not value:
         return ""
     parsed = parse_stamp(value)
@@ -242,7 +243,8 @@ def format_when(value: str, zone: ZoneInfo | None = None) -> str:
         return value
     if zone is not None:
         parsed = parsed.astimezone(zone)
-    return parsed.strftime("%b %d · %H:%M")
+    year = today.year if today is not None else datetime.now(zone or timezone.utc).year
+    return parsed.strftime("%b %d · %H:%M" if parsed.year == year else "%b %d, %Y · %H:%M")
 
 
 def zone_name(name: str) -> str:

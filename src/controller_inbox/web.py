@@ -39,7 +39,6 @@ from controller_inbox import (
     agent, appearance, bills, chats, cost_codes, documents, fraud, later, local_llm, model_choice, model_fit, model_roles, ocr, semantic, services,
     shortcut, updates, version, vision,
 )
-from controller_inbox.actions import local_today
 from controller_inbox.assistant import answer_stream, draft_reply
 from controller_inbox.cli import DEMO_NOW, export_actions_csv, files_read_said, load_sample, make_digest
 from controller_inbox.clock import (
@@ -86,8 +85,10 @@ templates.env.globals["static_version"] = hashlib.sha256(
 
 @pass_context
 def _shortdt(context, value) -> str:
-    """A stamp in the zone of the app rendering this page, which ``ctx`` passes as ``display_tz``."""
-    return format_when(value or "", context.get("display_tz"))
+    """A stamp in the zone of the app rendering this page, which ``ctx`` passes as ``display_tz``, with its year when
+    it isn't the year of the page's own "today" (the sample's, while only the sample is loaded)."""
+    today = context.get("today")
+    return format_when(value or "", context.get("display_tz"), date.fromisoformat(today) if today else None)
 
 
 templates.env.filters["shortdt"] = _shortdt
@@ -417,7 +418,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     def board_date(sample: bool | None = None):
         """Today, or the sample's date when only the sample mailbox is loaded (``sample``: whether it is, when
         already known). What was put away until this day (later.py) is brought back before anything is shown."""
-        today = local_today(settings.tz, DEMO_NOW) if (store.only_sample() if sample is None else sample) else local_today(settings.tz)
+        today = services.board_day(store, settings, sample=sample)
         store.wake_later(today.isoformat())
         return today
 

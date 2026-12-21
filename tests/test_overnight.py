@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import json
 import subprocess
 import sys
 import textwrap
@@ -223,3 +224,20 @@ def test_a_weekly_meeting_with_no_end_is_still_on_the_calendar_months_later(stor
     assert summary["meetings_refreshed"] == 1
     assert sorted(m["uid"] for m in store.meetings_between(*week)) == ["W1", "W2"], "held mail is never read again"
     assert cal.refresh_invites(store, settings, now=later) == 0
+
+
+def test_a_run_on_the_sample_alone_writes_the_digest_of_the_samples_day(loaded: Store, settings: Settings):
+    """Processed on a real day in December, the sample's digest is of its own day in September, as Today is: not one of
+    the real day with every task overdue. With mail of the person's own, it is the real day's."""
+    december = datetime(2026, 12, 21, 15, 0, tzinfo=timezone.utc)
+    settings.ensure_data_dir()
+    run = run_overnight(loaded, settings, sync_graph=False, now=december)
+    assert [row["period_date"] for row in loaded.list_digests()] == ["2026-09-22"]
+    payload = json.loads(loaded.get_digest("2026-09-22")["payload"])
+    assert payload["kpis"]["overdue_actions"] == 0 and "overdue" not in payload["headline"]
+    assert Path(run["digest_path"]).name == "2026-09-22.md"
+
+    with loaded.connect() as conn:
+        conn.execute("UPDATE emails SET source = 'folder' WHERE id = 'demo-newsletter'")
+    run_overnight(loaded, settings, sync_graph=False, now=december)
+    assert [row["period_date"] for row in loaded.list_digests()] == ["2026-12-21", "2026-09-22"]

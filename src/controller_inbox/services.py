@@ -12,6 +12,7 @@ import json
 from datetime import date, datetime
 
 from controller_inbox import cost_codes, fraud, vision
+from controller_inbox.actions import local_today
 from controller_inbox.classify import month_end
 from controller_inbox.config import Settings
 from controller_inbox.digest import build_digest
@@ -37,6 +38,15 @@ class Invalid(ValueError):
 
 
 # The board -------------------------------------------------------------------------------------------------
+
+
+def board_day(store: Store, settings: Settings, now: datetime | None = None, *, sample: bool | None = None) -> date:
+    """The day every view and every digest calls today: ``now``'s in this time zone (the clock's when none is given),
+    or the sample's own day while only the sample mailbox is loaded, whose tasks would otherwise all be overdue.
+    ``sample``: whether it is, when already known."""
+    from controller_inbox.cli import DEMO_NOW
+
+    return local_today(settings.tz, DEMO_NOW if (store.only_sample() if sample is None else sample) else now)
 
 
 def today_fields(as_of: date, *, sample: bool) -> dict:

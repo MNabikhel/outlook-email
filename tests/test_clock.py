@@ -50,9 +50,23 @@ def test_parse_stamp_is_none_for_what_isnt_a_stamp(text):
     assert parse_stamp(text) is None
 
 
+IN_2026 = date(2026, 12, 21)
+
+
+def test_format_when_says_the_year_when_it_isnt_this_one():
+    """An email of Dec 22, 2025, seen on Dec 21, 2026, doesn't read like tomorrow's."""
+    assert format_when("2025-12-22T20:09:00Z", NEW_YORK, IN_2026) == "Dec 22, 2025 · 15:09"
+    # The year in the zone it is shown in: still 2025 in New York.
+    assert format_when("2026-01-01T02:00:00Z", NEW_YORK, IN_2026) == "Dec 31, 2025 · 21:00"
+    assert format_when("2026-01-01T02:00:00Z", None, IN_2026) == "Jan 01 · 02:00"
+    this_year = datetime.now(NEW_YORK).year  # no day given: today
+    assert format_when(f"{this_year}-06-02T16:00:00Z", NEW_YORK) == "Jun 02 · 12:00"
+    assert format_when(f"{this_year - 1}-06-02T16:00:00Z", NEW_YORK) == f"Jun 02, {this_year - 1} · 12:00"
+
+
 def test_format_when_reads_a_stamp_in_the_zone():
-    assert format_when("2026-10-02T01:30:00Z", NEW_YORK) == "Oct 01 · 21:30"
-    assert format_when("2026-10-02T01:30:00", NEW_YORK) == "Oct 01 · 21:30", "no offset is UTC"
+    assert format_when("2026-10-02T01:30:00Z", NEW_YORK, IN_2026) == "Oct 01 · 21:30"
+    assert format_when("2026-10-02T01:30:00", NEW_YORK, IN_2026) == "Oct 01 · 21:30", "no offset is UTC"
     assert format_when("not a time") == "not a time"
 
 
