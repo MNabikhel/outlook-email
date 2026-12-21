@@ -1461,8 +1461,12 @@ class Store:
         return [row["id"] for row in rows]
 
     def read_before_count(self, version: int = READING_VERSION) -> int:
+        """How many emails an older version read; when none is left, how many are to be looked at once more."""
         with self.connect() as conn:
-            return conn.execute("SELECT COUNT(*) FROM emails WHERE read_version < ?", (version,)).fetchone()[0]
+            row = conn.execute(
+                "SELECT COUNT(*) AS waiting, COALESCE(SUM(read_version = ?), 0) AS again FROM emails WHERE read_version < ?", (-version, version)
+            ).fetchone()
+        return row["waiting"] - row["again"] or row["again"]
 
     def second_looks(self, version: int = READING_VERSION) -> list[str]:
         """The emails to look at once more: another one they are judged by was read differently after them."""

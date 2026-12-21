@@ -492,6 +492,8 @@ src/controller_inbox/
   appearance.py     How the pages look: the colors for color blindness and the importance on each email, Settings → Appearance
   services.py       What a button does, the same from the classic pages and the workspace
   doctor.py         The self-check: `controller_inbox doctor`, or `CloseDesk --check`
+  sort_again.py     Sort my mail again: after an update, the mail an older version read is read as this one reads it,
+                    from what is stored, keeping what you did with it (asked once on Today; a button in Settings)
   backups.py        A copy of the database once a day (the newest 7, in data/backups), Settings → Backups → Back up now,
                     and putting a copy back when the database is damaged
   version.py        Which version this copy is: its date-based number (2026.11.16) and commit, and the one an open

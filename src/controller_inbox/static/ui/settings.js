@@ -30,7 +30,7 @@ const SECTIONS = [
 
 const STATE_LABELS = { on: "Ready", fallback: "Older method", off: "Off" };
 // The section a change's message shows in, when it isn't the change's own name.
-const SECTION_OF = { "step-back": "context", "outlook-more": "outlook", colors: "appearance" };
+const SECTION_OF = { "step-back": "context", "outlook-more": "outlook", "sort-again": "outlook", colors: "appearance" };
 // The model section's two forms, each kept as it is while something in it isn't saved; the rest is drawn again.
 const MODEL_FORMS = { chat: "#set-chat-model", wait: "#set-model-wait" };
 const b = (text) => h("b", null, text);
@@ -881,6 +881,25 @@ export function createSettings(ctx) {
     );
   }
 
+  /** The mail stored by an older version, read again as this one reads mail (after an update). */
+  function sortAgain() {
+    const again = data.sort_again;
+    if (!again || !again.message) return null;
+    const running = ctx.job().state === "running";
+    return h(
+      "div",
+      { class: "src-card", id: "set-sort-again" },
+      h("div", { class: "src-head" }, icon("refresh", 16), b("Sort my mail again"), again.left ? null : h("span", { class: "tag tag-ok" }, "Up to date")),
+      h("p", { class: "set-help" }, again.message),
+      again.left
+        ? h("p", { class: "set-help" }, "Reads the mail you have again, the way this version of CloseDesk reads new mail. What you did stays: done, Later, the categories you chose, ticked tasks, and what you said about fraud. No file is opened and nothing leaves this computer. A copy of your mail is made first.")
+        : null,
+      again.left
+        ? actions("sort-again", h("button", { type: "button", class: "btn btn-sm", disabled: running, onclick: (event) => save("sort-again", "/api/sort-again", { answer: "yes" }, event.currentTarget, { busyText: "Starting…" }) }, icon("refresh", 14), again.button))
+        : null
+    );
+  }
+
   function outlook() {
     const o = data.outlook;
     // Signing in to Microsoft 365 needs an app IT registers; nobody is asked to type commands for it.
@@ -910,6 +929,7 @@ export function createSettings(ctx) {
           h("div", { class: "src-head" }, icon("mail", 16), b("Classic Outlook"), h("span", { class: "tag" }, "Not on this computer")),
           h("p", { class: "set-help" }, o.why)
         ),
+        sortAgain(),
         h("details", { class: "set-more", id: "set-outlook-more" }, h("summary", null, "Advanced"), graph)
       );
     }
@@ -927,6 +947,7 @@ export function createSettings(ctx) {
           h("p", { class: "set-help" }, "Copies your mail and its attachments from classic Outlook on this computer, and keeps them up to date. It only reads: nothing in Outlook is changed."),
           actions("outlook", h("button", { type: "button", class: "btn btn-primary btn-sm", onclick: (event) => askToConnect(event.currentTarget) }, icon("external", 14), "Connect to Outlook"))
         ),
+        sortAgain(),
         h("details", { class: "set-more", id: "set-outlook-more" }, h("summary", null, "Advanced"), graph)
       );
     }
@@ -1033,6 +1054,7 @@ export function createSettings(ctx) {
           h("button", { type: "button", class: "btn btn-sm btn-quiet", onclick: disconnect }, "Disconnect")
         )
       ),
+      sortAgain(),
       h(
         "details",
         { class: "set-more", id: "set-outlook-more" },

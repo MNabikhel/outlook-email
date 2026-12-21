@@ -364,6 +364,9 @@ ul.stack li:is(.imp-critical, .imp-high, .is-held)::before { content: ""; positi
 .chat-model-form select { display: block; margin-top: 3px; max-width: 100%; }
 .chat-model-form p { flex-basis: 100%; margin: 0; }
 /* A model that fits this computer better, suggested once: the user loads it or keeps theirs. */
+.sort-offer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; margin: 0 0 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); font-size: 13px; }
+.sort-offer p { flex: 1 1 320px; margin: 0; }
+.sort-offer form { margin: 0; }
 .model-tip { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 0 0 12px; padding: 10px 12px; border: 1px solid var(--line); border-left: 3px solid var(--warn); border-radius: 8px; background: var(--card); font-size: 13px; }
 .model-tip p { flex-basis: 100%; margin: 0; color: var(--warn); }
 .model-tip form { margin: 0; }
@@ -879,7 +882,7 @@ table.bills .uncounted td.num { text-decoration: line-through; color: var(--mute
 @media print {
   html, body { background: #fff; color: #000; }
   .shell, .shell > .main { display: block; height: auto; overflow: visible; padding: 0; margin: 0; }
-  .rail, .top-tools, .kpis, .drawer, .drawer-backdrop, .chat, .toast, .job, .mail-tools, .draft-box, .list-more a, .model-tip,
+  .rail, .top-tools, .kpis, .drawer, .drawer-backdrop, .chat, .toast, .job, .mail-tools, .draft-box, .list-more a, .model-tip, .sort-offer,
   .correct, .file-nav, details.later, a.review-warning, a[download], .today-note, .written-hint, .main button, .main form, .main .notice { display: none !important; }
   .toolbar .tabs a:not(.on), .toolbar .chips a:not(.on), .toolbar .ghost { display: none; }
   .tabs a.on, .chips a.on { background: none; color: #000; border: 0; padding: 0; font-weight: 600; }

@@ -662,6 +662,7 @@ def _classify(
     conversation: set[str] | None = None,
     holders: list[str] | None = None,
     copies: list[str] | None = None,
+    read_at: str = "",
     me=None,
     invitation: str = "",
     cleared: bool = False,
@@ -669,7 +670,8 @@ def _classify(
 ) -> Classification:
     """Script classification, then any correction the user saved for this sender or subject. An email marked Not fraud
     (``cleared``) isn't held for a payment-instruction change they taught: that is their later word on it.
-    ``copies``: those of ``holders`` it can be a repeat of (all of them).
+    ``copies``: those of ``holders`` it can be a repeat of (all of them). ``read_at``: when it was first read, for one
+    sorted again (``learn.match_correction``).
 
     The model is the parser when it is enabled. That happens after the
     script draft is built, so it can see amounts and dates. A correction
@@ -700,7 +702,7 @@ def _classify(
         only_invitation=only_invitation,
         invoice_known=any(_brings_it(head) for head in store.email_heads([other for other in holders if other != email_id])),
     )
-    learned = match_correction(store, sender_email=sender_email, subject=subject, email_id=email_id)
+    learned = match_correction(store, sender_email=sender_email, subject=subject, email_id=email_id, read_at=read_at)
     taught_change = bool(learned) and learned.get("corrected_category") == DocumentType.PAYMENT_INSTRUCTION_CHANGE.value
     if learned and (trusted_since(store, learned, sender_email=sender_email) or (cleared and taught_change)):
         learned = None
@@ -998,6 +1000,7 @@ def score_again(
         conversation=conversation,
         holders=holders,
         copies=numbers.earlier(email, holders) if numbers else None,
+        read_at=email.created_at if numbers else "",
         me=me,
         email_id=email.id,
         subject=email.subject,
