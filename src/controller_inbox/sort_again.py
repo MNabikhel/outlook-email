@@ -297,8 +297,8 @@ def _one(store: Store, settings: Settings, email_id: str, judged: _Judged, done:
         fraud.save_check(store, email, check, now=now)
     if not changed:
         return
-    if cost_codes.is_ap_invoice(email) or cost_codes.is_ap_invoice(stored):
-        cost_codes.refresh(store, settings, email_ids=[email_id])
+    if store.bringing_invoices([email_id]) or store.cost_codings_for([email_id]):
+        cost_codes.refresh(store, settings, email_ids=[email_id])  # to enter in AP now, or no longer
     if fraud.attachments_locked(email) and not fraud.attachments_locked(stored):
         from controller_inbox import calendar_events
 
