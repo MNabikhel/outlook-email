@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Iterable, Iterator
 
 from controller_inbox.models import (
     ActionItem,
@@ -2570,6 +2570,47 @@ class Store:
         """The emails held as possible payment fraud (as ``fraud.attachments_locked`` decides)."""
         with self.connect() as conn:
             return [row["id"] for row in conn.execute(f"SELECT id FROM emails WHERE {_HELD_SQL} ORDER BY id")]
+
+    def held_mail(self) -> list[sqlite3.Row]:
+        """What the emails held as possible payment fraud say, and who sent them when (``held_text.held_texts``)."""
+        with self.connect() as conn:
+            return conn.execute(
+                f"SELECT id, subject, sender_name, sender_email, body_text, received_at, created_at FROM emails WHERE {_HELD_SQL} ORDER BY id"
+            ).fetchall()
+
+    def mail_with_files(self, hashes: Iterable[str]) -> list[sqlite3.Row]:
+        """The emails that have a file with one of these SHA-256s, a row for each: the hash, who sent it when, and
+        whether it is held as possible payment fraud."""
+        wanted = [digest for digest in dict.fromkeys(hashes) if digest][:400]
+        if not wanted:
+            return []
+        with self.connect() as conn:
+            return conn.execute(
+                f"""SELECT a.sha256, e.id, e.sender_email, e.received_at, {_held_sql("e")} AS held
+                    FROM attachments a JOIN emails e ON e.id = a.email_id WHERE a.sha256 IN ({", ".join("?" * len(wanted))})""",
+                wanted,
+            ).fetchall()
+
+    def mail_since(self, received_at: str) -> Iterator[sqlite3.Row]:
+        """The text of every email sent since then, and of every email attached to one, for finding who passes a held
+        email on. Not the held emails themselves."""
+        with self.connect() as conn:
+            yield from conn.execute(
+                f"SELECT id, sender_email, received_at, threading, body_text AS text FROM emails WHERE received_at >= ? AND NOT {_HELD_SQL}",
+                (received_at,),
+            )
+            yield from conn.execute(
+                f"""SELECT e.id, e.sender_email, e.received_at, e.threading, a.extracted_text AS text
+                    FROM attachments a JOIN emails e ON e.id = a.email_id
+                    WHERE a.extracted_text LIKE 'Forwarded message%' AND e.received_at >= ? AND NOT {_held_sql("e")}""",
+                (received_at,),
+            )
+
+    def passing_on_held(self) -> list[str]:
+        """The emails filed as passing on, or quoting, one held as possible payment fraud."""
+        with self.connect() as conn:
+            rows = conn.execute("SELECT id FROM emails WHERE flags LIKE '%\"carries_held_mail\"%' OR flags LIKE '%\"quotes_held_mail\"%' ORDER BY id")
+            return [row["id"] for row in rows]
 
     def held_file_hashes(self) -> set[str]:
         """The SHA-256 of every file on an email held as possible payment fraud."""

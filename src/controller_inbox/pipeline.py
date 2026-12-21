@@ -25,11 +25,11 @@ from controller_inbox.models import AttachmentRecord, DocumentType, EmailRecord,
 from controller_inbox.calendar_events import all_over, invitation_method
 from controller_inbox.fraud import (
     FREEMAIL,
-    assess,
+    assess_email,
     attachments_locked,
     domain_of,
-    dropped_file_body,
     reassess_email,
+    recheck_passed_on,
     save_check,
     trust_context,
 )
@@ -128,20 +128,21 @@ def process_message(
 
     body_text = clean.body_text
     verdicts = [flag for flag in (existing.flags if existing else []) if flag in VERDICT_FLAGS]
-    files = [(att.filename, att.extracted_text) for att in att_records]
-    check = assess(
+    check = assess_email(
+        store,
         trust_context(store, settings),
-        subject=clean.subject,
-        body=dropped_file_body(raw.id, raw.sender_email, body_text, files),
-        sender_name=raw.sender_name,
-        sender_email=raw.sender_email,
-        reply_to=raw.reply_to,
-        attachments=files,
-        history=store.sender_history(raw.sender_email, exclude=raw.id),
-        flags=verdicts,
-        domain_history=store.domain_history(domain_of(raw.sender_email), exclude=raw.id),
-        reply_domain_history=store.domain_history(domain_of(raw.reply_to), exclude=raw.id),
+        SimpleNamespace(
+            id=raw.id, subject=clean.subject, body_text=body_text, sender_name=raw.sender_name, sender_email=raw.sender_email,
+            reply_to=raw.reply_to, attachments=att_records, flags=verdicts, threading=dict(raw.threading),
+            internet_message_id=raw.internet_message_id, conversation_id=raw.conversation_id,
+            received_at=raw.received_at.astimezone(timezone.utc).isoformat(),
+        ),
     )
+    # One that passes on a held email is filed by what is its own.
+    said, fields, own_files = raw.body_text, merged_fields, att_records
+    if check.passes_on:
+        said, fields, own_files = without_held(check, clean.subject, body_text, att_records, anchor=anchor, vendor=_vendor_hint(raw))
+        att_classifications = [kind for att, kind in zip(att_records, att_classifications, strict=True) if att in own_files]
     from controller_inbox.links import conversation_members
 
     conversation = conversation_members(store, raw.id, raw.threading, raw.internet_message_id, raw.conversation_id)
@@ -156,12 +157,12 @@ def process_message(
         received_at=raw.received_at.astimezone(timezone.utc).isoformat(),
         flags=[],
         invoice_file=any(c.document_type == DocumentType.AP_INVOICE for c in att_classifications),
-        invoice_key=invoice_key(merged_fields.primary_invoice),
+        invoice_key=invoice_key(fields.primary_invoice),
     )
     invitation = invitation_method([*raw.attachments, *att_records], raw.meetings)
     # The meetings its invitations name. Read before the write lock is taken, so a long one keeps nobody waiting.
     found = invites(replace(raw, attachments=came_with), raw.id, now)
-    holders = _holders(store, merged_fields.primary_invoice)
+    holders = _holders(store, fields.primary_invoice)
     classified_email = _classify(
         store,
         settings,
@@ -170,11 +171,11 @@ def process_message(
         me=me,
         email_id=raw.id,
         subject=clean.subject,
-        body=raw.body_text,
+        body=said,
         sender_email=raw.sender_email,
         outlook_importance=raw.outlook_importance,
         attachments=att_classifications,
-        fields=merged_fields,
+        fields=fields,
         as_of=as_of,
         has_attachments=bool(att_records) or raw.has_attachments,
         fraud=check.level,
@@ -197,10 +198,10 @@ def process_message(
     actions = extract_actions(
         email_id=raw.id,
         subject=clean.subject,
-        body=body_text,
+        body=said if check.passes_on else body_text,
         category=classified_email.document_type,
         importance=classified_email.importance,
-        fields=merged_fields,
+        fields=fields,
         flags=classified_email.flags,
         as_of=as_of,
         now=now,
@@ -209,7 +210,7 @@ def process_message(
         invitation=invitation,
         meeting_over=all_over(found, now),
         received_on=anchor,
-        entered_elsewhere=_entered_elsewhere(
+        entered_elsewhere=_only_talks(check, said) or _entered_elsewhere(
             store, me, holders, conversation, own_file=me.invoice_file, fraud=check.level
         ),
     )
@@ -249,7 +250,7 @@ def process_message(
     )
     from controller_inbox.reading import assign_script_draft
 
-    assign_script_draft(record)
+    assign_script_draft(record, said if check.passes_on else None)
     # Reading the files takes a while (a scan is read with OCR), and meanwhile the user may give a fraud verdict on
     # the email or snooze or finish its tasks. That is read again with the write lock held, so it is kept rather than
     # overwritten from the copy read at the start. (Done is never written here: upsert_email leaves it alone.)
@@ -277,11 +278,34 @@ def process_message(
             save_check(store, record, check, now=now)
         cost_codes.refresh(store, settings, email_ids=[record.id])
         _settle_conversation(store, settings, record, conversation, now=now)
+        stored = store.get_email(record.id) or record
+        if attachments_locked(stored) != (existing is not None and attachments_locked(existing)):
+            recheck_passed_on(store, settings, [record.id], now=now)  # who passed it on, read before it
     except Exception:
         # The email is stored and on the board: a fraud check or cost code that couldn't be saved is logged, and the
         # message isn't reported as one that couldn't be read.
         log.warning("Stored %s, but couldn't finish filing it", record.id, exc_info=True)
     return store.get_email(record.id) or record
+
+
+def without_held(check, subject: str, body: str, files: list[AttachmentRecord], *, anchor, vendor: str = "") -> tuple[str, ExtractedFields, list[AttachmentRecord]]:
+    """What is its own in an email that passes on a held one (``check.carried``): what its sender wrote, the fields
+    read in that and in its other files, and those files. The held email's figures make no task and no due date."""
+    from controller_inbox.links import number_key
+
+    passed = check.carried
+    said = passed.own(body)
+    kept = [att for att in files if att.id not in passed.files]
+    text = said if passed.same_subject else f"{subject}\n{said}"
+    fields = merged_files(extract_fields(text, as_of=anchor, extra_vendor=vendor), [(att, att.document_type) for att in kept])
+    fields.invoice_numbers = [number for number in fields.invoice_numbers if number_key(number) not in passed.numbers]
+    return said, fields, kept
+
+
+def _only_talks(check, said: str) -> bool:
+    """Whether an email that quotes a held one only writes about it: it brings no file to enter, and isn't a bare
+    forward."""
+    return check.passes_on and not check.carried.files and not check.carried.own_invoice and bool(said.strip())
 
 
 def _keep_user_state(record: EmailRecord, latest: EmailRecord) -> bool:
@@ -437,10 +461,14 @@ def _add_files(
         email.has_attachments = True
         email.flags = [flag for flag in email.flags if flag != "missing_attachment"]
         store.upsert_email(email, conn=conn)
+    was_held = attachments_locked(email)
     reassess_email(store, settings, email, now=now)
     from controller_inbox import cost_codes
 
     cost_codes.refresh(store, settings, email_ids=[email.id])
+    email = store.get_email(email.id) or email
+    if attachments_locked(email) != was_held:
+        recheck_passed_on(store, settings, [email.id], now=now)
     return store.get_email(email.id) or email
 
 
@@ -746,7 +774,7 @@ def _repeats(store: Store, me, holders: list[str], conversation: set[str], *, ow
     found = [other for other in found if not (other in conversation and other in heads and _talk(heads[other]))]
     if _doubtful(me, fraud):
         return found
-    found = [other for other in found if other not in heads or not attachments_locked(heads[other])]
+    found = [other for other in found if other not in heads or not (attachments_locked(heads[other]) or "carries_held_mail" in heads[other].flags)]
     if _talk(me) and not own_file:
         # Written about an invoice in its conversation, from its side: no copy of it. From anyone else (a lookalike
         # the fraud check didn't catch), it keeps a "Code and enter" of its own, so it is compared with the invoice.
@@ -835,6 +863,8 @@ def _say_what_for(classified: Classification, check, verdicts: list[str]) -> Non
     """Add the flags that say what the check found (``FraudCheck.flags``: a caution about changed bank details, a hold
     for gift cards or a sender you reported), and give a held email that reason instead of a payment change."""
     said = {"fraud_risk", "do_not_process", "payment_caution"}
+    if getattr(check, "passes_on", False) and "carries_held_mail" in check.flags:
+        classified.flags = [flag for flag in classified.flags if flag != "duplicate_invoice"]  # of the one it passes on
     classified.flags = list(dict.fromkeys([*classified.flags, *verdicts, *(flag for flag in getattr(check, "flags", []) if flag not in said)]))
     reason = held_words(classified.flags).reason if "fraud_risk" in classified.flags else ""
     if reason:
@@ -859,6 +889,13 @@ def rescore_stored(
     as_of = (now or datetime.now(timezone.utc)).astimezone(settings.tz).date()
     # How it was filed until now. Not ``attachments_locked``: "Not fraud" puts its flag on the email first.
     was_held = "fraud_risk" in email.flags or email.category == DocumentType.PAYMENT_INSTRUCTION_CHANGE
+    passed_on = "carries_held_mail" in email.flags
+    anchor = sent_date(email.received_at, settings, fallback=as_of)
+    # One that passes on a held email is filed by what is its own.
+    said, fields, files = email.body_text, email.extracted, email.attachments
+    if check.passes_on:
+        said, fields, files = without_held(check, email.subject, email.body_text, email.attachments, anchor=anchor,
+                                           vendor=email.sender_name if email.sender_email else "")
     attachments = [
         classify_document(
             subject=email.subject,
@@ -871,7 +908,7 @@ def rescore_stored(
             empty=not att.size_bytes,
             payment_rule=False,
         )
-        for att in email.attachments
+        for att in files
     ]
     from controller_inbox.links import conversation_members
 
@@ -880,10 +917,11 @@ def rescore_stored(
     heads = store.email_heads([email.id])
     me = heads[0] if heads else SimpleNamespace(id=email.id, subject=email.subject, sender_email=email.sender_email, reply_to=email.reply_to,
                                                 threading=email.threading, received_at=email.received_at, flags=[],
-                                                invoice_key=invoice_key(email.extracted.primary_invoice))
+                                                invoice_key="")
+    me.invoice_key = invoice_key(fields.primary_invoice)
     me.invoice_file = any(c.document_type == DocumentType.AP_INVOICE for c in attachments)
     me.flags = []  # judged under ``check``, the level it is filed again under
-    holders = _holders(store, email.extracted.primary_invoice)
+    holders = _holders(store, fields.primary_invoice)
     # What its invitation is: its .ics file, else the meetings saved from it (an Outlook meeting request has no file).
     meetings = store.email_meetings(email.id)
     invitation = invitation_method(email.attachments, meetings)
@@ -895,11 +933,11 @@ def rescore_stored(
         me=me,
         email_id=email.id,
         subject=email.subject,
-        body=email.body_text,
+        body=said,
         sender_email=email.sender_email,
         outlook_importance=email.outlook_importance,
         attachments=attachments,
-        fields=email.extracted,
+        fields=fields,
         as_of=as_of,
         has_attachments=email.has_attachments,
         fraud=check.level,
@@ -917,10 +955,10 @@ def rescore_stored(
     fresh = extract_actions(
         email_id=email.id,
         subject=email.subject,
-        body=email.body_text,
+        body=said,
         category=email.category,
         importance=email.importance,
-        fields=email.extracted,
+        fields=fields,
         flags=email.flags,
         as_of=as_of,
         now=now,
@@ -928,15 +966,19 @@ def rescore_stored(
         has_invite=any(att.filename.lower().endswith(".ics") for att in email.attachments),
         invitation=invitation,
         meeting_over=all_over(meetings, now or datetime.now(timezone.utc)),
-        received_on=sent_date(email.received_at, settings, fallback=as_of),
-        entered_elsewhere=_entered_elsewhere(store, me, holders, conversation, own_file=me.invoice_file, fraud=check.level),
+        received_on=anchor,
+        entered_elsewhere=_only_talks(check, said) or _entered_elsewhere(store, me, holders, conversation, own_file=me.invoice_file, fraud=check.level),
     )
     # As when the email is read again: the new reading's tasks, keeping what the user did with each.
     email.actions = keep_task_status(fresh, email.actions)
     from controller_inbox.reading import assign_script_draft
 
-    assign_script_draft(email)
+    assign_script_draft(email, said if check.passes_on else None)
     store.upsert_email(email)
+    if attachments_locked(email) != was_held or ("carries_held_mail" in email.flags) != passed_on:
+        from controller_inbox import cost_codes
+
+        cost_codes.refresh(store, settings, email_ids=[email.id])  # nothing to code while it waits, and again after
     if settle:
         if attachments_locked(email) != was_held:
             _refile_holders(store, settings, email, holders, conversation, now=now)

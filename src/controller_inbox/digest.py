@@ -110,7 +110,8 @@ def build_digest(
             alert_ids.add(email.id)
     other_critical = [e for e in window_emails if e.importance == Importance.CRITICAL and e.id not in alert_ids]
     high = [e for e in window_emails if e.importance in {Importance.CRITICAL, Importance.HIGH}]
-    invoices = [e for e in window_emails if e.category == DocumentType.AP_INVOICE]
+    # An invoice held as possible payment fraud, or passed on from one that is, isn't there to enter.
+    invoices = [e for e in window_emails if e.category == DocumentType.AP_INVOICE and not attachments_locked(e) and "carries_held_mail" not in e.flags]
     cash = [e for e in window_emails if e.category == DocumentType.REMITTANCE_ADVICE]
     close_items = [
         e

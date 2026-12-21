@@ -209,13 +209,19 @@ def record_correction(
     ]
     stored = list(email.actions)
     meetings = store.email_meetings(email.id)  # an Outlook meeting request has no file to say what it is
+    # One that passes on a held email is filed by what is its own, as when it was read.
+    said, fields = email.body_text, email.extracted
+    if {"carries_held_mail", "quotes_held_mail"} & set(email.flags):
+        passed = recheck or fraud.assess_email(store, fraud.trust_context(store, settings), email)
+        if passed.passes_on:
+            said, fields, _files = pipeline.without_held(passed, email.subject, email.body_text, email.attachments, anchor=received_on)
     email.actions = extract_actions(
         email_id=email.id,
         subject=email.subject,
-        body=email.body_text,
+        body=said,
         category=email.category,
         importance=email.importance,
-        fields=email.extracted,
+        fields=fields,
         flags=email.flags,
         as_of=today,
         received_on=received_on,
@@ -232,13 +238,14 @@ def record_correction(
     ]
     from controller_inbox.reading import assign_script_draft
 
-    assign_script_draft(email)
+    assign_script_draft(email, said)
     email.model_status = "corrected"
     store.upsert_email(email)
     if recheck is not None:
         fraud.save_check(store, email, recheck)
         if fraud.attachments_locked(email) != was_held:
             pipeline.follow_hold_change(store, settings, email)
+            fraud.recheck_passed_on(store, settings, [email.id])
     from controller_inbox import calendar_events, cost_codes
 
     calendar_events.follow_hold(store, settings, email)  # held or cleared by the correction: its meetings follow
