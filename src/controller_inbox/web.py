@@ -949,12 +949,13 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         try:
             store.create_chat(chat_id)
             saved = store.chat_turns(chat_id)
-            history = chats.history_for_model(store, saved)
+            drew_on: list[str] = []  # what the earlier answers the model is given were written from
+            history = chats.history_for_model(store, saved, drew_on=drew_on)
             if not saved:
                 store.touch_chat(chat_id, title=chats.title_for(question))
             store.add_chat_turn(chat_id, "user", question)
             uploads = chats.chat_mail(store, chat_id)
-            past = chats.past_context(store, question, exclude=chat_id)
+            past = chats.past_context(store, question, exclude=chat_id, drew_on=drew_on)
             before = chats.last_cited(saved)
             if uploads is not None and not any(card.get("chat") for turn in saved[-1:] for card in turn.get("sources") or []):
                 before = []  # files added since the last answer: the question is about those
@@ -978,6 +979,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
                 uploads=uploads,
                 past=past,
                 before=before,
+                drew_on=drew_on,
             )
 
         writing.write(answer, first, events)

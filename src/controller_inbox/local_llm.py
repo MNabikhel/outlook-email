@@ -30,6 +30,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from http.cookiejar import CookieJar
 from typing import TYPE_CHECKING
+from urllib.parse import urlparse
 
 import httpx
 
@@ -231,6 +232,8 @@ def lm_studio_root(base: str) -> str:
     return base[: -len("/v1")] if base.endswith("/v1") else base
 
 
+# The addresses that are this computer: a model server at any other is another computer, which mail text is sent to.
+THIS_COMPUTER = {"127.0.0.1", "localhost", "::1", "0.0.0.0"}
 _STATUS_TTL_SECONDS = 30.0
 # How long a server that answered stays answering when a check then times out: it is busy (loading a model, reading
 # a long prompt on a laptop), not gone.
@@ -279,14 +282,30 @@ class ModelStatus:
             return False
         return self.reachable and bool(self.model)
 
+    @property
+    def elsewhere(self) -> str:
+        """The other computer the model runs on, where the text of the mail it reads is sent; "" on this one."""
+        host = urlparse(self.base_url).hostname or ""
+        return "" if self.mode == "off" or host in THIS_COMPUTER else host or self.base_url
+
+    @property
+    def where(self) -> str:
+        """Said after the model's name in Ask CloseDesk: "on this computer"."""
+        return f"on {self.elsewhere}, not this computer: mail text is sent there" if self.elsewhere else "on this computer"
+
     def describe(self) -> str:
+        """The state of the local model in a line; on another computer, that mail text goes there."""
+        said = self._state()
+        return f"{said} Mail text is sent to {self.elsewhere}, which is not this computer." if self.active and self.elsewhere else said
+
+    def _state(self) -> str:
         if self.mode == "off":
             return "The local model is turned off in CloseDesk's settings file (.env)."
         if self.active and self.lm_studio and not loaded_now(self, self.model):
             # The model used last, downloaded but unloaded (LM Studio's idle unload, a restart): not "ready".
             return f"Local model: {self.model} at {self.base_url}. It isn't loaded now: LM Studio loads it when you ask something."
         if self.active:
-            return f"Local model ready: {self.model} at {self.base_url}"
+            return f"Local model ready: {self.model} at {self.base_url}" + ("." if self.elsewhere else "")
         if self.reachable:
             return f"The server at {self.base_url} answered, but no model is loaded. Load one in LM Studio."
         return f"No local model answering at {self.base_url}. Start the LM Studio server. ({self.error})"
@@ -303,6 +322,7 @@ class ModelStatus:
             "context_length": self.context_length,
             "vision": self.vision,
             "message": self.describe(),
+            "elsewhere": self.elsewhere,
         }
 
 
@@ -936,7 +956,9 @@ class LocalReader:
     ):
         self.settings = settings
         self.model = model or resolve_model(settings)
-        self.client = client or httpx.Client(timeout=settings.llm_timeout)
+        # Straight to the model's own address, as the shared client goes: with a transport of its own, a proxy set on the
+        # computer isn't handed the mail.
+        self.client = client or httpx.Client(timeout=settings.llm_timeout, transport=httpx.HTTPTransport(retries=1))
         # A client this reader made is closed with it (or when it is garbage-collected); a passed-in one is the caller's.
         self._closer = weakref.finalize(self, self.client.close) if client is None else None
         self.stats = ReaderStats()

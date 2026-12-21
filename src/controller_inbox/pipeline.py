@@ -130,6 +130,10 @@ def process_message(
 
     body_text = clean.body_text
     verdicts = [flag for flag in (existing.flags if existing else []) if flag in VERDICT_FLAGS]
+    # Deleted or reported as junk in Outlook while it was held, and back: what the user said of it still stands.
+    was_gone = store.held_gone([raw.id]).get(raw.id)
+    if was_gone and was_gone["marked"]:
+        verdicts = ["fraud_confirmed"]
     check = assess_email(
         store,
         trust_context(store, settings),
@@ -287,7 +291,7 @@ def process_message(
         cost_codes.refresh(store, settings, email_ids=[record.id])
         _settle_conversation(store, settings, record, conversation, now=now)
         stored = store.get_email(record.id) or record
-        if attachments_locked(stored) != (existing is not None and attachments_locked(existing)):
+        if was_gone or attachments_locked(stored) != (existing is not None and attachments_locked(existing)):
             recheck_passed_on(store, settings, [record.id], now=now)  # who passed it on, read before it
     except Exception:
         # The email is stored and on the board: a fraud check or cost code that couldn't be saved is logged, and the

@@ -338,14 +338,13 @@ def _crop(png: bytes, box: dict, target: Path) -> None:
 
 
 def _original(store: Store, settings: Settings, attachment_id: str) -> tuple[Any, bytes] | None:
-    """The attachment and its bytes as they arrived, or None when either is gone (or its email is held as fraud)."""
+    """The attachment and its bytes as they arrived, or None when either is gone, or when it doesn't open: its email is held as
+    possible payment fraud, or it is a held email's file that this one passes on."""
     from controller_inbox import fraud
 
     email = store.email_for_attachment(attachment_id)
-    if email is None or fraud.attachments_locked(email):
-        return None
-    att = next((item for item in email.attachments if item.id == attachment_id), None)
-    if att is None:
+    att = next((item for item in email.attachments if item.id == attachment_id), None) if email is not None else None
+    if att is None or fraud.why_file_locked(store, email, att):
         return None
     data = vision.original_bytes(settings, email, att)
     return (att, data) if data is not None else None

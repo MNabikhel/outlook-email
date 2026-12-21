@@ -100,7 +100,7 @@ def held_words(flags: list[str]) -> HeldWords:
 CARRIED_TITLE = "Check the held email by phone before paying anything from this one"
 CARRIED_DETAIL = (
     "This passes on an email held as possible payment fraud. Call its sender on a number you already have, not one from the "
-    "email. The tasks to enter or pay come back when you mark the held email Not fraud."
+    "email. The tasks to enter or pay come back when you mark the held email Not fraud (or this one, once that email is no longer in your mail)."
 )
 CARRIED_SUMMARY = "Passes on an email held as possible payment fraud. Don't enter or pay anything from it until that is checked by phone."
 # What such an email asks for because of the one it passes on, not its sender's own question.

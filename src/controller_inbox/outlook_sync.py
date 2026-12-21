@@ -568,6 +568,9 @@ def _remove(store: Store, settings: Settings, row: dict) -> bool:
         store.delete_emails([row["email_id"]], conn=conn)
     copy_path(settings, row["email_id"]).unlink(missing_ok=True)
     shutil.rmtree(settings.inbox_extracted / row["email_id"], ignore_errors=True)
+    from controller_inbox.fraud import held_email_gone
+
+    held_email_gone(store, settings, row["email_id"])
     return True
 
 

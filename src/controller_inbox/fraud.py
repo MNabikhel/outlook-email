@@ -21,7 +21,7 @@ from functools import lru_cache
 from typing import TYPE_CHECKING
 
 from controller_inbox import pay_accounts
-from controller_inbox.held_text import HeldText, begins, carried, held_texts
+from controller_inbox.held_text import HeldText, begins, carried, held_texts, text_key
 from controller_inbox.classify import (
     AUTOMATED_SENDERS,
     PAYMENT_CHANGE_RE,
@@ -958,6 +958,11 @@ LOCKED_COPY_ORIGINAL = (
     "This email has files from an email held as possible payment fraud, so it doesn't open in your mail app or "
     "download. Verify that email by phone, then mark it safe in its fraud check."
 )
+# And when that email was deleted in Outlook since: there is nothing left to mark but this one.
+_GONE = "Verify that email by phone, then mark it safe in its fraud check."
+_GONE_NOW = "That email is no longer in your mail: verify by phone, then mark this one Not fraud in its fraud check."
+LOCKED_COPY_GONE = LOCKED_COPY.replace(_GONE, _GONE_NOW)
+LOCKED_COPY_ORIGINAL_GONE = LOCKED_COPY_ORIGINAL.replace(_GONE, _GONE_NOW)
 
 
 def attachments_locked(email: "EmailRecord") -> bool:
@@ -986,6 +991,7 @@ class Carried:
     own_invoice: bool = False  # it brings an invoice that isn't a held email's
     numbers: set[str] = field(default_factory=set)  # the held emails' invoice numbers (``links.number_key``)
     same_subject: bool = False  # its subject is a held email's
+    gone: bool = False  # every held email it has something of was deleted in Outlook since
 
     def own(self, body: str) -> str:
         """What its sender wrote of ``body``."""
@@ -1003,15 +1009,31 @@ class HeldNear:
 
 
 def held_neighbours(store: "Store") -> HeldNear:
-    from controller_inbox.links import conversation_members
+    from controller_inbox.links import conversation_members, conversation_of_keys
 
-    held = store.held_ids()
+    texts = held_texts(store)
     near: set[str] = set()
-    for email_id in held:
-        email = store.get_email(email_id)
+    for text in texts:
+        email = None if text.gone else store.get_email(text.id)
         if email is not None:
             near |= conversation_members(store, email.id, email.threading, email.internet_message_id, email.conversation_id)
-    return HeldNear(near - set(held), held_texts(store))
+        elif text.keys:
+            near |= conversation_of_keys(store, text.keys)
+    return HeldNear(near - {text.id for text in texts}, texts)
+
+
+def _in_conversation(store: "Store", email: "EmailRecord", held: list[HeldText]) -> set[str]:
+    """The held emails that are in the email's conversation, those deleted in Outlook since among them."""
+    from controller_inbox.links import conversation_keys, conversation_members
+
+    members = conversation_members(store, email.id, email.threading, email.internet_message_id, email.conversation_id)
+    found = members & {text.id for text in held}
+    if any(text.keys for text in held):
+        mine = {value for _kind, value in conversation_keys(email.threading, email.internet_message_id, email.conversation_id)}
+        for kind in ("thread", "msg"):
+            mine |= set(store.link_values_of(sorted(members), kind))
+        found |= {text.id for text in held if text.keys & mine}
+    return found
 
 
 _QUOTED_SUBJECT_RE = re.compile(r"^[ \t>*]*subject[ \t]*:[ \t*]*(\S.*)$", re.I | re.M)
@@ -1055,11 +1077,14 @@ def _carried(store: "Store", email: "EmailRecord", near: HeldNear | None = None)
     email's own sentences, whatever the line above them looks like (``held_text``), by the conversation, or by the
     quote's own header lines when nothing else ties the two together. A forward brings the held email's files too, and
     an email attached to another is one of its files. A colleague may also send on the file alone."""
-    from controller_inbox.links import conversation_members, number_key
+    from controller_inbox.links import number_key
     from controller_inbox.models import DocumentType
 
     out = Carried()
     held = [text for text in (near.heads if near is not None else held_texts(store)) if text.id != email.id]
+    if "fraud_cleared" in email.flags:
+        # A held email that is gone can't be marked Not fraud any more: the user says it on the one that passes it on.
+        held = [text for text in held if not text.gone]
     if not held:
         return out
     body = (email.body_text or "").replace("\r\n", "\n")
@@ -1071,8 +1096,7 @@ def _carried(store: "Store", email: "EmailRecord", near: HeldNear | None = None)
     quoted = set(passed)
     if quote:
         if near is None or email.id in near.ids:
-            members = conversation_members(store, email.id, email.threading, email.internet_message_id, email.conversation_id)
-            quoted |= members & {text.id for text in held}
+            quoted |= _in_conversation(store, email, held)
         named = _held_named(body[quote.start():], held, email.subject)
         quoted |= named
         # One with no sentence to know it by ("See attached.") is known by its header lines alone.
@@ -1081,16 +1105,18 @@ def _carried(store: "Store", email: "EmailRecord", near: HeldNear | None = None)
             starts.append(quote.start())
     out.quotes, out.cut = bool(quoted), min(starts, default=None)
 
-    for held_id in quoted:
-        other = store.get_email(held_id)
-        if other is not None:
-            theirs = {att.sha256 for att in other.attachments if att.sha256}
-            said = {text for att in other.attachments if len(text := " ".join((att.extracted_text or "").split())) >= 40}
-            out.files |= {att.id for att in email.attachments
-                          if att.sha256 in theirs or " ".join((att.extracted_text or "").split()) in said}
+    gone = store.held_gone([text.id for text in held if text.gone])
+    theirs = {digest for held_id in quoted & gone.keys() for digest in gone[held_id]["files"]}
+    said = {key for held_id in quoted & gone.keys() for key in gone[held_id]["texts"]}
+    for held_id in quoted - gone.keys():
+        if (other := store.get_email(held_id)) is not None:
+            theirs |= {att.sha256 for att in other.attachments if att.sha256}
+            said |= {key for att in other.attachments if (key := text_key(att.extracted_text))}
+    out.files |= {att.id for att in email.attachments if att.sha256 in theirs or (said and text_key(att.extracted_text) in said)}
     if colleague:
         for held_id, digest in _held_files_alone(store, email, held):
             passed.add(held_id)
+            quoted.add(held_id)
             out.files |= {att.id for att in email.attachments if att.sha256 == digest}
     for att in email.attachments:
         inner = att.extracted_text or ""
@@ -1100,12 +1126,16 @@ def _carried(store: "Store", email: "EmailRecord", near: HeldNear | None = None)
         named = _held_named(inner[:2_000], held)
         if inside or named:
             passed |= inside | {text.id for text in held if text.id in named and not text.sentences}
+            quoted |= inside | named
             under = att.filename.removesuffix(".txt") + " › "
             out.files |= {att.id} | {other.id for other in email.attachments if other.filename.startswith(under)}
     out.passes_on = sorted((text for text in held if text.id in passed), key=lambda text: text.came, reverse=True)
+    out.gone = bool(quoted) and quoted <= gone.keys()
     if passed:
         others = store.get_emails(sorted(passed)).values()
-        out.numbers = {number_key(number) for other in others for number in other.extracted.invoice_numbers} - {""}
+        numbers = [number for other in others for number in other.extracted.invoice_numbers]
+        numbers += [number for held_id in passed & gone.keys() for number in gone[held_id]["invoices"]]
+        out.numbers = {number_key(number) for number in numbers} - {""}
         out.same_subject = _plain_subject(email.subject) in {_plain_subject(text.subject) for text in out.passes_on}
         for att in email.attachments:
             if att.id not in out.files and att.document_type == DocumentType.AP_INVOICE:
@@ -1177,6 +1207,27 @@ def recheck_passed_on(store: "Store", settings: "Settings", email_ids: "Iterable
                 calendar_events.follow_hold(store, settings, email, now=now, again=True)
 
 
+def held_email_gone(store: "Store", settings: "Settings", email_id: str, *, now: datetime | None = None) -> None:
+    """A held email was deleted in Outlook. Its copies stay locked (``Store.held_gone``), and can be let go only one by
+    one from now on. So a copy marked Not fraud while the held email was still here waits again: that said the
+    colleague's email is genuine, not the one it passes on."""
+    from controller_inbox.links import conversation_of_keys
+
+    if email_id not in store.held_gone([email_id]):
+        return
+    held = [text for text in held_texts(store) if text.id == email_id]
+    near = HeldNear(conversation_of_keys(store, held[0].keys), held)
+    for other_id in store.cleared_ids():
+        email = store.get_email(other_id)
+        if email is None:
+            continue
+        email.flags = [flag for flag in email.flags if flag != "fraud_cleared"]
+        carries = _carried(store, email, near)
+        if carries.passes_on or carries.files:
+            store.upsert_email(email)
+            reassess_email(store, settings, email, now=now)
+
+
 def held_files(store: "Store", email: "EmailRecord", *, near: HeldNear | None = None) -> set[str]:
     """The ids of the email's files that are those of an email held as possible payment fraud (``_held_in``)."""
     return _held_in(store, email, near).files
@@ -1205,7 +1256,8 @@ def why_file_locked(store: "Store", email: "EmailRecord", att) -> str:
     """Why this file of the email isn't shown or downloaded, or "" when it is."""
     if attachments_locked(email):
         return LOCKED_FILES
-    return LOCKED_COPY if att.id in held_files(store, email) else ""
+    held = _held_in(store, email)
+    return (LOCKED_COPY_GONE if held.gone else LOCKED_COPY) if att.id in held.files else ""
 
 
 def why_original_locked(store: "Store", email: "EmailRecord") -> str:
@@ -1213,7 +1265,8 @@ def why_original_locked(store: "Store", email: "EmailRecord") -> str:
     files in it, which would open from there."""
     if attachments_locked(email):
         return LOCKED_ORIGINAL
-    return LOCKED_COPY_ORIGINAL if held_files(store, email) else ""
+    held = _held_in(store, email)
+    return (LOCKED_COPY_ORIGINAL_GONE if held.gone else LOCKED_COPY_ORIGINAL) if held.files else ""
 
 
 def carries_held_mail(store: "Store", email: "EmailRecord") -> bool:
@@ -1223,26 +1276,47 @@ def carries_held_mail(store: "Store", email: "EmailRecord") -> bool:
     return held.quotes or bool(held.files)
 
 
+def drew_on_held(store: "Store", email_ids: "Iterable[str]") -> bool:
+    """Whether any of the emails something was written from (an earlier answer, a note) is held as possible payment
+    fraud now, was when it was deleted in Outlook, or passes such an email on: what was written may say what it says."""
+    ids = list(dict.fromkeys(email_ids))
+    if not ids or not store.held_ids():
+        return False
+    if store.held_gone(ids):
+        return True
+    return any(attachments_locked(email) or carries_held_mail(store, email) for email in store.get_emails(ids).values())
+
+
+def _held_file_name(filename: str, number: int) -> str:
+    """What a held email's file is called to the model: its own name can give an amount, a supplier or a bank."""
+    suffix = re.search(r"\.[A-Za-z0-9]{1,5}$", filename or "")
+    return f"held file {number}{suffix.group(0).lower() if suffix else ''}"
+
+
 def as_model_reads(store: "Store", email: "EmailRecord", *, near: HeldNear | None = None) -> "EmailRecord":
     """The email as a model may be given it. A reply quoting held mail keeps only what its sender wrote above the
     quote, and an email with held mail or its files attached goes without those, so a colleague's ordinary reply
     doesn't hand the model the held email's text, nor what the scripts read in it: its amounts and numbers, summary
-    and tasks are those of what is kept (``_without_held``)."""
+    and tasks are those of what is kept (``_without_held``). A held email itself is never read to it; its files, and
+    those passed on, go by their number, not their names."""
+    from dataclasses import replace
+
+    if attachments_locked(email):
+        named = [replace(att, filename=_held_file_name(att.filename, number)) for number, att in enumerate(email.attachments, start=1)]
+        return replace(email, attachments=named) if named else email
     held = _held_in(store, email, near)
     quotes, files = held.quotes, held.files
     if not quotes and not files:
         return email
-    from dataclasses import replace
-
     from controller_inbox.models import ExtractedFields
 
     mine = held.own(email.body_text) if quotes else email.body_text or ""
     text = f"{mine}\n\n{QUOTED_HELD}".strip() if quotes else mine
     # Left in its place, so the files keep their numbers, with nothing in it to read.
     files_kept = [
-        replace(att, extracted_text=HELD_FILE, extracted_fields=ExtractedFields(), sha256="", classification_reasons=[])
+        replace(att, filename=_held_file_name(att.filename, number), extracted_text=HELD_FILE, extracted_fields=ExtractedFields(), sha256="", classification_reasons=[])
         if att.id in files else att
-        for att in email.attachments
+        for number, att in enumerate(email.attachments, start=1)
     ]
     # Why it is important was worked out from the whole of it ("Amount $73,415.22 is above the review threshold").
     email = replace(email, body_text=text, body_preview=text[:240], attachments=files_kept, importance_reasons=[])
