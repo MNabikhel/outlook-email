@@ -4,6 +4,7 @@
 import { h, icon, replace, toast, plural, isTyping, keepTabIn, saveFrom, $ } from "./dom.js";
 import { getJSON, getBlob, postJSON, mailPath, filePath, inSentence } from "./api.js";
 import { previewPane, thumb } from "./preview.js";
+import { keep, kept } from "./kept.js";
 
 const enc = encodeURIComponent;
 
@@ -86,6 +87,7 @@ function alertBox(d) {
         null,
         h("b", null, "Possible payment fraud. Verify by phone before anything else."),
         h("p", null, "Use a number you already have. Don't pay, and don't reply with account details.", d.files ? " Its files stay locked until you mark it safe in the fraud check below." : ""),
+        kept(d.id, "reply") ? h("p", null, "The reply you were writing is put away. It comes back when you mark the email Not fraud.") : null,
         h("a", { href: "#rd-fraud", class: "rd-alert-link" }, "See the fraud check")
       )
     );
@@ -257,19 +259,22 @@ function coding(d, ctx) {
     try {
       const result = await postJSON(`/api/mail/${enc(d.id)}/coding`, body);
       toast(result.message, { tone: "ok" });
-      ctx.reload();
+      // Confirming the suggested code leaves codes ticked in the list as they are: they weren't saved.
+      if (body.codes) keep(d.id, "codes", null);
+      ctx.reload(true);
     } catch (error) {
       toast(error.message, { tone: "error" });
     }
   };
   let picker = null;
   if (c.codebook_size) {
+    const left = kept(d.id, "codes") || {};
     const filter = h("input", { type: "search", placeholder: "Filter by code or description", "aria-label": "Filter cost codes", autocomplete: "off" });
     const options = c.choices.map((pick) =>
       h(
         "label",
         { class: `code-pick${pick.likely ? " likely" : ""}`, dataset: { text: `${pick.code} ${pick.description}`.toLowerCase() } },
-        h("input", { type: "checkbox", value: pick.code, checked: pick.checked ? true : null }),
+        h("input", { type: "checkbox", value: pick.code, checked: (left.picked ? left.picked.includes(pick.code) : pick.checked) ? true : null }),
         h("code", { class: "cost-code" }, pick.code),
         h("span", null, pick.description),
         pick.likely ? h("small", null, "possible") : null
@@ -286,15 +291,23 @@ function coding(d, ctx) {
       });
       none.hidden = shown > 0;
     });
+    const picked = () => options.map((label) => $("input", label)).filter((box) => box.checked).map((box) => box.value);
+    // The codes ticked here, until they are saved: null while none was touched.
+    let ticked = left.picked || null;
+    const note = () => keep(d.id, "codes", picker.open || ticked ? { open: picker.open, picked: ticked } : null);
     picker = h(
       "details",
-      { class: "code-revise" },
+      { class: "code-revise", open: left.open ? true : null, ontoggle: note, onchange: (event) => {
+        if (event.target.type !== "checkbox") return;
+        ticked = picked();
+        note();
+      } },
       h("summary", null, c.codes.length ? "Revise" : "Choose a code"),
       filter,
       h("div", { class: "code-list" }, options),
       none,
       h("p", { class: "muted small" }, "Tick more than one when the invoice is split across codes."),
-      btn("Save and confirm", { class: "btn-primary btn-sm", onclick: () => save({ codes: options.filter((label) => $("input", label).checked).map((label) => $("input", label).value) }) })
+      btn("Save and confirm", { class: "btn-primary btn-sm", onclick: () => save({ codes: picked() }) })
     );
   }
   return section(
@@ -331,10 +344,13 @@ function fraudPanel(d, ctx) {
   const f = d.fraud;
   const level = f.level || "none";
   const note = h("input", { type: "text", maxlength: "300", placeholder: "Note for the log (optional), e.g. called Dana at the number on file", "aria-label": "Note for the fraud log" });
+  const left = kept(d.id, "fraud") || {};
+  note.value = left.note || "";
   const verdict = async (choice) => {
     try {
       const result = await postJSON(`/api/mail/${enc(d.id)}/fraud`, { choice, note: note.value });
       toast(result.message, { tone: "ok", ms: 6000 });
+      keep(d.id, "fraud", null);
       ctx.reload(true);
     } catch (error) {
       toast(error.message, { tone: "error", ms: 6000 });
@@ -363,10 +379,14 @@ function fraudPanel(d, ctx) {
     h("p", { class: "muted small" }, "Every answer goes to the fraud log and changes how much these signals count next time. A request to change bank details always gets at least a caution, even from someone you trust."),
   ];
   const head = h("span", { class: `tag ${tone === "high" ? "tag-fraud" : tone === "caution" ? "tag-due_soon" : "tag-ok"}` }, `${label} · score ${f.score}`);
-  if (tone === "none") {
-    return h("details", { class: "rd-sec rd-fold", id: "rd-fraud" }, h("summary", { class: "rd-h" }, "Fraud check", h("span", { class: "rd-h-aside" }, head)), ...body);
-  }
-  return section("Fraud check", { id: "rd-fraud", class: `fraud-${tone}`, aside: head }, ...body);
+  const panel =
+    tone === "none"
+      ? h("details", { class: "rd-sec rd-fold", id: "rd-fraud", open: left.open ? true : null }, h("summary", { class: "rd-h" }, "Fraud check", h("span", { class: "rd-h-aside" }, head)), ...body)
+      : section("Fraud check", { id: "rd-fraud", class: `fraud-${tone}`, aside: head }, ...body);
+  const jot = () => keep(d.id, "fraud", panel.open || note.value ? { open: Boolean(panel.open), note: note.value } : null);
+  panel.addEventListener("toggle", jot);
+  note.addEventListener("input", jot);
+  return panel;
 }
 
 /* ---------- Related mail: the conversation, and mail sharing an invoice, a PO or a file ---------- */
@@ -466,6 +486,13 @@ function findings(d, ctx) {
 function correction(d, ctx) {
   const select = h("select", { "aria-label": "Correct category" }, ctx.categories().map((c) => h("option", { value: c.value, selected: c.value === d.category ? true : null }, c.label)));
   const reason = h("textarea", { rows: "2", minlength: "3", required: true, placeholder: "Why was this wrong? e.g. Friday files from this vendor are remittances, not invoices.", "aria-label": "Why was this wrong?" });
+  const left = kept(d.id, "correction") || {};
+  if (left.category) select.value = left.category;
+  reason.value = left.reason || "";
+  const note = () => {
+    const category = select.value === d.category ? "" : select.value;
+    keep(d.id, "correction", fold.open || category || reason.value ? { open: fold.open, category, reason: reason.value } : null);
+  };
   const save = async () => {
     if (reason.value.trim().length < 3) {
       reason.focus();
@@ -473,18 +500,20 @@ function correction(d, ctx) {
     }
     try {
       toast((await postJSON(`/api/mail/${enc(d.id)}/category`, { category: select.value, reason: reason.value })).message, { tone: "ok", ms: 6000 });
+      keep(d.id, "correction", null);
       ctx.reload(true);
     } catch (error) {
       toast(error.message, { tone: "error" });
     }
   };
-  return h(
+  const fold = h(
     "details",
-    { class: "rd-sec rd-fold" },
+    { class: "rd-sec rd-fold", open: left.open ? true : null, ontoggle: note, oninput: note },
     h("summary", { class: "rd-h" }, "Wrong category?", h("span", { class: "rd-h-aside" }, d.category_label)),
     h("p", { class: "muted small" }, "Say what this actually is, and why. The next message from this sender follows the correction, and the example is saved for the local model."),
     h("div", { class: "correct-form" }, select, reason, btn("Save and learn", { class: "btn-sm btn-primary", onclick: save }))
   );
+  return fold;
 }
 
 /* ---------- Actions that talk to the server ---------- */
@@ -501,56 +530,154 @@ async function openOriginal(d) {
   }
 }
 
-async function draftReply(d, root) {
-  let box = $(".draft", root);
+/* ---------- A reply being written ---------- */
+
+// The reply box of each email. It is the same box all along: it goes from the page while a file or another
+// email is shown, and comes back with the email, also when the model was still writing.
+const replies = new Map();
+// A mail link longer than this doesn't open in every mail app (assistant.draft_reply cuts at the same length).
+const MAIL_CHARS = 1500;
+
+/** The name the email's reply is kept under. Held as possible fraud, an email has a box of its own, with the advice for
+    such mail: a reply written before that is put away, and comes back when the email is marked safe. */
+const replyName = (d) => (d.locked || (!kept(d.id, "reply") && kept(d.id, "held-reply")) ? "held-reply" : "reply");
+
+/** The email's reply box, or null when it has none. ``open``: make one. */
+function replyBox(d, { open = false } = {}) {
+  const name = replyName(d);
+  const key = `${name}:${d.id}`;
+  let box = replies.get(key);
   if (!box) {
-    const text = h("textarea", { class: "draft-text", rows: "8", "aria-label": "Reply draft" });
-    const askFor = h("input", { type: "text", maxlength: "300", placeholder: "Optional: what should it say? (e.g. yes, Friday)", "aria-label": "What the reply should say" });
-    const note = h("span", { class: "draft-note muted small" });
-    const mailto = h("a", { class: "btn btn-sm", hidden: true }, "Open in mail app");
-    box = h(
-      "section",
-      { class: "draft" },
-      h("div", { class: "draft-head" }, h("b", null, "Reply draft"), note, h("button", { type: "button", class: "icon-btn", "aria-label": "Close the draft", onclick: () => box.remove() }, icon("x", 14))),
-      text,
-      h(
-        "div",
-        { class: "draft-row" },
-        askFor,
-        btn("Redo", { class: "btn-sm", onclick: () => write() }),
-        btn("Copy", { class: "btn-sm btn-primary", onclick: async () => {
-          try {
-            await navigator.clipboard.writeText(text.value);
-          } catch (error) {
-            text.select();
-            document.execCommand("copy");
-          }
-          toast("Draft copied. Paste it into your reply.");
-        } }, "copy"),
-        mailto
-      )
-    );
-    const write = async () => {
-      text.value = "";
-      text.placeholder = "Writing a draft…";
-      note.textContent = "";
-      try {
-        const data = await postJSON(`${mailPath(d.id)}/draft`, { instructions: askFor.value });
-        text.value = data.text || "";
-        note.textContent = data.mode === "model" ? "Written by your local model. Check it before sending." : data.note || "";
-        mailto.hidden = !data.mailto;
-        if (data.mailto && /^mailto:/i.test(data.mailto)) mailto.setAttribute("href", data.mailto);
-        box.classList.toggle("safety", data.mode === "safety");
-      } catch (error) {
-        note.textContent = `Couldn't write a draft: ${error.message}`;
-      } finally {
-        text.placeholder = "";
-      }
-    };
-    box.write = write;
-    $(".rd-head", root).after(box);
+    const left = kept(d.id, name);
+    if (!left && !open) return null;
+    box = newReply(d.id, name, left || {});
+    replies.set(key, box);
   }
-  box.write();
+  box.hold(d.locked);
+  return box;
+}
+
+function newReply(id, name, left) {
+  const key = `${name}:${id}`;
+  const text = h("textarea", { class: "draft-text", rows: "8", "aria-label": "Reply draft" });
+  const askFor = h("input", { type: "text", maxlength: "300", placeholder: "Optional: what should it say? (e.g. yes, Friday)", "aria-label": "What the reply should say" });
+  const note = h("span", { class: "draft-note muted small", "aria-live": "polite" });
+  const redo = btn("Redo", { class: "btn-sm", onclick: () => box.write() });
+  // The address and subject for the mail app; the link always carries the words in the box, not the first draft's.
+  let mail = left.mail || "";
+  let locked = false;
+  let writing = false;
+  const mailto = h("a", { class: "btn btn-sm", hidden: true, onclick: () => {
+    if ([...text.value].length > MAIL_CHARS) toast(`A mail app gets only the first ${MAIL_CHARS.toLocaleString("en-US")} characters of a reply this long. Use Copy for all of it.`, { ms: 9000 });
+  } }, "Open in mail app");
+
+  const link = () => {
+    mailto.hidden = !mail || locked;
+    const words = [...text.value].slice(0, MAIL_CHARS).join("").replace(/\r?\n/g, "\r\n");
+    if (mail) mailto.setAttribute("href", `${mail}&body=${encodeURIComponent(words)}`);
+  };
+  const changed = () => {
+    link();
+    keep(id, name, { text: text.value, ask: askFor.value, note: note.textContent, mail, safety: box.classList.contains("safety") });
+  };
+  // Back where it belongs, when its email is the one shown.
+  const place = () => {
+    const head = document.querySelector(`.rd[data-email="${CSS.escape(id)}"] .rd-head`);
+    if (head) head.after(box);
+  };
+  const close = () => {
+    replies.delete(key);
+    keep(id, name, null);
+    box.remove();
+    if (!text.value.trim()) return;
+    toast("Reply draft closed.", { action: "Undo", ms: 10000, onAction: () => {
+      // Another one started since goes the same way, with its own Undo.
+      if (replies.has(key)) replies.get(key).shut();
+      replies.set(key, box);
+      changed();
+      place();
+    } });
+  };
+
+  const box = h(
+    "section",
+    { class: `draft${left.safety ? " safety" : ""}` },
+    h("div", { class: "draft-head" }, h("b", null, "Reply draft"), note, h("button", { type: "button", class: "icon-btn", "aria-label": "Close the draft", onclick: close }, icon("x", 14))),
+    text,
+    h(
+      "div",
+      { class: "draft-row" },
+      askFor,
+      redo,
+      btn("Copy", { class: "btn-sm btn-primary", onclick: async () => {
+        try {
+          await navigator.clipboard.writeText(text.value);
+        } catch (error) {
+          text.select();
+          document.execCommand("copy");
+        }
+        toast("Draft copied. Paste it into your reply.");
+      } }, "copy"),
+      mailto
+    )
+  );
+  box.shut = close;
+  // Held as possible fraud: no way into a mail app, as for the email itself.
+  box.hold = (held) => {
+    locked = Boolean(held);
+    link();
+  };
+  box.write = async () => {
+    if (writing) return;
+    const before = { text: text.value, note: note.textContent, mail, safety: box.classList.contains("safety") };
+    writing = true;
+    // What is there stays until the new draft has come, and can't be typed over by it meanwhile.
+    text.readOnly = redo.disabled = true;
+    text.placeholder = "Writing a draft…";
+    note.textContent = before.text ? "Writing a new draft…" : "";
+    try {
+      const data = await postJSON(`${mailPath(id)}/draft`, { instructions: askFor.value });
+      if (replies.get(key) !== box) {
+        note.textContent = before.note; // closed meanwhile: what was in it can still be brought back
+        return;
+      }
+      text.value = data.text || before.text;
+      note.textContent = data.mode === "model" ? "Written by your local model. Check it before sending." : data.note || "";
+      mail = data.mailto && /^mailto:/i.test(data.mailto) ? data.mailto.split("&body=")[0] : "";
+      box.classList.toggle("safety", data.mode === "safety");
+      changed();
+      if (before.text.trim() && before.text !== text.value) {
+        toast("The new draft replaced your reply.", { action: "Undo", ms: 12000, onAction: () => {
+          text.value = before.text;
+          note.textContent = before.note;
+          mail = before.mail;
+          box.classList.toggle("safety", before.safety);
+          if (replies.get(key) === box) changed();
+        } });
+      }
+    } catch (error) {
+      note.textContent = `Couldn't write a draft: ${error.message}`;
+    } finally {
+      writing = false;
+      text.readOnly = redo.disabled = false;
+      text.placeholder = "";
+    }
+  };
+  text.value = left.text || "";
+  askFor.value = left.ask || "";
+  note.textContent = left.note || "";
+  text.addEventListener("input", changed);
+  askFor.addEventListener("input", changed);
+  return box;
+}
+
+function draftReply(d, root) {
+  const box = replyBox(d, { open: true });
+  if (!box.isConnected) $(".rd-head", root).after(box);
+  const text = $(".draft-text", box);
+  // A reply is there already: back to it, as it was left. Redo asks for another.
+  if (text.value.trim()) text.focus({ preventScroll: true });
+  else box.write();
   box.scrollIntoView({ block: "nearest", behavior: "smooth" });
 }
 
@@ -569,6 +696,7 @@ export function emailView(d, ctx) {
         "div",
         { class: "rd-inner" },
         header(d),
+        replyBox(d),
         alertBox(d),
         d.summary ? h("p", { class: "rd-summary" }, d.summary) : null,
         facts(d),
@@ -997,7 +1125,7 @@ function pageView(data, ctx) {
   const api = `/api/mail/${encodeURIComponent(email.id)}/files/${file.n}/pages`;
   const sheet = h("div", { class: "pv-sheet loading" });
   const frame = h("div", { class: "pv-frame" }, sheet);
-  const where = h("span", { class: "pv-where", "aria-live": "polite" }, "Page 1");
+  const where = h("span", { class: "pv-where", "aria-live": "polite" });
   const prev = h("button", { type: "button", class: "icon-btn pv-prev", title: "Previous page", "aria-label": "Previous page", disabled: true }, icon("right", 15));
   const next = h("button", { type: "button", class: "icon-btn", title: "Next page", "aria-label": "Next page", disabled: true }, icon("right", 15));
   const about = h("p", { class: "pv-about" });
@@ -1005,7 +1133,8 @@ function pageView(data, ctx) {
   const keys = h("div", { class: "pv-keys", hidden: true });
   const tools = h("div", { class: "pv-tools", hidden: true });
   const panel = h("section", { class: "pv-panel", hidden: true, "aria-live": "polite" });
-  let page = 1;
+  // The page it was left on: another tab, the email or a reload in between doesn't lose the place.
+  let page = kept(email.id, `page-${file.n}`) || 1;
   let pages = 0;
   let token = 0;
   let zoom = savedZoom();
@@ -1153,6 +1282,7 @@ function pageView(data, ctx) {
     closeTable();
     stopDrawing();
     page = number;
+    keep(email.id, `page-${file.n}`, page > 1 ? page : null);
     where.textContent = pages ? `Page ${page} of ${pages}` : `Page ${page}`;
     prev.disabled = next.disabled = true;
     sheet.classList.add("loading");
@@ -1506,7 +1636,7 @@ function pageView(data, ctx) {
 
   prev.addEventListener("click", () => page > 1 && show(page - 1));
   next.addEventListener("click", () => page < pages && show(page + 1));
-  show(1);
+  show(page);
   return h(
     "div",
     { class: "pv" },

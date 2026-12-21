@@ -804,13 +804,17 @@ function visionDone(result) {
 
 function drawEmail({ keepScroll = false } = {}) {
   const top = reader.scrollTop;
-  // A reply being written survives a redraw of the same email (a task ticked, Done, Undo).
-  const old = $(".rd", reader);
-  const draft = old && old.dataset.email === S.email.id ? $(".draft", old) : null;
-  const view = emailView(S.email, ctx);
-  if (draft) $(".rd-head", view).after(draft);
-  setReader(view, `email:${S.email.id}`, { animate: !keepScroll });
-  if (keepScroll) reader.scrollTop = top;
+  // The field being typed in when the email changes under it (a run read it): the cursor goes back where it was.
+  const at = document.activeElement;
+  const field = keepScroll && reader.contains(at) && isTyping(at) ? at.getAttribute("aria-label") : "";
+  const cursor = field && typeof at.selectionStart === "number" ? [at.selectionStart, at.selectionEnd] : null;
+  setReader(emailView(S.email, ctx), `email:${S.email.id}`, { animate: !keepScroll });
+  if (!keepScroll) return;
+  reader.scrollTop = top;
+  const again = field && $(`[aria-label="${CSS.escape(field)}"]`, reader);
+  if (!again) return;
+  again.focus({ preventScroll: true });
+  if (cursor) again.setSelectionRange(...cursor);
 }
 
 async function showEmail(id, file, tab) {
