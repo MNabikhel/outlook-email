@@ -874,6 +874,25 @@ def held_files(store: "Store", email: "EmailRecord", *, near: HeldNear | None = 
     return _held_in(store, email, near)[1]
 
 
+def hide_held_copies(store: "Store", rows: list[dict]) -> None:
+    """Take the excerpt off the rows of the Attachments page (``Store.attachment_previews``) whose file is a held
+    email's that another email passes on, as on the held email itself. Only an email with a file that may be one is
+    read whole: the same file as a held email's, or a file of an email attached to it."""
+    if not store.held_ids():
+        return
+    hashes = store.held_file_hashes()
+    locked: dict[str, set[str]] = {}
+    for row in rows:
+        inside = " › " in row["filename"] or (row["extracted_text"] or "").startswith(ATTACHED_MAIL)
+        if row["held"] or not (inside or row["sha256"] in hashes):
+            continue
+        if row["email_id"] not in locked:
+            email = store.get_email(row["email_id"])
+            locked[row["email_id"]] = held_files(store, email) if email is not None else set()
+        if row["id"] in locked[row["email_id"]]:
+            row.update(held=True, extracted_text=None)
+
+
 def why_file_locked(store: "Store", email: "EmailRecord", att) -> str:
     """Why this file of the email isn't shown or downloaded, or "" when it is."""
     if attachments_locked(email):

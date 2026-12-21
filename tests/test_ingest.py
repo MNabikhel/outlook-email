@@ -345,10 +345,11 @@ def test_refile_after_a_fraud_change_takes_the_new_due_date_and_keeps_the_status
     task = next(item for item in first.actions if item.title.startswith("Request the missing attachment"))
     store.set_action_status(task.id, "snoozed")
     later = datetime(2026, 10, 21, 12, tzinfo=timezone.utc)
-    email = rescore_stored(store, settings, store.get_email("m1"), SimpleNamespace(level="high", flags=[]), now=later)
+    email = rescore_stored(store, settings, store.get_email("m1"), SimpleNamespace(level="caution", flags=[]), now=later)
     kept = next(item for item in email.actions if item.id == task.id)
     assert kept.status.value == "snoozed"
     assert kept.due_date == "2026-10-21", "the due date is read again against today"
+    email = rescore_stored(store, settings, store.get_email("m1"), SimpleNamespace(level="high", flags=[]), now=later)
     verify = next(item for item in email.actions if item.source == "fraud_rule")
     assert verify.created_at.startswith("2026-10-21"), "a new task is dated now"
 

@@ -1342,7 +1342,7 @@ class Store:
         """One page for Attachments. Keep full extracts and held text out of the page data."""
         held = _held_sql("e")
         sql = f"""
-            SELECT a.id, a.email_id, a.filename, a.content_type, a.document_type, a.document_confidence,
+            SELECT a.id, a.email_id, a.sha256, a.filename, a.content_type, a.document_type, a.document_confidence,
                    e.subject, e.sender_name, e.sender_email, e.received_at, {held} AS held,
                    CASE WHEN {held} THEN NULL ELSE substr(a.extracted_text, 1, 280) END AS extracted_text
             FROM attachments a JOIN emails e ON e.id = a.email_id
@@ -2537,6 +2537,12 @@ class Store:
         """The emails held as possible payment fraud (as ``fraud.attachments_locked`` decides)."""
         with self.connect() as conn:
             return [row["id"] for row in conn.execute(f"SELECT id FROM emails WHERE {_HELD_SQL} ORDER BY id")]
+
+    def held_file_hashes(self) -> set[str]:
+        """The SHA-256 of every file on an email held as possible payment fraud."""
+        with self.connect() as conn:
+            rows = conn.execute(f"SELECT DISTINCT a.sha256 FROM attachments a JOIN emails e ON e.id = a.email_id WHERE {_held_sql('e')}")
+            return {row["sha256"] for row in rows if row["sha256"]}
 
     def email_ids_from(self, *, sender: str = "", domain: str = "") -> list[str]:
         """Emails from one address, or from a domain and its subdomains."""

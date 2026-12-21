@@ -1255,14 +1255,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         type_counts = store.attachment_type_counts()
         pages = page_links(request, page, type_counts.get(type, 0) if type else sum(type_counts.values()), 200)
         rows = store.attachment_previews(document_type=type or None, limit=pages["page_size"], offset=pages["offset"])
-        # A held email's file passed on by a colleague is no more shown here than on the held email itself.
-        passed_on = {}
-        for row in rows:
-            if row["email_id"] not in passed_on:
-                email = None if row["held"] else store.get_email(row["email_id"])
-                passed_on[row["email_id"]] = fraud.held_files(store, email) if email is not None else set()
-            if row["id"] in passed_on[row["email_id"]]:
-                row.update(held=True, extracted_text=None)
+        fraud.hide_held_copies(store, rows)
         return render(
             request,
             "attachments.html",
