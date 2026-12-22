@@ -54,6 +54,13 @@ NOTICES = {
     "indexing": "Indexing started. This page updates as it goes.",
     "indexed": "Indexed for search. Ask CloseDesk can now find these files by meaning.",
     "vision-saved": "Saved. Scans are read the way you chose.",
+    "table-finder-on": "The table finder is on this computer now. It looks at each scan's page the next time you open it.",
+    "table-finder-off": "The table finder was removed from this computer. Tables on scans are found where the text lines up in columns.",
+    "table-finder-failed": "The table finder couldn't be downloaded, so nothing changed. Check that this computer is online and that "
+    "your network allows modelscope.cn, then try again.",
+    "table-finder-wrong": "What came from modelscope.cn isn't the file CloseDesk expects, so it was thrown away. Nothing changed.",
+    "table-finder-no-ocr": "The table finder needs the scan reader (OCR), which isn't installed. Open CloseDesk again (double-click it) to add it.",
+    "table-finder-kept": "The table finder's file is in use, so it wasn't removed. Close CloseDesk, open it again, and try once more.",
     "chat-model": "Loaded in LM Studio. It answers your questions now.",
     "chat-model-failed": "The model that answers wasn't changed.",
     "chat-model-busy": "Mail is being processed or a scan read with the model right now. Change the model when it finishes.",

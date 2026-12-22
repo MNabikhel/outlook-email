@@ -103,7 +103,6 @@ def _no_table_finder_download(monkeypatch):
 
     monkeypatch.setattr(table_finder, "_download", refuse)
     monkeypatch.setattr(table_finder, "_session", None)
-    monkeypatch.setattr(table_finder, "_last_try", 0.0)
 
 
 AS_OF_NOW = datetime(2026, 9, 22, 12, 0, tzinfo=timezone.utc)
@@ -156,7 +155,6 @@ def _sample(tmp_path_factory) -> tuple[Settings, dict]:
 
         patch.setattr(table_finder, "_download", refuse)
         patch.setattr(table_finder, "_session", None)
-        patch.setattr(table_finder, "_last_try", 0.0)
         settings = _test_settings(root)
         ingest_demo(Store(settings.db_path), settings, now=AS_OF_NOW)
         memo.clear_all()

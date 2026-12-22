@@ -194,6 +194,15 @@ Every day's digest is kept under **Past digests**, so you can look back at what 
 - **Calendar:** the left menu (or `g` then `m`). Day, week and month; `t` today, `d`/`w`/`m` to switch, ←/→ to move. Click a meeting to see where, who, and the mail about it. Meetings come from your Outlook calendar when it is connected with the calendar ticked, and from meeting invitations in your mail either way. Ask CloseDesk *what's on tomorrow?* or *am I free Friday?*
 - **Backups:** CloseDesk copies its database once a day and keeps the newest 7 copies in `data/backups`. **Settings → Backups → Back up now** downloads one zip with the database, your settings file and your AP cost codes, to keep somewhere else, or to move to a new computer. It holds your mail, so keep it where you would keep your mail; the messages and attachments themselves stay in the `inbox` folder.
 
+## Find more tables on scans (optional)
+
+On a scan's **Page** tab, CloseDesk marks a table where its text lines up in columns. An extra file, the table finder,
+also finds the tables whose columns don't line up, from the picture of the page. CloseDesk doesn't have it and never
+downloads it by itself. To add it: **Settings → Reading scans → Finding tables on scans → Download it** (in the classic
+pages, **Setup → Finding tables on scans**). It is one download of 12 MB from modelscope.cn, a download site in China.
+Nothing about you or your mail is sent, CloseDesk checks that the file is the one it expects, and afterwards it works
+without the internet. **Remove it from this computer**, in the same place, takes it off again.
+
 ## Try it first with sample mail
 
 ```bash
