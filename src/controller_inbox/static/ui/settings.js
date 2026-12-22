@@ -470,7 +470,8 @@ export function createSettings(ctx) {
       "model",
       "Local model",
       "chat",
-      "An optional model on this computer, through LM Studio, reads the short packet the scripts pull from each email, writes summaries and tasks, and answers in Ask CloseDesk. Nothing leaves this computer.",
+      `An optional model${m.elsewhere ? "" : " on this computer"}, through LM Studio, reads the short packet the scripts pull from each email, writes summaries and tasks, and answers in Ask CloseDesk. ` +
+        (m.elsewhere ? `It is set to run at ${m.elsewhere}, which is not this computer: the text of your mail is sent there.` : "Nothing leaves this computer."),
       h("div", { class: "set-banner-row" }, banner, recheck),
       status("model"),
       h("h3", { class: "set-sub" }, "Models CloseDesk uses"),

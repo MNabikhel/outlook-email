@@ -195,6 +195,11 @@ def conversation_members(store, email_id: str, threading: dict | None, message_i
     return set(_conversation(store, email_id, mine)) - {email_id} if mine else set()
 
 
+def conversation_of_keys(store, values) -> set[str]:
+    """The stored emails in the conversation of one that is no longer stored, by the keys it was filed under."""
+    return set(_conversation(store, "", [(kind, value) for value in values for kind in ("thread", "msg")])) - {""}
+
+
 def sender_domain(email: EmailRecord) -> str:
     return (email.sender_email or "").rpartition("@")[2].lower()
 

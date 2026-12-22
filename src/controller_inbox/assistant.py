@@ -36,7 +36,7 @@ from controller_inbox.asked import WEEKDAY as _WEEKDAY
 from controller_inbox.asked import named_day as _named_day
 from controller_inbox.clock import day_words
 from controller_inbox.config import Settings
-from controller_inbox.fraud import as_model_reads, attachments_locked, left_out_held, rows_as_model_reads
+from controller_inbox.fraud import as_model_reads, attachments_locked, held_among, left_out_held, rows_as_model_reads
 from controller_inbox.local_llm import (
     AskedAgain,
     ContextOverflow,
@@ -358,6 +358,7 @@ class CalendarSource(EmailRecord):
     """The calendar as a source, with its meetings (id, day, subject) so a citation opens the one it names."""
 
     meetings: list[dict] = field(default_factory=list)
+    brought_by: list[str] = field(default_factory=list)  # the emails whose invitations they are
     # The first and last day CloseDesk has of the Outlook calendar, when it reads it.
     read: tuple[date | None, date | None] = (None, None)
 
@@ -445,6 +446,7 @@ def _calendar_record(body: str, meetings: list[dict]) -> CalendarSource:
     them) the ones a citation can open."""
     return CalendarSource(
         meetings=[{"id": m["id"], "day": m["start"][:10], "subject": m["subject"]} for m in meetings],
+        brought_by=[str(m["email_id"]) for m in meetings if m.get("email_id")],
         id="calendar",
         subject="Your calendar",
         sender_name="Calendar",
@@ -1932,6 +1934,7 @@ def answer_stream(
     uploads: EmailRecord | None = None,
     past: str = "",
     before: list[str] | None = None,
+    drew_on: list[str] | None = None,
     more: str = "",
 ) -> Iterator[dict[str, Any]]:
     """Events for the chat box: ``sources``, then ``delta`` pieces, then ``done``.
@@ -1941,6 +1944,7 @@ def answer_stream(
     found, as background for the model. ``before``: the ids of the emails the conversation's last answer was about, in
     its order (``chats.last_cited``): with no email open, a follow-up ("when is it due?") is about those alone. ``more``:
     what still needs the reader and isn't on the focus list, in words (``digest.more_said``).
+    ``drew_on``: the emails ``history`` and ``past`` were written from, kept with this answer too.
     """
     question = (question or "").strip()[:MAX_QUESTION]
     focus = focus or []
@@ -2019,6 +2023,20 @@ def answer_stream(
     asked_for = found | {email_id} | ({row.get("email_id") for row in focus} if about_today and use_model else set())
     if searched.get("held") or any(is_fraud(email) for email in sources if email.id in asked_for):
         event["warning"] = FRAUD_WARNING
+    if use_model:
+        # Emails the prompt says something of that are no numbered source: one of them held later, the answer is not
+        # given back to the model (``chats._turn_cites_locked_mail``). Not one held now: nothing it says is in the prompt.
+        listed = searched.get("listed")
+        beside = [
+            *(drew_on or []),
+            *(str(row.get("email_id") or "") for row in (focus if about_today else [])),
+            *(str(row.get("id") or "") for row in ((listed.bills or []) + listed.not_compared if listed is not None else [])),
+            *(email.id for email in (listed.emails if listed is not None else [])),
+            *(calendar.brought_by if isinstance(calendar, CalendarSource) else []),
+        ]
+        beside = [one for one in dict.fromkeys(beside) if one and one not in {email.id for email in sources}]
+        held = held_among(store, beside)
+        event["drew_on"] = [one for one in beside if one not in held]
     current = next((email for email in sources if email.id == email_id), None)
     if current is not None and asks_about_locked_files(current, question):
         event["mode"] = "lookup"
@@ -2061,7 +2079,7 @@ def answer_stream(
         past = "\n\n".join(part for part in (f"Not on the focus list: {more}", past) if part)
     if lookup["calendar_empty"]:
         past = "\n\n".join(part for part in (lookup["calendar_empty"], past) if part)
-    ws = agent.Workspace(store, settings, list(shown), question=question, current_id=email_id, past=past)
+    ws = agent.Workspace(store, settings, list(shown), question=question, current_id=email_id, past=past, drew_on=set(event["drew_on"]))
     focus = rows_as_model_reads(store, focus)
     # How long the model answering may take, worked out for it or set by the user (model_fit): every call waits that.
     wait = model_fit.chat_wait(store, settings)
