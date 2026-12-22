@@ -72,7 +72,7 @@
 {% elif job.state == 'done' and job.result and job.result.kind == 'vision' %}
 <section class="job done"><strong>Read with the vision model.</strong> <span>{{ job.result.message }} <a href="{{ job.result.href }}">See the file</a></span></section>
 {% elif job.state == 'done' and job.result and job.result.kind == 'index' %}
-<section class="job done"><strong>Indexed for search.</strong> <span>{% if job.result.indexed %}{{ job.result.indexed }} email{{ '' if job.result.indexed == 1 else 's' }} and file sections added.{% else %}Nothing new to index.{% endif %} <a href="/settings#search">See Setup</a></span></section>
+<section class="job done"><strong>Indexed for search.</strong> <span>{% if job.result.indexed %}{{ job.result.indexed }} email{{ '' if job.result.indexed == 1 else 's' }} and file sections added.{% else %}Nothing new to index.{% endif %} <a href="/settings#search">See Settings</a></span></section>
 {% elif job.state == 'done' and job.result and job.result.kind == 'outlook' %}
 {# Sync now or the automatic sync: what it copied, and whether the model could be loaded to read the new mail. #}
 {% set stopped = job.result.model and job.result.model_note %}

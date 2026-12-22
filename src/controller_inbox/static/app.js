@@ -701,7 +701,7 @@
         const warned = turn.checks.some((item) => item.warning);
         html += `<ul class="msg-check${warned ? " warn" : ""}">${turn.checks.map((item) => `<li class="${item.warning ? "warn" : "ok"}">${escapeHtml(item.text)}</li>`).join("")}</ul>`;
       }
-      if (turn.context) html += `<p class="msg-context">${escapeHtml(turn.context)} <a href="/settings">Setup</a></p>`;
+      if (turn.context) html += `<p class="msg-context">${escapeHtml(turn.context)} <a href="/settings">Settings</a></p>`;
       if (turn.vision && !turn.pending) html += visionOffer(turn.vision);
       if (turn.more_time) html += moreTimeOffer(turn.more_time);
       // Closed: answered before (reloaded, or kept as is), and saved so with the conversation.
@@ -1233,7 +1233,7 @@
         return;
       }
     } catch (error) {
-      say(`Couldn't follow the read (${error.message}). It may still be running; see Setup.`);
+      say(`Couldn't follow the read (${error.message}). It may still be running; see Settings.`);
       button.disabled = false;
     }
   }
