@@ -71,6 +71,7 @@ NOTICES = {
     "bill-lifted": "The hold is lifted.",
     "bill-ok": "The OK is noted.",
     "bill-undone": "Undone.",
+    "bill-all-on-hold": "On hold, each of them. They are out of the week totals on Bills to pay.",
     "bill-none": "Taken off: that email is about none of these bills.",
     "bill-nothing": "There was nothing to undo.",
     "bill-who": "Nothing was saved: say who gave the OK.",

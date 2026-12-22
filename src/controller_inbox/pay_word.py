@@ -827,6 +827,8 @@ def _asked(store: Store, asks: list[tuple[Note, Said, list[dict[str, Any]]]], bi
         out.append({
             "id": note.id, "who": note.who, "day": note.day.isoformat(), "day_label": _day(note.day, today), "words": said.words, "line": f'{note.who}, {_day(note.day, today)}: "{_quoted(said.words, 300)}"',
             "bills": [{"id": bill["id"], "key": bill["key"], "label": bill["label"]} for bill in _one_of_each(offered)[:3]],
+            # "Hold off paying Lakeside" may be about every bill of theirs: one answer puts them all on hold.
+            "all": [{"id": bill["id"], "key": bill["key"], "label": bill["label"]} for bill in fits] if len(fits := _one_of_each(offered)) > 1 else [],
         })
     return out
 

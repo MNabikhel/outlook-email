@@ -54,6 +54,7 @@
       </select>
       <button type="submit">Put on hold</button>
     </form>
+    {% if ask.all %}<form method="post" action="/bills/pay"><input type="hidden" name="note" value="{{ ask.id }}"/><input type="hidden" name="bill" value="all"/><button type="submit" name="state" value="hold" class="ghost" title="{{ ask.all | map(attribute='label') | join('\n') }}">{{ 'Both' if ask.all | length == 2 else 'All ' ~ (ask.all | length) }} of these</button></form>{% endif %}
     <form method="post" action="/bills/pay"><input type="hidden" name="id" value="{{ ask.id }}"/><button type="submit" name="state" value="not" class="ghost">Not one of these bills</button></form>
   </div>
   {% endfor %}

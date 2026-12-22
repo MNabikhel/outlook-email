@@ -78,6 +78,27 @@ def test_such_a_number_of_two_vendors_is_asked_about(store, settings):
     assert len(found["asks"]) == 1 and found["on_hold"]["count"] == 0
 
 
+def test_a_hold_on_a_vendor_goes_on_all_their_bills_with_one_answer(store, settings):
+    from fastapi.testclient import TestClient
+
+    from controller_inbox.web import create_app
+
+    lakeside = ("Lakeside Tooling", "billing@lakeside.example")
+    for number in ("55120", "55140"):
+        _bill(store, settings, number, sender=lakeside)
+    _bill(store, settings, "HM-3318", sender=("Harbor Steel", "ar@harbor.example"))
+    _mail(store, settings, "stop", "Lakeside", "Please hold off paying Lakeside for now.")
+    (ask,) = _page(store, settings)[0]["asks"]
+    assert [bill["id"] for bill in ask["all"]] == ["bill-55120", "bill-55140"]
+    client = TestClient(create_app(settings, store), headers=PAGE)
+    assert services.mark_paying(store, settings, "stop", "all", "hold", TODAY, note_id="stop") == "bill-all-on-hold"
+    found, rows = _page(store, settings)
+    assert found["asks"] == [] and {number for number, bill in rows.items() if bill["hold"]} == {"55120", "55140"}
+    assert "Mike Reyes" in rows["55120"]["hold"]["line"] and found["on_hold"]["count"] == 2
+    refused = client.post("/api/bills/pay", json={"id": "stop", "bill": "all", "state": "hold", "note": "stop"})
+    assert refused.status_code == 400
+
+
 # Reading one email -----------------------------------------------------------------------------------------------
 
 NOT_AN_OK = [
@@ -982,3 +1003,24 @@ def test_a_hold_is_not_on_what_you_said_is_a_different_bill(store, settings):
     assert _rows(store, settings)["old"]["hold"]
     assert same_bill.answer(store, settings, "new", "different") == "copy-different"
     assert _rows(store, settings)["old"]["hold"] is None and _rows(store, settings)["new"]["hold"]
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize("path", ["/app/bills", "/bills"])
+def test_both_of_these_puts_both_on_hold_in_the_browser(store, settings, page, path):
+    from controller_inbox import web
+    from liveserver import serving
+
+    lakeside, now = ("Lakeside Tooling", "billing@lakeside.example"), datetime.now(timezone.utc)
+    due = f"{now + timedelta(days=9):%B %d, %Y}"
+    for number in ("55120", "55140"):
+        _bill(store, settings, number, sender=lakeside, due=due)
+    _mail(store, settings, "stop", "Lakeside", "Please hold off paying Lakeside for now.")
+    with store.connect() as conn:
+        conn.execute("UPDATE emails SET received_at = ? WHERE id = 'stop'", ((now - timedelta(hours=1)).isoformat(),))
+        conn.execute("UPDATE emails SET received_at = ? WHERE id != 'stop'", ((now - timedelta(days=2)).isoformat(),))
+    with serving(web.create_app(settings, store)) as base:
+        page.goto(base + path)
+        page.get_by_role("button", name="Both of these").click()
+        page.get_by_text("On hold, each of them").first.wait_for()
+    assert bills.board(store, settings, now.date())["on_hold"]["count"] == 2

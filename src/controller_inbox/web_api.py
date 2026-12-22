@@ -1191,7 +1191,8 @@ def register_workspace(
     @api.post("/bills/pay")
     async def pay_mark(request: Request):
         """What you say about paying one bill (``services.mark_paying``): ``{"id": its email, "bill": its key, "state":
-        "hold"|"ok"|"lifted"|"not"|"undo", "who", "day", "reason", "note": the colleague's email a hold is taken from}``."""
+        "hold"|"ok"|"lifted"|"not"|"undo", "who", "day", "reason", "note": the colleague's email a hold is taken from}``.
+        With a note, "bill" can be "all": every bill the note may be about."""
         data = await json_body(request)
         text = {name: str(data.get(name) or "") for name in ("id", "bill", "state", "who", "day", "reason", "note")}
         with service_errors():
