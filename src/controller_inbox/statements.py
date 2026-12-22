@@ -154,6 +154,12 @@ def _read(email: EmailRecord) -> _Read | None:
     return _Read(everything, {key for _n, _text, found in read for key in found.named}, currency=marks.pop() if len(marks) == 1 else "")
 
 
+def listed(email: EmailRecord) -> int:
+    """How many invoices the statement an email brings lists; 0 when they couldn't be read."""
+    read = _read(email) if _is_statement(email) else None
+    return len(read.owed) if read else 0
+
+
 def _vendor(mail: _Mail, email: EmailRecord) -> _Vendor:
     """Who the statement is from: its sender, or, when a colleague passed it on or it was dropped in the folder, the
     one who sent it to them, or the name printed on it."""
