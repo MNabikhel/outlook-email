@@ -223,6 +223,15 @@ def extract_actions(
             "missing_attachment",
         )
 
+    stops: list[str] = []
+    if "pay_hold" in flags and not held and not waits:
+        from controller_inbox.pay_word import holds_asked
+
+        name = (sender or "a colleague").split("<")[0].strip() or "a colleague"
+        for number, words in holds_asked(subject, body, fields.invoice_numbers):
+            stops.append(" ".join(words.split()))
+            add(f"Hold invoice {number}: {name} asked" if number else f"Hold a payment: {name} asked", f"{stops[-1]} Put it on hold in your accounting system too.", None, Importance.HIGH, "pay_hold")
+
     own = own_words(body)
     who = (sender or "the sender").split("<")[0].strip() or "the sender"
     # What the email is about, beside its category: a quote, a contract that renews by itself, a W-9 they want.
@@ -331,6 +340,8 @@ def extract_actions(
                 continue  # "Payroll 12/19 - ready for your review": what to do is said plainly elsewhere
             if category == DocumentType.NEWSLETTER:
                 continue
+            if stops and any(" ".join(sentence.split()).rstrip(".") in stop or stop in " ".join(sentence.split()) for stop in stops):
+                continue  # its own task above
             if mail_words.only_says_review(sentence) and (quote or category == DocumentType.NOTIFICATION or any(item.source == "invoice" for item in items)):
                 continue  # the task to enter the invoice, or to decide on the quote, says as much
             if (w9 and mail_words.sends_the_w9(sentence)) or (renewal and mail_words.says_no_in_time(sentence)):

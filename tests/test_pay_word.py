@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import html
 import io
 import time
 from datetime import date, datetime, timedelta, timezone
@@ -13,6 +14,7 @@ import pytest
 from controller_inbox import bills, fraud, pay_word, services
 from controller_inbox.models import DocumentType, RawAttachment, RawMessage
 from controller_inbox.pipeline import process_message
+from helpers import PAGE
 
 TODAY = date(2026, 12, 21)  # a Monday
 NOW = datetime(2026, 12, 21, 15, 0, tzinfo=timezone.utc)
@@ -489,3 +491,155 @@ def test_the_draft_has_what_is_known_and_no_bank_details(store, settings):
     assert draft.startswith("mailto:?subject=OK to pay? TCC-20418, Tri-County Concrete, $6,315.00&body=Hi,")
     assert "Due: Wed Dec 23" in draft and 'A reply with "OK to pay TCC-20418"' in draft and "PO:" not in draft
     assert "ok" in _kinds("OK to pay TCC-20418") and "hold" in _kinds("Hold TCC-20418, wrong job")
+
+
+# New mail --------------------------------------------------------------------------------------------------------
+
+
+def test_a_colleagues_stop_makes_one_task_and_no_credit_memo(store, settings):
+    _bill(store, settings, "RC-2207", "22,750.00", sender=("Ridgeline Concrete AR", "ar@rconcrete.example"))
+    body = "Dan,\n\nDon't pay RC-2207 in full. They billed 110 CY and we poured 104. They owe us a credit memo for the rest. Hold it until we hear back.\n\nMarcus"
+    email = _mail(store, settings, "stop", "Credit memo for invoice RC-2207", body, sender=MARCUS)
+    assert [(task.title, task.priority.value, task.due_date) for task in email.actions] == [("Hold invoice RC-2207: Marcus Webb asked", "high", None)]
+    assert email.actions[0].detail == "Don't pay RC-2207 in full. Put it on hold in your accounting system too."
+    assert email.folder == "important" and "A colleague asked you to hold a payment" in email.importance_reasons
+    assert any(task.title.startswith("Enter credit memo") for task in _credit(store, settings).actions)
+
+
+@pytest.mark.parametrize("sender, body", [
+    (("Vera", "vera@tricounty.example"), "Please hold invoice TCC-20418."),  # no colleague
+    (MIKE, "Please hold this Thursday for the close meeting."),
+    (MIKE, "OK to pay TCC-20418."),
+])
+def test_other_mail_gets_no_hold_task(store, settings, sender, body):
+    _bill(store, settings)
+    email = _mail(store, settings, "n", "Hello", body, sender=sender)
+    assert "pay_hold" not in email.flags and not any(task.source == "pay_hold" for task in email.actions)
+
+
+def test_a_vendor_who_copies_a_colleague_of_theirs_gets_no_hold_task(store, settings):
+    for n in range(3):
+        _bill(store, settings, f"TCC-{n}0418")
+    email = _mail(store, settings, "n", "Invoice", "Please hold invoice TCC-20418.", sender=("Vera", "vera@tricounty.example"), to="ar@tricounty.example")
+    assert not any(task.source == "pay_hold" for task in email.actions)
+
+
+# Both views ------------------------------------------------------------------------------------------------------
+
+
+def _filled(store, settings):
+    """The bills and notes above, as of the real today."""
+    now = datetime.now(timezone.utc)
+    ago = (NOW - now).total_seconds() / 86400  # days, for _mail, which counts back from NOW
+    _bill(store, settings, "RC-2207", "22,750.00", sender=("Ridgeline Concrete AR", "ar@rconcrete.example"), days=ago + 6, due="", now=now)
+    _bill(store, settings, days=ago + 6, due="", now=now)
+    _mail(store, settings, "stop", "RE: Invoice RC-2207", "Dan,\n\n" + "We talked. " * 200 + "\n\nDon't pay RC-2207 in full.\n\nMarcus", sender=MARCUS, days=ago + 5, now=now)
+    _mail(store, settings, "loose", "Summit", "Please hold Summit invoice SE-99120.", sender=CARLA, days=ago + 4, now=now)
+
+
+def test_the_two_views_say_the_same_line_and_take_a_hold(store, settings):
+    from fastapi.testclient import TestClient
+
+    from controller_inbox.web import create_app
+
+    _filled(store, settings)
+    client, stranger = TestClient(create_app(settings, store), headers=PAGE), TestClient(create_app(settings, store))
+    said = client.get("/api/bills").json()
+    bill = next(bill for group in said["groups"] if group["key"] == "hold" for bill in group["bills"])
+    classic = html.unescape(client.get("/bills").text)
+    assert bill["hold"]["line"] in classic and said["asks"][0]["line"] in classic and "is on hold and not in this sum" in classic
+    detail = client.get("/api/mail/bill-RC-2207").json()["paying"][0]
+    page = html.unescape(client.get("/inbox/bill-RC-2207").text)
+    assert detail["hold"]["line"] == bill["hold"]["line"] and bill["hold"]["line"] in page and detail["ask"] in page
+    assert client.get("/api/mail/stop").json()["said"] == ["Don't pay RC-2207 in full."]
+    assert '<mark id="said">Don&#39;t pay RC-2207 in full.</mark>' in client.get("/inbox/stop").text
+    mark = {"id": "bill-TCC-20418", "bill": "", "state": "hold", "reason": "waiting"}
+    assert stranger.post("/api/bills/pay", json=mark).status_code == 403, "a mark from another site is refused"
+    assert client.post("/api/bills/pay", json=mark).json()["message"].startswith("On hold")
+    assert client.get("/api/bills").json()["on_hold"]["count"] == 2
+    form = {"id": "bill-TCC-20418", "state": "ok", "who": "", "next": "/inbox/bill-TCC-20418"}
+    back = client.post("/bills/pay", data=form, headers={"accept": "text/html"}, follow_redirects=False)
+    assert back.headers["location"] == "/inbox/bill-TCC-20418?notice=bill-who#paying"
+    back = client.post("/bills/pay", data={**form, "who": "Mike Reyes"}, follow_redirects=False)
+    assert "You noted an OK from Mike Reyes" in client.get(back.headers["location"]).text
+    pick = {"pick": f"bill-TCC-20418 {store_key(store, settings)}", "state": "hold", "note": "loose"}
+    client.post("/bills/pay", data=pick, follow_redirects=False)
+    assert client.get("/api/bills").json()["asks"] == [] and 'Carla Nguyen' in client.get("/bills").text
+
+
+def store_key(store, settings):
+    return bills.of_email(store, settings, store.get_email("bill-TCC-20418"), TODAY)[0].key
+
+
+def test_ask_closedesk_says_what_is_on_hold(store, settings):
+    from controller_inbox.assistant import _bill_line
+
+    _bill(store, settings)
+    _mail(store, settings, "stop", "RE: Invoice TCC-20418", "Please hold TCC-20418.", sender=MARCUS)
+    assert 'On hold: Marcus Webb, Dec 20: "Please hold TCC-20418."' in _bill_line(_page(store, settings)[1]["TCC-20418"], {})
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize("width", [1366, 390])
+def test_a_hold_is_opened_set_and_undone_in_the_workspace(store, settings, page, width):
+    from controller_inbox import web
+    from liveserver import serving
+
+    _filled(store, settings)
+    with serving(web.create_app(settings, store)) as base:
+        page.set_viewport_size({"width": width, "height": 800})
+        page.goto(f"{base}/app/bills")
+        page.click(".item .bill-said.hold")
+        page.wait_for_function("(() => { const box = document.querySelector('#said')?.getBoundingClientRect(); return box && box.top > 0 && box.bottom < innerHeight; })()")
+        page.goto(f"{base}/app/bills")
+        assert page.locator("button.fchip:visible", has_text="No OK yet").count() == 0
+        page.goto(f"{base}/app/mail/bill-TCC-20418?in=bills")
+        page.click("#rd-paying >> text=Put on hold")
+        page.fill("#rd-paying .pay-form:visible input", "waiting for the waiver")
+        page.keyboard.press("Enter")
+        page.wait_for_selector("#rd-paying .bill-said.hold >> text=waiting for the waiver")
+        page.click("#rd-paying >> text=Note an OK")
+        page.fill("#rd-paying .pay-form:visible input >> nth=0", "Mike Reyes")
+        page.click("#rd-paying .pay-form:visible >> text=Save")
+        page.wait_for_selector("#rd-paying .bill-said.ok >> text=You noted an OK from Mike Reyes")
+        page.click("#rd-paying button:has-text('Undo')")
+        page.wait_for_selector("#rd-paying .pay-said:not(.earlier) .bill-said.hold")
+        for path in ("/app/bills", "/app/mail/bill-TCC-20418", "/bills", "/inbox/bill-RC-2207"):
+            page.goto(base + path)
+            page.wait_for_load_state("networkidle")
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), path
+
+
+@pytest.mark.browser
+def test_the_classic_forms_work_without_scripts(store, settings, browser):
+    from controller_inbox import web
+    from liveserver import serving
+
+    _filled(store, settings)
+    with serving(web.create_app(settings, store)) as base:
+        page = browser.new_context(java_script_enabled=False).new_page()
+        page.goto(f"{base}/inbox/bill-TCC-20418")
+        page.click("#paying summary:has-text('Put on hold')")
+        page.click("#paying button:has-text('Put on hold')")
+        assert page.locator("#paying .bill-said.hold").inner_text().startswith("On hold: you")
+        page.goto(f"{base}/bills")
+        page.click(".bill-asks button:has-text('Not one of these bills')")
+        assert page.locator(".bill-asks").count() == 0
+
+
+def test_bills_stay_quick(store, settings):
+    for n in range(40):
+        _bill(store, settings, f"AB-{n:03d}77", f"{n + 1}.00", sender=("Vendor", f"ar@v{n}.example"))
+    base = store.get_email("bill-AB-00077")
+    with store.connect() as conn:
+        names = [row["name"] for row in conn.execute("PRAGMA table_info(emails)")]
+        row = dict(conn.execute("SELECT * FROM emails WHERE id = ?", (base.id,)).fetchone())
+        for n in range(1500):
+            body = f"Thanks. The report for week {n} is on the drive, please have a look at the second tab before Friday. " * 5
+            made = {**row, "id": f"n{n}", "sender_email": MIKE[1], "sender_name": MIKE[0], "body_text": body, "subject": f"Report {n}", "category": "other", "extracted": "{}",
+                    "internet_message_id": f"<n{n}@x>", "conversation_id": ""}
+            conn.execute(f"INSERT INTO emails ({', '.join(names)}) VALUES ({', '.join('?' * len(names))})", [made[name] for name in names])
+    bills.board(store, settings, TODAY)
+    started = time.perf_counter()
+    bills.board(store, settings, TODAY)
+    assert time.perf_counter() - started < 3  # about half a second on a quiet computer

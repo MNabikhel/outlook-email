@@ -700,6 +700,7 @@ def _classify(
         invitation=invitation,
         colleague=_colleague(me),
         only_invitation=only_invitation,
+        pay_hold=fraud not in {"caution", "high"} and _asks_to_hold(store, settings, me, subject, body, fields),
         invoice_known=any(_brings_it(head) for head in store.email_heads([other for other in holders if other != email_id])),
     )
     learned = match_correction(store, sender_email=sender_email, subject=subject, email_id=email_id, read_at=read_at)
@@ -731,6 +732,16 @@ def _colleague(record) -> bool:
     if not domain or domain in FREEMAIL:
         return False
     return any(domain_of(address) == domain for address in (getattr(record, "threading", None) or {}).get("to") or [])
+
+
+def _asks_to_hold(store: Store, settings: Settings, record, subject: str, body: str, fields) -> bool:
+    """Whether a colleague asks to hold a payment: someone at the user's own company, when it is known, not a vendor
+    who copied one of theirs."""
+    from controller_inbox import pay_word
+
+    if not _colleague(record) or not pay_word.holds_asked(subject, body, fields.invoice_numbers):
+        return False
+    return pay_word.home(store, settings) in ("", domain_of(record.sender_email))
 
 
 def _talk(record) -> bool:

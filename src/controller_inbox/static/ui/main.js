@@ -431,7 +431,7 @@ function listHeader(spec) {
     { class: "filters", role: "group", "aria-label": "Quick filters" },
     spec.filters.length > 1
       ? spec.filters.map((f) =>
-          h("button", { type: "button", class: `fchip${S.filter === f.id ? " on" : ""}`, "aria-pressed": String(S.filter === f.id), dataset: { filter: f.id }, onclick: () => pickFilter(f.id) }, f.label, h("span", { class: "fcount" }))
+          h("button", { type: "button", hidden: Boolean(f.spare), class: `fchip${S.filter === f.id ? " on" : ""}`, "aria-pressed": String(S.filter === f.id), dataset: { filter: f.id }, onclick: () => pickFilter(f.id) }, f.label, h("span", { class: "fcount" }))
         )
       : null
   );

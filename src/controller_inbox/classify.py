@@ -1462,6 +1462,7 @@ def classify_email(
     colleague: bool = False,
     only_invitation: bool = False,
     invoice_known: bool = False,
+    pay_hold: bool = False,
 ) -> Classification:
     """Pick the email's category and importance.
 
@@ -1472,7 +1473,8 @@ def classify_email(
     one is about a meeting, whatever its subject says, unless it is mail of a kind
     that matters more (an invoice with an invitation for the call about it). ``only_invitation``: it brings no file but
     the invitation, so it is a meeting whatever the meeting is about. ``colleague``: the sender is at the company it was
-    sent to. ``invoice_known``: another email brings the invoice this one names.
+    sent to. ``invoice_known``: another email brings the invoice this one names. ``pay_hold``: a colleague asks to hold a
+    payment (pay_word.py), which is about a bill and is no bill or credit itself when no file comes with it.
     """
     if fraud is not None:
         attachments = [item for item in attachments if item.document_type != DocumentType.PAYMENT_INSTRUCTION_CHANGE]
@@ -1533,6 +1535,11 @@ def classify_email(
     if duplicate_invoice and category in _INVOICE_TYPES and (category != DocumentType.CREDIT_MEMO or fields.credit_number):
         combined_flags.append("duplicate_invoice")
         reasons.append("Invoice number already seen on another email")
+
+    if pay_hold:
+        if not attachments and category in {DocumentType.CREDIT_MEMO, DocumentType.AP_INVOICE}:
+            category = DocumentType.OTHER
+        combined_flags.append("pay_hold")
 
     if fraud == "high" or category == DocumentType.PAYMENT_INSTRUCTION_CHANGE or "fraud_risk" in combined_flags:
         combined_flags.extend(["fraud_risk", "do_not_process"])
@@ -1680,6 +1687,9 @@ def _importance(
     if category in {DocumentType.NEWSLETTER, DocumentType.INTERNAL_FYI}:
         score -= 20
         reasons.append("Informational / newsletter")
+    if "pay_hold" in flags:
+        score += 32
+        reasons.append("A colleague asked you to hold a payment")
     if "missing_attachment" in flags:
         score += 15
         reasons.append("Claimed attachment is missing")
