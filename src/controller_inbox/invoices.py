@@ -146,7 +146,7 @@ _TOTAL_LINE = when_used(
     # Other ways of saying what is to pay.
     r"|(?:total|amount|balance|net)(?:[ \t]+amount)?[ \t]+(?:now[ \t]+)?payable|amount[ \t]+to[ \t]+pay|due[ \t]+now"
     r"|(?:grand[ \t]+)?total[ \t]*(?:\((?:USD|CAD|EUR|GBP)\)|(?:incl?\.?|including)[ \t]+(?:sales[ \t]+)?(?:tax|GST|HST|VAT))|balance(?:[ \t]+(?:outstanding|owing))?|(?:(?:invoice|grand|net|document)[ \t]+)?(?:total(?:[ \t]+(?:amount|balance))?(?:[ \t]+(?:now[ \t]+)?due)?|(?:amount|balance)(?:[ \t]+now)?[ \t]+due)))"
-    r"[ \t:=|]{0,20}(?P<sign>[-\u2212(](?=[$\u20ac\u00a3\d]|US\$|CA\$))?(?:(?:US\$|CA\$|[$\u20ac\u00a3]|USD|CAD|EUR|GBP)[ \t]{0,3})?(?P<sign2>[-\u2212(](?=[$\d]))?"
+    r"[ \t:=|]{0,20}(?P<sign>(?<![A-Za-z](?=[-\u2212]))[-\u2212(](?=[$\u20ac\u00a3\d]|US\$|CA\$))?(?:(?:US\$|CA\$|[$\u20ac\u00a3]|USD|CAD|EUR|GBP)[ \t]{0,3})?(?P<sign2>[-\u2212(](?=[$\d]))?"
     r"(?P<figure>\d[\d,]{0,15}\.\d{2})(?!\d)(?P<tail>[ \t]{0,3}\)?[ \t]{0,3}CR\b(?!\.?[ \t]{0,3}cards?\b)|\)?-(?=[ \t]{0,20}(?:\||$)))?",
     re.I | re.M,
 )
@@ -161,18 +161,21 @@ _SOMETHING_DUE = when_used(
 )
 # A paper's own title as an invoice: "INVOICE", "Invoice no. 88".
 _INVOICE_HEADING = when_used(r"[ \t]*(?:(?:tax|sales)[ \t]+)?invoice(?:[ \t]*(?:no\.?|number|#)?[ \t]*:?[ \t]*[\w-]{0,12}\d[\w-]{0,12})?[ \t]*", re.I)
+# What stands under a credit's own title: its number, or what it comes to. A column's heading has other words there.
+_UNDER_CREDIT = when_used(r"[ \t]*(?:(?:no\.?|number|#)[ \t]*:?[ \t]*)?(?:[\w-]{0,12}\d[\w-]{0,12}[ \t]*$|(?:grand[ \t]+)?total\b)", re.I)
 # What closes "(450.00" where it is a figure written as a credit, and not the start of an aside ("(450.00 hours)").
 _CLOSED = when_used(r"[ \t]{0,3}\)\.?(?=[ \t]*(?:(?:USD|CAD|EUR|GBP)\b[ \t]*)?(?:\||$))", re.M)
 
 
 def _headed_credit(text: str) -> bool:
-    """Whether one of a paper's first lines is just "Credit memo", and nothing on it is said to be due. One with its own
-    number ("Credit memo CM-3") under a line that names the paper an invoice is a credit the invoice takes off."""
+    """Whether one of a paper's first lines is just "Credit memo", and nothing on it is said to be due. Under a line that
+    names the paper an invoice, one with its own number ("Credit memo CM-3") is a credit the invoice takes off, and one with
+    neither a number nor a total under it is a column's heading."""
     lines = [line for line in text[:600].splitlines() if line.strip() and not line.startswith("[")]
     invoice = False
-    for line in lines[:6]:
+    for n, line in enumerate(lines[:6]):
         invoice = invoice or bool(_INVOICE_HEADING.fullmatch(line))
-        if _CREDIT_HEADING.fullmatch(line) and not (invoice and any(letter.isdigit() for letter in line)):
+        if _CREDIT_HEADING.fullmatch(line) and not (invoice and (any(letter.isdigit() for letter in line) or not _UNDER_CREDIT.match("".join(lines[n + 1 : n + 2])))):
             return not _SOMETHING_DUE.search(text)
     return False
 

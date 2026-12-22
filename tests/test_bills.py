@@ -881,3 +881,31 @@ def test_other_negative_figures_leave_the_bill_to_pay(store, settings, tail):
     found, _ = _groups(store, settings)
     (bill,) = [bill for group in found["groups"] for bill in group["bills"]]
     assert bill["counted"] and found["totals"] == ["$900.00"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "INVOICE\nTotal - $450.00",
+        "INVOICE\nTotal-$450.00",
+        "INVOICE\nTotal \u2013 $450.00",
+        "INVOICE\nTotal - 450.00",
+        "INVOICE\nAmount due-$450.00",
+        "INVOICE\nTotal - USD 450.00",
+        "INVOICE\nInvoice no. 88\nCredit note\nDate  Ref\nTotal $450.00",
+        "INVOICE\nCredit note\nDescription\nAmount\nTotal $450.00",
+    ],
+)
+def test_a_dash_that_separates_or_a_column_heading_is_no_credit(text):
+    assert not invoices.reads_as_credit_total(text, 450.0)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Total -$450.00", "Total: -$450.00", "Total: -450.00", "Total $-450.00", "Total ($450.00)", "Total 450.00 CR", "Total 450.00-",
+        "CREDIT NOTE\nTotal $450.00", "CREDIT MEMO CM-3\nTotal $450.00", "INVOICE\nCredit note\nTotal -$450.00",
+    ],
+)
+def test_what_is_written_as_a_credit_still_is(text):
+    assert invoices.reads_as_credit_total(text, 450.0)
