@@ -578,7 +578,7 @@ def _say_cancelled(store: Store, settings: Settings, bills: list[dict[str, Any]]
     wanted = [bill for bill in bills if bill["counted"] and bill["_from"] and len(bill["invoice"]) >= 3]
     if not wanted:
         return
-    spoken = [(email_id, text.casefold()) for email_id, text in store.emails_speaking_of(cancelled.WORDS)]
+    spoken = [(email_id, text.casefold()) for email_id, text in store.emails_speaking_of(cancelled.WORDS, subject=True)]
     for bill in wanted:
         core = cancelled.core(bill["invoice"]).casefold()
         ids = [email_id for email_id, text in spoken if core in text and email_id != bill["id"]]

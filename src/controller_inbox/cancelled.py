@@ -25,9 +25,17 @@ _ASIDE = rf"(?:\s*\(\s*{_SUM}\s*\)|\s+for\s+{_SUM}(?![.,]?\d))?"
 _START = r"(?:^|[,;:.!\-\u2013\u2014]\s+)"
 _END = r"(?=\s*(?:$|[.,;:!)]|[\-\u2013\u2014]\s|(?:it|which|as|that|because|since|and|issued|sent|raised|dated|on\s+our)\b))"
 _SAYS = when_used(
-    rf"\b(?:disregard|ignore|discard)\s+{_NUMBER}{_ASIDE}{_END}"
+    rf"(?:\b(?:disregard|ignore|discard)|\bplease\s+(?:cancel|void))\s+{_NUMBER}{_ASIDE}{_END}"
     rf"|{_START}{_NUMBER}{_ASIDE}\s*(?:(?:has\s+been|have\s+been|has|was|is)\s+)?(?:now\s+)?(?:cancell?ed|voided|void|withdrawn){_END}"
-    rf"|{_START}(?:we|i)(?:\s+have|'ve)?\s+(?:now\s+)?(?:cancell?ed|voided|withdrawn)\s+{_NUMBER}{_ASIDE}{_END}")
+    rf"|{_START}(?:we|i)(?:\s+have|'ve)?\s+(?:now\s+)?(?:cancell?ed|voided|withdrawn)\s+{_NUMBER}{_ASIDE}{_END}"
+    rf"|{_START}(?:we\s+are|we're|i\s+am|i'm)\s+(?:now\s+)?(?:cancell?ing|voiding|withdrawing)\s+{_NUMBER}{_ASIDE}{_END}")
+
+# A subject that is only that: "Cancellation of invoice 204", "VOID: Invoice 204".
+_HEADLINE = when_used(rf"^(?:cancell?ation\s+of|cancell?ed|voided|void\s*[:\-\u2013])\s*:?\s*{_NUMBER}{_ASIDE}\s*[.!]?$")
+# "No payment is due", "please do not pay it": said of a cancelled invoice, and no doubt about it.
+_NOTHING_TO_PAY = when_used(
+    r"(?:\s*[,;\-\u2013\u2014]+)?\s*\b(?:no\s+payment\s+(?:is\s+)?(?:due|required|needed|necessary)|nothing\s+(?:is\s+)?(?:due|to\s+pay)"
+    r"|(?:please\s+)?(?:do\s+not|don't)\s+pay(?:\s+(?:it|this))?)(?=\s*(?:$|[.!;)]))")
 
 
 # "Already paid? Disregard invoice ...": said of those who have paid, not of everyone.
@@ -80,5 +88,7 @@ def says(number: re.Pattern[str], email: EmailRecord) -> bool | None:
         return None
     if _DOUBTED & set(email.flags) or _FOR_THE_PAID.search(typed) or _STILL_OWED.search(typed):
         return False
-    lows = (" ".join(one.lower().replace("\u2019", "'").split()) for one in named)
+    lows = [_NOTHING_TO_PAY.sub("", " ".join(one.lower().replace("\u2019", "'").split())) for one in named]
+    if "inv" in subject.lower() and "§" in _marked(number, subject) and _HEADLINE.search(lows[0]):
+        return True
     return any(_SAYS.search(low) and not _NOT_SURE.search(low) for low in lows)

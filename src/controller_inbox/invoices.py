@@ -141,7 +141,7 @@ def of_words(fields: ExtractedFields, subject: str, said: str, received: date | 
 
 # The line that gives what a paper comes to ("Total", "Amount due"), and one that gives what it takes off ("Total credit").
 _TOTAL_LINE = when_used(
-    r"(?:^|\||(?<=[.!?] ))[ \t]{0,20}(?:(?P<credit>(?:total[ \t]+(?:amount[ \t]+)?credit(?:ed)?|credit[ \t]+total|amount[ \t]+credited|total[ \t]+to[ \t]+be[ \t]+credited)"
+    r"(?:^|\||(?<=[.!?] ))[ \t]{0,20}(?:(?P<credit>(?:total[ \t]+(?:amount[ \t]+)?credit(?:ed)?(?:[ \t]+(?:amount|due(?:[ \t]+(?:to[ \t]+)?you)?))?|credit[ \t]+total|amount[ \t]+credited|total[ \t]+to[ \t]+be[ \t]+credited)"
     r"(?![ \t]*(?:limit|available|terms|card)))|(?:please[ \t]+(?:pay|remit)(?:[ \t]+(?:this|the)[ \t]+amount)?"
     # Other ways of saying what is to pay.
     r"|(?:total|amount|balance|net)(?:[ \t]+amount)?[ \t]+(?:now[ \t]+)?payable|amount[ \t]+to[ \t]+pay|due[ \t]+now"
