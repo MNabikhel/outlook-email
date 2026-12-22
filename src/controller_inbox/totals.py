@@ -3,7 +3,7 @@
 
 A total row's label starts "Total", "Grand Total" or "Subtotal" ("Total Vehicles"), or ends with "Total" or
 "Subtotal" ("Finance Subtotal"); or it is only the words for what is owed ("Amount Due", "Balance owing"), as an
-invoice prints under its lines. A row whose label starts "%" ("% of budget") is a ratio, not a record: the table
+invoice prints under its lines, or a short word for a total and nothing else ("Sum", "TTL", "G/T"). A row whose label starts "%" ("% of budget") is a ratio, not a record: the table
 questions leave it out of what they add up (``percent=True``), while the file's reader keeps it in its category.
 
 Other "total" rules serve other purposes and stay where they are: a column heading that names a total
@@ -21,8 +21,9 @@ PREFIX = re.compile(r"^(?:grand\s+|sub-?\s?)?totals?\b", re.I)
 # A label can name its total last ("Finance Subtotal", "Company Total"); a description can't, so only the end counts.
 _LAST = re.compile(r"\b(?:sub-?)?totals?$", re.I)
 _OWED = r"(?:due|owing|payable)"
-# A label that is only the word for a total: such a row is a total whatever its figures.
-_WORD = re.compile(r"^(?:(?:grand\s+|sub-?\s?)?totals?(?:\s+" + _OWED + r")?):?$", re.I)
+# A label that is only the word for a total: such a row is a total whatever its figures. The short ones ("Sum", "TTL",
+# "G/T") count only alone: "TTL Logistics" is a vendor.
+_WORD = re.compile(r"^(?:(?:grand\s+|sub-?\s?)?totals?(?:\s+" + _OWED + r")?|sum|ttl|g/t|gesamt(?:summe|betrag)?):?$", re.I)
 _DUE = re.compile(r"^(?:amount|balance)\s+" + _OWED + r":?$", re.I)
 
 

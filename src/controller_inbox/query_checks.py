@@ -131,7 +131,7 @@ class Checks:
             self._in_order(select)
         self._percents_multiplied()
         self._blanks()
-        checked = Checked(self._edited(), self.read)
+        checked = Checked(self._edited(), self.read, self._not_said())
         for select in self.read.query.selects[:1]:
             for item in select.items:
                 if self._star(item):
@@ -141,6 +141,19 @@ class Checks:
                 if self._by_a_hundred(item.span):
                     checked.percents.add(name)
         return checked
+
+    def _not_said(self) -> list[str]:
+        """What the sheet leaves unsaid about the rows a total is made of: names left blank, a last row that may be a total."""
+        notes = []
+        for select in self.read.selects:
+            for span in (select.where, select.group):
+                notes += [column.names for use in self.read.uses(select, span, conditions=True) for _sheet, column in self.bases(use) if column.names]
+            if not select.where[1]:
+                notes += [
+                    f'the last row of {sheet.name}, "{sheet.maybe_total}", is exactly what the rows above it add up to: if it is a total, they are counted twice'
+                    for call in self.read.calls(select, _ADDING) for sheet, _column in self._behind(select, call.inside) if sheet.maybe_total
+                ]
+        return list(dict.fromkeys(notes))
 
     def _added_up(self, select: Select) -> None:
         for call in self.read.calls(select, _ADDING):

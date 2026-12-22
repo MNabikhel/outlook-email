@@ -189,6 +189,7 @@ class Column:
     currencies: list[str] = field(default_factory=list)  # figures: the currencies its cells are in, when more than one
     by: str = ""  # with ``currencies``: the column that says which each row is in
     blanks: int = 0  # how many of its rows have nothing in it
+    names: str = ""  # a column of names blank on some rows: what to say of a result that picks or groups rows by it
 
 
 @dataclass
@@ -203,6 +204,7 @@ class Sheet:
     caution: str = ""  # its printed totals that don't match its rows as read
     left_out: int = 0  # rows of the sheet past the last one read: the table is not the whole sheet
     cut: bool = False  # the reading of a very long file stopped in it: how many rows follow isn't known
+    maybe_total: str = ""  # its last row's name, when its figures are the sum of the rows above it and it may be a total
     unseen: str = ""  # its rows hidden in the sheet, and whether they were left out ("leaving out 2 rows hidden in the sheet")
 
 
@@ -324,8 +326,8 @@ class Tables:
         for row in body:
             cells = [row.group or None] if section else []
             # By position: a sheet can head two columns alike ("Date | Amount | Date | Amount").
-            for column, (_label, raw) in zip(columns[1 if section else 0 :], row.cells):
-                raw = "" if raw == tables.BLANK else raw
+            for column, (label, raw) in zip(columns[1 if section else 0 :], row.cells):
+                raw = row.named(label) if raw == tables.BLANK or not raw else raw
                 if raw:
                     column.samples.append(raw)
                 stored = _stored(raw, column.kind, day_first=column.day_first)
@@ -345,6 +347,7 @@ class Tables:
                 figures = [row[index] for row in values if isinstance(row[index], float)]
                 column.below = (sum(1 for figure in figures if figure < 0), len(figures))
             column.blanks = sum(1 for row in values if row[index] is None)
+        _names_left_blank(table, body, columns)
         self._db.execute(
             f"CREATE TABLE {name} ({', '.join(f'{c.name} {_sql_type(c.kind)}' for c in columns)})"
         )
@@ -361,7 +364,7 @@ class Tables:
             caution = "; ".join(
                 part for part in (caution, f"its formulas were saved without their results, so {', '.join(unworked)} holds no figures") if part
             )
-        self._register(Sheet(name, title, _notes(lines), columns, len(values), caution=caution, left_out=table.left_out, cut=table.cut, unseen=unseen.strip(", ")))
+        self._register(Sheet(name, title, _notes(lines), columns, len(values), caution=caution, left_out=table.left_out, cut=table.cut, unseen=unseen.strip(", "), maybe_total=table.maybe_total))
         family = _family(columns)
         if family:
             self._load_cells(self.sheets[-1], family, values, _over(headings, columns, family))
@@ -393,7 +396,7 @@ class Tables:
         if mixed is not None:
             value.currencies, value.by = mixed.currencies, mixed.by
         cells_columns = [
-            Column(columns[index].label, columns[index].name, columns[index].kind, columns[index].samples, written=columns[index].written, same_as=sheet.name)
+            Column(columns[index].label, columns[index].name, columns[index].kind, columns[index].samples, written=columns[index].written, same_as=sheet.name, names=columns[index].names)
             for index in keys
         ] + [axis, value]
         rows = [
@@ -500,7 +503,7 @@ class Tables:
             raise ValueError(f"write it more simply ({exc})") from None
         checked = checks.before()
         names, rows = self._fetch(checked.sql)
-        notes = checks.after()
+        notes = checked.notes + checks.after()
         return Result(plan, checked.sql, names, rows[:MAX_RESULT_ROWS], len(rows) > MAX_RESULT_ROWS, notes, checked), checks
 
     def _fetch(self, sql: str) -> tuple[list[str], list[tuple]]:
@@ -743,6 +746,20 @@ def _currencies(table: Table, own: list[Column], body: list, columns: list[Colum
         column.by = by.name if column.currencies else ""
 
 
+def _names_left_blank(table: Table, body: list, columns: list[Column]) -> None:
+    """Notes on the first column of names that some rows leave blank: read down from the name above where the sheet plainly
+    prints it once for each group (``table_lookup._carry_names``), else said to be blank."""
+    label = next((label for label in table.labels[:3] if table.kinds.get(label) == "text"), "")
+    column = next((column for column in columns if column.label == label and column.kind == "text"), None)
+    if column is None:
+        return
+    carried = sum(1 for row in body if row.carried[0] == label)
+    if carried:
+        column.names = f'"{label}" is printed once for each group in the sheet: the {carried} rows that leave it blank were read as the name above them'
+    elif 0 < column.blanks < len(body):
+        column.names = f'"{label}" is blank on {column.blanks} of the {len(body)} rows, which may belong to the name above them and are under no name here'
+
+
 def _names_a_column(table: Table, asked: list[str]) -> bool:
     """One of the question's words is in a column name of the table ("due" in "Due date", "60" in "31-60")."""
     labels = [word for label in table.labels for word in table_lookup._label_words(label)]
@@ -903,7 +920,7 @@ def _describe(column: Column, names: int = MAX_NAMES) -> str:
         return f'"{column.label}" date as text {shape}' + (f", e.g. {stored}" if stored else "")
     listed = list(dict.fromkeys(column.samples))
     shown = ", ".join(name[:48] for name in listed[:names]) + (", …" if len(listed) > names else "")
-    return f'"{column.label}": {shown}'
+    return f'"{column.label}": {shown}' + (f"; blank on {column.blanks} rows, which may belong to the name above" if column.names and column.blanks else "")
 
 
 def _formulas(columns: list[Column], values: list[list]) -> None:

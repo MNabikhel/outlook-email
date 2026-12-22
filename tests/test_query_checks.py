@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import pytest
 
-from controller_inbox import table_query
+from controller_inbox import table_lookup, table_query
 from controller_inbox.sql_reading import Statement, Unreadable
 from controller_inbox.table_query import Tables
 
@@ -268,3 +268,58 @@ def test_a_query_is_taken_apart():
 def test_a_query_that_cant_be_followed_says_so(sql):
     with pytest.raises(Unreadable):
         Statement(sql)
+
+
+# What the sheet leaves unsaid ----------------------------------------------------------------------------
+
+
+GROUPED = _sheet(
+    "Open", "Vendor | Invoice | Due Date | Amount",
+    "Alpha | I1 | 9/1/2026 | 500", "| I2 | 9/3/2026 | 300", "| I3 | 9/4/2026 | 250", "Beta | I4 | 9/5/2026 | 100", "| I5 | 9/6/2026 | 50",
+)
+
+
+def test_a_vendor_printed_once_for_its_group_has_all_its_rows():
+    given, _told = _ask(_tables(GROUPED), "SELECT SUM(amount) AS owed FROM t1 WHERE vendor LIKE '%alpha%'")
+    assert given.endswith("owed: 1,050") and '"Vendor" is printed once for each group in the sheet' in given
+    assert _tables(GROUPED).run("SELECT vendor, SUM(amount) FROM t1 GROUP BY vendor")[1] == [("Alpha", 1050.0), ("Beta", 150.0)]
+    found = table_lookup.lookup(GROUPED, "How much do we owe Alpha?")
+    assert "1,050" in found and "over 3 rows" in found
+
+
+def test_a_name_left_out_of_a_list_stays_blank_and_is_said():
+    listed = _sheet("Open", "Vendor | Invoice | Amount", "Alpha | I1 | 500", "Alpha | I2 | 300", "| I3 | 250", "Beta | I4 | 100", "Core | I5 | 40")
+    given, _told = _ask(_tables(listed), "SELECT SUM(amount) AS owed FROM t1 WHERE vendor LIKE '%alpha%'")
+    assert given.endswith("owed: 800") and 'Caution: "Vendor" is blank on 1 of the 5 rows, which may belong to the name above them' in given
+    assert "blank on 1 rows" in _tables(listed).schema()
+
+
+@pytest.mark.parametrize("label", ["Sum", "Sum:", "TTL", "G/T", "All vendors", "Gesamt"])
+def test_a_last_row_that_adds_up_the_others_is_a_total(label):
+    sheet = _sheet("Open", "Vendor | Invoice | Amount", "Alpha | I1 | 500", "Beta | I2 | 300", "Gamma | I3 | 100", f"{label} | | 900")
+    assert _tables(sheet).run("SELECT SUM(amount) FROM t1")[1] == [(900.0,)]
+    assert "over 3 rows: 900" in table_lookup.lookup(sheet, "What is the total amount?")
+
+
+def test_a_last_row_that_may_be_a_total_is_said_to_be_one():
+    sheet = _sheet("Open", "Vendor | Amount", "Alpha | 500", "Beta | 300", "Gamma | 100", "Everyone | 900")
+    given, _told = _ask(_tables(sheet), "SELECT SUM(amount) AS owed FROM t1")
+    assert 'Caution: the last row of t1, "Everyone", is exactly what the rows above it add up to' in given
+    found = table_lookup.answer(sheet, "What is the total amount?")
+    assert 'the last row, "Everyone"' in table_lookup.render(found) and not found.points
+
+
+@pytest.mark.parametrize("name", ["TTL Logistics", "Sum Corp", "All Vendors Supply"])
+def test_a_vendor_whose_name_starts_like_a_total_is_a_vendor(name):
+    sheet = _sheet("Open", "Vendor | Invoice | Amount", "Alpha | I1 | 500", f"{name} | I2 | 300", "Gamma | I3 | 100", "Delta | I4 | 900")
+    assert _tables(sheet).run("SELECT SUM(amount) FROM t1")[1] == [(1800.0,)]
+
+
+@pytest.mark.parametrize("question", ["What is the total margin?", "What is the margin in total?"])
+def test_percents_are_listed_not_totalled(question):
+    found = table_lookup.answer(MARGINS, question)
+    shown = table_lookup.render(found)
+    assert "110" not in shown and "not added up" in shown and "Boyd: 50.0%" in shown
+    assert "exactly" not in shown and not found.points
+    shares = _sheet("Mix", "Region | Sales | Share", "East | 250 | 25.0%", "West | 500 | 50.0%", "North | 250 | 25.0%")
+    assert "100.0%" in table_lookup.lookup(shares, "What is the total share?")
