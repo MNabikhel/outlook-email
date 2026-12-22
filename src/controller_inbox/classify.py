@@ -1801,7 +1801,7 @@ def classify_email(
         reasons.append("Invoice number already seen on another email")
 
     if pay_hold:
-        if not attachments and category in {DocumentType.CREDIT_MEMO, DocumentType.AP_INVOICE}:
+        if not attachments and category in {DocumentType.CREDIT_MEMO, DocumentType.AP_INVOICE, DocumentType.INTERNAL_FYI}:
             category = DocumentType.OTHER
         combined_flags.append("pay_hold")
 

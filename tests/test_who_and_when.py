@@ -94,6 +94,11 @@ def test_a_statement_that_ends_at_zero_asks_for_nothing(drop):  # noqa: F811
     assert tasks(drop("Statement of account - December", "Attached is your monthly statement.", files=[("Statement2.pdf", owed)]))
 
 
+def test_a_payment_to_hold_is_never_filed_away(drop):  # noqa: F811
+    email = drop("Kern Electric", "fyi, Kern came back and redid the panel wrong again. Hold their check until I say so.", sender=COLLEAGUE)
+    assert any(title.startswith("Hold") for title in tasks(email)) and important(email)
+
+
 # Who owes whom -----------------------------------------------------------------------------------------------------------
 
 
