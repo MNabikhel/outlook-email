@@ -50,6 +50,7 @@ TRICKS = {
         "Don't pay before you know who ordered this",
         "A fee from a private register, directory or records office that looks official. Ask whether anybody at your company ordered it; a government office is on its own government site.",
         "Looks like an official bill, but may be an offer nobody ordered. Ask who ordered it before anything is paid.",
+        alone=True,
     ),
     "own_reply_outside": Said(
         "Don't reply or pay: check with the sender in person or on a number you already have",
@@ -74,6 +75,9 @@ TRICKS = {
 
 # Where answering at all is what the trick wants: no reply is written for these, and no mail link to their sender.
 NO_REPLY = {"favour_asked", "own_reply_outside", "call_this_number", "release_fee"}
+
+# Where the money asked for and the day given for it are the trick's own: nothing to add up, and no day to keep.
+NOT_A_BILL = NO_REPLY | {"unordered_fee"}
 
 
 def words_for(flags: Collection[str]) -> Said | None:

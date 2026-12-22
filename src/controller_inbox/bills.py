@@ -32,7 +32,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
 
-from controller_inbox import cancelled, company, discounts, fraud, invoices, links, memo, pay_sentences, pay_word, payapp, plain_bills, vendors
+from controller_inbox import cancelled, company, discounts, fraud, invoices, links, memo, pay_sentences, pay_word, payapp, plain_bills, trick_shapes, vendors
 from controller_inbox.classify import own_words
 from controller_inbox.config import Settings
 from controller_inbox.extract import on_show
@@ -73,6 +73,7 @@ _FROM_A_VENDOR = {DocumentType.AP_INVOICE, DocumentType.CREDIT_MEMO, DocumentTyp
 # What the total leaves out: each bill says which it is.
 # A total written as a credit: listed, as it may need entering, and never added to what is owed.
 IS_CREDIT = "It reads as a credit, not money to pay: not added up"
+NOT_YET = "Not added up yet"
 # The email that only says an invoice is cancelled.
 IS_CANCELLED = "It says this invoice is cancelled: not added up"
 UNCOUNTED = "another copy of a bill, or one that says nothing is due"
@@ -243,7 +244,7 @@ def _board(store: Store, settings: Settings, today: date, also: EmailRecord | No
         # Those "Mark all done" takes: not one you put away until later (services.clear_old_bills).
         "old_to_clear": sum(1 for bill in bills if bill["group"] == "old" and not bill["later"]),
         "uncounted": sum(1 for bill in owed if not bill["counted"]),
-        "uncounted_said": ("a cancelled one, " if any(bill["note"].startswith(IS_CANCELLED) for bill in owed) else "") + ("a credit, " if any(bill["note"].startswith(IS_CREDIT) for bill in owed) else "") + (UNCOUNTED_WITH_PAY_APPS if any(bill["pay_app"] for bill in owed) else UNCOUNTED_WITH_REPLACED if any(bill["replaced"] for bill in owed) else UNCOUNTED),
+        "uncounted_said": ("one to check first, " if any(bill["to_check"] for bill in owed) else "") + ("a cancelled one, " if any(bill["note"].startswith(IS_CANCELLED) for bill in owed) else "") + ("a credit, " if any(bill["note"].startswith(IS_CREDIT) for bill in owed) else "") + (UNCOUNTED_WITH_PAY_APPS if any(bill["pay_app"] for bill in owed) else UNCOUNTED_WITH_REPLACED if any(bill["replaced"] for bill in owed) else UNCOUNTED),
         "no_amount": sum(1 for bill in owed if bill["counted"] and bill["amount"] is None),
     }
 
@@ -348,7 +349,9 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
     credited = not app and not _nothing_due(invoice.text) and invoices.reads_as_credit_total(on_show(invoice.text), invoice.amount)
     # The email that says an invoice is cancelled, and brings no file: nothing is to be paid by it.
     voided = invoice.file is None and not app and cancelled.takes_back(invoice.number, email.subject or "", email.body_text or "", email.flags)
-    if credited or voided:
+    # A charge or a fee that may be the trick itself (trick_shapes.py): listed, so it isn't hidden, and not added up.
+    scam = trick_shapes.NOT_A_BILL & set(email.flags)
+    if credited or voided or scam:
         day = None  # nothing is to be paid by it
     settled = invoice.amount is not None and invoice.amount <= 0 if app else _nothing_due(invoice.text)
     locked = fraud.attachments_locked(email)
@@ -367,10 +370,10 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
         notes.append(IS_CREDIT)
     if voided:
         notes.append(IS_CANCELLED)
-    # A charge said to have been taken, with a number to ring about it: listed, so it isn't hidden, and not added up.
-    ring = "call_this_number" in email.flags
-    if ring:
+    if "call_this_number" in email.flags:
         notes.append("Don't pay from this: check your card or bank statement, and don't call its number")
+    elif scam:
+        notes.append(f"{NOT_YET}: {trick_shapes.words_for(email.flags).title}")
     # Of several invoices in one email, each has the PO it prints itself: the email's may be another's.
     orders = fields.po_numbers or ([] if email.extracted.several else email.extracted.po_numbers)
     if invoice.unread:
@@ -440,12 +443,13 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
         # Another email about this invoice is held as possible payment fraud (new bank details, say).
         "warned": False,
         # Whether it is in the totals, and why not (or what to look at) in a few words.
-        "counted": not settled and not credited and not voided and not invoice.came_with and not ring,
+        "counted": not settled and not credited and not voided and not invoice.came_with and not scam,
         "note": ". ".join(notes),
         "copy_of": None,  # the bill that is counted instead, when this is another copy of it
         # What comes off for paying early (discounts.py), when it can still be had.
         "discount": None if locked or app or settled or credited or voided else _discount(invoice, email.body_text or "", received, today),
         "replaced": "",  # by which corrected invoice
+        "to_check": bool(scam),
         "_retainage": _holds_back(invoice.text),
         "_from": source or _place(email.sender_email),
         "_sha256": invoice.file.sha256 if invoice.file is not None else "",
