@@ -166,13 +166,13 @@ def speaks_to_another(own: str, readers: Iterable[str]) -> bool:
 _FORWARD = re.compile(r"^\s*(?:(?:\[[^\]\n]{1,30}\]|ext(?:ernal)?\s*:)\s*){0,2}(?:fw|fwd|wg|tr|rv|enc)\s*:", re.IGNORECASE)
 _HAND_ON = re.compile(
     r"\b(?:put\s+(?:this|it|that)(?:\s+one)?\s+through|(?:pay|handle|process|enter|code|take\s+care\s+of|deal\s+with|cover|set\s+up\s+(?:the\s+)?payment|schedule)\b)|\b(?:needs?|has)\s+to\s+(?:be\s+paid|get\s+paid|go\s+out)\b|"
-    r"\b(?:good|ok(?:ay)?)\s+to\s+pay\b",
+    r"\b(?:good|ok(?:ay)?)\s+to\s+pay\b|\bget\s+(?:it|this|that|them|him|her)\s+paid\b",
     re.IGNORECASE,
 )
 _NOT_TO_PAY = re.compile(r"\b(?:don't|do\s+not|dont|already|not|never|was|paid|hold)\b", re.IGNORECASE)
 
 
-def _handed_on(subject: str, body: str) -> str:
+def handed_on(subject: str, body: str) -> str:
     """The email under a forward, or ""."""
     from controller_inbox.classify import QUOTE_START_RE
 
@@ -184,7 +184,7 @@ def _handed_on(subject: str, body: str) -> str:
 def hands_on(subject: str, body: str, own: str) -> bool:
     """Whether someone passes an email on with a word or two and doesn't say it is for information or dealt with ("got this
     in the mail", "one for you"), and it is one that asks, bills or gives a day: then that is the reader's now."""
-    under = _handed_on(subject, body)
+    under = handed_on(subject, body)
     said = _straight(own)
     if not under or len(said.split()) > 30 or _NOT_TO_PAY.search(said) or mail_words.says_nothing_is_wanted("", said):
         return False
@@ -192,10 +192,18 @@ def hands_on(subject: str, body: str, own: str) -> bool:
     return bool(mail_words.requests(under) or mail_words.open_question(under) or mail_words.duty("", under) or mail_words.owes_by_a_day(under) or mail_words.states_a_bill(under))
 
 
+def wants_it_paid(subject: str, body: str, own: str) -> bool:
+    """Whether whoever passes an email on wants it dealt with ("can you put this through?", or nothing but "one for you"),
+    and doesn't say that it isn't to be paid."""
+    asked = [part for part in sentences(_straight(own)) if _HAND_ON.search(part)]
+    said = re.sub(r"(?i)\b(?:to\s+(?:be|get)|get\s+\w+)\s+paid\b|\bbeen\s+paid\b(?=[^.!\n]{0,20}\?)", " ", _straight(own))
+    return not _NOT_TO_PAY.search(said) and (bool(asked) or hands_on(subject, body, own))
+
+
 def passes_on_a_bill(subject: str, body: str, own: str) -> bool:
     """Whether someone forwards a bill that is only words ("Amount due: $342.67, Due date: October 8") and asks to have it
     paid: "Can you put this one through please?" """
-    under = _handed_on(subject, body)
+    under = handed_on(subject, body)
     if not under or not own.strip():
         return False
     asked = [part for part in sentences(_straight(own)) if _HAND_ON.search(part)]

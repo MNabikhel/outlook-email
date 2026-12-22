@@ -22,7 +22,7 @@ from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from functools import lru_cache
 
-from controller_inbox import memo, who_owes
+from controller_inbox import memo, plain_bills, who_owes
 from controller_inbox.clock import day_words
 from controller_inbox.extract import _ANY_DATE, _one_row_tables, extract_fields, parse_due_date, reads_day_first
 from controller_inbox.models import AttachmentRecord, DocumentType, EmailRecord, ExtractedFields
@@ -89,14 +89,17 @@ def own_amount(fields: ExtractedFields, text: str) -> float | None:
         return fields.primary_amount if fields.taught.get("total") else fields.payable
     figures = [amount for amount in fields.amounts if amount not in fields.not_owed]
     if not figures:
-        return None
+        return None if fields.invoice_numbers or fields.amounts else plain_bills.amount_owed(text)
     top = max(figures)
     others = [round(amount * 100) for amount in figures if amount != top]
     cents = round(top * 100)
     if not others or sum(others) == cents or any(cents - one in others and (cents - one != one) for one in others):
         return top
     printed = re.findall(rf"(?<![\d.,]){re.escape(f'{top:,.2f}')}(?!\d)", text)
-    return top if len(printed) > 1 else None
+    if len(printed) > 1:
+        return top
+    # A bill with no number and no word of an invoice's: the sum it calls owed, or its column comes to.
+    return plain_bills.column_total(text) if fields.invoice_numbers else plain_bills.amount_owed(text)
 
 
 # --- Terms -------------------------------------------------------------------------------------------------------
@@ -155,6 +158,10 @@ _MARKER = re.compile(r"\[[a-z]+(?: [^\]\n]{0,80})?\][ \t]*$")
 _LONGEST_AGO, _LONGEST_AHEAD = 366, 62
 
 
+_FROM_THE_WORK = re.compile(r"\s*(?:from|of|after)\s+(?:the\s+)?(?:date\s+of\s+)?(?:delivery|service|completion|pickup|shipment|installation)\b", re.I)
+_ONLY_TERMS = re.compile(r"^[ \t]*" + _DAYS + r"[ \t]+days[ \t]*\.?[ \t]*$", re.I | re.M)
+
+
 def terms_due(text: str, received: date, number: str = "") -> tuple[date | None, str]:
     """The day an invoice's terms come to, and how it was worked out; (None, "") when it prints none, or more than
     one. Counted from the invoice's date where it prints one, else from the day it came, which the words say. One that
@@ -171,9 +178,13 @@ def terms_due(text: str, received: date, number: str = "") -> tuple[date | None,
         before = text[max(0, match.start() - 160) : match.start()]
         clause = re.split(r"[;\n]|\.\s", before)[-1]
         after = re.split(r"[;,\n]|\.\s", text[match.end() : match.end() + 40])[0]
+        if _FROM_THE_WORK.match(after) and dated is None:
+            continue  # "15 days from delivery": from a day it may not say
         said = f"{clause}{match.group(0)}"
         if _PAYING.search(said) and not _OTHER_DAYS.search(said.rpartition("|")[2]) and not re.search(r"(?i)\bdiscount\b|\d\s*%", after):
             days.setdefault(int(match.group(1)), _MONTH_END.match(text, match.end()) is not None)
+    for match in [] if days else _ONLY_TERMS.finditer(text):  # a line of its own at the foot of a small bill
+        days.setdefault(int(match.group(1)), False)
     if len(days) == 1:
         (net, from_month_end), = days.items()
         if from_month_end:

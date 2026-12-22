@@ -784,6 +784,11 @@ def email_read_again(email: EmailRecord, anchor: date) -> ExtractedFields:
     merged.account_last4 = list(dict.fromkeys([*before.account_last4, *merged.account_last4]))
     merged.mentions_routing_or_account = before.mentions_routing_or_account or merged.mentions_routing_or_account
     merged.mentions_attachment = before.mentions_attachment or merged.mentions_attachment
+    if merged.payable is None and before.payable is not None and not before.payable_in_file and not merged.several and not before.taught.get("total"):
+        # What a bill in plain words says is owed, and by when (plain_bills.py): in its own text, which hasn't changed.
+        merged.payable, merged.amount_unsure = before.payable, False
+        merged.amounts = list(dict.fromkeys([before.payable, *merged.amounts]))[:8]
+        merged.due_dates = merged.due_dates or list(before.due_dates)
     # The email's taught fields are its files' (what you showed beats what was learnt), put first in its lists.
     for field, entry in dict(merged.taught).items():
         if entry.get("value"):
@@ -828,7 +833,8 @@ def bills_read_again(store: Store, settings, *, batch: int = 50) -> int:
 def bill_read_again(store: Store, settings, email: EmailRecord) -> EmailRecord:
     from controller_inbox import invoices
     from controller_inbox.actions import extract_actions, keep_task_status, local_today
-    from controller_inbox.pipeline import sent_date
+    from controller_inbox import company
+    from controller_inbox.pipeline import _readers, sent_date
     from controller_inbox.reading import script_summary
 
     today = local_today(settings.tz)
@@ -842,6 +848,7 @@ def bill_read_again(store: Store, settings, email: EmailRecord) -> EmailRecord:
         fresh = extract_actions(
             email_id=email.id, subject=email.subject, body=email.body_text, category=email.category, importance=email.importance,
             fields=email.extracted, flags=email.flags, as_of=today, received_on=anchor, bills=invoices.of_email(email, anchor),
+            sender=email.sender_name or email.sender_email, readers=_readers(email, company.ours(store, settings)),
         )
         at = next(n for n, item in enumerate(email.actions) if item.source == "invoice")
         rest = [item for item in email.actions if item.source != "invoice"]

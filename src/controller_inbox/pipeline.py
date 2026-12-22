@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Protocol
 
-from controller_inbox import company, invoices, long_scans, mail_asks, mail_words, payapp, trouble, worth_a_look
+from controller_inbox import company, invoices, long_scans, mail_asks, mail_words, payapp, plain_bills, trouble, worth_a_look
 from controller_inbox.actions import extract_actions, held_words, keep_task_status, received_day, tasks_before
 from controller_inbox.classify import QUOTE_START_RE, Classification, classify_document, classify_email, is_data_file, normalize_text, own_words
 from controller_inbox.clock import aware_utc, parse_stamp
@@ -170,6 +170,9 @@ def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Ma
         said, fields, own_files = without_held(check, clean.subject, body_text, att_records, anchor=anchor, vendor=_vendor_hint(raw))
         att_classifications = [kind for att, kind in zip(att_records, att_classifications, strict=True) if att in own_files]
         own_filed = [(att, kind) for att, kind in filed if att in own_files]
+    owed = _said_owed(raw, clean.subject, said, fields, check, att_classifications, ctx.ours)
+    if owed:
+        fields = merged_fields = plain_bills.with_bill(fields, owed, own_words(said), as_of=anchor)
     from controller_inbox.links import conversation_members
 
     conversation = conversation_members(store, raw.id, raw.threading, raw.internet_message_id, raw.conversation_id)
@@ -217,6 +220,7 @@ def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Ma
         cleared="fraud_cleared" in verdicts,
         only_invitation=_only_invitation(att_records),
         read_at=existing.created_at if existing is not None else "",
+        owed=owed,
         record=SimpleNamespace(
             id=raw.id, subject=clean.subject, body_text=said, sender_name=raw.sender_name, sender_email=raw.sender_email, reply_to=raw.reply_to,
             threading=dict(raw.threading), extracted=fields, attachments=[att for att, _kind in own_filed],
@@ -352,6 +356,16 @@ def without_held(check, subject: str, body: str, files: list[AttachmentRecord], 
     fields = merged_files(extract_fields(text, as_of=anchor, extra_vendor=vendor), [(att, att.document_type) for att in kept], sent=anchor)
     fields.invoice_numbers = [number for number in fields.invoice_numbers if number_key(number) not in passed.numbers]
     return said, fields, kept
+
+
+def _said_owed(email, subject: str, said: str, fields: ExtractedFields, check, kinds: list[Classification], ours: Collection[str]) -> plain_bills.PlainBill | None:
+    """The bill an email is in plain words (plain_bills.py), when no file of it is one. None for mail the fraud check holds or
+    doubts, or that passes such mail on: that is handled as it is."""
+    if check.level in {"high", "caution"} or check.passes_on or any(kind.document_type == DocumentType.AP_INVOICE for kind in kinds):
+        return None
+    if fields.invoice_numbers and (mail_words.asks_when_paid(subject, own_words(said)) or re.search(r"\bstatement\b", f"{subject}\n{said}", re.IGNORECASE)):
+        return None  # it names an invoice that has, or will have, its own email: a question about that one, or a statement of it
+    return plain_bills.in_mail(subject, said, colleague=company.likely(email, ours))
 
 
 def _only_talks(check, said: str) -> bool:
@@ -759,6 +773,7 @@ def _classify(
     cleared: bool = False,
     only_invitation: bool = False,
     record=None,
+    owed: plain_bills.PlainBill | None = None,
 ) -> Classification:
     """Script classification, then any correction the user saved for mail like it (``learn.holds_for``, judged on
     ``record``, the email itself). An email marked Not fraud
@@ -804,6 +819,7 @@ def _classify(
         invoice_known=known,
         readers=_readers(me, ours),
         filenames=tuple(att.filename for att in getattr(record, "attachments", None) or []),
+        owed=owed,
     )
     passed_over: list[dict] = []
 
@@ -1197,6 +1213,9 @@ def score_again(
                                            vendor=email.sender_name if email.sender_email else "")
     ours = company.ours(store, settings) if ours is None else ours
     attachments = [(kinds or {}).get(att.id) or stored_kind(email, att, ours) for att in files]
+    owed = _said_owed(email, email.subject, said or "", fields, check, attachments, ours)
+    if owed:
+        fields = email.extracted = plain_bills.with_bill(fields, owed, own_words(said or ""), as_of=anchor)
     from controller_inbox.links import conversation_members
 
     conversation = conversation_members(store, email.id, email.threading, email.internet_message_id, email.conversation_id)
@@ -1220,6 +1239,7 @@ def score_again(
         copies=numbers.earlier(email, holders) if numbers else None,
         read_at=email.created_at,
         record=email,
+        owed=owed,
         me=me,
         email_id=email.id,
         subject=email.subject,

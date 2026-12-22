@@ -21,6 +21,7 @@ A bill says what someone at the user's own company wrote about paying it (pay_wo
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import pickle
 import re
@@ -31,7 +32,8 @@ from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
 
-from controller_inbox import company, fraud, invoices, links, memo, pay_sentences, pay_word, payapp
+from controller_inbox import company, fraud, invoices, links, memo, pay_sentences, pay_word, payapp, plain_bills
+from controller_inbox.classify import own_words
 from controller_inbox.config import Settings
 from controller_inbox.later import day_label
 from controller_inbox.models import DocumentType, EmailRecord
@@ -163,6 +165,7 @@ def _board(store: Store, settings: Settings, today: date, also: EmailRecord | No
             {"done": dealt, "not_bill": aside}.get(mark.get("mark"), bills).append(bill)
     every = payapp.known(store, settings, near=near)
     done = _mark_copies(store, bills, dealt)
+    _mark_alike(store, settings, bills, dealt, today, ours)
     _mark_pay_apps(bills, every, done={one.email_id for one in every if store.is_done(one.email_id)} | {bill["id"] for bill in dealt})
     # What was marked done and is the same bill, or an older one of it: a hold on it is on this one too.
     gone = _marked_done(store, settings, [email_id for email_id in _same_app_done(store, bills, every) | done if email_id not in ids and (also is None or email_id != also.id)], today, near=near)
@@ -398,6 +401,9 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
         "_from": source or _place(email.sender_email),
         "_sha256": invoice.file.sha256 if invoice.file is not None else "",
         "_conversation": email.conversation_id,
+        # For a bill with no number: the same words again, and whether it only asks again for an earlier one.
+        "_said": hashlib.sha1(" ".join(invoice.text.split()).encode("utf-8", "replace")).hexdigest(),
+        "_reminds": not locked and plain_bills.reminds(email.subject or "", own_words(email.body_text or "")),
         "_copy_of": None,
         "_corrects": not locked and not app and _corrects(email, invoice, not via),
         "_asks": False,  # it only asks when the invoice is paid
@@ -649,6 +655,64 @@ def _leaving(store: Store, bills: list[dict[str, Any]]) -> dict[str, int]:
 def _same_source(bill: dict[str, Any], other: dict[str, Any]) -> bool:
     """Whether two bills came from the same sender or are the same file."""
     return bool(bill["_from"] and bill["_from"] == other["_from"] or bill["_sha256"] and bill["_sha256"] == other["_sha256"])
+
+
+# Two emails further apart than this are two months' rent, unless the later one says that it asks again.
+_SAME_MONTH = 20
+_MOST_DONE = 200  # done emails looked through for one asked for again, the newest first
+ALIKE = "Same sender and amount as another bill: check it isn't the same one"
+
+
+def _asks_again(bill: dict[str, Any], first: dict[str, Any]) -> bool:
+    """Whether a later bill, one of the two without a number, is the earlier one again: the same email or file, or a reminder.
+    Never with another day due: next month's rent is a bill of its own."""
+    if bill["due"] and first["due"] and bill["due"] != first["due"]:
+        return False
+    near = (date.fromisoformat(bill["received_on"]) - date.fromisoformat(first["received_on"])).days <= _SAME_MONTH
+    same = bill["_said"] == first["_said"] or bool(bill["_sha256"] and bill["_sha256"] == first["_sha256"]) or bool(bill["_conversation"] and bill["_conversation"] == first["_conversation"])
+    return (same and (near or bool(bill["due"]))) or bill["_reminds"]
+
+
+def _mark_alike(store: Store, settings: Settings, bills: list[dict[str, Any]], dealt: list[dict[str, Any]], today: date, ours: Collection[str]) -> None:
+    """The copies of a bill that has no number, which ``_mark_copies`` tells by it: the same sender and amount, and the same
+    email again or a reminder of it. When only the sender and the amount are the same, both count and the later says so. One
+    asked for again after you marked it done counts too, and says that you did."""
+    by_sum: dict[tuple[str, float, str], list[dict[str, Any]]] = defaultdict(list)
+    for bill in bills:
+        if bill["amount"] and bill["_from"] and bill["counted"] and not bill["pay_app"]:
+            by_sum[bill["_from"], bill["amount"], bill["currency"]].append(bill)
+    by_sum = {key: rows for key, rows in by_sum.items() if not all(bill["invoice"] for bill in rows)}
+    if not by_sum:
+        return
+    done: dict[tuple[str, float, str], list[dict[str, Any]]] = defaultdict(list)
+    places = {place for place, _amount, _currency in by_sum}
+    ids = [email_id for email_id, address in store.done_bill_senders() if _place(address) in places][:_MOST_DONE]
+    gone = _marked_done(store, settings, ids, today)
+    times = store.done_times([bill["id"] for bill in gone]) if gone else {}
+    for bill in [*dealt, *gone]:
+        done[bill["_from"], bill["amount"], bill["currency"]].append(bill)
+    for key, rows in by_sum.items():
+        rows.sort(key=lambda bill: (bill["group"] == "old", bill["received_at"] or ""))
+        kept: list[dict[str, Any]] = []
+        for bill in rows:
+            apart = store.different_bills(bill["id"]) if len(rows) > 1 or done.get(key) else set()
+            others = [one for one in kept if one["id"] not in apart | {bill["id"]} and not (bill["invoice"] and one["invoice"])]
+            if first := next((one for one in others if _asks_again(bill, one)), None):
+                bill["counted"], bill["note"], bill["_copy_of"] = False, "Another copy, counted once", (first["id"], first["key"])
+                continue
+            paid = [
+                one for one in done.get(key, ())
+                if one["id"] not in apart and not (bill["invoice"] and one["invoice"]) and _asks_again(*sorted((bill, one), key=lambda row: row["received_at"] or "", reverse=True))
+            ]
+            if any(at and pay_word._stamp(bill["received_at"]) <= pay_word._stamp(at) for one in paid for at in [times.get(one["id"]) if one["_gone"] else one["marked_at"]]):
+                bill["counted"], bill["note"] = False, "Another copy of one you marked done: not added up"
+                continue
+            if not bill["note"]:
+                if paid:
+                    bill["note"] = "You marked a bill from this sender for this amount done: check it isn't paid already"
+                elif any(not (one["due"] and bill["due"] and one["due"] != bill["due"]) and (date.fromisoformat(bill["received_on"]) - date.fromisoformat(one["received_on"])).days <= _SAME_MONTH for one in others):
+                    bill["note"] = ALIKE
+            kept.append(bill)
 
 
 def _mark_done_copies(store: Store, bills: list[dict[str, Any]], done: list[dict[str, Any]]) -> None:

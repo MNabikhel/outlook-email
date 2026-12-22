@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from functools import lru_cache
 
-from controller_inbox import for_whom, mail_asks, mail_words, payapp, who_owes
+from controller_inbox import for_whom, mail_asks, mail_words, payapp, plain_bills, who_owes
 from controller_inbox.clock import day_words
 from controller_inbox.models import DocumentType, ExtractedFields, Importance
 from controller_inbox.sealed import not_opened
@@ -214,6 +214,9 @@ def _drop_spans(text: str, starts: list[int], ends: list[int], spans: list[tuple
     return "".join(pieces), new_starts + starts[pos:], new_ends + ends[pos:]
 
 
+_MEMO_HEAD = re.compile(r"(?im)^[ \t]*(?:to|attn|attention|date|re|subject)[ \t]*:[^\n]*$")
+
+
 def own_words(body: str, *, keep_disclaimers: bool = False) -> str:
     """The part of a message the sender actually wrote: no quoted thread, no legal footer or banner.
 
@@ -222,8 +225,9 @@ def own_words(body: str, *, keep_disclaimers: bool = False) -> str:
     """
     text = (body or "").replace("\r\n", "\n")
     quote = QUOTE_START_RE.search(text)
-    # A bare forward has nothing of its own, so the forwarded message is what was sent.
-    if quote and text[: quote.start()].strip():
+    # A bare forward has nothing of its own, so the forwarded message is what was sent. Nor has a letter that opens as a
+    # memo does ("TO: Ridgeline Build", then "FROM: Maple Hollow Owners").
+    if quote and _MEMO_HEAD.sub("", text[: quote.start()]).strip():
         text = text[: quote.start()]
     paragraphs = re.split(r"\n\s*\n", text)
     kept = [p for p in paragraphs if keep_disclaimers or not DISCLAIMER_RE.search(p)]
@@ -1361,6 +1365,11 @@ _PAPERS = {DocumentType.PURCHASE_ORDER, DocumentType.CONTRACT, DocumentType.INSU
 
 # Files that don't say what they are for.
 _NO_KIND = {DocumentType.OTHER, DocumentType.SPREADSHEET, DocumentType.IMAGE_SCAN}
+# Kinds of money that aren't a vendor's bill, whatever sum they name.
+_NO_VENDORS_BILL = {
+    DocumentType.PAYROLL, DocumentType.WIRE_ACH_REQUEST, DocumentType.PAYMENT_INSTRUCTION_CHANGE, DocumentType.TAX_DOCUMENT, DocumentType.CREDIT_MEMO,
+    DocumentType.REMITTANCE_ADVICE, DocumentType.AR_INVOICE, DocumentType.EXPENSE_REPORT, DocumentType.AUDIT_REQUEST, DocumentType.APPROVAL_REQUEST, DocumentType.NEWSLETTER,
+}
 _ASKS_FOR = {DocumentType.REPLY_NEEDED, DocumentType.APPROVAL_REQUEST}
 _SAY_NOTHING_OF_IT = _NO_KIND | {DocumentType.INTERNAL_FYI}
 # Kinds a person's email is filed under for the paper it is about, whoever has to act on it.
@@ -1419,7 +1428,7 @@ def _settle_mail(scores: dict, subject: str, own: str, attachments: list[Classif
                 scores.pop(kind)  # what it writes about, not what it is
     if not attachments and DocumentType.AP_INVOICE in scores and scores[DocumentType.AP_INVOICE][1][0].startswith("keyword:net") and re.search(r"\b(?:limit|account\s+is\s+open)\b", own, re.IGNORECASE):
         scores.pop(DocumentType.AP_INVOICE)  # "net 30" alone: the terms of an account
-    if mail_words.invoice_to_come(own) or (not attachments and who_owes.tells_how_invoices_come(own)):
+    if mail_words.invoice_to_come(own) or (not attachments and plain_bills.nobody_owes(subject, own)) or (not attachments and who_owes.tells_how_invoices_come(own)):
         scores.pop(DocumentType.AP_INVOICE, None)
     if not colleague and mail_words.pitches(own) and not mail_words.requests(own):
         scores.pop(DocumentType.REPLY_NEEDED, None)  # "Do you have 15 minutes for a quick demo?"
@@ -1559,6 +1568,10 @@ def is_data_file(filename: str, content_type: str = "") -> bool:
     return (filename or "").lower().endswith(DATA_FILE_EXTENSIONS) or "spreadsheet" in ctype or ctype in {"text/csv", "application/csv"}
 
 
+_HEADED_INVOICE = re.compile(r"(?im)^[^\S\n]*invoice\b[\s:#]*(?:no\.?|number)?[\s:#]*[\w-]*\d")
+_NO_PLAIN_PAPER = _NO_VENDORS_BILL - {DocumentType.APPROVAL_REQUEST, DocumentType.NEWSLETTER, DocumentType.AUDIT_REQUEST} | {DocumentType.AP_INVOICE, DocumentType.PACKING_SLIP}
+
+
 def classify_document(
     *,
     subject: str = "",
@@ -1601,6 +1614,11 @@ def classify_document(
             scores.pop(DocumentType.AP_INVOICE)
     # What the email asks is not what its file is.
     scores.pop(DocumentType.REPLY_NEEDED, None)
+    if scores.keys() >= {DocumentType.AP_INVOICE, DocumentType.TAX_DOCUMENT} and (headed := _HEADED_INVOICE.search(extracted_text[:600])) and not mail_words.is_a_w9(filename, extracted_text[: headed.end()]) and re.search(r"\bw-?9\b", extracted_text, re.IGNORECASE):
+        scores.pop(DocumentType.TAX_DOCUMENT)  # an invoice whose second page is the vendor's W-9
+    if (not scores.keys() & _NO_PLAIN_PAPER or scores.keys() == {DocumentType.AP_INVOICE, DocumentType.VENDOR_STATEMENT}) and not is_data_file(filename, content_type) and not _is_our_invoice(extracted_text, own_domains):
+        if plain_bills.of_paper(normalize_text(subject), own_words(normalize_text(body)), filename, extracted_text):
+            return Classification(DocumentType.AP_INVOICE, 0.8, [plain_bills.REASON])
     if DocumentType.PAYMENT_INSTRUCTION_CHANGE not in scores:
         if mail_words.is_a_lien_waiver(filename, extracted_text):
             return Classification(DocumentType.CONTRACT, 0.8, [A_WAIVER], importance=Importance.LOW, importance_score=30)
@@ -1674,6 +1692,7 @@ def classify_email(
     pay_hold: bool = False,
     readers: frozenset[str] | set[str] = frozenset(),
     filenames: tuple[str, ...] = (),
+    owed: plain_bills.PlainBill | None = None,
 ) -> Classification:
     """Pick the email's category and importance.
 
@@ -1686,7 +1705,8 @@ def classify_email(
     the invitation, so it is a meeting whatever the meeting is about. ``colleague``: the sender is at the company it was
     sent to. ``invoice_known``: another email brings the invoice this one names. ``pay_hold``: a colleague asks to hold a
     payment (pay_word.py), which is about a bill and is no bill or credit itself when no file comes with it. ``readers``: the
-    addresses at the user's own company that it was sent to. ``filenames``: what its files are called.
+    addresses at the user's own company that it was sent to. ``filenames``: what its files are called. ``owed``: the bill
+    it is in plain words, without "invoice" and a number (plain_bills.py).
     """
     if fraud is not None:
         attachments = [item for item in attachments if item.document_type != DocumentType.PAYMENT_INSTRUCTION_CHANGE]
@@ -1722,6 +1742,10 @@ def classify_email(
         email_scores.setdefault(DocumentType.REPLY_NEEDED, (45, ["It gives you something to do"], []))
     if not attachments and mail_asks.passes_on_a_bill(normalize_text(subject), normalize_text(body), own):
         email_scores[DocumentType.AP_INVOICE] = (84, ["It passes on a bill and asks to have it paid"], [])
+    if owed and not to_another and set(attachment_types) <= _NO_KIND and not (_NO_VENDORS_BILL & {max(email_scores, key=lambda kind: email_scores[kind][0])} if email_scores else ()):
+        email_scores[DocumentType.AP_INVOICE] = (max([90, *(score[0] + 1 for score in email_scores.values())]), [plain_bills.REASON], [])
+    else:
+        owed = None
     if email_scores:
         email_type, (weight, reasons, flags) = max(email_scores.items(), key=lambda item: item[1][0])
         combined_flags.extend(flags)
@@ -1739,7 +1763,7 @@ def classify_email(
                     category = primary
         else:
             category = primary
-        if set(attachment_types) <= _NO_KIND and (BACK_PAY in reasons or (email_type == DocumentType.AP_INVOICE and mail_words.sends_a_bill(own)) or email_type in _ASKS_FOR or (category == DocumentType.OTHER and email_type != DocumentType.AP_INVOICE)):
+        if set(attachment_types) <= _NO_KIND and (owed or BACK_PAY in reasons or (email_type == DocumentType.AP_INVOICE and mail_words.sends_a_bill(own)) or email_type in _ASKS_FOR or (category == DocumentType.OTHER and email_type != DocumentType.AP_INVOICE)):
             category = email_type  # the files say nothing of what the email is for, and its words do
         confidence = max((item.confidence for item in attachments), default=0.5)
         reasons = [f"attachment:{item.document_type.value}" for item in attachments] + reasons

@@ -2291,6 +2291,14 @@ class Store:
             ).fetchall()
         return [row[0] for row in rows]
 
+    def done_bill_senders(self) -> list[tuple[str, str]]:
+        """The emails to enter in AP that are marked done, and who each came from, newest first."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                f"SELECT id, sender_email FROM emails WHERE COALESCE(done_at, '') <> '' AND {_BRINGS_INVOICE} ORDER BY received_at DESC LIMIT 2000"
+            ).fetchall()
+        return [(row[0], row[1] or "") for row in rows]
+
     def pay_app_emails(self, *, limit: int = 2000) -> list[str]:
         """The emails with a file read as a pay application (payapp.py), newest first."""
         with self.connect() as conn:

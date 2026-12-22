@@ -1302,12 +1302,24 @@ _MORE_THAN_PAYING = re.compile(
 )
 
 
+# "Please forward payment of $310.00 by Friday", "can you send the other $300?", "Action required: overdue balance on your
+# account": the money asked for, in words another ask has too. Not with something else in one breath.
+_FOR_THE_MONEY = re.compile(
+    r"\W*(?:(?:action|payment)\s+(?:required|needed|due)\W+)?(?:(?:please|kindly|(?:can|could|would|will)\s+you(?:\s+(?:please|kindly))?)\s+(?:send|forward|remit|mail|pay|submit|settle)\s+(?:(?:me|us|in|along)\s+)?"
+    r"(?:(?:the|your|a|this|our)\s+)?(?:(?:full|other|remaining|outstanding|past[\s-]due|overdue|open|final|prompt)\s+)*(?:payment|balance|remainder|rest|amount|check|\$\s?\d)|(?:past[\s-]due|overdue|unpaid)\s+(?:balance|account|amount|charges?)\b)",
+    re.IGNORECASE,
+)
+_WITH_IT = re.compile(r"\b(?:and|or|but)\s+(?!(?:mail|remit|send|pay|avoid|include)\b)\w+|\b(?:confirm|copy|w-?9|certificate|waiver|sign\w*|call|reply|tell|know|instead|details|address)\b|;", re.IGNORECASE)
+
+
 def only_about_the_bill(sentence: str) -> bool:
     """Whether a sentence beside a bill asks no more than to enter or pay it: "Please remit payment today to avoid a hold",
     "pay app 4 attached for your review". The task to enter the bill says as much."""
     text = _straight(sentence)
     if _MORE_THAN_PAYING.search(text):
         return False
+    if _FOR_THE_MONEY.match(text) and len(text.split()) <= 20 and not _WITH_IT.search(text):
+        return True
     return bool((_BILL_VERB.search(text) or re.search(r"\bfor\s+your\s+(?:review|payment|processing)\b", text, re.IGNORECASE)) and not _OTHER_ASK.search(text) and not _ASKS.search(text))
 
 

@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import re
 import uuid
+from collections.abc import Collection
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone, tzinfo
 from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
-from controller_inbox import for_whom, mail_asks, mail_words, payapp, who_owes
+from controller_inbox import for_whom, mail_asks, mail_words, payapp, plain_bills, who_owes
 from controller_inbox.classify import POSITIVE_PAY_RE, own_words
 from controller_inbox.clock import aware_utc, day_words, parse_stamp
 from controller_inbox.extract import asked_by
@@ -360,6 +361,8 @@ def extract_actions(
                 title = f"Pay back {who}: {mail_words.without_lead(subject)}"
             elif not number and mail_words.charge_failed(subject, own):
                 title = f"Pay what couldn't be charged: {mail_words.without_lead(subject)}"
+            elif not number and len(bills or ()) == 1 and "invoice" not in subject.lower():
+                title = f"Code and enter the bill from {_billed_by(who, body, readers)}: {mail_words.without_lead(subject) or subject}"
             else:
                 title = _named("Code and enter", "invoice", number, bill.file_name if bill and len(bills) > 1 else subject)
             if figure:
@@ -549,7 +552,9 @@ def extract_actions(
             due = None  # "it was due the 21st": no day to answer by
         due = due or (asked_day if category != DocumentType.MEETING else None)  # a meeting's day is when it is, not when to answer
         if asked_day:
-            items = [replace(item, due_date=asked_day) if item.due_date is None and item.source in ("invoice", "w9", "tax", "audit", "expense", "renewal") else item for item in items]
+            # On a bill with no number the day has to be one to pay by, not that of the work ("swapped it on Friday").
+            pay_day = asked_day if invoice or category != DocumentType.AP_INVOICE or plain_bills.of_mail(subject, own) is None else plain_bills.day_to_pay(own, as_of=read_from)
+            items = [replace(item, due_date=pay_day if item.source == "invoice" else asked_day) if item.due_date is None and item.source in ("invoice", "w9", "tax", "audit", "expense", "renewal") else item for item in items]
     body_tasks = any(item.source in ("body", "w9") for item in items)
     if "asks_you" in flags and not body_tasks and not held and not waits and [item.source for item in items] in (["tax"], ["audit"], ["payroll"]) and mail_words.open_question(own):
         # "Do I just pay it or is it wrong?", with the notice: the question is the work.
@@ -562,6 +567,9 @@ def extract_actions(
         elif category == DocumentType.REPLY_NEEDED and not body_tasks:
             who = (sender or "the sender").split("<")[0].strip() or "the sender"
             add(f"Reply to {who}: {subject}", "They asked you something and are waiting on an answer.", due, _due_priority(due, as_of, importance), "reply")
+    elif category == DocumentType.AP_INVOICE and not (body_tasks or told or held or chaser or _ANSWERS_RE.match(subject or "")) and any(item.source == "invoice" for item in items) and plain_bills.asks_besides(own):
+        # The bill, and "do you want me to renew it for one year or three?"
+        add(f"Reply to {who}: {subject}", "They also asked you something beside the bill.", None, Importance.MEDIUM, "reply")
     elif "answers_you" in flags and not body_tasks:
         add(f"{who} answered: {mail_words.without_lead(subject) or subject}", "You wrote that something waits for this answer.", None, max(importance, Importance.MEDIUM, key=_RANK.index), "answer")
     elif any(item.source == "vendor_form" for item in items):
@@ -710,6 +718,15 @@ def _listed(numbers: list[str]) -> str:
     named = list(dict.fromkeys(numbers))
     listed = ", ".join(named) if len(named) < 5 else ", ".join([*named[:3], f"{len(named) - 3} more"])
     return " and ".join(listed.rsplit(", ", 1))
+
+
+def _billed_by(who: str, body: str, readers: Collection[str]) -> str:
+    """Whose bill it is, for one with no number to go by: the sender of the email a colleague passes on, else the sender."""
+    from controller_inbox.invoices import forwarded_from
+
+    own = {address.rpartition("@")[2].lower() for address in readers} - {""}
+    name, address = forwarded_from(body, own) if own else ("", "")
+    return name or address or who
 
 
 def _named(verb: str, noun: str, number: str | None, subject: str) -> str:
