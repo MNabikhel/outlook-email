@@ -740,7 +740,7 @@ _REPORT_STATEMENT = re.compile(
     r"earnings|financial|changes)\b|\b(?:employer|physician|provider|witness|claimant|insured|applicant)(?:'?s)?[\s_]+statements?\b|\bstatements?\s+of\s+(?:claim|facts|disability|compliance|health)\b",
     re.IGNORECASE,
 )
-_MILEAGE_TO_PAY = re.compile(r"\b(?:reimburs\w*|expenses?|receipts?|trips?|drove|driven|miles|(?:my|his|her|our)\s+mileage|mileage\s+(?:log|sheet|report|claim|form|rate|is\s+attached))\b|\$\s?\d|\b\d[\d,.]*\s*mi\b", re.IGNORECASE)
+_MILEAGE_TO_PAY = re.compile(r"\b(?:reimburs\w*|expenses?|receipts?|trips?|drove|driven|miles|(?:my|his|her|our)\s+mileage|mileage\s+(?:log|sheet|report|claim|form|rate|is\s+attached))\b|\$\s?\d|\b\d[\d,.]{0,12}\s{0,3}mi\b", re.IGNORECASE)
 
 AUTO_REPLY_RE = re.compile(r"^\s*(?:\[[^\]\n]{1,30}\]\s*)?(?:automatic\s+reply|auto(?:mated)?[\s-]?(?:reply|response)|out\s+of\s+(?:the\s+)?office)\b", re.IGNORECASE)
 # A vendor's receipt for a payment already made.
@@ -1409,7 +1409,7 @@ _OTHER_PAPERS = (DocumentType.PURCHASE_ORDER, DocumentType.PACKING_SLIP, Documen
 
 # "The invoice is attached", "view your bill", "your payment is past due": an invoice that is here, or a sum that is owed.
 _HERE_OR_OWED = re.compile(
-    r"\b(?:attach\w*|enclos\w*|below|send(?:ing)?|sent|view|see|pay|paid|download|open|ready|available|submit\w*|find|forward\w*|new|due|here|status|late|unpaid|outstanding|received?|dated)\b|"
+    r"\b(?:attach\w*|enclos\w*|adjunt\w*|anex\w*|anbei|anhang|ci-joint\w*|allegat\w*|below|send(?:ing)?|sent|view|see|pay|paid|download|open|ready|available|submit\w*|find|forward\w*|new|due|here|status|late|unpaid|outstanding|received?|dated)\b|"
     r"\b(?:past\s+due|overdue|(?:amount|balance|payment|total)\s+(?:is\s+|was\s+)?(?:due|owed|owing))\b", re.IGNORECASE
 )
 _OWED_WORDS = re.compile(r"\b(?:past\s+due|overdue|you\s+owe|unpaid|outstanding|(?:amount|balance|payment|total|invoice|bill)\s+(?:is\s+|was\s+)?(?:now\s+)?(?:due|owed|owing))\b", re.IGNORECASE)
