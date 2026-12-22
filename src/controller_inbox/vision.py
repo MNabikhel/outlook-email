@@ -30,6 +30,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from html.parser import HTMLParser
 from pathlib import Path
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 from controller_inbox import memo, ocr, tables
@@ -1768,6 +1769,8 @@ def files_to_read(
     return out
 
 
+# The scans ``read_waiting`` found nothing left to read in, since CloseDesk started.
+_NOTHING_WAITING = memo.LRU(50_000)
 # One run may read at most this many pages, however fast they go.
 RUN_PAGES = 60
 # Before this computer's speed is known, a page is taken to need this long (a laptop without a graphics card).
@@ -1799,8 +1802,28 @@ def read_waiting(
         return total  # not even one page fits: no need to look through the mail
     started = time.monotonic()
     files_failed_in_a_row = 0
-    for email in store.list_emails(limit=400):
-        for _position, att, data, pages in files_to_read(store, settings, email, doubtful=False):
+    # All the mail, not only the newest: a first sync brings more scans than one night reads. What had nothing waiting the
+    # last time isn't opened again (its file is read from the disk to tell), until its readings, the model or what is
+    # held change.
+    scans: dict[str, list[tuple]] = {}
+    known = (str(store.path), reading_model(settings), hash(tuple(store.held_ids())))
+    for row in store.file_heads():
+        if readable_file(row["filename"]) and looks_scanned(SimpleNamespace(filename=row["filename"], extracted_text=row["extracted_text"])):
+            scans.setdefault(row["email_id"], []).append((*known, row["id"], row["sha256"], row["readings"]))
+    for email_id, keys in scans.items():
+        if all(_NOTHING_WAITING.get(key) for key in keys):
+            continue
+        if should_stop and should_stop():
+            total.stopped = True
+            return total
+        email = store.get_email(email_id)
+        if email is None:
+            continue
+        waiting = files_to_read(store, settings, email, doubtful=False)
+        if not waiting:
+            for key in keys:
+                _NOTHING_WAITING.put(key, True)
+        for _position, att, data, pages in waiting:
             for page in pages:
                 if time.monotonic() - started + expected() > budget or total.pages + len(total.failed) >= RUN_PAGES:
                     return total
