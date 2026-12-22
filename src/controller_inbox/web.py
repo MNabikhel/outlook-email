@@ -21,6 +21,7 @@ from pathlib import Path
 from urllib.parse import quote, urlencode, urlsplit
 
 from jinja2 import pass_context
+from markupsafe import Markup
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.exception_handlers import http_exception_handler, request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
@@ -50,9 +51,11 @@ from controller_inbox.clock import (
     AUTO,
     apply_saved_timezone,
     computer_timezone,
+    day_of_24_hours,
     day_words,
     effective_timezone,
     format_when,
+    now_words,
     offset_label,
     on_daylight_time,
     set_timezone,
@@ -118,8 +121,9 @@ templates.env.filters["shortday"] = _shortday
 @pass_context
 def _appearance_attrs(context) -> str:
     """The colors and importance words chosen in Settings, on <html> (``ctx`` and the workspace pass ``appearance``);
-    nothing for a page rendered without them."""
-    return appearance.html_attrs(context.get("appearance"))
+    nothing for a page rendered without them. And whether this computer's clock has 24 hours, for the times a page
+    writes itself."""
+    return appearance.html_attrs(context.get("appearance")) + (Markup(' data-hours="24"') if day_of_24_hours() else "")
 
 
 templates.env.globals["appearance_attrs"] = _appearance_attrs
@@ -1459,6 +1463,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             request,
             "settings.html",
             page="settings",
+            text_sizes=appearance.TEXT_SIZES,
             model=model,
             llm_enabled=model.active,
             context_steps=[agent.context_capacity(tokens, settings.chat_max_tokens) for tokens in agent.CONTEXT_STEPS],
@@ -1487,7 +1492,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             active_zone_name=zone_name(effective_timezone(settings.timezone)),
             active_offset=offset_label(settings.tz),
             active_daylight=on_daylight_time(settings.tz),
-            now_local=datetime.now(settings.tz).strftime("%a, %b %d, %Y · %H:%M"),
+            now_local=now_words(settings.tz),
         )
 
     def _timezone_options(choice: str) -> list[dict]:
@@ -1693,6 +1698,14 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         )
         notice = "importance-words" if now["colors"] == before["colors"] and now != before else "colors"
         return RedirectResponse(f"/settings?notice={notice}#colors", status_code=303)
+
+    @app.post("/settings/text-size")
+    def save_text_size(size: str = Form("")):
+        try:
+            appearance.save(store, text_size=size)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        return RedirectResponse("/settings?notice=text-size#text-size", status_code=303)
 
     @app.post("/settings/profile")
     def save_profile(profile: str = Form(...)):

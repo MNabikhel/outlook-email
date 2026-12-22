@@ -435,7 +435,7 @@ SETTING_KEYS = frozenset(
         # and how each did on this computer, which no mail changes
         "model_wait", "model_kept", "model_rates", "model_speed", "model_ran_out", "model_background_ran_out", "model_thinking",
         # Settings → Appearance (appearance.py)
-        "colors", "importance_words",
+        "colors", "importance_words", "text_size",
         # Settings → Sync inbox (outlook_sync.py)
         "outlook_auto", "outlook_interval", "outlook_days", "outlook_folders", "outlook_subfolders",
         "outlook_folder_list", "outlook_account",

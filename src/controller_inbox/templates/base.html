@@ -77,7 +77,7 @@
           <h1>{% block heading %}Inbox{% endblock %}</h1>
           <p class="page-date">{{ today_long }}</p>
           {% if finance %}
-          <p class="sub">Month-end {{ close_date }} · {{ days_to_close }} day{{ '' if days_to_close == 1 else 's' }} left</p>
+          <p class="sub">Month-end {{ close_date | shortday }} · {{ days_to_close }} day{{ '' if days_to_close == 1 else 's' }} left</p>
           {% else %}
           <p class="sub">{{ counts.emails }} email{{ '' if counts.emails == 1 else 's' }} sorted{% if last_run %} · last processed {{ last_run | shortdt }}{% endif %}</p>
           {% endif %}
