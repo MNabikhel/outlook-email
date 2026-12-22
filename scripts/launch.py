@@ -119,7 +119,8 @@ REOPEN_ENV = "CLOSEDESK_REOPEN"
 # The window's process ended with an error before it could say anything itself (a part of Python that won't load, say).
 CANT_OPEN = (
     "CloseDesk couldn't open. What went wrong is written in {log}. Double-click {launcher} in CloseDesk's folder to "
-    "open it in your browser instead: its window shows what goes wrong."
+    "open it in your browser instead: its window shows what goes wrong. If that doesn't open it either, double-click "
+    "CloseDesk-Update there: it gets the newest version, and your mail and settings are kept."
 )
 # How the window's process ends when it has said why it can't open itself (a message box of its own): not said again.
 # (app_window.SAID)
@@ -1006,6 +1007,15 @@ def stopped_as() -> str:
     return commit if commit and 0 <= time.time() - at < STOPPED_FRESH else ""
 
 
+def forget_stopped() -> None:
+    """``STOPPED_NOTE`` is for the one update that follows the stop: CloseDesk-Update, double-clicked after it because the
+    new version doesn't open, looks for a newer one."""
+    try:
+        (VENV / STOPPED_NOTE).unlink()
+    except OSError:
+        pass
+
+
 def _real_folder(path: Path) -> bool:
     return path.is_dir() and not path.is_symlink()
 
@@ -1565,12 +1575,14 @@ def main(argv: list[str]) -> int:
                 say(UPDATING_NOW)
                 return UPDATE_UNDER_WAY
             if wait_for_other_update(stopped):
+                forget_stopped()
                 return 0
         for step in (only_one_sets_up, undo_stopped_update):  # before the mark, which the run after either would heed
             started = step(["--update", *args])
             if started is not None:
                 return started
         _mark_update()
+        forget_stopped()
         try:
             code = update(stopped)
             if code:

@@ -201,6 +201,10 @@ while [ "$tries" -lt 3 ]; do
     *)
       echo
       echo "CloseDesk stopped. The message above says why."
+      if [ "${#args[@]}" -eq 0 ]; then
+        echo "If opening it again doesn't help, double-click CloseDesk-Update.command in this folder: it gets the newest"
+        echo "version, and your mail and settings are kept."
+      fi
       finish "$code"
       ;;
   esac

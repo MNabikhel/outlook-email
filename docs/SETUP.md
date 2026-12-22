@@ -80,6 +80,9 @@ done (opened meanwhile, from the shortcut or the double-click files, CloseDesk s
 - When a newer version is out, the window asks as the browser does. **Update now** keeps the window open: it says
   **Updating CloseDesk** while the update runs, then opens the new version by itself. If the update can't finish,
   CloseDesk opens as it was and says so.
+- If CloseDesk stops by itself or doesn't open (a new version that doesn't start, say), the window says so, with a
+  **Get the newest version** button: it fetches the newest CloseDesk and opens it. CloseDesk-Update in its folder does
+  the same.
 - If CloseDesk is already open (from `CloseDesk.bat` / `CloseDesk.command`, or another window), the shortcut shows
   that one, and closing the window leaves it open. If that one is closed while this window is still open, this window
   starts CloseDesk again by itself (after waiting a moment, in case it was only updating). Only your own CloseDesk,

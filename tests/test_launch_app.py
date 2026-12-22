@@ -8,6 +8,7 @@ import importlib.util
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -977,6 +978,38 @@ def test_update_now_after_closedesk_update_replaced_the_files_opens_them_without
     assert launch.UPDATED_UNDER in said and handed == [["--check"]]
     assert not (launch.VENV / launch.NEWEST_NOTE).exists(), "nothing says the folder was found the newest"
     assert launch.STOPPED_NOTE == updates.STOPPED_NOTE and launch.STOPPED_FRESH == updates.STOPPED_FRESH
+
+
+def test_closedesk_update_gets_the_next_version_when_the_new_one_doesnt_open(launch, monkeypatch, capsys):
+    # Update now put a version in place that doesn't start. CloseDesk-Update, double-clicked for a fixed one, said it
+    # "had already updated CloseDesk's folder" and downloaded nothing for ten minutes: only a start that works took the
+    # word on the version that stopped away.
+    archival = launch.ROOT / ".git_archival.txt"
+    archival.write_text(f"commit: {'a' * 40}\ndate: 2026-11-13\n", encoding="utf-8")
+    _stopped(launch, "a" * 40)
+    monkeypatch.setenv("CLOSEDESK_UPDATE_URL", "file:///nowhere/closedesk.zip")
+    monkeypatch.setattr(launch, "_hand_over", lambda cmd: 0)
+    asked: list = []
+
+    def update(stopped=""):
+        asked.append(stopped)
+        archival.write_text(f"commit: {'b' * 40}\ndate: 2026-11-16\n", encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(launch, "update", update)
+    assert launch.main(["--update"]) == 0 and asked == ["a" * 40], "Update now's own update"
+    assert launch.main(["--update"]) == 0 and asked == ["a" * 40, ""], "CloseDesk-Update: whatever is there, the newest is fetched"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the Mac and Linux launcher")
+@pytest.mark.parametrize("args, says", [([], True), (["--check"], False)])
+def test_the_launcher_names_closedesk_update_when_closedesk_doesnt_open(tmp_path, args, says):
+    shutil.copy(Path(__file__).resolve().parent.parent / "CloseDesk.command", tmp_path / "CloseDesk.command")
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts" / "launch.py").write_text("raise SystemExit(1)\n", encoding="utf-8")
+    done = subprocess.run(["bash", str(tmp_path / "CloseDesk.command"), *args], capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+    assert done.returncode == 1 and "CloseDesk stopped." in done.stdout, done
+    assert ("double-click CloseDesk-Update.command" in done.stdout) is says
 
 
 def test_an_update_downloads_when_closedesk_stopped_as_the_folders_version_or_long_ago(launch, monkeypatch):
