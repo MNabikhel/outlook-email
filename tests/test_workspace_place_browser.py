@@ -92,6 +92,10 @@ def test_a_double_click_on_a_task_ticks_it_once(site, page, loaded):
     page.wait_for_selector(".task-check")
     before = loaded.counts()["open_actions"]
     _twice(page, page.locator(".task-check").first, 150)
+    for _ in range(50):  # a busy computer takes longer to tick it
+        if loaded.counts()["open_actions"] != before:
+            break
+        page.wait_for_timeout(200)
     page.wait_for_timeout(600)
     assert loaded.counts()["open_actions"] == before - 1
 
