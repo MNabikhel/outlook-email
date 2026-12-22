@@ -1070,7 +1070,14 @@ def _heads_at(rows: list[SheetRow], index: int, *, marked: bool = False) -> bool
     columns = range(min(row.cells), max(max(r.cells) for r in [row, *below]) + 1)
     grid = [[cells.get(c, "") for c in columns] for cells in [_headed(row), *(r.cells for r in below)]]
     bold = row.bold and not all(r.bold for r in below)
-    return tables.has_header(grid, bold_first=bold, marked=marked)
+    if tables.has_header(grid, bold_first=bold, marked=marked):
+        return True
+    # A statement's months or years with nothing over its accounts' names: the corner is blank.
+    names = min((min(r.cells) for r in below), default=columns[0])
+    if names >= columns[0]:
+        return False
+    corner = [[cells.get(names, "")] + [cells.get(c, "") for c in columns] for cells in [_headed(row), *(r.cells for r in below)]]
+    return tables.has_header(corner)
 
 
 @dataclass
