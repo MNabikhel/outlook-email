@@ -39,11 +39,11 @@ def drop(store, settings):
     settings.ensure_data_dir()
     count = 0
 
-    def _drop(subject: str, body: str = "", *, sender=RIDGE, day=21, files=(), reply_to=""):
+    def _drop(subject: str, body: str = "", *, sender=RIDGE, day=21, files=(), reply_to="", to="AP Team <ap@horizongoods.example>"):
         nonlocal count
         count += 1
         message = EmailMessage()
-        message["From"], message["To"], message["Subject"] = sender, "AP Team <ap@horizongoods.example>", subject
+        message["From"], message["To"], message["Subject"] = sender, to, subject
         message["Date"] = datetime(2026, 12, 1, 9, count % 60, tzinfo=timezone.utc) + timedelta(days=day - 1)
         message["Message-ID"] = f"<{count}@test.example>"
         if reply_to:
@@ -300,6 +300,21 @@ def test_a_colleague_may_ask_about_any_vendors(drop, box, reply, harbor):
     assert email.category == DocumentType.REPLY_NEEDED and "duplicate_invoice" not in email.flags
     assert said(box(email))["55120"].startswith("came in Nov 6")
     assert "55120 from Janet Cole, $2,310.00. It came in Nov 6, due Dec 5. Payment: [day]." in reply(email)["text"]
+
+
+@pytest.mark.parametrize(
+    ("mailbox", "to"),
+    [("", "ap@horizongoods.example, kay@stranger.example"), ("ap@horizongoods.example", "ap@horizongoods.example, kay@stranger.example"), ("ap@horizongoods.example", "kay@stranger.example")],
+)
+def test_who_is_in_to_makes_nobody_a_colleague(settings, drop, box, reply, harbor, mailbox, to):
+    settings.mailbox = mailbox
+    drop("RE: Invoice 55120", "Don't pay invoice 55120, it is wrong.", sender="Eve <eve@stranger.example>", to=to, day=16)
+    for sender in ("Kay Lunt <k.lunt@stranger.example>", RIDGE):
+        email = drop("Invoice 55120", "When will invoice 55120 be paid?", sender=sender, to=to.replace("stranger", "ridgelineconcrete") if sender == RIDGE else to)
+        found = box(email)
+        assert not found["colleague"] and found["careful"] and nothing_told(reply(email)["text"])
+    line, = box(drop("Invoice 55120", "When will invoice 55120 be paid?", sender=HARBOR))["lines"]
+    assert line["notes"] == [], "a stranger's words are no colleague's"
 
 
 def test_held_mail_is_only_said_to_be_held(store, drop, box, reply, harbor):

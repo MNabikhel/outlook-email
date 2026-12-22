@@ -482,7 +482,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             "profile": profile,
             "profiles": PROFILES,
             "finance": profile == "finance",
-            "coding_counts": store.coding_counts(),
+            "coding_counts": services.coding_counts(store, settings),
             "closedesk": updates.status(store, settings),
             "appearance": appearance.current(store),
             # Update waits for mail the person asked to be processed, not for what CloseDesk reads by itself.

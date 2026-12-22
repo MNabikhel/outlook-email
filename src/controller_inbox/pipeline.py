@@ -438,6 +438,8 @@ def _file_record(raw: RawMessage, raw_att, anchor) -> tuple[AttachmentRecord, Cl
 # Files whose "Amount due" is what is to be paid (or taken off, on a credit memo): a tax notice and an insurance
 # instalment ask for it as an invoice does. The total of a purchase order or a report is no amount to pay.
 ASKS_TO_BE_PAID = frozenset({DocumentType.AP_INVOICE, DocumentType.CREDIT_MEMO, DocumentType.TAX_DOCUMENT, DocumentType.INSURANCE})
+# On these the figure is what was paid, or the whole balance: also the one to show for the email.
+_ONE_FIGURE = ASKS_TO_BE_PAID | {DocumentType.REMITTANCE_ADVICE, DocumentType.VENDOR_STATEMENT}
 
 
 def _email_fields(att: AttachmentRecord, document_type: DocumentType) -> ExtractedFields:
@@ -449,10 +451,10 @@ def _email_fields(att: AttachmentRecord, document_type: DocumentType) -> Extract
     if listing and is_data_file(att.filename, att.content_type):
         fields = replace(fields, invoice_numbers=[])
     if document_type == DocumentType.VENDOR_STATEMENT:
-        return replace(fields, due_dates=[])  # those of the invoices on it: the statement itself has none
+        fields = replace(fields, due_dates=[])  # those of the invoices on it: the statement itself has none
     if fields.payable is None:
         return fields
-    if document_type in ASKS_TO_BE_PAID:
+    if document_type in _ONE_FIGURE:
         return replace(fields, payable_in_file=True)
     return replace(fields, payable=None)
 
@@ -756,7 +758,7 @@ def _classify(
     if not known and not own_file and mail_words.asks_when_paid(subject, own_words(body)):
         from controller_inbox.payment_questions import names_one_we_have
 
-        known = names_one_we_have(store, me, own_words(body))
+        known = names_one_we_have(store, settings, me, own_words(body))
     duplicate = bool(fields.primary_invoice and _repeats(store, me, holders if copies is None else copies, conversation or set(), own_file=own_file, fraud=fraud))
     classified = classify_email(
         subject=subject,

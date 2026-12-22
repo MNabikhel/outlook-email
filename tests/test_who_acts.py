@@ -202,6 +202,29 @@ def test_close_work_that_comes_early_in_a_month_belongs_to_the_month_before(toda
     assert _close_due(today) == day
 
 
+def test_a_credit_invoice_is_a_credit(drop, bills):  # noqa: F811
+    email = drop("Credit issued", "A credit has been issued to your account. Please find a copy attached.",
+                 files=[file("CR160.pdf", "SUNBELT RENTALS", "CREDIT INVOICE", "Credit No. 160228841-C1", "Credit amount -$310.00")])
+    assert email.category == DocumentType.CREDIT_MEMO and email.id not in bills()
+
+
+def test_delivery_tickets_are_no_bill(drop, bills):  # noqa: F811
+    email = drop("delivery tickets", "Tickets for Tuesday's pour, for when their invoice comes.", sender=COLLEAGUE,
+                 files=[file("tickets.pdf", "DELIVERY TICKET 44120", "Texas Ready Mix", "32 CY", "Mill St")])
+    assert email.category == DocumentType.PACKING_SLIP and tasks(email) == [] and email.id not in bills()
+
+
+def test_an_invoice_that_lists_its_delivery_tickets_is_a_bill(drop, bills):  # noqa: F811
+    email = drop("Invoice 9120", "Attached.", files=[file("9120.pdf", "TEXAS READY MIX", "INVOICE 9120", "Delivery ticket 44120  32 CY", "Total due $5,280.00")])
+    assert email.category == DocumentType.AP_INVOICE and email.id in bills()
+
+
+def test_an_order_to_withhold_wages_is_important(drop):  # noqa: F811
+    email = drop("Income withholding order - employee L. Herrera", "Please see the attached order to withhold income for child support. You must begin withholding no later than the first pay period after 14 days.",
+                 sender="Office of the Attorney General <csd-employers@oag.texas.gov>", files=[file("IWO.pdf", "INCOME WITHHOLDING FOR SUPPORT", "Withhold $412.00 per month")])
+    assert email.folder == "important" and len(tasks(email)) == 1 and "withholding" in tasks(email)[0]
+
+
 # How fast ------------------------------------------------------------------------------------------------------------------------
 
 

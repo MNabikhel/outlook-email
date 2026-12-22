@@ -432,6 +432,7 @@ a.rail-chip:hover { background: var(--surface-3); text-decoration: none; }
 .tag-new_task, .tag-decide, .tag-back, .tag-waiting { background: var(--accent-soft); color: var(--accent); }
 .tag-ok, .tag-coding-confirmed { background: var(--ok-soft); color: var(--ok); }
 .tag-coding-suggested { background: var(--accent-soft); color: var(--accent); }
+.tag-coding-waiting { background: var(--surface-3); color: var(--text-2); }
 .tag-coding-unmatched { background: var(--warn-soft); color: var(--warn); }
 /* Held for fraud, said where an email's importance is (lists.js): in the red of the held edge beside it. */
 .tag-prio-critical, .tag-held { background: var(--danger-soft); color: var(--danger); }
@@ -1187,6 +1188,7 @@ a.kpi:hover { border-color: var(--border-strong); text-decoration: none; }
 .plain-list li:first-child { border-top: 0; padding-top: 0; }
 .not-read li { overflow-wrap: anywhere; }
 .day-h { margin: 12px 0 4px; font-size: calc(13px * var(--size)); font-weight: 650; color: var(--text-2); }
+.card > .rd-h:not(:first-child) { margin-top: 16px; }
 .rd-h + .day-h { margin-top: 0; }
 .plain-list small { color: var(--muted); font-size: calc(12.5px * var(--size)); }
 .plain-list .tag { align-self: flex-start; }
@@ -1926,7 +1928,8 @@ dialog.update-ask progress { width: 100%; }
 .list-brief .bill-weeks { grid-template-columns: repeat(auto-fit, minmax(138px, 1fr)); margin: 0; }
 .list-brief .bill-week { padding: 8px 10px; }
 .bills-total { margin: 0; font-size: calc(16px * var(--size)); font-weight: 650; }
-.list-brief > p.small { margin: 0; }
+.list-brief > :is(p.small, h2.card-h) { margin: 0; }
+.list-brief > h2.card-h { font-size: calc(16px * var(--size)); }
 .taken-off summary, .retainage summary { cursor: pointer; font-weight: 600; }
 .taken-off .plain-list, .retainage .plain-list { margin-top: 8px; }
 .taken-off .plain-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 1px 10px; }

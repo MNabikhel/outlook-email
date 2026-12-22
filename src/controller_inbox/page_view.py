@@ -371,6 +371,7 @@ def with_model(found: list[dict], model_text: str, sure: dict | None = None) -> 
     lines, cells = _model_lines(model_text)
     # By size only: a phone number's "(509)" reads as a negative figure where its closing bracket touches the digits.
     known = {abs(value) for value in vision.figures("\n".join(lines))}
+    known_days = vision.dates("\n".join(lines))
     line_figures = [{abs(value) for value in vision.figures(line)} for line in lines]
     out = []
     for region, row in zip(found, _rows(found)):
@@ -388,6 +389,9 @@ def with_model(found: list[dict], model_text: str, sure: dict | None = None) -> 
         else:
             text, likeness = _best(region["text"], cells + lines, NEAR)
             agrees = True if likeness >= AGREE else None
+        if agrees is not False and any(day not in known_days for day in vision.dates(region["text"])):
+            # A line alike in all but its date is not the same reading.
+            agrees = False if text and vision.dates(text) else None
         chance = _sure_of(text, figures, agrees, sure_figures, sure_cells) if sure else None
         out.append({**region, "model": {"text": text, "agrees": agrees, "sure": chance}})
     return out

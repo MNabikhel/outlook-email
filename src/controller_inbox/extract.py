@@ -560,7 +560,10 @@ def is_ledger_account(match: re.Match[str]) -> bool:
     """Whether the number a pattern found after "account" is one of the books, not of a bank: named so just before
     ("GL account 615020", "code to account 615020") or written as an account with its sub-account ("6150-20"), in a
     sentence that says nothing of a bank."""
-    text, start, end = match.string, match.start(), match.end()
+    # 1,000 characters either side at most: a text with no full stop would be gone through whole for every number in it.
+    text = match.string[max(0, match.start() - 1_000) : match.end() + 1_000]
+    start = min(match.start(), 1_000)
+    end = start + match.end() - match.start()
     begins = max(text.rfind(mark, 0, start) for mark in ("\n", ". ", "! ", "? "))
     stops = [at for mark in ("\n", ". ", "! ", "? ") if (at := text.find(mark, end)) >= 0]
     if _BANK_WORD.search(text[begins + 1 : min(stops, default=len(text))]):
@@ -1342,6 +1345,28 @@ def _figure(match: re.Match[str]) -> float | None:
     return parse_amount(f"{raw} {after.group(1)}" if after and raw[0].isdigit() else raw)
 
 
+# What a payment advice says went to the bank, after retainage, discounts and backcharges are off.
+_REMITTANCE = re.compile(r"(?i)\b(?:remittance|payment)\s+(?:advice|notice|detail|summary)|\bpayment\s+remittance\b")
+_SENT_RE = re.compile(
+    r"(?i)\b(?P<label>(?:total\s+)?net\s+(?:amount\s+)?(?:paid|payment)|(?:total\s+)?(?:ach|check|cheque|eft|wire|deposit)\s+(?:amount|total)|(?:total\s+)?(?:payment\s+amount|amount\s+paid)|total\s+paid|"
+    r"(?:check|cheque|ach|eft|wire)\s+(?:(?:no\.?|number|#)\s*)?[\w-]{0,20}\s*(?:for|of|in\s+the\s+amount\s+of))\s*[:|-]?\s*" + _MARK + r"?\s*(?P<amount>\d[\d,]{0,15}\.\d{2})(?!\d)"
+)
+
+
+def _sent(text: str) -> float | None:
+    """The amount a payment advice says was paid ("Net paid", "ACH amount", "Check no. 4471 for"); None for another
+    text, or when it names two such amounts and no total."""
+    if not _REMITTANCE.search(text[:400]):
+        return None
+    found = [(m.group("label").lower(), parse_amount(m.group("amount"))) for m in _SENT_RE.finditer(text)]
+    amounts = {amount for _label, amount in found if amount}
+    totals = {amount for label, amount in found if amount and "total" in label}
+    for some in (amounts, totals):
+        if len(some) == 1:
+            return some.pop()
+    return None
+
+
 def _owed(text: str, figures: list[tuple[int, float]]) -> tuple[float | None, list[float]]:
     """What the text says is to be paid, and the figures it names as something else. ``figures`` is every amount read,
     with where it starts.
@@ -1353,6 +1378,8 @@ def _owed(text: str, figures: list[tuple[int, float]]) -> tuple[float | None, li
     named = {m.end() for pattern in (_NOT_OWED_RE, _LIMIT_RE) for m in pattern.finditer(text)}
     other = {amount for at, amount in figures if at in named}
     not_owed = [amount for amount in _unique(amount for _at, amount in figures) if amount in other and all(at in named for at, value in figures if value == amount)]
+    if (sent := _sent(text)) is not None:
+        return sent, not_owed
     found: list[tuple[str, float]] = []
     least: list[tuple[str, float]] = []  # an instalment's "Minimum amount due", when nothing else says what is owed
     columns: dict[str, set[float]] = {}
