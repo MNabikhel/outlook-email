@@ -572,3 +572,60 @@ def test_a_corrected_invoice_without_a_due_date_keeps_the_earlier_one(store: Sto
     _mail(store, settings, "second", corrected, subject="Corrected invoice RC-2201", days=10)
     found = {bill["id"]: bill for group in bills.board(store, settings, TODAY)["groups"] for bill in group["bills"]}
     assert found["second"]["due"] == "2027-01-08" and "which this one corrects" in found["second"]["due_note"], found["second"]
+
+
+def _cancelled(store, settings, words: str, *, sender: str = VENDOR, days: float = 3, name: str = "void", subject: str = "Your account"):
+    _earlier(store, settings)
+    _mail(store, settings, name, subject=subject, body=words, sender=sender, days=days)
+    _sent(store, settings)
+    return next(row for row in _check(store, settings)["rows"] if row["number"] == "RC-2207")
+
+
+@pytest.mark.parametrize("words", [
+    "Please disregard invoice RC-2207, it was issued in error.",
+    "Please disregard invoice RC-2207.",
+    "Hi,\n\nInvoice RC-2207 has been cancelled. Sorry for the trouble.",
+    "We have voided invoice #RC-2207 on our side.",
+    "Kindly ignore our invoice RC-2207 - it was raised twice.",
+    "Invoice RC-2207 is void.",
+])
+def test_an_invoice_the_vendor_cancelled_is_not_asked_for(store: Store, settings, words):
+    row = _cancelled(store, settings, words)
+    assert row["state"] == "look" and row["email_id"] == "void" and "cancelled" in row["text"] and row["can_have"], row
+    assert "RC-2207" not in statements.ask(store, settings, store.get_email("stmt"), TODAY)["text"]
+
+
+@pytest.mark.parametrize("words", [
+    "If you already paid, please disregard invoice RC-2207.",
+    "Please disregard invoice RC-2207 if it has been paid.",
+    "Invoice RC-2207 will be cancelled unless we hear from you.",
+    "Invoice RC-2207 has not been cancelled and is still due.",
+    "Please disregard our reminder about invoice RC-2207.",
+    "Please disregard the late fee on invoice RC-2207.",
+    "Has invoice RC-2207 been voided?",
+    "The check for invoice RC-2207 was voided.",
+    "Your payment on invoice RC-2207 was cancelled.",
+    "Please cancel invoice RC-2207's old due date.",
+    "Please disregard invoice RC-22071, it was issued in error.",
+    "Please disregard invoice RC-2201. Invoice RC-2207 is still open.",
+    "Thanks.\n\nOn Mon, Dec 1, 2026 Sam wrote:\n> Please disregard invoice RC-2207.",
+])
+def test_what_is_no_cancellation_still_asks_for_it(store: Store, settings, words):
+    assert _cancelled(store, settings, words)["state"] in ("missing", "named")
+
+
+def test_only_the_vendors_own_word_cancels_it_and_a_later_one_takes_it_back(store: Store, settings):
+    assert _cancelled(store, settings, "Please disregard invoice RC-2207.", sender="ann@othervendor.example")["state"] == "missing"
+    _mail(store, settings, "void2", subject="Your account", body="Please disregard invoice RC-2207.", days=4)
+    _mail(store, settings, "after", subject="Your account", body="Invoice RC-2207 is past due.", days=2)
+    assert next(row for row in _check(store, settings)["rows"] if row["number"] == "RC-2207")["state"] == "named"
+
+
+def test_a_bill_the_vendor_cancelled_stays_on_the_list_and_says_so(store: Store, settings):
+    _mail(store, settings, "first", _invoice("RC-2207", "22,950.00"), days=9)
+    _mail(store, settings, "void", subject="Your account", body="Please disregard invoice RC-2207, it was issued in error.", days=3)
+    (bill,) = [bill for group in bills.board(store, settings, TODAY)["groups"] for bill in group["bills"] if bill["id"] == "first"]
+    assert bill["counted"] and "cancelled" in bill["note"], bill
+    _sent(store, settings)
+    row = next(row for row in _check(store, settings)["rows"] if row["number"] == "RC-2207")
+    assert row["state"] == "look" and row["email_id"] == "void", row
