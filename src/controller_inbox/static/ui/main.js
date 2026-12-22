@@ -2894,9 +2894,28 @@ document.addEventListener("keydown", (event) => {
   }
 });
 
+/* One top heading for a screen reader. Beside a list, the list's title is it, and what is in the reading pane (a
+   page's lead, an email's subject, and the headings under it) is told one level down. Where the list is out of sight
+   (a page of its own, a narrow window) the reading pane's own stands. The headings look the same either way. */
+function levelHeadings() {
+  const under = listPane.getClientRects().length > 0 && Boolean($("h1", listPane));
+  for (const heading of reader.querySelectorAll("h1, h2, h3, h4, h5")) {
+    if (under) heading.setAttribute("aria-level", String(Number(heading.tagName[1]) + 1));
+    else heading.removeAttribute("aria-level");
+  }
+}
+
+function followHeadings() {
+  const watch = new MutationObserver(levelHeadings);
+  for (const pane of [listPane, reader]) watch.observe(pane, { childList: true, subtree: true });
+  watch.observe(ws, { attributes: true, attributeFilter: ["class"] });
+  window.addEventListener("resize", levelHeadings);
+}
+
 /* ---------- Start ---------- */
 
 async function boot() {
+  followHeadings();
   buildRail();
   themeButton();
   replace($(".palette-icon"), icon("search", 15));

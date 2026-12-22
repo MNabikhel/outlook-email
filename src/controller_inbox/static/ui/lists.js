@@ -486,7 +486,7 @@ export function rowEl(item, spec, { selected, open, onDone, onNotBill }) {
         // Tab stops at the chosen row's buttons only (e does the same), not at every row's on its way to the email.
         tabindex: selected ? "0" : "-1",
         title: act === onDone ? `${label} (e)` : label,
-        "aria-label": [label, d.title || (item.kind === "bill" && (d.pay_app || d.invoice)) || d.subject, d.sender || d.vendor].filter(Boolean).join(", "),
+        "aria-label": [label, d.title || (item.kind === "bill" && (d.pay_app || d.invoice)) || d.subject, d.sender || d.vendor, d.which].filter(Boolean).join(", "),
         onclick: (event) => {
           event.preventDefault();
           event.stopPropagation();

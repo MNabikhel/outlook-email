@@ -95,7 +95,11 @@ def test_today_isnt_loaded_again_under_what_is_being_typed(desk, page, using):
         page.wait_for_timeout(AFTER_POLL)
         assert field.input_value() == "Friday files from this vendor are"
         assert page.locator("#drawer").is_visible() == (using == "preview")
+    if using == "preview":
+        page.keyboard.press("Escape")  # out of the field: the preview stays
+        assert page.locator("#drawer").is_visible() and field.input_value() == "Friday files from this vendor are"
     page.keyboard.press("Escape")
+    assert not page.locator("#drawer").is_visible()
     page.click(".job.done a")
     page.wait_for_selector(".job.done:has-text('Read 2 new files')")
 

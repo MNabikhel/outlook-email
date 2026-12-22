@@ -1728,7 +1728,8 @@
   }
 
   async function deleteChat(id) {
-    if (!window.confirm("Delete this conversation and the files added to it?")) return;
+    const ask = shared().confirmAfterKeys || ((question) => window.confirm(question));
+    if (!(await ask("Delete this conversation and the files added to it?"))) return;
     const response = await fetch(`/chats/${encodeURIComponent(id)}/delete`, { method: "POST", headers: JSON_HEADERS }).catch(() => null);
     if (!response || !response.ok) return toast("That conversation couldn't be deleted.");
     if (live && live.id === id) stopAnswer();
@@ -2192,6 +2193,15 @@
         return;
       }
       const inChat = !chatWindow && chat?.contains(event.target);
+      // In a field of the preview (a reply draft, what it should say, why the category was wrong), Esc leaves the field,
+      // not the preview, as in /app. The keys stay with what the field is part of, so the next Esc closes.
+      if (!inChat && drawer?.contains(event.target) && shared().isTyping(event.target, { text: true })) {
+        event.preventDefault();
+        const around = event.target.closest(".draft-box, form") || $(".drawer-close", drawer);
+        if (!around.matches("button")) around.tabIndex = -1;
+        around.focus({ preventScroll: true });
+        return;
+      }
       if (closeHistory() || (inChat && closeChat()) || closePreview() || (!chatWindow && closeChat())) event.preventDefault();
       return;
     }
