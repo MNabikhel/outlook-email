@@ -808,7 +808,7 @@ def pick_sources(
 _OWED_TO_US = re.compile(
     r"\b(?:who|which\s+customers?|how\s+much\s+do(?:es)?\s+(?:our\s+)?(?:customers?|clients?|people|everyone))\s+(?:still\s+)?owes?\s+(?:us|me)\b(?!\s+(?:an?|the|some|his|her|their)\b)(?:\s+(?:any\s+)?money)?(?:\s+in\s+total)?|"
     r"\b(?:who|which\s+customers?)\s+(?:still\s+)?ha(?:s|ve)(?:n['’]?t|\s+not)\s+paid\s+(?:us|me)\b|"
-    r"\b(?:total|open|outstanding|our)\s+(?:A/?R\b|(?-i:ar)(?=\W*$)|(?:accounts\s+)?receivables?\b)(?!\s+aging)|"
+    r"\bA/?R\s+total\b|\b(?:total|open|outstanding|our)\s+(?:A/?R\b|(?-i:ar)(?=\W*$)|(?:accounts\s+)?receivables?\b)(?!\s+aging)|"
     r"\b(?:who|which\s+customers?|how\s+much)\s+(?:is|are|'s)\s+(?:over|past|beyond)\s+(?:30|60|90|120)(?:\s+days?)?\b", re.I)
 
 # How a kind of mail stands ("the unpaid invoices", "invoices received this month"), not which mail it is.
@@ -1622,6 +1622,7 @@ def _with_due(question: str) -> str:
     Friday?" as what is to be paid by then."""
     question = asked.missed(asked.spelled_out(question))
     question = re.sub(r"\bcan\s+wait\s+(?=(?:until|till?|before)\b)", "is not due ", question, flags=re.I)
+    question = re.sub(r"\bcan(?:['’]?t|\s*not)\s+wait\s+(?:until|till?|before)\b", "is due before", question, flags=re.I)
     question = _PAYING_OUT.sub("how much do we have to pay", question)
     question = _CASH_NEEDED.sub("how much do we have to pay by", question)
     if not (bill_order(question)[0] or re.search(r"\b(?:do|will)\s+we\s+(?:still\s+)?(?:owe|have\s+to\s+pay|need\s+to\s+pay)\b", question, re.I)) or asked.names_due(question):
@@ -2208,6 +2209,8 @@ def offline_answer(
         return bills_asked.answer(note, stands, numbers)
     if owed is not None:
         return bills_asked.owed_answer(note, owed, numbers)
+    if beside == bills_asked.NO_BANK_DETAILS and (follows or (current is not None and not found)):
+        note = f"{note} {beside}"  # over the last answer's emails, or the open one
     calendar = next((email for email in sources if email.source == "calendar"), None)
     if calendar is not None:
         return f"{note} " + _meetings_for(question, calendar.body_text, today, f" [{numbers[calendar.id]}]", getattr(calendar, "read", (None, None)))
@@ -2521,7 +2524,7 @@ def _sheet_figures(email: EmailRecord, question: str) -> list[str]:
         if not att.filename.lower().endswith(DATA_FILE_EXTENSIONS) or not re.search(r"\bage?ing\b", name, re.I):
             continue
         # "Total receivables" is not what the AP aging adds up to, nor the other way round.
-        if any(asks.search(question) and other.search(name) for asks, other in ((_RECEIVED, _OWED_OUT), (_OWED_OUT, _RECEIVED))):
+        if owed_to_us and _OWED_OUT.search(name) or any(asks.search(question) and other.search(name) for asks, other in ((_RECEIVED, _OWED_OUT), (_OWED_OUT, _RECEIVED))):
             continue
         rows = table_lookup.answer(text, question)
         if rows is None and owed_to_us and not re.search(r"\d", question):  # "who owes us money?": each one, and the total
@@ -2529,6 +2532,19 @@ def _sheet_figures(email: EmailRecord, question: str) -> list[str]:
         if rows is not None:
             lines += [f"  - {_from_table(att.filename, rows)}", *(f"    {line}" for line in table_lookup.render(rows).splitlines()[1:])]
     return lines
+
+
+def _aging_left_out(question: str, answer: str, emails: list[EmailRecord]) -> str:
+    """The receivables aging's own figures, for a model's answer to "who is over 90 days?" that has none of them; or ""."""
+    if not _OWED_TO_US.search(question):
+        return ""
+    for email in emails:
+        if attachments_locked(email) or not (lines := _sheet_figures(email, question)):
+            continue
+        figures = set(re.findall(r"(?<![\w,.])\d{1,3}(?:,\d{3})+|(?<![\w,.])\d{3,}", " ".join(lines[1:])))
+        if figures and not any(re.search(rf"(?<![\d,.]){figure}(?!\d|,\d)", answer) for figure in figures):
+            return "\n\n" + "\n".join(line.removeprefix("  ").removeprefix("- ") for line in lines)
+    return ""
 
 
 def _from_table(name: str, found: table_lookup.Answer) -> str:
@@ -2743,6 +2759,21 @@ def _sum_left_out(question: str, answer: str, listed: Listed | None, owed: bills
     return f"\n\nCloseDesk's own sum, from Bills to pay: {each}." + late
 
 
+_SAYS_NONE = re.compile(r"\W*(?:(?:there\s+(?:are|is)|you\s+(?:have|owe)|we\s+(?:have|owe))\s+)?(?:no|none|nothing)\b", re.I)
+
+
+def _none_said(answer: str, listed: Listed | None, sources: list[EmailRecord], numbers: dict) -> str:
+    """The bills Bills to pay has for a question, when a model's answer starts by saying there are none and names none of
+    them; or ""."""
+    from controller_inbox import bills
+
+    if listed is None or not _SAYS_NONE.match(answer) or not (rows := [bill for bill in listed.bills or [] if bills.is_owed(bill)]):
+        return ""
+    if any(str(row[key]).casefold().split()[0] in answer.casefold() for row in rows for key in ("vendor", "invoice", "amount_label") if row[key]):
+        return ""
+    return "\n\n" + _listed_answer("CloseDesk's own list, from Bills to pay:", listed, sources, numbers, for_model=True)
+
+
 _A_NUMBER = re.compile(r"(?<![\w-])[A-Za-z]{1,6}\d{3,}(?![\w-])")
 
 
@@ -2803,6 +2834,8 @@ def answer_stream(
     opened = store.get_email(email_id) if email_id else None
 
     def whole(text: str) -> str:
+        if opened is not None and uploads is None and bills_asked.of_open_aging(opened, text):
+            return f"{text.rstrip(' ?.!')} on this aging?"
         # "summit balance", "pay run for Friday": not what the open email, or a file added to the chat, answers itself.
         if day is None or uploads is not None or (opened is not None and (on_screen_question(text) or _points_here(opened, text) or answered_here(opened, text) or bills_asked.in_open_table(opened, text))):
             return text
@@ -2927,7 +2960,8 @@ def answer_stream(
         yield {"type": "delta", "text": held_answer(store, held_open)}
         yield {"type": "done"}
         return
-    if held_open is None and uploads is None and (pretended := bills_asked.held_from(store, question)) is not None:
+    if held_open is None and uploads is None and (pretended := bills_asked.held_from(
+            store, question, follows or [email for email in sources if email.id == email_id])) is not None:
         # "What is Pinnacle's new account number?", "is their email real?", with an email from them held.
         yield {"type": "sources", "sources": source_cards([pretended], settings), "mode": "lookup", "warning": FRAUD_WARNING}
         yield {"type": "delta", "text": f"**Don't use bank details or a phone number from {_who(pretended)}'s email.** Call them on a number you already have before you pay or change anything.\n\n{held_answer(store, pretended)}"}
@@ -3184,6 +3218,15 @@ def answer_stream(
                 # Asked how much, a small model adds up wrong or gives one bill's amount: the page's own sum is added.
                 state["text"] += own_sum
                 yield {"type": "delta", "text": own_sum}
+            elif none := _none_said(state["text"], searched.get("listed"), shown, numbers):
+                state["text"] += none
+                yield {"type": "delta", "text": none}
+            if owes_us := _aging_left_out(question, state["text"], [email for email in sources if email.id in found]):
+                state["text"] += owes_us
+                yield {"type": "delta", "text": owes_us}
+            if against := bills_asked.against_paying(question, state["text"], stands, standing):
+                state["text"] += against
+                yield {"type": "delta", "text": against}
             yield from _checked(ws, state["text"], history=history, today=today, focus=state.get("focus"))
             if beside_said and (beside_said == bills_asked.NO_BANK_DETAILS or not re.search(r"\b(?:Bills to pay|accounting system)\b", state["text"], re.I)):
                 yield {"type": "delta", "text": f"\n\n{beside_said}"}

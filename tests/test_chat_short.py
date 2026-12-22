@@ -3,6 +3,8 @@ CloseDesk can't know, said in one line; and bank details asked of a vendor whose
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from controller_inbox import assistant, bills_asked
@@ -198,3 +200,152 @@ def test_a_model_that_is_right_gets_nothing_added(talk, model):  # noqa: F811
 def test_what_is_held_is_never_nothing_found(talk, question):  # noqa: F811
     said = talk(question)
     assert "HS" in talk.ids and "1 email held as possible payment fraud is not among these" in said, said
+
+
+# Found by trying to break the above ---------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("question", ["what's their new account number?", "is it real?", "their bank details?", "what is their phone number?"])
+@pytest.mark.parametrize("before, opened", [("pinnacle balance", ""), ("", "PR")])
+def test_asked_on_from_a_bill_of_theirs_a_held_vendors_account_is_still_not_given(talk, model, question, before, opened):  # noqa: F811
+    model.says = "It is 88812345 [1]."
+    if before:
+        talk(before)
+    said = talk(question, opened)
+    assert said.startswith("**Don't use bank details or a phone number from Pinnacle Roofing's email.**") and "88812345" not in said
+
+
+@pytest.mark.parametrize("question", [
+    "pinnacle routing #", "is the pinnacle email legit or spam", "what is pinnacles IBAN", "pinnacle's swift code", "Pinnacle ACH", "did pinnacle really change banks",
+    "pinnacle roofing changed their bank, is that true?", "I got an email from Pinnacle about bank details, should I use it?", "what does the Pinnacle bank change email say",
+])
+def test_a_held_vendors_account_however_it_is_asked_for(talk, question):  # noqa: F811
+    assert talk(question).startswith("**Don't use bank details or a phone number from Pinnacle Roofing's email.**")
+
+
+@pytest.mark.parametrize("question", ["when is my call with Pinnacle?", "what was said in the call with Pinnacle", "what was Pinnacle's last bill", "what is the Pinnacle account code?", "how much is Pinnacle Roofing's invoice"])
+def test_a_question_that_asks_for_no_account_is_answered_itself(talk, question):  # noqa: F811
+    assert "Don't use bank details or a phone number from" not in talk(question)
+
+
+@pytest.mark.parametrize("before, question", [("lakeside balance", "their bank details?"), ("", "what is Harbor Steel's account number"), ("", "what is lakeside's account number")])
+def test_an_account_number_is_never_said_to_be_one_to_use(talk, before, question):  # noqa: F811
+    if before:
+        talk(before)
+    assert "Take bank details from your own records" in talk(question)
+
+
+@pytest.mark.parametrize("question, says", [
+    ("is it safe to pay pinnacle", "Call Pinnacle Roofing on a number you already have before paying"), ("is PR-880 safe to pay", "Call Pinnacle Roofing on a number you already have before paying"),
+    ("should i pay harbor", "On hold: Mike Reyes"),
+])
+def test_a_model_that_says_pay_it_is_told_what_stands_against_it(talk, model, question, says):  # noqa: F811
+    model.says = "Yes, pay it now [1]."
+    assert says in talk(question)
+
+
+def test_a_model_that_says_what_stands_against_paying_gets_nothing_added(talk, model):  # noqa: F811
+    model.says = "Not yet: it is on hold [1]."
+    assert talk("should i pay harbor") == model.says
+    model.says = "Yes, pay both [1]."
+    assert talk("can I pay summit") == model.says
+
+
+@pytest.mark.parametrize("question", ["bills over 10k and under 50k", "bills over $10,000 and under $50,000", "which bills are under 50k and over 10k"])
+def test_two_limits_are_both_kept(talk, question):  # noqa: F811
+    talk(question)
+    assert sorted(talk.ids) == ["APP4", "HS", "PR", "TC"]
+
+
+@pytest.mark.parametrize("question, said", [
+    ("2nd biggest bill", "2 largest"), ("3rd biggest vendor", "the 3 largest of 6"), ("the 2nd largest summit bill", "$48,700.00"),
+])
+def test_the_2nd_biggest_is_no_day_of_the_month(talk, question, said):  # noqa: F811
+    answer = talk(question)
+    assert said in answer and "January 2" not in answer and "January 3" not in answer
+
+
+@pytest.mark.parametrize("question, own", [
+    ("bills due the week after next", ["PR"]), ("bills for next week and the week after", ["LT", "PR"]), ("which bills are due the week after Christmas", ["LT"]),
+])
+def test_the_week_after_is_not_this_week(talk, question, own):  # noqa: F811
+    talk(question)
+    assert sorted(talk.ids) == own
+
+
+def test_the_week_after_next_weeks(talk):  # noqa: F811
+    talk("which bills are due next week?")
+    talk("and the week after?")
+    assert talk.ids == ["PR"]
+
+
+@pytest.mark.parametrize("question", ["who hasn't paid us", "who owes us money", "total AR", "AR total"])
+def test_what_customers_owe_is_never_the_payables_figure(filled, question):  # noqa: F811
+    """An AP aging's figures under a question about who owes us."""
+    from controller_inbox.assistant import _sheet_figures
+    email = filled[1].get_email("AGING")
+    assert _sheet_figures(email, question), "the receivables aging says it"
+    payables = replace(email, subject="AP aging as of December 20", attachments=[replace(email.attachments[0], filename="AP aging.xlsx")])
+    assert not _sheet_figures(payables, question)
+
+
+@pytest.mark.parametrize("question", ["who is the biggest?", "who is the biggest customer"])
+def test_the_biggest_of_no_one_said_is_not_the_vendors(filled, question):  # noqa: F811
+    assert bills_asked.in_full(filled[1], filled[0], question, TODAY) == question
+
+
+def test_who_sent_no_lien_waiver_shows_the_mail_there_is(talk):  # noqa: F811
+    said = talk("who hasn't sent a W-9")
+    assert "can't tell what hasn't come" in said and "what bills came in" not in said and "W9" in talk.ids
+
+
+def test_what_cannot_wait(talk):  # noqa: F811
+    talk("which bills can't wait until january")
+    assert "PR" not in talk.ids and "GR" in talk.ids
+
+
+def test_how_much_is_overdue_over_an_amount(talk):  # noqa: F811
+    assert "$70,900.00" in talk("how much is overdue over 10000")
+
+
+@pytest.mark.parametrize("question", ["over 60 days", "who is over 60 days?"])
+def test_over_60_days_with_the_receivables_aging_open_is_of_the_aging(talk, question):  # noqa: F811
+    said = talk(question, "AGING")
+    assert "due in the next 60 days" not in said and "No bill is" not in said and "AR aging Nov 2026.xlsx" in said
+
+
+@pytest.mark.parametrize("question, lie, figure", [("total receivables", "They are $117,090.00 [1].", "56,930"), ("who is over 90 days", "Orchard Retail, with 6,205 [1].", "980")])
+def test_a_model_that_is_wrong_about_what_customers_owe_gets_the_agings_figures(talk, model, question, lie, figure):  # noqa: F811
+    model.says = lie
+    said = talk(question)
+    assert said.startswith(lie) and figure in said and "AR aging Nov 2026.xlsx" in said
+    model.says = f"It is {figure} [1]."
+    assert "From the table" not in talk(question)
+
+
+@pytest.mark.parametrize("question, lie, own", [
+    ("Summit and Metro Waste by January 31", "Nothing is due [1].", "$48,700.00"), ("which bills are overdue?", "None of them are late.", "TC-20418"), ("bills over 10k", "There are no bills over $10,000.", "PR-880"),
+])
+def test_a_model_that_says_there_are_none_gets_the_bills_there_are(talk, model, question, lie, own):  # noqa: F811
+    model.says = lie
+    said = talk(question)
+    assert said.startswith(lie) and "CloseDesk's own list" in said and own in said
+
+
+def test_a_model_that_says_none_and_is_right_gets_nothing_added(talk, model):  # noqa: F811
+    model.says = "No bill is more than 60 days overdue."
+    assert talk("bills over 60 days") == model.says
+    model.says = "No bill is late but Summit's pay app 3, $52,500.00, Tri-County's and Metro Waste's [1]."
+    assert "own list" not in talk("which bills are overdue?")
+
+
+@pytest.mark.parametrize("question", ["pay app 3 balance to finish", "metro waste amount paid", "summit total completed to date"])
+def test_a_line_of_the_pay_app_or_what_was_paid_is_not_what_is_owed(filled, talk, question):  # noqa: F811
+    assert bills_asked.in_full(filled[1], filled[0], question, TODAY) == question
+    assert "You owe" not in talk(question)
+
+
+def test_the_smallest_first_is_not_called_the_largest(talk):  # noqa: F811
+    talk("how much do we owe")
+    said = talk("and the smallest?")
+    assert said.index("Metro Waste") < said.index("Summit Electrical") and "smallest first" in said and "largest first" not in said

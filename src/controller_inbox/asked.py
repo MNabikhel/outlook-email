@@ -49,6 +49,7 @@ _SHORT = {short: word for word, shorts in _SHORTHAND.items() for short in shorts
 _SHORT_WORD = re.compile(rf"(?<![\w.#/-])(?:{'|'.join(sorted(_SHORT, key=len, reverse=True))})(?![\w#/-]|\.\w)", re.I)
 _WK = re.compile(r"\b(this|next|last)(\s+)wk\b", re.I)
 _BEFORE_DAY = re.compile(r"\bb4(?=\s+(?:the\s+)?(?:next|this|end|tomorrow|today|noon|\d|(?:mon|tue|wed|thu|fri|sat|sun|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|christmas|xmas|new\s+year)))")
+_NTH_MOST = re.compile(r"\b(?:2nd|3rd)(?=\s+(?:most\s+expensive|biggest|largest|highest|smallest|lowest|cheapest)\b)", re.I)  # no day of the month
 # A holiday where a question names a day by it: "due after new years", not "the Christmas party".
 _HOLIDAYS = tuple(
     (re.compile(rf"\b(on|by|before|after|until|till|due|since|over)(\s+)(?:{name})(?=\W*(?:$|(?:and|or|to|in|at|from)\b))", re.I), rf"\1\2{day}")
@@ -65,6 +66,7 @@ def spelled_out(question: str) -> str:
     called after a holiday ("the xmas party") stay."""
     text = _SHORT_WORD.sub(lambda match: _SHORT[match.group(0).lower()], question or "")
     text = _WK.sub(r"\1\2week", _BEFORE_DAY.sub("before", text))
+    text = _NTH_MOST.sub(lambda match: {"2nd": "second", "3rd": "third"}[match.group(0).lower()], text)
     for pattern, day in _HOLIDAYS:
         text = pattern.sub(day, text)
     return text
@@ -165,6 +167,8 @@ def period(question: str, today: date) -> tuple[list[date], str] | None:
         return span(monday + timedelta(days=12), monday + timedelta(days=13), "next weekend")
     if re.search(r"\bweekend\b", lower):
         return span(monday + timedelta(days=5), monday + timedelta(days=6), "this weekend")
+    if re.search(r"\bweek after next\b", lower):
+        return span(monday + timedelta(days=14), monday + timedelta(days=20), "the week after next")
     if re.search(r"\blast week\b", lower):
         return span(monday - timedelta(days=7), monday - timedelta(days=1), "last week")
     if re.search(r"\bnext week\b", lower):
@@ -235,6 +239,7 @@ _A_PERIOD = (
     r"(?:month|quarter|year|week)[\s-]+end\b|(?:eod|cob|eow|eom|eoq|eoy|close\s+of\s+business)\b|"
     rf"(?:the\s+)?(?:next|coming|following)\s+{_COUNTED}|{_COUNTED}(?:\s+from\s+(?:now|today))?|"
     rf"the\s+week\s+of\s+{_A_DATE}|"
+    rf"the\s+week\s+after(?:\s+(?:next|that)\b|\s+{_A_DATE}|(?=\s*(?:$|[?.!,;]|(?:and|or|from|for)\b)))|"
     rf"(?:this|the\s+next|next|the\s+coming|this\s+coming|the\s+current|current|the|last)\s+{_UNIT}\b|"
     rf"(?:(?:next|this)\s+)?{_A_MONTH}(?:\s+20\d\d\b)?|q[1-4]\b(?:\s+20\d\d\b)?)"
 )
@@ -502,6 +507,10 @@ def _days(text: str, today: date, *, past: bool, to_come: bool = False) -> tuple
             return None
         first = day - timedelta(days=day.weekday())
         return first, first + timedelta(days=6), f"in the week of {_day(first)}", False
+    if text.startswith("the week after"):  # next week's, or a date's: "the week after Christmas"
+        if (dated := re.sub(r"^the week after ?(?:next|that)?", "", text)) and (day := named_day(dated, today, deadline=True)):
+            return day + timedelta(days=1), day + timedelta(days=7), f"in the week after {_day(day)}", False
+        return sunday + timedelta(days=8), sunday + timedelta(days=14), f"in the week of {_day(sunday + timedelta(days=8))}", False
     if unit := re.fullmatch(rf"(this|next|the|last|the coming|this coming|current|the current) ({_UNIT})", text):
         which = unit.group(1) if unit.group(1) in {"next", "last"} else "this"
         step = {"last": -1, "this": 0, "next": 1}[which]
@@ -757,8 +766,9 @@ _UNDER = rf"(?:under|below|{_LESS}\s+than|beneath|<)"
 _NOT = r"(?:not|no|isn['’]?t|aren['’]?t|don['’]?t|doesn['’]?t)"
 _AT_LEAST = rf"(?:at\s+least|{_NOT}\s+{_UNDER}|(?:a\s+)?minimum\s+(?:of\s+)?|starting\s+(?:at|from)|>=|≥)"
 _AT_MOST = rf"(?:at\s+most|up\s+to|{_NOT}\s+{_OVER}|(?:a\s+)?max(?:imum)?\s+(?:of\s+)?|<=|≤)"
-_OR_MORE = r"(?:\s*\+|\s+(?:or|and)\s+(?:more|up|upwards?|over|above|higher|greater)\b|\s+plus\b)"
-_OR_LESS = r"(?:\s+(?:or|and)\s+(?:less|under|below|lower|smaller)\b)"
+# Not the "under" of "over 10k and under 50k", which goes with the next figure.
+_OR_MORE = r"(?:\s*\+|\s+(?:or|and)\s+(?:more|up|upwards?|over|above|higher|greater)\b(?!\s+(?:than\s+)?(?:[$€£]|[A-Z]{2,3}\$?\s*\d|\d))|\s+plus\b)"
+_OR_LESS = r"(?:\s+(?:or|and)\s+(?:less|under|below|lower|smaller)\b(?!\s+(?:than\s+)?(?:[$€£]|[A-Z]{2,3}\$?\s*\d|\d)))"
 _LIMITS = (
     ("between", re.compile(rf"\b(?:between|from)\s+(?P<a>{_FIGURE})\s+(?:and|to)\s+(?P<b>{_FIGURE})", re.I)),
     ("between", re.compile(rf"(?<![\w.,/-])(?P<a>{_FIGURE})\s*(?:[-–—]|\sto\s)\s*(?P<b>{_FIGURE})", re.I)),
@@ -772,7 +782,7 @@ _LIMITS = (
 # Something a sum is told of: beside one of these a bare "over 500" is an amount.
 _MONEY_WORDS = re.compile(
     r"\b(?:invoices?|bills?|payments?|amounts?|expenses?|charges?|purchases?|balances?|totals?|costs?|prices?|wires?|vendors?|statements?|receipts?|"
-    r"remittances?|orders?|POs?|refunds?|credits?|owe[ds]?|pay|spend|spent|money)\b",
+    r"remittances?|orders?|POs?|refunds?|credits?|owe[ds]?|pay|spend|spent|money|overdue|past\s+due)\b",
     re.I,
 )
 
