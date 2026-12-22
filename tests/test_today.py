@@ -239,6 +239,32 @@ def test_the_filed_ones_are_marked_done_together_but_none_with_something_left(st
     assert not loaded.is_done(done[0]) and loaded.is_done(done[1]) and stand()["undo"] == 2
     today.undo_filed(loaded, DAY)
     assert not loaded.done_ids() and stand()["undo"] == 0
+    with pytest.raises(services.Invalid):
+        today.undo_filed(loaded, DAY)
+
+
+@pytest.mark.parametrize("named", [True, False])
+def test_undo_just_after_midnight_puts_them_back_and_later_says_it_cannot(stand, loaded, settings, named):
+    ids = today.mark_filed_done(loaded, settings, DAY, stand()["came_in"]["closable"])
+    with pytest.raises(services.Invalid):
+        today.undo_filed(loaded, DAY + timedelta(days=2), ids)
+    assert stand(DAY + timedelta(days=1))["undo"] == 0, "the new day's page was drawn, with no Undo of its own"
+    assert sorted(today.undo_filed(loaded, DAY + timedelta(days=1), ids if named else None)) == sorted(ids)
+    assert not loaded.done_ids()
+
+
+def test_today_and_the_digest_count_what_needs_you_alike(stand, loaded, settings, as_of_now):
+    def both():
+        saved = build_digest(loaded, as_of=DAY, generated_at=as_of_now, tz=settings.tz)
+        assert saved["kpis"]["need_you"] == len(saved["new_mail"]["important"])
+        assert sum(saved["kpis"][key] for key in ("need_you", "worth_knowing", "filed", "dealt_with")) == saved["kpis"]["emails"]
+        return saved["headline"].split(" email")[0], stand()["came_in"]["line"].split(":")[1].split(" need")[0].strip()
+
+    assert both() == ("13 of 18", "13")
+    today.needs_me(loaded, "demo-newsletter", True, DAY)
+    assert both() == ("14 of 18", "14")
+    loaded.set_done("demo-inv-10482", True)
+    assert both() == ("13 of 18", "13")
 
 
 def test_filed_mail_that_asks_for_a_check_before_paying_is_kept_back(stand, loaded, settings):

@@ -154,15 +154,19 @@ def mark_filed_done(store: Store, settings: Settings, today: date, ids: list[str
     return marked
 
 
-def undo_filed(store: Store, today: date, ids: list[str] | None = None) -> None:
-    """Put back the filed emails marked done together today: these ``ids`` of them, or all."""
-    done = store.done_ids()
-    wanted = None if ids is None else set(ids)
-    back = [one for one in _record(store, today)["filed"] if wanted is None or one in wanted]
+def undo_filed(store: Store, today: date, ids: list[str] | None = None) -> list[str]:
+    """Put back the filed emails marked done together today: these ``ids`` of them, or all; or, from a page still open
+    since the day before, those of that day. Which were put back; ``Invalid`` when none could be."""
+    done, record = store.done_ids(), _record(store, today)
+    marked = [*record["filed"], *record["before"]] if ids is not None else record["filed"] or record["before"]
+    wanted = set(marked if ids is None else ids) & set(marked)
+    back = [one for one in dict.fromkeys(marked) if one in wanted and one in done]
     for one in back:
-        if one in done:
-            store.set_done(one, False)
-    _change(store, today, lambda record: record.update(filed=[one for one in record["filed"] if one not in back]))
+        store.set_done(one, False)
+    _change(store, today, lambda record: record.update({key: [one for one in record[key] if one not in wanted] for key in ("filed", "before")}))
+    if not back:
+        raise services.Invalid(notice="filed-gone")
+    return back
 
 
 # The day's record ------------------------------------------------------------------------------------------
@@ -170,14 +174,16 @@ def undo_filed(store: Store, today: date, ids: list[str] | None = None) -> None:
 
 def _record(store: Store, day: date, *, conn=None) -> dict[str, Any]:
     """What is kept for ``day``: ``seen``, the emails that were left at some time; ``finished``, those when the day was
-    done (None until then); ``filed``, those marked done from the filed ones. A fresh one on another day."""
+    done (None until then); ``filed``, those marked done from the filed ones; ``before``, those of the day before, for an
+    Undo pressed after midnight. A fresh one on another day."""
     try:
         kept = json.loads(store.get_state(STATE, conn=conn) or "{}")
     except ValueError:
         kept = {}
     if not isinstance(kept, dict) or kept.get("day") != day.isoformat():
-        kept = {}
-    return {"day": day.isoformat(), "seen": list(kept.get("seen") or []), "finished": kept.get("finished"), "filed": list(kept.get("filed") or [])}
+        yesterday = isinstance(kept, dict) and kept.get("day") == (day - timedelta(days=1)).isoformat()
+        kept = {"before": kept.get("filed")} if yesterday else {}
+    return {"day": day.isoformat(), "seen": list(kept.get("seen") or []), "finished": kept.get("finished"), "filed": list(kept.get("filed") or []), "before": list(kept.get("before") or [])}
 
 
 def _change(store: Store, day: date, change) -> dict[str, Any]:

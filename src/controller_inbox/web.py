@@ -670,7 +670,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     def filed_done(id: list[str] = Form([]), undo: int = Form(0)):
         """Mark done the filed emails Today showed, or put back the ones it marked today."""
         if undo:
-            today_page.undo_filed(store, board_date())
+            with service_errors(back=lambda why: _with_notice("/", "/", why)):
+                today_page.undo_filed(store, board_date())
             return RedirectResponse("/?notice=filed-back", status_code=303)
         done = today_page.mark_filed_done(store, settings, board_date(), id)
         return RedirectResponse(f"/?notice={'filed-done' if done else 'filed-none'}", status_code=303)

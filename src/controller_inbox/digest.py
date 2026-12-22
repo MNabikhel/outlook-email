@@ -157,17 +157,19 @@ def build_digest(
     ]
 
     focus = _focus(as_of, window_emails, open_actions, full, done, store.back_days(), store.asked_ids(), start=start)
-    came = _came_in(window_emails, {row["email_id"] for row in focus}, away, done, as_of) if whole else None
+    listed = {row["email_id"] for row in focus}
+    came = _came_in(window_emails, listed, away, done, as_of)
     focus = focus if whole else focus[:FOCUS_LIMIT]
     more = _more(focus, open_actions, today, store.unlooked_ids())
-    by_folder = {name: [e for e in to_do if (e.folder or "informational") == name] for name in FOLDER_LABELS}
+    # What needs you is what is on the list, as Today counts it: also filed mail you asked for, or with a task due now.
+    by_folder = {name: [e for e in to_do if ("important" if e.id in listed else e.folder or "informational") == name] for name in FOLDER_LABELS}
     newsletters = sum(1 for e in by_folder["informational"] if e.category == DocumentType.NEWSLETTER)
 
     close_day = month_end(as_of)
     kpis = {
         "emails": len(window_emails),
         "total_emails": total_emails,
-        "need_you": len(by_folder["important"]),
+        "need_you": came["need_you"],
         "dealt_with": len(window_emails) - len(to_do),
         "worth_knowing": len(by_folder["informational"]),
         "filed": len(by_folder["reference"]),
@@ -214,7 +216,7 @@ def build_digest(
         "close_items": [_email_card(e, as_of) for e in close_items],
     }
     payload["coming_up"] = coming_up(payload)
-    if came is not None:
+    if whole:
         payload["came"] = came
     if not save:
         return payload
