@@ -1,0 +1,135 @@
+"""Files the way people send them: a scan or a photo lying on its side, a Swiss or French supplier's figures and days,
+boxes of headings over their values. The number, amount and day come out right, or none does."""
+
+from __future__ import annotations
+
+import io
+from datetime import date, datetime, timezone
+
+import pytest
+from PIL import Image, ImageDraw, ImageFont
+
+from controller_inbox import invoices, ocr
+from controller_inbox.documents import pdf_text
+from controller_inbox.extract import extract_fields
+from controller_inbox.money import parse_amount
+from pdffactory import build_pdf
+from pdffactory import Text as Drawn
+
+SENT = date(2026, 9, 15)
+
+
+@pytest.mark.parametrize("said, amount", [
+    ("CHF 12'800.00", 12800.0), ("CHF 1'212'800.00", 1212800.0), ("CHF 12\u2019800.00", 12800.0), ("12'800.00 CHF", 12800.0),
+    ("12'800.00", 12800.0), ("CHF 12'800.-", 12800.0), ("CHF 12'800", 12800.0),
+])
+def test_a_swiss_figure_is_read_whole(said, amount):
+    text = f"Alpen Werkzeug AG\nInvoice\nInvoice No.: AW-5512\n\nTooling set | CHF 12'480.00\nFreight | CHF 320.00\nTotal amount due | {said}"
+    fields = extract_fields(text, as_of=SENT)
+    assert fields.primary_amount == amount
+    assert fields.currencies.get(f"{amount:.2f}") == "CHF"
+    assert float(parse_amount(said.replace(".-", ""))) == amount
+
+
+def test_feet_and_inches_are_no_thousands():
+    assert parse_amount("6'2") is None
+    assert extract_fields("Rail 12'480 lg. Total due: $95.00", as_of=SENT).amounts == [95.0]
+
+
+@pytest.mark.parametrize("text", [
+    "Ateliers Dubois SARL\nFacture n° FA-2026-118\nDate de facture : 03/09/2026\nDate d'échéance : 03/10/2026\nNet à payer 4 500,00 €",
+    "Dublin Pumps Ltd\nInvoice no: FA-2026-118\nInvoice date: 03/09/2026\nDue date: 03/10/2026\nTotal due €4,500.00",
+])
+def test_a_supplier_paid_in_euros_writes_the_day_first(text):
+    fields = extract_fields(text, as_of=SENT)
+    assert (fields.primary_invoice, fields.primary_amount, fields.primary_due) == ("FA-2026-118", 4500.0, "2026-10-03")
+    assert invoices.invoice_date(text, SENT) in (date(2026, 9, 3), None)
+
+
+def test_a_bill_in_dollars_beside_euros_keeps_the_month_first():
+    text = "Invoice no: A-1180\nInvoice date: 09/03/2026\nDue date: 10/03/2026\nTotal due $4,500.00 (about €4,100.00)"
+    assert extract_fields(text, as_of=SENT).primary_due == "2026-10-03"
+
+
+def test_a_german_invoices_block_of_labels_is_read():
+    text = "[table]\nRechnungsnummer | 2026-0815\nRechnungsnummer: Rechnungsdatum | 2026-0815: 04.09.2026\nRechnungsnummer: Fällig am | 2026-0815: 04.10.2026\n\nGesamtbetrag 2.165,80 €"
+    fields = extract_fields(text, as_of=SENT)
+    assert (fields.primary_invoice, fields.primary_amount, fields.primary_due) == ("2026-0815", 2165.8, "2026-10-04")
+
+
+def test_due_by_in_a_utility_bills_block_is_the_day():
+    text = "[table]\nPrevious balance | $1,204.18\nCurrent charges | $1,377.64\nTotal amount due | $1,377.64\nDue by | Oct 5, 2026\nIf paid after Oct 5, 2026, pay $1,398.30"
+    fields = extract_fields(text, as_of=SENT)
+    assert (fields.primary_amount, fields.primary_due) == (1377.64, "2026-10-05")
+
+
+def test_a_row_of_headings_parted_from_its_boxes_still_names_them():
+    """The headings came out as a line of notes, and their values as the first row of the table under them."""
+    text = (
+        "Summit Rentals\nInvoice No | Invoice Date | Customer PO | Terms | Due Date\n\n[table]\n00045871 | 08-SEP-26 | PO 5512 | NET 30 DAYS | 08-OCT-26\n"
+        "Description | (empty) | Qty | Rate | Amount\nScissor lift 26ft, 4 weeks | (empty) | 1 | 1,980.00 | 1,980.00"
+    )
+    fields = extract_fields(text, as_of=SENT)
+    assert (fields.primary_invoice, fields.primary_due) == ("00045871", "2026-10-08")
+
+
+def test_a_page_turned_by_a_program_that_leaves_a_rounding_error_is_read_upright():
+    """Turned a quarter by a cosine of 90 degrees that isn't quite 0 ("0.0000000000000001 1 -1 …")."""
+    plain = build_pdf([[Drawn(72, 700, "Invoice number: INV-7703"), Drawn(72, 680, "Due date: 10/05/2026"), Drawn(72, 660, "Total due: $4,575.50")]])
+    head, body = plain.split(b"stream\n", 1)
+    start = b"0.0000000000000001 1 -1 0.0000000000000001 700 0 cm\n"
+    length = int(head.rsplit(b"/Length ", 1)[1].split()[0].rstrip(b">"))
+    turned = head.replace(b"/Length %d" % length, b"/Length %d" % (length + len(start))) + b"stream\n" + start + body
+    text = pdf_text(turned)
+    assert "Invoice number: INV-7703" in text and "Total due: $4,575.50" in text, text
+
+
+def _invoice_picture() -> Image.Image:
+    sheet = Image.new("L", (1275, 1650), 255)
+    draw, font = ImageDraw.Draw(sheet), ImageFont.load_default(26)
+    for x, y, words in (
+        (90, 90, "Miller Lumber Supply Inc"), (90, 130, "400 Mill Road, Dayton, OH 45402"), (90, 240, "Invoice number: INV-7707"), (90, 290, "Due date: 10/05/2026"),
+        (90, 370, "Description"), (520, 370, "Qty"), (700, 370, "Rate"), (900, 370, "Amount"), (90, 420, "Framing lumber delivery"), (520, 420, "10"), (700, 420, "450.00"),
+        (900, 420, "4,500.00"), (90, 470, "Fuel surcharge"), (520, 470, "1"), (700, 470, "75.50"), (900, 470, "75.50"), (700, 580, "Balance due"), (900, 580, "$4,575.50"),
+    ):
+        draw.text((x, y), words, fill=0, font=font)
+    return sheet
+
+
+@pytest.mark.parametrize("turn", [90, 180, 270])
+def test_a_scan_on_its_side_or_upside_down_is_read_as_an_upright_one(turn):
+    """Fed sideways into a scanner that doesn't say so: every line was read, but its rows were columns, and the
+    amount of one line stood for the total."""
+    if ocr.engine_name() != "RapidOCR":
+        pytest.skip("RapidOCR not installed")
+    out = io.BytesIO()
+    _invoice_picture().rotate(turn, expand=True).save(out, "PNG")
+    fields = extract_fields(ocr.image_text(out.getvalue()), as_of=SENT)
+    assert (fields.primary_invoice, fields.primary_amount, fields.primary_due) == ("INV-7707", 4575.5, "2026-10-05")
+
+
+def test_a_hidden_sheets_old_invoice_is_not_the_bill(store, settings):
+    """A vendor's workbook made from last year's, whose sheet is hidden and not gone: its figure was the bill's amount."""
+    from openpyxl import Workbook
+
+    from controller_inbox import bills
+    from controller_inbox.models import RawAttachment, RawMessage
+    from controller_inbox.pipeline import process_message
+
+    wb = Workbook()
+    old = wb.create_sheet("Old invoice")
+    old.sheet_state = "hidden"
+    for sheet, number, due, total in ((wb.active, "PC-6105", "10/08/2026", 6650.0), (old, "PC-5001", "01/05/2025", 99999.99)):
+        for row in (("INVOICE",), ("Invoice No", number), ("Due Date", due), ("Total Due", total), ("Routing number: 021000021" if sheet is old else "",)):
+            sheet.append(row)
+    out = io.BytesIO()
+    wb.save(out)
+    now = datetime(2026, 9, 15, 15, tzinfo=timezone.utc)
+    file = RawAttachment(id="a", filename="PC-6105.xlsx", content_type="", size_bytes=len(out.getvalue()), content=out.getvalue())
+    process_message(RawMessage(id="m", subject="Invoice attached", sender_name="Prairie Concrete", sender_email="ar@prairie.example", received_at=now, body_text="Our invoice is attached.",
+                               body_preview="", has_attachments=True, attachments=[file], internet_message_id="<m@x>"), store, settings, now=now)
+    [bill] = [bill for group in bills.board(store, settings, now.date())["groups"] for bill in group["bills"]]
+    assert (bill["invoice"], bill["amount"], bill["due"]) == ("PC-6105", 6650.0, "2026-10-08")
+    kept = store.get_email("m").attachments[0]
+    assert "99,999.99" in kept.extracted_text, "it is still read, for questions about the file"
+    assert "0021" in kept.extracted_fields.account_last4, "and a bank number there still counts"

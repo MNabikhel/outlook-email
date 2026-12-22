@@ -355,7 +355,7 @@ _HEADINGS = re.compile(r"(?<![\w#])(?:(?:" + "|".join(label for label, _under in
 _PAIR = re.compile(r"^(?:[^|:\n]{1,60}:[ \t]*)?([A-Za-z][A-Za-z.# /-]{2,40}?)[ \t]*:?[ \t]*\|[ \t]*(?:[^|:\n]{1,60}:[ \t]*)?([^|\n:]{1,60})$", re.MULTILINE)
 _PAIR_LABEL = re.compile(
     r"(?:invoice|bill|(?:(?:customer|cust\.?|client|your)\s+)?p\.?o\.?|purchase\s+order|credit\s+(?:memo|note))\s*(?:#|no\.?|num\.?|number)?|"
-    r"(?:(?:invoice|bill(?:ing)?|issue)\s+)?date|(?:payment\s+)?due(?:\s+date)?|date\s+due|"
+    r"(?:(?:invoice|bill(?:ing)?|issue)\s+)?date|(?:payment\s+)?due(?:\s+(?:date|by|on))?|date\s+due|"
     r"(?:pay(?:ment)?|remit|respond)\s+by|(?:sub-?\s?|grand\s+|invoice\s+)?total(?:\s+(?:amount\s+)?(?:due|payable))?|"
     r"(?:(?:total|net|current|outstanding)\s+)?(?:amount|balance)\s+(?:due|payable|owing|owed|outstanding)|pay\s+this\s+amount|"
     r"final\s+amount|(?:credit|final)\s+total|(?:invoice|total)\s+amount|net\s+(?:due|payable)|total\s+(?:for\s+)?this\s+invoice|"
@@ -1249,17 +1249,17 @@ def _when_done(match: re.Match[str], as_of: date) -> bool:
 
 
 _FIGURE_DATE = re.compile(r"(?<![\w/.-])(\d{1,2})[/-](\d{1,2})[/-](?:\d{4}|\d{2})(?![\w/-])")
-_BRITISH = re.compile(r"£|\bGBP\b|\bVAT\b|\btax\s+point\b", re.IGNORECASE)
+_ABROAD = re.compile(r"[£€]|\b(?:GBP|EUR|VAT|tax\s+point)\b", re.IGNORECASE)
 
 
 def reads_day_first(text: str) -> bool:
     """Whether 09/01/2027 in this text is the 9th of January. Only when the text shows it: another of its dates can be
     read no other way ("14/12/2026") and none is written month first, or none says either way and its money is in
-    pounds or it charges VAT, with no dollar sign anywhere."""
+    pounds or euros or it charges VAT, with no dollar sign anywhere."""
     pairs = {(int(a), int(b)) for a, b in _FIGURE_DATE.findall(text)}
     if any(b > 12 for _a, b in pairs):
         return False
-    return any(a > 12 for a, _b in pairs) or ("$" not in text and _BRITISH.search(text) is not None)
+    return any(a > 12 for a, _b in pairs) or ("$" not in text and _ABROAD.search(text) is not None)
 
 
 def _due_dates(text: str, *, as_of: date, billed: bool) -> list[str]:
@@ -1422,15 +1422,18 @@ def _table_rows(text: str) -> str:
     lines = text.split("\n")
     rows = [_cells(line) if ("|" in line or "\t" in line.strip()) and len(line) < 4000 else [] for line in lines]
     out = []
+    above = 0  # the row over this one, with nothing between them but the mark of a table that starts
     for n, line in enumerate(lines):
         out.append(line)
         if rows[n]:
-            out += _boxes_read(rows[n - 1], rows[n], rows[n + 1] if n + 1 < len(rows) else []) if n and rows[n - 1] else []
+            out += _boxes_read(rows[above], rows[n], rows[n + 1] if n + 1 < len(rows) else []) if n and rows[above] else []
             out += _total_read(rows[n])
             beside = _labels_beside([value for _name, value in rows[n]])
             if not (n and rows[n - 1] and [name for name, _value in rows[n - 1]] == [name for name, _value in rows[n]]):
                 beside += _labels_beside([name for name, _value in rows[n]])  # its first row, taken for headings
             out += beside
+        if line.strip() not in ("", "[table]"):
+            above = n
     return "\n".join(out)
 
 
@@ -1614,10 +1617,11 @@ _FOREIGN_INVOICE = re.compile(r"\b(?:rechnung|facture|factura|fattura)", re.IGNO
 _NUMBER_SIGN = r"(?:\s*[-:]?\s*(?:nr\.?|nummer|n[°ºo]\.?|num[ée]ro|n[úu]m(?:ero)?\.?|numero))?"
 _FOREIGN_WORDS = (
     (re.compile(r"\b(?:rechnungs?|facture|factura|fattura)" + _NUMBER_SIGN + r"\s*:?\s*(?=[A-Z]{0,6}[-/]?\d)", re.IGNORECASE), "invoice no. "),
+    (re.compile(r"\b(?:rechnungs|facture|factura|fattura)" + _NUMBER_SIGN[:-1] + r"\s*:?\s*(?=\|)", re.IGNORECASE), "invoice no. "),  # alone in its cell
     (re.compile(r"\b(?:rechnungsbetrag|gesamtbetrag|endbetrag|zahlbetrag|zu\s+zahlen(?:der\s+betrag)?|montant\s+total|total\s+ttc|(?:total|net)\s+[àa]\s+payer|"
                 r"total\s+a\s+pagar|importe\s+total|totale\s+(?:da\s+pagare|fattura))\b", re.IGNORECASE), "total due"),
     (re.compile(r"(?<!\w)(?:f[äa]llig(?:keit(?:sdatum)?)?(?:\s+(?:am|bis))?|zahlbar\s+bis(?:\s+zum)?|bis\s+(?:sp[äa]testens\s+)?zum|[àa]\s+(?:r[ée]gler|payer)\s+avant\s+le|"
-                r"(?:date\s+d['’]\s?)?[ée]ch[ée]ance(?:\s+le)?|(?:con\s+|fecha\s+de\s+)?vencimiento(?:\s+el)?|vence\s+el|(?:data\s+di\s+)?scadenza)\s*:?\s*(?=\d)", re.IGNORECASE), "due "),
+                r"(?:date\s+d['’]\s?)?[ée]ch[ée]ance(?:\s+le)?|(?:con\s+|fecha\s+de\s+)?vencimiento(?:\s+el)?|vence\s+el|(?:data\s+di\s+)?scadenza)\s*:?\s*(?=[\d|])", re.IGNORECASE), "due "),
 )
 _FOREIGN_MONTHS = (
     "january janvier januar jänner enero gennaio", "february février fevrier februar febrero febbraio", "march mars märz maerz marzo",
@@ -1741,8 +1745,16 @@ def _without_periods(text: str, amounts: list[float], placed: list[tuple[int, fl
     return amounts
 
 
+_HIDDEN_SHEET = re.compile(r'^\[sheet "[^\n]* hidden\]\n(?:(?!\[sheet ")[^\n]*(?:\n|\Z))*', re.MULTILINE)
+
+
 def extract_fields(text: str, *, as_of: date, extra_vendor: str | None = None) -> ExtractedFields:
-    text = without_deletions(in_english(text))  # a figure struck out under Track Changes isn't the invoice's
+    hidden = ""
+    if " hidden]\n" in text:
+        # Last year's invoice or a price list, hidden in the workbook and not gone: only its bank numbers count.
+        hidden = _one_row_tables("\n".join(_HIDDEN_SHEET.findall(text)))
+        text = _HIDDEN_SHEET.sub("", text)
+    text = money.with_commas(without_deletions(in_english(text)))  # a figure struck out under Track Changes isn't the invoice's
     if reads_as_credit(text):
         text = _IN_BRACKETS.sub(r"\1\2", text)  # a credit memo's figures are taken off: "Credit Total (405.94)"
     text = _one_row_tables(text)
@@ -1792,10 +1804,11 @@ def extract_fields(text: str, *, as_of: date, extra_vendor: str | None = None) -
         vendors = _unique([extra_vendor, *vendors])
     last4: list[str] = []
     mentions_account = False
-    numbers = [m.group(1) for m in list(ACCOUNT_RE.finditer(text)) + list(ROUTING_RE.finditer(text)) if not is_ledger_account(m)]
+    whole = f"{text}\n{hidden}"
+    numbers = [m.group(1) for m in list(ACCOUNT_RE.finditer(whole)) + list(ROUTING_RE.finditer(whole)) if not is_ledger_account(m)]
     # The bank numbers that are masked are bank numbers here too: an IBAN or account number written in groups
     # ("DE89 3704 0044 0532 0130 00"), or after a dash. Its label holds no digits, so the match's digits are the number's.
-    numbers += [m.group(0) for m in BANK_SECRET_RE.finditer(text) if not m.group("card") and not (m.group("account") and is_ledger_account(m))]
+    numbers += [m.group(0) for m in BANK_SECRET_RE.finditer(whole) if not m.group("card") and not (m.group("account") and is_ledger_account(m))]
     for number in numbers:
         mentions_account = True
         digits = re.sub(r"\D", "", number)
