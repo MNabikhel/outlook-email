@@ -1173,9 +1173,12 @@ def follows_up(question: str, before: list[EmailRecord]) -> list[EmailRecord]:
     those emails don't have, looks through all mail, or asks about the calendar, the day or CloseDesk itself."""
     if not before or _HELP.search(question) or _ALL_MAIL.search(question) or asks_about_meetings(question):
         return []
-    if _ELSEWHERE.search(re.sub(r"\balso\b", " ", question, flags=re.I)):
+    of_those = _SOME_OF.search(question) is not None
+    if _ELSEWHERE.search(re.sub(r"\balso\b|\bother\s+than\b" if of_those else r"\balso\b", " ", question, flags=re.I)):
         return []
     rest = asked.without_amount(asked.without_due(question))
+    if of_those and _BUT_NOT.search(rest):
+        return before  # "which of those are not from Harbor?", when none is
     if _missing(_named_terms(rest), before) and not all(attachments_locked(email) for email in before):
         return []
     if (nth := _NTH.search(question)) and len(before) > 1:
@@ -1483,7 +1486,7 @@ def _read_on(question: str, earlier: list[tuple[str, list[str]]]) -> tuple[str, 
     whole, about = "", []
     for text, before in [*earlier[-8:], (question, [])]:
         text = _with_due(text.strip())
-        listing = bool(_BILLS_ASKED.search(whole)) or asks_about_meetings(whole) or asked.names_came(whole)
+        listing = bool(_BILLS_ASKED.search(whole)) or bills_asked.asks_who_is_owed(whole) or asks_about_meetings(whole) or asked.names_came(whole)
         if read := asked.goes_on(whole, text, listing=listing):
             whole = read
         else:
@@ -1547,7 +1550,9 @@ def bill_order(question: str) -> tuple[str, int]:
 
 
 def _with_due(question: str) -> str:
-    """"What's our biggest bill this month?" and "What do we owe Harbor this week?" as "… due this month?"."""
+    """"What's our biggest bill this month?" and "What do we owe Harbor this week?" as "… due this month?"; "what did I
+    miss?" with its day (``asked.missed``)."""
+    question = asked.missed(question)
     if not (bill_order(question)[0] or re.search(r"\b(?:do|will)\s+we\s+(?:still\s+)?(?:owe|have\s+to\s+pay|need\s+to\s+pay)\b", question, re.I)) or asked.names_due(question):
         return question
     return re.sub(r"\b(?:(?:in|for)\s+)?((?:this|next)\s+(?:week|month|quarter|year)|tomorrow|today)\b", r"due \1", question, count=1, flags=re.I)
@@ -1571,13 +1576,19 @@ def _due_dates(email: EmailRecord, window: asked.Due | None = None) -> list[date
     return sorted(set(found))
 
 
+def _days_in(email: EmailRecord, window: asked.Due) -> list[date]:
+    """The days the email falls due that are in ``window``; none when one of them is overdue and what isn't is asked for."""
+    days = _due_dates(email, window)
+    return [day for day in days if window.holds(day)] if not window.other or all(window.holds(day) for day in days) else []
+
+
 def due_mail(store: Store, window: asked.Due) -> list[EmailRecord]:
     """The emails with an open task that fall due in ``window`` (on the date printed on them or a task's), soonest
     first."""
     emails = store.get_emails(list(dict.fromkeys(email.id for _action, email in store.list_actions(status="open"))))
     dated = []
     for email in emails.values():
-        if days := [day for day in _due_dates(email, window) if window.holds(day)]:
+        if days := _days_in(email, window):
             dated.append((days[0], email.received_at or "", email))
     return [email for _day, _received, email in sorted(dated, key=lambda item: item[:2])]
 
@@ -1669,8 +1680,13 @@ class CameIn:
     limit: asked.Amount | None = None
     order: str = ""  # "largest" or "smallest" first, by the amount each email names
     unread: bool = False  # it asks for the ones not read yet, which isn't looked at
+    day_not_said: bool = False  # "what did I miss?": answered for yesterday
 
     def lines(self, note: str, numbers: dict, tz=None, *, for_model: bool = False) -> str:
+        said = self._lines(note, numbers, tz, for_model=for_model)
+        return f"{said}\nFor other days, name them: *what did I miss since Monday?*" if self.day_not_said else said
+
+    def _lines(self, note: str, numbers: dict, tz=None, *, for_model: bool = False) -> str:
         what, said = self.what, f"{self.limit.said} and arrived {self.when.said}" if self.limit else f"arrived {self.when.said}"
         said = f"{'is' if self.total <= 1 else 'are'} {said}" if self.limit else said
         if not self.emails:
@@ -1816,7 +1832,7 @@ def _bills_listed(store: Store, settings: Settings, window: asked.Due | None, li
     def compared(bill: dict[str, Any]) -> bool:
         return limit is None or (bill["amount"] is not None and limit.compares(bill["currency"]))
 
-    then = [bill for bill in rows if window is None or (bill["due"] and window.holds(date.fromisoformat(bill["due"])))]
+    then = [bill for bill in rows if window is None or (window.holds(date.fromisoformat(bill["due"])) if bill["due"] else window.other)]
     overdue: list[dict[str, Any]] = []
     if window is not None and window.up_to:
         late, ids = asked.due("overdue", date.fromisoformat(today)), {bill["id"] for bill in then}
@@ -2038,6 +2054,7 @@ def offline_answer(
     stands: bills_asked.Stands | None = None,
     standing: dict[str, str] | None = None,
     came: CameIn | None = None,
+    owed: bills_asked.Owed | None = None,
 ) -> str:
     """The answer with no model: the emails, lines and file passages that match, as a list.
 
@@ -2051,7 +2068,8 @@ def offline_answer(
     reader beside the focus list. ``calendar_empty``: what to say to a question for a calendar with no meetings.
     ``count``: how many emails match, when only the first of them are ``found``. ``stands``: what Bills to pay says, for a
     question about holds, OKs, retainage or pay apps that don't match. ``standing``: how the bills of these emails stand
-    there, by email. ``came``: the mail that came in on the days asked about, which ``sources`` is then."""
+    there, by email. ``came``: the mail that came in on the days asked about, which ``sources`` is then. ``owed``: what each vendor
+    is owed, when it asks whom."""
     found, standing = found or set(), standing or {}
     current = next((email for email in sources if email.id == current_id), None)
     numbers = {email.id: index for index, email in enumerate(sources, start=1)}
@@ -2059,7 +2077,7 @@ def offline_answer(
     if files is not None and listed is None:
         # Files added to the chat are no email on screen: a question they don't answer is answered as without them.
         without = {"about_today": about_today, "focus": focus, "found": found, "model_failed": model_failed, "today": today, "tz": tz,
-                   "meeting": meeting, "held": held, "follows": follows, "calendar_empty": calendar_empty, "count": count, "more": more, "stands": stands, "standing": standing, "came": came}
+                   "meeting": meeting, "held": held, "follows": follows, "calendar_empty": calendar_empty, "count": count, "more": more, "stands": stands, "standing": standing, "came": came, "owed": owed}
         said = offline_answer(question, sources, **without)
         return "\n".join(part for part in (said, _not_in_added(files, question, f"[{numbers[files.id]}]")) if part)
     if asks_for_help(question, found, current):
@@ -2071,6 +2089,8 @@ def offline_answer(
         return came.lines(note, numbers, tz)
     if stands is not None:
         return bills_asked.answer(note, stands, numbers)
+    if owed is not None:
+        return bills_asked.owed_answer(note, owed, numbers)
     calendar = next((email for email in sources if email.source == "calendar"), None)
     if calendar is not None:
         return f"{note} " + _meetings_for(question, calendar.body_text, today, f" [{numbers[calendar.id]}]", getattr(calendar, "read", (None, None)))
@@ -2263,21 +2283,59 @@ def _added_answer(note: str, question: str, files: EmailRecord, numbers: dict, t
 
 
 # "Which of those are from Summit?", "are any of them invoices?": some of the last answer's emails, not all of them.
-_SOME_OF = re.compile(r"\b(?:which|what|who|any|how\s+many|one|some)\s+(?:ones?\s+)?of\s+(?:them|these|those|the\s+(?:bills|invoices|e-?mails|messages))\b", re.I)
+_SOME_OF = re.compile(
+    r"\b(?:which|what|who|any|how\s+many|one|some|all|everything|every\s+one|each)\s+(?:ones?\s+)?of\s+(?:them|these|those|the\s+(?:bills|invoices|e-?mails|messages))\b|\bwhich\s+ones\b", re.I)
+_BUT_NOT = re.compile(r"\b(?:not|except(?:\s+for)?|excluding|other\s+than|apart\s+from|besides)\b|\b(?:is|are|was|were|do|does|did)n['’]?t\b", re.I)
+# What an email doesn't say of itself, so which "are not" can't be told: "not paid", "not answered yet", "not important".
+_NOT_TOLD = re.compile(
+    r"\b(?:i|we|you|without|no|paid|approved|answered|replied|responded|signed|entered|read|unread|new|important|urgent|mine|ours|sure)\b|\b(?:ha(?:ve|s|d)|ca|wo|could|would|should)n['’]?t\b", re.I)
 
 
-def _some_of(question: str, emails: list[EmailRecord]) -> list[EmailRecord]:
-    """The ones of the last answer's emails that are from whom, of the kind or about what a question asks of them; all of
-    them when it doesn't ask for some, or when that can't be told."""
+def _some_of(question: str, emails: list[EmailRecord]) -> tuple[list[EmailRecord], bool]:
+    """The ones of the last answer's emails that are from whom, of the kind or about what a question asks of them, or are
+    not ("which of those are not from Summit?"), and whether that could be told; all of them when it doesn't ask for
+    some, or when it can't."""
     some = _SOME_OF.search(question)
-    if some is None or re.search(r"\b(?:not|except|without|no)\b|n['’]t\b", question, re.I):
-        return emails
-    rest = f"{question[: some.start()]} {question[some.end():]}"
-    kinds = {kind for pattern, categories in _INTENTS if pattern.search(rest) for kind in categories}
-    terms = _names_mail(rest)
-    those = [email for email in emails if not kinds or email.category in kinds]
-    theirs = [email for email in those if terms and all(_has_term(_spaced(f"{email.sender_name} {email.sender_email}"), term) for term in terms)]
-    return (theirs if theirs and _FROM_SOMEONE.search(rest) else [email for email in those if _is_about(email, terms)]) or emails
+    if some is None:
+        return emails, False
+    rest = re.sub(r"\ba\s+bill\b", "bills", f"{question[: some.start()]} {question[some.end():]}", flags=re.I)
+    rest = re.sub(r"\b(?:some|any)(?:one|body)\b", " ", rest, flags=re.I)
+
+    def those(words: str, *, out: bool = False) -> list[EmailRecord] | None:
+        """The ones ``words`` say; None when they say nothing. ``out``: they are to be left out."""
+        kinds = {kind for pattern, categories in _INTENTS if pattern.search(words) for kind in categories}
+        terms = [term for term in _names_mail(words) if term not in {"mention", "regarding", "concerning"}]
+        if not kinds and not terms:
+            return None
+        of_kind = [email for email in emails if not kinds or email.category in kinds]
+        theirs = [email for email in of_kind if terms and all(_has_term(_spaced(f"{email.sender_name} {email.sender_email}"), term) for term in terms)]
+        if theirs and (_FROM_SOMEONE.search(words) or (out and not re.search(r"\b(?:about|mention\w*|regarding|concerning)\b", words, re.I))):
+            return theirs
+        # Not from someone who sent none of them: no email is left out for only naming them.
+        return [] if out and terms and _FROM_SOMEONE.search(words) else [email for email in of_kind if _is_about(email, terms)]
+
+    if (first := _BUT_NOT.search(rest)) is None:
+        if _NOT_TOLD.search(rest) and re.search(r"\b(?:without|no)\b|n['’]t\b", rest, re.I):
+            return emails, False
+        return those(rest) or emails, False
+    if _NOT_TOLD.search(rest):
+        return emails, False
+    kept = those(rest[: first.start()])
+    kept = emails if kept is None else kept
+    for part in _BUT_NOT.split(rest[first.start():])[1:]:
+        # "Not from Summit or Harbor": from neither. "Not from Summit but a bill": what comes after is asked for again.
+        no, _but, yes = re.split(r"(\bbut\b)", part, maxsplit=1, flags=re.I) if re.search(r"\bbut\b", part, re.I) else (part, "", "")
+        names = re.split(r"\s*,\s*(?:(?:or|and|nor)\s+)?|\s+(?:or|and|nor)\s+", no)
+        start = "from " if _FROM_SOMEONE.search(names[0]) else ""
+        away = [found for name in names if name.strip() and (found := those(name if not start or _FROM_SOMEONE.search(name) else start + name, out=True)) is not None]
+        if not away:
+            if no.strip(" ?.!"):
+                return emails, False
+            continue
+        gone = {email.id for found in away for email in found}
+        wanted = those(yes)
+        kept = [email for email in kept if email.id not in gone and (wanted is None or email in wanted)]
+    return kept, True
 
 
 def _follow_up_answer(note: str, question: str, emails: list[EmailRecord], numbers: dict, today: str, tz) -> str:
@@ -2285,15 +2343,19 @@ def _follow_up_answer(note: str, question: str, emails: list[EmailRecord], numbe
     due and what it is about, then its own words on the question. The rest of a held one isn't shown."""
     window, limit = due_window(question, today), amount_window(question)
     if window is not None or limit is not None:  # "are any of them due this week?"
-        emails = [email for email in emails if not attachments_locked(email) and (window is None or any(window.holds(day) for day in _due_dates(email, window)))
+        emails = [email for email in emails if not attachments_locked(email) and (window is None or bool(_days_in(email, window)) or (window.other and not _due_dates(email, window)))
                   and (limit is None or _amount_fits(email, limit))]
         if not emails:
             return f"{note} None of the last answer's emails is {_said(window, limit)}."
     of = f" that {'is' if len(emails) == 1 else 'are'} {_said(window, limit)}" if window is not None or limit is not None else ""
-    every, emails = len(emails), _some_of(question, emails)
+    every, (emails, told) = len(emails), _some_of(question, emails)
+    if not emails:
+        return f"{note} None of the {every} emails in the last answer{of} fits." if every > 1 else f"{note} The email of the last answer{of} doesn't fit."
     lines = [f"{note} The {'email' if len(emails) == 1 else 'emails'} of the last answer{of}:"]
     if len(emails) < every:
         lines = [f"{note} Of the {every} emails in the last answer{of}, {'this one fits' if len(emails) == 1 else f'these {len(emails)} fit'}:"]
+    elif told and every > 1:
+        lines = [f"{note} All {every} emails in the last answer{of} fit:"]
     for email in emails:
         head = f"- **{email.subject}** · from {_who(email)} · came {_when(email, tz)}"
         if attachments_locked(email):
@@ -2526,6 +2588,7 @@ def answer_stream(
         half = MAX_QUESTION // 2 - 20
         yield {"type": "step", "text": f"The question is too long: read its first and last {half:,} characters of {len(question):,}"}
         question = f"{question[:half]}\n[… left out …]\n{question[-half:]}"
+    typed = question
     question = _with_due(question)
     if earlier and (read := _read_on(question, earlier))[1] is not None:
         question, before = read
@@ -2548,7 +2611,16 @@ def answer_stream(
     came = None
     if meeting is None and stands is None and not (email_id and on_screen_question(question)):
         came = _came_in(store, settings, question, today, follows or None, store.get_email(email_id) if email_id else None)
-    if came is not None:
+        # "What did I miss?" says which day it was read as, and how to ask for others.
+        if came is not None and asked.missed(typed) != typed:
+            came.day_not_said = True
+    owed = bills_asked.who_is_owed(store, settings, question, date.fromisoformat(today)) if today and meeting is None and stands is None and came is None and not follows else None
+    if owed is not None:
+        # "Who do we owe the most?": the bills of every vendor in Bills to pay, whichever email is open.
+        brought = store.get_emails(owed.ids)
+        sources = [brought[one] for one in owed.ids if one in brought]
+        about_today, found = False, {email.id for email in sources}
+    elif came is not None:
         # "What bills came in last week?": the mail of those days, not mail with the word "week" in it.
         sources, about_today, found, follows = list(came.emails), False, {email.id for email in came.emails}, []
         searched["came"] = came
@@ -2606,7 +2678,7 @@ def answer_stream(
     # the answer is a fixed one (why it is held, and what to do); among other mail, the model is told only that it
     # is there (who sent it, when, its subject) and that it is held (``_source_block``).
     held_open = next((email for email in sources if email.id == email_id and attachments_locked(email)), None)
-    if held_open is not None and not on_screen_question(question) and (came is not None or searched.get("listed") is not None):
+    if held_open is not None and not on_screen_question(question) and (came is not None or owed is not None or searched.get("listed") is not None):
         # "What came in last week?", "bills over $5,000": of all mail. The open email is in the list by its header, or not at all.
         sources, email_id, held_open = [email for email in sources if email.id in found], None, None
     if follows and all(attachments_locked(email) for email in follows):
@@ -2650,6 +2722,7 @@ def answer_stream(
             *(email.id for email in (listed.emails if listed is not None else [])),
             *(calendar.brought_by if isinstance(calendar, CalendarSource) else []),
             *(stands.drew_on if stands is not None else []),
+            *(owed.drew_on if owed is not None else []),
             *(one for rows in standing.values() for one in bills_asked.drawn_on(rows)),
         ]
         beside = [one for one in dict.fromkeys(beside) if one and one not in {email.id for email in sources}]
@@ -2673,7 +2746,7 @@ def answer_stream(
         "calendar_empty": _calendar_empty(store) if for_calendar and calendar is None else "",
         "count": searched.get("count") if searched.get("listed") is None and calendar is None else None,
         "more": more if about_today else "",
-        "stands": stands, "came": came,
+        "stands": stands, "came": came, "owed": owed,
         "standing": {one: bills_asked.said_of(rows) for one, rows in standing.items()},
     }
     if not use_model:
@@ -2703,6 +2776,9 @@ def answer_stream(
         past = "\n\n".join(part for part in (own[-1], past) if part)
     if stands is not None:
         own.append(bills_asked.answer("CloseDesk's Bills to pay page:", stands, numbers, for_model=True))
+        past = "\n\n".join(part for part in (own[-1], past) if part)
+    if owed is not None:
+        own.append(bills_asked.owed_answer("CloseDesk's Bills to pay page:", owed, numbers, for_model=True))
         past = "\n\n".join(part for part in (own[-1], past) if part)
     if lookup["standing"]:
         own.append("\n".join(["CloseDesk's Bills to pay page says:", *(f"- {said} [{numbers[one]}]" for one, said in lookup["standing"].items())]))

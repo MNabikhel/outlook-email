@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from openpyxl import Workbook
 
 from conftest import _test_settings
-from controller_inbox import asked, assistant, bills, services, web
+from controller_inbox import asked, assistant, bills, bills_asked, services, web
 from controller_inbox.demo import make_pdf
 from controller_inbox.models import RawAttachment, RawMessage
 from controller_inbox.pipeline import process_message
@@ -320,6 +320,74 @@ def test_what_is_due_is_still_about_all_mail_with_an_invoice_open(talk):
     assert "held as possible payment fraud" in talk("how much is due?", "HELD") and talk.ids == ["HELD"]
 
 
+# Whom we owe --------------------------------------------------------------------------------------------------------
+
+BY_VENDOR = ["**Summit Electrical** · $101,200.00 · 2 bills", "**Pinnacle Roofing** · $27,980.50 · 1 bill", "**Tri-County Concrete** · $18,400.00", "**Glacier Equipment Rental** · $5,000.00",
+             "**Lakeside Tooling** · $2,310.00", "**Metro Waste** · $812.40"]
+
+
+def _vendors(said: str) -> list[str]:
+    counted = said.split("Not counted")[0]
+    return re.findall(r"^- \*\*(.+?)\*\*", counted, re.M)
+
+
+@pytest.mark.parametrize("question", [
+    "who do we owe the most?", "which vendor do we owe the most?", "who do we owe money to?", "Who do we owe?", "which vendors do we owe the most money to?", "how much do we owe each vendor?",
+    "who is owed the most right now?", "what suppliers do we still owe?", "who are we owing the most?",
+])
+@pytest.mark.parametrize("opened", ["", "NEWS", "HELD"])
+def test_who_we_owe_is_each_vendor_with_what_bills_to_pay_counts(talk, filled, question, opened):
+    said = talk(question, opened)
+    places = [said.find(line) for line in BY_VENDOR]
+    assert -1 not in places and places == sorted(places), said
+    total, = bills.board(filled[1], filled[0], TODAY)["totals"]
+    assert f"They add up to {total}." in said, "the page's own total"
+    apart = said.split("Not counted, as in Bills to pay:")[1]
+    assert "Harbor Steel" in apart and "On hold" in apart and "1 email held as possible payment fraud is left out" in apart
+    assert set(talk.ids) == OWED | {"HS"} and "88812345" not in said
+
+
+def test_who_we_owe_the_least_a_few_a_limit_and_a_time(talk):
+    assert _vendors(talk("which vendor do we owe the least?"))[:2] == ["Metro Waste", "Lakeside Tooling"]
+    said = talk("top 3 vendors we owe")
+    assert "the 3 largest of 6:" in said and _vendors(said) == ["Summit Electrical", "Pinnacle Roofing", "Tri-County Concrete"]
+    # Of what a vendor is owed in all, not of each bill.
+    assert _vendors(talk("who do we owe more than $60,000?")) == ["Summit Electrical"]
+    said = talk("who do we owe the most this month?")
+    assert "on bills due this month or already overdue" in said and _vendors(said)[0] == "Summit Electrical" and "$52,500.00 · 1 bill" in said and "Pinnacle" not in said
+    assert _vendors(talk("and next month?")) == ["Summit Electrical", "Pinnacle Roofing"]
+
+
+@pytest.mark.parametrize("question", ["who owes us the most?", "who do I owe a reply?", "who do I owe an email?", "who do we owe for the excavator?", "how much do we owe Summit?", "who do we owe this to?"])
+def test_who_we_owe_is_not_read_into_another_question(talk, question):
+    assert "What you owe" not in talk(question)
+
+
+def test_who_we_owe_in_two_currencies_is_not_compared_and_one_vendor_is_one(monkeypatch, talk):
+    real = bills.board
+
+    def changed(*args, **kwargs):
+        board = real(*args, **kwargs)
+        for bill in (bill for group in board["groups"] for bill in group["bills"]):
+            bill |= {"LT": {"currency": "EUR"}, "MW": {"amount": None}, "GR": {"vendor": "Tri-County Concrete Inc", "vendor_email": ""}, "PR": {"vendor": "Vendor not read (from Nina)", "vendor_email": ""}}.get(bill["id"], {})
+        return board
+
+    monkeypatch.setattr(bills, "board", changed)
+    said = talk("who do we owe the most?")
+    assert "**Tri-County Concrete** · $23,400.00 · 2 bills" in said
+    assert "different currencies aren't compared" in said and "**Metro Waste** · no amount could be read" in said
+    assert "in no vendor's sum:" in said and _vendors(said)[:2] == ["Summit Electrical", "Tri-County Concrete"]
+
+
+def test_the_model_is_given_who_we_owe_and_nothing_a_held_email_says(filled, monkeypatch):
+    settings, store = filled
+    given = []
+    monkeypatch.setattr(assistant, "llm_active", lambda _settings: True)
+    monkeypatch.setattr(assistant, "_stream", lambda _settings, messages, state: (given.append("\n".join(str(m["content"]) for m in messages)), iter(()))[1])
+    list(assistant.answer_stream(store, settings, "who do we owe the most?", today=TODAY.isoformat()))
+    assert given and "**Summit Electrical** · $101,200.00 · 2 bills" in given[0] and "88812345" not in given[0]
+
+
 # "Which of those", and "and Friday?" -------------------------------------------------------------------------------
 
 
@@ -420,6 +488,31 @@ def test_what_came_in_is_the_mail_of_those_days(talk, question, says, listed):
     assert says in said and talk.ids == listed, said
 
 
+@pytest.mark.parametrize("question, says, listed", [
+    ("what did I miss yesterday?", "5 emails arrived yesterday:", YESTERDAY),
+    ("did I miss anything yesterday?", "5 emails arrived yesterday:", YESTERDAY),
+    ("what did we miss last week?", "8 emails arrived last week:", LAST_WEEK),
+    ("what did I miss while I was on vacation last week?", "8 emails arrived last week:", LAST_WEEK),
+    ("which bills did I miss last week?", "4 emails with a bill arrived last week:", ["APP4", "PR", "GR", "LT"]),
+    ("did I miss any emails from Lakeside last week?", "1 email from Lakeside arrived last week:", ["LT"]),
+])
+def test_what_did_i_miss_is_what_came_in(talk, question, says, listed):
+    said = talk(question)
+    assert says in said and talk.ids == listed and "For other days" not in said, said
+
+
+@pytest.mark.parametrize("question", ["what did I miss?", "What have I missed", "did I miss anything?", "what emails did I miss?", "anything I missed?", "what did I miss while I was out?"])
+def test_what_did_i_miss_with_no_day_is_yesterday_and_says_how_to_ask_for_more(talk, question):
+    said = talk(question, "HS")
+    assert "5 emails arrived yesterday:" in said and talk.ids == YESTERDAY and "For other days, name them: *what did I miss since Monday?*" in said
+    assert "1 email arrived on Friday December 18" in talk("and on Friday?")
+
+
+@pytest.mark.parametrize("question", ["did we miss a payment last week?", "did I miss any deadlines this week?", "did we miss the discount last month?"])
+def test_a_thing_missed_is_not_mail_missed(question):
+    assert asked.came(question, TODAY) is None and asked.missed(question) == question
+
+
 def test_nothing_from_someone_then_says_so_and_how_much_else_came(talk):
     said = talk("did anything come in from Harbor Steel last week?")
     assert "No email from Harbor Steel arrived last week." in said and "8 other emails did" in said and talk.ids == []
@@ -454,9 +547,12 @@ def test_a_day_that_is_not_when_mail_came(question):
 
 def test_the_days_are_read_quickly():
     begun = time.perf_counter()
-    for text in ("emails from last week and from " * 300, "what did a send " * 600, "the past " * 1000):
+    for text in ("emails from last week and from " * 300, "what did a send " * 600, "the past " * 1000, "who vendors " * 2000, "we owe each " * 2000, "did i miss the my " * 1000):
         asked.came(text, TODAY)
         asked.goes_on("bills over $5,000", text)
+        asked.missed(text)
+        bills_asked.asks_who_is_owed(text)
+        asked.due(text, TODAY)
     assert time.perf_counter() - begun < 3
 
 
@@ -509,9 +605,45 @@ def test_which_of_those_are_from_someone_lists_only_theirs(talk):
     talk("what came in on Sunday?")
     talk("which of those are bills?")
     assert talk.ids == ["APP4"]
-    talk("bills over $5,000")
-    talk("which of those are not from Summit?")
-    assert len(talk.ids) == 5
+
+
+@pytest.mark.parametrize("question, listed", [
+    ("which of those are not from Summit?", {"PR", "TC", "HS"}),
+    ("which ones aren't from Summit?", {"PR", "TC", "HS"}),
+    ("are any of those from someone other than Summit?", {"PR", "TC", "HS"}),
+    ("all of those except Summit and Harbor Steel", {"PR", "TC"}),
+    ("which of those are not from Pinnacle, Summit or Lakeside?", {"TC", "HS"}),
+    ("which of those are not overdue?", {"PR", "APP4", "HS"}),
+])
+def test_which_of_those_are_not_leaves_them_out(talk, question, listed):
+    talk("bills over $10,000")
+    assert set(talk.ids) == {"APP3", "APP4", "PR", "TC", "HS"}
+    said = talk(question)
+    assert set(talk.ids) == listed, said
+
+
+@pytest.mark.parametrize("question, listed", [
+    ("which of those are not bills?", {"AGING", "HELD", "W9", "VISIT"}),
+    ("which of those isn't a bill?", {"AGING", "HELD", "W9", "VISIT"}),
+    ("which of those are bills but not from Summit?", {"PR", "GR", "LT"}),
+    ("which of those are not from Summit but are bills?", {"PR", "GR", "LT"}),
+    ("which of those are not overdue?", {"AGING", "PR", "GR", "LT", "VISIT"}),
+])
+def test_which_of_the_mail_just_listed_are_not_bills(talk, question, listed):
+    talk("what came in last week?")
+    said = talk(question)
+    assert set(talk.ids) == listed, said
+
+
+def test_when_all_or_none_of_them_are_not_it_says_so(talk):
+    talk("what bills came in last week?")
+    assert "None of the 4 emails in the last answer fits." in talk("which of those are not bills?")
+    talk("what bills came in last week?")
+    assert "All 4 emails in the last answer fit:" in talk("which of those are not from Harbor Steel?") and len(talk.ids) == 4
+    # What an email doesn't say of itself: all are listed, and none is said to fit.
+    talk("what bills came in last week?")
+    said = talk("which of those have I not answered?")
+    assert "The emails of the last answer:" in said and len(talk.ids) == 4
 
 
 def test_the_order_asked_for_last_is_the_one_read(talk):
