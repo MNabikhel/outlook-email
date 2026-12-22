@@ -47,6 +47,7 @@ def missing_note(version: tuple[int, int] | None = None, *, why_only: bool = Fal
 
 # Pages read from one TIFF; a fax or a scanner's batch is a few, past this it is not a document to read whole.
 MAX_PICTURE_PAGES = 200
+NOT_WHOLE = "(this page couldn't be read: the file is damaged or cut short)"
 
 
 def picture_pages(data: bytes) -> int:
@@ -82,15 +83,18 @@ def image_text(data: bytes) -> str:
 
     pages = picture_pages(data) if engine_name() else 1
     if pages > 1:
-        read, waiting = [], []
-        try:
-            for page in range(1, pages + 1):
-                if page > 1 and (waiting or long_scans.over(page - 1)):  # other mail is waiting
-                    waiting.append(page)
-                    read.append(long_scans.NOT_YET)
-                else:
-                    read.append(_page_text(picture_page(data, page)))
-        except Exception:
+        read, waiting, broken = [], [], 0
+        for page in range(1, pages + 1):
+            if page > 1 and (waiting or long_scans.over(page - 1)):  # other mail is waiting
+                waiting.append(page)
+                read.append(long_scans.NOT_YET)
+                continue
+            try:
+                read.append(_page_text(picture_page(data, page)))
+            except Exception:  # cut short on its way, say: the pages before it still count
+                broken += 1
+                read.append(NOT_WHOLE)
+        if broken == pages:
             return ""
         return "\n\n".join([*long_scans.notes(waiting, []), *(f"[page {page}]\n{text or '(no text on this page)'}" for page, text in enumerate(read, start=1))])
     return _page_text(data)

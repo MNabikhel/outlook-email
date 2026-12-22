@@ -51,6 +51,6 @@ if (look) {
   Promise.all([import("/static/ui/preview.js"), file]).then(([{ sheetPane, pagesPane }, known]) => {
     look.hidden = false;
     if (text && !location.hash) text.open = false;
-    look.append((pages ? pagesPane : sheetPane)(id, known, () => text && (text.open = true)));
+    look.append((pages ? pagesPane : sheetPane)(id, known, () => text && (text.open = true), "download the original to see them"));
   });
 }

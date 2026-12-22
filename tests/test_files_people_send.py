@@ -202,3 +202,17 @@ def test_a_tab_separated_file_is_cut_at_its_tabs_whatever_commas_it_holds():
     assert "B1: 1,250.00" in documents.csv_text(data, "bills.tsv")
     rows = sheet_preview.preview(data, "bills.tsv")["sheets"][0]["rows"]
     assert [[cell["v"] for cell in row["cells"]] for row in rows][0] == ["Acme, Inc.", "1,250.00"]
+
+
+def _cut_fax() -> bytes:
+    out = io.BytesIO()
+    first, second = _invoice_picture(), Image.new("L", (1275, 1650), 255)
+    first.save(out, "TIFF", save_all=True, append_images=[second])
+    return out.getvalue()[: int(len(out.getvalue()) * 0.7)]
+
+
+def test_a_fax_cut_short_keeps_the_pages_before_the_damage(monkeypatch):
+    monkeypatch.setattr(ocr, "engine_name", lambda: "RapidOCR")
+    monkeypatch.setattr(ocr, "_page_text", lambda data: "Total due 4,575.50")
+    text = ocr.image_text(_cut_fax())
+    assert text == "[page 1]\nTotal due 4,575.50\n\n[page 2]\n(this page couldn't be read: the file is damaged or cut short)"
