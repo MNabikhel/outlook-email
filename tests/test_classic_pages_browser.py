@@ -1018,7 +1018,7 @@ def test_a_list_printed_sideways_has_every_row(desk, page):
     from pypdf import PdfReader
 
     page.goto(f"{desk.url}/actions")
-    rows = page.locator("tbody tr td.words a").all_inner_texts()
+    rows = page.locator("tbody tr td.words a:not([href^='/vendor/'])").all_inner_texts()  # each row's own link, not its vendor's
     assert len(rows) == page.locator("tbody tr").count()
     sheets = PdfReader(io.BytesIO(page.pdf(format="Letter", landscape=True))).pages
     assert len(sheets) > 1, "the list runs over the first sheet"

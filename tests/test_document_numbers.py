@@ -3,6 +3,7 @@ each of several ("invoices 55120 and 55163"); and an invoice's own block of labe
 
 from __future__ import annotations
 
+import re
 import io
 from datetime import date, datetime, timedelta, timezone
 
@@ -218,7 +219,8 @@ def test_the_amount_to_pay_comes_first_and_the_others_are_only_on_it(store, sett
     fields, page = _facts(settings, _from_file(store, settings, "SE-2202", sender="rosa@summitelectric.com", name="Rosa Summit"))
     assert fields["to_pay"] and fields["amount"] == "$4,310.00" and "$96,000.00" in fields["also"] and "$4,310.00" not in fields["also"]
     assert fields["vendors"] == ["Summit Electrical LLC"]
-    assert "<span>To pay</span><b>$4,310.00</b>" in page and "<span>Vendor</span><b>Summit Electrical LLC</b>" in page
+    assert "<span>To pay</span><b>$4,310.00</b>" in page
+    assert re.search(r'<span>Vendor</span><b><a [^>]*href="/vendor/summitelectric.com">Summit Electrical LLC</a></b>', page), "the name opens the vendor's page"
 
 
 def test_a_colleague_who_asks_something_is_no_vendor(store, settings):
