@@ -22,6 +22,7 @@ from controller_inbox.classify import QUOTE_START_RE
 from controller_inbox.clock import day_words
 from controller_inbox.fraud import attachments_locked
 from controller_inbox.models import (
+    ASKED_FOR_BY,
     CHECK_SAID,
     DOCUMENT_LABELS,
     EVERYDAY_CATEGORIES,
@@ -668,7 +669,9 @@ def _with_user_tasks(previous: list[ActionItem], model: list[ActionItem], *, kee
         due = min(day for day in (item.due_date, old.due_date) if day) if item.due_date or old.due_date else None
         # The task to enter a bill stays known as one: the day its terms come to is read from it (``due_day``).
         source = old.source if old.source == "invoice" else item.source
-        return replace(item, id=old.id, status=old.status, created_at=old.created_at, bill=old.bill, due_date=due, source=source)
+        # So does the day its sender asks for it by, beside its own.
+        sooner = old.own_day and due == old.due_date and f"{item.detail.rstrip()} Due {day_words(old.own_day)}.{ASKED_FOR_BY}{day_words(due)}.".strip()
+        return replace(item, id=old.id, status=old.status, created_at=old.created_at, bill=old.bill, due_date=due, source=source, detail=sooner or item.detail)
 
     for item in model:
         old = next((b for b in previous if b.id not in claimed and _same_purpose(item, b)), None)

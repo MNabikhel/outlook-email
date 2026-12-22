@@ -1462,10 +1462,12 @@ def _said(window: asked.Due | None, limit: asked.Amount | None) -> str:
     return " and ".join(part.said for part in (limit, window) if part is not None)
 
 
-def _due_dates(email: EmailRecord) -> list[date]:
-    """The days an email falls due: the date printed on it, and its open tasks'."""
+def _due_dates(email: EmailRecord, window: asked.Due | None = None) -> list[date]:
+    """The days an email falls due: the date printed on it, and its open tasks'. For what is overdue, a bill its sender
+    asks for sooner goes by its own day."""
+    late = window is not None and window.said.endswith("overdue")
     found = []
-    for value in [email.due_day, *(a.due_date for a in email.actions if a.status == ActionStatus.OPEN)]:
+    for value in [email.due_day, *((late and a.own_day) or a.due_date for a in email.actions if a.status == ActionStatus.OPEN)]:
         try:
             found.append(date.fromisoformat(str(value)[:10]))
         except ValueError:
@@ -1479,7 +1481,7 @@ def due_mail(store: Store, window: asked.Due) -> list[EmailRecord]:
     emails = store.get_emails(list(dict.fromkeys(email.id for _action, email in store.list_actions(status="open"))))
     dated = []
     for email in emails.values():
-        if days := [day for day in _due_dates(email) if window.holds(day)]:
+        if days := [day for day in _due_dates(email, window) if window.holds(day)]:
             dated.append((days[0], email.received_at or "", email))
     return [email for _day, _received, email in sorted(dated, key=lambda item: item[:2])]
 
@@ -1616,7 +1618,7 @@ def _bills_listed(store: Store, settings: Settings, window: asked.Due | None, li
                 found.others.append(row["id"])
         others = store.get_emails(found.others)
         found.others = [one for one in found.others if one in others and _is_about(others[one], terms)
-                        and (window is None or any(window.holds(day) for day in _due_dates(others[one])))]
+                        and (window is None or any(window.holds(day) for day in _due_dates(others[one], window)))]
     if window is not None and window.up_to:
         late = asked.due("overdue", date.fromisoformat(today))
         ids = {bill["id"] for bill in then}
@@ -1733,7 +1735,7 @@ def _listed_answer(note: str, listed: Listed, sources: list[EmailRecord], number
         if listed.limit is not None:
             head += f" · {email.extracted.primary_amount_text}"
         if listed.window is not None:
-            day = next((day for day in _due_dates(email) if listed.window.holds(day)), None)
+            day = next((day for day in _due_dates(email, listed.window) if listed.window.holds(day)), None)
             if day is None:  # the model is given the email without what it quotes of a held one, that day with it
                 continue
             head = f"{day:%a %b} {day.day} · {head}"
@@ -1985,7 +1987,7 @@ def _follow_up_answer(note: str, question: str, emails: list[EmailRecord], numbe
     due and what it is about, then its own words on the question. The rest of a held one isn't shown."""
     window, limit = due_window(question, today), amount_window(question)
     if window is not None or limit is not None:  # "are any of them due this week?"
-        emails = [email for email in emails if not attachments_locked(email) and (window is None or any(window.holds(day) for day in _due_dates(email)))
+        emails = [email for email in emails if not attachments_locked(email) and (window is None or any(window.holds(day) for day in _due_dates(email, window)))
                   and (limit is None or _amount_fits(email, limit))]
         if not emails:
             return f"{note} None of the last answer's emails is {_said(window, limit)}."

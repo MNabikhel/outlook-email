@@ -40,7 +40,7 @@
       <li>
         <div>
           <strong>{{ action.title }}</strong>
-          <small>{{ action.priority.value | label_imp }} · due {{ action.due_date | shortday or 'unspecified' }} · {{ action.status.value }}</small>
+          <small>{{ action.priority.value | label_imp }} · {{ action | task_day('due ') }} · {{ action.status.value }}</small>
           <p>{{ action.detail }}</p>
         </div>
         {% if action.status.value != 'done' %}

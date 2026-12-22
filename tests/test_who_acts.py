@@ -7,10 +7,15 @@ import time
 from datetime import date
 
 import pytest
+from fastapi.testclient import TestClient
 
-from controller_inbox import mail_words
+from controller_inbox import asked, assistant, mail_words
+from controller_inbox.web import create_app
 from controller_inbox.actions import _close_due
-from controller_inbox.models import DocumentType
+from controller_inbox.models import ActionItem, DocumentType, Importance
+from controller_inbox.reading import _with_user_tasks
+from controller_inbox.services import digest_now
+from controller_inbox.web_api import task_day
 from test_mail_kinds import COLLEAGUE, CUSTOMER, bills, drop, due, pdf, tasks  # noqa: F401
 
 NO_REPLY = "Notices <no-reply@service.example.com>"
@@ -122,6 +127,62 @@ def test_a_bill_has_one_task(drop, line):  # noqa: F811
 def test_a_bill_to_pay_sooner_has_its_task_on_that_day(drop):  # noqa: F811
     email = drop("Invoice 7110", "Please pay by December 22.", files=[file("7110.pdf", "ACE TOILETS", "INVOICE 7110", "Total due $465.00", "Due 01/20/2027")])
     assert due(email, "Code and enter") == "2026-12-22" and len(tasks(email)) == 1
+
+
+def test_a_bill_asked_for_early_says_so_and_is_overdue_only_after_its_own_day(drop, store, settings):  # noqa: F811
+    """"Overdue 1 day" stood on the row that said it is due in two days."""
+    email = drop("Invoice CG-901", "Please pay by December 22.", files=[file("CG-901.pdf", "CEDAR GLASS", "INVOICE CG-901", "Total due $6,200.00", "Due 12/24/2026")])
+    (task,) = email.actions
+    assert task.due_date == "2026-12-22" and "Due Dec 24, 2026" in task.detail and task.detail.endswith("They ask for it by Dec 22, 2026.")
+
+    def shown(day):
+        now = digest_now(store, settings, date(2026, 12, day), whole=True)
+        row = next(row for row in now["focus"] if row["email_id"] == email.id)
+        return row["label"], row["overdue"], now["kpis"]["overdue_actions"], len(now["overdue_actions"])
+
+    assert email.due_day == "2026-12-24"
+    late = asked.due("overdue", date(2026, 12, 23))
+    assert email.id not in {one.id for one in assistant.due_mail(store, late)}
+    assert "Asked for by Tue Dec 22" in TestClient(create_app(settings, store)).get("/actions").text
+    assert shown(22) == ("Asked for today", False, 0, 0)
+    assert shown(23) == ("Asked for by Tue Dec 22", False, 0, 0)
+    assert shown(25) == ("Overdue 1 day", True, 1, 1)
+
+
+def test_the_models_wording_of_the_task_keeps_the_day_asked_for():
+    kept = ActionItem("a", "e", "Code and enter invoice CG-901", "Vendor invoice ready for AP. Due Dec 24, 2026. They ask for it by Dec 22, 2026.", "2026-12-22", Importance.HIGH, source="invoice", bill="1")
+    (task,) = _with_user_tasks([kept], [ActionItem("m", "e", "Code and enter invoice CG-901", "Cedar Glass, two panes.", "2026-12-24", Importance.HIGH, source="model")])
+    assert task.detail.startswith("Cedar Glass, two panes.") and (task.due_date, task.own_day) == ("2026-12-22", "2026-12-24")
+
+
+def test_the_tasks_list_says_a_day_asked_for_too():
+    task = ActionItem("a", "e", "Code and enter invoice CG-901", "Vendor invoice ready for AP. Due Dec 24, 2026. They ask for it by Dec 22, 2026.", "2026-12-22", Importance.HIGH, source="invoice")
+    said = [task_day(task, date(2026, 12, day)) for day in (21, 22, 23, 24, 25)]
+    assert said == [("2026-12-22", "Asked for by Tue Dec 22", False), ("2026-12-22", "Asked for today", False), ("2026-12-24", "Asked for by Tue Dec 22", False),
+                    ("2026-12-24", "Due today", False), ("2026-12-24", "Overdue · Thu Dec 24", True)]
+
+
+@pytest.mark.parametrize(("body", "asks"), [
+    ("Please approve and code the attached invoice from Pine Valley Lumber for the Riverside job, $3,480.00, due this week.", 1),
+    ("Please approve and code invoice PV-2299 from Pine Valley Lumber too.", 2),  # another one
+])
+def test_an_invoice_to_approve_is_asked_for_once(drop, body, asks):  # noqa: F811
+    """The subject and the body each made a task, because only the subject has the number."""
+    paper = file("PV-2208.pdf", "PINE VALLEY LUMBER", "INVOICE PV-2208", "Total due $3,480.00", "Due 12/26/2026")
+    email = drop("Please approve and code: Pine Valley Lumber PV-2208", body, sender=COLLEAGUE, files=[paper])
+    found = tasks(email)
+    assert found[0].startswith("Code and enter invoice PV-2208") and len(found) == 1 + asks, found
+
+
+@pytest.mark.parametrize(("subject", "body", "kind"), [
+    ("Expense report question", "Which cost code should I use for the site trailer rental?", DocumentType.REPLY_NEEDED),
+    ("Mileage", "What is the mileage rate for next year?", DocumentType.REPLY_NEEDED),
+    ("Expense report", "Could you please approve my expense report for November, $412?", DocumentType.EXPENSE_REPORT),
+])
+def test_a_colleagues_question_about_expenses_is_a_question(drop, subject, body, kind):  # noqa: F811
+    email = drop(subject, body, sender=COLLEAGUE)
+    assert email.category == kind and email.folder == "important"
+    assert (tasks(email)[0] == "Review and approve expense report") == (kind == DocumentType.EXPENSE_REPORT)
 
 
 def test_an_auditors_ask_is_one_task_and_has_no_made_up_day(drop):  # noqa: F811

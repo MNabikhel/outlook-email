@@ -35,7 +35,7 @@ from controller_inbox import (
     same_bill, semantic, senders, services, shortcut, sort_again, statements, table_finder, table_lookup, unread_files, updates, version, vision,
 )
 from controller_inbox.local_llm import check_model
-from controller_inbox.models import DOCUMENT_LABELS, FOLDER_LABELS, IMPORTANCE_LABELS, ActionStatus, EmailRecord
+from controller_inbox.models import DOCUMENT_LABELS, FOLDER_LABELS, IMPORTANCE_LABELS, ActionItem, ActionStatus, EmailRecord
 from controller_inbox.overnight import GRAPH_NOTE_KEY
 from controller_inbox.profile import active_profile, set_profile
 from controller_inbox.clock import clock_time, day_words, effective_timezone, format_when, now_words, offset_label, on_daylight_time, set_timezone, zone_name
@@ -144,6 +144,16 @@ def written_at(value: str, tz) -> str:
     now = datetime.now(tz)
     day = "" if local.date() == now.date() else f" {short_when(value, tz, now.date())}"
     return f"Written{day} at {clock_time(local)}"
+
+
+def task_day(action: ActionItem, today: date) -> tuple[str, str, bool]:
+    """A task's day, how it is said, and whether it is overdue. A bill its sender asks for sooner says so until its own
+    day, and is overdue only after that."""
+    due, open_ = action.due_on(today.isoformat()) or "", action.status == ActionStatus.OPEN
+    if open_ and (asked := action.asked_for(today.isoformat())):
+        said = "Asked for today" if asked == today.isoformat() else f"Asked for by {day_words(asked, today)}"
+        return due, said, False
+    return due, due_label(due, today, done=not open_ and action.status == ActionStatus.DONE), bool(due and due < today.isoformat() and open_)
 
 
 def due_label(due: str, today: date, *, done: bool = False) -> str:
@@ -597,9 +607,7 @@ def register_workspace(
                     "id": action.id,
                     "title": action.title,
                     "detail": action.detail,
-                    "due": action.due_date or "",
-                    "due_label": due_label(action.due_date or "", today, done=action.status == ActionStatus.DONE),
-                    "overdue": bool(action.due_date and action.due_date < today.isoformat() and action.status == ActionStatus.OPEN),
+                    **dict(zip(("due", "due_label", "overdue"), task_day(action, today))),
                     "priority": action.priority.value,
                     "priority_label": IMPORTANCE_LABELS.get(action.priority, action.priority.value),
                     "status": action.status.value,
@@ -1066,9 +1074,7 @@ def register_workspace(
                     "email_id": email.id,
                     "title": action.title,
                     "detail": action.detail,
-                    "due": action.due_date or "",
-                    "due_label": due_label(action.due_date or "", today, done=action.status == ActionStatus.DONE),
-                    "overdue": bool(action.due_date and action.due_date < today.isoformat() and action.status == ActionStatus.OPEN),
+                    **dict(zip(("due", "due_label", "overdue"), task_day(action, today))),
                     "priority": action.priority.value,
                     "priority_label": IMPORTANCE_LABELS.get(action.priority, action.priority.value),
                     "status": action.status.value,

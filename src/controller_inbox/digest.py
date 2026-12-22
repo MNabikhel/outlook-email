@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter
+from dataclasses import replace
 from datetime import date, datetime, time, timedelta, timezone, tzinfo
 from typing import Any
 
@@ -105,10 +106,13 @@ def build_digest(
         brief=True,
     )
     total_emails = store.counts()["emails"]
+    today = as_of.isoformat()
+    # A bill asked for sooner than it falls due goes by its own day once the day asked for has gone by.
     open_actions = store.list_actions(status="open")
+    asked_for = {action.id: day for action, _stub in open_actions if (day := action.asked_for(today))}
+    open_actions = [(replace(action, due_date=action.due_on(today)), stub) for action, stub in open_actions]
     # Phone-verification tasks are reported as fraud alerts, not as overdue work.
     dated = [(a, e) for a, e in open_actions if a.source != "fraud_rule"]
-    today = as_of.isoformat()
     week_end = (as_of + timedelta(days=7)).isoformat()
 
     # Counted with the rest all the same, so Today and Tasks say the same number.
@@ -160,7 +164,7 @@ def build_digest(
         )
     ]
 
-    focus = _focus(as_of, window_emails, open_actions, full, done, store.back_days(), store.asked_ids(), start=start, held=on_hold.line_of_task(store))
+    focus = _focus(as_of, window_emails, open_actions, full, done, store.back_days(), store.asked_ids(), start=start, held=on_hold.line_of_task(store), sooner=asked_for)
     listed = {row["email_id"] for row in focus}
     came = _came_in(window_emails, listed, away, done, as_of)
     focus = focus if whole else focus[:FOCUS_LIMIT]
@@ -233,13 +237,14 @@ def build_digest(
 def _focus(
     as_of: date, window_emails, open_actions, full, done: set[str] | frozenset[str] = frozenset(),
     back: dict[str, str] | None = None, asked: set[str] | frozenset[str] = frozenset(), *, start: datetime, held: dict[str, str] | None = None,
+    sooner: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """Rank what the manager should do first. One row per email, best reason wins.
 
     Mail marked done is left out, except a payment-change warning: it stays until its phone check is done. ``back``:
     mail put away until a day that has come (the day, by email): on the list until it is dealt with, however old it is.
     ``asked``: mail the person put on the list ("Needs me"), there until it is dealt with too.
-    ``held``: by its task, who put a bill on hold.
+    ``held``: by its task, who put a bill on hold. ``sooner``: by its task, the day a bill is asked for before it falls due.
     ``start``: where the window of new mail starts; a request from before it that is still open says since when it waits.
     ``for_today`` says whether a row is among those left for today: not one from before the window that is only due in the
     days ahead, or waits with no date, or one request would keep the day open all week.
@@ -290,6 +295,8 @@ def _focus(
             score, kind, label = 40, "waiting", f"Waiting since {_long_date(came.astimezone(start.tzinfo).date(), short=True)}"
         else:
             continue
+        if kind.startswith("due") and (day := (sooner or {}).get(action.id)):
+            label = "Asked for today" if day == today else f"Asked for by {_short_day(day)}"
         score += _PRIORITY_WEIGHT.get(action.priority.value, 0) + email.importance_score // 10
         row = _focus_row(email, kind, label, score, action=action, stopped=held.get(action.id, ""))
         if email.id not in best or best[email.id]["score"] < score:

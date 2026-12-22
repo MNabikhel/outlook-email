@@ -67,7 +67,7 @@ from controller_inbox.clock import (
 from controller_inbox.config import PROFILES, Settings
 from controller_inbox.digest import FOCUS_LIMIT, more_said, page_to_show
 from controller_inbox.local_llm import check_model, set_min_context, use_chat_model
-from controller_inbox.models import DOCUMENT_LABELS, FOLDER_LABELS, IMPORTANCE_LABELS, DocumentType, Importance
+from controller_inbox.models import DOCUMENT_LABELS, FOLDER_LABELS, IMPORTANCE_LABELS, ActionStatus, DocumentType, Importance
 from controller_inbox.overnight import GRAPH_NOTE_KEY
 from controller_inbox.profile import active_profile, set_profile
 from controller_inbox.services import Invalid, Missing
@@ -118,6 +118,18 @@ def _shortday(context, value) -> str:
 
 
 templates.env.filters["shortday"] = _shortday
+
+
+@pass_context
+def _task_day(context, action, plain: str = "") -> str:
+    """The day of a task: "Mon Dec 28", or "Asked for by Tue Dec 22" for a bill its sender asks for before it falls due."""
+    today = context.get("today")
+    if today and action.status == ActionStatus.OPEN and (day := action.asked_for(today)):
+        return f"{'asked' if plain else 'Asked'} for by {_shortday(context, day)}"
+    return f"{plain}{_shortday(context, action.due_on(today) if today and action.status == ActionStatus.OPEN else action.due_date) or ('unspecified' if plain else '—')}"
+
+
+templates.env.filters["task_day"] = _task_day
 
 
 @pass_context
@@ -1444,7 +1456,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         on_hold.refresh(store, settings)
         rows = store.list_actions(status=status if status != "all" else None)
         # Open tasks due before today, on every tab: the Done tab lists none of them.
-        overdue = store.list_actions(status="open", due_on_or_before=(today - timedelta(days=1)).isoformat())
+        before = store.list_actions(status="open", due_on_or_before=(today - timedelta(days=1)).isoformat())
+        overdue = [action for action, _email in before if (action.due_on(today.isoformat()) or "") < today.isoformat()]
         return render(
             request,
             "actions.html",
