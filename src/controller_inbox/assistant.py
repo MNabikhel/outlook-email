@@ -657,12 +657,15 @@ FRAUD_REPLY = (
 
 
 MAX_TERMS = 10  # words of a question the mail is searched for
+# "Haven't", "isnt": no word to search for, nor is the "haven" or "didn" before the apostrophe.
+_NOT_A_WORD = re.compile(r"\b\w+n['’]t\b|\b(?:have|has|had|is|are|was|were|does|did|do|would|could|should|wo|ca)nt\b", re.I)
 
 
 def keywords(text: str) -> list[str]:
     """The words to search the mail for: a word as the passage search and past answers read it. Of a long question,
     the ones that say most: a code or a figure ("PO-5521", wherever it stands), a name, then the other words of the
     sentence that asks, before those of a text pasted with it."""
+    text = _NOT_A_WORD.sub(" ", text)
     found = documents.terms(text, stop=_STOP)
     if len(found) <= MAX_TERMS:
         return found
@@ -757,6 +760,8 @@ def pick_sources(
     # with them. The top emails of the kind fill what room is left; without words that found any, they are the matches.
     said = [term for term in terms if term not in _SAYS_NOTHING | _HOW_IT_STANDS]
     of_kind = store.search_ranked(said, limit=MAX_SOURCES, categories=[kind.value for kind in kinds]) if kinds and said else []
+    absent = said if kinds and not of_kind and not by_search else []  # no email has them: the kind alone is what is left
+    said = [] if absent else said
     by_kind = [
         email for kind in kinds
         for email in store.list_emails(category=kind.value, order="score", limit=4 if said else MAX_SOURCES)
@@ -769,8 +774,9 @@ def pick_sources(
     found = list({email.id: email for email in [*matches, *by_search, *by_kind]}.values())[:MAX_SOURCES]
     hits = {email.id for email in matches} & {email.id for email in found}
     if hits and report is not None and not (about_today or deadline or limit):
-        count = count_mail(store, question, terms, kinds, listed=len(hits))
-        if count.said or count.full or count.bills:  # something to say beside the list
+        count = count_mail(store, question, [term for term in terms if term not in absent], kinds, listed=len(hits))
+        count.absent = tuple(_as_typed(term, question) for term in absent)
+        if count.said or count.full or count.bills or count.absent:  # something to say beside the list
             report["count"] = count
     for email in found:
         picked.setdefault(email.id, email)
@@ -787,12 +793,14 @@ def pick_sources(
 # How a kind of mail stands ("the unpaid invoices", "invoices received this month"), not which mail it is.
 _HOW_IT_STANDS = {
     "waiting", "wait", "received", "receive", "arrived", "came", "month", "year", "quarter", "pending", "approved", "unapproved", "current",
-    "currently", "number", "count", "every", "show", "entered", "posted", "processed", "supplier", "yet",
+    "currently", "number", "count", "every", "show", "entered", "posted", "processed", "supplier", "yet", "enter", "post", "process", "missing", "system",
+    "recorded", "booked", "keyed", "logged", "coded", "uncoded", "settled", "unprocessed", "unentered", "unposted", "remaining", "exist",
 }
 # Of those, the ones a list of every email of the kind says nothing about.
 _NOT_LOOKED_AT = {
     "paid", "unpaid", "open", "outstanding", "owed", "total", "waiting", "received", "arrived", "came", "month", "year", "quarter", "pending",
-    "approved", "unapproved", "entered", "posted", "processed", "done", "complete", "completed", "finish",
+    "approved", "unapproved", "entered", "posted", "processed", "done", "complete", "completed", "finish", "enter", "post", "process", "missing",
+    "recorded", "booked", "keyed", "logged", "coded", "uncoded", "settled", "unprocessed", "unentered", "unposted", "remaining",
 }
 # "How many emails did Maya send?", "how many unpaid invoices are there?", not "how many days until it is due?".
 _HOW_MANY = re.compile(
@@ -812,6 +820,7 @@ class Count:
     which: tuple[str, str] = ("", "")  # what the emails counted are, of one and of more: "is from “Maya”", "are from “Maya”"
     left: tuple[str, ...] = ()  # words of the question about how they stand ("paid"), which no search looks at
     bills: bool = False
+    absent: tuple[str, ...] = ()  # words of the question no email has: those listed are only of the kind it names
 
     @property
     def said(self) -> str:
@@ -822,6 +831,11 @@ class Count:
     def partly(self) -> bool:
         """Not all the emails that match are given, or it isn't known that they are."""
         return self.total > self.listed if self.total else self.full
+
+    @property
+    def none_has(self) -> str:
+        """"No email has “zeppelin”", when the kind alone gave the list; or ""."""
+        return f"No email has {_joined([f'“{word}”' for word in self.absent], 'or')}" if self.absent else ""
 
     def lines(self) -> list[str]:
         """What an answer without the model says under the emails it lists."""
@@ -843,6 +857,8 @@ class Count:
 
     def told(self) -> str:
         """The same for the model, which would otherwise count the emails it is given."""
+        if self.absent:
+            return f"{self.none_has}: the emails given are only of the kind the question names."
         if self.said and (self.partly or self.asked):
             few = f" Only {self.listed} of them {'is' if self.listed == 1 else 'are'} given here." if self.partly else ""
             return f"CloseDesk's own count: {self.said}.{few} Take how many there are from this line, not from the emails given."
@@ -859,7 +875,7 @@ def count_mail(
     count = Count(listed, asked=bool(_HOW_MANY.search(question)), full=listed >= most, bills=DocumentType.AP_INVOICE in kinds)
     said = [term for term in terms if term not in _SAYS_NOTHING | _HOW_IT_STANDS]
     if kinds and not said:
-        count.left = tuple(_as_typed(term, question) for term in terms if term in _NOT_LOOKED_AT)
+        count.left = tuple(_as_typed(term, question) for term in terms if term in _NOT_LOOKED_AT) + (("PO",) if re.search(r"\bPOs?\b", question) else ())
     if not kinds and not said or not (count.asked or count.full) or len(said) > 4:
         return count
     words = _joined([f"“{_as_typed(term, question)}”" for term in said], "and")
@@ -1903,6 +1919,8 @@ def offline_answer(
         lines = [f"{note} These emails match and are {_said(window, limit)}:" if narrowed else f"{note} These emails match:"]
         if count is not None and count.asked and count.said:
             lines[0] = f"{note} {count.said}:" if not count.partly else f"{note} {count.said}. These emails match:"
+        elif count is not None and count.absent and not narrowed:
+            lines[0] = f"{note} {count.none_has}. These are only of the kind you asked for:"
         for index, email in enumerate(sources, start=1):
             if email.id not in found:
                 continue

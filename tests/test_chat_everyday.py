@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from openpyxl import Workbook
 
 from conftest import _test_settings
-from controller_inbox import services, web
+from controller_inbox import assistant, services, web
 from controller_inbox.demo import make_pdf
 from controller_inbox.models import RawAttachment, RawMessage
 from controller_inbox.pipeline import process_message
@@ -152,3 +152,23 @@ def test_a_question_about_holds_keeps_the_answer_it_has(talk):
     assert "This bill is on hold:" in talk("is HS-7731 not on hold?")
     said = talk("which bills not on hold are due this week?")
     assert "not on hold and due this week" in said and talk.ids == ["GR"]
+
+
+# Which invoices haven't been entered ------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("question", [
+    "Which invoices haven't been entered?", "which invoices havent been entered yet?", "which invoices are missing?", "which bills haven't been paid?",
+    "what invoices aren’t posted?", "invoices I haven't processed", "which invoices have not been recorded?", "bills that don't have a PO",
+])
+def test_how_the_invoices_stand_is_no_word_to_look_for(talk, question):
+    said = talk(question)
+    assert len(talk.ids) == 6 and "8 emails are labelled “AP invoice”; the 6 that fit best are listed." in said, said
+    assert "without the local model" in said or "Bills to pay" in said, said
+    assert "haven" not in assistant.keywords(question)
+
+
+def test_a_word_no_email_has_is_said_to_be_in_none(talk):
+    said = talk("invoices about the zeppelin")
+    assert "No email has “zeppelin”. These are only of the kind you asked for:" in said and "8 emails are labelled" in said, said
+    assert "No email has" not in talk("invoices from Glacier")
