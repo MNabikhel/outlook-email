@@ -384,12 +384,21 @@ _SHORT_SAYS = _OWED_SAYS | set("amt amount left goes going out run check cheque 
 _SAYS_MORE = re.compile(r"\b(?:(?:to|amounts?)\s+(?:finish|date|paid)|completed|not|no|except|excluding|besides|but|without|other|another|new|if|average|last|latest|recent|them|they|their|those|these|him|her|first\s+(?:bill|invoice)|was|were|did|had|when\s+(?:did|will|can|do))\b|n['’]t\b", _I)
 
 
+_AND_IS_IT_LATE = re.compile(
+    r"(?P<owe>[^?.!]*\b(?:owe|owed|outstanding)\b[^?.!]*?)\s*[,?]?\s+(?:and|also)\s+(?:is|are)\s+(?:any(?:thing|\s+of\s+(?:it|them|that))?|it|some\s+of\s+(?:it|them))\s+(?:over\s?due|late|past[- ]due)\W*",
+    re.IGNORECASE,
+)
+
+
 def in_full(store: Store, settings: Settings, question: str, today: date) -> str:
     """A question typed short, put as the whole one that Bills to pay answers: "summit balance" as "how much do we owe
     summit?", "pay run for Friday" as "how much are the bills due by Friday?". Only when every word of it is a vendor
     there, a day, an amount or about owing; one that says anything more is given back as it is."""
     from controller_inbox.assistant import _as_typed, asks_about_meetings, keywords
 
+    if two := _AND_IS_IT_LATE.fullmatch(question):
+        # "What do we owe them, and is any of it overdue?": the first half lists each bill and marks the late ones.
+        return in_full(store, settings, f"{two['owe']}?", today)
     a_bill = bool(re.search(rf"\b{_BILLS}\b|\bbill\b", question, _I))
     if len(question) > 120 or (a_bill and asked.names_due(question) == "due") or asks_who_is_owed(question) or kind_of(question) or _NOT_THEIRS.search(question) or _PAID.search(question) or asked.on_a_document(question) or asks_about_meetings(question) or asked.names_came(question):
         return question

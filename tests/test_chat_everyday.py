@@ -789,3 +789,9 @@ def test_what_has_no_ok_is_not_what_has_one(talk, question):
 def test_the_plain_question_is_read_as_before(talk, question, ids):
     said = talk(question)
     assert set(talk.ids) - {"HOLD", "OK"} == ids, said
+
+
+@pytest.mark.parametrize("question", ["how much do we owe Summit right now, and is anything overdue?", "what do we owe Summit and is any of it late?"])
+def test_what_we_owe_and_whether_it_is_late_is_still_answered_with_what_we_owe(talk, question):
+    said = talk(question)
+    assert "$101,200.00 on 2 bills" in said and "overdue" in said, said
