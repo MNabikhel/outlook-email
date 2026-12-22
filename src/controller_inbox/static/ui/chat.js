@@ -5,7 +5,7 @@
 
 import { h, icon, append, replace, toast, plural, reducedMotion } from "./dom.js";
 import { getJSON, inSentence, postJSON, postStream, unanswered } from "./api.js";
-import { formatAnswer, mailHref, fileHref, lookedAt } from "./format.js";
+import { formatAnswer, mailHref, fileHref, lookedAt, whenSaid } from "./format.js";
 import { asked, questionId, stopWriting, tooLong, watchAnswer } from "./waiting.js";
 
 const CHAT_KEY = "closedesk-chat-id";
@@ -906,7 +906,7 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
             "button",
             { type: "button", class: "chat-history-open", onclick: () => { closeHistory(); load(item.id); } },
             h("b", null, item.title || "Files only"),
-            h("small", null, `${new Date(item.updated_at).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: document.body.dataset.tz || undefined })} · ${plural(item.questions, "question")}${item.files ? ` · ${plural(item.files, "file")}` : ""}`)
+            h("small", null, `${whenSaid(item.updated_at)} · ${plural(item.questions, "question")}${item.files ? ` · ${plural(item.files, "file")}` : ""}`)
           ),
           h("button", { type: "button", class: "icon-btn", title: "Delete this conversation", "aria-label": "Delete this conversation", onclick: () => remove(item.id) }, icon("x", 14))
         )

@@ -1167,3 +1167,8 @@ def test_a_banks_ready_notice_is_not_a_person_asking(loaded):
     assert "asks_you" not in loaded.get_email("demo-chase-stmt").flags, "\"Please reconcile\" is the bank's standing line"
     assert loaded.get_email("demo-chase-stmt").folder == "reference"
     assert "asks_you" in loaded.get_email("demo-close").flags, "a colleague asks the team to finish two things"
+
+
+def test_being_asked_something_is_not_critical_by_itself(loaded):
+    invoice = loaded.get_email("demo-inv-10482")
+    assert "asks_you" in invoice.flags and invoice.importance == Importance.HIGH, "an ordinary bill, due in two weeks"

@@ -435,7 +435,7 @@ SETTING_KEYS = frozenset(
         # and how each did on this computer, which no mail changes
         "model_wait", "model_kept", "model_rates", "model_speed", "model_ran_out", "model_background_ran_out", "model_thinking",
         # Settings → Appearance (appearance.py)
-        "colors", "importance_words",
+        "colors", "importance_words", "text_size",
         # Settings → Sync inbox (outlook_sync.py)
         "outlook_auto", "outlook_interval", "outlook_days", "outlook_folders", "outlook_subfolders",
         "outlook_folder_list", "outlook_account",
@@ -557,12 +557,12 @@ def _filed_as(row: sqlite3.Row, files: Iterable[sqlite3.Row]) -> bytes:
     held = [row["category"], row["flags"], _col(row, "model_status", ""), row["extracted"]]
     for file in sorted(files, key=lambda file: file["id"]):
         held += [file["id"], file["extracted_fields"], file["extracted_text"]]
-    return hashlib.blake2b("\0".join(item or "" for item in held).encode(errors="replace"), digest_size=16).digest()
+    return row["id"].encode() + b"\0" + hashlib.blake2b("\0".join(item or "" for item in held).encode(errors="replace"), digest_size=16).digest()
 
 
 def _filed_now(conn: sqlite3.Connection, email_id: str) -> bytes | None:
     """The mark of an email as it is filed at this moment; None when it is gone."""
-    row = conn.execute("SELECT category, flags, model_status, extracted FROM emails WHERE id = ?", (email_id,)).fetchone()
+    row = conn.execute("SELECT id, category, flags, model_status, extracted FROM emails WHERE id = ?", (email_id,)).fetchone()
     return _filed_as(row, conn.execute("SELECT id, extracted_fields, extracted_text FROM attachments WHERE email_id = ?", (email_id,)).fetchall()) if row else None
 
 
@@ -769,8 +769,9 @@ class Store:
             email.read_as = _filed_now(conn, email.id) or b""
 
     def still_as_read(self, email: EmailRecord, conn: sqlite3.Connection) -> None:
-        """Raises ``Changed`` when a loaded email isn't filed any more as it was then, or is gone."""
-        if email.read_as and _filed_now(conn, email.id) != email.read_as:
+        """Raises ``Changed`` when a loaded email isn't filed any more as it was then, or is gone. Not of a copy of it
+        under an id of its own: that is another email."""
+        if email.read_as.startswith(email.id.encode() + b"\0") and _filed_now(conn, email.id) != email.read_as:
             raise Changed(email.id)
 
     def _put_tasks(self, conn: sqlite3.Connection, email: EmailRecord, filed: sqlite3.Row | None) -> None:
@@ -2718,18 +2719,13 @@ class Store:
                     row["created_at"],
                 ),
             )
-            # What you said of this email before no longer teaches anything: your latest word on it does.
-            conn.execute(
-                "UPDATE corrections SET forgotten_at = ? WHERE email_id = ? AND id != ? AND COALESCE(forgotten_at, '') = ''",
-                (row["created_at"], row["email_id"], row["id"]),
-            )
 
     def list_corrections(self) -> list[dict[str, Any]]:
         """What your corrections teach about other mail, newest first: not those you took back (``forget_correction``), nor
-        a payment-instruction change you said since is not fraud (``_TAKEN_BACK``)."""
+        a payment-instruction change you said since is not fraud, nor one you corrected otherwise since (``_TEACHES``)."""
         with self.connect() as conn:
             rows = conn.execute(
-                f"SELECT * FROM corrections WHERE COALESCE(forgotten_at, '') = '' AND NOT {_TAKEN_BACK} ORDER BY created_at DESC, rowid DESC"
+                f"SELECT * FROM corrections WHERE {_TEACHES} ORDER BY created_at DESC, rowid DESC"
             ).fetchall()
         return [dict(row) for row in rows]
 
@@ -2739,9 +2735,10 @@ class Store:
         return dict(row) if row else None
 
     def forget_correction(self, correction_id: str, *, at: str) -> None:
-        """The email you corrected stays as you filed it; its sender's other mail no longer follows it."""
+        """The email you corrected stays as you filed it; its sender's other mail no longer follows it, nor what you
+        said of that email before."""
         with self.connect() as conn:
-            conn.execute("UPDATE corrections SET forgotten_at = ? WHERE id = ?", (at, correction_id))
+            conn.execute("UPDATE corrections SET forgotten_at = ? WHERE email_id = (SELECT email_id FROM corrections WHERE id = ?)", (at, correction_id))
 
     def email_correction(self, email_id: str) -> dict[str, Any] | None:
         """The latest correction saved for this email, one you took back for other mail too."""
@@ -2753,7 +2750,7 @@ class Store:
 
     def correction_count(self) -> int:
         with self.connect() as conn:
-            return conn.execute(f"SELECT COUNT(*) AS n FROM corrections WHERE COALESCE(forgotten_at, '') = '' AND NOT {_TAKEN_BACK}").fetchone()["n"]
+            return conn.execute(f"SELECT COUNT(*) AS n FROM corrections WHERE {_TEACHES}").fetchone()["n"]
 
     # Notes the chat kept while reading an email's files -------------------------------------
 
@@ -3014,7 +3011,8 @@ class Store:
 
     def past_exchanges(self, *, exclude: str = "", limit: int = 2_000) -> list[dict[str, Any]]:
         """Question-and-answer pairs from other conversations, newest first. Only finished answers from the
-        model count: failed, stopped and plain-lookup replies are not worth learning from."""
+        model count: failed, stopped and plain-lookup replies are not worth learning from. Conversations answered at
+        the same time are saved one between the other, so each question is paired within its own."""
         with self.connect() as conn:
             rows = conn.execute(
                 """
@@ -3024,14 +3022,16 @@ class Store:
                 (exclude, limit),
             ).fetchall()
         pairs: list[dict[str, Any]] = []
-        answer: dict[str, Any] | None = None
+        answers: dict[str, dict[str, Any] | None] = {}  # by conversation: the answer whose question comes next
         for row in rows:
+            chat_id = row["chat_id"]
             if row["role"] == "assistant":
                 data = _loads(row["data"], {})
-                answer = dict(row) if data.get("mode") == "model" and not data.get("failed") else None
-            elif answer is not None and answer["chat_id"] == row["chat_id"]:
-                pairs.append({"chat_id": row["chat_id"], "title": row["title"], "question": row["text"], "answer": answer["text"], "at": row["at"]})
-                answer = None
+                # Two answers with no question between (an earlier version could save both questions first): whose is whose isn't known.
+                known = chat_id not in answers and data.get("mode") == "model" and not data.get("failed")
+                answers[chat_id] = dict(row) if known else None
+            elif answer := answers.pop(chat_id, None):
+                pairs.append({"chat_id": chat_id, "title": row["title"], "question": row["text"], "answer": answer["text"], "at": row["at"]})
         return pairs
 
     def delete_chat(self, chat_id: str) -> None:
@@ -3797,6 +3797,12 @@ _TAKEN_BACK = (
     " FROM fraud_log f WHERE f.email_id = corrections.email_id AND f.event IN ('marked_safe', 'marked_fraud') ORDER BY f.id DESC LIMIT 1), 0))"
 )
 
+# The corrections that count for other mail: your latest word on each email, unless you took it back.
+_TEACHES = (
+    f"(COALESCE(forgotten_at, '') = '' AND NOT {_TAKEN_BACK} AND NOT EXISTS (SELECT 1 FROM corrections later WHERE later.email_id = corrections.email_id"
+    f" AND later.rowid > corrections.rowid AND NOT {_TAKEN_BACK.replace('corrections.', 'later.').replace('(corrected_category', '(later.corrected_category')}))"
+)
+
 # The quick filters above the workspace's mail lists (static/ui/lists.js, ``mailFilters``), for a list too long to be
 # sent whole: what each keeps, as the page decides it for the rows it has.
 QUICK_FILTERS = {
@@ -4280,12 +4286,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     if "bill" not in {row[1] for row in conn.execute("PRAGMA table_info(action_items)")}:
         _add_column(conn, "ALTER TABLE action_items ADD COLUMN bill TEXT DEFAULT ''")
     if "forgotten_at" not in {row[1] for row in conn.execute("PRAGMA table_info(corrections)")}:
-        if _add_column(conn, "ALTER TABLE corrections ADD COLUMN forgotten_at TEXT DEFAULT ''"):
-            # Of an email corrected more than once, only the last word teaches (add_correction).
-            conn.execute(
-                """UPDATE corrections SET forgotten_at = created_at WHERE EXISTS (
-                   SELECT 1 FROM corrections later WHERE later.email_id = corrections.email_id AND later.rowid > corrections.rowid)"""
-            )
+        _add_column(conn, "ALTER TABLE corrections ADD COLUMN forgotten_at TEXT DEFAULT ''")
     # Every column of the meetings table the schema has and an older database doesn't (a calendar build kept fewer).
     meeting_cols = {row[1] for row in conn.execute("PRAGMA table_info(meetings)")}
     for name, definition in _schema_columns("meetings"):

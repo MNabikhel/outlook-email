@@ -723,7 +723,7 @@ def _email_files(ws: Workspace, email: EmailRecord, question: str, room: int, *,
         if found and found.points and not ws.points:
             ws.points = list(found.points)
         plan = answer_plan(found.points) if found is not None and found.points and ws.points == found.points else ""
-        if worked and rows.startswith(table_lookup.WORKED_HEAD):
+        if worked and rows.startswith((table_lookup.WORKED_HEAD, table_lookup.SHEETS_HEAD)):
             # Two workings of one question would leave the model to pick a figure; the query read it as asked. What
             # the question asks for is still listed.
             rows = ""

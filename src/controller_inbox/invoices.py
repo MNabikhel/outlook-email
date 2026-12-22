@@ -106,6 +106,19 @@ _WITHIN = re.compile(
     r"(?<![\d.,/-])" + _DAYS + r"\)?\s*(?:calendar\s+)?days?\b(?!\s*(?:past|late|over|old|overdue|notice)\b)",
     re.I,
 )
+# "Net 10th prox", "2% 10th, net 25th", "due the 10th of the following month": a day of the month after the invoice's.
+# "2% 10th prox" alone says when the discount ends, not when it is due.
+_NEXT_MONTH = r"(?:prox(?:imo)?\b\.?|(?:day[ \t]+)?of[ \t]+(?:the[ \t]+)?(?:(?:following|next)[ \t]+month|month[ \t]+following)\b)"
+_PROX = re.compile(
+    r"\bnet[\s:-]{0,5}(\d{1,2})(?:st|nd|rd|th)\b(?:[ \t]*" + _NEXT_MONTH + r")?"
+    r"|\b(?:due|terms?|payable|pay|payment)\b[ \t:|]{1,6}(?:(?:the|on|by|is|are)[ \t]+){0,3}(\d{1,2})(?:st|nd|rd|th)[ \t]+" + _NEXT_MONTH
+    + r"|(?:^|[|:])[ \t]{0,9}(\d{1,2})(?:st|nd|rd|th)[ \t]+prox(?:imo)?\b",
+    re.I | re.M,
+)
+# "This invoice is 21 days past due". Not what would follow if it were ("a fee when 10 days past due", "over 30 days late"),
+# nor a heading of an aging ("1-30 days past due").
+_PAST_DUE = re.compile(r"(?<![\d.,/+-])(\d{1,3})[ \t]+(?:calendar[ \t]+)?days?[ \t]+(?:past[ \t-]+due|overdue)\b", re.I)
+_IF_PAST_DUE = re.compile(r"\b(?:if|when|once|after|over|than|any|each|every|unless|until|before|not|or|accounts?|invoices|balances|fees?|interest|charged?|at|within|for)\b[^.;\n]{0,40}$", re.I)
 _PAYING = re.compile(r"\b(?:terms?|due|payable|payments?|pay|paid|remit\w*|settle\w*)\b", re.I)
 # Days that say something else: a discount, what happens when it isn't paid, how long there is to dispute or return it.
 _OTHER_DAYS = re.compile(
@@ -134,7 +147,13 @@ _LONGEST_AGO, _LONGEST_AHEAD = 366, 62
 
 def terms_due(text: str, received: date, number: str = "") -> tuple[date | None, str]:
     """The day an invoice's terms come to, and how it was worked out; (None, "") when it prints none, or more than
-    one. Counted from the invoice's date where it prints one, else from the day it came."""
+    one. Counted from the invoice's date where it prints one, else from the day it came, which the words say. One that
+    prints no date and says how long it is past due was due that long before it came."""
+    dated = invoice_date(text, received, number)
+    late = _days_late(text) if dated is None else None
+    if late is not None:
+        return received - timedelta(days=late), f"They say {late} day{'' if late == 1 else 's'} past due"
+    start, since = dated or received, f"from {dated:%b} {dated.day}" if dated else FROM_ARRIVAL
     days: dict[int, bool] = {}  # the terms it prints, and whether they count from the end of the month
     for match in _NET.finditer(text):
         days.setdefault(int(match.group(1) or match.group(2) or match.group(3)), _MONTH_END.match(text, match.end()) is not None)
@@ -147,13 +166,34 @@ def terms_due(text: str, received: date, number: str = "") -> tuple[date | None,
             days.setdefault(int(match.group(1)), _MONTH_END.match(text, match.end()) is not None)
     if len(days) == 1:
         (net, from_month_end), = days.items()
-        start = invoice_date(text, received, number) or received
         if from_month_end:
             start = start.replace(day=calendar.monthrange(start.year, start.month)[1])
-        return start + timedelta(days=net), f"Net {net} from {start:%b} {start.day}"
-    if not days and _ON_RECEIPT.search(text):
+            since = f"from {start:%b} {start.day}"
+        return start + timedelta(days=net), f"Net {net} {since}"
+    if days:
+        return None, ""
+    if len(said := {int(match.group(match.lastindex)) for match in _PROX.finditer(text)}) == 1 and 1 <= (day := said.pop()) <= 31:
+        year, month = start.year + start.month // 12, start.month % 12 + 1
+        return date(year, month, min(day, calendar.monthrange(year, month)[1])), f"Net {day}{_ordinal(day)} of the next month, {since}"
+    if _ON_RECEIPT.search(text):
         return received, "Due on receipt"
+    late = _days_late(text)
+    if late is not None:
+        return received - timedelta(days=late), f"They say {late} day{'' if late == 1 else 's'} past due"
     return None, ""
+
+
+FROM_ARRIVAL = "from the day it came"
+
+
+def _ordinal(day: int) -> str:
+    return "th" if 10 < day < 14 else {1: "st", 2: "nd", 3: "rd"}.get(day % 10, "th")
+
+
+def _days_late(text: str) -> int | None:
+    """How many days past due a text says its invoice is, when it says one number of days."""
+    said = {int(match.group(1)) for match in _PAST_DUE.finditer(text) if not _IF_PAST_DUE.search(text[max(0, match.start() - 60) : match.start()])}
+    return said.pop() if len(said) == 1 and 0 not in said else None
 
 
 def invoice_date(text: str, received: date, number: str = "") -> date | None:
@@ -506,6 +546,23 @@ def _plain(name: str) -> str:
 def _same_name(one: str, other: str) -> bool:
     a, b = sorted((_plain(one), _plain(other)), key=len)
     return len(a) >= 3 and b.startswith(a)
+
+
+def same_name(one: str, other: str) -> bool:
+    return bool(one and other) and _same_name(one, other)
+
+
+def goes_with(name: str, domain: str) -> bool:
+    """Whether a company's name and the domain its mail comes from are one: "Summit Electrical LLC" and
+    summitelectric.com. A domain that only shares a word with it doesn't count: that is how a lookalike is made."""
+    from controller_inbox import fraud
+
+    if not domain or domain in fraud.FREEMAIL:
+        return False
+    ending = fraud._ENDING_RE.search(domain)
+    stem = _plain((domain[: ending.start()] if ending else domain).rsplit(".", 1)[-1])
+    full = re.sub(r"[^a-z0-9]", "", name.lower())
+    return len(stem) >= 4 and len(_plain(name)) >= 4 and (full.startswith(stem) or stem.startswith(_plain(name)))
 
 
 def forwarded_from(body: str, own: set[str]) -> tuple[str, str]:
