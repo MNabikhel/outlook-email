@@ -218,6 +218,9 @@ class Row:
     at: int = 0
     # Hidden in the sheet, by a filter or by hand.
     hidden: bool = False
+    # The cells past the last heading, blank ones too, each with its reference: no column's, so no answer is worked out
+    # from them, but they are shown.
+    extra: list[tuple[str, str]] = field(default_factory=list)
     # A name printed once for a group of rows, for the rows under it that leave it blank: (column, name).
     carried: tuple[str, str] = ("", "")
 
@@ -551,6 +554,7 @@ def _tables_in(text: str) -> list[Table]:
                 headed.add(at)
                 heading = False
             parsed.append(row)
+    parsed = _with_own_headings(parsed)
     _with_colon_labels(parsed)
     found: list[Table] = []
     for row in parsed:
@@ -581,6 +585,63 @@ def _tables_in(text: str) -> list[Table]:
             table.kinds = _kinds(table)
         _carry_names(table)
     return found
+
+
+def _column(ref: str) -> str:
+    return ref.rstrip("0123456789")
+
+
+def _with_own_headings(rows: list[Row]) -> list[Row]:
+    """The rows with a table's own headings on them where a small block stands right over it ("Customer | Statement date |
+    Due date", then "Date | Invoice | Description | Amount | Balance"): the lines were read as more rows of the block,
+    under its headings, and their last columns had none."""
+    out: list[Row] = []
+    under: tuple[str, ...] = ()  # the block's headings, as the rows below still carry them
+    names: dict[str, str] = {}
+    beyond: list[tuple[str, str]] = []  # the columns the block doesn't have: (their letters in a sheet, heading)
+    page = ""
+    since = 0  # where the rows with these headings began
+    for index, row in enumerate(rows):
+        labels = tuple(label for label, _value in row.cells)
+        if out and (out[-1].page != row.page or out[-1].cells[0][0] != labels[0]):
+            since = len(out)
+        more = [(ref, value) for ref, value in row.extra if value]
+        if under and (not _in_order(labels, under) or (page.startswith("sheet") and row.page != page)):
+            under = ()
+        if more and len(more) == len(row.extra) and index + 1 < len(rows):
+            values = [value for _label, value in row.cells]
+            below = rows[index + 1]
+            above = out[-1] if out else None
+            if (
+                tables.names_columns([*values, *(value for _ref, value in more)])
+                and above is not None and above.page == row.page and not under and not any(value for _ref, value in above.extra)
+                and tuple(label for label, _value in above.cells)[: len(labels)] == labels
+                and len(out) - since < tables.SMALL_BLOCK and below.page == row.page and below.cells[0][0] in labels and any(value for _ref, value in below.extra)
+                and any(_is_value(value) for _label, value in [*below.cells, *below.extra])
+            ):
+                under, names, page = labels, dict(zip(labels, values)), row.page
+                beyond = [(_column(ref), value) for ref, value in more]
+                continue
+        if under:
+            row.cells = [(names[label], value) for label, value in row.cells]
+            if row.refs and any(row.refs):
+                by_column = {_column(ref): (ref, value) for ref, value in row.extra}
+                for column, name in beyond:
+                    if column in by_column:
+                        ref, value = by_column.pop(column)
+                        row.cells.append((name, value))
+                        row.refs.append(ref)
+                row.extra = list(by_column.values())
+            elif len(row.extra) in (0, len(beyond)):
+                row.cells += [(name, value or tables.BLANK) for (_column_, name), (_ref, value) in zip(beyond, row.extra or [("", "")] * len(beyond))]
+                row.refs += [""] * len(beyond)
+                row.extra = []
+            else:  # which of them a figure is in can't be told: it is shown without a heading
+                row.cells += [(name, tables.BLANK) for _column_, name in beyond]
+                row.refs += [""] * len(beyond)
+        if len(row.cells) >= 2:
+            out.append(row)
+    return out
 
 
 def _carry_names(table: Table) -> None:
@@ -1042,6 +1103,7 @@ def _row(line: str, page: str) -> Row | None:
     group: list[str] = []
     cells: list[tuple[str, str]] = []
     refs: list[str] = []
+    extra: list[tuple[str, str]] = []
     seen: dict[str, int] = {}
     for part in parts:
         label, sep, value = part.partition(": ")
@@ -1056,6 +1118,8 @@ def _row(line: str, page: str) -> Row | None:
                     # under a blank A1, as a PDF's row labels are); after them, a note ("Disputed"), left in the line.
                     if not cells:
                         group.append(value.strip())
+                    else:
+                        extra.append((cell.group(1), value.strip()))
                     continue
                 ref, label = cell.group(1), cell.group(2)
             # Two columns headed alike ("Date | Amount | Date | Amount"): the second is "Amount (2)", so it is read too.
@@ -1064,9 +1128,14 @@ def _row(line: str, page: str) -> Row | None:
             refs.append(ref)
         elif not cells:
             group.append(part)
-    if len(cells) < 2:
+        elif part != HIDDEN_ROW:
+            extra.append(("", "" if part == tables.EMPTY else part))
+            continue
+        if not workbook:
+            extra.clear()  # a bare cell between two named ones: only those past the last heading are columns of their own
+    if len(cells) + len(extra) < 2 or not cells:
         return None
-    return Row(page, " > ".join(group), cells, line, refs, hidden=parts[-1] == HIDDEN_ROW)
+    return Row(page, " > ".join(group), cells, line, refs, hidden=parts[-1] == HIDDEN_ROW, extra=extra)
 
 
 def _is_value(cell: str) -> bool:

@@ -334,7 +334,8 @@ def _line(asked: _Asked, number: str, says: tuple[str, float] | None, ids: list[
     if theirs:
         # Not marked done before done, the first received before its copies.
         card, bill = min(theirs, key=lambda pair: (pair[1]["mark"] != "", pair[0].received_at or ""))
-        done = next((other["marked_at"] for _card, other in theirs if other["mark"] == "done"), "")
+        copies = store.closed_copies()  # closing another copy isn't doing the bill
+        done = next((other["marked_at"] for one, other in theirs if other["mark"] == "done" and one.id not in copies), "")
         line = _said(asked, card, bill, number, says, on_bills, done if not bill["mark"] else "")
         if held:
             line["text"] += f". {verify}"

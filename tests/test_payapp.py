@@ -406,6 +406,123 @@ def test_a_rounding_of_a_dollar_is_no_mistake():
     assert found["read"] == "all"
 
 
+GROSS = {"to": 268000, "before": 225000}
+
+
+def own(n, to, before, *, gross=True, rate=" 10%", kept=None) -> list[str]:
+    """A subcontractor's own form: gross billings, less the retainage of this bill alone."""
+    this = to - before
+    kept = this / 10 if kept is None else kept
+    return [
+        f"PROGRESS BILLING NO. {n}", "Job: 24118 Riverside", "Subcontractor: Kestrel Electrical LLC", "Contract amount $430,450.00", f"Work completed to date {_money(to)}",
+        f"Less previously billed {_money(before)}", *([f"This billing {_money(this)}"] if gross else []), f"Less retainage{rate} {_money(kept)}", f"Total due this billing {_money(this - kept)}",
+    ]
+
+
+def test_retainage_of_one_bill_is_not_taken_for_all_that_is_held(store, settings):
+    send(store, settings, pdf(own(3, 225000, 150000)), id="p3", days=30)
+    send(store, settings, pdf(own(4, 268000, 225000)))
+    (card,) = payapp.view(store, settings, store.get_email("p4"))
+    assert card["said"] == "This payment $38,700.00" and "It is only what this bill holds back" in card["notes"][0]
+    assert [line["label"] for line in card["lines"] if line["key"] in ("retainage", "earned")] == ["Retainage on this bill"]
+    assert said(store, settings) == ["Adds up", "What this form says was billed is before retainage, so line 7 wasn't compared with pay app 3."]
+    assert not [title for title in tasks(store) if title.startswith("Check")]
+    found = bills.board(store, settings, TODAY)
+    assert found["retainage"]["title"] == "" and rows_of(store, settings)[0]["retainage_label"] == ""
+
+
+@pytest.mark.parametrize("rows, kept", [
+    (own(4, 268000, 225000), "month"), (own(4, 268000, 225000, gross=False), "month"), (own(4, 268000, 225000, gross=False, rate=" this period"), "month"),
+    (own(4, 268000, 225000, gross=False, rate=""), ""), (own(4, 268000, 202500, gross=False, kept=26800), "all"),
+    (own(4, 268000, 202500, gross=False, rate=" held to date", kept=26800), "all"), (own(1, 50000, 0, gross=False, rate=""), "all"), (form(), "all"),
+])
+def test_what_the_retainage_is_of_is_told_by_the_form(rows, kept):
+    found = payapp.read("\n".join(rows))
+    assert (found["read"], found["kept"]) == ("all", kept)
+
+
+def test_change_orders_rolled_into_line_1_are_the_same_contract(store, settings):
+    send(store, settings, pdf(form(3, **THREE)), id="p3", days=30)
+    send(store, settings, pdf(form(original=430450, changes=0, previous=182500, due=58700)))
+    assert "Line 7 says $182,500.00 was certified before, but pay app 3 came to $202,500.00" in said(store, settings)[0]
+    assert "Check pay app 4 before paying: line 7 doesn't match pay app 3" in tasks(store)
+    assert bills.board(store, settings, TODAY)["retainage"]["title"] == "Retainage held: $26,800.00 from 1 subcontractor"
+
+
+def test_the_same_job_with_another_contract_sum_is_said(store, settings):
+    send(store, settings, pdf(form(3, **{**THREE, "original": 90000, "contract": 108450})), id="p3", days=30)
+    send(store, settings, pdf(form()))
+    assert said(store, settings)[-1].endswith("There is a pay app 3 for the same job, with another original contract sum ($90,000.00).")
+    rows = bills.board(store, settings, TODAY)["retainage"]["rows"]
+    assert len(rows) == 2 and all("the same job: look whether both are one contract" in row["note"] for row in rows)
+
+
+def test_lines_1_and_2_have_to_come_to_line_3(store, settings):
+    send(store, settings, pdf(form(contract=440450)))
+    assert said(store, settings)[:2] == ["Doesn't add up: line 1 plus line 2 comes to $430,450.00, but line 3 says $440,450.00.", "Lines 4 to 8 add up"]
+    assert "Check pay app 4 before paying: it doesn't add up" in tasks(store)
+    rows = form()
+    rows[6] = "1. ORIGINAL CONTRACT SUM"
+    send(store, settings, pdf(rows), id="gap")
+    assert "Lines 4 to 8 add up" in said(store, settings, "gap") and any("Lines 1 to 3 couldn't be read for certain" in one for one in said(store, settings, "gap"))
+    assert payapp.read(SCAN + "[page 1]\n" + "\n".join(form(contract=440450)))["summed"] == "unread"
+    blank = form(contract=412000)
+    blank[7] = "2. Net change by Change Orders $"
+    assert payapp.read("\n".join(blank))["summed"] == "ok"
+
+
+FINAL = dict(done=430450, retainage=0, earned=430450, previous=241200, due=189250)
+
+
+def test_a_final_pay_app_without_a_number_ends_the_retainage(store, settings):
+    send(store, settings, pdf(form(8)), id="p8", days=11)
+    assert bills.board(store, settings, TODAY)["retainage"]["rows"]
+    rows = form(None, period="12/31/2026", **FINAL)
+    send(store, settings, pdf([*rows[:4], "APPLICATION NO: FINAL", *rows[4:]], "final.pdf"), id="last")
+    assert not bills.board(store, settings, TODAY)["retainage"]["rows"]
+
+
+def test_an_older_period_without_a_number_sent_late_is_not_the_newest(store, settings):
+    send(store, settings, pdf(form(8)), id="p8", days=11)
+    send(store, settings, pdf(form(None, period="09/30/2026", **THREE), "copy.pdf"), id="late")
+    assert [row["id"] for row in bills.board(store, settings, TODAY)["retainage"]["rows"]] == ["p8"]
+
+
+def test_a_workbooks_half_cents_are_read_as_the_sheet_shows_them(store, settings):
+    rows = [("Original contract sum", 412000), ("Net change by change orders", 18450), ("Contract sum to date", 430450), ("Total completed and stored to date", 268000.55), ("Retainage", 26800.055),
+            ("Total earned less retainage", 241200.495), ("Less previous certificates for payment", 202500), ("Current payment due", 38700.495)]
+    send(store, settings, workbook([("Application for Payment",), ("Application No:", 4), *rows]))
+    (bill,) = rows_of(store, settings)
+    assert (bill["amount"], bill["retainage_label"]) == (38700.5, "Retainage held $26,800.06 (10%)")
+    assert said(store, settings)[0].startswith("Adds up")
+
+
+REVISED = dict(done=266000, retainage=26600, earned=239400, due=36900)
+
+
+def test_a_replaced_pay_app_says_so_on_its_page_and_task(store, settings):
+    send(store, settings, pdf(form()), days=3)
+    before = tasks(store)
+    send(store, settings, pdf(form(**REVISED)), id="new", days=1)
+    assert said(store, settings)[0] == "Replaced by the pay app 4 of Sep 21, which asks for $36,900.00"
+    assert tasks(store) == ["Don't enter pay app 4 ($38,700.00): replaced by the one of Sep 21"]
+    assert tasks(store, "new") == ["Code and enter pay app 4 ($36,900.00)"]
+    services.mark_bill(store, settings, "new", "", "not_bill", TODAY)
+    assert tasks(store) == before
+    services.mark_bill(store, settings, "new", "", "", TODAY)
+    assert tasks(store)[0].startswith("Don't enter")
+    services.fraud_verdict(store, settings, "new", "fraud")  # the one that replaced it is held: the first is the bill again
+    assert tasks(store) == before
+
+
+def test_the_next_one_goes_by_the_revised_pay_app(store, settings):
+    send(store, settings, pdf(form(3, **THREE)), id="p3", days=30)
+    send(store, settings, pdf(form(3, **{**THREE, "done": 220333.33, "retainage": 22033.33, "earned": 198300, "due": 48300})), id="p3b", days=25)
+    send(store, settings, pdf(form()))
+    (card,) = payapp.view(store, settings, store.get_email("p4"))
+    assert "but pay app 3 came to $198,300.00" in card["checks"][0]["text"] and card["checks"][0]["note"] == "Line 7 is what pay app 3 came to before it was revised."
+
+
 # Held and stored mail -------------------------------------------------------------------------------------------
 
 
