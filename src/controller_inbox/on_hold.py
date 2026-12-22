@@ -22,7 +22,7 @@ from controller_inbox.store import Store
 
 STATE_KEY = "bills_on_hold"
 SOURCE = "pay_hold"
-VERSION = 3  # what is kept is worked out again after an update that changes what it holds
+VERSION = 4  # what is kept is worked out again after an update that changes what it holds
 log = logging.getLogger(__name__)
 
 
@@ -41,8 +41,9 @@ def refresh(store: Store, settings: Settings, today: date | None = None) -> None
         held = [bill for bill in listed if bill["hold"]]
         replaced = _entering(store, settings, [bill for bill in listed if bill["replaced"]], today, lambda bill: bill["replaced"])
         copies = _entering(store, settings, [bill for bill in listed if bill["note"].startswith("Another copy")], today, lambda bill: bill["note"])
+        statements = _entering(store, settings, [bill for bill in listed if bill["note"].startswith(bills.IS_STATEMENT)], today, lambda bill: bill["note"])
         closed = _settle(store, settings, found, set(was.get("closed", [])), today)
-        now = {"marker": marker, "tasks": _entering(store, settings, held, today, lambda bill: bill["hold"]["line"]), "replaced": replaced, "copies": copies, "bills": {_name(bill["id"], bill["invoice"]): bill["hold"]["line"] for bill in held if bill["invoice"]}, "closed": sorted(closed)}
+        now = {"marker": marker, "tasks": _entering(store, settings, held, today, lambda bill: bill["hold"]["line"]), "replaced": replaced, "copies": copies, "statements": statements, "bills": {_name(bill["id"], bill["invoice"]): bill["hold"]["line"] for bill in held if bill["invoice"]}, "closed": sorted(closed)}
         store.set_state(STATE_KEY, json.dumps(now))
     except Exception:  # the page or digest is shown either way, and Bills to pay says what is on hold
         log.warning("Couldn't work out which bills are on hold", exc_info=True)
@@ -56,6 +57,11 @@ def titled(store: Store, tasks: list[ActionItem]) -> list[ActionItem]:
     tasks = [
         replace(task, title=f"Another copy: {task.title}")  # which one it copies stands under it, with a link (bills.copies)
         if task.id in copies and task.status != ActionStatus.DONE else task for task in tasks
+    ]
+    statements = kept.get("statements", {})
+    tasks = [
+        replace(task, title=f"Check statement: {task.title.removeprefix('Code and enter').lstrip(' :')}", detail=statements[task.id])
+        if task.id in statements and task.status != ActionStatus.DONE else task for task in tasks
     ]
     tasks = [
         replace(task, title=f"Don't enter {task.title.removeprefix('Code and enter ')}: {replaced[task.id]}")

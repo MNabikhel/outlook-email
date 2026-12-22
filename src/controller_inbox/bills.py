@@ -75,6 +75,9 @@ _FROM_A_VENDOR = {DocumentType.AP_INVOICE, DocumentType.CREDIT_MEMO, DocumentTyp
 IS_CREDIT = "It reads as a credit, not money to pay: not added up"
 # The email that only says an invoice is cancelled.
 IS_CANCELLED = "It says this invoice is cancelled: not added up"
+# A statement in words only adds up what their invoices already say: listed, and never added on top of them.
+IS_STATEMENT = "A statement of what they say you owe: not added up with their invoices"
+_CALLS_ITSELF_STATEMENT = when_used(r"(?i)\bstatement\s+of\s+(?:your\s+)?account\b|\baccount\s+statement\b|\byour\s+(?:monthly\s+)?statement\b|\bstatement\s+is\s+attached\b")
 UNCOUNTED = "another copy of a bill, or one that says nothing is due"
 UNCOUNTED_WITH_REPLACED = "another copy of a bill, one that a corrected invoice replaces, or one that says nothing is due"
 UNCOUNTED_WITH_PAY_APPS = "another copy of a bill, one that a newer pay app replaces or that came with a pay app, or one that says nothing is due"
@@ -192,6 +195,7 @@ def _board(store: Store, settings: Settings, today: date, also: EmailRecord | No
     gone = _marked_done(store, settings, [email_id for email_id in _same_app_done(store, bills, every) | done if email_id not in ids and (also is None or email_id != also.id)], today, near=near)
     _mark_done_copies(store, bills, [*dealt, *gone])
     _keep_earlier_day(store, bills, [*dealt, *gone], every, today)
+    _leave_out_statements(bills)
     _say_copies(bills)
     _mark_kin(store, [*bills, *dealt, *extra, *gone], every)
     _mark_asked_of_held(bills, [*warnings, *put_aside, *locked])
@@ -243,7 +247,7 @@ def _board(store: Store, settings: Settings, today: date, also: EmailRecord | No
         # Those "Mark all done" takes: not one you put away until later (services.clear_old_bills).
         "old_to_clear": sum(1 for bill in bills if bill["group"] == "old" and not bill["later"]),
         "uncounted": sum(1 for bill in owed if not bill["counted"]),
-        "uncounted_said": ("a cancelled one, " if any(bill["note"].startswith(IS_CANCELLED) for bill in owed) else "") + ("a credit, " if any(bill["note"].startswith(IS_CREDIT) for bill in owed) else "") + (UNCOUNTED_WITH_PAY_APPS if any(bill["pay_app"] for bill in owed) else UNCOUNTED_WITH_REPLACED if any(bill["replaced"] for bill in owed) else UNCOUNTED),
+        "uncounted_said": ("a cancelled one, " if any(bill["note"].startswith(IS_CANCELLED) for bill in owed) else "") + ("a credit, " if any(bill["note"].startswith(IS_CREDIT) for bill in owed) else "") + ("a statement of account, " if any(bill["note"].startswith(IS_STATEMENT) for bill in owed) else "") + (UNCOUNTED_WITH_PAY_APPS if any(bill["pay_app"] for bill in owed) else UNCOUNTED_WITH_REPLACED if any(bill["replaced"] for bill in owed) else UNCOUNTED),
         "no_amount": sum(1 for bill in owed if bill["counted"] and bill["amount"] is None),
     }
 
@@ -442,6 +446,7 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
         # What comes off for paying early (discounts.py), when it can still be had.
         "discount": None if locked or app or settled or credited or voided else _discount(invoice, email.body_text or "", received, today),
         "replaced": "",  # by which corrected invoice
+        "_statement": not locked and invoice.file is None and not invoice.number and bool(_CALLS_ITSELF_STATEMENT.search(f"{email.subject}\n{own_words(email.body_text or '')}")),
         "_retainage": _holds_back(invoice.text),
         "_from": source or _place(email.sender_email),
         "_sha256": invoice.file.sha256 if invoice.file is not None else "",
@@ -1066,6 +1071,16 @@ def _mark_pay_apps(bills: list[dict[str, Any]], every: list[payapp.PayApp], *, d
         if any(other.n == one.n and other.email_id in done and other.email_id != one.email_id and one.n and payapp.same_contract(one, other) for other in every):
             bill["note"] = ". ".join(part for part in (bill["note"], f"You marked {payapp.label(one.app)} done already: check it isn't paid") if part)
         kept.append((bill, one))
+
+
+def _leave_out_statements(bills: list[dict[str, Any]]) -> None:
+    """A statement of account in words only, from a sending place whose invoices (with numbers) are on the list, says
+    what they add up to: adding it up too would count them twice. Where it is their only paper, it stays in the total."""
+    invoiced = {bill["_from"] for bill in bills if bill["invoice"] and bill["counted"] and bill["_from"]}
+    for bill in bills:
+        if bill["_statement"] and bill["counted"] and bill["_from"] in invoiced:
+            bill["counted"], bill["discount"] = False, None
+            bill["note"] = ". ".join(part for part in (IS_STATEMENT, bill["note"]) if part)
 
 
 def _keep_earlier_day(store: Store, bills: list[dict[str, Any]], done: list[dict[str, Any]], every: list[payapp.PayApp], today: date) -> None:
