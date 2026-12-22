@@ -1372,10 +1372,10 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         return render(request, "chat_window.html", page="chat", email=store.get_email(email) if email else None)
 
     @app.post("/inbox/{email_id}/correct")
-    def correct_category(email_id: str, category: str = Form(...), reason: str = Form(""), next: str = Form("")):
+    def correct_category(email_id: str, category: str = Form(...), reason: str = Form(""), next: str = Form(""), release: str = Form("")):
         fallback = f"/inbox/{email_id}"
         with service_errors(invalid=400, back=lambda why: _with_notice(next, fallback, why, "correct")):
-            notice = services.correct_category(store, settings, email_id, category, reason, now=board_now())
+            notice = services.correct_category(store, settings, email_id, category, reason, now=board_now(), release=release == "1")
         return RedirectResponse(_with_notice(next, fallback, notice), status_code=303)
 
     @app.post("/lessons/{correction_id}/forget")

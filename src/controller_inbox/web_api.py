@@ -1317,7 +1317,8 @@ def register_workspace(
     def mail_category(email_id: str, data: dict = Depends(json_body)):
         with service_errors():
             notice = services.correct_category(
-                store, settings, email_id, str(data.get("category") or ""), str(data.get("reason") or "")[:500], now=board_now()
+                store, settings, email_id, str(data.get("category") or ""), str(data.get("reason") or "")[:500], now=board_now(),
+                release=data.get("release") is True,
             )
         return answer(notice)
 

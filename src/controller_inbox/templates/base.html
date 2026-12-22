@@ -27,6 +27,7 @@
 </head>
 <body{% if email is defined and email %} data-email-id="{{ email.id }}"{% endif %}{% if request.method == 'GET' and today %} data-day="{{ today }}"{% if page in ('home', 'important', 'informational', 'reference', 'inbox', 'actions', 'later', 'bills', 'coding', 'fraud', 'attachments') and not email %} data-mail="{{ mail_mark() }}"{% endif %}{% endif %}{% if display_tz %} data-tz="{{ display_tz.key }}"{% endif %}{% if notice %} data-said="{{ notice }}"{% endif %}>
   <div class="shell">
+    <a class="skip" href="#main">Skip to the page</a>
     <aside class="rail">
       <a class="brand" href="/">
         <span class="mark">CD</span>
@@ -73,7 +74,7 @@
         {% endif %}
       </div>
     </aside>
-    <div class="main">
+    <main class="main" id="main" tabindex="-1">
       <header class="top">
         <div class="page-heading">
           <h1>{% block heading %}Inbox{% endblock %}</h1>
@@ -110,7 +111,7 @@
       {% if notice and notice_key not in (notices_in_place | default([])) %}<p class="notice">{{ notice }}</p>{% endif %}
       {% if done_said %}<noscript><p class="notice">{{ done_said }}</p></noscript>{% endif %}
       {% block body %}{% endblock %}
-    </div>
+    </main>
   </div>
 
   <div class="drawer-backdrop" id="drawer-backdrop" hidden></div>

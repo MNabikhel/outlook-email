@@ -141,12 +141,68 @@
     return { what, undo: back ? "" : how === "done" ? `${item}/done?undo=1` : `${item}/reopen` };
   }
 
+  /* Sent from the keys (Enter, or a screen reader's press), the page it comes back to gives them on: to the same button
+     of the next row, or back to the row an Undo restored. After a fraud answer, to what is said about it, never to
+     another button: a second Enter would release another held email. */
+  const ROW_ACTION = /^\/(?:inbox|actions|bills)\/([^/]+)\/(done|complete|reopen|mark|later)$/;
+  const actionOf = (form) => new URL(form.getAttribute("action") || "", location.href).pathname;
+  const sameButtons = (kind, mark, inRow) =>
+    $$(kind === "later" ? "details.later > summary" : "form button", main).filter((button) => {
+      const form = kind === "later" ? $("form", button.parentElement) : button.closest("form");
+      const [, , how] = actionOf(form).match(ROW_ACTION) || [];
+      const shut = button.closest("[hidden], details:not([open]) > :not(summary)"); // out of sight
+      if (!how || shut || Boolean(button.closest("tr, li")) !== inRow) return false;
+      return (how === "complete" ? "done" : how) === kind && (kind !== "mark" || button.value === mark);
+    });
+
+  function keysAfter(form, action, button) {
+    if (/\/fraud(\/|$)|\/correct$/.test(action.pathname)) return { say: true };
+    const [, item, how] = action.pathname.match(ROW_ACTION) || [];
+    if (!item) return null;
+    if (form.hidden) return { item }; // an Undo from the message
+    const later = button?.closest("details.later");
+    const kind = later ? "later" : how === "complete" ? "done" : how;
+    const control = later ? $("summary", later) : button;
+    const mark = button?.value;
+    const inRow = Boolean(control?.closest("tr, li"));
+    const row = (action.searchParams.get("next") || "").split("#")[1];
+    return { kind, mark, inRow, row, at: sameButtons(kind, mark, inRow).indexOf(control) };
+  }
+
+  function giveKeys({ say, item, row, kind, mark, inRow, at }) {
+    let to = null;
+    if (say) to = $("#fraud .notice", main) || $(".main > .notice") || $("#fraud h3", main);
+    else if (item) {
+      const form = $$("form", main).find((one) => !one.hidden && actionOf(one).includes(`/${item}/`));
+      const later = form?.closest("details.later");
+      to = form && (later ? $("summary", later) : $("button", form));
+    } else {
+      const list = sameButtons(kind, mark, inRow);
+      const beside = row && document.getElementById(row);
+      const there = beside && (list.find((button) => beside.contains(button)) || $("button, a.review-warning", beside));
+      to = there || (at >= 0 && list[Math.min(at, list.length - 1)]);
+    }
+    to = to || $("h1", main);
+    if (!to.matches("button, a, summary")) to.tabIndex = -1;
+    to.focus();
+  }
+
+  // A key held down on a button presses it once, not again on each row that takes its place.
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && event.repeat && event.target.closest?.("button, summary")) event.preventDefault();
+  }, true);
+
+  $(".skip")?.addEventListener("click", (event) => {
+    event.preventDefault(); // no "#main" left in the address
+    main.focus();
+  });
+
   function keepPlace(event) {
     const form = event.target;
     if (event.defaultPrevented || !main || form.getAttribute("method") !== "post") return;
     const action = new URL(form.getAttribute("action") || "", location.href);
     try {
-      sessionStorage.setItem(PLACE_KEY, JSON.stringify({ ...placeNow(), ...pointer, done: doneBy(form, action, event.submitter) }));
+      sessionStorage.setItem(PLACE_KEY, JSON.stringify({ ...placeNow(), ...pointer, done: doneBy(form, action, event.submitter), keys: "x" in pointer ? null : keysAfter(form, action, event.submitter) }));
     } catch (error) {
       return; // no storage here: the row in the form's address does
     }
@@ -201,6 +257,8 @@
       return;
     }
     if (!place || !main) return;
+    // Once the page is up and has gone to what its address names.
+    if (place.keys && arrived.redirectCount && place.at.split("?")[0] === location.pathname) window.addEventListener("load", () => setTimeout(() => giveKeys(place.keys)));
     // Only on the page the form's answer sent the browser to: a form CloseDesk never got did nothing.
     const aBill = Boolean(place.done) && place.done.mark !== undefined && noticed === BILL_SAID[place.done.mark];
     // Put away, or back; not what an Undo made of it, nor a day that was refused.
@@ -313,6 +371,7 @@
     try {
       drawerBody.innerHTML = html;
       bringBackReplies(drawerBody);
+      sayRelease(drawerBody);
       drawerBody.scrollTop = 0;
       $(".drawer-close", drawer).focus({ preventScroll: true });
     } catch (error) {
@@ -409,6 +468,25 @@
   document.addEventListener("change", (event) => {
     const say = event.target.name === "codes" && $("[data-code-pick]", event.target.form);
     if (say) say.hidden = true;
+  });
+  /* "Wrong category?" on a held email: another category marks it Not fraud too, so the button says so, and it is asked
+     before anything is sent. The server releases nothing without that yes. */
+  const releases = (form) => form.elements.category.value !== "payment_instruction_change";
+  function sayRelease(root = document) {
+    $$("form[data-held]", root).forEach((form) => ($("button", form).textContent = releases(form) ? "Not fraud: save and learn" : "Save and learn"));
+  }
+  sayRelease();
+  window.addEventListener("pageshow", () => sayRelease()); // Back, with another category still chosen
+  document.addEventListener("change", (event) => event.target.closest("form[data-held]") && sayRelease());
+  document.addEventListener("submit", (event) => {
+    const form = event.target;
+    if (event.defaultPrevented || !form.hasAttribute("data-held")) return;
+    let yes = $("input[name='release']", form);
+    if (!yes) form.append((yes = Object.assign(document.createElement("input"), { type: "hidden", name: "release" })));
+    yes.value = "";
+    if (!releases(form)) return;
+    if (!window.confirm("Not fraud? This email will no longer be held, and its files will open. Press OK only if you have checked by phone, on a number you already had.")) return event.preventDefault();
+    yes.value = "1";
   });
   /* The same button pressed again while CloseDesk still works on the first press: sent once, so a verdict or a
      correction isn't learned from twice. With something else chosen meanwhile, it is sent. */

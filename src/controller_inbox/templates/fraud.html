@@ -2,6 +2,31 @@
 {% block title %}Fraud check · CloseDesk{% endblock %}
 {% block heading %}Fraud check{% endblock %}
 {% block body %}
+<section class="panel" id="flagged">
+  <h3>Flagged now <small>{{ flagged_counts.held }} held, {{ flagged_counts.caution }} with a caution{% if flagged_counts.cleared %}, {{ flagged_counts.cleared }} you cleared{% endif %}</small></h3>
+  {% if flagged %}
+  <div class="table-wrap">
+    <table class="mail">
+      <thead><tr><th>Level</th><th>Email</th><th>Why</th><th>Score</th></tr></thead>
+      <tbody>
+        {% for row in flagged %}
+        <tr class="{{ 'critical' if row.level == 'high' else 'high' }}" data-email="{{ row.email_id }}">
+          <td class="nowrap"><span class="tag {{ 'fraud' if row.level == 'high' else 'caution' }}">{{ 'Blocked' if row.level == 'high' else 'Caution' }}</span>
+            {% if 'fraud_cleared' in row.flags %}<small class="muted">you cleared it</small>{% endif %}</td>
+          <td class="words long"><a class="subj" href="/inbox/{{ row.email_id }}">{{ row.subject or '(no subject)' }}</a><small class="why">{{ row.sender_name or row.sender_email }} · {{ row.received_at | shortdt }}</small></td>
+          <td><small>{{ row.why | join(' · ') }}</small></td>
+          <td>{{ row.score }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% with shown = flagged | length, part = "#flagged" %}{% include "_pages.html" %}{% endwith %}
+  </div>
+  {% else %}
+  <p class="muted">Nothing is flagged right now.</p>
+  {% endif %}
+</section>
+
 <p class="lede">
   An email is blocked as possible payment fraud when its sender asks, in their own words, to change bank details or to buy gift cards and you haven't said you trust them,
   when such a request in a file or a quoted email comes with other warning signs, when bank details come from an address almost like the real one, or when you report it or have taught its sender's mail as a payment-instruction change. Nothing on it is processed and its files are locked.
@@ -73,31 +98,6 @@
       <button type="submit" class="danger">Report domain</button>
     </form>
   </article>
-</section>
-
-<section class="panel" id="flagged">
-  <h3>Flagged now <small>{{ flagged_counts.held }} held, {{ flagged_counts.caution }} with a caution{% if flagged_counts.cleared %}, {{ flagged_counts.cleared }} you cleared{% endif %}</small></h3>
-  {% if flagged %}
-  <div class="table-wrap">
-    <table class="mail">
-      <thead><tr><th>Level</th><th>Email</th><th>Why</th><th>Score</th></tr></thead>
-      <tbody>
-        {% for row in flagged %}
-        <tr class="{{ 'critical' if row.level == 'high' else 'high' }}" data-email="{{ row.email_id }}">
-          <td class="nowrap"><span class="tag {{ 'fraud' if row.level == 'high' else 'caution' }}">{{ 'Blocked' if row.level == 'high' else 'Caution' }}</span>
-            {% if 'fraud_cleared' in row.flags %}<small class="muted">you cleared it</small>{% endif %}</td>
-          <td class="words long"><a class="subj" href="/inbox/{{ row.email_id }}">{{ row.subject or '(no subject)' }}</a><small class="why">{{ row.sender_name or row.sender_email }} · {{ row.received_at | shortdt }}</small></td>
-          <td><small>{{ row.why | join(' · ') }}</small></td>
-          <td>{{ row.score }}</td>
-        </tr>
-        {% endfor %}
-      </tbody>
-    </table>
-    {% with shown = flagged | length, part = "#flagged" %}{% include "_pages.html" %}{% endwith %}
-  </div>
-  {% else %}
-  <p class="muted">Nothing is flagged right now.</p>
-  {% endif %}
 </section>
 
 <section class="split">

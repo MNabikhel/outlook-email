@@ -288,7 +288,16 @@ def test_correcting_a_held_emails_category_says_it_also_lets_it_go(client, store
         said = client.get(page).text
         assert "Saving another category also marks it Not fraud" in said, page
         assert "Saving another category" not in client.get(page.replace("h1", "h0")).text
-    sent = client.post("/api/mail/h1/category", json={"category": "vendor_statement", "reason": "their statement"}, headers={"X-CloseDesk": "1"}).json()
+    said = {"category": "vendor_statement", "reason": "their statement"}
+    # A page that didn't say it releases the email (its script off, or loaded before it was held) releases nothing.
+    refused = client.post("/api/mail/h1/category", json=said, headers={"X-CloseDesk": "1"})
+    assert refused.status_code == 400 and "press Not fraud" in refused.json()["detail"]
+    for where in ("/inbox/h1", "/inbox"):
+        back = client.post("/inbox/h1/correct", data={**said, "next": where}, headers={"Accept": "text/html"}, follow_redirects=False)
+        assert back.status_code == 303 and "notice=correct-held" in back.headers["location"]
+        assert "press Not fraud" in client.get(back.headers["location"]).text
+    assert fraud.attachments_locked(store.get_email("h1")) and not store.list_corrections()
+    sent = client.post("/api/mail/h1/category", json={**said, "release": True}, headers={"X-CloseDesk": "1"}).json()
     assert "marked Not fraud" in sent["message"] and not fraud.attachments_locked(store.get_email("h1"))
     sent = client.post("/api/mail/h0/category", json={"category": "vendor_statement", "reason": "their statement"}, headers={"X-CloseDesk": "1"}).json()
     assert "Not fraud" not in sent["message"]

@@ -405,7 +405,7 @@ def _here(asked: _Asked, rows: list[tuple[EmailRecord, dict[str, Any]]], number:
         last, other = max(others, key=lambda pair: pair[0].received_at or "")
         what = ", ".join(part for part in (other["vendor"] if other["_from"] != bill["_from"] else "", other["amount_label"], f"due {_day(date.fromisoformat(other['due']), asked.today)}" if other["due"] else "") if part)
         count = "Another" if len(others) == 1 else f"{len(others)} more came, the last"
-        line["text"] += f". {count}{' came' if len(others) == 1 else ''} in {asked.day(last.received_at)}: {what or 'no amount read'}. Check which one holds"
+        line["text"] += f". {count}{' came' if len(others) == 1 else ''} in {asked.day(last.received_at)}: {what or 'no amount read'}. Check which one is right"
         line["check"] = "several"
     return card, line
 

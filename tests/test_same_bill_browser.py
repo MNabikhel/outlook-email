@@ -16,8 +16,8 @@ pytestmark = pytest.mark.browser
 @pytest.mark.parametrize("path", ["/app/mail/", "/inbox/"])
 @pytest.mark.parametrize(("amount", "button", "said", "closed"), [
     ("1,200.00", "Same bill: close this copy", "Closed as another copy", "again"),
-    ("1,650.00", "Same bill: this one holds", "The other one is closed", "first"),
-    ("1,650.00", "Same bill: the other one holds", "Closed as another copy", "again"),
+    ("1,650.00", "Same bill: keep this one, close the other", "The other one is closed", "first"),
+    ("1,650.00", "Same bill: keep the other, close this one", "Closed as another copy", "again"),
     ("1,650.00", "Different bills", "Saved as a different bill", ""),
 ])
 def test_each_answer_is_saved(store, settings, page, path, amount, button, said, closed):

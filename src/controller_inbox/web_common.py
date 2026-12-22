@@ -116,7 +116,7 @@ NOTICES = {
     "statement-refused": "Nothing was saved: that invoice isn't on this statement.",
     "copy-closed": "Closed as another copy. The bill itself stays as it was.",
     "copy-this": "The other one is closed: this is the bill to pay.",
-    "copy-which": "The two have different amounts, so nothing was closed. Say which one holds.",
+    "copy-which": "The two have different amounts, so nothing was closed. Say which one to keep.",
     "copy-others": "The other email brings other bills too, so it wasn't closed. Mark that one done in Bills to pay.",
     "copy-different": "Saved as a different bill. It is no longer flagged because of the other one, and both count in Bills to pay.",
     "copy-held": "This email is held as possible payment fraud: verify by phone first.",
@@ -126,6 +126,8 @@ NOTICES = {
     "coding-unlisted": "Nothing was saved: that code isn't in the cost code workbook any more. Choose another one on the invoice.",
     "coding-nothing": "Nothing was confirmed: that invoice has no cost code yet. Choose one on it first.",
     "correct-why": "The category wasn't changed: say in a few words why it was wrong, so the next message can learn from it.",
+    "correct-held": "The category wasn't changed: this email is held as possible payment fraud, and that category would release it. "
+    "Check by phone first, then press Not fraud in its fraud check.",
     "task-gone": "That task is no longer there. Its email was removed, or read again, since this page was opened.",
     "task-later": "Its email is put away until later, so the task is too: it comes back with its email, on the day shown under Later.",
     "mail-gone": "That email is no longer in CloseDesk, so nothing was changed.",

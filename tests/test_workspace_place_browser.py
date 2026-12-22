@@ -578,3 +578,123 @@ def test_bill_amounts_fit_a_narrow_window_with_larger_text(site, page, loaded, s
         return range.getBoundingClientRect().right > Math.min(box.right, innerWidth) - 1;
     }).map((el) => el.textContent)""")
     assert past == []
+
+
+def test_not_a_bill_is_reached_with_the_keys_on_the_row_chosen_with_the_arrows(site, page):
+    _ready(page, f"{site}/app/bills")
+    page.locator("#list .items").focus()
+    page.keyboard.press("ArrowDown")
+    off = page.locator("#list .item.is-sel .item-off")
+    assert off.get_attribute("tabindex") == "0"
+    assert page.locator("#list .item:not(.is-sel) .item-off[tabindex='0']").count() == 0
+
+
+# ---------- The keys are never left nowhere ----------
+
+
+def _focused(page, selector):
+    page.wait_for_function("css => document.activeElement && document.activeElement.matches(css)", arg=selector, timeout=5000)
+
+
+def test_next_email_keeps_the_keys_so_it_can_be_pressed_again(site, page):
+    _ready(page, f"{site}/app/all")
+    _open(page, _rows(page).first)
+    page.get_by_role("button", name="Next email").focus()
+    for place in (2, 3):
+        page.keyboard.press("Enter")
+        page.locator(".rd-pos", has_text=f"{place} of").wait_for()
+        _focused(page, ".rd-pos button[aria-label='Next email']")
+    page.get_by_role("button", name="Previous email").focus()
+    page.keyboard.press("Enter")
+    page.locator(".rd-pos", has_text="2 of").wait_for()
+    _focused(page, ".rd-pos button[aria-label='Previous email']")
+
+
+def test_the_keys_stay_after_another_list_tab_week_or_file(site, page):
+    _ready(page, f"{site}/app/tasks")
+    page.locator("#list .seg", has_text="Done").focus()
+    page.keyboard.press("Enter")
+    page.wait_for_url("**status=done")
+    _focused(page, "#list .seg[href*='status=done']")
+
+    _ready(page, f"{site}/app/all")
+    page.locator("#list .items").focus()
+    page.keyboard.press("g")
+    page.keyboard.press("t")
+    page.wait_for_url("**/app")
+    _focused(page, "#list, #list .items")
+
+    page.goto(f"{site}/app/calendar?view=week&date=2026-09-22")
+    page.get_by_role("button", name="Next week").focus()
+    page.keyboard.press("Enter")
+    page.wait_for_url("**date=2026-09-29")
+    _focused(page, "button[aria-label='Next week']")
+
+    page.goto(f"{site}/app/mail/demo-inv-10482")
+    page.locator(".file-actions a[href*='/file/1']").first.focus()
+    page.keyboard.press("Enter")
+    page.wait_for_url("**/file/1*")
+    _focused(page, "#reader .tab.on")  # the same address, as the file's own tab
+    page.keyboard.press("Escape")
+    page.wait_for_url("**/app/mail/demo-inv-10482")
+    _focused(page, ".file-actions a[href*='/file/1']")
+
+
+def test_undo_from_the_message_gives_the_keys_to_the_list(site, page):
+    _ready(page, f"{site}/app/all")
+    page.locator("#list .items").focus()
+    page.keyboard.press("ArrowDown")
+    page.keyboard.press("e")
+    undo = page.locator(".toast-action", has_text="Undo")
+    undo.focus()
+    page.keyboard.press("Enter")
+    _focused(page, "#list .items")
+
+
+@pytest.mark.parametrize("answer", ["Not fraud", "Trust"])
+def test_after_a_held_email_is_answered_the_keys_are_on_its_heading(site, page, loaded, answer):
+    held = loaded.flagged_counts()["held"]
+    _ready(page, f"{site}/app/mail/demo-bec-wire")
+    button = page.locator("#rd-fraud button", has_text=answer).first
+    button.focus()
+    page.keyboard.press("Enter")
+    page.locator("#rd-fraud", has_text="You marked this email as not fraud.").wait_for()
+    page.wait_for_timeout(700)
+    # The heading, never another button that releases mail: a second Enter releases nothing more.
+    assert page.evaluate("document.activeElement.matches('#reader .rd-subject')")
+    left = loaded.flagged_counts()["held"]
+    page.keyboard.press("Enter")
+    page.wait_for_timeout(500)
+    assert loaded.flagged_counts()["held"] == left < held
+
+
+def test_another_email_never_gets_the_keys_on_its_not_fraud_button(site, page, loaded):
+    first = loaded.list_emails(held=True)[0]
+    loaded.upsert_email(replace(first, id="demo-held-too", internet_message_id="<held-too@x>", attachments=[], actions=[]))
+    held = [first.id, "demo-held-too"]
+    _ready(page, f"{site}/app/mail/{held[0]}")
+    page.evaluate("id => history.pushState({}, '', `/app/mail/${id}`)", held[1])
+    page.locator("#rd-fraud button", has_text="Not fraud").focus()
+    page.evaluate("dispatchEvent(new PopStateEvent('popstate'))")
+    page.locator(f".rd[data-email='{held[1]}']").wait_for()
+    page.wait_for_timeout(300)
+    assert page.evaluate("!document.activeElement.closest('.verdict')")
+
+
+def test_process_new_mail_keeps_the_keys_and_refuses_a_second_press(site, page):
+    posts = []
+
+    def started(route):
+        posts.append(1)
+        route.fulfill(json={"started": True, "job": {"state": "running", "stage": "importing", "done": 0, "total": 0}})
+
+    _ready(page, f"{site}/app/all")
+    page.route("**/api/process", started)
+    page.route("**/api/state", lambda route: route.abort())  # the run is seen as still going
+    button = page.locator("#process-btn")
+    button.focus()
+    page.keyboard.press("Enter")
+    page.wait_for_function("document.querySelector('#process-btn').getAttribute('aria-disabled') === 'true'")
+    page.keyboard.press("Enter")
+    page.wait_for_timeout(300)
+    assert len(posts) == 1 and page.evaluate("document.activeElement.id") == "process-btn"

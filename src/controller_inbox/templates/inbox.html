@@ -31,6 +31,7 @@
   <table class="mail">
     <thead>
       <tr>
+        {% if folder_name is defined %}<th></th>{% endif %}
         <th>Importance</th>
         <th>Received</th>
         <th>From</th>
@@ -38,7 +39,6 @@
         <th>Category</th>
         <th>Amount</th>
         <th>Files</th>
-        {% if folder_name is defined %}<th></th>{% endif %}
       </tr>
     </thead>
     <tbody>
@@ -47,6 +47,22 @@
       {% set beside = loop.nextitem or loop.previtem %}
       {% set back = here ~ ('#mail-' ~ beside.id if beside else '') %}
       <tr class="{{ email.importance.value }}" id="mail-{{ email.id }}" data-email="{{ email.id }}">
+        {# The button first, as in Action items: at the end it was off the right edge with large text or zoom. #}
+        {% if folder_name is defined %}
+        <td>
+          {% if showing_done %}
+          <form method="post" action="/inbox/{{ email.id }}/done?undo=1&next={{ back | urlencode }}">
+            <button class="tiny ghost" type="submit">Undo</button>
+          </form>
+          {% elif email is held and 'fraud_confirmed' not in email.flags %}
+          <a data-full class="review-warning" href="/inbox/{{ email.id }}#fraud">Review warning</a>
+          {% else %}
+          <form method="post" action="/inbox/{{ email.id }}/done?next={{ back | urlencode }}">
+            <button class="tiny" type="submit" title="Mark as done and remove it from this list. A bill it brings goes off Bills to pay too.">Done</button>
+          </form>
+          {% endif %}
+        </td>
+        {% endif %}
         <td><span class="pill {{ email.importance.value }}">{{ email.importance.value | label_imp }}</span></td>
         <td class="nowrap">{{ email.received_at | shortdt }}</td>
         <td class="words">
@@ -85,21 +101,6 @@
         <td>{{ email.category.value | label_doc }}</td>
         <td class="nowrap">{{ email.amount_shown }}</td>
         <td data-label="Files"{% if not email.attachments %} class="empty"{% endif %}>{{ email.attachments | length }}</td>
-        {% if folder_name is defined %}
-        <td>
-          {% if showing_done %}
-          <form method="post" action="/inbox/{{ email.id }}/done?undo=1&next={{ back | urlencode }}">
-            <button class="tiny ghost" type="submit">Undo</button>
-          </form>
-          {% elif email is held and 'fraud_confirmed' not in email.flags %}
-          <a data-full class="review-warning" href="/inbox/{{ email.id }}#fraud">Review warning</a>
-          {% else %}
-          <form method="post" action="/inbox/{{ email.id }}/done?next={{ back | urlencode }}">
-            <button class="tiny" type="submit" title="Mark as done and remove it from this list. A bill it brings goes off Bills to pay too.">Done</button>
-          </form>
-          {% endif %}
-        </td>
-        {% endif %}
       </tr>
       {% else %}
       <tr><td colspan="{{ 8 if folder_name is defined else 7 }}" class="muted">{{ 'Nothing marked done yet.' if showing_done else 'No mail matches this filter.' }}</td></tr>
