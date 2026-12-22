@@ -156,18 +156,12 @@
 {% if day.undo %}<form method="post" action="/today/filed/done" class="came-undo"><button type="submit" name="undo" value="1" class="ghost tiny">Undo ({{ day.undo }} marked done)</button></form>{% endif %}
 
 <section class="split">
+  {% if payload.coming_up %}
   <article class="panel">
     <h3>Coming up in the next 7 days</h3>
-    {% if payload.due_this_week %}
-    <ul>
-      {% for item in payload.due_this_week %}
-      <li><a href="/inbox/{{ item.email_id }}">{{ item.title }}</a><small>Due {{ item.due_label }} · {{ item.subject }}</small></li>
-      {% endfor %}
-    </ul>
-    {% else %}
-    <p class="muted">Nothing else is dated this week.</p>
-    {% endif %}
+    {% include "_coming_up.html" %}
   </article>
+  {% endif %}
   <article class="panel">
     <h3>The one-page version</h3>
     <p class="muted">The daily digest is this page as a file you can print, forward, or look back on. One is saved every day.</p>
