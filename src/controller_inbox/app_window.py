@@ -2,7 +2,7 @@
 window of its own instead of a browser tab, on Windows and macOS.
 
 The window starts CloseDesk (``controller_inbox run``, as the double-click launchers do) and shows it. Closing the
-window stops that CloseDesk; while mail is being processed or an update runs, it asks first. CloseDesk started by the
+window stops that CloseDesk; while something is under way or an update runs, it asks first. CloseDesk started by the
 window holds its input open, and stops when that ends, so it never outlives the window however the window's process
 ends. Update now (Settings', or the question as CloseDesk opens) keeps the window up: it says CloseDesk is updating
 while ``launch.py --update`` runs, then shows the new version. When a CloseDesk is already open (another window, or
@@ -44,7 +44,7 @@ from html import escape
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from controller_inbox import app_log, mac_window, updates, version
+from controller_inbox import app_log, mac_window, under_way, updates, version
 from controller_inbox.config import load_settings
 
 ROOT = version.ROOT
@@ -98,10 +98,7 @@ BACKGROUND = "#F4F5F7"
 # pywebview's "close anyway?": its question is there from the start, since macOS reads it before the closing handler
 # runs (Windows after; the handler sets it for both). "global.cancel" is pywebview's own ("Cancel"): macOS uses it for
 # the pages' own questions too (window.confirm), where "Keep open" would be the wrong word.
-LABELS = {"global.quit": "Close", "global.quitConfirmation": (
-    "CloseDesk is still processing mail. Close it anyway? What it hasn't finished is picked up the next time "
-    "CloseDesk opens."
-)}
+LABELS = {"global.quit": "Close", "global.quitConfirmation": under_way.close_question(["mail"])}
 # The engines CloseDesk's pages run in: WebView2 (Windows) and WebKit (macOS).
 ENGINES = ("edgechromium", "wkwebview")
 # Windows, in CI's check of the real window: what it says once it has read back from WebView2 that its right-click menu
@@ -671,13 +668,14 @@ def url_for(host: str | None, port: int) -> str:
     return f"http://{shown}:{port}/"
 
 
-def _working(url: str) -> bool:
-    """Whether the CloseDesk at ``url`` is processing mail (or reading scans): what closing it would cut off."""
+def _working(url: str) -> str:
+    """What closing the window asks: what the CloseDesk at ``url`` has under way that it would cut off, in its own words
+    (under_way.py); "" when nothing is."""
     try:
         with _LOCAL.open(url + "process/status", timeout=1) as reply:
-            return json.load(reply).get("state") == "running"
+            return str(json.load(reply).get("closing") or "")
     except (OSError, ValueError, AttributeError):
-        return False
+        return ""
 
 
 def _taken(url: str) -> bool:
@@ -834,6 +832,7 @@ class App:
         self.mac_menus = mac_window.menus_on
         self.mac_read_back = mac_window.read_back
         self.load_wait, self.up_wait, self.other_wait, self.poll = LOAD_WAIT, UP_WAIT, OTHER_WAIT, 0.25
+        self.ask_every = 2.0  # seconds between looks at what is under way, on a Mac (``_until_stopped``)
         self.watch, self.gone_for_good, self.update_longest = WATCH_EVERY, GONE_FOR_GOOD, UPDATE_LONGEST
         self._update_until = 0.0
 
@@ -1014,7 +1013,7 @@ class App:
         return False
 
     def on_closing(self, window):
-        """The window is about to close. While mail is being processed or an update runs, pywebview asks "close
+        """The window is about to close. While something is under way (mail being processed, an answer, a backup) or an update runs, pywebview asks "close
         anyway?" with these words; nothing else is done here (see the module's note). Returns None: False would keep
         the window open without asking."""
         if self.on_purpose or self.closing:
@@ -1023,10 +1022,8 @@ class App:
         if self.updating or (self.owned and self._update_asked()):
             # Updating, or about to: CloseDesk stops to update (a few seconds) before the update starts.
             words = UPDATING_CLOSE
-        elif self.owned and self.working():
-            words = BUSY_CLOSE
         else:
-            words = ""
+            words = self.working() if self.owned else ""
         if words:
             window.localization["global.quitConfirmation"] = words
         window.confirm_close = bool(words)
@@ -1176,8 +1173,10 @@ class App:
 
     def _until_stopped(self, server) -> int:
         """CloseDesk shown until it stops: its exit code. Once it says it stops to update, closing the window asks so
-        from then on (macOS reads the question before the closing handler runs)."""
+        from then on (macOS reads the question before the closing handler runs; there, what CloseDesk has under way is
+        looked at every ``self.ask_every`` seconds for the same reason)."""
         told = False
+        look = time.monotonic()
         while True:
             try:
                 return server.wait(None if told else self.poll)
@@ -1187,6 +1186,9 @@ class App:
                     told = True
                     if self.smoke_quit:
                         self._quit_for_check()
+                elif self.platform == "darwin" and time.monotonic() >= look:
+                    self._ask_on_close(self.working() or BUSY_CLOSE)
+                    look = time.monotonic() + self.ask_every
 
     def _watch_other(self) -> bool:
         """The window shows a CloseDesk it didn't start. True when that one has gone for good: it stopped answering, its

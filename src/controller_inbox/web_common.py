@@ -4,11 +4,13 @@ email's attachment."""
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from fastapi import HTTPException, Request
 
-from controller_inbox import agent, chats, fraud
+from controller_inbox import agent, chats, fraud, under_way
 from controller_inbox.extract import extraction_failed
 
 NOTICES = {
@@ -182,6 +184,18 @@ async def json_body(request: Request) -> dict:
     except (ValueError, UnicodeDecodeError):
         return {}
     return data if isinstance(data, dict) else {}
+
+
+@contextmanager
+def doing(work: under_way.Work, kind: str) -> Iterator[None]:
+    """While a request does something that takes a while (``under_way.WORK``'s ``kind``), so that closing CloseDesk asks
+    first and Update now waits for it. Refused once CloseDesk stops to update."""
+    if not work.begin(kind):
+        raise HTTPException(status_code=409, detail=under_way.STOPPING)
+    try:
+        yield
+    finally:
+        work.end(kind)
 
 
 def nearest_step(tokens: int) -> int:

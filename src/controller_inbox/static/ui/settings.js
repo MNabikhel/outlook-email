@@ -1324,7 +1324,8 @@ export function createSettings(ctx) {
       new one), else how to update by hand; and what the daily check for one does. */
   function updateNotice() {
     const u = data.update || {};
-    // Mail the person asked to be processed holds the update back; what CloseDesk reads by itself doesn't.
+    // Work the person asked for holds the update back (mail being processed, an answer, a backup), and ``waits`` says
+    // which; what CloseDesk reads by itself doesn't.
     const busy = Boolean(u.waits);
     const update = async (event) => {
       const button = event.currentTarget;
@@ -1343,6 +1344,8 @@ export function createSettings(ctx) {
         if (line) line.className = "set-status error";
       }
     };
+    const waits = busy ? h("span", { id: "set-update-waits" }, u.waits) : null;
+    if (waits) offerOnceDone(waits);
     return h(
       "div",
       { class: "set-update", id: "set-update" },
@@ -1352,7 +1355,7 @@ export function createSettings(ctx) {
             u.launcher
               ? [
                   actions("update", h("button", { type: "button", class: "btn btn-sm btn-primary", onclick: update, disabled: busy }, "Update")),
-                  h("p", { class: "set-help" }, "CloseDesk closes, fetches the newest version, and opens again by itself in a minute or two. Your mail and settings are kept.", busy ? " It can update once the mail being processed now is done." : ""),
+                  h("p", { class: "set-help" }, "CloseDesk closes, fetches the newest version, and opens again by itself in a minute or two. Your mail and settings are kept. ", waits),
                 ]
               : h("p", { class: "set-help" }, u.by_hand),
           ]
@@ -1361,6 +1364,27 @@ export function createSettings(ctx) {
           : [u.current ? h("p", null, u.current) : null, h("p", { class: "set-help" }, u.later)],
       h("p", { class: "set-help" }, u.note)
     );
+  }
+
+  /** Update is offered again once what holds it back is done, on this page as it is: the page is drawn again after a
+      mail run, not after an answer or a backup. */
+  async function offerOnceDone(waits) {
+    for (;;) {
+      await new Promise((done) => setTimeout(done, 2000));
+      if (!waits.isConnected) return;
+      let found;
+      try {
+        found = await getJSON("/api/update/question");
+      } catch (error) {
+        continue; // tried again
+      }
+      if (!waits.isConnected) return;
+      waits.textContent = found.busy ? found.busy_message : found.done_message;
+      if (found.busy) continue;
+      const button = $("#set-update .btn-primary", root);
+      if (button) button.disabled = false;
+      return;
+    }
   }
 
   function keys() {
