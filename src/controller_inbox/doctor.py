@@ -106,6 +106,17 @@ def opened_before_update(host: str, port: int) -> str:
     return str(body.get("version") or "an older version")
 
 
+def _close_the_older(host: str, port: int) -> str:
+    """What to do about a CloseDesk that was open while CloseDesk-Update ran: its pages can fail until it is closed."""
+    older = opened_before_update(host, port)
+    if not older:
+        return ""
+    return (
+        f"That one is still {older}, from before the update. Close it (its window, or the black window it runs in), then "
+        "open CloseDesk again: until then some of its pages can't be shown."
+    )
+
+
 def is_closedesk(host: str, port: int) -> bool:
     """Whether what answers on the port is this CloseDesk's dashboard (this folder's, run by this person)."""
     return closedesk_on(host, port) == "mine"
@@ -238,10 +249,12 @@ def _port(settings) -> Check:
         return Check(OK, f"Dashboard: will open at http://{host}:{port}/")
     found = closedesk_on(host, port) if answers else ""
     if found == "mine":
-        return Check(NOTE, f"Dashboard: CloseDesk is already running at http://{host}:{port}/")
+        return Check(NOTE, f"Dashboard: CloseDesk is already running at http://{host}:{port}/", _close_the_older(host, port))
     other, running = next_port(host, port)
     if running:
-        return Check(NOTE, f"Dashboard: CloseDesk is already running at http://{host}:{other}/ (port {port} is another program's)")
+        return Check(
+            NOTE, f"Dashboard: CloseDesk is already running at http://{host}:{other}/ (port {port} is another program's)", _close_the_older(host, other)
+        )
     if not other:
         return Check(PROBLEM, f"Dashboard: port {port} and the twenty after it are all in use", "Set CONTROLLER_INBOX_PORT in .env to a free port.")
     if found == "other":
