@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Iterable, Iterator
+from typing import Any, Callable, Collection, Iterable, Iterator
 
 from controller_inbox.models import (
     READING_VERSION,
@@ -2368,6 +2368,28 @@ class Store:
                 f"""SELECT e.id FROM emails e WHERE lower(substr(e.sender_email, instr(e.sender_email, '@') + 1)) IN ({', '.join('?' * len(domains))})
                     AND e.category = 'ap_invoice' AND NOT EXISTS (SELECT 1 FROM attachments a WHERE a.email_id = e.id AND a.document_type = 'ap_invoice') ORDER BY e.rowid""", domains).fetchall()
         return [row[0] for row in rows]
+
+    def any_speaks_of(self, email_ids: list[str], words: Collection[str]) -> bool:
+        """Whether the body or a file of one of these emails has one of these words."""
+        like = [f"%{word.replace('~', '~~').replace('%', '~%').replace('_', '~_')}%" for word in words]
+        body = " OR ".join("e.body_text LIKE ? ESCAPE '~'" for _ in like)
+        files = " OR ".join("a.extracted_text LIKE ? ESCAPE '~'" for _ in like)
+        with self.connect() as conn:
+            for start in range(0, len(email_ids), 500):
+                ids = email_ids[start : start + 500]
+                marks = ",".join("?" * len(ids))
+                if conn.execute(f"SELECT 1 FROM emails e WHERE e.id IN ({marks}) AND ({body}) LIMIT 1", [*ids, *like]).fetchone():
+                    return True
+                if conn.execute(f"SELECT 1 FROM attachments a WHERE a.email_id IN ({marks}) AND ({files}) LIMIT 1", [*ids, *like]).fetchone():
+                    return True
+        return False
+
+    def emails_speaking_of(self, words: Collection[str]) -> list[tuple[str, str]]:
+        """(id, subject and body) of the emails whose body has one of these words."""
+        like = " OR ".join("body_text LIKE ?" for _ in words)
+        with self.connect() as conn:
+            rows = conn.execute(f"SELECT id, subject, body_text FROM emails WHERE {like}", [f"%{word}%" for word in words]).fetchall()
+        return [(row[0], f"{row[1] or ''}\n{row[2] or ''}") for row in rows]
 
     def unpaid_invoice_ids(self) -> list[str]:
         """Emails to enter in AP (``_BRINGS_INVOICE``), not marked done, newest first (bills.py)."""

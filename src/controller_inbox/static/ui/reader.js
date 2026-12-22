@@ -666,6 +666,7 @@ function payingBill(d, bill, ctx) {
   const standing = new Set(now.map((one) => one.line));
   const earlier = bill.said.filter((one) => !standing.has(one.line)).reverse();
   return [
+    bill.discount ? h("p", { class: "bill-discount" }, h("b", null, bill.discount.line), h("small", null, `${bill.discount.how}. The bill says: “${bill.discount.quote}”`)) : null,
     now.length || bill.credit
       ? h("ul", { class: "pay-said" }, now.map((one) => saidRow(one, ctx)), bill.credit ? saidRow({ ...bill.credit, kind: "credit" }, ctx) : null)
       : null,

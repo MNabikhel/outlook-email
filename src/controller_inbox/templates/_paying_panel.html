@@ -11,6 +11,7 @@
   {% set earlier = bill.said | rejectattr("line", "in", standing) | list %}
   <div class="pay-bill">
     {% if paying | length > 1 %}<h4>{{ bill.invoice or bill.file or "Bill" }}{% if bill.amount_label %} · {{ bill.amount_label }}{% endif %}</h4>{% endif %}
+    {% if bill.discount %}<p class="bill-discount"><b>{{ bill.discount.line }}</b><br><span class="muted small">{{ bill.discount.how }}. The bill says: “{{ bill.discount.quote }}”</span></p>{% endif %}
     {% if now or bill.credit %}
     <ul class="plain pay-said">
       {% for one in now %}{{ said_line(one) }}{% endfor %}

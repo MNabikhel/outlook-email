@@ -32,7 +32,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
 
-from controller_inbox import company, fraud, invoices, links, memo, pay_sentences, pay_word, payapp, plain_bills, vendors
+from controller_inbox import company, discounts, fraud, invoices, links, memo, pay_sentences, pay_word, payapp, plain_bills, vendors
 from controller_inbox.classify import own_words
 from controller_inbox.config import Settings
 from controller_inbox.extract import on_show
@@ -144,9 +144,11 @@ def _board(store: Store, settings: Settings, today: date, also: EmailRecord | No
     ids = dict.fromkeys(email_id for email_id in store.unpaid_invoice_ids() if only is None or email_id in only)
     # Held mail that names an invoice is shown too, whatever it is filed as: "our bank details changed" about a bill
     # here is the reason not to pay it as that email says.
-    warnings = [email for email in store.list_emails(held=True, done=False, limit=-1, brief=True) if email.extracted.primary_invoice and email.id not in ids]
+    open_held = store.list_emails(held=True, done=False, limit=-1, brief=True)
+    warnings = [email for email in open_held if email.extracted.primary_invoice and email.id not in ids]
     # Marking a held email done doesn't make it safe: what it says of a bill here is still not to be followed.
-    put_aside = [email for email in store.list_emails(held=True, done=True, limit=-1, brief=True) if email.extracted.primary_invoice]
+    done_held = store.list_emails(held=True, done=True, limit=-1, brief=True)
+    put_aside = [email for email in done_held if email.extracted.primary_invoice]
     away = store.later_days()
     coded = store.cost_codings_for(list(ids))
     marks = store.bill_marks(list(ids))
@@ -204,6 +206,7 @@ def _board(store: Store, settings: Settings, today: date, also: EmailRecord | No
     doubted = {invoice_key(number) for email in scams for number in ([email.extracted.primary_invoice] + (email.extracted.invoice_numbers if email.extracted.several else [])) if number}
     for bill in bills:
         bill["warned"] = bool(bill["invoice"]) and invoice_key(bill["invoice"]) in doubted
+    _no_hurry(store, [*bills, *dealt, *aside, *held, *extra], [*open_held, *done_held, *locked])
     groups = []
     for key, label in GROUPS:
         rows = sorted((bill for bill in bills if bill["group"] == key), key=lambda bill: (bill["due"] or "9999", bill["vendor"].lower(), bill["received_at"]))
@@ -226,6 +229,7 @@ def _board(store: Store, settings: Settings, today: date, also: EmailRecord | No
         "extra": [*extra, *(bill for bill in (*dealt, *aside) if also is not None and bill["id"] == also.id)],
         "totals": totals(owed),
         "count": len(owed),
+        "discounts": _open_discounts(bills),
         "old": sum(1 for bill in bills if bill["group"] == "old"),
         # Those "Mark all done" takes: not one you put away until later (services.clear_old_bills).
         "old_to_clear": sum(1 for bill in bills if bill["group"] == "old" and not bill["later"]),
@@ -417,6 +421,8 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
         "counted": not settled and not invoice.came_with,
         "note": ". ".join(notes),
         "copy_of": None,  # the bill that is counted instead, when this is another copy of it
+        # What comes off for paying early (discounts.py), when it can still be had.
+        "discount": None if locked or app or settled else _discount(invoice, email.body_text or "", received, today),
         "replaced": "",  # by which corrected invoice
         "_retainage": _holds_back(invoice.text),
         "_from": source or _place(email.sender_email),
@@ -437,6 +443,90 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
         "_beside": None,
         "_gone": False,
     }
+
+
+# A discount whose last day can't be told is kept no longer than this after the bill came in.
+_NO_DAY_FOR = 45
+# Its last day within this many days: said on Today too.
+SOON_DAYS = 7
+
+
+def _discount(invoice: invoices.Invoice, body: str, received: date, today: date) -> dict[str, Any] | None:
+    # Of one email's text for several invoices, none of its terms is any one's.
+    if (invoice.file is None and "#" in invoice.key) or not discounts.mentions(invoice.text):
+        return None
+    # The terms of an earlier email quoted below this one aren't this bill's.
+    text = invoice.text.replace(body, own_words(body)) if body else invoice.text
+    offer = discounts.read(text, received=received, dated=invoices.invoice_date(text, received, invoice.number), total=invoice.amount)
+    if offer is None or (offer.day and offer.day < today) or (not offer.day and (today - received).days > _NO_DAY_FOR):
+        return None
+    pct = f"{offer.pct:g}%" if offer.pct is not None else ""
+    money = fmt_money(offer.saving, symbol=symbol_for(invoice.fields.currency_of(invoice.amount))) if offer.saving is not None else ""
+    if money and offer.up_to:
+        what = f"Up to {money} off ({pct})"
+    else:
+        what = f"{money or pct} off"
+    when = f" if paid by {'today' if offer.day == today else day_label(offer.day, today)}" if offer.day else " for paying early"
+    return {
+        "line": what + when,
+        "how": offer.how[:1].upper() + offer.how[1:],
+        "quote": offer.quote,
+        "day": offer.day.isoformat() if offer.day else "",
+        "day_label": day_label(offer.day, today) if offer.day else "",
+        "saving": offer.saving,
+        "up_to": offer.up_to,
+        "currency": invoice.fields.currency_of(invoice.amount),
+        "soon": bool(offer.day) and (offer.day - today).days <= SOON_DAYS,
+    }
+
+
+# What an email says of an invoice that is no longer to pay. "If already paid, disregard" says nothing of it.
+_SAID_PAID = re.compile(
+    r"\b(?:(?:has|have|had|was|were|been|is|we|i|already|it['’]s)\s+(?:\w+\s+)?paid|paid\s+in\s+full|voided|is\s+void|cancell?ed|disregard|"
+    r"received\s+(?:your\s+)?payment|payment\s+(?:has\s+been\s+|was\s+)?received|credit\s+(?:memo|note))\b", re.I)
+_NOT_PAID = re.compile(r"(?i)(?:\bnot|n['’]t|\bnever)\s+(?:\w+\s+){0,2}?paid\b")
+
+
+def _no_hurry(store: Store, bills: list[dict[str, Any]], held: list[EmailRecord]) -> None:
+    """Take the discount off every bill that shouldn't be paid as it stands: nothing is to hurry it."""
+    addresses = {(email.sender_email or "").lower() for email in held} - {""}
+    domains = {domain for address in addresses if (domain := fraud.domain_of(address)) and domain not in fraud.FREEMAIL}
+    for bill in bills:
+        sender = bill["vendor_email"].lower()
+        if bill["discount"] and (
+            bill["hold"] or bill["locked"] or bill["warned"] or bill["caution"] or not bill["counted"] or bill["group"] == "old" or bill["mark"]
+            or bill["wrote"] or bill["credit"] or sender in addresses or (sender and fraud.domain_of(sender) in domains)
+        ):
+            bill["discount"] = None
+    wanted = {invoice_key(bill["invoice"]): bill for bill in bills if bill["discount"] and len(bill["invoice"]) >= 3}
+    if not wanted:
+        return
+    for email_id, text in store.emails_speaking_of(("paid", "void", "cancel", "disregard", "received", "credit")):
+        for sentence in re.split(r"(?<=[.!?])\s+|\n", own_words(text)):
+            if _SAID_PAID.search(_NOT_PAID.sub("", sentence)) and not re.search(r"(?i)\bif\b", sentence):
+                for word in re.findall(r"[\w/-]*\d[\w/-]*", sentence) or re.findall(r"[\w/-]*\d[\w/-]*", text):
+                    bill = wanted.get(invoice_key(word))
+                    if bill is not None and bill["id"] != email_id:
+                        bill["discount"] = None
+
+
+def _open_discounts(bills: list[dict[str, Any]]) -> dict[str, Any]:
+    """The line over Bills to pay: how many discounts are open, what they come to and when the first ends."""
+    open_ones = sorted((bill["discount"] for bill in bills if bill["discount"] and bill["discount"]["day"]), key=lambda one: one["day"])
+    if not open_ones:
+        return {"count": 0, "line": ""}
+    sums: dict[str, Decimal] = defaultdict(Decimal)
+    for one in open_ones:
+        if one["saving"] is not None:
+            sums[one["currency"]] += Decimal(str(one["saving"]))
+    money = " + ".join(fmt_money(sums[currency], symbol=symbol_for(currency)) for currency in sorted(sums))
+    unsure = "up to " if any(one["up_to"] for one in open_ones) else ""
+    if money and any(one["saving"] is None for one in open_ones):
+        unsure = "at least "  if not unsure else unsure
+    n = len(open_ones)
+    worth = f", {unsure}{money}" if money else ""
+    ends = f"it ends {open_ones[0]['day_label']}" if n == 1 else f"the first ends {open_ones[0]['day_label']}"
+    return {"count": n, "line": f"{n} early-payment discount{'s' if n > 1 else ''} open{worth}; {ends}."}
 
 
 def _holds_back(text: str) -> bool:
@@ -943,6 +1033,8 @@ def paying(store: Store, settings: Settings, email: EmailRecord, today: date) ->
     else:  # done: its bills are on no list
         found = _kept(store, settings, today, also=email)
     rows = [bill for group in found["groups"] for bill in group["bills"]] + found["extra"]
+    if store.is_done(email.id):
+        rows = [{**bill, "discount": None} for bill in rows]
     order = {one.key: n for n, one in enumerate(of_email(store, settings, email, today))}
     return sorted(({**bill, "ask": pay_word.ask_draft(bill)} for bill in rows if bill["id"] == email.id), key=lambda bill: order.get(bill["key"], 99))
 
@@ -1001,7 +1093,7 @@ def as_csv(found: dict[str, Any]) -> str:
     """The page as a spreadsheet: one row a bill, the held ones last."""
     buf = io.StringIO()
     writer = csv.writer(buf)
-    writer.writerow(["due", "when", "vendor", "vendor_email", "invoice", "po", "amount", "currency", "in_total", "cost_codes", "cost_code_status", "ok_from", "ok_on", "ok_how", "hold", "credit", "note", "subject", "received", "email_id", "pay_app", "retainage_held"])
+    writer.writerow(["due", "when", "vendor", "vendor_email", "invoice", "po", "amount", "currency", "in_total", "cost_codes", "cost_code_status", "ok_from", "ok_on", "ok_how", "hold", "credit", "note", "subject", "received", "email_id", "pay_app", "retainage_held", "discount", "discount_until", "discount_as_the_bill_says"])
     held = [{**bill, "counted": False, "note": fraud.HELD_NOTE} for bill in found["held"]]
     for label, bills in [*((group["label"], group["bills"]) for group in found["groups"]), ("Held", held)]:
         for bill in bills:
@@ -1011,5 +1103,6 @@ def as_csv(found: dict[str, Any]) -> str:
                 "" if bill["amount"] is None else f"{bill['amount']:.2f}", bill["currency"] or "USD", "yes" if is_owed(bill) else "no",
                 "; ".join(bill["codes"]), bill["codes_status"], *_said_cells(bill), cell("; ".join(part for part in (bill["who"], bill["due_note"], bill["note"], bill["check"], WARNED if bill["warned"] else "", fraud.CHECK_FIRST if bill["caution"] else "") if part)), cell(bill["subject"]),
                 bill["received_on"] if bill["received_at"] else "", bill["id"], bill["pay_app"], bill["retainage_label"],
+                *((cell(bill["discount"]["line"]), bill["discount"]["day"], cell(bill["discount"]["quote"])) if bill["discount"] else ("", "", "")),
             ])
     return buf.getvalue()

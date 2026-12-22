@@ -1840,6 +1840,9 @@ dialog.update-ask progress { width: 100%; }
 .bill-week.late b { color: var(--danger); }
 .bill-week.hold b { color: var(--warn); }
 .bills-hold { margin: 2px 0 0; font-weight: 550; color: var(--warn); }
+.bills-discounts { margin: 2px 0 0; font-weight: 550; }
+.bill-discount { display: grid; margin-top: 3px; font-size: calc(13px * var(--size)); line-height: 1.4; overflow-wrap: anywhere; }
+.bill-discount small { color: var(--muted); }
 .ask-which + .ask-which { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border); }
 .ask-which p { margin: 6px 0; overflow-wrap: anywhere; }
 .ask-which .btn { max-width: 100%; }
