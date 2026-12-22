@@ -475,6 +475,12 @@ a.rail-chip:hover { background: var(--surface-3); text-decoration: none; }
 .list-count { color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; margin-right: auto; }
 .list-title .status-row { flex-basis: 100%; margin-top: 2px; }
 .list-sub { margin: 4px 0 0; font-size: 12.5px; color: var(--muted); }
+.list-sub p { margin: 0; }
+/* How much of the day is dealt with, under Today's line. */
+.day-bar { display: block; width: 100%; height: 5px; margin-top: 8px; border: 0; border-radius: 3px; overflow: hidden; appearance: none; -webkit-appearance: none; background: var(--border); }
+.day-bar::-webkit-progress-bar { background: var(--border); }
+.day-bar::-webkit-progress-value { background: var(--accent); }
+.day-bar::-moz-progress-bar { background: var(--accent); }
 .list-search-wrap {
   margin-top: 10px;
   display: flex; align-items: center; gap: 6px;
@@ -1151,7 +1157,6 @@ a.kpi:hover { border-color: var(--border-strong); text-decoration: none; }
 .not-read li { overflow-wrap: anywhere; }
 .plain-list small { color: var(--muted); font-size: 12px; }
 .plain-list .tag { align-self: flex-start; }
-.plain-list.folders li { flex-direction: row; justify-content: space-between; }
 .plain-list.ranked li { display: block; }
 .plain-list.ranked small { display: block; }
 /* An email in the daily digest, or in Today's box of emails to verify by phone, has the edge it has in the lists: a
@@ -1808,8 +1813,22 @@ dialog.update-ask progress { width: 100%; }
 }
 .plain-list.meetings li.cancelled a { text-decoration: line-through; color: var(--muted); }
 /* Today's warnings and meetings above its list, on a phone only (wider screens show them beside it). */
-.list-brief { display: none; }
+.list-brief, .list-foot { display: none; }
+/* One closed line on what came in, and in it the filed emails to look over. */
+.came-in { margin: 0; overflow-wrap: anywhere; }
+.came-in summary { cursor: pointer; line-height: 1.5; }
+.came-in .look { color: var(--accent); white-space: nowrap; }
+.came-in summary:hover .look { text-decoration: underline; }
+.came-in .plain-list { margin: 8px 0; }
+.came-in .plain-list li, .today-overview .came-in .plain-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px 12px; padding-block: 8px; }
+.came-words p { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; margin: 0; font-size: 13px; }
+.came-words p b { font-weight: 600; }
+.came-words a, .today-overview .came-in .plain-list a { font-size: 13px; font-weight: 400; }
+.came-fact { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.came-in > p { margin: 8px 0 0; }
+.day-next { margin: 4px 0 0; }
 @media (max-width: 900px) {
+  .list-foot { display: block; padding: 4px 16px 24px; }
   .list-brief { display: flex; flex-direction: column; gap: 10px; padding: 12px 12px 4px; }
   .list-brief .card { margin: 0; }
   /* No mail yet: the way to begin stands here, in place of "Nothing needs you right now." */
@@ -1872,7 +1891,7 @@ dialog.update-ask progress { width: 100%; }
   html, body { height: auto; overflow: visible; background: #fff; }
   .rail, .top, .chat, .toasts, .overlay, .skip,
   .list-search, .list-search-wrap, .segs, .fchip, .item-done, .item-off, .rd-bar, .keys, .btn, .icon-btn { display: none !important; }
-  .ws:not(.reading) .list-brief { display: none; } /* a narrow window's copy of the overview, which is printed too */
+  .ws:not(.reading) :is(.list-brief, .list-foot) { display: none; } /* a narrow window's copy of the overview, which is printed too */
   /* Paper has no filled labels (browsers leave backgrounds out), so white words on one would be gone. */
   .tag, .chip, .pill, .pill.imp-high, .pill.imp-low, .rail-count { background: none; color: var(--text); box-shadow: inset 0 0 0 1px var(--border-strong); }
   .tag-fraud, .tag-held, .tag-overdue, .tag-prio-critical, .pill.imp-critical { color: var(--danger); box-shadow: inset 0 0 0 1px var(--danger); }

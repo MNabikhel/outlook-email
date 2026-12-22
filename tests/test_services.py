@@ -75,7 +75,7 @@ def test_services_raise_missing_and_invalid(settings, demo):
         services.fraud_verdict(demo, settings, "demo-bec-wire", "nonsense")
     assert refused.value.notice == "fraud-invalid"
     with pytest.raises(services.Invalid):
-        services.set_task_status(demo, "anything", "snoozed")
+        services.set_task_status(demo, settings, "anything", "snoozed", date(2026, 9, 22))
     services.mark_done(demo, "demo-bec-wire", True)
     assert demo.is_done("demo-bec-wire")
 

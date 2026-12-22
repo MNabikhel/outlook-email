@@ -189,15 +189,6 @@ table.mail tr.high { box-shadow: inset 3px 0 0 var(--imp-high); }
 .flag.user_trained { background: var(--navy); color: #fff; }
 .summary { display: block; color: var(--muted); margin-top: 4px; }
 .lede { margin: 0 0 16px; color: var(--muted); max-width: 68ch; }
-.folder-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-bottom: 16px; }
-.folder-card { display: block; color: inherit; text-decoration: none; }
-.folder-card:hover { text-decoration: none; border-color: var(--gold); }
-/* The card's own heading ("Needs you"), not the importance on an email in it. */
-.folder-card > span { font-size: 12px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
-.folder-card b { display: block; font-family: var(--serif); font-size: 32px; margin: 4px 0 8px; }
-.folder-card ul { list-style: none; padding: 0; margin: 0; }
-.folder-card li { font-size: 14px; padding: 4px 0; border-top: 1px solid var(--line); }
-
 .detail-head { display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 16px; }
 .detail-head h2 { font-family: var(--serif); margin: 8px 0 4px; font-size: 28px; }
 .facts { display: grid; grid-template-columns: repeat(2, minmax(120px, 1fr)); gap: 8px; min-width: 280px; }
@@ -232,7 +223,7 @@ details.panel summary { cursor: pointer; font-family: var(--serif); font-size: 1
   .rail.collapsed nav, .rail.collapsed .rail-foot { display: none; }
   .rail nav a { min-height: 44px; }
   .main { height: auto; overflow: visible; }
-  .split, .folder-grid { grid-template-columns: 1fr; }
+  .split { grid-template-columns: 1fr; }
   .top h1 { font-size: 26px; }
 }
 
@@ -304,6 +295,29 @@ table.mail tr[id] { scroll-margin-top: 120px; }
   .focus-action button.tiny, .review-warning, .focus-action details.later > summary { padding: 11px 14px; }
   .focus-top a { width: 100%; }
 }
+.day-rest { margin: 4px 0 0; font-size: 15px; }
+.day-bar { display: block; width: 100%; height: 5px; margin-top: 8px; border: 0; border-radius: 3px; overflow: hidden; appearance: none; -webkit-appearance: none; background: var(--line); }
+.day-bar::-webkit-progress-bar { background: var(--line); }
+.day-bar::-webkit-progress-value { background: var(--navy); }
+.day-bar::-moz-progress-bar { background: var(--navy); }
+.day-bar { max-width: 420px; }
+.today-head > div { flex: 1; min-width: 0; }
+.focus-rest > summary { cursor: pointer; padding: 12px 2px 0; font-size: 14px; font-weight: 600; color: var(--navy); }
+.focus-rest .focus-list { margin-top: 10px; }
+.day-next { margin: 18px 0 0; }
+.day-next p { margin: 4px 0 0; }
+/* One closed line on what came in, and in it the filed emails to look over. */
+.panel.came-in { margin: 20px 0 16px; overflow-wrap: anywhere; }
+.panel.came-in summary { font: 600 16px/1.5 var(--sans); }
+.came-in .look { color: var(--navy); font-weight: 400; text-decoration: underline; text-underline-offset: 3px; white-space: nowrap; }
+.came-in ul { margin: 10px 0; }
+.came-in li { display: flex; align-items: center; gap: 6px 14px; }
+.came-words { flex: 1; min-width: 0; }
+.came-words p { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; margin: 0 0 2px; font-size: 14px; }
+.came-words a { font-size: 14px; }
+.came-fact { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+.came-line { margin: 20px 0 16px; }
+.came-undo { margin: -6px 0 16px; }
 .focus-more { margin: 10px 2px 0; font-size: 13px; }
 .focus-empty { background: var(--card); border: 1px dashed var(--line); border-radius: 12px; padding: 14px; color: var(--muted); }
 .tag { display: inline-block; font-size: 11px; letter-spacing: 0.03em; padding: 2px 8px; border-radius: 10px; background: var(--chip); white-space: nowrap; }
@@ -313,28 +327,18 @@ table.mail tr[id] { scroll-margin-top: 120px; }
 .tag.caution { background: var(--warn-soft); color: var(--warn); }
 .tag.decide, .tag.new_task, .tag.back, .tag.waiting { background: #dfe6f0; color: var(--navy); }
 .ai { color: var(--green); }
-.folder-grid.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-.folder-card.important { border-top: 3px solid var(--navy); }
-.folder-card.informational { border-top: 3px solid var(--gold); }
-.folder-card.reference { border-top: 3px solid #b9c2b3; }
-/* Each subject on one line, cut with "…" at the card's edge; the importance word (Setup → Colors) on a line of its
-   own above it, so the subject keeps the card's whole width. */
-.folder-card li a { display: block; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-:root[data-importance-words="on"] .folder-card li .pill.item-level, .folder-card li .pill.item-level.held { display: block; width: fit-content; margin-bottom: 2px; }
-.folder-card li small { display: block; white-space: normal; color: var(--muted); font-size: 12px; margin-top: 2px; }
-.folder-card .more { display: inline-block; margin-top: 8px; font-size: 13px; }
 .split.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .stack .summary { margin: 2px 0 0; font-size: 13px; }
-/* An email in Today's folder cards and the digest's lists has the edge it has in the Inbox and on the focus list: a
+/* An email in Today's line on what came in and the digest's lists has the edge it has in the Inbox and on the focus list: a
    Critical or High one its importance's, a held one the red of danger (and wider), the others none, with the
    importance words or without. In the card's margin, so its words start where the others' do. None in the red box of
    emails to verify by phone, which says it. */
-.folder-card li:is(.imp-critical, .imp-high, .is-held), ul.stack li:is(.imp-critical, .imp-high, .is-held) { position: relative; }
-.folder-card li:is(.imp-critical, .imp-high, .is-held)::before,
+.came-in li:is(.imp-critical, .imp-high, .is-held), ul.stack li:is(.imp-critical, .imp-high, .is-held) { position: relative; }
+.came-in li:is(.imp-critical, .imp-high, .is-held)::before,
 ul.stack li:is(.imp-critical, .imp-high, .is-held)::before { content: ""; position: absolute; left: -10px; top: 0; bottom: 0; width: 3px; border-radius: 2px; }
-.folder-card li.imp-critical::before, ul.stack li.imp-critical::before { background: var(--imp-critical); }
-.folder-card li.imp-high::before, ul.stack li.imp-high::before { background: var(--imp-high); }
-.folder-card li.is-held::before, ul.stack li.is-held::before { background: var(--danger); width: 4px; }
+.came-in li.imp-critical::before, ul.stack li.imp-critical::before { background: var(--imp-critical); }
+.came-in li.imp-high::before, ul.stack li.imp-high::before { background: var(--imp-high); }
+.came-in li.is-held::before, ul.stack li.is-held::before { background: var(--danger); width: 4px; }
 .panel.alert li:is(.imp-critical, .imp-high, .is-held)::before { content: none; }
 .job { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 12px 14px; border-radius: 12px; margin: 0 0 14px; border: 1px solid var(--line); background: var(--card); }
 .job strong { margin-right: 8px; }
@@ -561,7 +565,7 @@ body.chat-window .msg { max-width: min(88%, 760px); }
 @media (max-width: 980px) {
   .shell { grid-template-columns: 1fr; height: auto; overflow: visible; }
   .rail, .main { height: auto; overflow: visible; }
-  .folder-grid.three, .split.three, .steps, .split { grid-template-columns: 1fr; }
+  .split.three, .steps, .split { grid-template-columns: 1fr; }
 }
 
 /* Attachments, fraud check */
@@ -790,7 +794,7 @@ form.step-back { border: 0; padding: 0; margin-top: 6px; }
 
 /* A phone: the one column is as wide as the screen, and a wide table scrolls inside its frame, not the page. */
 @media (max-width: 980px) {
-  .shell, .folder-grid.three, .split.three, .steps, .split, .folder-grid { grid-template-columns: minmax(0, 1fr); }
+  .shell, .split.three, .steps, .split { grid-template-columns: minmax(0, 1fr); }
   .rail, .main { min-width: 0; }
   .tz-form label { max-width: 100%; }
   .tz-form select { min-width: 0; width: 100%; }
@@ -842,7 +846,7 @@ details.later > summary:hover, details.later[open] > summary { border-color: var
   table.mail tr:is(.critical, .high) { border-left-color: CanvasText; }
   .focus-item { border-left-width: 1px; padding-left: 17px; }
   .focus-item:is(.imp-critical, .imp-high, .fraud, .is-held) { border-left-width: 4px; padding-left: 14px; }
-  .folder-card li:is(.imp-critical, .imp-high, .is-held)::before, ul.stack li:is(.imp-critical, .imp-high, .is-held)::before { background: CanvasText; }
+  .came-in li:is(.imp-critical, .imp-high, .is-held)::before, ul.stack li:is(.imp-critical, .imp-high, .is-held)::before { background: CanvasText; }
   .pill, .tag, .flag { outline: 1px solid CanvasText; outline-offset: -1px; }
 }
 
