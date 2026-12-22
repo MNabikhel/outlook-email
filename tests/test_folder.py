@@ -176,6 +176,37 @@ def test_only_files_that_were_cut_short_are_read_again_after_version_19(store, s
     assert "A2 (Line): Ads" in again.extracted_text
 
 
+def test_a_bill_whose_euro_sign_was_lost_gets_it_back(store, settings):
+    from datetime import date
+
+    from controller_inbox import bills
+    from controller_inbox.folder_mail import READER_KEY, ingest_folder, reread_attachments
+    from controller_inbox.teach import bills_read_again
+    from msgfactory import write_msg
+    from pdffactory import Text, build_pdf
+
+    def paper(name, sign):
+        return build_pdf([[Text(72, 720, "INVOICE"), Text(72, 700, f"Invoice Number: {name}"), Text(72, 680, "Bill To: Acme"), Text(72, 660, f"Total due {sign}2,100.00")]])
+
+    settings.ensure_data_dir()
+    for name, sign in (("KM-20931", "€"), ("KM-20932", "$")):
+        write_msg(settings.inbox_incoming / f"{name}.msg", f"Invoice {name}", "Invoice attached.", sender_name="Kessler", sender_email="r@kessler.example",
+                  attachments=[(f"{name}.pdf", paper(name, sign), "application/pdf")])
+    email = next(email for email in ingest_folder(store, settings) if "20931" in email.subject)
+    [att] = email.attachments
+    att.extracted_text = att.extracted_text.replace("€", "")  # as version 20 read it
+    att.extracted_fields.currencies, email.extracted.currencies = {}, {}
+    store.upsert_email(email)
+    bills_read_again(store, settings), bills_read_again(store, settings)
+    store.set_state(READER_KEY, "20")
+    seen = []
+    assert reread_attachments(store, settings, on_progress=lambda i, n, name: seen.append(name)) == 1
+    assert seen == ["KM-20931.pdf"], "only the files whose figures have no sign at all"
+    bills_read_again(store, settings)
+    assert store.get_email(email.id).extracted.primary_amount_text == "€2,100.00"
+    assert "€2,100.00" in bills.board(store, settings, date.fromisoformat(email.received_at[:10]))["totals"]
+
+
 def test_reading_again_keeps_account_numbers_masked(store, settings, mail):
     from controller_inbox.folder_mail import READER_KEY, reread_attachments
 

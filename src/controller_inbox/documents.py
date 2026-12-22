@@ -35,7 +35,7 @@ logging.getLogger("pypdf").setLevel(logging.ERROR)
 logging.getLogger("pdfminer").setLevel(logging.ERROR)
 
 # Raise when attachments read differently, so text stored by an older reader is read again.
-READER_VERSION = "20"
+READER_VERSION = "21"
 MAX_TEXT = 400_000
 MAX_PDF_PAGES = 300
 MAX_SHEETS = 40
@@ -168,6 +168,8 @@ def _cut_sheet(sheet: str, room: int) -> str:
 def pdf_text(data: bytes) -> str:
     from pypdf import PdfReader
 
+    from controller_inbox import vision  # here: it imports this module
+
     failure: Exception | None = None
     try:
         reader = PdfReader(io.BytesIO(data))
@@ -207,6 +209,7 @@ def pdf_text(data: bytes) -> str:
     tried = 0
     previous: list[pdf_layout.Table] = []
     laid_pages: dict[int, str] = {}  # the pages read from their own text, by number
+    scans: set[int] | None = None  # the pages that are scans with a few words typed on them, once asked for
     for number, (page, mined) in enumerate(pairs, start=1):
         layout = miner.layout(mined) if miner is not None and mined is not None else None
         text = ""
@@ -217,11 +220,20 @@ def pdf_text(data: bytes) -> str:
                 laid_pages[number] = text.strip()
         if not text.strip() and page is not None:
             text = _pdf_page(page)
-        if not text.strip() and page is not None and tried < MAX_OCR_PAGES and _has_images(page):
-            tried += 1
-            text = _ocr_page_images(page)
-            if text.strip() or ocr.engine_name():
-                scanned.append(number)
+        typed = text.strip()
+        if page is not None and tried < MAX_OCR_PAGES and len(typed.split()) < vision.TYPED_WORDS and _has_images(page):
+            if typed and scans is None:
+                scans = set(vision.scanned_pages(data))
+            if not typed or number in scans:
+                tried += 1
+                read = _ocr_page(data, number, page)
+                if read.strip() or (ocr.engine_name() and not typed):
+                    scanned.append(number)
+                if read.strip():
+                    # The words typed on the scan (a scanning app's name, an envelope's ID) stay, once.
+                    seen = _letters(read)
+                    text = "\n".join([read.strip(), *(line for line in typed.splitlines() if _letters(line) not in seen)])
+                    laid_pages.pop(number, None)
         if page is not None and (filled := _pdf_form_values(page)):
             # A filled form's values are its fields', not text on the page: read them too.
             text = (text.strip() + "\n\n" if text.strip() else "") + "Filled-in form fields:\n" + "\n".join(filled)
@@ -316,6 +328,7 @@ class _Miner:
         from pdfminer.converter import PDFPageAggregator
         from pdfminer.pdfinterp import PDFPageInterpreter, PDFResourceManager
 
+        pdf_layout.know_euro_width()
         self.document = document
         self.pages = pages
         self.by_id = {page.pageid: page for page in pages}
@@ -447,6 +460,55 @@ def _has_images(page) -> bool:
         return len(page.images) > 0
     except Exception:
         return False
+
+
+def _letters(text: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", text.lower())
+
+
+def _ocr_page(data: bytes, number: int, page) -> str:
+    """OCR a scanned page as a viewer shows it. A page that is one picture is read from that picture, turned upright
+    when the page is: its own pixels read better than a drawing of them. Any other (a scan saved in strips) is drawn
+    whole. Only when the page can't be drawn are its pictures read as they are stored."""
+    from controller_inbox import vision
+
+    if not ocr.engine_name():
+        return ""
+    turn = vision.picture_turn(data, number) if vision.can_render() else 0
+    if turn != 0 and _pictures_fit(page):
+        try:
+            text = ocr.image_text(vision.render(data, "scan.pdf", number, reader=vision.OCR_VIEW) if turn is None else _turned(page.images[0].data, turn))
+        except Exception:
+            text = ""
+        if text.strip():
+            return text
+    return _ocr_page_images(page)
+
+
+def _turned(picture: bytes, turn: int) -> bytes:
+    """The picture turned ``turn`` degrees counter-clockwise (90, 180 or 270)."""
+    from PIL import Image
+
+    with Image.open(io.BytesIO(picture)) as image:
+        turned = image.transpose({90: Image.Transpose.ROTATE_90, 180: Image.Transpose.ROTATE_180, 270: Image.Transpose.ROTATE_270}[turn])
+    out = io.BytesIO()
+    turned.save(out, "PNG")
+    return out.getvalue()
+
+
+def _pictures_fit(page) -> bool:
+    """Whether each of the page's pictures is one OCR would read (``ocr.MAX_PIXELS``), by the size it declares: a
+    small file can declare a huge blank one, which would take gigabytes of memory to draw."""
+    try:
+        resources = page.get("/Resources")
+        xobjects = resources.get_object().get("/XObject") if resources is not None else None
+        for item in xobjects.get_object().values() if xobjects is not None else []:
+            item = item.get_object()
+            if int(item.get("/Width", 0)) * int(item.get("/Height", 0)) > ocr.MAX_PIXELS:
+                return False
+    except Exception:
+        return False
+    return True
 
 
 def _ocr_page_images(page) -> str:
@@ -1955,8 +2017,8 @@ def terms(text: str, *, stop: set[str] | frozenset[str] = frozenset(), fold_plur
     return list(dict.fromkeys(words))
 
 
-def search_parts(text: str, query: str, *, limit: int = 3, stop: set[str] | frozenset[str] = frozenset()) -> list[Part]:
-    """The sections that best match ``query`` (rarer words count more)."""
+def search_parts(text: str, query: str, *, limit: int | None = 3, stop: set[str] | frozenset[str] = frozenset()) -> list[Part]:
+    """The sections that best match ``query`` (rarer words count more), or with no ``limit`` all that match."""
     parts = split_parts(text)
     words = terms(query, stop=stop)
     if not words:
@@ -2293,6 +2355,9 @@ def _held(ws, min_col: int, min_row: int, max_col: int, max_row: int) -> dict:
     }
 
 
+MAX_TRACED = 80  # lines
+
+
 def trace_cell(data: bytes, sheet: str, cell: str, *, depth: int = 2, books: Books | None = None) -> str:
     """A cell's formula and the cells it depends on, ``depth`` levels down. ``books``: as for ``read_cells``."""
     if refused := _office_refusal(data, workbook=True):
@@ -2306,8 +2371,16 @@ def trace_cell(data: bytes, sheet: str, cell: str, *, depth: int = 2, books: Boo
         ref = (cell or "").replace("$", "").upper().strip()
         if not re.fullmatch(r"[A-Z]{1,3}\d+", ref):
             return f"{cell!r} isn't a single cell. Use something like C12."
-        lines: list[str] = []
-        _trace(formulas, values, ws.title, ref, depth, 0, lines, set())
+        for levels in range(max(1, depth), 0, -1):
+            lines: list[str] = []
+            _trace(formulas, values, ws.title, ref, levels, 0, lines, set())
+            if len(lines) <= MAX_TRACED:
+                break
+        # Every input of one level, rather than all that feeds the first ones and nothing of the last.
+        if len(lines) > MAX_TRACED:
+            lines = [*lines[:MAX_TRACED], f"[Stopped here: {ws.title}!{ref} uses more cells than these. Read its formula for the rest.]"]
+        elif levels < depth:
+            lines.append("[Only the cells it uses itself are listed: with what feeds each of them it is too long. Trace one of them to see its own.]")
         return "\n".join(lines)
     finally:
         held_books.used()
@@ -2315,13 +2388,16 @@ def trace_cell(data: bytes, sheet: str, cell: str, *, depth: int = 2, books: Boo
 
 def compare_columns(data: bytes, sheet: str, first: str, second: str, *, limit: int = 40, books: Books | None = None) -> str:
     """How each row changes from column ``first`` to ``second`` (letters or header text), biggest increase first.
+    A new or dropped line, blank in one of them, counts from or to 0; a row that can't be compared is named.
     ``books``: as for ``read_cells``."""
-    from openpyxl import load_workbook
     from openpyxl.utils import get_column_letter
+
+    from controller_inbox import table_lookup  # which reads this module's text
 
     if refused := _office_refusal(data, workbook=True):
         return refused
-    book = books.book(values=True) if books is not None else load_workbook(io.BytesIO(data), data_only=True)
+    held_books = books if books is not None else Books(data)
+    book = held_books.book(values=True)
     try:
         ws = _find_sheet(book, sheet)
         if ws is None:
@@ -2330,40 +2406,68 @@ def compare_columns(data: bytes, sheet: str, first: str, second: str, *, limit: 
         if isinstance(found, str):
             return found
         header, a, b = found
-        rows, totals = [], []
+        both: list[tuple[int, list[str], Any, Any]] = []
+        left_out: list[str] = []
         for r in range(header + 1, ws.max_row + 1):
             old, new = ws.cell(r, a).value, ws.cell(r, b).value
-            if not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (old, new)):
+            if not (_is_number(old) or _is_number(new)):
                 continue
             words = [str(ws.cell(r, c).value).strip() for c in range(1, min(a, b)) if isinstance(ws.cell(r, c).value, str)]
-            label = " · ".join(word for word in words if word) or f"row {r}"
-            (totals if re.search(r"\btotal\b", label, re.I) else rows).append((new - old, r, label, old, new))
-        if not rows and not totals:
+            words = [word for word in words if word]
+            unread = next((c for c, value in ((a, old), (b, new)) if not _is_number(value) and not _is_blank(value)), None)
+            unsaved = next((c for c, value in ((a, old), (b, new)) if value is None and _formula_at(held_books, ws.title, r, c)), None)
+            if unread or unsaved:
+                why = f"{_fmt(ws.cell(r, unread).value)[:40]!r} in {get_column_letter(unread)}" if unread else f"a formula saved without its value in {get_column_letter(unsaved)}"
+                left_out.append(f"{' · '.join(words) or f'row {r}'} (row {r}): {why}")
+                continue
+            both.append((r, words, None if _is_blank(old) else old, None if _is_blank(new) else new))
+        if not both:
             return (
                 f"No rows on \"{ws.title}\" have numbers in both {get_column_letter(a)} and {get_column_letter(b)}. "
                 "If they are formulas, the file may have been saved without values: open and save it in Excel."
             )
+        are_totals = table_lookup.total_rows([(words, [old, new]) for _r, words, old, new in both])
+        rows, totals = [], []
+        for (r, words, old, new), total in zip(both, are_totals):
+            (totals if total else rows).append(((new or 0) - (old or 0), r, " · ".join(words) or f"row {r}", old, new))
+
         def name(col: int) -> str:
             head = ws.cell(header, col).value if header else None
             return f"{get_column_letter(col)} “{_fmt(head)}”" if head is not None else get_column_letter(col)
 
         rows.sort(key=lambda row: row[0], reverse=True)
-        lines = [f'Sheet "{ws.title}": {name(a)} → {name(b)}, {len(rows)} rows, biggest increase first']
-        lines += [_change_line(*row) for row in rows[:limit]]
-        if len(rows) > limit:
-            lines.append(f"… {len(rows) - limit} more rows")
+        lines = [f'Sheet "{ws.title}": {name(a)} → {name(b)}, {len(rows)} {"row" if len(rows) == 1 else "rows"}, biggest increase first']
         if rows:
             up = f"Biggest increase: {rows[0][2]}." if rows[0][0] > 0 else "Nothing went up."
             down = f"Biggest decrease: {rows[-1][2]}." if rows[-1][0] < 0 else "Nothing went down."
             lines.append(f"{up} {down}")
+        if one_sided := sum(old is None or new is None for _diff, _r, _label, old, new in rows):
+            lines.append(f"{one_sided} {'row is' if one_sided == 1 else 'rows are'} blank in one of the two columns; the blank counts as 0.")
+        if left_out:
+            shown = "; ".join(left_out[:5]) + (f"; and {len(left_out) - 5} more" if len(left_out) > 5 else "")
+            lines.append(f"Not compared, for want of a number in both: {shown}.")
+        lines += [_change_line(*row) for row in rows[:limit]]
+        if len(rows) > limit:
+            lines.append(f"… {len(rows) - limit} more rows")
         if totals:
             lines += ["Total rows:"] + [_change_line(*row) for row in totals]
         return "\n".join(lines)
     finally:
-        if books is not None:
-            books.used()
-        else:
-            book.close()
+        held_books.used()
+
+
+def _is_number(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _is_blank(value) -> bool:
+    """An empty cell, or the dash typed in for "none"."""
+    return value is None or (isinstance(value, str) and value.strip() in {"", "-", "–", "—"})
+
+
+def _formula_at(books: Books, sheet: str, row: int, col: int) -> bool:
+    raw = books.book(values=False)[sheet].cell(row, col).value
+    return bool(_formula(raw)) or (isinstance(raw, str) and raw.startswith("="))
 
 
 def _columns(ws, first: str, second: str):
@@ -2371,23 +2475,34 @@ def _columns(ws, first: str, second: str):
     from openpyxl.utils import column_index_from_string
 
     headers: dict[str, tuple[int, int]] = {}
+    in_row: dict[int, dict[str, tuple[int, int]]] = {}
     for r in range(1, min(ws.max_row, 10) + 1):
         for c in range(1, min(ws.max_column, 60) + 1):
             value = ws.cell(r, c).value
             if isinstance(value, str) and value.strip():
                 headers.setdefault(value.strip().lower(), (r, c))
+                in_row.setdefault(r, {}).setdefault(value.strip().lower(), (r, c))
+    # The row that has both names in two columns is the header, not a title above it ("FY26 Budget vs Actual").
+    asked = [(wanted or "").strip().strip("'\"").lower() for wanted in (first, second)]
+
+    def letters(text: str) -> bool:
+        """Whether ``text`` names one of the sheet's columns by its letters: "C", not "Jan" on a sheet of ten."""
+        return bool(re.fullmatch(r"[a-z]{1,3}", text)) and column_index_from_string(text.upper()) <= max(ws.max_column, 26)
+
+    for exact in (True, False):
+        for heads in in_row.values():
+            hits = [heads.get(text) if exact or letters(text) else _header_like(heads, text) for text in asked]
+            if all(hits) and hits[0] != hits[1]:
+                return hits[0][0], hits[0][1], hits[1][1]
     picked = []
     for wanted in (first, second):
         text = (wanted or "").strip().strip("'\"")
         # A header that is exactly this text wins over reading it as column letters ("Jan", "Qty", "Net").
         hit = headers.get(text.lower())
-        if hit is None and re.fullmatch(r"[A-Za-z]{1,3}", text):
-            try:
-                picked.append((None, column_index_from_string(text.upper())))
-                continue
-            except ValueError:
-                pass
-        hit = hit or next((spot for head, spot in headers.items() if text and text.lower() in head), None)
+        if hit is None and letters(text.lower()):
+            picked.append((None, column_index_from_string(text.upper())))
+            continue
+        hit = hit or _header_like(headers, text.lower())
         if hit is None:
             shown = ", ".join(f'"{head}"' for head in list(headers)[:20])
             return f"No column called {wanted!r}. Give column letters like C and D, or one of these headers: {shown}"
@@ -2400,17 +2515,22 @@ def _columns(ws, first: str, second: str):
     return header, picked[0][1], picked[1][1]
 
 
+def _header_like(heads: dict[str, tuple[int, int]], text: str) -> tuple[int, int] | None:
+    return heads.get(text) or next((spot for head, spot in heads.items() if text and text in head), None)
+
+
 def _change_line(diff, row: int, label: str, old, new) -> str:
     sign = "+" if diff >= 0 else "−"
     pct = f" ({sign}{abs(diff / old * 100):.1f}%)" if old else ""
-    return f"{label} (row {row}): {_fmt(old)} → {_fmt(new)}, {sign}{_fmt(abs(diff))}{pct}"
+    was, now = ("blank" if value is None else _fmt(value) for value in (old, new))
+    return f"{label} (row {row}): {was} → {now}, {sign}{_fmt(abs(diff))}{pct}"
 
 
 def _trace(formulas, values, sheet: str, ref: str, depth: int, level: int, lines: list[str], seen: set) -> None:
     from openpyxl.utils import range_boundaries, get_column_letter
 
     key = (sheet, ref)
-    if key in seen or len(lines) > 80:
+    if key in seen or len(lines) > MAX_TRACED:
         return
     seen.add(key)
     raw = _formula(formulas[sheet][ref].value) or formulas[sheet][ref].value

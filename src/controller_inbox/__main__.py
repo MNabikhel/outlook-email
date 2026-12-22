@@ -18,6 +18,9 @@ if __name__ == "__main__":
         code = main()
     except SystemExit as done:
         code = done.code
+    except KeyboardInterrupt:  # Ctrl+C before CloseDesk was open, or in one of its other commands
+        print("\nCloseDesk stopped.", flush=True)
+        code = 130
     # Done: what still runs beside it (a reply a model is still writing, its page gone) doesn't keep CloseDesk open.
     from controller_inbox.cli import leave_within
 

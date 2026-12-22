@@ -502,6 +502,30 @@ def _tables_in(text: str) -> list[Table]:
     return found
 
 
+def total_rows(rows: list[tuple[list[str], list[float | None]]]) -> list[bool]:
+    """Which rows are totals, each given as its words and its figures: the rule the tables here go by, so a vendor
+    called "Total Quality Logistics" is a row and "Subtotal Operating" isn't."""
+    wide = max((len(words) for words, _figures in rows), default=0)
+    count = max((len(figures) for _words, figures in rows), default=0)
+    labels = tuple([f"word {n}" for n in range(wide)] + [f"figure {n}" for n in range(count)])
+    table = Table(labels, kinds={label: "text" if at < wide else "figure" for at, label in enumerate(labels)})
+    for words, figures in rows:
+        # Four places: a workbook's figures carry the noise of their last digits (0.30000000000000004).
+        shown = ["" if value is None else f"{value:.4f}".rstrip("0").rstrip(".") for value in figures]
+        table.rows.append(Row("", "", list(zip(labels, [""] * (wide - len(words)) + words + shown)), ""))
+    if not table.rows:
+        return []
+    _name_rows(table)
+    # Each row that may be a vendor is tried against the whole sheet: past a few thousand rows of many, its words decide.
+    if len(table.rows) * sum(row.total and not totals.is_total_word(row.name) for row in table.rows) <= _TOTAL_TRIES:
+        _settle_totals(table)
+    return [row.total for row in table.rows]
+
+
+# Rows read again at most to tell a vendor called "Total ..." from a total: about two seconds.
+_TOTAL_TRIES = 40_000
+
+
 def _same_sheet_columns(table: Table, row: Row) -> bool:
     """Whether ``row`` is one more row of ``table`` on the same sheet, with a blank first or last cell. A sheet's
     rows are named from its one header row, but a row is written from its first filled cell to its last, so one
@@ -766,7 +790,7 @@ def _settle_totals(table: Table) -> bool:
     for index, row in enumerate(rows):
         if index not in held or held[index] or totals.is_total_word(row.name, percent=True):
             continue
-        if not _figures_of(row, figures) or not any(not other.total for other in rows[:index]):
+        if not _figures_of(row, figures):
             continue
         trial = _held_totals(rows, figures, as_rows | {index})
         others = sum(count for at, count in held.items() if at != index)
@@ -775,7 +799,9 @@ def _settle_totals(table: Table) -> bool:
         # With no total below at all, a row named in the key column ("Vendor: Total Quality Logistics") that ordinary
         # rows follow is a record too: a table's own total comes last.
         named = bool(key and row.value(key)) and not any(other.total for other in rows[index + 1:]) and index < len(rows) - 1
-        if sum(trial.values()) > others or (sum(trial.values()) >= others and (_record_details(row, table, figures) or named)):
+        # On the first row (the biggest vendor of a list by amount) only the totals below tell: some sheets put theirs on top.
+        above = any(not other.total for other in rows[:index])
+        if sum(trial.values()) > others or (above and sum(trial.values()) >= others and (_record_details(row, table, figures) or named)):
             as_rows.add(index)
             held = trial
     for index in as_rows:
