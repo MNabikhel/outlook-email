@@ -189,6 +189,14 @@ AMOUNT_CELL_RE = when_used(
     r"(" + _BARE_FIGURE + r")(?![\w]|[.,]\d)",
     re.IGNORECASE,
 )
+# A workbook's own row for what is owed, "A10: Total Due | B10: not listed | D10: 510". Excel writes 510 and 4500.5
+# without the cents, so here a whole figure counts: after one of these labels, and as the last thing on its row.
+_SHEET_OWED_RE = when_used(
+    r"\b[A-Z]{1,3}\d{1,7}(?: \([^)\n]{0,60}\))?:[ \t]*((?:total|amount|balance)[ \t]+due|invoice[ \t]+total|grand[ \t]+total)[ \t]*:?[ \t]*"
+    r"(?:\|[^|:\n]*:[ \t]*not listed[ \t]*)*\|[^|:\n]*:[ \t]*" + _MARK + r"?[ \t]*"
+    r"([0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9])?|[0-9]{1,9}(?:\.[0-9])?)(?=(?:[ \t]*\|[^|:\n]*:[ \t]*not listed)*[ \t]*$)",
+    re.IGNORECASE | re.MULTILINE,
+)
 # "October 15" with no year: read against the date the mail was sent (see parse_due_date).
 _MONTH_DAY = _MONTH + r"\.?\s+\d{1,2}(?:st|nd|rd|th)?(?!\d)"
 # The year after "Oct 15,": four digits, or two not followed by a time or a word, so "Oct 15, 12pm",
@@ -1934,7 +1942,7 @@ def extract_fields(text: str, *, as_of: date, extra_vendor: str | None = None) -
     pos = _po_numbers(text)
     invoices = invoices or _number_of_file(text, pos) or _number_beside_no(text)
     marked: list[tuple[float, str]] = []  # every figure read, with the currency it is marked with
-    in_cells = list(AMOUNT_CELL_RE.finditer(text))
+    in_cells = [*AMOUNT_CELL_RE.finditer(text), *_SHEET_OWED_RE.finditer(text)]
     cells = [(m.group(1), _marked(m, 2)) for m in in_cells]
     figures = [(m, 1) for pattern in (AMOUNT_RE, AMOUNT_WORDS_RE, AMOUNT_AFTER_RE) for m in pattern.finditer(text)] + [(m, 2) for m in in_cells]
     placed: list[tuple[int, float]] = []

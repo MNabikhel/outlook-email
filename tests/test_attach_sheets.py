@@ -64,6 +64,31 @@ def test_an_amount_the_email_itself_says_stays(store, settings):
     assert email.extracted.primary_amount == 500.0
 
 
+INVOICE = [
+    ["Harbor Packaging LLC"], ["INVOICE"], ["Invoice Number", "HP-2291"], ["Invoice Date", date(2026, 12, 18)],
+    ["Due Date", date(2027, 1, 17)], [], ["Description", "Qty", "Price", "Amount"], ["Cartons", 100, 4.5, 450],
+    ["Tape", 20, 3, 60], ["Total Due", None, None, 510],
+]
+
+
+def test_a_spreadsheet_invoice_keeps_its_total(store, settings):
+    email = _mail(store, settings, "HP-2291.xlsx", _book(INVOICE), subject="Invoice HP-2291", body="Attached is our invoice.")
+    fields = email.extracted
+    assert (fields.primary_invoice, fields.primary_amount, fields.primary_due) == ("HP-2291", 510.0, "2027-01-17")
+
+
 def test_a_report_sent_for_information_shows_no_amount(store, settings):
     _mail(store, settings, "report.xlsx", _book(REPORT), subject="FYI", body="Hi, FYI the numbers.\n\nMaya")
     assert _today_amounts(store, settings) == []
+
+
+def test_a_quantity_beside_the_total_due_is_not_taken_for_it(store, settings):
+    rows = [*INVOICE[:-1], ["Total Due", 120, None, 510.5]]
+    email = _mail(store, settings, "HP-2291.xlsx", _book(rows), subject="Invoice HP-2291", body="Attached is our invoice.")
+    assert email.extracted.primary_amount != 120
+
+
+def test_a_csv_invoice_with_a_whole_total_keeps_it(store, settings):
+    data = b"INVOICE,HP-2292\nDescription,Amount\nCartons,450\nInvoice Total,450\n"
+    email = _mail(store, settings, "HP-2292.csv", data, subject="Invoice HP-2292", body="Attached is our invoice.")
+    assert email.extracted.primary_amount == 450.0
