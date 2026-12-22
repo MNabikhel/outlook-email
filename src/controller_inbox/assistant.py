@@ -807,7 +807,8 @@ def pick_sources(
 
 _OWED_TO_US = re.compile(
     r"\b(?:who|which\s+customers?|how\s+much\s+do(?:es)?\s+(?:our\s+)?(?:customers?|clients?|people|everyone))\s+(?:still\s+)?owes?\s+(?:us|me)\b(?:\s+(?:any\s+)?money)?(?:\s+in\s+total)?|"
-    r"\b(?:total|open|outstanding|our)\s+(?:A/?R\b|(?-i:ar)(?=\W*$)|(?:accounts\s+)?receivables?\b)(?!\s+aging)", re.I)
+    r"\b(?:total|open|outstanding|our)\s+(?:A/?R\b|(?-i:ar)(?=\W*$)|(?:accounts\s+)?receivables?\b)(?!\s+aging)|"
+    r"\b(?:who|which\s+customers?|how\s+much)\s+(?:is|are|'s)\s+(?:over|past|beyond)\s+(?:30|60|90|120)(?:\s+days?)?\b", re.I)
 
 # How a kind of mail stands ("the unpaid invoices", "invoices received this month"), not which mail it is.
 _HOW_IT_STANDS = {
@@ -1734,6 +1735,7 @@ _NOT_JUST_CAME = re.compile(r"\b(?:urgent|important|priorit\w*|focus|summar\w*|n
 _FILES_CAME = re.compile(r"\b(?:what|which|any|all|the|new)\s+(?:new\s+)?(?:files?|attachments?|documents?)\b|\bwith\s+(?:an?\s+|any\s+)?(?:files?|attachments?)\b|^\W*(?:files|attachments)\b", re.I)
 _CAME_SAYS_NOTHING = {"file", "attachment", "document", "new", "unread", "read", "mail", "email", "message", "anything", "everything", "something", "stuff", "since", "list", "got", "get", "today", "yesterday"}
 _NAMED_KINDS = {DocumentType.AP_INVOICE: ("a bill", "bills")}
+_NEWEST = "the newest first"
 _NEWEST_FROM = re.compile(
     r"\b(?:(?:what|when)\s+(?:was|is)\s+)?(?:the\s+|our\s+)?(?:last|latest|newest|most\s+recent)(?:\s+(?:e-?mails?|mails?|messages?|thing|news|note))?(?:\s+(?:(?:we|i)\s+)?(?:got|had|received|hear[d]?|came))?\s+from\b|"
     r"\bwhen\s+did\s+(?:we|i)\s+last\s+(?:hear|get\s+(?:an?\s+)?(?:e-?mail|mail|message|anything))\s+from\b", re.I)
@@ -1763,15 +1765,16 @@ class CameIn:
         return f"{said}\nFor other days, name them: *what did I miss since Monday?*" if self.day_not_said else said
 
     def _lines(self, note: str, numbers: dict, tz=None, *, for_model: bool = False) -> str:
-        what, said = self.what, f"{self.limit.said} and arrived {self.when.said}" if self.limit else f"arrived {self.when.said}"
+        what, said = self.what, f"{self.limit.said} and arrived {self.when.said}" if self.limit else f"arrived {self.when.said}" if self.when.said != _NEWEST else _NEWEST
         said = f"{'is' if self.total <= 1 else 'are'} {said}" if self.limit else said
+        said = f", {said}" if said == _NEWEST else f" {said}"
         if not self.emails:
-            lines = [f"{note} None of the {self.among} emails in the last answer {said}." if self.among else f"{note} No email{what} {said}."]
+            lines = [f"{note} None of the {self.among} emails in the last answer{said}." if self.among else f"{note} No email{what}{said}."]
             if self.every and what:
                 lines.append(f"{self.every} other email{'' if self.every == 1 else 's'} did: ask *what came in {self.when.said.removeprefix('in ')}?* to see {'it' if self.every == 1 else 'them'}.")
             return "\n".join(lines)
         many = f"{self.total}{' or more' if self.total >= MOST_CAME and self.total > len(self.emails) and what else ''} email{'' if self.total == 1 else 's'}"
-        lines = [f"{note} {f'Of the {self.among} emails in the last answer, {self.total}' if self.among else f'{many}{what}'} {said}{f', the {self.order} first' if self.order and self.total > 1 else ''}:"]
+        lines = [f"{note} {f'Of the {self.among} emails in the last answer, {self.total}' if self.among else f'{many}{what}'}{said}{f', the {self.order} first' if self.order and self.total > 1 else ''}:"]
         for email in self.emails:
             held = attachments_locked(email)
             text = "held as possible payment fraud: verify by phone before doing anything" if held else "" if for_model else email.summary or ""
@@ -1796,7 +1799,7 @@ def _came_in(store: Store, settings: Settings, question: str, today: str, among:
     when = asked.came(question, date.fromisoformat(today))
     newest = when is None and among is None and _NEWEST_FROM.search(question)
     if newest:  # "last email from Summit": all of theirs, the newest first
-        when = asked.Came(((date.min, date.fromisoformat(today)),), "so far, the newest first", _NEWEST_FROM.sub(r" from ", question))
+        when = asked.Came(((date.min, date.fromisoformat(today)),), _NEWEST, _NEWEST_FROM.sub(r" from ", question))
     if when is None:
         return None
     limit, order, theirs = amount_window(question), asked.order(question)[0], {}

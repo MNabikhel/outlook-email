@@ -170,10 +170,17 @@ def _left_out(question: str) -> tuple[str, list[list[str]], str]:
     return rest, [terms for _name, terms in names], f"not from {said}"
 
 
+_DID_THEY_OK = re.compile(
+    r"\W*(?:did|has|have)\s+(?!(?:i|we|you|they|he|she|it)\b)\w[\w.'-]*(?:\s+\w[\w.'-]*)?\s+(?:approved?|ok(?:'?e?d|ay(?:ed)?)?|sign(?:ed)?(?:\s+off)?(?:\s+on)?)\s+(?:the\s+)?(?P<what>[^?.!]{2,60})", _I)
+
+
 def look(store: Store, settings: Settings, question: str, today: date, *, about: list[str] | None = None, on_screen: EmailRecord | None = None, window=None, limit=None) -> Stands | None:
     """What Bills to pay says for a question about holds, OKs, retainage or pay apps that don't match; None when it
     asks none of it, or about something the page doesn't have (the mail is searched for that). ``about``: the emails
     of the last answer, when the question goes on about them; ``on_screen``: the email that is open."""
+    # "Did Mike approve Summit?": whether Summit's bills have an OK. The answer says whose.
+    if (who := _DID_THEY_OK.match(question)) and of_vendor(_every_bill(store, settings, today), _asked_terms(who["what"])):
+        question = f"has {who['what']} been approved?"
     question, away, but = _left_out(question)
     kind = kind_of(question) or ("but" if away and not about else "")
     if not kind:

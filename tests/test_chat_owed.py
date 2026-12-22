@@ -308,6 +308,18 @@ def test_the_late_one_of_the_last_answer(talk):
     assert talk.ids == ["S1"]
 
 
+@pytest.mark.parametrize("question", ["did mike approve summit", "did Mike Reyes sign off on the Summit bills?", "has mike ok'd summit"])
+def test_whether_someone_approved_a_vendor_is_whether_it_has_an_ok(talk, question):
+    said = talk(question)
+    assert "No OK was found in your mail" in said and set(talk.ids) == {"S1", "S2"}, said
+
+
+@pytest.mark.parametrize("question", ["who is over 90 days", "which customers are past 60 days?"])
+def test_who_is_late_paying_us_is_in_the_aging(talk, question):
+    talk(question)
+    assert talk.ids[:1] == ["AR"]
+
+
 def test_the_words_around_an_ok_and_a_day(talk):
     assert "No bill has an OK and is due this week" in talk("which approved bills are due this week")
     assert "No bill has an OK" in talk("total approved bills")
@@ -316,7 +328,7 @@ def test_the_words_around_an_ok_and_a_day(talk):
 @pytest.mark.parametrize("question, first", [("when did we last hear from Harbor?", "STMT"), ("last email from summit", "S2"), ("latest from lakeside", "L2"), ("most recent message from Harbor Steel", "STMT")])
 def test_the_last_email_from_someone_is_the_newest_with_its_day(talk, question, first):
     said = talk(question)
-    assert talk.ids[0] == first and "newest first" in said and "Dec" in said.splitlines()[1], said
+    assert talk.ids[0] == first and ", the newest first:" in said and "arrived" not in said and "Dec" in said.splitlines()[1], said
 
 
 @pytest.mark.parametrize("typed", ["mark it done", "pay summit", "please pay SE-2201", "pay it", "pay the summit bill", "delete this email", "send an email to Summit", "can you approve the harbor bill", "forward it to Mike"])
