@@ -126,6 +126,7 @@ def test_today_fields():
         "today_long": "Tuesday, September 22, 2026",
         "days_to_close": 8,
         "close_date": "2026-09-30",
+        "close_label": "Wed Sep 30",
         "is_sample": True,
     }
 
