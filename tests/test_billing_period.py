@@ -69,3 +69,15 @@ def test_how_much_of_it_lies_in_a_month():
 def test_the_day_of_the_work_and_its_words():
     assert billing_period.work_day("Delivered 11/29/2026", CAME) == (date(2026, 11, 29), "Delivered 11/29/2026")
     assert billing_period.work_day("Due 11/29/2026", CAME) is None
+
+
+@pytest.mark.parametrize("said", ["Services rendered 12/29/2026", "Services rendered on 12/29/2026", "Work performed: 12/29/2026"])
+def test_the_one_day_services_were_rendered_is_the_day_of_the_work(said):
+    assert billing_period.work_day(said, date(2027, 1, 5)) == (date(2026, 12, 29), said)
+
+
+@pytest.mark.parametrize("said", [
+    "Services rendered 12/22 and 12/29", "Work performed 12/22/2026 - 12/29/2026", "Work to be performed 1/12/2027", "Services provided 1/12/2027", "Delivered 12/22/2026\nServices rendered 12/29/2026",
+])
+def test_two_days_or_one_to_come_are_no_day_of_the_work(said):
+    assert billing_period.work_day(said, date(2027, 1, 5)) is None

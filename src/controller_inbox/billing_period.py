@@ -36,6 +36,8 @@ _OF_MONTH = re.compile(
 _MONTHS_WORK = re.compile(r"\b(?P<month>" + _MONTH + r")\b\.?,?(?:\s+(?P<year>20\d{2}))?\s+(?:monthly\s+)?(?:rent(?:al)?|services?|usage|retainer|hours|cleaning|lease)\b(?!\s+(?:increase|start|begin|change))", re.I)
 # "Previous billing period", "payment period", "warranty period": another time than the one this bill is for.
 _ANOTHER = re.compile(r"\b(?:previous|prior|last|next|grace|warranty|guarantee|notice|payment|pay|trial|retention|dispute|return|discount|contract|agreement|policy|tax|same)\s+(?:year'?s\s+)?$", re.I)
+# "Services rendered 12/29/2026": the one day of the work, beside those ``invoices._work_day`` knows.
+_RENDERED = re.compile(r"\b(?:services?|work|labou?r)\s+(?:(?:was|were)\s+)?(?:rendered|performed|provided)(?:\s+on)?" + _GAP + r"(?P<day>" + _DAY + ")", re.I)
 _LONGEST = 400
 _MOST = 40_000  # characters of a paper read
 
@@ -167,7 +169,15 @@ def read(text: str, received: date) -> Period | None:
 def work_day(text: str, received: date) -> tuple[date, str] | None:
     """The one day a bill says its goods or work were delivered, and how it says it."""
     day = invoices._work_day(text, received)
-    if day is None:
-        return None
-    said = next((match.group(0) for pattern in (invoices._WORK_DONE, invoices._FINISHED_THEN) for match in pattern.finditer(text)), "")
-    return day, _said(said)
+    matches = [match for pattern in (invoices._WORK_DONE, invoices._FINISHED_THEN) for match in pattern.finditer(text)]
+    if day is None and matches:
+        return None  # it names two days, or one that hasn't been
+    said = matches[0].group(0) if day is not None and matches else ""
+    day_first = reads_day_first(text, received)
+    for match in _RENDERED.finditer(text):
+        numbers = _numbers(match["day"], day_first)
+        other = _near(*numbers, received) if numbers else None
+        if other is None or not 0 <= (received - other).days <= _LONGEST or day not in (None, other) or invoices._AND_ANOTHER_DAY.match(text, match.end()):
+            return None
+        day, said = other, said or match.group(0)
+    return (day, _said(said)) if day else None
