@@ -258,3 +258,24 @@ def test_a_look_alike_address_that_reads_like_theirs_doesnt_take_them_off(box, w
     assert held.id in box.store.held_ids()
     (row,) = box.page()["expected"]
     assert row["vendor"] == NAME and row["held_names"]
+
+
+@pytest.mark.parametrize("prefix", ["Re: ", "FW: "])
+def test_a_notice_in_reply_to_held_mail_never_shows_the_held_subject(box, prefix):
+    box.history()
+    subject = "Invoice BC-2611 secretword new bank details"
+    held = box.add("2026-11-10", subject, "Our bank account has changed. Please send the payment today to the new account and keep this confidential.\nRouting 021000021 Account 555123456")
+    assert held.id in box.store.held_ids()
+    box.add("2026-11-18", prefix + subject, "We have moved to a new billing portal.")
+    said = str(month_end.view(box.page())) + month_end.as_csv(box.page())
+    assert "secretword" not in said
+
+
+def test_a_notice_answering_held_mail_is_said_without_its_subject(box):
+    box.history()
+    bad = "Our bank account has changed. Please send the payment today to the new account and keep this confidential.\nRouting 021000021 Account 555123456"
+    held = box.add("2026-11-10", "Invoice secretword new bank details", bad, ("Accounts", "secretword.ar@gmail.com"))
+    assert held.id in box.store.held_ids()
+    box.add("2026-11-18", "Re: Invoice secretword new bank details", "We have moved to a new billing portal.")
+    said = str(month_end.view(box.page())) + month_end.as_csv(box.page())
+    assert "secretword" not in said
