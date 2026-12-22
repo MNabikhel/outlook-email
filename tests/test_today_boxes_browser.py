@@ -41,3 +41,17 @@ def test_no_box_for_bills_with_no_due_date_when_there_are_none(store, ours, page
         page.wait_for_selector(box + " >> visible=true")
         assert page.locator(box + " >> visible=true", has_text="No due date").count() == 0
         assert page.locator(box + " >> visible=true", has_text="Overdue").count() == 1
+
+
+@pytest.mark.browser
+def test_trusting_a_very_long_address_fits_a_phone(store, ours, page):  # noqa: F811
+    long = "northwesternconsolidatedindustrialfasten.example"
+    mail(store, ours, "SE-2201", sender=f"accounts.receivable.department@{long}")
+    email = store.list_emails()[0]
+    with serving(web.create_app(ours, store)) as base:
+        page.set_viewport_size({"width": 400, "height": 800})
+        page.goto(f"{base}/app/mail/{email.id}")
+        page.locator("#rd-fraud summary").click()
+        for button in page.locator("#rd-fraud .row-actions button").all():
+            box = button.bounding_box()
+            assert box["x"] + box["width"] <= 400, button.inner_text()
