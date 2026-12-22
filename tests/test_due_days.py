@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import csv
+import io
 from datetime import date
 
 import pytest
 
 from fastapi.testclient import TestClient
 
-from controller_inbox import asked, mail_asks, mail_words, plain_bills, services, who_owes
+from controller_inbox import asked, assistant, mail_asks, mail_words, plain_bills, services, who_owes
 from controller_inbox.bills import board
 from controller_inbox.services import digest_now
 from controller_inbox.extract import asked_by, extract_fields, parse_due_date, within_days, written_on
@@ -499,3 +501,14 @@ def test_a_late_bill_with_a_last_day_is_overdue_on_today_and_tasks_as_on_bills(d
     # Weeks before the last day it is still on Today, as overdue as the figure above says.
     (row,) = digest_now(store, settings, date(2026, 12, 8), whole=True)["focus"]
     assert (row["overdue"], row["label"]) == (True, "Overdue 7 days")
+
+
+def test_the_spreadsheet_and_the_model_give_a_bill_asked_for_sooner_its_own_day(drop, store, settings, monkeypatch):  # noqa: F811
+    """Once the day asked for had gone by, the download and the model still gave it as the day due: it read as overdue."""
+    email = drop("Invoice ICS-9175", "Invoice ICS-9175\nDue December 30, 2026\nAmount $549.00\n\nPlease pay by December 18.")
+    monkeypatch.setattr(services, "board_day", lambda *_args, **_said: date(2026, 12, 22))
+    client = TestClient(create_app(settings, store))
+    (line,) = csv.DictReader(io.StringIO(client.get("/export/actions.csv").content.decode("utf-8-sig")))
+    assert line["due_date"] == "2026-12-30"
+    said = assistant._source_block(1, store.get_email(email.id), 500, on_screen=False)
+    assert "due Dec 30, 2026, asked for by Dec 18, 2026" in said

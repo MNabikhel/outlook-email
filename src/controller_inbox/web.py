@@ -15,7 +15,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from email.message import EmailMessage
 from email.utils import formataddr, format_datetime
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timezone
 from zoneinfo import ZoneInfo
 from pathlib import Path
 from types import SimpleNamespace
@@ -1901,7 +1901,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         statements.refresh(store, settings)
         on_hold.refresh(store, settings)
         return Response(
-            content=export_actions_csv(store).encode("utf-8-sig"),  # with the mark that says it is UTF-8, for Excel (bills.csv)
+            content=export_actions_csv(store, board_date().isoformat()).encode("utf-8-sig"),  # with the mark that says it is UTF-8, for Excel (bills.csv)
             media_type="text/csv; charset=utf-8",
             headers={"Content-Disposition": "attachment; filename=closedesk-actions.csv"},
         )

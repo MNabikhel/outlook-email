@@ -351,6 +351,10 @@ class ActionItem:
         day = self.own_day or self.due_date
         return bool(day) and day < today
 
+    def shown_day(self, today: str) -> str:
+        """The day to give beside it where nothing else says "asked for by": its own once that is what counts."""
+        return (self.own_day if self.late(today) and self.own_day else self.due_on(today)) or ""
+
     def asked_for(self, today: str) -> str:
         """The day its sender asks for a bill by, until the bill's own day has come; "" when they don't."""
         return self.due_date if self.own_day and (self.due_date >= today or self.own_day > today) else ""

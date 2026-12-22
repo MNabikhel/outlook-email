@@ -516,8 +516,8 @@ def _email_card(email: EmailRecord, as_of: date | None = None) -> dict[str, Any]
 
 def _action_card(action, email, as_of: date | None = None) -> dict[str, Any]:
     # An overdue bill with a later day to pay by is shown with the day it fell due.
-    if as_of and action.late(as_of.isoformat()):
-        action = replace(action, due_date=action.own_day or action.due_date)
+    if as_of:
+        action = replace(action, due_date=action.shown_day(as_of.isoformat()) or None)
     return {
         "id": action.id,
         "email_id": email.id,

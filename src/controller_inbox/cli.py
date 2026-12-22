@@ -21,7 +21,7 @@ from controller_inbox import local_llm, long_scans, trouble
 from controller_inbox.config import Settings, load_settings
 from controller_inbox.digest import build_digest, write_digest_files
 from controller_inbox.fraud import CHECK_FIRST, HELD_NOTE, _cell, attachments_locked, doubted
-from controller_inbox.models import DOCUMENT_LABELS, IMPORTANCE_LABELS
+from controller_inbox.models import DOCUMENT_LABELS, IMPORTANCE_LABELS, ActionStatus
 from controller_inbox.pipeline import ingest_demo, ingest_mailbox
 from controller_inbox.profile import is_finance
 from controller_inbox.services import board_day
@@ -348,7 +348,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "export":
-        text = export_actions_csv(store)
+        text = export_actions_csv(store, board_day(store, settings).isoformat())
         if args.output:
             try:
                 # As the page's download: with the mark that says it is UTF-8, for Excel, and each row's own line end kept.
@@ -1173,7 +1173,7 @@ def _print_csv(text: str) -> None:
     sys.stdout.write(text)
 
 
-def export_actions_csv(store: Store) -> str:
+def export_actions_csv(store: Store, today: str = "") -> str:
     buf = io.StringIO()
     writer = csv.writer(buf)
     writer.writerow(
@@ -1184,7 +1184,7 @@ def export_actions_csv(store: Store) -> str:
         writer.writerow(
             [
                 action.priority.value,
-                action.due_date or "",
+                (action.shown_day(today) if today and action.status != ActionStatus.DONE else action.due_date) or "",
                 action.status.value,
                 _cell(action.title),
                 _cell(email.subject),
