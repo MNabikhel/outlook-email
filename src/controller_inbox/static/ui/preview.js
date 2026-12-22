@@ -37,7 +37,8 @@ export function previewPane(data, ctx) {
 
 /* ---------- Pages drawn as pictures (TIFF, HEIC, BMP) ---------- */
 
-function pagesPane(emailId, file) {
+/** ``unshown``: as sheetPane's. */
+export function pagesPane(emailId, file, unshown = () => {}) {
   const holder = h("div", { class: "pvw-pages" }, h("p", { class: "muted" }, "Drawing the pages…"));
   (async () => {
     try {
@@ -55,6 +56,7 @@ function pagesPane(emailId, file) {
       if (first.pages > count) holder.append(h("p", { class: "muted small" }, `${plural(first.pages - count, "more page")} not drawn here: see the Page tab.`));
     } catch (error) {
       replace(holder, h("p", { class: "muted" }, inSentence(error, (why) => `Couldn't draw the pages (${why}).`)));
+      unshown();
     }
   })();
   return h("div", { class: "pvw" }, holder);

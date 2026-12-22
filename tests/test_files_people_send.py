@@ -9,7 +9,7 @@ from datetime import date, datetime, timezone
 import pytest
 from PIL import Image, ImageDraw, ImageFont
 
-from controller_inbox import invoices, ocr
+from controller_inbox import documents, invoices, ocr, sheet_preview
 from controller_inbox.documents import pdf_text
 from controller_inbox.extract import extract_fields
 from controller_inbox.money import parse_amount
@@ -147,3 +147,10 @@ def test_what_this_invoice_asks_for_is_what_is_owed(label, row):
 @pytest.mark.parametrize("text", ["Inv. No. | VG-5590\nDate | 09/01/2026", "Inv # | Inv Date | Due Date\nVG-5590 | 09/01/2026 | 10/01/2026"])
 def test_inv_for_invoice_labels_its_number_in_a_table_too(text):
     assert extract_fields(text, as_of=SENT).invoice_numbers == ["VG-5590"]
+
+
+def test_a_csv_that_names_its_own_separator_is_shown_as_it_is_read():
+    data = b"sep=;\nInvoice Number;Due Date;Amount\nSP-77;10/08/2026;(512,40)\n"
+    assert "sep=" not in documents.csv_text(data, "bill.csv") and "(512" in documents.csv_text(data, "bill.csv")
+    rows = sheet_preview.preview(data, "bill.csv")["sheets"][0]["rows"]
+    assert [[cell["v"] for cell in row["cells"]] for row in rows] == [["Invoice Number", "Due Date", "Amount"], ["SP-77", "10/08/2026", "(512,40)"]]

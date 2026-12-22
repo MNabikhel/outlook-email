@@ -4,7 +4,7 @@
    with links that leave CloseDesk (in_window.js), as in the workspace. */
 
 import { clockTime, fileHref, formatAnswer } from "./format.js";
-import { postStream } from "./api.js";
+import { getJSON, postStream } from "./api.js";
 import { asked, questionId, stopWriting, tooLong, watchAnswer } from "./waiting.js";
 import { icon, isTyping } from "./dom.js";
 // In the CloseDesk window, what leaves CloseDesk opens where it would from a browser.
@@ -40,14 +40,17 @@ if (toggle) {
   });
 }
 
-// A workbook, Word document, deck or zip as it looks, as on the workspace's Preview tab. Its text is folded away under it,
+// A workbook, Word document, deck, zip or TIFF as it looks, as on the workspace's Preview tab. Its text is folded away under it,
 // and open again when the file can't be drawn.
 const look = document.querySelector("[data-look]");
 if (look) {
   const text = document.querySelector(".file-text");
-  import("/static/ui/preview.js").then(({ sheetPane }) => {
+  const { id, n } = look.dataset;
+  const pages = look.dataset.look === "pages";
+  const file = pages ? getJSON(`/api/mail/${encodeURIComponent(id)}/files/${n}`).then((data) => data.file) : { n };
+  Promise.all([import("/static/ui/preview.js"), file]).then(([{ sheetPane, pagesPane }, known]) => {
     look.hidden = false;
     if (text && !location.hash) text.open = false;
-    look.append(sheetPane(look.dataset.id, { n: look.dataset.n }, () => text && (text.open = true)));
+    look.append((pages ? pagesPane : sheetPane)(id, known, () => text && (text.open = true)));
   });
 }
