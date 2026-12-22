@@ -42,7 +42,7 @@ from controller_inbox.clock import clock_time, day_words, effective_timezone, fo
 from controller_inbox.config import PROFILES
 from controller_inbox.services import Invalid, Missing
 from controller_inbox.web_common import (
-    DOWNLOADABLE, EMPTY, NOTICES, attachment_or_404, json_body, nearest_step, original_downloads, require_page, same_origin,
+    DOWNLOADABLE, EMPTY, NOTICES, attachment_or_404, doing, json_body, nearest_step, original_downloads, require_page, same_origin,
     why_unreadable,
 )
 from controller_inbox import today as today_page  # noqa: E402
@@ -1411,8 +1411,8 @@ def register_workspace(
                 # "Add the CloseDesk shortcut again" (Windows and macOS).
                 "shortcut": shortcut.offer(),
             },
-            # "waits": Update now waits for the mail being processed (not for what CloseDesk reads by itself).
-            "update": {**updates.status(store, settings), "waits": updates.state_for_update(snapshot) == "running"},
+            # "waits": what Update now waits for, in a sentence (not for what CloseDesk reads by itself).
+            "update": {**updates.status(store, settings), "waits": updates.waits_for(app.state)},
         }
 
     def saved(notice: str, **extra) -> dict[str, Any]:
@@ -1446,7 +1446,7 @@ def register_workspace(
     def update_question():
         """The question the first page shown asks each time CloseDesk opens (updates.Question): whether a newer
         version is out and can be updated to now, and while GitHub is still being asked, to ask again shortly."""
-        return app.state.update_question.view(store, settings, updates.state_for_update(job.snapshot()))
+        return app.state.update_question.view(store, settings, updates.state_for_update(job.snapshot()), waits=updates.waits_for(app.state))
 
     @api.post("/update/question")
     def update_question_answer(data: dict = Depends(json_body)):
@@ -1469,7 +1469,8 @@ def register_workspace(
     def back_up():
         """Settings' "Back up now": the zip is made, then downloaded from ``download`` (what went wrong is said here)."""
         try:
-            path, said = backups.make_zip(store, settings)
+            with doing(app.state.work, "backup"):
+                path, said = backups.make_zip(store, settings)
         except RuntimeError as exc:
             raise HTTPException(status_code=507, detail=str(exc)) from None
         return {"ok": True, "message": said, "download": f"/backup.zip?file={path.name}"}
@@ -1547,7 +1548,11 @@ def register_workspace(
         if not isinstance(on, bool):
             raise HTTPException(status_code=400, detail="Say whether to download the table finder or remove it.")
         # A download can take a minute: off the event loop.
-        notice = await run_in_threadpool(table_finder.turn_on if on else table_finder.turn_off, settings)
+        if on:
+            with doing(app.state.work, "table-finder"):
+                notice = await run_in_threadpool(table_finder.turn_on, settings)
+        else:
+            notice = await run_in_threadpool(table_finder.turn_off, settings)
         if notice not in ("table-finder-on", "table-finder-off"):
             raise refused(notice)
         return saved(notice)

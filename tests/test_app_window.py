@@ -20,7 +20,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from controller_inbox import app_window, cli, updates, version
+from controller_inbox import app_window, cli, under_way, updates, version
 
 ROOT = Path(__file__).resolve().parent.parent
 URL = "http://127.0.0.1:8765/"
@@ -319,7 +319,7 @@ def make_app(webview, computer, tmp_path, *, owned=True) -> app_window.App:
     app = app_window.App(webview, url=URL, port=8765, owned=owned, log=tmp_path / "CloseDesk-app.log")
     app.popen = computer.popen
     app.answers = computer.answers
-    app.working = lambda: computer.busy
+    app.working = lambda: app_window.BUSY_CLOSE if computer.busy is True else computer.busy or ""
     app.open_url = computer.opened.append
     app.open_launcher = lambda why="": computer.launcher.append(why)
     app.update_running = lambda: computer.updating
@@ -2050,6 +2050,24 @@ def test_on_a_mac_the_first_close_while_mail_is_processed_asks_closedesks_questi
     assert window.person_closes(answer=False) is False
     assert window.asked == [app_window.BUSY_CLOSE]
     computer.busy = False
+    window.person_closes()
+    thread.join(10)
+
+
+def test_on_a_mac_the_first_close_asks_about_what_is_under_way_now(computer, tmp_path):
+    # Reading scans isn't picked up as CloseDesk opens again, as mail being processed is: on a Mac, which reads the
+    # question before the closing handler runs, it promised that all the same.
+    computer.busy = question = under_way.close_question(["vision"])
+    webview = FakeWebview()
+    app = make_app(webview, computer, tmp_path)
+    app.platform, app.ask_every = "darwin", 0.02
+    thread, _ = running(app)
+    window = window_of(webview)
+    window.cocoa = True
+    until(lambda: window.localization["global.quitConfirmation"] == question, what="the question")
+    assert window.person_closes(answer=False) is False and window.asked == [question]
+    computer.busy = False
+    until(lambda: window.localization["global.quitConfirmation"] == app_window.BUSY_CLOSE)
     window.person_closes()
     thread.join(10)
 

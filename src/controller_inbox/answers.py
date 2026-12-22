@@ -13,6 +13,7 @@ from typing import Any
 
 from controller_inbox.local_llm import HangUp, hanging_up
 from controller_inbox.model_fit import MAX_MINUTES
+from controller_inbox.under_way import STOPPING, Work
 
 STOPPED = "(Stopped before the answer finished.)"
 AT_ONCE = 3  # answers being written, over all conversations
@@ -170,10 +171,12 @@ class Answer:
 
 
 class Answers:
-    """The answers being written, by conversation. ``save(chat_id, text, data)`` keeps a finished or stopped one."""
+    """The answers being written, by conversation. ``save(chat_id, text, data)`` keeps a finished or stopped one.
+    ``work``: what CloseDesk has under way, which each is part of until it has ended (under_way.py)."""
 
-    def __init__(self, save: Callable[[str, str, dict], None]) -> None:
+    def __init__(self, save: Callable[[str, str, dict], None], work: Work | None = None) -> None:
         self._save = save
+        self._work = work or Work()
         self._lock = threading.Lock()
         self._running: dict[str, Answer] = {}
         self._stopped: deque[str] = deque(maxlen=50)  # questions stopped before they got here
@@ -190,6 +193,8 @@ class Answers:
                 raise Busy("The answer to the question before is still being written. Ask again once it is there, or stop it.")
             if len(self._running) >= AT_ONCE:
                 raise Busy(f"{len(self._running)} answers are still being written in other conversations. Ask again once one is done.")
+            if not self._work.begin("answer"):
+                raise Busy(STOPPING)
             answer = self._running[chat_id] = Answer(chat_id, ask)
             if ask and ask in self._stopped:
                 answer.hang_up.now()
@@ -200,6 +205,7 @@ class Answers:
         with self._lock:
             if self._running.get(answer.chat_id) is answer:
                 del self._running[answer.chat_id]
+                self._work.end("answer")
 
     def write(self, answer: Answer, first: dict, events: Callable[[], Iterable[dict[str, Any]]]) -> None:
         """Write the answer from ``events()`` in a thread of its own, ``first`` before them."""
