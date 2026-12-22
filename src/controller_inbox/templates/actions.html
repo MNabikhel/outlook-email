@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_copy.html" import copy_note %}
 {% block title %}Action items · CloseDesk{% endblock %}
 {% block heading %}Action items{% endblock %}
 {% block body %}
@@ -46,6 +47,7 @@
           <strong>{{ action.title }}</strong>
           {% if email is doubted %}<span class="tag caution">Check before paying</span>{% endif %}
           <small class="why">{{ action.detail }}</small>
+          {{ copy_note(copied.get(action.id)) }}
         </td>
         <td class="words"><a href="/inbox/{{ email.id }}">{{ email.titled }}</a><br/><small>{{ email.sender_name }}</small></td>
         <td>{{ email.category.value | label_doc }}</td>

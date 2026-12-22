@@ -603,6 +603,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             request,
             "morning.html",
             day=today_page.board(store, settings, today, payload),
+            copied=services.focus_copies(store, settings, today, payload["focus"]),
             first_rows=FOCUS_LIMIT,
             # A mailbox with thousands of open tasks made this page five megabytes: the first of them, and a link to all.
             most_rows=None if all else today_page.FOCUS_SHOWN,
@@ -799,6 +800,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             locked=fraud.attachments_locked(email),
             findings=services.findings(store, email),
             tasks=on_hold.titled(store, email.actions),
+            copied=bills.copies(store, settings, board_date(), email.actions),
             paying=paying,
             read=bills.read_facts(email, paying, company.ours(store, settings)),
             said=pay_word.said_in(store, settings, email),
@@ -1052,6 +1054,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             "_preview.html",
             email=email,
             tasks=on_hold.titled(store, email.actions),
+            copied=bills.copies(store, settings, board_date(), email.actions),
             known=payment_questions.known(store, settings, email, board_date()),
             copy=same_bill.view(store, settings, email, board_date()),
             sent_to=open_email.sent_to(email),
@@ -1527,6 +1530,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             "actions.html",
             page="actions",
             rows=rows,
+            copied=bills.copies(store, settings, today, [action for action, _email in rows]),
             status=status,
             overdue_count=len(overdue),
         )

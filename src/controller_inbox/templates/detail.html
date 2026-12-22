@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_copy.html" import copy_note %}
 {# A change made in one of these parts goes back to that part (/inbox/...#coding): what happened is said there, in sight. #}
 {% set coding_said = ["coding-confirmed", "coding-revised", "coding-none", "coding-unlisted", "coding-nothing"] if coding else [] %}
 {% set fraud_said = ["fraud-safe", "fraud-reported", "fraud-safe-going", "fraud-reported-going", "fraud-freemail", "fraud-invalid"] %}
@@ -42,6 +43,7 @@
           <strong>{{ action.title }}</strong>
           <small>{{ action.priority.value | label_imp }} · {{ action | task_day('due ') }} · {{ action.status.value }}</small>
           <p>{{ action.detail }}</p>
+          {{ copy_note(copied.get(action.id)) }}
         </div>
         {% if action.status.value != 'done' %}
         <form method="post" action="/actions/{{ action.id }}/complete?next=/inbox/{{ email.id }}">

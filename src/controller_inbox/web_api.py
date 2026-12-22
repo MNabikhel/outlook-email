@@ -381,7 +381,8 @@ def register_workspace(
     def focus():
         today = board_date()
         payload = services.digest_now(store, settings, today, whole=True)
-        rows = [{**row, "when": short_when(row["received_at"], settings.tz, today)} for row in payload["focus"]]
+        copied = services.focus_copies(store, settings, today, payload["focus"])
+        rows = [{**row, "when": short_when(row["received_at"], settings.tz, today), "copy": copied.get(row["action_id"])} for row in payload["focus"]]
         # Plain values already: sent as they are, without FastAPI encoding every one of thousands of rows.
         return JSONResponse({
             "headline": payload["headline"],
@@ -564,6 +565,7 @@ def register_workspace(
                 )
             files.append(item)
         coding = store.cost_coding(email.id)
+        copied = bills.copies(store, settings, today, email.actions)
         paying = bills.paying(store, settings, email, today)
         if coding is not None:
             book = cost_codes.load(settings)
@@ -618,6 +620,7 @@ def register_workspace(
                     "priority": action.priority.value,
                     "priority_label": IMPORTANCE_LABELS.get(action.priority, action.priority.value),
                     "status": action.status.value,
+                    "copy": copied.get(action.id),
                 }
                 for action in on_hold.titled(store, email.actions)
             ],
@@ -1074,7 +1077,9 @@ def register_workspace(
         statements.refresh(store, settings)
         on_hold.refresh(store, settings)
         items = []
-        for action, email in store.list_actions(status=None if status == "all" else status):
+        listed = store.list_actions(status=None if status == "all" else status)
+        copied = bills.copies(store, settings, today, [action for action, _email in listed])
+        for action, email in listed:
             items.append(
                 {
                     "id": action.id,
@@ -1088,6 +1093,7 @@ def register_workspace(
                     "subject": email.titled,
                     "sender": email.sender_name or email.sender_email,
                     "caution": fraud.doubted(email),
+                    "copy": copied.get(action.id),
                     **_category(email.category),
                 }
             )
