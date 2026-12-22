@@ -8,7 +8,7 @@ from datetime import date, datetime, timedelta, timezone, tzinfo
 from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
-from controller_inbox import for_whom, mail_asks, mail_words, payapp, plain_bills, who_owes
+from controller_inbox import for_whom, mail_asks, mail_words, payapp, plain_bills, trick_shapes, who_owes
 from controller_inbox.classify import POSITIVE_PAY_RE, own_words
 from controller_inbox.clock import aware_utc, day_words, parse_stamp
 from controller_inbox.extract import asked_by, due_days_listed, within_days, written_on
@@ -269,13 +269,16 @@ def extract_actions(
         )
 
     if "call_first" in flags and not held and not waits:
+        trick = trick_shapes.words_for(flags)
         add(
-            CALL_TITLE,
-            "Something about this email doesn't fit: its fraud check says what. Don't use a number from the email itself.",
+            trick.title if trick else CALL_TITLE,
+            trick.detail if trick else "Something about this email doesn't fit: its fraud check says what. Don't use a number from the email itself.",
             as_of.isoformat(),
             max(importance, Importance.HIGH, key=_RANK.index),
             "caution_rule",
         )
+        if trick and trick.alone:
+            return items  # to answer, or to sign in, is what the trick wants: its other tasks come back with Not fraud
 
     if "duplicate_invoice" in flags and fields.primary_invoice and not held:  # a held email is checked by phone, not as a copy
         add(
