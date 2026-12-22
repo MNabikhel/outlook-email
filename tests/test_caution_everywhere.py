@@ -108,6 +108,15 @@ def test_the_call_comes_first_on_today_when_another_task_is_later_overdue(store,
     assert row["title"] == actions.CALL_TITLE and row["more_tasks"] == 1
 
 
+def test_the_call_is_the_first_task_on_the_emails_own_page_too(store, settings):
+    """It is due the day the email is read, and "wire it today" the day it came: a day later, the wire was listed first."""
+    put(store, settings, "w1", when=NOW - timedelta(days=1))
+    email = store.get_email("w1")
+    assert _open(email)[0] == actions.CALL_TITLE and len(_open(email)) == 2, email.actions
+    store.set_action_status(email.actions[0].id, "done")
+    assert store.get_email("w1").actions[0].title != actions.CALL_TITLE
+
+
 def test_a_borrowed_name_that_asks_for_nothing_stays_where_it_was(store, settings):
     fraud.set_domain_trust(store, settings, "ridgelinebuild.example")
     put(store, settings, "p1", subject="Lunch", sender="priya.shah@ridgelinebuild.example", name="Priya Shah", body="Are you in on Thursday?")

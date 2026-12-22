@@ -4107,7 +4107,8 @@ def _hydrate(conn: sqlite3.Connection, rows: list[sqlite3.Row], *, brief: bool =
             attachments.setdefault(item["email_id"], []).append(item)
         for item in conn.execute(
             f"SELECT * FROM action_items WHERE email_id IN ({marks})"
-            f" ORDER BY due_date IS NULL, due_date, {_PRIORITY_ORDER}, rowid",
+            # The call to make before paying comes first until it is made, also when the email asked for the money by yesterday.
+            f" ORDER BY source = 'caution_rule' AND status = 'open' DESC, due_date IS NULL, due_date, {_PRIORITY_ORDER}, rowid",
             chunk,
         ).fetchall():
             actions.setdefault(item["email_id"], []).append(item)

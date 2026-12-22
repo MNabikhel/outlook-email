@@ -26,7 +26,7 @@ _PREPAID = r"(?:prepaid|pre-paid)\s+(?:(?:debit|visa|money)\s+)?cards?"
 _WAYS = r"(?:" + _COIN + r"|" + _APP + r"|" + _PREPAID + r")\b"
 # "Send the funds by Zelle", "pay $7,912.44 in USDT", "Zelle the balance to 555-0177".
 _PAID_SO = re.compile(
-    r"\b(?:pay|send|remit|transfer|wire|make|settle|submit|deposit)\b.{0,120}?\b(?:by|via|through|in|with|using|over|on|to\s+(?:our|my|this|the))\s+(?:(?:a|our|my)\s+)?"
+    r"\b(?:pay|send|remit|transfer|wire|make\s+(?:(?:a|the|your|this)\s+)?(?:\w+\s+)?(?:payments?|deposit)|settle|submit|deposit)\b.{0,120}?\b(?:by|via|through|in|with|using|over|on|to\s+(?:our|my|this|the))\s+(?:(?:a|our|my)\s+)?"
     + _WAYS + r"|\b(?:zelle|venmo)\s+(?:(?:the|this|your)\s+(?:\w+\s+)?(?:payment|funds|money|balance|deposit|amount)|\$\s?\d)",
     re.I | re.S,
 )
@@ -37,7 +37,8 @@ _OTHER_WAYS = re.compile(
 )
 _CHOICE = re.compile(r"\b(?:you|customers|clients|guests)\s+(?:can|may|could)\b|\b(?:we|i)\s+(?:also\s+)?(?:accept|take)\b|\bif\s+you\b|\b(?:payment\s+)?(?:options|methods)\b", re.I)
 _DONE = re.compile(r"\b(?:i|we|they|he|she|you)\s+(?:already\s+)?(?:paid|sent)\b", re.I)
-_WALLET = re.compile(r"\b(?:bc1[a-z0-9]{8,80}|0x[a-f0-9]{4,40})\b", re.I)
+# A whole address: "error 0x80070005 on the payment upload" is none.
+_WALLET = re.compile(r"\b(?:bc1[a-z0-9]{8,80}|0x[a-f0-9]{20,40})\b", re.I)
 
 _CARD_CODE = re.compile(
     r"\b(?:e-?mail|send|reply|text|fax|forward|give|provide)\b.{0,160}?\bcard\b.{0,120}?\b(?:cvv2?|cvc2?|security\s+code|3[- ]digit\s+code)\b", re.I | re.S

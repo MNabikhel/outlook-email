@@ -22,6 +22,7 @@ SIGN = "A payment authorization is waiting. Sign in with your company email pass
     ("Because of check fraud, please send the balance by Zelle.", "odd_payment"),
     ("Don't mail a check this time, send the $2,400 by Cash App.", "odd_payment"),
     ("Kindly settle invoice 4471 in bitcoin.", "odd_payment"),
+    ("Please make the payment by Zelle this week.", "odd_payment"),
 ])
 def test_a_common_scam_has_the_caution_and_a_call_to_make(store, settings, body, key):
     email = put(store, settings, "s1", subject="Harbor account", sender="ar@harborsteel.example", name="Harbor Steel", body=body)
@@ -54,6 +55,8 @@ GENUINE = [
     "First Prairie Bank will never ask for your password by email.",
     "The prepaid card balance on the statement is $212.40.",
     "Please send the crypto gains report and the K-1s by Friday.",
+    "The bank gives error 0x80070005 when I upload the payment file.",
+    "Please make sure the amounts in Cash App match the balance.",
     "Please disregard this notice if payment on invoice 4471 has been sent.",
 ]
 
