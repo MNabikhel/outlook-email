@@ -96,8 +96,8 @@ that you leave open while you use it. Use whichever you like.
 
 - **Windows without Microsoft Edge WebView2 Runtime.** Windows 11 has it; some company Windows 10 laptops don't. Your
   IT team can install it (it is free from Microsoft); after that CloseDesk opens in its window.
-- **The window's part couldn't be installed** (no internet at the first start, say). Each start from the shortcut
-  tries again.
+- **The window's part couldn't be installed** (no internet at the first start, say). Opening CloseDesk with the
+  shortcut tries again, once a day.
 
 **Deleted the shortcut?** It isn't put back. To add it again: **Settings → This copy and its check → Add the CloseDesk
 shortcut again** (on a Mac, **Add CloseDesk to Applications again**; in the classic pages, **Settings → This copy**), or
