@@ -574,20 +574,27 @@ def find_uv() -> str:
 def _run(cmd: list[str], *, quiet: bool = True, until: float | None = None) -> bool:
     """Run a set-up command. Its output goes to the set-up log (shown when a step fails), not the window. ``until``
     (time.monotonic): stopped then, as one that failed."""
+    global _met_full_disk
     try:
         LOG.parent.mkdir(parents=True, exist_ok=True)
         with LOG.open("a", encoding="utf-8", errors="replace") as log:
             log.write(f"\n$ {' '.join(cmd)}\n")
             log.flush()
+            begins = log.tell()
             done = subprocess.run(
                 cmd, cwd=ROOT, stdout=log if quiet else None, stderr=subprocess.STDOUT if quiet else None, **_quiet(),
                 timeout=None if until is None else max(1.0, until - time.monotonic()),
             )
+        if done.returncode != 0:
+            with LOG.open("rb") as log:
+                log.seek(begins)
+                _met_full_disk |= bool(FULL_IN_WORDS.search(log.read().decode("utf-8", "replace")))
         return done.returncode == 0
     except subprocess.TimeoutExpired:
         say(f"{cmd[0]} took too long: it was stopped.")
         return False
     except OSError as exc:
+        _met_full_disk |= _no_room(exc)  # the log itself can't be written
         say(f"Couldn't run {cmd[0]}: {exc}")
         return False
 
@@ -598,10 +605,22 @@ def _no_room(exc: BaseException) -> bool:
     return isinstance(exc, OSError) and (exc.errno in full or getattr(exc, "winerror", None) in (39, 112))
 
 
+FULL_IN_WORDS = re.compile(r"No space left on device|not enough space on the disk|os error 112|quota exceeded", re.IGNORECASE)
+# Less than this left, and nothing CloseDesk needs can be installed.
+NO_ROOM_LEFT = 20_000_000
+# Whether a command of the last ``install`` met a full disk (``_run``).
+_met_full_disk = False
+
+
 def _installing_met_a_full_disk() -> bool:
-    """Whether the last tries in the set-up log (uv's, then pip's) say so, in the system's words."""
-    tries = "\n$ ".join(_log_tail(400).split("\n$ ")[-2:])
-    return bool(re.search(r"No space left on device|not enough space on the disk|os error 112|quota exceeded", tries, re.IGNORECASE))
+    """Whether the last ``install`` failed for a full disk: uv or pip said so, or it is as good as full now (then the
+    set-up log can't be written either, and says nothing)."""
+    if _met_full_disk:
+        return True
+    try:
+        return shutil.disk_usage(ROOT).free < NO_ROOM_LEFT
+    except OSError:
+        return False
 
 
 def _log_tail(lines: int = 15) -> str:
@@ -624,6 +643,8 @@ def _console_python(executable: str | None = None) -> str:
 def install(*what: str, longest: float | None = None) -> bool:
     """Install into this environment: with ``uv`` when the launcher has it (much faster, and it keeps what it
     downloaded for the next set-up), else with pip. ``longest``: given up on after that many seconds."""
+    global _met_full_disk
+    _met_full_disk = False
     until = None if longest is None else time.monotonic() + longest
     python = _console_python()
     uv = find_uv()
@@ -738,15 +759,16 @@ def ensure_packages() -> int:
         if not install("-e", "."):
             # Made again only where a package is missing or too old: something in the environment may be in the way. With
             # all it needs there, a download that failed is no reason to remove it: without the internet, nothing could
-            # take its place.
-            if wrong and not os.environ.get("CLOSEDESK_REBUILT"):
+            # take its place. Nor is a full disk.
+            full = _installing_met_a_full_disk()
+            if wrong and not full and not os.environ.get("CLOSEDESK_REBUILT"):
                 return REBUILD
             say()
             say(_log_tail())
             say()
             say("CloseDesk couldn't install what it needs. The lines above say why; the whole log is in")
             say(f"  {LOG}")
-            if _installing_met_a_full_disk():
+            if full:
                 say(NO_ROOM)
                 return 1
             say("Most often the internet connection (or a company proxy) stopped a download: try again when it is back.")
@@ -912,7 +934,9 @@ def create_environment(args: list[str]) -> int:
         shutil.rmtree(VENV, ignore_errors=True)
         say((made.stdout + made.stderr).strip()[-800:])
         say(f"Python {version[0]}.{version[1]} couldn't make CloseDesk's environment. The lines above say why.")
-        if sys.platform.startswith("linux"):
+        if FULL_IN_WORDS.search(made.stdout + made.stderr):
+            say(NO_ROOM)
+        elif sys.platform.startswith("linux"):
             say("(On Debian and Ubuntu, Python comes without that part: install the python3-venv package.)")
         return 1
     return _hand_over(here)
