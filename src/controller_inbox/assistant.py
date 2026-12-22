@@ -1269,6 +1269,7 @@ def follows_up(question: str, before: list[EmailRecord]) -> list[EmailRecord]:
 MESSAGE_CHARS = 20  # role and separators per message, as the server lays the chat out
 HISTORY_TURNS = 6
 HISTORY_TURN_CHARS = 400
+THE_MODEL_ADDS = "The local model adds:"  # stands between CloseDesk's own words and the model's in an answer
 
 
 def build_messages(
@@ -1357,14 +1358,28 @@ def build_messages(
     return messages
 
 
+def _earlier_answer(text: str, chars: int) -> str:
+    """An earlier answer as the model is given it back: its start, and where CloseDesk's own words stand above the
+    model's, the start of each, so a follow-up has both the figures and what the model said of them."""
+    own, marker, said = text.partition(f"\n\n{THE_MODEL_ADDS}\n\n")
+    if not marker:
+        return text[:chars]
+    if len(own) > chars:
+        own = own[:chars].rsplit("\n", 1)[0]  # whole lines: half an amount would read as another one
+    return own + marker + said[:chars]
+
+
 def _history_turns(history: list[dict] | None, room: int) -> list[dict]:
     """The latest turns of the conversation that fit ``room`` characters, oldest first."""
     kept: list[dict] = []
     for turn in reversed((history or [])[-HISTORY_TURNS:]):
         role = turn.get("role")
-        text = str(turn.get("text") or "")[:HISTORY_TURN_CHARS]
+        whole = str(turn.get("text") or "")
+        text = _earlier_answer(whole, HISTORY_TURN_CHARS) if role == "assistant" else whole[:HISTORY_TURN_CHARS]
         if role not in {"user", "assistant"} or not text:
             continue
+        if agent.prompt_size(text) + MESSAGE_CHARS > room:  # both parts, shorter, before neither
+            text = _earlier_answer(whole, HISTORY_TURN_CHARS // 2)
         if agent.prompt_size(text) + MESSAGE_CHARS > room:
             break
         kept.append({"role": role, "content": text})
@@ -2945,7 +2960,7 @@ def _own_first(events: Iterator[dict[str, Any]], state: dict) -> Iterator[dict[s
     answer is written over (``revise``)."""
     for event in events:
         if state.get("own") and (event["type"] == "revise" or (event["type"] == "delta" and event.get("text"))):
-            lead = f"{state['own']}\n\nThe local model adds:\n\n"
+            lead = f"{state['own']}\n\n{THE_MODEL_ADDS}\n\n"
             if event["type"] == "revise":
                 event = event | {"text": lead + event["text"]}
             elif not state.get("led"):
