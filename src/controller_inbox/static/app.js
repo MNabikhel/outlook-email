@@ -673,7 +673,9 @@
     const items =
       steps.map((step) => `<li>${escapeHtml(step)}</li>`).join("") +
       notes.map((note) => `<li class="noted">Noted: ${escapeHtml(note)}</li>`).join("");
-    const label = `${steps.length} step${steps.length === 1 ? "" : "s"}${notes.length ? `, noted ${notes.length}` : ""}`;
+    // "Read as: which bills are due Friday?" stands above the answer when the steps are closed too.
+    const read = steps.find((step) => step.startsWith("Read as: "));
+    const label = `${read ? `${escapeHtml(read)} · ` : ""}${steps.length} step${steps.length === 1 ? "" : "s"}${notes.length ? `, noted ${notes.length}` : ""}`;
     return `<details class="msg-steps"${turn.pending ? " open" : ""}><summary>${label}</summary><ul>${items}</ul></details>`;
   }
 

@@ -342,3 +342,15 @@ def test_the_steps_close_once_the_answer_is_there_and_stay_as_the_user_left_them
         _said(page, "One bill.")
         assert _until(page, lambda: not _stopping(page))
         assert page.locator("#chat .msg.bot").last.locator(".msg-steps").get_attribute("open") is None
+
+
+@both
+def test_how_a_short_question_was_read_stands_above_the_finished_answer(settings, store, page, scripted, where):
+    scripted([{"type": "step", "text": "Read as: which bills are due Friday?"}, {"type": "step", "text": "Searched your mail"}, _says("One bill is due.")])
+    with serving(web.create_app(settings, store)) as base:
+        _open(page, base, where)
+        _ask(page, "and Friday?")
+        _said(page, "One bill is due.")
+        page.wait_for_selector("#chat .msg-steps:not([open])")
+        said = page.locator("#chat .msg-steps > summary").last
+        assert said.is_visible() and said.inner_text().strip().endswith("Read as: which bills are due Friday? · 2 steps")
