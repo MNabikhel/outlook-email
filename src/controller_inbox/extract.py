@@ -13,7 +13,7 @@ from dateutil import parser as date_parser
 
 from controller_inbox import money
 from controller_inbox.classify import reads_as_credit, strip_html_comments
-from controller_inbox import file_kinds, long_scans, ocr, tables
+from controller_inbox import bill_lines, file_kinds, long_scans, ocr, tables
 from controller_inbox.documents import TRACKED, cap, decode_text, extract_document, markup_table_text, without_deletions
 from controller_inbox.models import ExtractedFields
 from controller_inbox.ocr import image_text
@@ -40,18 +40,19 @@ _MIXED = r"(?=[A-Z]*\d)(?=\d*[A-Z])[A-Z0-9]{6,12}-\d{4}(?![\w-])"
 # "1-800-5550199", a phone.
 _GROUPS = r"(?!1-8\d\d-)\d{1,2}-(?:\d{3}-\d{4,8}|(?!(?:19|20)\d{2}(?!\d))\d{4,10})(?![\w-])"
 # Letters that end a number are part of it: "GC-1180R" (the retainage on GC-1180), "10482A", "GC-1180-RET". Not a unit, a
-# currency or the next word run on to it ("5000LB", "10482DUE").
+# currency or the next word run on to it ("5000LB", "10482DUE"). One corrected and sent again is often "55120-A".
+_A_SUFFIX = r"-(?:RET|REV\d?|CORR|(?-i:[A-Z]))(?![\w-])"
 _ID_ENDING = (
-    r"(?:-?(?:RET|R)(?![\w-])|(?!(?:LBS?|KGS?|HRS?|PCS|EA|DUE|NET|DAY|USD|CAD|EUR|GBP|AM|PM|X|K|M)(?![A-Z0-9]))(?-i:[A-Z]{1,3})(?![\w-]))?"
+    r"(?:" + _A_SUFFIX + r"|(?:RET|R)(?![\w-])|(?!(?:LBS?|KGS?|HRS?|PCS|EA|DUE|NET|DAY|USD|CAD|EUR|GBP|AM|PM|X|K|M)(?![A-Z0-9]))(?-i:[A-Z]{1,3})(?![\w-]))?"
 )
-_INVOICE_ID = r"(?:" + _SLASHED + "|" + _MIXED + "|" + _GROUPS + r"|(?:[A-Z]{1,6}[-_]?\d{2,12}|(?!(?:19|20)\d{2}/\d)\d{3,12})" + _ID_TAIL + _ID_ENDING + ")"
+_INVOICE_ID = r"(?:" + _SLASHED + "|" + _MIXED + "|" + _GROUPS + r"|(?:[A-Z]{1,6}[-_]?\d{2,12}|[A-Z]{1,6}-[A-Z]{1,3}-\d{3,12}|(?!(?:19|20)\d{2}/\d)\d{3,12})" + _ID_TAIL + _ID_ENDING + ")"
 # The word before a number, also in a file's name ("Invoice_0000214.pdf", "Cedar_Inv 55120.pdf"): "inv" is not the start
 # of "invoice", nor of a number of its own ("INV-20551").
 _INVOICE_WORD = r"(?<![^\W_])(?:invoice|inv(?!oice|[-_/]?\d)\.?|bill)"
 INVOICE_RE = re.compile(_INVOICE_WORD + _NUMBER_WORD + r"[\s#:._-]*(" + _INVOICE_ID + r")", re.IGNORECASE)
 # "Invoices 55120, 55163 and 55170", "invoices #55120 ($2,310.00) & 55163": each number after the plural is one.
 _INVOICES_RE = re.compile(r"(?<![^\W_])(?:invoices|invs\.?)(?![^\W_])", re.IGNORECASE)
-_LISTED_ID = re.compile(r"(?:[A-Z]{1,6}[-_/]?)?\d[A-Z0-9]*(?:[-_][A-Z0-9]*\d[A-Z0-9]*)*(?:-(?:RET|R))?(?![\w%]|[.,]\d)", re.IGNORECASE)
+_LISTED_ID = re.compile(r"(?:[A-Z]{1,6}[-_/]?)?\d[A-Z0-9]*(?:[-_][A-Z0-9]*\d[A-Z0-9]*)*(?:" + _A_SUFFIX + r")?(?![\w%]|[.,]\d)", re.IGNORECASE)
 _BETWEEN_LISTED = re.compile(r"(?:\s{1,9}|\([^()\n]{0,60}\)|[$€£]\s?\d[\d,]*(?:\.\d\d)?|\d[\d,]*\.\d\d(?![\d.])|[,;&+#:/]|(?:and|or|nos?|numbers?)\b\.?|for(?=\s{1,3}(?:[$€£]|\d[\d,]*\.\d\d(?!\d))))", re.IGNORECASE)
 
 
@@ -78,7 +79,7 @@ def _listed_invoices(text: str) -> list[tuple[int, str]]:
 
 # After a label that says a number follows ("Invoice Number", "Invoice No.", "Invoice #", "Invoice ID"), the number is
 # whatever stands there with a digit in it, whole: "17", "26-1187", "1YX4-KKQ1-4VJN", "SI/26/0118".
-_LABELLED_ID = r"(?=[A-Z0-9/.-]{0,24}\d)[A-Z0-9]{1,16}(?:[/.-](?=[A-Z0-9/.-]{0,16}\d)[A-Z0-9]{1,16}){0,5}(?![A-Z0-9]|[.,/-]\d)"
+_LABELLED_ID = r"(?=[A-Z0-9/.-]{0,24}\d)[A-Z0-9]{1,16}(?:[/.-](?=[A-Z0-9/.-]{0,16}\d)[A-Z0-9]{1,16}){0,5}(?:" + _A_SUFFIX + r")?(?![A-Z0-9]|[.,/-]\d)"
 _LABELLED_RE = re.compile(
     _INVOICE_WORD + r"[\s#:._-]*(?:(?:reference|ref\.?)\s+)?(?:number(?![^\W_])|num(?![^\W_])|(?:nr|no)(?=[\s.:#_]|\d)|n(?=\.)|id\b|ref(?:erence)?\b|#)\.?[\s#:._-]*(" + _LABELLED_ID + ")",
     re.IGNORECASE,
@@ -172,8 +173,8 @@ AMOUNT_RE = re.compile(
 # Without a currency mark a bare whole number ("total 3 items") is not an amount: it needs
 # thousands separators or cents.
 _BARE_FIGURE = _SPACED_FIGURE + r"|[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]{2})?|[0-9]+\.[0-9]{2}|" + _EU_FIGURE
-# The mark after the figure: "1.234,56 €", "845.50 USD".
-AMOUNT_AFTER_RE = re.compile(r"(?<![\w.,/$€£-])(" + _BARE_FIGURE + r")\s?(?:[€£]|" + _CODE + r"\b)", re.IGNORECASE)
+# The mark after the figure: "1.234,56 €", "845.50 USD", and in Quebec "1 240,50 $".
+AMOUNT_AFTER_RE = re.compile(r"(?<![\w.,/$€£-])(" + _BARE_FIGURE + r")(?:\s?(?:[€£]|" + _CODE + r"\b)|(?<=,\d\d)\s?\$(?!\s?\d))", re.IGNORECASE)
 AMOUNT_WORDS_RE = re.compile(
     r"\b(?:amount(?:\s+(?:due|payable|owed|owing))?|total(?:\s+(?:amount|invoice))?(?:\s+(?:due|payable|amount))?|balance(?:\s+(?:due|owed|owing))?|grand\s+total|"
     r"net\s+(?:due|payable)|please\s+pay)\s*(?:\(" + _CODE + r"\)\s*)?[:\-]?\s*" + _MARK + r"?\s*"
@@ -275,6 +276,9 @@ OWED_RE = re.compile(
     r"|(?:please\s+)?pay\s+this\s+amount)" + _LABEL_END + r"(?P<figure>" + _FIGURE + r")(?![\w]|[.,]\d)",
     re.IGNORECASE,
 )
+# "PLEASE PAY   $787.92", "Please remit by 15 December 2026   $1,515.00": the sum at the end of its line.
+_PLEASE_RE = re.compile(r"(?<![\w-])(?P<label>please\s+(?:pay|remit))\b" + _LABEL_END + r"(?P<figure>" + _FIGURE + r")(?=[ \t|]*(?:\n|$))", re.IGNORECASE)
+_ON_A_CONDITION = re.compile(r"(?i)\b(?:if|or|unless|when|once|after|late)\b[^.;\n]{0,60}$")
 # The total printed under a subtotal: what the lines, the discount and the tax come to.
 _SUBTOTAL_RE = re.compile(r"(?i)\bsub-?\s?total\b")
 _TOTAL_RE = re.compile(
@@ -347,8 +351,10 @@ _HEADING_WORDS = re.compile(r"(?:[\s|]+[A-Z][A-Za-z.&/#()'-]{0,20}(?!\w)){0,3}[\
 # A total's label alone in a cell, its figure in a later one: "(empty) | (empty) | Invoice Total | 4,862.13".
 _TOTAL_CELL = re.compile(
     r"(?:(?:invoice|bill|credit|final|grand|order)\s+)?total(?:\s+(?:amount|invoice|payable|due))*|final\s+amount|(?:invoice|total|net)\s+amount|(?:amount|balance|net)\s+(?:due|payable|owing)|"
-    r"total\s+(?:for\s+)?this\s+invoice", re.IGNORECASE)
-_MONEY_CELL = re.compile(r"(?:" + _MARK + r"\s*)?-?(?:" + _FIGURE + r")", re.IGNORECASE)
+    r"total\s+(?:for\s+)?this\s+invoice|(?:please\s+)?pay\s+this\s+amount|please\s+(?:pay|remit)", re.IGNORECASE)
+_MONEY_CELL = re.compile(r"(?:" + _MARK + r"\s*)?-?(?:" + _FIGURE + r")(?:(?<=,\d\d)\s?\$)?", re.IGNORECASE)
+# What may follow such a label in its cell: "Balance due by 12/28/2026", "Total in USD".
+_LABEL_DAY = re.compile(r"\s+(?:by|on|before)\s+(?:" + _ANY_DATE + r")$", re.IGNORECASE)
 _HEADINGS = re.compile(r"(?<![\w#])(?:(?:" + "|".join(label for label, _under in _COLUMNS) + r")(?!\w)[:\s|]+){2,8}", re.IGNORECASE)
 # A label and its value alone in a row, as a file's block of them reads: "Balance payable | $2,118.40". The cells may be
 # named after the worksheet's ("A3: Due date | B3: 2027-01-08") or the block's first row ("Ref #: Pay by | KP-1: 11/15/2026").
@@ -1424,13 +1430,17 @@ def _total_read(row: list[tuple[str, str]]) -> list[str]:
     """The total a row of a table ends in, when it is the only figure after its label: "Invoice Total: 4,862.13"."""
     for n, (_name, label) in enumerate(row):
         label = label.rstrip(" :")
-        code = re.search(r"\s*\(?\b(" + _CODE + r")\)?$", label, re.IGNORECASE)
+        label = _LABEL_DAY.sub("", label)
+        code = re.search(r"(?:\s+in)?\s*\(?\b(" + _CODE + r")\)?$", label, re.IGNORECASE)
         label = label[: code.start()] if code else label
         if len(label) > 40 or not _TOTAL_CELL.fullmatch(label):
             continue
         figures = {value for _name, value in row[n + 1 :] if _MONEY_CELL.fullmatch(value)}
         if len(figures) == 1:
-            return [f"{label}: {code.group(1).upper() + ' ' if code else ''}{figures.pop()}"]
+            figure = figures.pop()
+            if code and re.search(r",\d\d$", figure):
+                return [f"{label}: {figure} {code.group(1).upper()}"]  # "2 622,00 CAD"
+            return [f"{label}: {code.group(1).upper() + ' ' if code else ''}{figure}"]
     return []
 
 
@@ -1577,7 +1587,7 @@ def _sent(text: str) -> float | None:
     return None
 
 
-def _owed(text: str, figures: list[tuple[int, float]]) -> tuple[float | None, list[float]]:
+def _owed(text: str, figures: list[tuple[int, float]], as_of: date) -> tuple[float | None, list[float]]:
     """What the text says is to be paid, and the figures it names as something else. ``figures`` is every amount read,
     with where it starts.
 
@@ -1615,6 +1625,8 @@ def _owed(text: str, figures: list[tuple[int, float]]) -> tuple[float | None, li
         last = found[-1][0]
         owed = max(amount for label, amount in found if label == last)
         return (owed if owed >= 0.01 else None), not_owed
+    if (part := bill_lines.next_part(text, {amount for _at, amount in figures}, lambda raw: parse_due_date(raw, as_of=as_of) if _DAY_CELL.fullmatch(raw.strip()) else None, as_of.isoformat())) is not None:
+        return part, not_owed
     under = [m.end() for m in _SUBTOTAL_RE.finditer(text)]
     if under:
         totals = [_figure(m) for m in _TOTAL_RE.finditer(text, under[-1])]
@@ -1625,6 +1637,9 @@ def _owed(text: str, figures: list[tuple[int, float]]) -> tuple[float | None, li
     finals = {_figure(m) for m in _FINAL_RE.finditer(text)} - {None, 0.0}
     if len(finals) == 1:
         return finals.pop(), not_owed
+    please = {_figure(m) for m in _PLEASE_RE.finditer(text) if not _ON_A_CONDITION.search(text[max(0, m.start() - 80) : m.start()])} - {None, 0.0}
+    if len(please) == 1:
+        return please.pop(), not_owed
     # The word "Total" alone: the last, when no other comes to more. Not "Total 40.00 $1,200.00" (hours, then money).
     plain = [_figure(m) for m in _TOTAL_RE.finditer(text) if not _MORE_FIGURES.match(text, m.end())]
     plain = [amount for amount in plain if amount]
@@ -1634,10 +1649,16 @@ def _owed(text: str, figures: list[tuple[int, float]]) -> tuple[float | None, li
 # A German, French, Spanish or Italian supplier's invoice, by its own word for one. Its labels and months are put in
 # English before the text is read, so its number, total and due date are found as an English one's are.
 _FOREIGN_INVOICE = re.compile(r"\b(?:rechnung|facture|factura|fattura)", re.IGNORECASE)
-_NUMBER_SIGN = r"(?:\s*[-:]?\s*(?:nr\.?|nummer|n[°ºo]\.?|num[ée]ro|n[úu]m(?:ero)?\.?|numero))?"
+_NUMBER_SIGN = r"(?:\s*[-:]?\s*(?:nr\.?|nummer|n\.?[°ºo]\.?|num[ée]ro|n[úu]m(?:ero)?\.?|numero))?"
 _FOREIGN_WORDS = (
-    (re.compile(r"\b(?:rechnungs?|facture|factura|fattura)" + _NUMBER_SIGN + r"\s*:?\s*(?=[A-Z]{0,6}[-/]?\d)", re.IGNORECASE), "invoice no. "),
+    # "Facture d'acompte 26-1147", "Factura de exportación E N.º 0002-31": the kind of invoice, and its letter, before its number.
+    (re.compile(r"\b(?:rechnungs?|(?:facture|factura|fattura)(?:\s{1,9}(?:d['\u2019]\s?|de\s{1,3}|di\s{1,3})[^\W\d_]{3,14}(?![^\W_]))?(?:\s{1,9}[A-E](?=\s{1,9}n))?)" + _NUMBER_SIGN + r"\s*:?\s*(?=[A-Z]{0,6}[-/]?\d)", re.IGNORECASE), "invoice no. "),
     (re.compile(r"\b(?:rechnungs|facture|factura|fattura)" + _NUMBER_SIGN[:-1] + r"\s*:?\s*(?=\|)", re.IGNORECASE), "invoice no. "),  # alone in its cell
+    (re.compile(r"\b(?:(?:acompte|solde|montant|reste|somme|net|total)(?:[ \t]{1,9}(?:\d{1,3}[ \t]?%|ttc|d[ûu]))?[ \t]{1,9}(?:[àa][ \t]{1,9}(?:payer|r[ée]gler)(?![ \t]{1,9}avant)|d[ûu])(?!\w)|"
+                r"saldo\s+(?:pendiente|a\s+pagar)|importe\s+a\s+pagar)", re.IGNORECASE), "total due"),
+    # "Règlement à 30 jours", "Zahlbar innerhalb von 14 Tagen", "Pago a 30 días". The days of a discount have another word before them.
+    (re.compile(r"\b(?:r[èe]glement|paiement|payable|zahlbar|zahlungsziel|zahlung|pago|pagamento|pagadero|pagabile)\b(?:[ \t]{1,9}(?:net|[àa]|sous|dans|les|innerhalb|binnen|von|in|en|entro)){0,4}[ \t:]{1,9}(\d{1,3})[ \t]{1,9}(?:jours|tagen?|d[íi]as|giorni)\b", re.IGNORECASE), r"net \1 days"),
+    (re.compile(r"(?<=days, )soit[ \t]{1,9}(?:le|au)[ \t]{1,9}(?=\d)", re.IGNORECASE), "due "),
     (re.compile(r"\b(?:rechnungsbetrag|gesamtbetrag|endbetrag|zahlbetrag|zu\s+zahlen(?:der\s+betrag)?|montant\s+total|total\s+ttc|(?:total|net)\s+[àa]\s+payer|"
                 r"total\s+a\s+pagar|importe\s+total|totale\s+(?:da\s+pagare|fattura))\b", re.IGNORECASE), "total due"),
     (re.compile(r"(?<!\w)(?:f[äa]llig(?:keit(?:sdatum)?)?(?:\s+(?:am|bis))?|zahlbar\s+bis(?:\s+zum)?|bis\s+(?:sp[äa]testens\s+)?zum|[àa]\s+(?:r[ée]gler|payer)\s+avant\s+le|"
@@ -1679,6 +1700,26 @@ def _number_of_file(text: str, pos: list[str]) -> list[str]:
     if not printed or any(called.search(text[max(0, at - 50) : at]) for at in printed):
         return []
     return [_normalize_id(name.group(1))]
+
+
+# "No.   QT-5521" on a line of its own, where the paper's heading only says "Revised invoice".
+_JUST_NO = re.compile(r"^[ \t]{0,20}(?:no|nr|number)\b\.?[ \t]{0,20}[:|#]?[ \t]{0,20}(" + _LABELLED_ID + r")[ \t]{0,20}(?:\||$)", re.IGNORECASE | re.MULTILINE)
+_HEADED_INVOICE = re.compile(r"^[^\n]{0,80}\binvoice[ \t]*(?:\||$)", re.IGNORECASE | re.MULTILINE)
+# A fee or a toll is known by the number of its notice, which goes on the check: "Notice no. 2026-3381", "Notice No. 7740 2281 953".
+_NOTICE_RE = re.compile(r"\bnotice[ \t]{1,9}(?:(?:number|no|nr)(?![^\W_])|\#)[.:# \t|]{1,20}(\d{3,4}(?:[ ]\d{3,4}){1,3}(?![\w-]|[.,/]\d)|" + _LABELLED_ID + ")", re.IGNORECASE)
+
+
+def _number_beside_no(text: str) -> list[str]:
+    """The number after a mere "No." at the top of a paper that is headed as an invoice, when there is one."""
+    top = text[:3000]
+    found = {_normalize_id(m.group(1)) for m in _JUST_NO.finditer(top) if not _NO_ID.fullmatch(m.group(1))} if _HEADED_INVOICE.search(top) else set()
+    return list(found) if len(found) == 1 else []
+
+
+def _notice_number(text: str) -> list[str]:
+    """The number of the notice that asks for a fee; not that of a kind of letter ("Notice CP504"), which many have alike."""
+    found = {_normalize_id(m.group(1)) for m in _NOTICE_RE.finditer(text[:6000]) if not _NO_ID.fullmatch(m.group(1)) and sum(ch.isdigit() for ch in m.group(1)) >= 5}
+    return list(found) if len(found) == 1 else []
 
 
 _FILE_NAME = re.compile(r"[^\n|]{1,200}\.(?:pdf|xlsx?|xlsm|csv|docx?|tiff?|jpe?g|png|html?|txt)(?=\n)", re.IGNORECASE)
@@ -1806,7 +1847,7 @@ def extract_fields(text: str, *, as_of: date, extra_vendor: str | None = None) -
         if credit:
             invoices = [credit, *(number for number in invoices if number != credit)]
     pos = _po_numbers(text)
-    invoices = invoices or _number_of_file(text, pos)
+    invoices = invoices or _number_of_file(text, pos) or _number_beside_no(text)
     marked: list[tuple[float, str]] = []  # every figure read, with the currency it is marked with
     in_cells = list(AMOUNT_CELL_RE.finditer(text))
     cells = [(m.group(1), _marked(m, 2)) for m in in_cells]
@@ -1831,7 +1872,9 @@ def extract_fields(text: str, *, as_of: date, extra_vendor: str | None = None) -
     total = max((amount for amount in totals if amount is not None and 0.01 <= amount <= MAX_AMOUNT), default=None)
     if total is not None and total not in amounts[:8]:
         amounts = [total, *[amount for amount in amounts if amount != total]]
-    payable, not_owed = _owed(text, placed)
+    payable, not_owed = _owed(text, placed, as_of)
+    if not invoices and payable is not None:
+        invoices = _notice_number(text)
     if payable is not None and payable not in amounts[:8]:
         amounts = [payable, *[amount for amount in amounts if amount != payable]]
     if payable is None:
