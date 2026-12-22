@@ -28,6 +28,7 @@ from controller_inbox.store import Store
 
 # Kinds of mail that ask for nothing: a correction to one of these must never hide mail that does.
 _QUIET = {DocumentType.NEWSLETTER, DocumentType.NOTIFICATION, DocumentType.INTERNAL_FYI, DocumentType.OTHER}
+_ONLY_TO_KNOW = {DocumentType.NEWSLETTER, DocumentType.INTERNAL_FYI}
 _ASKS = {DocumentType.REPLY_NEEDED, DocumentType.APPROVAL_REQUEST, DocumentType.WIRE_ACH_REQUEST}
 PAYS = INVOICE_TYPES | {DocumentType.WIRE_ACH_REQUEST, DocumentType.APPROVAL_REQUEST, DocumentType.VENDOR_STATEMENT}
 _ANSWERS = re.compile(r"^\s*(?:(?:re|fwd?|aw|wg|tr|sv|vs|rv|antw)\s*:\s*)+", re.I)
@@ -263,6 +264,9 @@ def apply_learned(classification: Classification, correction: dict, *, own: bool
         return classification
 
     classification.flags = [flag for flag in classification.flags if flag not in {"fraud_risk", "do_not_process"}]
+    if own and corrected in _ONLY_TO_KNOW:
+        # You said of this very email that there is nothing to do: nobody waits for an answer, whatever its words say.
+        classification.flags = [flag for flag in classification.flags if flag not in {"asks_you", "act_by", "answers_you"}] + ["for_information"]
     classification.flags.append("user_trained")
     if classification.scoring:
         # Score it as the learned category, as ``record_correction`` does: a no-reply notice learned as an invoice
@@ -438,6 +442,8 @@ def _file_corrected(store: Store, settings: Settings, email: EmailRecord, row: d
         bills=invoices.of([(att, att.document_type) for att in files], fields, said or "", received_on),
         flags=email.flags,
         as_of=today,
+        sender=email.sender_name or email.sender_email,
+        has_invite=any(att.filename.lower().endswith(".ics") for att in email.attachments),
         received_on=received_on,
         invitation=invitation_method(email.attachments, meetings),
         meeting_over=all_over(meetings, now),
