@@ -203,7 +203,7 @@ _PAY_ME = re.compile(
     r"\b(?:is|are|was|falls|comes|now)\s+due\b|\bdue\s*(?::|date|on|by|upon|in\s+\d|within|\d|" + _DAY + r")|(?:^|[|.]\s*)(?:net|terms:?)\s+\d\d\b|\bnet\s+\d\d\b|\bdue\s+in\s+(?:two|three|four)\s+weeks\b|"
     r"\b(?:past\s+due|overdue|days\s+late|unpaid)\b|\b(?:haven't|have\s+not|hasn't|not|never)\s+(?:yet\s+)?(?:been\s+)?(?:received|seen|gotten|got|paid)\b|\byou\s+(?:still\s+)?owe\b|(?:^|\n)\s*owed\b|"
     r"\b(?:have|had|need|want|like|get|see|expect|appreciate)\s+(?:it|this|that|payment|the\s+(?:check|money|balance|rest)|checks?|a\s+check)\b" + r"[^.?!\n]{0,40}?\b(?:by|before|this|next|when|on(?!\s+(?:my|our|your|it|this|file)\b))\b|"
-    r"\bappreciate\s+(?:prompt\s+|your\s+)?payment\b|\b(?:check|cash|card|venmo|zelle)(?:\s*,\s*\w+)?\s*,?\s+or\s+(?:check|cash|card|venmo|zelle)\b|\bmail\s+(?:a\s+)?check\b|\badd\s+it\s+to\s+your\s+next\s+(?:payment|check)\b|"
+    r"\b(?:half|\d\d\s?%)\s+now\b|\bappreciate\s+(?:prompt\s+|your\s+)?payment\b|\b(?:check|cash|card|venmo|zelle)(?:\s*,\s*\w+)?\s*,?\s+or\s+(?:check|cash|card|venmo|zelle)\b|\bmail\s+(?:a\s+)?check\b|\badd\s+it\s+to\s+your\s+next\s+(?:payment|check)\b|"
     r"\b(?:include|put)\s+(?:it|this|that)\s+(?:with|in|on)\s+(?:the|your)\s+next\s+(?:check|payment|pay)\b|\b(?:billed|charged|put\s+it|put)\s+(?:it\s+)?(?:to|on)\s+(?:the|your|an?)\s+(?:\w+\s+){0,2}account\b|"
     r"\b(?:here(?:'s|\s+is)|this\s+is)\s+what(?:'s|\s+is)\s+(?:owed|due)\b|\bget\s+(?:that|this|it|me)\s+(?:out|paid|to\s+me|taken\s+care\s+of)\b|\bsquare\s+(?:up|with)\b|\bwe're\s+square\b|\bsettle\s+up\b|\b(?:no\s+rush|no\s+hurry|whenever\s+you)\b[^.\n]{0,40}|\btime\s+to\s+bill\b|"
     r"\b(?:put|drop|get|pick\s+up|(?:swing|come|stop)\s+by\s+for)\s+(?:(?:me|us)\s+)?(?:a|the|your|my|our)\s+(?:check|cheque|payment)\b|\bdrop\s+(?:it|that)\s+off\b|\bmake\s+(?:it|that|them)\s+out\s+to\b|\bmake\s+(?:(?:a|the|your|all)\s+)?(?:checks?|cheques?)\s+(?:out|payable|to)\b|\d\s+(?:total,?\s+)?please\b|\blast\s+day\s+to\s+pay\b|"
@@ -510,7 +510,14 @@ def day_to_pay(own: str, *, as_of: date) -> str | None:
     return top.pop() if len(top) == 1 else None
 
 
+# "Would you be able to send it by Wednesday?", "Can it go out by Friday?", "Could it have gone to the wrong inbox?": about the money. "Need a
+# different size?", "Have you thought about climate control?": an advert's.
+_FOR_IT_BY = re.compile(
+    r"^\W*(?:(?:can|could|would|will|may)\s+(?:it|this|that|i|we|you)\b[^?]{0,40}\b(?:send|get|have|receive|go\s+out|sent)\b[^?]{0,20}\b(?:by|before|on|this|next)\s+(?:next\s+|this\s+)?" + _DAY + r"|"
+    r"(?:need|running|looking|ready|tired|have\s+you\s+(?:thought|considered)|want\s+(?!(?:me|us)\b))\b)|\b(?:wrong\s+(?:inbox|address|person)|(?:being|been)\s+held)\b", re.IGNORECASE)
+
+
 def asks_besides(own: str) -> bool:
     """Whether a bill's email also asks something that paying it doesn't answer: "Do you want us Wednesday or Friday?" """
     asked = mail_words.open_question(own)
-    return bool(asked) and not (_ASKS_FOR_MONEY.search(asked) or mail_words.only_about_the_bill(asked) or re.search(r"\b(?:questions?|copy|copies|receive\w*|status|when|auto-?\s?pay|paperless|thinking\s+(?:of|about))\b", asked, re.IGNORECASE))
+    return bool(asked) and not (_ASKS_FOR_MONEY.search(asked) or _FOR_IT_BY.search(asked) or mail_words.only_about_the_bill(asked) or re.search(r"\b(?:questions?|copy|copies|receive\w*|status|when|auto-?\s?pay|paperless|thinking\s+(?:of|about))\b", asked, re.IGNORECASE))

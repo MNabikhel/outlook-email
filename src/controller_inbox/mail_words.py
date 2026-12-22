@@ -17,8 +17,8 @@ SENTENCE_SPLIT = re.compile(
     r"(?<=[.!?])(?<!\b(?:jan|feb|mar|apr|jun|jul|aug|sep|oct|nov|dec)\.)(?<!\bsept\.)\s+|\n+", re.IGNORECASE
 )
 # Mail programs break long lines at about 72 characters: a long line that ends mid-sentence goes on in the next one,
-# unless that starts a list item.
-_WRAPPED = re.compile(r"(?m)^(?P<line>[^\n]{58,}[^\s.!?:;])[ \t]*\n(?=[ \t]*(?![-*•\d>|])[^\s])")
+# unless that starts a list item or a line of its own ("Owen - bank recs by Friday").
+_WRAPPED = re.compile(r"(?m)^(?P<line>[^\n]{58,}[^\s.!?:;])[ \t]*\n(?=[ \t]*(?![-*•\d>|]|[A-Z][\w/&]*(?: [\w/&]+)?(?::| [-\u2013]) )[^\s])")
 # Up to the end of the sentence; the full stop inside "$5,625.00" does not end it.
 _REST = r"(?:[^.?!\n]|\.(?=\d))"
 
@@ -226,8 +226,10 @@ _TELLS = re.compile(
     r"(?<!if )(?<!do )\byou(?:'ll|\s+will)?\s+(?:(?:still|also|just)\s+)?need\s+to\s+" + _WORK + r"\b|"
     r"^\W*(?:[a-z]+\s*[,-]\s*)?(?:please\s+)?(?:send|forward|e-?mail|get)\s+(?:me|us)\s+(?!to\b|a\s+(?:break|moment|minute)\b)[a-z]|"
     # "Post it on the 31st and send me the number", "Book it to 6400": said to the reader with no "please".
-    r"^[^\w\n]{0,20}(?:(?:ok(?:ay)?|yes|yep|sure|then|just|so|[a-z]+,)[\s,-]+){0,2}(?:post|book|accrue|reclass(?:ify)?|record|void|reverse|pay|enter|code|reconcile|write|submit|correct|charge|expense)\s+(?:it|them|those|these|this|that|both)\b"
-    r"(?!\s+(?:forward|online|was|were|is|are|note|has|had|sold|said|came))",
+    r"^[^\w\n]{0,20}(?:(?:ok(?:ay)?|yes|yep|sure|then|just|so|[a-z]+,)[\s,-]+){0,2}(?!book\s+it\s*!)(?:post|book|accrue|reclass(?:ify)?|record|void|reverse|pay|enter|code|reconcile|write|submit|correct|charge|expense)\s+(?:it|them|those|these|this|that|both)\b"
+    r"(?!\s+(?:forward|online|was|were|is|are|note|has|had|sold|said|came|no\s+(?:mind|attention|heed)))|"
+    # "Reissue in Thursday's run pls."
+    r"^[^\w\n]{0,20}(?:void|stop|cancel|reverse|re-?issue|reprint|book|accrue|record|post|pay|send|resend|approve|sign|release|enter|upload|call|order|add|remove|fix|correct)\s+(?!(?:to|in|at|on|it|them|this|these|those|that)\b)[^.?!\n]{3,120}?[\s,]+(?:please|pls|plz)\W*$",
     re.IGNORECASE | re.MULTILINE,
 )
 _NEEDS = re.compile(
@@ -314,6 +316,12 @@ def asks_for_something(sentence: str) -> bool:
     return bool(_PLEASE_CALL.search(text)) and not _FOR_QUESTIONS.search(text)
 
 
+def only_in_case(sentence: str) -> bool:
+    """ "If any of these have been paid, please send me the remittance": asked only if so."""
+    case = _ONLY_IF.search(_straight(sentence))
+    return bool(case and case.start() < 2)
+
+
 def requests(own: str) -> list[str]:
     """The sentences of ``own`` that ask the reader for work, as they are written."""
     parts = sentences(own)
@@ -322,6 +330,51 @@ def requests(own: str) -> list[str]:
     lead = asked_list(own).lead
     asked = [part for part in parts if asks_for_something(part) or part == lead]
     return asked or [part for part in parts if _WE_NEED_TO.search(_straight(part)) and not _ONLY_IF.search(_straight(part)) and not _ASKS.search(part)]
+
+
+# Several asks ----------------------------------------------------------------------------------------------------------
+
+_JOB = (
+    r"(?:" + _WORK[3:-1] + r"|reprint|provide|prepare|check|e-?mail|forward|ask|call|chase|add|remove|verify|schedule|attach|fill\s+(?:in|out)|run|explain|find|look\s+(?:into|over|at)|set\s+up|release|remind|"
+    r"break\s+(?:out|down)|bill|code|set|fill|double[\s-]check|figure\s+out|make|let|tell|give|show|take|bring|put|pick|split|merge|archive|drop\s+off|deposit|apply|reach\s+out)"
+)
+_THAT_ONE = r"(?:it|them|this|that|these|those|both|one)\b(?!\s+[a-z]+(?:\s+(?:from|for|on|in|of|to)\b|\s*[,.?]|\s*$))"
+# "Can you move the $8,000 to electrical?" asks for work as "please move it" does. "Could you send it by Friday?" leans on
+# another sentence, and "will you be there" is a question.
+_CAN_YOU = re.compile(
+    r"\b(?:can|could|would|will)\s+you\s+(?:(?:please|pls|also|just|kindly|then)\s+)*(?!(?:let|tell|give)\s+(?:me|us)\s+(?:know\s+)?(?:if|whether|when)\b)" + _JOB + r"\s+(?!(?:(?:me|us|over|back|to|at|into|on)\s+)?" + _THAT_ONE + r"|(?:and|or)\b)\S", re.IGNORECASE
+)
+# Where a second piece of work begins in a sentence: "... on small tools, and send me the August job cost". What only
+# finishes the first ("sign the form and return the copy", "check it and tell me if ...") begins none.
+_AND_DO = re.compile(
+    r"(?:\s*[,;])?\s+(?:and|then|plus)\s+(?:(?:also|then|please|pls|just|kindly|can\s+you|could\s+you)\s+)*(?="
+    r"(?!(?:let|tell|give|show)\s+(?:me|us|him|her|them)\s+(?:know\s+)?(?:if|whether|what\s+you|when|that|your)\b|(?:confirm|return|make\s+sure|get\s+back|move\s+on|take\s+care)\b)"
+    + _JOB + r"\s+(?:(?:me|us|him|her|them|out|over|up|down)\s+)*(?:the|a|an|your|my|our|his|her|their|any|all|some|who|where|how|why|what|which|to\s+the|for\s+the|\$?\d[\w,.]*|[A-Z][a-z]+)\s+\S)",
+)
+# The first half is no whole job of its own: "sign the form and mail the original", "pull the tickets and send me the total".
+_FIRST_HALF = re.compile(r"\b(?:sign|print|complete|fill|download|open|pull|gather|take|go|try|review|look|check|correct|fix|update|revise|stop\s+by|log\s*in|copy|scan)\b", re.IGNORECASE)
+_FINISHES = re.compile(r"(?:sign|return|send|e-?mail|forward|mail|give|let|tell|show|fix|submit|upload|attach)\b", re.IGNORECASE)
+
+
+def wants_work(sentence: str) -> bool:
+    """Whether a question asks for a piece of work, and says which: "Can you move the temp power to electrical?" """
+    text = _straight(sentence)
+    return bool(_CAN_YOU.search(text)) and not (_ONLY_IF.search(text) or _FOR_QUESTIONS.search(text))
+
+
+def asks_apart(sentence: str) -> list[str]:
+    """The pieces of work one sentence asks for: "Please void the check and send me the August WIP" is two. One, in the
+    sentence's own words, when a second verb only finishes the first."""
+    ask = _PLEASE.search(sentence) or _CAN_YOU.search(sentence)
+    start = ask.start() if ask else 0
+    pieces: list[str] = []
+    for match in _AND_DO.finditer(sentence, start):
+        before = sentence[start : match.start()]
+        if len(before.split()) < 3 or re.search(r"\b(?:so|because|which|who|before|after|until|when|if)\b", before, re.IGNORECASE) or (_FIRST_HALF.search(before) and _FINISHES.match(sentence, match.end())):
+            continue
+        pieces.append(sentence[0 if not pieces else start : match.start()].strip())
+        start = match.end()
+    return [*pieces, sentence[start if pieces else 0 :].strip()]
 
 
 # "Void check 10442 and reissue it", "Pay the Harlan bill Friday", "Call Harlan about the credit": work a colleague gives with no
@@ -341,10 +394,13 @@ _HOW_IT_IS_DONE = re.compile(
 _ALL_DONE = re.compile(r"\b(?:all|is|are)\s+done\b", re.IGNORECASE)
 
 
+_COOKING = re.compile(r"\b(?:recipe|oven|preheat|flour|dough|butter|sugar|simmer|bake|whisk|tablespoons?|tbsp|teaspoons?|tsp|foil|garlic)\b", re.IGNORECASE)
+
+
 def told_to_do(own: str) -> list[str]:
     """The sentences in which a colleague gives the reader work in plain words, without asking: only for a colleague's mail, as a
     vendor's or a system's "Send the payment to ..." is their standing line."""
-    if to_everybody(own) or sells(own) or _HOW_IT_IS_DONE.search(_straight(own)):
+    if to_everybody(own) or sells(own) or _HOW_IT_IS_DONE.search(_straight(own)) or len({word.lower() for word in _COOKING.findall(own)}) > 1:
         return []
     return [part for part in sentences(own) if len(part) <= 400 and not _ASKS.search(part) and not _ALL_DONE.search(part) and _PLAIN_WORK.search(_straight(part)) and not _IT_WAS.search(_straight(part)) and not _ONLY_IF.search(_straight(part)) and not _FOR_QUESTIONS.search(part) and not _is_a_compliment(_straight(part))]
 
@@ -364,14 +420,42 @@ def wants_a_call(sentence: str) -> bool:
 
 # A list of things ---------------------------------------------------------------------------------------------------
 
-_ITEM = re.compile(r"^[ \t]*(?:[-*\u2022\u2013\u00b7\u25cf\u25aa]|\(?(?:\d{1,2}|[a-h])[.)])[ \t]+(?P<item>\S.*)$")
+_ITEM = re.compile(r"^[ \t]*(?:[-*\u2022\u2013\u00b7\u25cf\u25aa]|\[ ?\]|\(?(?:\d{1,2}|[a-h])[.)])[ \t]+(?P<item>\S.*)$")
 # The line above the list asks for what is on it: "From you I need:", "please send me the following:", "we need you to:".
 _LEADS_IN = re.compile(
     r"\b(?:i|we)(?:'ll|\s+will)?\s+(?:(?:still|also|just|only)\s+)*need\b|\bneed\s+(?:you|the\s+following)\b|\b(?:can|could|would|will)\s+you\b|"
     r"\b(?:please|pls|kindly)\s+(?:(?:also|just)\s+)?(?:send|provide|e-?mail|forward|upload|submit|return|get|give|complete|prepare|confirm|pull|supply|share|bring|do|take\s+care|help)\b|"
-    r"\b(?:waiting|missing|outstanding)\b[^.?!\n]{0,40}\bfrom\s+you\b",
+    r"\b(?:waiting|missing|outstanding)\b[^.?!\n]{0,40}\bfrom\s+you\b|^\W*(?:still\s+)?(?:from|left\s+(?:for|on|with)|open\s+(?:for|on|with))\s+you(?:r\s+(?:side|end|part))?\b",
     re.IGNORECASE,
 )
+# "What's left", above what is still to come from the reader.
+_STILL_OPEN = re.compile(r"^\W*what(?:'s|\s+is)\s+(?:still\s+)?(?:left|missing|outstanding)(?:\s+(?:from|for)\s+you)?\W*$", re.IGNORECASE)
+_SOMEBODYS = re.compile(r"[A-Z][a-z]+(?:\s*/\s*[A-Z][a-z]+)?(?::|\s+[-\u2013])\s")  # "Owen - price the steel": not all of it is the reader's
+# A list inside a sentence: "Can you (a) set up the deduction and (b) tell me who signs?", "I need by Friday: the contract; the date of
+# first work".
+_NUMBERED_INSIDE = re.compile(r"(?:(?<!\S)|(?<=:))\(?(?:([1-6])|([a-f]))\)\s+(?=\S)")
+
+
+def _listed_out(text: str) -> str:
+    """The text with a list that stands inside one sentence put on lines of its own."""
+    out = []
+    for line in text.split("\n"):
+        if len(_NUMBERED_INSIDE.findall(line)) < 2 and ";" not in line:
+            out.append(line)
+            continue
+        for part in SENTENCE_SPLIT.split(line):
+            marks = list(_NUMBERED_INSIDE.finditer(part))
+            pieces: list[str] = []
+            if len(marks) > 1 and [mark.group(1) or "_abcdef".index(mark.group(2)) for mark in marks][:2] in (["1", "2"], [1, 2]):
+                ends = [*(mark.start() for mark in marks[1:]), len(part)]
+                lead, pieces = part[: marks[0].start()] or (out.pop() if out else ""), [part[mark.end() : end] for mark, end in zip(marks, ends, strict=True)]
+            elif part.count(";") and (colon := part.find(": ")) > 0 and _LEADS_IN.search(part[:colon]):
+                lead, pieces = part[:colon], part[colon + 2 :].split(";")
+            if pieces and _LEADS_IN.search(lead):
+                out += [f"{lead.strip().rstrip(':')}:", *("- " + re.sub(r"^(?:and|or)\s+", "", piece.strip()) for piece in pieces if piece.strip())]
+            else:
+                out += [lead, part] if marks and not marks[0].start() and pieces else [part]
+    return "\n".join(out)
 # Or a sentence below it does: "Could we have these by Friday?", "Would like these by Monday", "All three by Wednesday please".
 _ASKS_FOR_THESE = re.compile(
     r"\b(?:can|could|may|would|please|need|get|have|send|want|like)\b[^.?!\n]{0,40}\b(?:these|those|them|all\s+(?:of\s+(?:these|them|it)|two|three|four|five|six|this))\b|"
@@ -380,7 +464,7 @@ _ASKS_FOR_THESE = re.compile(
 )
 _THINGS_OPEN = re.compile(r"\b(?:items?|documents?|things|pieces|points|requests?)\b", re.IGNORECASE)
 # "Two things:", with an ask or a question under each number.
-_SOME_THINGS = re.compile(r"\b(?:a\s+(?:couple|few)|two|three|four|five|2|3|4|5|some)\b[^.?!\n]{0,30}\b(?:things?|questions?|items?|asks|favou?rs|points)\b[^.?!\n]{0,30}[:.-]?\s*$", re.IGNORECASE)
+_SOME_THINGS = re.compile(r"\b(?:a\s+(?:couple|few)|two|three|four|five|2|3|4|5|some)\b[^.?!\n]{0,30}\b(?:things?|questions?|items?|asks|favou?rs|points)\b[^.?!\n]{0,60}[:.-]?\s*$", re.IGNORECASE)
 # A list that tells how something goes, or the parts of one thing ("the following details: name, address, phone").
 _NO_LIST_OF_ASKS = re.compile(r"\b(?:steps?|instructions?|agenda|how\s+to|guidelines?|rules|details|information|info|entr(?:y|ies)|as\s+follows)\b|\bplease\s+(?:note|see|find|be\s+aware|remember)\b", re.IGNORECASE)
 MOST_ITEMS = 6
@@ -400,7 +484,8 @@ def asked_list(own: str) -> AskedList:
     """The list of things a person asks for, each of them a piece of work of its own: three documents to send, two forms to
     sign. Empty when the email has none, when it is a list of something else, or when it is longer than ``MOST_ITEMS`` (an
     auditor's forty lines are one job)."""
-    lines = [line.rstrip() for line in unwrap(_straight(own)).split("\n")]
+    whole = unwrap(_straight(own))
+    lines = [line.rstrip() for line in (_listed_out(whole) if ";" in whole or _NUMBERED_INSIDE.search(whole) else whole).split("\n")]
     marked = [(n, match.group("item").strip()) for n, line in enumerate(lines) if (match := _ITEM.match(line))]
     if len(marked) < 2:
         return AskedList()
@@ -420,13 +505,13 @@ def asked_list(own: str) -> AskedList:
         return AskedList()
     asking = [any(_is_asked(part) or asks_for_something(part) for part in sentences(item)) or bool(_STARTS_WITH_WORK.match(item) or _OPENS_A_QUESTION.match(item)) for item in items]
     each_asks = _SOME_THINGS.search(lead) and all(asking)
-    wanted = lead.endswith(":") and (_LEADS_IN.search(lead) or (_THINGS_OPEN.search(lead) and about_all))
+    wanted = (_STILL_OPEN.search(lead) and not any(_SOMEBODYS.match(item) for item in items)) or lead.endswith(":") and (_LEADS_IN.search(lead) or (_THINGS_OPEN.search(lead) and about_all))
     if not (each_asks or wanted) or (not each_asks and sum(len(item.split()) > 2 for item in items) * 2 < len(items)):
         return AskedList()
     return AskedList(lead, tuple(re.sub(r"[;,]?(?:\s+(?:and|or))?\s*$", "", item) for item in items), about_all)
 
 
-_STARTS_WITH_WORK = re.compile(r"^(?:please\s+)?(?:" + _WORK + r"|provide|prepare|check|upload|e-?mail|forward|let|make|give|tell|call|ask|set|add|remove|verify|schedule|attach|fill|bring|run|explain)\b", re.IGNORECASE)
+_STARTS_WITH_WORK = re.compile(r"^(?:please\s+)?" + _JOB + r"\b", re.IGNORECASE)
 
 
 # A question under a number, typed without its mark: "- are you and Greg planning to use the extra cash".
@@ -437,7 +522,7 @@ def item_title(item: str, who: str) -> str:
     """An item of a list as a task: "Confirm the person is still an active employee" as it is, "Quarterly 941s" with who
     needs it."""
     said = " ".join(item.split())
-    if _STARTS_WITH_WORK.match(said) or any(_is_asked(part) for part in sentences(said)):
+    if _STARTS_WITH_WORK.match(said) or any(_is_asked(part) or asks_for_something(part) for part in sentences(said)):
         return said
     return f"{who} needs: {said}"
 
@@ -1160,7 +1245,7 @@ _YOU_HAVE_NOT = re.compile(
 
 # "Due: 30 Sep / Progress: 0%": a course or a form given to the reader, and not begun.
 _DUE_LINE = re.compile(r"^\W*(?:due(?:\s+(?:date|by|on))?|deadline|complete\s+by)\s*:\s*(?:" + _DAY_SAID + r"|\d{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec))", re.IGNORECASE)
-_NOT_BEGUN = re.compile(r"^[^\w\n]{0,20}(?:progress\s*:\s*0\s*%|(?:status|progress)\s*:\s*(?:not\s+(?:yet\s+)?(?:started|begun|complete\w*|submitted)|incomplete|assigned|to\s+do))", re.IGNORECASE | re.MULTILINE)
+NOT_BEGUN = re.compile(r"^[^\w\n]{0,20}(?:progress\s*:\s*0\s*%|(?:status|progress)\s*:\s*(?:not\s+(?:yet\s+)?(?:started|begun|complete\w*|submitted)|incomplete|assigned|to\s+do))", re.IGNORECASE | re.MULTILINE)
 
 
 _TO_BUY = re.compile(r"\b(?:purchase|order|booking|checkout|check-?out|cart|survey|profile|sign-?up|registration|review\s+of|feedback|questions?|re-?open)\b", re.IGNORECASE)
@@ -1176,7 +1261,7 @@ def _within_days(sentence: str) -> bool:
 def not_begun(own: str) -> str:
     """The line that says when something given to the reader is due, when it also says that nothing is done yet; else ""."""
     text = _straight(own)
-    return next((line.strip() for line in text.split("\n") if _DUE_LINE.match(line)), "") if _NOT_BEGUN.search(text) else ""
+    return next((line.strip() for line in text.split("\n") if _DUE_LINE.match(line)), "") if NOT_BEGUN.search(text) else ""
 
 
 def some_of_yours_stop(own: str) -> bool:
@@ -1388,11 +1473,16 @@ _MORE_THAN_PAYING = re.compile(
 # "Please forward payment of $310.00 by Friday", "can you send the other $300?", "Action required: overdue balance on your
 # account": the money asked for, in words another ask has too. Not with something else in one breath.
 _FOR_THE_MONEY = re.compile(
-    r"\W*(?:(?:action|payment)\s+(?:required|needed|due)\W+)?(?:(?:please|kindly|(?:can|could|would|will)\s+you(?:\s+(?:please|kindly))?)\s+(?:send|forward|remit|mail|pay|submit|settle)\s+(?:(?:me|us|in|along)\s+)?"
+    r"\W*(?:(?:action|payment)\s+(?:required|needed|due)\W+)?(?:(?:please|kindly|(?:can|could|would|will)\s+you(?:\s+(?:please|kindly))?)\s+(?:send|forward|remit|mail|pay|submit|settle|arrange)\s+(?:(?:me|us|in|along)\s+)?"
     r"(?:(?:the|your|a|this|our)\s+)?(?:(?:full|other|remaining|outstanding|past[\s-]due|overdue|open|final|prompt)\s+)*(?:payment|balance|remainder|rest|amount|check|\$\s?\d)|(?:past[\s-]due|overdue|unpaid)\s+(?:balance|account|amount|charges?)\b)",
     re.IGNORECASE,
 )
 _WITH_IT = re.compile(r"\b(?:and|or|but)\s+(?!(?:mail|remit|send|pay|avoid|include)\b)\w+|\b(?:confirm|copy|w-?9|certificate|waiver|sign\w*|call|reply|tell|know|instead|details|address)\b|;", re.IGNORECASE)
+
+
+# "Please send payment or call with a date we can expect it": not to pay is no second job.
+_OR_SAY_WHY = re.compile(r",?\s+or\b[^.?!\n]{0,60}?\b(?:call|tell|let|advise|reply|contact)\b.*", re.IGNORECASE | re.DOTALL)
+_GOT_IT = re.compile(r"\W*(?:please|kindly)\s+(?:confirm|acknowledge)\s+(?:receipt|(?:that\s+)?you\s+(?:got|received)\s+(?:it|this))\b(?:\s+of\s+(?:this|the)\s+(?:e-?mail|invoice|message))?\W*", re.IGNORECASE)
 
 
 # "Please confirm this one will make it into the October 9 payment run."
@@ -1402,10 +1492,10 @@ _IN_THE_RUN = re.compile(r"(?:please\s+confirm|can\s+you\s+confirm)\s+(?:that\s+
 def only_about_the_bill(sentence: str) -> bool:
     """Whether a sentence beside a bill asks no more than to enter or pay it: "Please remit payment today to avoid a hold",
     "pay app 4 attached for your review". The task to enter the bill says as much."""
-    text = _straight(sentence)
+    text = _OR_SAY_WHY.sub("", whole) if _FOR_THE_MONEY.match(whole := _straight(sentence)) else whole
     if _MORE_THAN_PAYING.search(text):
         return False
-    if _IN_THE_RUN.fullmatch(text.strip()):
+    if _IN_THE_RUN.fullmatch(text.strip()) or _GOT_IT.fullmatch(text):
         return True
     if _FOR_THE_MONEY.match(text) and len(text.split()) <= 20 and not _WITH_IT.search(text):
         return True

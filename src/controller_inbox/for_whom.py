@@ -22,6 +22,8 @@ _VOCATIVE = re.compile(
     r"^[\s>*\"'\d.)-]{0,6}(?:(?:and|also|hi|hey|hello|dear)\s+)?(?P<names>[A-Z][a-z]{1,20}(?:(?:\s*,\s*|\s*/\s*|\s+and\s+|\s*&\s*)[A-Z][a-z]{1,20}){0,3})"
     r"(?:\s*[,:]|\s+-+\s|\s*\u2013\s|\s+(?=(?:I|i|we)\s+need\b|(?:can|could|would|will)\s+you\b|(?:please|pls|plz|kindly)\b|you(?:'re|\s+are|\s+can|\s+need)\b|to\s+(?:have|send|get|do|finish|call|review)\b))"
 )
+# "Marcus / Andre: backlog by month", "Dana - supplier invoices all entered by Wed 30th": a line of a list of who does what.
+_HIS_LINE = re.compile(r"^[\s*\u2022\[\]-]{0,6}(?P<names>[A-Z][a-z]{1,20}(?:(?:\s*,\s*|\s*/\s*|\s+and\s+|\s*&\s*)[A-Z][a-z]{1,20}){0,3})(?::|\s+[-\u2013])\s+(?!(?:cop|cc|fyi|thank|see\b))\S+\s+\S")
 _HEADER = re.compile(r"(?im)^[ \t>*]*(?P<head>to|cc)\s*:\s*(?P<who>[^\n]{1,300})$")
 _PLACES = re.compile(r"[A-Z][a-z]+")
 
@@ -30,6 +32,15 @@ def reader_names(readers: Iterable[str]) -> set[str]:
     """The names in the readers' addresses: "dana.reed@..." is dana and reed; a shared mailbox has none."""
     shared = {"accounts", "accounting", "payable", "invoices", "invoice", "billing", "office", "admin", "info", "finance", "mail", "team", "payroll", "bookkeeping", "receivable", "controller", "contact", "inbox", "bills", "statements"}
     return {word for address in readers for word in re.findall(r"[a-z]{3,}", (address or "").lower().partition("@")[0])} - shared
+
+
+_OWNER = re.compile(r"(?im)^\W*(?:owner|assigned\s+to|assignee|responsible)\s*:\s*(?P<who>[a-z][^\n]{1,60})$")
+
+
+def is_anothers(own: str, readers: Iterable[str]) -> bool:
+    """Whether the status it tells is of somebody else's work ("Status: Not started / Owner: Lena")."""
+    names, owners = reader_names(readers), [set(re.findall(r"[a-z]{3,}", match.group("who").lower())) for match in _OWNER.finditer(own)]
+    return bool(names and owners) and not any(owner & (names | {"you"}) for owner in owners)
 
 
 def _named(line: str) -> set[str]:
@@ -87,12 +98,16 @@ def for_reader(own: str, body: str, readers: Iterable[str]) -> str:
 
 
 def given_to(own: str, readers: Iterable[str]) -> list[str]:
-    """What a plan or a list of who does what gives the reader: "AP cutoff: Dana to have all invoices entered by Friday"."""
+    """What a plan or a list of who does what gives the reader: "AP cutoff: Dana to have all invoices entered by Friday", or
+    the reader's lines where others have theirs ("Dana: send the forecast", under "Owen: price the steel")."""
     names = reader_names(readers)
     if not names:
         return []
     given = re.compile(rf"(?i:\b(?:{'|'.join(sorted(re.escape(name) for name in names))}))\s+(?:to|will|should|needs?\s+to|must)\s+(?!be\s+(?:out|off|away|there|in)\b)[a-z]{{2,}}")
-    return [part for part in sentences(own)[:80] if len(part) <= 400 and given.search(part)]
+    parts = [part for part in sentences(own)[:80] if len(part) <= 400]
+    lines = [(part, named) for part in parts if (match := _HIS_LINE.match(part)) and (named := {name.lower() for name in _PLACES.findall(match.group("names"))}) and not named & _NO_NAME]
+    shared = any(not named & names for _, named in lines)
+    return [part for part in parts if given.search(part) or (shared and any(part is line and named & names for line, named in lines))]
 
 
 def is_copied(own: str, body: str, readers: Iterable[str]) -> bool:
