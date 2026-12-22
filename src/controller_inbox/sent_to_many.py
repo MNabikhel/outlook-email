@@ -16,7 +16,7 @@ _FOOTER = re.compile(
     r"\b(?:update|manage|change)\s+(?:your\s+)?(?:e-?mail\s+)?preferences\b|\bto\s+stop\s+(?:getting|receiving)\b|\byou\s+(?:signed\s+up|subscribed)\s+(?:at|for|to)\b",
     re.IGNORECASE,
 )
-_ISSUE = re.compile(r"\bin\s+this\s+(?:issue|edition|bulletin|month's\s+\w+)\b|\b(?:issue|vol(?:ume)?\.?|edition)\s+(?:no\.?\s*|#\s*)?\d{1,4}\b", re.IGNORECASE)
+_ISSUE = re.compile(r"\bin\s+this\s+(?:issue|edition|bulletin|month's\s+\w+)\b|\b(?:vol(?:ume)?\.?|edition)\s+(?:no\.?\s*|#\s*)?\d{1,4}\b", re.IGNORECASE)
 # "Dear business customer", "I'm writing to our business customers in town", "this notice is going to all account holders".
 _TO_ALL = re.compile(
     r"\b(?:dear|hello|hi|attention)\s+(?:(?:all|our|valued|business|commercial|fellow)\s+){0,3}" + _WHO + r"\b|"
@@ -36,8 +36,10 @@ _CHANGES = re.compile(
     r"\bsent\s+you\b|\byour\s+(?:[\w-]+\s+){0,3}?(?:is|are)\s+(?:now\s+)?(?:ready|available|attached|enclosed|due)\b|\b(?:attached|enclosed)\s+(?:is|are|please\s+find)\b", re.IGNORECASE)
 # "Balance $1,286.00", "Pay by Dec 12", "$318.44   10/01/2026": sums to the cent and days in fields are a bill's, not an article's.
 _OWED = re.compile(
-    r"\b(?:balance|amount|total|payable|payment|due|owe[ds]?|invoice|premium|fee|charge)\b[^\n]{0,60}?(?<![\d.,])(?!0+\.00)\d[\d,]{0,12}\.\d\d\b|^\W*(?:pay\s+by|due(?:\s+(?:date|by|on))?|deadline|respond\s+by|expires?(?:\s+on)?)\b[\s:]{1,20}\w|"
+    r"\b(?:balance|amount|total|payable|payment|due|owe[ds]?|invoice|premium|fee|charge)\b[^\n]{0,60}?(?<![\d.,])(?!0+\.00)\d[\d,]{0,12}\.\d\d\b|^[^\w\n]*(?:pay\s+by|due(?:\s+(?:date|by|on))?|deadline|respond\s+by|expires?(?:\s+on)?)\b[\s:]{1,20}\w|"
     r"\d\.\d\d\s{1,20}\d{1,2}/\d{1,2}/\d{2}", re.IGNORECASE | re.MULTILINE)
+# "Please pay $450", "Kindly send it by Friday": asked of whoever gets it, with a sum or a day to it.
+_ASKED = re.compile(r"\b(?:please|kindly|must|(?:we|you)\s+need|por\s+favor)\b", re.IGNORECASE)
 # An offer, an event or a tip has a price and a day too.
 _AN_OFFER = re.compile(r"\b(?:webinars?|seats?|register|registration|early[\s-]bird|sale|save|offers?|discount|subscri\w+|free|sponsor\w*|conference|expo|preferences|if|when|every|once\s+a|because)\b", re.IGNORECASE)
 
@@ -62,7 +64,7 @@ def about_yours(subject: str, own: str) -> bool:
     for part in sentences(f"{_straight(subject)}\n{_straight(unwrap(own))}")[:200]:
         if len(part) > 500 or _AN_OFFER.search(part):
             continue
-        if _WENT_WRONG.search(part) or (_YOURS.search(part) and (_A_FIGURE.search(part) or _A_DAY.search(part))) or (_YOUR.search(part) and mail_words.must_be_done(part)):
+        if _WENT_WRONG.search(part) or (_ASKED.search(part) and (_A_FIGURE.search(part) or _A_DAY.search(part))) or (_YOURS.search(part) and (_A_FIGURE.search(part) or _A_DAY.search(part))) or (_YOUR.search(part) and mail_words.must_be_done(part)):
             return True
     return False
 
