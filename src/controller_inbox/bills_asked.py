@@ -71,6 +71,10 @@ _SAID = set(
 MOST = 12  # bills an answer lists
 
 
+def _away(row: dict[str, Any]) -> str:
+    return f" (put away until {row['later']})" if row.get("later") else ""
+
+
 def drawn_on(rows: list[dict[str, Any]]) -> list[str]:
     """The colleagues' emails that ``rows`` quote."""
     return [one["email_id"] for row in rows for one in (row.get("hold"), row.get("ok"), row.get("credit")) if one and one.get("email_id")]
@@ -314,7 +318,7 @@ def answer(note: str, stands: Stands, numbers: dict[str, int], *, for_model: boo
         lines.append(f"{note} {some if rows else none}")
         if stands.kind == "ok" and not rows:
             # "Checked out, OK to pay it" isn't counted as an OK with more said beside it, but it was written.
-            lines += [f"- **{row['vendor']}** · {' '.join(part for part in (row['invoice'], row['amount_label']) if part)}: {row['wrote']['line']}" for row in stands.written[:MOST]]
+            lines += [f"- **{row['vendor']}** · {' '.join(part for part in (row['invoice'], row['amount_label']) if part)}: {row['wrote']['line']}{_away(row)}" for row in stands.written[:MOST]]
         lines += [_bill_line(row, numbers) for row in rows[:MOST]]
         if len(rows) > MOST:
             lines.append(f"The first {MOST} are listed: Bills to pay, in the left menu, has them all.")
@@ -765,7 +769,7 @@ def discounts_answer(rows: list[dict[str, Any]], numbers: dict[str, int]) -> str
     for row in rows:
         name = row["invoice"] or row["pay_app"]
         amount = " and ".join(bills.totals([row]))
-        lines.append(f"- **{row['vendor']}** · {' '.join(part for part in (name, amount) if part)}: {row['discount']['line']} [{numbers[row['id']]}]")
+        lines.append(f"- **{row['vendor']}** · {' '.join(part for part in (name, amount) if part)}: {row['discount']['line']}{_away(row)} [{numbers[row['id']]}]")
     lines.append("Bills to pay, in the left menu, shows each bill's own words about its discount.")
     return "\n".join(lines)
 

@@ -8,7 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from conftest import _test_settings
-from controller_inbox import services, web
+from controller_inbox import later, services, web
 from controller_inbox.store import Store
 from test_chat_everyday import Talk
 from test_chat_owed import TODAY, _bill, _take
@@ -115,3 +115,27 @@ def test_what_is_due_at_month_end_is_all_of_it_up_to_that_day(talk, question):
 def test_a_day_asked_for_is_still_that_day_alone(talk, question, by):
     said = talk(question)
     assert "HS-7731" not in said and "due by" not in said, said
+
+
+@pytest.fixture
+def put_away(tmp_path, monkeypatch):
+    monkeypatch.setenv("CONTROLLER_INBOX_LLM", "false")
+    monkeypatch.setattr(services, "board_day", lambda *_args, **_more: TODAY)
+    settings = _test_settings(tmp_path)
+    store = Store(settings.db_path)
+    for one, name, address, days, subject, text in sorted(MAIL, key=lambda mail: -mail[3]):
+        if one in ("H1", "S1"):
+            text += "A 2% discount applies if paid by December 24, 2026.\n" if one == "H1" else ""
+            _take(store, settings, one, name, address, days, subject, text)
+    later.put_away(store, "H1", "2026-12-28", TODAY)
+    return Talk(TestClient(web.create_app(settings, store)))
+
+
+@pytest.mark.parametrize("question", ["which bills are due this month", "who do we owe the most", "how much do we owe harbor", "which discounts end soon"])
+def test_a_put_away_bill_says_so_in_every_bill_list(put_away, question):
+    said = put_away(question)
+    lines = [line for line in said.splitlines() if line.startswith("-") and "Harbor" in line]
+    assert lines and any("HS-7731" in line or "12,640" in line for line in lines), said
+    listed = [line for line in said.splitlines() if "HS-7731" in line]
+    assert all("put away until Mon Dec 28" in line for line in listed), said
+    assert not any("put away" in line for line in said.splitlines() if "Summit" in line), said
