@@ -48,6 +48,11 @@ _WAS = re.compile(r"\b(?:was|were|had\s+been)\s+due\W+(?:\w+\W+){0,3}$", re.IGNO
 # "The October 2 payment run", "the thurs slot": the day says which run it is.
 _NAMES_A_THING = re.compile(r"\b(?:the|our|your|my|their|this|a|an|that)\s+$", re.IGNORECASE)
 _THING = re.compile(r"^\s+(?!(?:at|by|or|and|so|if|to|for|because|when|please|before|after|since|noon|morning|afternoon|evening|the|end|is|because|as|but|we|i|you|he|she|they)\b)[a-z]{3,}", re.IGNORECASE)
+# "My check Friday they took out too much", "Monday it was short": what happened that day comes right behind it.
+_THEN_IT_WAS = re.compile(
+    r"^\s*,?\s*(?:(?:i|we|he|she|they|it|you|there|someone|the\s+\w+)\s+)?(?:took|was|were|had|came|got|did|didn't|did\s+not|went|showed|said|paid|left|sent|called|charged|changed|missed|forgot|ran|made|put|gave|told|dropped|billed|deducted)\b",
+    re.IGNORECASE,
+)
 # "Came in the mail on Friday", "got this Saturday": a day of the week that has been.
 _HAS_BEEN = re.compile(
     r"\b(?:last|came|got|went|was|were|sent|called|spoke|talked|met|finished|did|had|told|asked|said|dropped|saw|received|paid|did|left|since|been|submitted|approved|emailed|signed|posted|got)\b[^.?!;\n]{0,60}$", re.IGNORECASE
@@ -107,6 +112,8 @@ def days_said(own: str, *, as_of: date) -> list[Said]:
             if _NAMES_A_THING.search(before) and _THING.search(after):
                 continue
             if (match.group("weekday") or re.fullmatch(r"\d{1,2}(?:st|nd|rd|th)", match.group("date") or "", re.IGNORECASE)) and _HAS_BEEN.search(before):
+                continue
+            if match.group("weekday") and not _HARD.search(before) and _THEN_IT_WAS.search(after):
                 continue
             if re.search(r"\bnot\s+(?:until|till?)\s+$", before, re.IGNORECASE):
                 continue

@@ -22,7 +22,8 @@ from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from functools import lru_cache
 
-from controller_inbox import memo
+from controller_inbox import memo, who_owes
+from controller_inbox.clock import day_words
 from controller_inbox.extract import _ANY_DATE, _one_row_tables, extract_fields, parse_due_date, reads_day_first
 from controller_inbox.models import AttachmentRecord, DocumentType, EmailRecord, ExtractedFields
 from controller_inbox.store import invoice_key
@@ -228,9 +229,19 @@ def invoice_date(text: str, received: date, number: str = "") -> date | None:
         return [match.group(1) for line in lines[:16] if (match := _DATE_LINE.fullmatch(line))]
 
     beside = re.compile(rf"(?<![\w-]){re.escape(number)}\s*(?:/|,?\s*(?:date[d:]?|of)(?![a-z]))\s*({_ANY_DATE})", re.I) if number else None
+    # "Invoice TF-0912      12 Sept 2026": nothing else on the line, and no heading over it that calls it the due date.
+    ends = re.compile(rf"^[^\n]{{0,40}}(?<![\w-]){re.escape(number)}[ \t]*[,|\u2013-]?[ \t]*({_ANY_DATE})[ \t]*$", re.I | re.M) if number else None
+
+    def with_number() -> Iterable[str]:
+        for match in ends.finditer(text[:4000]) if ends else ():
+            above = text[: match.start()].rstrip().rpartition("\n")[2]
+            if not re.search(r"(?i)\bdue\b", f"{above}\n{match.group(0)}"):
+                yield match.group(1)
+
     for given in (
         [match.group(1) for match in _LABELLED_DATE.finditer(text)],
         [match.group(1) for match in beside.finditer(text)] if beside else [],
+        with_number(),
         plain(),
         alone(),
     ):
@@ -311,7 +322,10 @@ def _dated(invoice: Invoice, printed: list[str | None], texts: list[str], receiv
     ``texts`` that prints any."""
     for day in printed:
         try:
-            return replace(invoice, due=date.fromisoformat(day or "").isoformat())
+            due = date.fromisoformat(day or "").isoformat()
+            last = next((one for text in texts if (one := who_owes.last_day_to_pay(text, as_of=received))), "") if due < received.isoformat() else ""
+            # "Due September 15 ... must be received no later than September 30": it can still be paid by then.
+            return replace(invoice, due=last, due_note=f"It was due {day_words(due)}") if last else replace(invoice, due=due)
         except ValueError:
             continue
     for text in texts:

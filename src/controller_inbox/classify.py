@@ -1393,7 +1393,9 @@ def _settle_mail(scores: dict, subject: str, own: str, attachments: list[Classif
         if AMOUNT_RE.search(own) or AMOUNT_AFTER_RE.search(own) or re.search(r"(?<![\d/.,-])\d[\d,]*\.\d\d(?!\d)", own):
             scores[DocumentType.AP_INVOICE] = (87, [BACK_PAY], [])
         return
-    if not colleague and DocumentType.AP_INVOICE not in scores and (mail_words.charges_you(subject, own) or mail_words.says_what_to_pay(own) or mail_words.sends_a_bill(own)):
+    if not colleague and DocumentType.AP_INVOICE not in scores and (mail_words.charges_you(subject, own) or mail_words.says_what_to_pay(own) or mail_words.sends_a_bill(own) or (
+        not mail_words.sells(own) and (who_owes.owed_by_the_last_day(subject, own) or who_owes.falls_due(own))
+    )):
         scores[DocumentType.AP_INVOICE] = (78, ["It says what you owe, when and how to pay it"], [])
         scores.pop(DocumentType.NEWSLETTER, None)
     if DocumentType.NEWSLETTER in scores and mail_words.owes_by_a_day(own):
@@ -1402,6 +1404,10 @@ def _settle_mail(scores: dict, subject: str, own: str, attachments: list[Classif
         mail_words.requests(own) or mail_words.open_question(own) or mail_words.leans_on_you(subject, own)
     ):
         return only(DocumentType.INTERNAL_FYI, "It is paid or settled: nothing is owed")
+    if not attachments and scores.keys() & {*_CLOSE_PAPERS, DocumentType.AUDIT_REQUEST} and who_owes.is_over(subject, own):
+        return only(DocumentType.INTERNAL_FYI, "It is taken back or finished: nothing is left to do")
+    if not colleague and scores.keys() & _NAMES_MONEY and who_owes.wants_your_invoice(subject, own):
+        return only(DocumentType.REPLY_NEEDED, "They want an invoice from you, not one to pay")
     if (scores.keys() & _NAMES_MONEY or not (scores or attachments)) and who_owes.owed_to_you(subject, own, colleague=colleague):
         return only(DocumentType.REPLY_NEEDED, "About money owed to you, not a bill to pay")
     # A statement stays one: the invoice it lists comes by itself, and would be called a duplicate of it.
@@ -1413,7 +1419,7 @@ def _settle_mail(scores: dict, subject: str, own: str, attachments: list[Classif
                 scores.pop(kind)  # what it writes about, not what it is
     if not attachments and DocumentType.AP_INVOICE in scores and scores[DocumentType.AP_INVOICE][1][0].startswith("keyword:net") and re.search(r"\b(?:limit|account\s+is\s+open)\b", own, re.IGNORECASE):
         scores.pop(DocumentType.AP_INVOICE)  # "net 30" alone: the terms of an account
-    if mail_words.invoice_to_come(own):
+    if mail_words.invoice_to_come(own) or (not attachments and who_owes.tells_how_invoices_come(own)):
         scores.pop(DocumentType.AP_INVOICE, None)
     if not colleague and mail_words.pitches(own) and not mail_words.requests(own):
         scores.pop(DocumentType.REPLY_NEEDED, None)  # "Do you have 15 minutes for a quick demo?"
@@ -1450,7 +1456,7 @@ def _settle_mail(scores: dict, subject: str, own: str, attachments: list[Classif
         old = scores.get(DocumentType.REPLY_NEEDED, (45, [], []))
         scores[DocumentType.REPLY_NEEDED] = (old[0], ["A quote to decide on", *old[1]], [*old[2], "quote"])
     if DocumentType.AP_INVOICE in scores or A_RECEIPT in says:
-        if A_RECEIPT in says or mail_words.paid_already(subject, own):
+        if A_RECEIPT in says or mail_words.paid_already(subject, own) or (not attachments and who_owes.ends_at_zero(own) and not mail_words.still_owed(own)):
             return only(DocumentType.NOTIFICATION, "A receipt: it is paid already")
         if not attachments and mail_words.pays_itself(own):
             return only(DocumentType.NOTIFICATION, "It pays itself")
@@ -1537,7 +1543,7 @@ def _who_acts(
         return category, []
     told = category == DocumentType.AR_INVOICE or mail_words.tells_only(subject, own)
     if category == DocumentType.REMITTANCE_ADVICE:
-        told = mail_words.not_here_yet(subject, own) or (not has_files and (machine and not re.search(r"\binvoice\b|\bremittance\b", f"{subject}\n{own}", re.IGNORECASE)))
+        told = mail_words.not_here_yet(subject, own) or who_owes.arrives_later(own, as_of=as_of) or (not has_files and (machine and not re.search(r"\binvoice\b|\bremittance\b", f"{subject}\n{own}", re.IGNORECASE)))
     if has_files and category in {DocumentType.TAX_DOCUMENT, DocumentType.AUDIT_REQUEST, DocumentType.PAYROLL}:
         told = False  # the notice, the list or the register itself came with it
     return category, ["for_information"] if told else []
@@ -1754,7 +1760,7 @@ def classify_email(
             kind = DocumentType.REPLY_NEEDED if kind in _SAY_NOTHING_OF_IT else kind
         elif (
             kind in _SAY_NOTHING_OF_IT and not (colleague or invitation or mail_words.BULK_ADDRESS.search(sender) or AUTO_REPLY_RE.search(subject)) and len(own.split()) >= 7
-            and not (who_owes.settled(subject, own) or mail_words.sells(own) or mail_words.pitches(own) or mail_words.to_everybody(own) or mail_words.says_nothing_is_wanted(subject, own))
+            and not (who_owes.settled(subject, own) or who_owes.is_over(subject, own) or who_owes.tells_how_invoices_come(own) or mail_words.sells(own) or mail_words.pitches(own) or mail_words.to_everybody(own) or mail_words.says_nothing_is_wanted(subject, own))
             and (len(own.split()) >= 25 or not mail_words.is_news(subject, own) or any(one.weight == 3 for one in days_said(own, as_of=as_of)))
         ):
             told = ["asks_you"]  # someone outside writes to the reader and it doesn't sound like news: better read than missed

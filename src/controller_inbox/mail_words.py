@@ -279,13 +279,23 @@ _WANTS_WORD = re.compile(
 )
 
 
+# "Lovely evening, please pass that on to the kitchen": thanks to hand on, and no work.
+_HANDS_ON_THANKS = re.compile(r"\bpass\s+(?:that|this|it|(?:on\s+)?(?:my|our)\s+\w+)\s+(?:on|along)\b|\b(?:tell|give|send|let)\s+(?:him|her|them|(?:my|our)\s+\w+|the\s+\w+|[A-Z][a-z]+)\b", re.IGNORECASE)
+_PRAISE = re.compile(r"\b(?:lovely|wonderful|great|amazing|fantastic|delicious|excellent|brilliant|thank(?:s|\s+you)|compliments?|congratulations|enjoyed|loved|regards|best\s+wishes)\b", re.IGNORECASE)
+_NO_COMPLIMENT = re.compile(r"\d|\b(?:invoices?|bills?|checks?|payments?|pay|copy|file|attached|need\w*|wrong|by\s+\w+day|before|and\s+(?:send|ask|get|let|check|confirm))\b", re.IGNORECASE)
+
+
+def _is_a_compliment(text: str) -> bool:
+    return bool(_HANDS_ON_THANKS.search(text) and _PRAISE.search(text)) and not _NO_COMPLIMENT.search(text)
+
+
 def asks_for_something(sentence: str) -> bool:
     """Whether a sentence asks the reader to do a piece of work: "please book the entry", "go ahead and post it", "I need
     the lease schedule". Not a courtesy ("please find attached", "if you have any questions, please call")."""
     text = _straight(sentence)
     if _IF_YOU_COULD.search(text) and not _ASKS.search(text):
         return True
-    if _ONLY_IF.search(text) or _ASKS.search(text):
+    if _ONLY_IF.search(text) or _ASKS.search(text) or _is_a_compliment(text):
         return False
     if _WANTS_WORD.search(text):
         return True
@@ -471,7 +481,7 @@ _MONEY = r"(?:[A-Z]{0,3}\s?[$€£]\s?|(?:USD|EUR|GBP|CAD)\s?)?"
 _NOT_ZERO = r"(?!0+(?:[.,]0+)?(?![\d.,]*[1-9]))\d[\d.,]*"
 _CARD = r"(?:(?:credit|debit|company|corporate|business|payment)\s+)?(?:card|visa|master\s?card|amex|american\s+express|discover)\b"
 _CHARGED = re.compile(
-    r"\b(?:charged|billed|debited)\b" + _REST + r"{0,40}?\bto\s+(?:your|the|a)\s+(?:[\w.*-]+\s+){0,3}?" + _CARD + r"|"
+    r"\b(?:charged|billed|debited)\b" + _REST + r"{0,40}?\bto\s+(?:(?:your|the|a)\s+)?(?:[\w.*-]+\s+){0,3}?" + _CARD + r"|"
     r"\b(?:charged|debited)\s+(?:your|the)\s+(?:[\w.*-]+\s+){0,2}?" + _CARD + r"|"
     r"\byour\s+(?:[\w.*-]+\s+){0,2}?" + _CARD + _REST + r"{0,40}?\b(?:was|were|has\s+been|will\s+be)\s+(?:successfully\s+|automatically\s+)?(?:charged|billed|debited)\b",
     re.IGNORECASE,
@@ -484,6 +494,8 @@ _PAID_ALREADY = re.compile(
     re.IGNORECASE,
 )
 _RECEIPT = re.compile(r"\breceipt\s+(?:from|for|number|no\b|#)|\b(?:your|payment|sales|order|purchase|e-?)[\s-]?receipt\b", re.IGNORECASE)
+# "Rental Invoice 4409 - PAID", "Invoice 9012 [PAID]": stamped on its title.
+_STAMPED_PAID = re.compile(r"(?:[\u2013\u2014:(\[]|\s-)\s*paid\s*[\])!.]*\s*$|^\W*paid\s*[:\u2013\u2014-]", re.IGNORECASE)
 _NOT_A_BILL = re.compile(r"\bthis\s+is\s+not\s+(?:a|an)\s+(?:bill|invoice)\b|\bnot\s+a\s+bill\b|\bdo\s+not\s+(?:send\s+)?pay(?:ment)?\b[^.\n]{0,20}\bthis\s+(?:receipt|statement|notice)\b", re.IGNORECASE)
 _ZERO_DUE = re.compile(
     r"\b(?:amount|balance|total)\s+(?:now\s+|still\s+)?(?:due|owing|outstanding|payable|remaining)\b[\s:|]*" + _MONEY + r"\s*0+(?:[.,]0+)?(?![\d.,]*\d)|"
@@ -523,6 +535,7 @@ def paid_already(head: str, text: str) -> bool:
     if still_owed(text) or (_NET_TERMS.search(text) and not _ZERO_DUE.search(text)):
         return False
     titled = any(_RECEIPT.search(line) and not _ANOTHER_PAYMENT.search(line) and not re.search(r"\battached|\bwill\b", line, re.IGNORECASE) for line in (head or "").splitlines())
+    titled = titled or any(_STAMPED_PAID.search(line) for line in (head or "").splitlines())
     return titled or _says(_CHARGED, text) or _says(_PAID_ALREADY, text)
 
 
@@ -862,7 +875,7 @@ def tax_return_due(subject: str, own: str) -> bool:
 
 
 _WANTS_W9 = re.compile(
-    r"\b(?:send|provide|return|submit|complete|e-?mail|forward|upload|attach|need|require|request\w*|fill\s+(?:out|in)|have|get|missing|update)\b" + _REST + r"{0,80}?\bw-?9s?\b|"
+    r"\b(?:send|provide|return|submit|complete|e-?mail|forward|upload|attach|needs?|requires?|request\w*|fill\s+(?:out|in)|have|get|missing|update)\b" + _REST + r"{0,80}?\bw-?9s?\b|"
     r"\bw-?9s?\b" + _REST + r"{0,30}?\b(?:needed|required|requested?|missing|on\s+file|expired)\b",
     re.IGNORECASE,
 )
@@ -946,6 +959,8 @@ def only_says_review(sentence: str) -> bool:
 _MACHINE_NAME = re.compile(
     r"no\W?reply|do\W?not\W?reply|notif(?:y|ication)|\balerts?\b|auto[\W_]?confirm|mailer|\bmessages\b|e[\W_]?statements?\b|\btracking|\breminders?\b|\breceipts?\b|\be[\W_]?bill", re.IGNORECASE
 )
+# The whole name before the "@": "status@", "payouts@" send notices; "billing@" and "support@" are read by people.
+_NOTICES_ONLY = re.compile(r"(?:status|payouts?|updates?|system|maintenance)", re.IGNORECASE)
 _MACHINE_HOSTS = frozenset(
     "e em eml email emails ecrm ecrmemail mailer info inform news notify notification notifications notice notices alerts ealerts "
     "reply welcome order orders marketing mktg service billing-mail t go".split()
@@ -956,7 +971,7 @@ def from_a_machine(sender: str) -> bool:
     """Whether an address is one that only sends notices: no one reads an answer to it."""
     name, _at, host = (sender or "").strip().strip("<>").rpartition("@")
     labels = host.split(".")
-    return bool(_MACHINE_NAME.search(name)) or (len(labels) > 2 and labels[0].lower() in _MACHINE_HOSTS)
+    return bool(_MACHINE_NAME.search(name) or _NOTICES_ONLY.fullmatch(name.rpartition("<")[2])) or (len(labels) > 2 and labels[0].lower() in _MACHINE_HOSTS)
 
 
 _NOTHING_WANTED = re.compile(
@@ -1050,6 +1065,26 @@ _IS_LOST = re.compile(
 )
 
 
+# "Open enrollment closes on October 2. ... your enrollment is: NOT STARTED": what lapses because the reader did nothing yet.
+_WINDOW_CLOSES = re.compile(
+    r"\b(?:enrol+ment|election|certification|registration|submission|application|renewal|response|comment|appeal)s?\b(?:\s+(?:window|period|portal))?" + _REST + r"{0,60}?\b(?:closes?|ends?|is\s+open\s+(?:until|through))\s+(?:on\s+)?" + _DAY_SAID,
+    re.IGNORECASE,
+)
+_YOU_HAVE_NOT = re.compile(
+    r"\byou\s+(?:have\s+not|haven't|did\s+not|didn't|still\s+(?:need|have))\b|\byour\b" + _REST + r"{0,60}?\b(?:is|are|shows?)\b\W*(?:not\s+(?:started|complete\w*|submitted|received|signed)|incomplete|missing|pending)\b|"
+    r"\bif\s+you\s+(?:do\s+nothing|take\s+no\s+action|don't\s+act)\b",
+    re.IGNORECASE,
+)
+
+
+def _window_closing(subject: str, own: str) -> str:
+    """The sentence that says when a window closes on something the reader has not done, or ""."""
+    parts = [part for part in sentences(f"{_straight(subject)}\n{_straight(unwrap(own))}") if len(part) <= 400]
+    if not any(_YOU_HAVE_NOT.search(part) for part in parts):
+        return ""
+    return next((part for part in parts if _WINDOW_CLOSES.search(part) and not _ASKS.search(part) and not _ONLY_IF.search(part)), "")
+
+
 def duty(subject: str, own: str) -> str:
     """The first sentence that says something waits for the reader, or "": a return is due December 20, payroll must be run
     by 4pm, the card couldn't be charged. For notices, which ask without saying "please"; not for an advert's "ends soon",
@@ -1061,6 +1096,8 @@ def duty(subject: str, own: str) -> str:
     for part in sentences(f"{_straight(subject)}\n{_straight(unwrap(own))}"):
         if len(part) <= 400 and (_MUST_DO.search(part) or _DUE_THEN.search(part)) and not _NO_DUTY.search(part) and not _ONLY_IF.search(part) and not _ASKS.search(part):
             return part
+    if closing := _window_closing(subject, own):
+        return closing
     if _IS_LOST.search(_straight(own)):
         for part in sentences(_straight(unwrap(own))):
             if len(part) <= 400 and _DO_IT.search(part) and not _NO_DUTY.search(part) and not _ONLY_IF.search(part) and not re.search(r"\bquestions?\b", part, re.IGNORECASE):
@@ -1132,7 +1169,11 @@ def pays_you(subject: str, own: str) -> bool:
     parts = [part for part in sentences(f"{_straight(subject)}\n{text}") if not re.search(r"\b(?:if|unless|once|until|when)\b|\?", part, re.IGNORECASE)]
     if any(_PAYS_YOU.search(part) for part in parts):
         return True
-    return any(_YOUR_MONEY.search(part) for part in parts) and bool(_COMES_TO_YOU.search(text))
+    if any(_YOUR_MONEY.search(part) for part in parts) and _COMES_TO_YOU.search(text):
+        return True
+    from controller_inbox.who_owes import sends_you_money
+
+    return sends_you_money(subject, own)
 
 
 def not_here_yet(subject: str, own: str) -> bool:

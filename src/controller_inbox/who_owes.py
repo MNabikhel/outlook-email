@@ -5,14 +5,15 @@ what they were billed, or when a statement ends at 0.00."""
 from __future__ import annotations
 
 import re
+from datetime import date
 
-from controller_inbox.mail_words import _straight, sentences, unwrap
+from controller_inbox.mail_words import _A_DAY, _DAY_SAID, _straight, asks_approval, leans_on_you, open_question, requests, sentences, states_a_bill, unwrap
 
 _REST = r"(?:[^.?!\n]|\.(?=\d))"
 _PAY = r"(?:payments?|check|cheque|ach|wire|eft|transfer|deposit|remittance)"
 _BILL = r"(?:invoices?|inv\b\.?|bill|account|balance|it|they|these|those|both|that|this|everything|all)"
 _IF = re.compile(r"\b(?:if|once|until|unless|when|whether|as\s+soon\s+as|should\s+you|please\s+(?:pay|remit))\b|\?", re.IGNORECASE)
-_NOT_YET = re.compile(r"\b(?:not|haven't|hasn't|isn't|wasn't|didn't|don't|never\s+(?!mind)|yet|still|unable|can't|cannot|couldn't|partial\w*|prior|previous|last\s+(?:month|invoice)|deposit\s+was)\b", re.IGNORECASE)
+_NOT_YET = re.compile(r"\b(?:not|haven't|hasn't|isn't|wasn't|didn't|don't|never\s+(?!mind)|yet|still|unable|can't|cannot|couldn't|must|(?:has|have|needs?)\s+to|partial\w*|prior|previous|last\s+(?:month|invoice)|deposit\s+was)\b", re.IGNORECASE)
 _NOTHING_OWED = re.compile(
     r"\bnothing\b" + _REST + r"{0,25}?\b(?:past\s+due|due|owed|owing|outstanding|open)\b|\bno\s+(?:balance|payment|amount|money)\s+(?:is\s+)?(?:now\s+)?(?:due|owed|owing|needed|required|outstanding|necessary)\b|"
     r"\b(?:account|balance|invoice|statement|it)\s+(?:(?:is|shows?|now|stands|sits|comes?|has|a|currently|at|to|up|you|are|all)\s+){1,5}(?:current|zero|\$?0\.00|paid\s+up|clear|square|caught\s+up)\b|"
@@ -107,6 +108,168 @@ _LATE = re.compile(r"\b(?:past\s+due|overdue|unpaid|days\s+(?:late|past)|(?:stil
 def demands_a_late_bill(subject: str, own: str) -> bool:
     """Whether a vendor writes that a bill it names, with its sum, is late: "Invoice 7719 is 24 days past due, please remit
     $386.00". When no other email brings that invoice, this one is all there is of it."""
+    # A reply's subject is that of the thread: "RE: Past due invoice" over "the check went out" is our own reminder.
+    subject = "" if re.match(r"\s*re\s*:", subject or "", re.IGNORECASE) and sends_you_money("", own) else subject
     text = f"{_straight(subject)}\n{_straight(unwrap(own))}"
     late = any(_LATE.search(part) and not re.search(r"\b(?:nothing|no|not|none|if)\b", part[:200], re.IGNORECASE) for part in sentences(text)[:60])
     return late and bool(_NAMED.search(text) and _SUM.search(text)) and not owed_to_you(subject, own) and not settled(subject, own)
+
+
+# Money that comes to the reader -----------------------------------------------------------------------------------------------
+
+_PAYMENT = r"(?:payment|check|cheque|ach|wire|eft|transfer|remittance|payout)"
+_WENT_OUT = r"(?:mailed|sent|issued|released|initiated|transmitted|remitted|disbursed|wired|overnighted|in\s+the\s+mail|on\s+(?:its|the)\s+way|out\b(?!\s+of))"
+_IT_WENT_OUT = re.compile(
+    r"\b" + _PAYMENT + r"\b(?:\s+(?:no\.?\s*|number\s+|#\s*)?[a-z]{0,3}\d[\w-]{0,15})?" + _REST + r"{0,40}?\b(?:went|was|were|is|has\s+been|have\s+been|got)\s+(?:(?:just|now|already|finally)\s+)?" + _WENT_OUT + r"|"
+    r"\bpayout\s+(?:sent|issued|on\s+(?:its|the)\s+way)\b",
+    re.IGNORECASE,
+)
+# "Paid this morning, should be with you tomorrow."
+_I_PAID = re.compile(r"(?:^\W*(?:[a-z]+,\s*)?(?:all\s+|just\s+)?|\b(?:i|we)(?:'ve|\s+have)?\s+(?:just\s+)?)paid\b", re.IGNORECASE)
+_WILL_ARRIVE = re.compile(r"\b(?:should|will|'ll)\s+(?:be\s+with|reach|arrive|land|hit|see\s+(?:it|the)|have\s+(?:it|the)|get\s+(?:it|the))\b", re.IGNORECASE)
+_ITS_ADVICE = re.compile(r"\b(?:payment|remittance|eft|ach)\s+(?:remittance\s+)?advice\b", re.IGNORECASE)
+_NOT_SENT = re.compile(r"\b(?:no|not|never|if|unless|once|until|when|whether|wrong|returned|bounced|came\s+back|haven't|hasn't|wasn't|you\s+(?:said|told|wrote|mentioned)|partial|your\s+(?:check|cheque|payment|ach|wire)|from\s+your|(?:to|with)\s+our)\b|n't\b|\?", re.IGNORECASE)
+
+
+def sends_you_money(subject: str, own: str) -> bool:
+    """Whether the sender's payment to the reader is on its way or made: "a payment has been issued to ...", "check 7731 was
+    mailed on Monday", "paid this morning, should be with you tomorrow". Not a vendor's who still waits for one."""
+    parts = _parts(subject if not re.match(r"\s*re\s*:", subject or "", re.IGNORECASE) else "", own)
+    if any(_DEMANDS.search(part) or _LATE.search(part) for part in parts):
+        return False
+    said = [part for part in parts if not _NOT_SENT.search(part)]
+    if any(_IT_WENT_OUT.search(part) for part in said) or any(_I_PAID.search(part) and _WILL_ARRIVE.search(part) for part in said):
+        return True
+    return bool(parts and _ITS_ADVICE.search(subject or "") and _SUM.search(own) and not re.search(r"\bplease\b|\?", own, re.IGNORECASE))
+
+
+_ARRIVES = re.compile(r"\b(?:settlement|value|deposit|effective|expected|arrival|payment|pay)\s+date\b[\s:|]*(?P<day>[^\n]{6,20})", re.IGNORECASE)
+
+
+def arrives_later(own: str, *, as_of: date) -> bool:
+    """Whether an announced payment is still to come, by the day it settles on or in words ("should be with you by Friday"):
+    there is no cash to apply before it."""
+    if sends_you_money("", own) and any(_WILL_ARRIVE.search(part) and not _NOT_SENT.search(part) for part in _parts("", own)):
+        return True
+    return any(day > as_of.isoformat() for match in _ARRIVES.finditer((own or "")[:60_000]) if (day := _day_in(match.group("day"), as_of)))
+
+
+def _day_in(words: str, as_of: date) -> str:
+    from controller_inbox.extract import parse_due_date
+
+    match = _A_DAY.search(words)
+    return (parse_due_date(match.group(0), as_of=as_of) or "") if match else ""
+
+
+# An invoice they want from the reader ------------------------------------------------------------------------------------------
+
+_AN_INVOICE = r"(?:an|one|your)\s+(?:[\w-]+\s+){0,2}?invoice\b(?!\s+(?:number|copy|no\b|date))"
+_WANTS_INVOICE = re.compile(
+    r"\b(?:needs?|requires?|wants?|must\s+have|has\s+to\s+have|have\s+to\s+have|asks?\s+for|is\s+asking\s+for)\s+(?:to\s+(?:have|see|get)\s+)?" + _AN_INVOICE + r"|"
+    r"\b(?:(?:can|could|would|will)\s+you|please|kindly)\s+(?:(?:please|also|just)\s+)?(?:send|e-?mail|issue|write|make|get|give|prepare|raise|create|provide)\b" + _REST + r"{0,30}?\b" + _AN_INVOICE + r"|"
+    r"\b(?:(?:can|could|would|will)\s+you|please|kindly)\s+(?:(?:please|also|just)\s+)?(?:invoice|bill)\s+(?:us|me|our)\b|"
+    r"\b(?:once|when|as\s+soon\s+as)\s+(?:we|i)\s+(?:have|get|receive)\s+" + _AN_INVOICE,
+    re.IGNORECASE,
+)
+_YOU_WANT_IT = re.compile(r"\byou(?:'ll|'d|\s+will|\s+would|\s+may|\s+do)?\s+(?:also\s+)?(?:need|want|require|like|wish|have)\b|\bif\s+(?!you\s+(?:can|could|would)\b)", re.IGNORECASE)
+
+
+# "Please send them by Monday": the papers, where "please send a check" is a bill.
+_SEND_PAPERS = re.compile(r"\b(?:please|kindly)\s+(?:send|mail|submit)\s+(?:(?:me|us)\s+)?(?:them|both|it|those|these|(?:an?|your|the)\s+(?:[\w-]+\s+){0,2}?(?:invoice|w-?9))\b", re.IGNORECASE)
+
+
+def wants_your_invoice(subject: str, own: str) -> bool:
+    """Whether the other side can only pay once the reader bills them: "our treasurer needs an invoice before he can cut the
+    deposit", "could you invoice us for the training?". Not a vendor who brings a bill of their own."""
+    text = f"{_straight(subject)}\n{_straight(unwrap(own))}"
+    if states_a_bill(text) or _THEIR_BILL.search(text) or any(_DEMANDS.search(_SEND_PAPERS.sub(" ", part)) for part in _parts(subject, own)):
+        return False
+    return any(_WANTS_INVOICE.search(part) and not _YOU_WANT_IT.search(part) for part in _parts(subject, own))
+
+
+# What is owed, and the last day for it -------------------------------------------------------------------------------------------
+
+_PAY_BY = re.compile(
+    r"\b(?:payments?|contributions?|premiums?|balance|amount|funds|remittance|dues|it|this|they|these)\b" + _REST + r"{0,40}?\b(?:must|should|has\s+to|have\s+to|needs?\s+to)\s+(?:be\s+)?"
+    r"(?:received|paid|made|postmarked|reach|arrive|clear)\b" + _REST + r"{0,40}?\b(?:by|before|no\s+later\s+than|not\s+later\s+than|on\s+or\s+before)\s+(?P<day>(?:the\s+)?(?:on\s+)?" + _DAY_SAID + r"[^.\n]{0,12})",
+    re.IGNORECASE,
+)
+_OWED_THINGS = re.compile(r"\b(?:contributions?|premiums?|assessments?|dues|fees?|balance|tax(?:es)?|instal+ments?|rent|payments?|charges)\b", re.IGNORECASE)
+
+
+def owed_by_the_last_day(subject: str, own: str) -> bool:
+    """Whether someone names a sum that is owed and the last day to pay it: "has not received the contributions of $27,416.88
+    ... payment must be received no later than December 30"."""
+    parts = _parts(subject, own)
+    last = any(_PAY_BY.search(part) and not re.search(r"\b(?:if|unless)\b", part[: _PAY_BY.search(part).start()], re.IGNORECASE) for part in parts)
+    return last and any(_SUM.search(part) and _OWED_THINGS.search(part) for part in parts) and not sends_you_money(subject, own)
+
+
+def last_day_to_pay(own: str, *, as_of: date) -> str:
+    """The day after which a late bill costs more, when it names one that is still to come; else ""."""
+    from controller_inbox.mail_words import duty_day
+
+    days = {day for part in _parts("", own) if (match := _PAY_BY.search(part)) and (day := duty_day(f"by {match.group('day')}", as_of=as_of))}
+    return days.pop() if len(days) == 1 else ""
+
+
+_FALLS_DUE = re.compile(
+    r"\b(?:rent|cam|dues|premium|instal+ment|assessment|tuition|(?:lease|loan)\s+payment|contributions?)\b" + _REST + r"{0,40}?\b(?:(?:is|are)\s+(?:now\s+)?due|(?:falls?|comes?)\s+due)\s+(?:on\s+|by\s+)?(?:the\s+)?" + _DAY_SAID,
+    re.IGNORECASE,
+)
+_PAYER_WRITES = re.compile(r"\b(?:my|our)\s+(?:\w+\s+)?(?:rent|dues|premium)\b|\b(?:we|i)(?:'ll|\s+will|'re|\s+are|\s+can|\s+plan)\b" + _REST + r"{0,30}?\bpay\b", re.IGNORECASE)
+
+
+def falls_due(own: str) -> bool:
+    """Whether someone says that a rent or the like falls due, on which day and how much: "October rent is due on the 1st as
+    usual, $11,850.00". Not the one who has to pay it."""
+    parts = _parts("", own)
+    if any(_PAYER_WRITES.search(part) for part in parts):
+        return False
+    return any(_FALLS_DUE.search(part) and not part.rstrip().endswith("?") and not re.search(r"\bif\b", part, re.IGNORECASE) and any(_SUM.search(one) for one in parts[n : n + 2]) for n, part in enumerate(parts))
+
+
+# News about invoices -------------------------------------------------------------------------------------------------------------
+
+_HOW_THEY_COME = re.compile(
+    r"\binvoices?\b" + _REST + r"{0,60}?\b(?:electronic(?:ally)?|online|by\s+e-?mail|via\s+e-?mail|paperless|digital(?:ly)?|portal)\b|\b(?:electronic|online|paperless|digital|e-?)\s*(?:invoices|invoicing|billing)\b", re.IGNORECASE
+)
+_FROM_THEN = re.compile(r"\b(?:will|'ll|going|starting|beginning|from|moving|moved|switch\w*|instead|rather\s+than|no\s+longer|now)\b", re.IGNORECASE)
+_NUMBERS_ONE = re.compile(r"\binv(?:oice)?\b\.?\s*(?:no\.?\s*|number\s*|#\s*)?[a-z]{0,4}-?\d", re.IGNORECASE)
+
+
+def tells_how_invoices_come(own: str) -> bool:
+    """Whether a letter only says how invoices will come from now on ("electronically instead of by post") and brings none:
+    no number, no sum, nothing attached."""
+    from controller_inbox.extract import ATTACHMENT_MENTION_RE
+
+    text = _straight(unwrap(own))
+    if _SUM.search(text) or _NUMBERS_ONE.search(text) or ATTACHMENT_MENTION_RE.search(text):
+        return False
+    return any(_HOW_THEY_COME.search(part) and _FROM_THEN.search(part) for part in _parts("", own))
+
+
+# Taken back, or finished -----------------------------------------------------------------------------------------------------------
+
+_FINISHED = re.compile(
+    r"\b(?:we|i)(?:'re|'m|\s+are|\s+am)\s+(?:all\s+|now\s+)?(?:finished|done|through|complete)\s+(?:with|on|for)\b|\b(?:the|our|my)\s+last\s+(?:open\s+|outstanding\s+|remaining\s+)?(?:item|question|thing|one|piece)\b|"
+    r"\b(?:we|i)(?:'ve|\s+now)?\s+have\s+everything\b(?:\s+(?:we|i)\s+need(?:ed)?\b)?|\bnothing\s+(?:else|further|more)\s+(?:is\s+)?(?:open|needed|outstanding)\b|\bno\s+(?:change|changes|adjustment|entry|correction)s?\s+(?:is\s+|are\s+)?(?:needed|required|necessary)\b",
+    re.IGNORECASE,
+)
+_NOT_FINISHED = re.compile(r"\b(?:not|once|when|until|unless|if|before|after(?!\s+all\b)|almost|nearly|except|but|still|needs?|missing)\b|n't\b", re.IGNORECASE)
+_TELLS_TO = re.compile(r"^\W*(?:(?:just|instead|then|and|please|so|now)\s+)*(?:book|post|pay|void|reverse|send|accrue|correct|fix|record|enter|reclass\w*|update|check|use|move|change|cancel|hold|call|ask|file|adjust|finish|review|approve)\b", re.IGNORECASE)
+
+
+# "The report should go to Marcus next week": what comes of it, and nothing for the reader to do.
+_COMES_OF_IT = re.compile(r"\bshould\s+(?:go|be|come|arrive|land|reach|follow)\b", re.IGNORECASE)
+
+
+def is_over(subject: str, own: str) -> bool:
+    """Whether what the email is about is taken back ("never mind, I found it") or finished ("that was the last open item"),
+    and nothing in it is left for the reader."""
+    parts = _parts("", own)
+    if not any((_TAKEN_BACK.search(part) or _FINISHED.search(part)) and not _NOT_FINISHED.search(_FINISHED.sub(" ", _TAKEN_BACK.sub(" ", part))) for part in parts):
+        return False
+    if any(_TELLS_TO.search(piece) for part in parts for piece in re.split(r"[,;:]\s+", part)):
+        return False
+    return not (requests(own) or open_question(own) or asks_approval(own)) and not ((lean := leans_on_you(subject, own)) and (not _COMES_OF_IT.search(lean) or re.search(r"\byou\b", lean, re.IGNORECASE)))

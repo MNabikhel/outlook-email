@@ -7,7 +7,7 @@ from datetime import date, datetime, timedelta, timezone, tzinfo
 from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
-from controller_inbox import for_whom, mail_asks, mail_words, payapp
+from controller_inbox import for_whom, mail_asks, mail_words, payapp, who_owes
 from controller_inbox.classify import POSITIVE_PAY_RE, own_words
 from controller_inbox.clock import aware_utc, day_words, parse_stamp
 from controller_inbox.extract import asked_by
@@ -40,6 +40,8 @@ ACTION_RE = re.compile(
 )
 
 # What says no more than that something waits for you.
+# "Also send me your certificate of insurance", beside the rent: the rent's day is not its day.
+_A_PAPER_OF_OURS = re.compile(r"\b(?:certificates?|coi|insurance|w-?9|licen[cs]e|permit)\b", re.IGNORECASE)
 _FOR_YOUR = re.compile(r"\bfor\s+your\s+(?:approval|review)\b|\baction\s+required\b", re.IGNORECASE)
 
 # A sentence about moving the money, which on an email with changed bank details waits for the phone call.
@@ -308,6 +310,8 @@ def extract_actions(
     quote = category == DocumentType.REPLY_NEEDED and ("quote" in flags or mail_words.brings_a_quote(subject, own))
     renewal = category == DocumentType.CONTRACT and mail_words.renews_itself(subject, own)
     w9 = category == DocumentType.REPLY_NEEDED and mail_words.wants_a_w9(subject, own)
+    # They can only pay once the reader bills them.
+    billing = category == DocumentType.REPLY_NEEDED and not quote and who_owes.wants_your_invoice(subject, own)
     chaser = mail_words.asks_when_paid(subject, own) and not mail_words.gives_the_invoice(own) and (
         category == DocumentType.REPLY_NEEDED or (category == DocumentType.AP_INVOICE and entered_elsewhere)
     )
@@ -486,7 +490,7 @@ def extract_actions(
                     continue  # entering the invoice is the first step of paying it
             if mail_words.only_says_review(sentence) and (quote or category == DocumentType.NOTIFICATION or any(item.source == "invoice" for item in items)):
                 continue  # the task to enter the invoice, or to decide on the quote, says as much
-            if (w9 and mail_words.sends_the_w9(sentence)) or (renewal and mail_words.says_no_in_time(sentence)):
+            if ((w9 or billing) and mail_words.sends_the_w9(sentence)) or (renewal and mail_words.says_no_in_time(sentence)):
                 continue
             if (category in (DocumentType.REPLY_NEEDED, DocumentType.APPROVAL_REQUEST) and mail_words.only_wants_an_answer(sentence)) or (
                 sentence in asked and open_kind and mail_words.waits_on_a_word(sentence)
@@ -508,11 +512,17 @@ def extract_actions(
                 _title_from_sentence(f"{mail_words.without_lead(subject)}: {sentence}" if mail_words.says_nothing_alone(sentence) and subject and sentence not in subject else sentence),
                 sentence.strip(),
                 # Another sentence's day is that sentence's.
-                sent_due or (due if due not in days else None) or asked_day,
+                sent_due or (None if _A_PAPER_OF_OURS.search(sentence) and any(item.source == "invoice" for item in items) else (due if due not in days else None) or asked_day),
                 importance if importance != Importance.LOW else Importance.MEDIUM,
                 "body",
             )
 
+        papers_by = next((day for part in found if mail_words.sends_the_w9(part) and (day := day_asked(part))), None) or next(iter(sorted(days)), None) or asked_day if billing else None
+        if papers_by:
+            # The day they ask for the papers by, not the day they rent the hall.
+            items = [replace(item, due_date=papers_by) if item.source == "w9" else item for item in items]
+        if billing and not any(item.source == "body" and re.search(r"\binvoice\b", item.title, re.IGNORECASE) for item in items):
+            add(f"Send an invoice to {who}", "They need an invoice from you before they can pay you.", papers_by, _due_priority(papers_by, as_of, importance), "body")
         _subject_once(items, _sentences(f"{subject}."), own)
         if any(item.source == "body" for item in items) and (general := next((item for item in items if item.source in _SAID_BETTER), None)):
             items.remove(general)

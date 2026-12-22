@@ -365,7 +365,9 @@ VENDOR_RE = re.compile(
     r"\b(?:from|vendor|supplier|bill\s+from|sold\s+by|remit\s+to)\s*[:\-]\s*([A-Z][A-Za-z0-9&.,' \-]{2,60})",
 )
 ATTACHMENT_MENTION_RE = re.compile(
-    r"\b(attached|attachment|enclosed|please\s+see\s+attached|see\s+the\s+attached)\b",
+    # Not what is kept elsewhere: "the finished document is attached to your account", "to the envelope", "to the transaction".
+    r"\b(attached(?!\s+(?:to|on|in)\s+(?:your|the|its)\s+(?:[\w-]+\s+){0,2}?(?:account|profile|envelope|transaction|portal|case|ticket|record)\b)|attachment|enclosed|"
+    r"please\s+see\s+attached|see\s+the\s+attached)\b",
     re.IGNORECASE,
 )
 
