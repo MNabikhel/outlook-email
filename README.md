@@ -107,7 +107,7 @@ Originals move to `inbox/processed/`. Unpacked copies are written to `inbox/extr
 
 Mail is identified by its `Message-ID`, so the same email saved twice — or once as `.msg` and once as `.eml` — is one record. A message the model already read, or that you corrected, is never reset by dropping it again.
 
-Supported attachments: PDF, Excel (`.xlsx`, `.xlsm`, `.xls`), Word (`.docx`), PowerPoint (`.pptx`), CSV, TSV, TXT, RTF, HTML, and ZIP. Scanned PDF pages and pictures are read with OCR on the laptop: the launchers install the RapidOCR add-on (`pip install -e ".[ocr]"`, Python 3.12 or older), and Tesseract is used instead if that's what is installed. A scanned page says so in the text, so figures from it can be checked against the file. **Setup** shows which OCR is in use.
+Supported attachments: PDF, Excel (`.xlsx`, `.xlsm`, `.xls`), Word (`.docx`), PowerPoint (`.pptx`), CSV, TSV, TXT, RTF, HTML, and ZIP. Scanned PDF pages and pictures are read with OCR on the laptop: the launchers install the RapidOCR add-on (`pip install -e ".[ocr]"`, Python 3.12 or older), and Tesseract is used instead if that's what is installed. A page fed sideways or saved in strips is read as a viewer shows it, and one with only a line typed on it ("Scanned with CamScanner", a fax's header) is read as the scan it is. A scanned page says so in the text, so figures from it can be checked against the file. **Setup** shows which OCR is in use.
 
 ## Scripts extract. The local model decides.
 

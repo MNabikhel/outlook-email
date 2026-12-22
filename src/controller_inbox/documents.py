@@ -168,6 +168,8 @@ def _cut_sheet(sheet: str, room: int) -> str:
 def pdf_text(data: bytes) -> str:
     from pypdf import PdfReader
 
+    from controller_inbox import vision  # here: it imports this module
+
     failure: Exception | None = None
     try:
         reader = PdfReader(io.BytesIO(data))
@@ -207,6 +209,7 @@ def pdf_text(data: bytes) -> str:
     tried = 0
     previous: list[pdf_layout.Table] = []
     laid_pages: dict[int, str] = {}  # the pages read from their own text, by number
+    scans: set[int] | None = None  # the pages that are scans with a few words typed on them, once asked for
     for number, (page, mined) in enumerate(pairs, start=1):
         layout = miner.layout(mined) if miner is not None and mined is not None else None
         text = ""
@@ -217,11 +220,20 @@ def pdf_text(data: bytes) -> str:
                 laid_pages[number] = text.strip()
         if not text.strip() and page is not None:
             text = _pdf_page(page)
-        if not text.strip() and page is not None and tried < MAX_OCR_PAGES and _has_images(page):
-            tried += 1
-            text = _ocr_page_images(page)
-            if text.strip() or ocr.engine_name():
-                scanned.append(number)
+        typed = text.strip()
+        if page is not None and tried < MAX_OCR_PAGES and len(typed.split()) < vision.TYPED_WORDS and _has_images(page):
+            if typed and scans is None:
+                scans = set(vision.scanned_pages(data))
+            if not typed or number in scans:
+                tried += 1
+                read = _ocr_page(data, number, page)
+                if read.strip() or (ocr.engine_name() and not typed):
+                    scanned.append(number)
+                if read.strip():
+                    # The words typed on the scan (a scanning app's name, an envelope's ID) stay, once.
+                    seen = _letters(read)
+                    text = "\n".join([read.strip(), *(line for line in typed.splitlines() if _letters(line) not in seen)])
+                    laid_pages.pop(number, None)
         if page is not None and (filled := _pdf_form_values(page)):
             # A filled form's values are its fields', not text on the page: read them too.
             text = (text.strip() + "\n\n" if text.strip() else "") + "Filled-in form fields:\n" + "\n".join(filled)
@@ -447,6 +459,55 @@ def _has_images(page) -> bool:
         return len(page.images) > 0
     except Exception:
         return False
+
+
+def _letters(text: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", text.lower())
+
+
+def _ocr_page(data: bytes, number: int, page) -> str:
+    """OCR a scanned page as a viewer shows it. A page that is one picture is read from that picture, turned upright
+    when the page is: its own pixels read better than a drawing of them. Any other (a scan saved in strips) is drawn
+    whole. Only when the page can't be drawn are its pictures read as they are stored."""
+    from controller_inbox import vision
+
+    if not ocr.engine_name():
+        return ""
+    turn = vision.picture_turn(data, number) if vision.can_render() else 0
+    if turn != 0 and _pictures_fit(page):
+        try:
+            text = ocr.image_text(vision.render(data, "scan.pdf", number, reader=vision.OCR_VIEW) if turn is None else _turned(page.images[0].data, turn))
+        except Exception:
+            text = ""
+        if text.strip():
+            return text
+    return _ocr_page_images(page)
+
+
+def _turned(picture: bytes, turn: int) -> bytes:
+    """The picture turned ``turn`` degrees counter-clockwise (90, 180 or 270)."""
+    from PIL import Image
+
+    with Image.open(io.BytesIO(picture)) as image:
+        turned = image.transpose({90: Image.Transpose.ROTATE_90, 180: Image.Transpose.ROTATE_180, 270: Image.Transpose.ROTATE_270}[turn])
+    out = io.BytesIO()
+    turned.save(out, "PNG")
+    return out.getvalue()
+
+
+def _pictures_fit(page) -> bool:
+    """Whether each of the page's pictures is one OCR would read (``ocr.MAX_PIXELS``), by the size it declares: a
+    small file can declare a huge blank one, which would take gigabytes of memory to draw."""
+    try:
+        resources = page.get("/Resources")
+        xobjects = resources.get_object().get("/XObject") if resources is not None else None
+        for item in xobjects.get_object().values() if xobjects is not None else []:
+            item = item.get_object()
+            if int(item.get("/Width", 0)) * int(item.get("/Height", 0)) > ocr.MAX_PIXELS:
+                return False
+    except Exception:
+        return False
+    return True
 
 
 def _ocr_page_images(page) -> str:
