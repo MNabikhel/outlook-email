@@ -1184,3 +1184,8 @@ def test_being_asked_something_is_not_critical_by_itself(loaded):
 def test_a_statement_for_an_account_on_autopay_asks_for_nothing(drop, bills, body):
     email = drop("Your December statement is ready", body, sender="Cedar Water <ebill@cedarwater.example>")
     assert email.category == DocumentType.NOTIFICATION and tasks(email) == [] and email.id not in bills()
+
+
+def test_an_email_of_yours_that_bounced_is_to_send_again_not_to_answer(drop):
+    email = drop("Undeliverable: Re: statement", "Your message to ap@oldvendor.example couldn't be delivered.", sender="Microsoft Outlook <postmaster@taz.com>")
+    assert [title for title in tasks(email)] == ["Send it again: Re: statement didn't get through"]

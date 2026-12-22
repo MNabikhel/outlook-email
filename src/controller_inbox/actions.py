@@ -157,6 +157,10 @@ _SAID_BETTER = frozenset({"audit", "tax", "payroll", "bank_rec", "close", "bank_
 _SET_UP_RE = re.compile(r"\bset(?:ting)?\s+(?:(?:him|her|them|us|me|it|this|the\s+\w+)\s+)?up\b|\badd\s+(?:him|her|them|us|me)\s+(?:as\s+a|to\s+the)\s+vendor", re.IGNORECASE)
 
 
+_BOUNCED = re.compile(r"\s*(?:undeliverable|undelivered mail|delivery status notification \(failure\)|returned mail)\b\s*:?", re.IGNORECASE)
+_MAIL_SYSTEM = re.compile(r"postmaster|mailer-daemon|mail delivery|microsoft outlook", re.IGNORECASE)
+
+
 def _only_sets_up(sentence: str, items: list[ActionItem]) -> bool:
     """ "Can you set him up so I can pay him?", with the W-9 whose task that is. "Get them set up and also ask for the
     insurance certificate" asks for more, and stays a task."""
@@ -648,6 +652,13 @@ def extract_actions(
     if "worth_a_look" in flags and not items and not held and not waits:
         add(f"Look at: {mail_words.without_lead(subject) or subject or f'the email from {who}'}", "It reads like mail that needs you, though it asks nothing plainly.",
             due, _due_priority(due, as_of, Importance.MEDIUM), "look")
+
+    if (lost := _BOUNCED.match(subject or "")) and _MAIL_SYSTEM.search((sender or "").split("<")[0]):
+        # Nobody to answer: the mail system says your own email never arrived.
+        for n, item in enumerate(items):
+            if item.source == "reply":
+                about = subject[lost.end():].strip() or "your email"
+                items[n] = replace(item, title=f"Send it again: {about} didn't get through", detail="The mail system couldn't deliver your email. Check the address, then send it again.", due_date=None)
 
     return items
 
