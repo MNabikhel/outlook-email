@@ -766,7 +766,7 @@ def test_past_digests_are_listed_in_the_workspace(browser, serve, store, setting
     page.goto(f"{base}/app/digest?date=2026-09-22")
     page.wait_for_selector(".doc-nav")
     page.click(".doc-nav a:has-text('Past digests')")
-    page.click("#past-digests a:has-text('2026-09-20')")
+    page.click("#past-digests a[href$='date=2026-09-20']")
     page.wait_for_url(f"{base}/app/digest?date=2026-09-20")
     page.context.close()
 

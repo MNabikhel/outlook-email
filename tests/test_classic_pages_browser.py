@@ -3,6 +3,7 @@ is in a mail, say what a button did in sight and once, and come back to the same
 
 from __future__ import annotations
 
+import unicodedata
 import threading
 from contextlib import contextmanager
 from dataclasses import replace
@@ -908,8 +909,8 @@ def test_a_list_printed_sideways_has_every_row(desk, page):
     sheets = PdfReader(io.BytesIO(page.pdf(format="Letter", landscape=True))).pages
     assert len(sheets) > 1, "the list runs over the first sheet"
 
-    def letters(text):  # the PDF's text leaves out some dashes and brackets
-        return "".join(filter(str.isalnum, text))
+    def letters(text):  # the PDF's text leaves out some dashes and brackets, and writes some fonts' "ff" as one letter
+        return "".join(filter(str.isalnum, unicodedata.normalize("NFKC", text)))
 
     text = letters("".join(sheet.extract_text() for sheet in sheets))
     assert [row for row in rows if text.count(letters(row)) < rows.count(row)] == []

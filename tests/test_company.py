@@ -191,3 +191,13 @@ def test_the_company_is_looked_up_quickly_in_a_full_mailbox(store, settings, mon
     for _ in range(50):
         assert company.ours(store, settings) == {"ridgeline.example"}
     assert len(counted) == 1
+
+
+def test_a_hold_from_the_companys_second_domain_counts(store, settings, mail, monkeypatch):
+    # Both of the user's mailboxes are the company's: a colleague's words at either one are read on Bills to pay.
+    monkeypatch.setattr(company, "ours", lambda store, settings: frozenset({"ridgeline.example", "ridgelinehomes.example"}))
+    mail("bill", "Invoice HS-1", "Attached.", files=[("HS-1.txt", PAPER.format(1))], days=3)
+    mail("stop", "Harbor invoice HS-1", "Please hold HS-1 until the delivery is checked.", sender=("Lee Park", "lee@ridgelinehomes.example"), to=(ME,))
+    mail("stranger", "Harbor invoice HS-1", "OK to pay HS-1.", sender=("Eve", "eve@stranger.example"), to=(ME,), days=0.5)
+    bill = next(bill for bill in _bills(store, settings).values() if "HS-1" in str(bill["invoice"]))
+    assert bill["hold"] and not bill["ok"]
