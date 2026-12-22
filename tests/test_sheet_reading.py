@@ -397,9 +397,9 @@ def test_the_query_leaves_out_hidden_rows_and_says_so():
 @pytest.mark.parametrize(("total", "amount"), [(1500.5, 1500.5), (1500.25, 1500.25), (1336.4112, 1336.41)])
 def test_the_total_of_an_excel_invoice_is_read_however_its_cents_end(number_format, total, amount):
     if number_format == "General" and total != 1500.25:
-        return  # Excel shows 1500.5 there, and 1336.4112
+        pytest.skip("Excel shows 1500.5 there, and 1336.4112")
     text = _text(_book([("Sierra Signs", ""), ("Invoice Number", "SS-2"), ("Description", "Amount"), ("Total Due", total)], formats={"B4": number_format}))
-    assert extract_fields(text).primary_amount == amount
+    assert extract_fields(text, as_of=dt.date(2026, 12, 21)).primary_amount == amount
 
 
 def test_a_small_price_keeps_its_digits():
