@@ -274,6 +274,7 @@ function statementCheck(d, ctx) {
     );
   }
   const have = async (number, on) => {
+    if (!on) toKept(`stmt ${number}`); // the message's Undo goes with it: the keys go back to the invoice
     try {
       const result = await postJSON(`/api/mail/${enc(d.id)}/statement`, { number, have: on });
       toast(result.message, on ? { tone: "ok", action: "Undo", ms: 8000, onAction: () => have(number, false) } : { tone: "ok" });
@@ -297,8 +298,8 @@ function statementCheck(d, ctx) {
       "li",
       { hidden: at >= STATEMENT_ROWS ? true : null },
       line(row, row.text),
-      row.can_have ? btn("We have it", { class: "btn-sm stmt-have", "aria-label": `We have it: ${row.number}`, title: "It came another way: on paper, through a portal, to a colleague", onclick: () => have(row.number, true) }) : null,
-      row.have ? btn("Undo", { class: "btn-sm btn-quiet stmt-have", "aria-label": `Undo: we have ${row.number}`, onclick: () => have(row.number, false) }) : null
+      row.can_have ? btn("We have it", { class: "btn-sm stmt-have", dataset: { keep: `stmt ${row.number}` }, "aria-label": `We have it: ${row.number}`, title: "It came another way: on paper, through a portal, to a colleague", onclick: () => have(row.number, true) }) : null,
+      row.have ? btn("Undo", { class: "btn-sm btn-quiet stmt-have", dataset: { keep: `stmt ${row.number}` }, "aria-label": `Undo: we have ${row.number}`, onclick: () => have(row.number, false) }) : null
     )
   );
   const all = rows.length > STATEMENT_ROWS
@@ -488,6 +489,12 @@ const saidRow = (one, ctx) =>
     h("span", null, one.line, one.email_id ? [" ", h("a", { href: ctx.mailUrl(one.email_id), dataset: { nav: "", focus: "said" } }, "Open the email")] : null)
   );
 
+/** Give the keys to a control of the email by its data-keep, which the one drawn in its place has too. */
+export function toKept(name) {
+  const control = document.querySelector(`#reader [data-keep="${CSS.escape(name)}"]`);
+  if (control) control.focus({ preventScroll: true });
+}
+
 /** One bill of the email. What is typed and not saved is kept (kept.js), and the form it is in stays open. */
 function payingBill(d, bill, ctx) {
   const name = `pay:${bill.key}`;
@@ -509,14 +516,22 @@ function payingBill(d, bill, ctx) {
         for (const { key, input } of fields) mark[key] = input.value;
         const was = kept(d.id, name);
         keep(d.id, name, null); // before the email is drawn again
+        const from = document.activeElement;
+        openers.find((one) => one.dataset.state === state).focus(); // the form goes: the keys stay in the card
         if (!(await ctx.pay(mark))) {
           keep(d.id, name, was);
           button.disabled = false;
+          if (el.contains(from)) from.focus();
         }
+      }, onkeydown: (event) => {
+        if (event.key !== "Escape") return;
+        event.preventDefault();
+        event.stopPropagation(); // the form closes, not the email
+        close();
       } },
       fields.map((one) => one.row),
       more,
-      h("div", { class: "row-actions" }, h("button", { type: "submit", class: "btn btn-sm btn-primary" }, save), btn("Cancel", { class: "btn-sm btn-quiet", onclick: () => show("") }))
+      h("div", { class: "row-actions" }, h("button", { type: "submit", class: "btn btn-sm btn-primary" }, save), btn("Cancel", { class: "btn-sm btn-quiet", onclick: () => close() }))
     );
     return { state, el, fields };
   };
@@ -549,8 +564,13 @@ function payingBill(d, bill, ctx) {
     const shown = forms.find((one) => one.state === open);
     if (shown) $("input", shown.el).focus();
   }
+  function close() {
+    const button = openers.find((one) => one.dataset.state === open);
+    show("");
+    if (button) button.focus();
+  }
   const opener = (label, state) => {
-    const button = btn(label, { class: "btn-sm", "aria-expanded": String(open === state), dataset: { state }, onclick: () => show(state) });
+    const button = btn(label, { class: "btn-sm", "aria-expanded": String(open === state), dataset: { state, keep: `pay ${bill.key} ${state === "ok" ? "ok" : "hold"}` }, onclick: () => show(state) });
     openers.push(button);
     return button;
   };
@@ -569,7 +589,10 @@ function payingBill(d, bill, ctx) {
       bill.hold ? opener("Lift the hold", "lifted") : opener("Put on hold", "hold"),
       opener("Note an OK", "ok"),
       h("a", { class: "btn btn-sm", href: bill.ask, title: "Opens a draft in your mail app. You choose whom it goes to." }, "Ask for an OK"),
-      bill.undo ? btn("Undo", { class: "btn-sm btn-quiet", title: "Take back what you set last", onclick: () => ctx.pay({ ...bill.undo, state: "undo" }) }, "undo") : null
+      bill.undo ? btn("Undo", { class: "btn-sm btn-quiet", title: "Take back what you set last", onclick: () => {
+        toKept(`pay ${bill.key} hold`); // Undo may be gone once it is done
+        ctx.pay({ ...bill.undo, state: "undo" });
+      } }, "undo") : null
     ),
     forms.map((one) => one.el),
   ];

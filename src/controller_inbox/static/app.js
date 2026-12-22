@@ -1763,6 +1763,32 @@
   const citedPart = $(".file-part.target");
   if (citedPart && !location.hash) ($("mark.cited", citedPart) || citedPart).scrollIntoView({ block: "center" });
 
+  /* A hold, an OK or "We have it" loads the page again: the keys go back to that bill or invoice, not to the top. */
+  const KEYS_AT = "closedesk-keys-at";
+  const rowOf = (form) => {
+    const said = (name) => form.elements[name]?.value || "";
+    if (form.closest("#paying")) return `pay ${said("bill")} ${said("state") === "ok" ? "ok" : "hold"}`;
+    return form.closest("#statement") && form.elements.number ? `stmt ${said("number")}` : "";
+  };
+  document.addEventListener("submit", (event) => {
+    const row = event.target instanceof HTMLFormElement ? rowOf(event.target) : "";
+    try {
+      if (row) sessionStorage.setItem(KEYS_AT, JSON.stringify([location.pathname, row, Date.now()]));
+    } catch (error) {
+      /* no storage: the page starts at its panel */
+    }
+  });
+  try {
+    const [path, row, at] = JSON.parse(sessionStorage.getItem(KEYS_AT) || "[]");
+    sessionStorage.setItem(KEYS_AT, "[]");
+    const form = path === location.pathname && Date.now() - at < 30000 ? $$("#paying form, #statement form").find((one) => rowOf(one) === row) : null;
+    const control = form && $(form.closest("#paying") ? "summary" : "button", form.closest("details") || form);
+    // Once the browser has gone to the panel, which takes the keys from where they were.
+    if (control) window.addEventListener("load", () => setTimeout(() => control.focus()));
+  } catch (error) {
+    /* no storage */
+  }
+
   // Later's menu (_later.html) closes when another opens, on a click elsewhere, and on Esc.
   const closeMenus = (except = null) => {
     const open = $$("details.later[open]").filter((menu) => menu !== except);
@@ -1777,6 +1803,14 @@
       if (menu) {
         event.preventDefault();
         $("summary", menu).focus();
+        return;
+      }
+      // "Put on hold" and "Note an OK": the form closes, and the keys go back to what opened it.
+      const form = event.target instanceof Element ? event.target.closest(".pay-actions details[open]") : null;
+      if (form) {
+        event.preventDefault();
+        form.open = false;
+        $("summary", form).focus();
         return;
       }
       const inChat = !chatWindow && chat?.contains(event.target);
