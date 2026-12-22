@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import io
+import re
 from datetime import date
 from email.message import EmailMessage
 
 import pytest
 from openpyxl import Workbook
 
+from controller_inbox.documents import xlsx_text
 from controller_inbox.extract import extract_fields
 from controller_inbox.folder_mail import ingest_folder
 from pdffactory import Text, build_pdf
@@ -59,3 +61,41 @@ def test_a_quantity_before_a_price_is_not_its_thousands(line):
 @pytest.mark.parametrize("line", ["page 1 234", "Total TTC page 1 234", "Tel 01 23 45 67 89", "Total TTC | 1 234"])
 def test_spaced_digits_without_cents_are_no_amount(line):
     assert extract_fields(line, as_of=TODAY).amounts == []
+
+
+def test_a_due_date_typed_as_a_plain_number_is_read(store, settings):
+    rows = [["Invoice 2201"], ["Invoice Date", 46374], ["Due Date", 46404], ["Total Due", 500]]
+    email = _mail(store, settings, "bill.xlsx", _book(rows))
+    assert email.extracted.due_dates[0] == "2027-01-17"
+    assert email.extracted.primary_amount == 500
+
+
+def test_a_plain_number_under_a_due_date_heading_is_read(store, settings):
+    rows = [["Invoice No", "Invoice Date", "Due Date", "Terms"], ["2201", 46374, 46404, "Net 30"]]
+    assert _mail(store, settings, "bill.xlsx", _book(rows)).extracted.due_dates == ["2027-01-17"]
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        [["Amount", 46374]],
+        [["Amount Due", 46374]],
+        [["PO Number", 46000]],
+        [["Account", 46000]],
+        [["Due", 46374]],
+        [["Due Date", 12]],
+        [["Due Date", 99999]],
+        [["Due Date", 46374.5]],
+        [["Amount"], [46374]],
+        [["Due Date", "Amount"], [None, 46374]],
+        [["Due Date"], ["PO Number", 46374]],
+    ],
+)
+def test_a_number_that_is_no_date_stays_a_number(rows):
+    text = xlsx_text(_book(rows))
+    assert not re.search(r"\b20\d\d-\d\d-\d\d\b", text)
+
+
+def test_a_number_already_shown_with_a_format_is_left_as_it_is():
+    text = xlsx_text(_book([["Due Date", 46374]], lambda sheet: setattr(sheet["B1"], "number_format", "#,##0.00")))
+    assert "2026-" not in text
