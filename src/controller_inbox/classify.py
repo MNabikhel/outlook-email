@@ -7,10 +7,11 @@ from dataclasses import dataclass, field
 from datetime import date
 from functools import lru_cache
 
-from controller_inbox import mail_asks, mail_words, payapp
+from controller_inbox import for_whom, mail_asks, mail_words, payapp, who_owes
 from controller_inbox.clock import day_words
 from controller_inbox.models import DocumentType, ExtractedFields, Importance
 from controller_inbox.sealed import not_opened
+from controller_inbox.the_day import the_day
 
 
 @dataclass
@@ -786,10 +787,10 @@ def only_mentions_an_invoice(subject: str, body: str, *, colleague: bool = False
     own = in_english(f"{subject}\n{own_words(body)}")
     number = INVOICE_RE.search(own) or INVOICE_BARE_RE.search(own) or _NAMED_INVOICE_RE.search(own)
     amount = AMOUNT_RE.search(own) or AMOUNT_AFTER_RE.search(own)
-    billed = _BILLS_RE.search(own) or mail_words.SUM_DUE.search(own) or mail_words.asks_to_be_paid(own) or mail_words.writes_out_a_bill(own) or mail_words.owes_by_a_day(own)
+    billed = _BILLS_RE.search(own) or mail_words.charge_failed(subject, own) or mail_words.SUM_DUE.search(own) or mail_words.asks_to_be_paid(own) or mail_words.writes_out_a_bill(own) or mail_words.owes_by_a_day(own)
     if AUTO_REPLY_RE.search(subject):
         return True
-    if NEWSLETTER_RE.search(f"{subject}\n{body}") and not (number and (amount or billed)):
+    if NEWSLETTER_RE.search(f"{subject}\n{body}") and not mail_words.owes_by_a_day(own) and not (number and (amount or billed)):
         return True
     if PAID_RE.search(own) and not billed:
         return True
@@ -1194,6 +1195,8 @@ def _score_asks(scores: dict, *, subject: str, own: str, sender: str) -> None:
         add(DocumentType.AP_INVOICE, 78, "They name a sum and ask to be paid")
     if mail_words.owes_by_a_day(own):
         add(DocumentType.AP_INVOICE, 84, "It names what is owed and the day to pay it by")
+    if mail_words.charge_failed(subject, own) and not mail_words.sells(own):
+        add(DocumentType.AP_INVOICE, 84, "A charge that failed: the sum is still owed")
     if POSITIVE_PAY_RE.search(own) and not _NO_EXCEPTIONS.search(own):
         add(DocumentType.APPROVAL_REQUEST, 70, "The bank is waiting for your decision", "approval")
     if mail_words.tax_return_due(fresh, own) and not re.search(r"\binvoice\b", words, re.IGNORECASE):
@@ -1295,6 +1298,7 @@ _MONEY_MOVED = re.compile(
 A_QUOTE = "a quote, not an invoice"
 A_RECEIPT = "a receipt, not a bill"
 A_WAIVER = "a lien waiver, not a bill"
+NOTHING_OPEN = "a statement that ends at 0.00"
 _BILLED_TO = re.compile(r"\b(?:bill(?:ed)?|sold|invoice|charge)\s*[- ]?to\b\s*:?|\bcustomer(?:\s+name)?\s*:", re.IGNORECASE)
 
 
@@ -1326,7 +1330,7 @@ def _not_an_invoice(subject: str, body: str, filename: str, text: str) -> str:
     says_invoice = re.search(r"\binvoice\b", f"{name}\n{text}", re.IGNORECASE)
     if not says_invoice and mail_words.brings_a_quote(subject, own):
         return A_QUOTE
-    if text.strip() and mail_words.paid_already(f"{name}\n{text[:200]}", text):
+    if text.strip() and (mail_words.paid_already(f"{name}\n{text[:200]}", text) or who_owes.ends_at_zero(text)):
         return A_RECEIPT
     # The email says it is paid. A scan nobody could read, or a file with another number than the one it says was paid, may
     # be this month's bill beside last month's receipt.
@@ -1345,6 +1349,9 @@ _INVITATION_REASONS = {
     "COUNTER": "A new time proposed for a meeting",
     "DECLINECOUNTER": "An answer to a proposed new time",
 }
+
+# Kinds an email is filed under for the sum or the number it names.
+_NAMES_MONEY = {DocumentType.AP_INVOICE, DocumentType.CREDIT_MEMO, DocumentType.VENDOR_STATEMENT}
 
 # Papers that use an invoice's words without being one.
 _PAPERS = {DocumentType.PURCHASE_ORDER, DocumentType.CONTRACT, DocumentType.INSURANCE, DocumentType.PACKING_SLIP, DocumentType.EXPENSE_REPORT}
@@ -1376,6 +1383,19 @@ def _settle_mail(scores: dict, subject: str, own: str, attachments: list[Classif
 
     if not attachments and (mail_words.ends_the_thread(subject, own) or mail_words.only_thanks(subject, own)):
         return only(DocumentType.INTERNAL_FYI, "A thank-you that asks for nothing")
+    if colleague and mail_words.wants_money_back(own) and not kinds & {DocumentType.EXPENSE_REPORT}:
+        scores[DocumentType.EXPENSE_REPORT] = (86, ["A colleague wants to be paid back"], [])
+        if AMOUNT_RE.search(own) or AMOUNT_AFTER_RE.search(own):
+            scores[DocumentType.AP_INVOICE] = (87, ["A colleague wants to be paid back"], [])
+        return
+    if DocumentType.NEWSLETTER in scores and mail_words.owes_by_a_day(own):
+        scores.pop(DocumentType.NEWSLETTER)  # "Amount due $2,745.03, due 10/08", over "unsubscribe from reminders"
+    if not attachments and scores.keys() & (_NAMES_MONEY | {DocumentType.TAX_DOCUMENT}) and who_owes.settled(subject, own) and not (
+        mail_words.requests(own) or mail_words.open_question(own) or mail_words.leans_on_you(subject, own)
+    ):
+        return only(DocumentType.INTERNAL_FYI, "It is paid or settled: nothing is owed")
+    if (scores.keys() & _NAMES_MONEY or not (scores or attachments)) and who_owes.owed_to_you(subject, own, colleague=colleague):
+        return only(DocumentType.REPLY_NEEDED, "About money owed to you, not a bill to pay")
     if not attachments and DocumentType.NEWSLETTER in scores and not mail_words.is_yours(subject, own):
         for kind in FOR_INFORMATION | {DocumentType.WORKPAPER, DocumentType.BANK_RECONCILIATION, DocumentType.CONTRACT, DocumentType.INSURANCE}:
             if kind in scores and "sender" not in scores[kind][1]:
@@ -1449,6 +1469,10 @@ _STATEMENT_READY = re.compile(r"\bstatements?\b.{0,40}\b(?:ready|available|onlin
 _PAYROLL_WORD = re.compile(r"\b(?:payroll|time\s?cards?|time\s?sheets?|paychecks?|direct\s+deposit)\b", re.IGNORECASE)
 
 
+def _asks_in(own: str) -> bool:
+    return bool(own.strip()) and bool(mail_words.open_question(own) or mail_words.requests(own) or mail_words.asks_approval(own))
+
+
 def _who_acts(
     category: DocumentType, said: DocumentType, subject: str, own: str, *, sender: str, colleague: bool, has_files: bool, as_of: date, to_another: bool = False
 ) -> tuple[DocumentType, list[str]]:
@@ -1466,8 +1490,8 @@ def _who_acts(
     asks = not to_another and not machine and not bulk and bool(mail_words.open_question(words) or mail_words.requests(words) or mail_words.asks_approval(words))
     waits = "" if colleague or bulk or asks else mail_words.duty(subject, own)
     if waits and not mail_words.must_be_done(waits):
-        day = mail_words.duty_day(waits, as_of=as_of)
-        if day is None or (date.fromisoformat(day) - as_of).days > SOON:
+        day = mail_words.duty_day(waits, as_of=as_of) or the_day(own, as_of=as_of)
+        if (day is None and not mail_words.tells_you_to(waits)) or (day and (date.fromisoformat(day) - as_of).days > SOON):
             waits = ""
     if asks:
         if category in {DocumentType.OTHER, DocumentType.INTERNAL_FYI}:
@@ -1481,6 +1505,10 @@ def _who_acts(
         return category, ["act_by"]
     if category == DocumentType.OTHER and mail_words.sets_a_time(subject, own):
         return DocumentType.MEETING, []
+    if machine and not colleague and category in _SAY_NOTHING_OF_IT | {DocumentType.NOTIFICATION} and mail_words.leaves_open(subject, own):
+        return DocumentType.NOTIFICATION, ["act_by"]
+    if category in _SAY_NOTHING_OF_IT and not (to_another or machine or bulk) and not who_owes.settled(subject, own) and mail_words.leans_on_you(subject, own):
+        return DocumentType.REPLY_NEEDED, ["asks_you"]
     if machine and category in {DocumentType.OTHER, DocumentType.INTERNAL_FYI}:
         category = DocumentType.NOTIFICATION
     if category == DocumentType.OTHER and colleague and not has_files:
@@ -1489,7 +1517,7 @@ def _who_acts(
         return category, []
     told = category == DocumentType.AR_INVOICE or mail_words.tells_only(subject, own)
     if category == DocumentType.REMITTANCE_ADVICE:
-        told = not has_files and (mail_words.not_here_yet(subject, own) or (machine and not re.search(r"\binvoice\b|\bremittance\b", f"{subject}\n{own}", re.IGNORECASE)))
+        told = mail_words.not_here_yet(subject, own) or (not has_files and (machine and not re.search(r"\binvoice\b|\bremittance\b", f"{subject}\n{own}", re.IGNORECASE)))
     if has_files and category in {DocumentType.TAX_DOCUMENT, DocumentType.AUDIT_REQUEST, DocumentType.PAYROLL}:
         told = False  # the notice, the list or the register itself came with it
     return category, ["for_information"] if told else []
@@ -1575,6 +1603,8 @@ def classify_document(
                 return Classification(DocumentType.SPREADSHEET, 0.4, ["a list of invoices, not an invoice"], importance=Importance.MEDIUM, importance_score=40)
             best_type, (weight, reasons, flags) = max(rest.items(), key=lambda item: item[1][0])
     confidence = min(0.98, 0.35 + weight / 180)
+    if best_type == DocumentType.VENDOR_STATEMENT and who_owes.ends_at_zero(extracted_text):
+        reasons = [*reasons, NOTHING_OPEN]
     if best_type == DocumentType.TAX_DOCUMENT and mail_words.is_a_w9(filename, extracted_text):
         flags = ["vendor_form"]
     return Classification(
@@ -1635,11 +1665,24 @@ def classify_email(
         if only_mentions_an_invoice(subject, body, colleague=colleague) or (others and not brings_an_invoice(subject, body)):
             email_scores.pop(DocumentType.AP_INVOICE)
     own = own_words(normalize_text(body))
+    # What it puts to somebody else by name is not for the reader.
+    ours = for_whom.for_reader(own, normalize_text(body), readers)
     _settle_mail(email_scores, normalize_text(subject), own, attachments, colleague=colleague, invoice_known=invoice_known)
-    to_another = mail_asks.speaks_to_another(own, readers)
+    to_another = mail_asks.speaks_to_another(own, readers) or (for_whom.only_copied(own, body, readers) and not _asks_in(ours))
+    if to_another:  # the file it asks somebody else to approve
+        attachments = [item for item in attachments if item.document_type not in _ASKS_FOR]
+        attachment_types = [item.document_type for item in attachments]
+        combined_flags = [flag for item in attachments for flag in item.flags if fraud is None or flag not in {"fraud_risk", "do_not_process"}]
+    if ours != own and not _asks_in(ours) and for_whom.is_copied(own, body, readers):
+        email_scores.pop(DocumentType.REPLY_NEEDED, None)
+        email_scores.pop(DocumentType.APPROVAL_REQUEST, None)
+        to_another = to_another or _asks_in(own)
     if to_another:
         email_scores.pop(DocumentType.REPLY_NEEDED, None)
         email_scores.pop(DocumentType.APPROVAL_REQUEST, None)
+    given = for_whom.given_to(own, readers)
+    if given and not to_another:
+        email_scores.setdefault(DocumentType.REPLY_NEEDED, (45, ["It gives you something to do"], []))
     if not attachments and mail_asks.passes_on_a_bill(normalize_text(subject), normalize_text(body), own):
         email_scores[DocumentType.AP_INVOICE] = (84, ["It passes on a bill and asks to have it paid"], [])
     if email_scores:
@@ -1668,9 +1711,25 @@ def classify_email(
         confidence = min(0.9, 0.3 + weight / 180) if weight else 0.25
 
     kind, told = _who_acts(
-        category, email_type, normalize_text(subject), own, sender=sender, colleague=colleague, has_files=bool(attachments), as_of=as_of, to_another=to_another
+        category, email_type, normalize_text(subject), ours if _asks_in(ours) else own, sender=sender, colleague=colleague, has_files=bool(attachments), as_of=as_of, to_another=to_another
     )
-    if to_another and not told and category in _SAY_NOTHING_OF_IT:
+    if given and not told and not to_another:
+        told = ["asks_you"]
+    if not told and not to_another and fraud not in {"high", "caution"} and category in _SAY_NOTHING_OF_IT | {DocumentType.NOTIFICATION} and not mail_words.from_a_machine(sender):
+        if mail_asks.hands_on(subject, body, own):
+            told = ["asks_you"]
+            kind = DocumentType.REPLY_NEEDED if kind in _SAY_NOTHING_OF_IT else kind
+        elif (
+            category in _SAY_NOTHING_OF_IT and not colleague and not invitation and len(own.split()) >= 25 and not mail_words.BULK_ADDRESS.search(sender)
+            and not who_owes.settled(subject, own) and not mail_words.sells(own) and not mail_words.pitches(own) and not mail_words.says_nothing_is_wanted(subject, own) and not AUTO_REPLY_RE.search(subject)
+        ):
+            told = ["asks_you"]  # someone outside writes at length and nothing says it is only news: better read than missed
+    if to_another and not told and category in _SAY_NOTHING_OF_IT | {DocumentType.AP_INVOICE, DocumentType.CREDIT_MEMO} and not (set(attachment_types) & INVOICE_DOCUMENTS):
+        told = ["for_information"]
+        kind = kind if kind not in INVOICE_DOCUMENTS else DocumentType.INTERNAL_FYI
+    if not (mail_words.open_question(own) or mail_words.leans_on_you(subject, own)) and any(
+        NOTHING_OPEN in item.reasons or (A_RECEIPT in item.reasons and len(attachments) == 1 and not colleague) for item in attachments
+    ) and category in {DocumentType.VENDOR_STATEMENT, DocumentType.BANK_STATEMENT, *_LOOSE_TYPES}:
         told = ["for_information"]
     if not told and category in _SAY_NOTHING_OF_IT | {DocumentType.CONTRACT} and not mail_words.from_a_machine(sender) and mail_asks.answers_what_waits(body, own, readers):
         told = ["answers_you"]

@@ -1,0 +1,95 @@
+"""Who owes whom, and whether anything is still owed. An email with an invoice's number and an amount is a bill to pay only
+when the reader owes that money and it isn't paid: not when the vendor writes that the check came, when a customer writes about
+what they were billed, or when a statement ends at 0.00."""
+
+from __future__ import annotations
+
+import re
+
+from controller_inbox.mail_words import _straight, sentences, unwrap
+
+_REST = r"(?:[^.?!\n]|\.(?=\d))"
+_PAY = r"(?:payments?|check|cheque|ach|wire|eft|transfer|deposit|remittance)"
+_BILL = r"(?:invoices?|inv\b\.?|bill|account|balance|it|they|these|those|both|that|this|everything|all)"
+_IF = re.compile(r"\b(?:if|once|until|unless|when|whether|as\s+soon\s+as|should\s+you|please\s+(?:pay|remit))\b|\?", re.IGNORECASE)
+_NOT_YET = re.compile(r"\b(?:not|haven't|hasn't|isn't|wasn't|didn't|don't|never\s+(?!mind)|yet|still|unable|can't|cannot|couldn't|partial\w*|prior|previous|last\s+(?:month|invoice)|deposit\s+was)\b", re.IGNORECASE)
+_NOTHING_OWED = re.compile(
+    r"\bnothing\b" + _REST + r"{0,25}?\b(?:past\s+due|due|owed|owing|outstanding|open)\b|\bno\s+(?:balance|payment|amount|money)\s+(?:is\s+)?(?:now\s+)?(?:due|owed|owing|needed|required|outstanding|necessary)\b|"
+    r"\b(?:account|balance|invoice|statement|it)\s+(?:(?:is|shows?|now|stands|sits|comes?|has|a|currently|at|to|up|you|are|all)\s+){1,5}(?:current|zero|\$?0\.00|paid\s+up|clear|square|caught\s+up)\b|"
+    r"\b(?:a|your)\s+(?:zero|\$?0\.00)\s+balance\b|\bzero\s+balance\b|\b(?:marked|stamped)\s+(?:as\s+)?paid\b|\bpaid\s+in\s+full\b",
+    re.IGNORECASE,
+)
+_WAS_PAID = re.compile(
+    r"\b" + _PAY + r"\b" + _REST + r"{0,70}?\b(?:(?:was|were|has\s+been|have\s+been|is|been|just|finally)\s+(?:\w+\s+)?)?(?:posted|received|cleared|arrived|applied|credited|came\s+(?:in|through)|landed|hit)\b|"
+    r"\b(?:received|got|found|have|see|located)\s+(?:your|the|that|both)\s+(?:\w+\s+){0,2}?" + _PAY + r"\b(?!\s+(?:request|link|form|terms))|"
+    r"\b" + _BILL + r"\s*(?:[\w-]*\d[\w-]*(?:\s*(?:,|and|&)\s*[\w-]*\d[\w-]*)*\s+)?(?:is|are|was|were|has\s+been|have\s+been|shows?(?:\s+as)?)\s+(?:(?:now|both|all|already|been|fully)\s+){0,3}(?:paid|cleared|closed(?:\s+out)?|settled|zeroed)\b(?!\s+(?:by|on|with)\s+the\s+\d)|"
+    r"\bapplied\s+(?:the\s+|that\s+|your\s+)?(?:credit|payment|check|it)\b|\b(?:credit|payment|it)\b" + _REST + r"{0,60}?\bapplied\s+to\s+(?:your\s+)?(?:invoice|account|the)\b|"
+    r"\b(?:i|we|he|she|they)(?:'ve|\s+have|\s+had)?\s+(?:already\s+)?(?:put|paid|charged)\s+(?:for\s+)?(?:this|it|that|them|these)\b",
+    re.IGNORECASE,
+)
+_TAKEN_BACK = re.compile(
+    r"\b(?:never\s*mind|scratch\s+that|false\s+alarm)\b|\b(?:disregard|ignore)\s+(?:the|my|our|that|this|yesterday's|friday's|last|previous|it)\b|\b(?:sent|went\s+out)\s+(?:in|by)\s+(?:error|mistake)\b",
+    re.IGNORECASE,
+)
+_ZERO = r"(?:[A-Z]{0,3}\s?[$€£]\s?)?0+[.,]00\b"
+_ENDS_AT_ZERO = re.compile(
+    r"(?<!previous )(?<!prior )(?<!opening )(?<!beginning )(?<!starting )\b(?:(?:total|amount|balance|account|statement|net|new|current|ending)\s+)?(?:balance(?:\s+(?:due|owed|owing|outstanding|now))?|(?:amount|total)\s+(?:now\s+)?(?:due|owed|owing|outstanding|payable))\b[\s:|=.-]*(?:is\s+|of\s+)?"
+    + _ZERO,
+    re.IGNORECASE,
+)
+_SUM_LEFT = re.compile(
+    r"(?<!previous )(?<!prior )(?<!opening )(?<!beginning )\b(?:total|amount|balance|payment)\s+(?:now\s+)?(?:due|owed|owing|outstanding|payable|past\s+due)\b[\s:|=.-]*(?:is\s+|of\s+)?(?:[A-Z]{0,3}\s?[$€£]\s?)?(?!0+[.,]00\b)\d", re.IGNORECASE
+)
+
+
+def ends_at_zero(text: str) -> bool:
+    """Whether a bill or a statement comes to nothing: "BALANCE DUE $0.00", with no other sum due on it."""
+    return bool(_ENDS_AT_ZERO.search(text or "")) and not _SUM_LEFT.search(text or "")
+
+
+def _parts(subject: str, own: str) -> list[str]:
+    return [part for part in sentences(f"{_straight(subject)}\n{_straight(unwrap(own))}")[:80] if len(part) <= 500]
+
+
+# What still asks for the money, once "nothing past due" is out of the way.
+_DEMANDS = re.compile(
+    r"\b(?:please|kindly)\s+(?:pay|remit|send|mail|submit)\b|\b(?:past\s+due|overdue)\b|\b(?:amount|balance|total|payment|fee)\s+(?:now\s+)?(?:is\s+)?due\b|\b(?:is|are)\s+(?:now\s+)?due\b(?!\s+(?:to|for)\b)|\bremaining\s+balance\b|\bbalance\s+of\b|\bdue\s+(?:date|by|on|upon|in)\b|\bpay\s+(?:by|online|now|this)\b|\bremit\s+to\b|\bnet\s+\d\d\b|"
+    r"\b(?:still|remains?)\s+(?:open|unpaid|outstanding|owed?|due)\b",
+    re.IGNORECASE,
+)
+
+
+def settled(subject: str, own: str) -> bool:
+    """Whether the sender writes that it is paid, cleared or taken back ("7601 and 7633 are both cleared", "never mind, I
+    found your check"), and nothing in the email still asks for money."""
+    parts = _parts("", own)
+    said = [part for part in parts if not _IF.search(part) and (_NOTHING_OWED.search(part) or _TAKEN_BACK.search(part) or (_WAS_PAID.search(part) and not _NOT_YET.search(part)))]
+    if not said:
+        return False
+    return not any(_DEMANDS.search(_NOTHING_OWED.sub(" ", part)) and part not in said and not _IF.search(part.replace("please pay", "").replace("please remit", "")) for part in parts)
+
+
+_BILLED_BY_US = re.compile(
+    r"\byour\s+(?:pay(?:ment)?\s+app\w*|application\s+for\s+payment|draw(?:\s+request)?|requisition)\b|"
+    r"\b(?:we|i|my\s+(?:wife|husband|office|boss))(?:'ve|\s+have)?\s+(?:just\s+|only\s+)?(?:got|received|have|opened)\s+(?:(?:the|your|a|this|an?)\s+)(?:[\w#.-]+\s+){0,2}?(?:bill|invoice)\b" + _REST + r"{0,80}|"
+    r"\byou\s+(?:have\s+|had\s+|'ve\s+)?(?:billed|charged|invoiced)\s+(?:us|me|for)\b|\b(?:revised|corrected|amended|updated|new)\s+(?:invoice|bill|one)\b|"
+    r"\b(?:on|from|with|against)\s+your\s+(?:[\w#.-]+\s+){0,2}?invoices?\b|\byour\s+(?:[\w#.-]+\s+){0,2}?invoices?\b",
+    re.IGNORECASE,
+)
+_WONT_PAY_YET = re.compile(
+    r"\b(?:can't|cannot|can\s+not|unable\s+to|won't|not\s+able\s+to|haven't)\s+(?:be\s+able\s+to\s+)?(?:release|pay|process|approve|issue|get\s+(?:it|this)\s+through|code|match)\b|\bbefore\s+(?:i|we)\s+(?:do|pay|can\s+pay|approve|release|process|send\s+payment)\b|"
+    r"\b(?:happy|glad|ready)\s+to\s+pay\b|\bdoes(?:n't|\s+not)\s+(?:match|agree|tie)\b|\b(?:more|higher|less|lower|different)\s+than\b|\bour\s+agreement\b|\bwe\s+(?:have\s+(?:it|this)|show|agreed|only\s+(?:got|received|ordered))\b|"
+    r"\b(?:send|get|need|issue|have)\s+(?:(?:me|us)\s+)?(?:a|the)\s+(?:revised|corrected|new|updated|amended)\s+(?:one|invoice|bill|copy)\b|\bdispute\b|\boverc?harged?\b|\bquestions?\s+(?:on|about)\b|\bwhat\s+(?:is|was)\s+(?:the|this)\b",
+    re.IGNORECASE,
+)
+_WE_BILLED = re.compile(r"\binvoice\s+(?:went|was\s+sent|has\s+gone)\s+out\b|\b(?:has|have|did|hasn't|haven't)\s+(?:[A-Z][\w&'-]*\s+){1,4}(?:paid|pay)\b|\bour\s+(?:customer|client)\b" + _REST + r"{0,60}\b(?:owes?|paid|pay)\b")
+_THEIR_BILL = re.compile(r"\b(?:our|my|this)\s+(?:[\w#.-]+\s+){0,2}?invoices?\b|\binvoices?\s+(?:\S+\s+)?(?:is\s+|are\s+)?(?:attached|enclosed)\b|\bplease\s+(?:pay|remit)\b|\bremit\s+(?:to|payment)\b|\bwe\s+(?:billed|invoiced)\b|\bterms\b", re.IGNORECASE)
+
+
+def owed_to_you(subject: str, own: str, *, colleague: bool = False) -> bool:
+    """Whether the money is owed to the reader's company: a customer who holds back a payment, questions what they were billed
+    or wants the invoice corrected, or a colleague after a customer's payment."""
+    text = f"{_straight(subject)}\n{_straight(unwrap(own))}"
+    if _WE_BILLED.search(text) and not _THEIR_BILL.search(text):
+        return True
+    return not colleague and bool(_BILLED_BY_US.search(text) and _WONT_PAY_YET.search(text)) and not _THEIR_BILL.search(text)

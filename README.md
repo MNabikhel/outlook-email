@@ -471,6 +471,9 @@ src/controller_inbox/
   pipeline.py       Ingest → classify → store (scripts only, fast)
   extract.py        Attachment text + invoice/amount/due-date parsing
   classify.py       Finance document rules + importance
+  for_whom.py       Which part of an email is for you, and which is put to somebody else by name
+  the_day.py        The one day an email's work is for, when the sentence that asks names none
+  who_owes.py       Who owes whom, and whether anything is still owed: paid, taken back, ending at 0.00, money a customer owes you
   mail_asks.py      What one sentence doesn't say: the day another one gives, an answer you waited for, a bill or receipts passed on
   mail_words.py     What an email's own words say it is for: a question, a request, a thank-you, a receipt, a quote
   actions.py        Action-item extraction

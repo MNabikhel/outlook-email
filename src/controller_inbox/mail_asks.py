@@ -168,17 +168,35 @@ _HAND_ON = re.compile(
 _NOT_TO_PAY = re.compile(r"\b(?:don't|do\s+not|dont|already|not|never|was|paid|hold)\b", re.IGNORECASE)
 
 
-def passes_on_a_bill(subject: str, body: str, own: str) -> bool:
-    """Whether someone forwards a bill that is only words ("Amount due: $342.67, Due date: October 8") and asks to have it
-    paid: "Can you put this one through please?" """
+def _handed_on(subject: str, body: str) -> str:
+    """The email under a forward, or ""."""
     from controller_inbox.classify import QUOTE_START_RE
 
     text = _straight((body or "").replace("\r\n", "\n"))
     quote = QUOTE_START_RE.search(text)
-    if not _FORWARD.match(subject or "") or not quote or not own.strip():
+    return text[quote.start() : quote.start() + 20_000] if quote and _FORWARD.match(subject or "") else ""
+
+
+def hands_on(subject: str, body: str, own: str) -> bool:
+    """Whether someone passes an email on with a word or two and doesn't say it is for information or dealt with ("got this
+    in the mail", "one for you"), and it is one that asks, bills or gives a day: then that is the reader's now."""
+    under = _handed_on(subject, body)
+    said = _straight(own)
+    if not under or len(said.split()) > 30 or _NOT_TO_PAY.search(said) or mail_words.says_nothing_is_wanted("", said):
+        return False
+    under = re.sub(r"(?im)^\W*(?:from|to|cc|sent|date|subject|begin forwarded.*|-+\s*(?:forwarded|original).*)\b.*$", "", under)
+    return bool(mail_words.requests(under) or mail_words.open_question(under) or mail_words.duty("", under) or mail_words.owes_by_a_day(under) or mail_words.states_a_bill(under))
+
+
+def passes_on_a_bill(subject: str, body: str, own: str) -> bool:
+    """Whether someone forwards a bill that is only words ("Amount due: $342.67, Due date: October 8") and asks to have it
+    paid: "Can you put this one through please?" """
+    under = _handed_on(subject, body)
+    if not under or not own.strip():
         return False
     asked = [part for part in sentences(_straight(own)) if _HAND_ON.search(part)]
-    under = text[quote.start() : quote.start() + 20_000]
+    if not asked and hands_on(subject, body, own):  # nothing said about it: it is for the reader all the same
+        return (mail_words.owes_by_a_day(under) or mail_words.states_a_bill(under)) and not (mail_words.pays_itself(under) or mail_words.paid_already("", under))
     return bool(asked) and not any(_NOT_TO_PAY.search(part) for part in asked) and mail_words.owes_by_a_day(under) and not mail_words.pays_itself(under)
 
 
