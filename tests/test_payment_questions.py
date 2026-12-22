@@ -11,7 +11,7 @@ from email.message import EmailMessage
 import pytest
 from fastapi.testclient import TestClient
 
-from controller_inbox import assistant, bills, mail_words, payment_questions, services
+from controller_inbox import asked_numbers, assistant, bills, mail_words, payment_questions, services
 from controller_inbox.assistant import draft_reply
 from controller_inbox.folder_mail import ingest_folder
 from controller_inbox.models import DocumentType
@@ -149,11 +149,36 @@ def test_a_chase_for_an_invoice_that_never_came_says_so_on_the_bills(store, sett
         ("invoices 30 days past due", []),
         ("invoices 1,200 units", []),
         ("invoice 88213 - 24118 Riverside", ["88213"]),
-        ("invoices 100 units", []),
+        ("invoices 1000 units", []),
     ],
 )
 def test_every_number_after_invoices_is_read(text, numbers):
-    assert payment_questions._listed(text) == numbers
+    assert [one.number for one in asked_numbers.read(text) if one.sure] == numbers
+
+
+@pytest.mark.parametrize(
+    ("text", "numbers"),
+    [
+        ("When will these invoices be paid?\n\n55120 11/06/2026 $2,310.00\n55163 11/20/2026 $1,145.00\n\nJanet\n555-201-4410", {"55120": 2310.0, "55163": 1145.0}),
+        ("Please advise when the invoices below will be paid:\n- 55120, $2,310.00\n- 55163, $1,145.00\n- 55170", {"55120": 2310.0, "55163": 1145.0, "55170": None}),
+        ("When will these be paid?\n\nPO \tInvoice \tAmount\n4410 \t55120 \t$2,310.00\n4410 \t55163 \t$1,145.00\n", {"55120": 2310.0, "55163": 1145.0}),
+        ("Open invoices:\n1. 11/06/2026 RC-2207 $900.00 $400.00\n2. 11/20/2026 RC-2212 $1,145.00", {"RC-2207": None, "RC-2212": 1145.0}),
+        ("When will invoices 55120 and 55163, totaling $3,455.00, be paid?", {"55120": None, "55163": None}),
+        ("When will invoices 55120, 55163 for $3,455.00 be paid?", {"55120": None, "55163": None}),
+        ("Invoice 55120 has a late fee of $46.20. When will it be paid?", {"55120": None}),
+        ("Invoice 55120: $46.20 late fee. When will it be paid?", {"55120": None}),
+        ("When will invoice 55120 dated 11/06/2026 for $2,310.00 be paid?", {"55120": 2310.0}),
+        ("When will invoices RC-2207/RC-2212 be paid?", {"RC-2207": None, "RC-2212": None}),
+        ("Hi, when can we expect payment on the invoice for 1420 Riverside Drive? It is invoice 55120.", {"55120": None}),
+        ("When will the invoice for 500 Oak Street be paid?", {}),
+        ("When will the invoices for 500 Oak Street be paid?", {}),
+        ("Invoice 55120 is on the way to being 60 days late.", {"55120": None}),
+        ("When will pay apps 3 and 4 be paid?", {"Pay app 3": None, "Pay app 4": None}),
+        ("When will pay application #4 for Riverside Medical be paid?", {"Pay app 4": None}),
+    ],
+)
+def test_each_way_to_name_an_invoice_and_its_amount(text, numbers):
+    assert {one.number: one.says and one.says[1] for one in asked_numbers.read(text) if one.sure} == numbers
 
 
 # The box ------------------------------------------------------------------------------------------------------------
@@ -175,7 +200,7 @@ def test_terms_no_day_done_and_put_away(store, settings, drop, box):
     paid = drop("Invoice RC-2201", "Attached.", day=3, files=invoice("RC-2201", "$18,400.00", "Due Date: 12/10/2026"))
     store.set_done(paid.id, True)
     store.set_later(net.id, "2027-01-04")
-    lines = said(box(drop("Payment", "When will invoices RC-2219, RC-2220 and RC-2201 ($18,900.00) be paid?")))
+    lines = said(box(drop("Payment", "When will invoices RC-2201 ($18,900.00), RC-2219 and RC-2220 be paid?")))
     assert lines["RC-2219"] == "came in Dec 1, due Dec 31 (Net 30 from Dec 1), on your bills, in 10 days, put away until Mon Jan 4, 2027"
     assert lines["RC-2220"] == "came in Dec 2, no due date read, on your bills"
     assert re.fullmatch(r"came in Dec 3, due Dec 10\. You marked it done \w{3} \d+(, \d{4})?\. They say \$18,900\.00", lines["RC-2201"])
@@ -193,6 +218,53 @@ def test_an_earlier_chase_is_not_the_invoice(drop, box, reply):
     email = drop("Invoice RC-2212", "Any update on invoice RC-2212? When will it be paid?")
     assert box(email)["lines"][0]["text"] == "not in your mail, only named in their Dec 10 email"
     assert "We don't have RC-2212. Could you send a copy?" in reply(email)["text"]
+
+
+def test_invoices_in_lines_are_answered_and_not_billed_again(store, settings, drop, box, reply, harbor):
+    email = drop("Open invoices", "When will these invoices be paid?\n\n55120 11/06/2026 $2,310.00\n55163 11/20/2026 $1,145.00\n\nJanet", sender=HARBOR)
+    assert email.category == DocumentType.REPLY_NEEDED
+    assert bills.board(store, settings, TODAY)["totals"] == ["$2,310.00"]
+    assert said(box(email))["55163"] == "not in your mail. They say $1,145.00"
+    assert "We don't have 55163. Could you send a copy?" in reply(email)["text"]
+
+
+@pytest.mark.parametrize("written", ["55120/55122", "55120 / 55122", "55120-55122"])
+def test_joined_numbers_are_each_looked_up(drop, box, reply, harbor, written):
+    drop("Invoice 55122", "Attached.", sender=HARBOR, day=2, files=invoice("55122", "$80.00"))
+    email = drop("Payment", f"When will invoices {written} be paid?", sender=HARBOR)
+    assert email.category == DocumentType.REPLY_NEEDED
+    lines = said(box(email))
+    assert lines["55120"].startswith("came in Nov 6") and lines["55122"].startswith("came in Dec 2")
+    text = reply(email)["text"]
+    assert "don't have" not in text and written not in text
+    if "-" in written:
+        assert "check whether they mean it too" in lines["55121"] and "We're checking 55121" in text
+
+
+def test_a_joined_number_that_is_one_stays_one_and_a_doubtful_one_is_looked_at(drop, box, reply, harbor):
+    drop("Invoice 4410-4412", "Attached.", sender=HARBOR, day=2, files=invoice("4410-4412", "$80.00"))
+    assert list(said(box(drop("Payment", "When will invoice 4410-4412 be paid?", sender=HARBOR)))) == ["4410-4412"]
+    email = drop("Payment", "When will invoices 55120/63 be paid?", sender=HARBOR)
+    line, = box(email)["lines"]
+    assert line["state"] == "look" and "one invoice or several" in line["text"] and "don't have" not in reply(email)["text"]
+
+
+def test_a_place_after_invoice_is_no_number(drop, box, reply, harbor):
+    email = drop("Payment", "Hi, when can we expect payment on the invoice for 1420 Riverside Drive? It is invoice 55120.", sender=HARBOR)
+    assert list(said(box(email))) == ["55120"]
+    email = drop("Payment", "When will the invoice for 500 Oak Street be paid?", sender=HARBOR)
+    assert box(email)["head"].startswith("They named no invoice. On") and "We have 55120" in reply(email)["text"]
+
+
+def test_a_corrected_invoice_tells_both_and_the_reply_neither(drop, box, reply):
+    drop("Invoice 77002", "Attached.", sender=HARBOR, day=1, files=invoice("77002", "$900.00", "Due Date: 12/05/2026"))
+    drop("Revised invoice 77002", "Attached, corrected.", sender=HARBOR, day=4, files=invoice("77002", "$700.00", "Due Date: 01/15/2027"))
+    email = drop("Invoice 77002", "When will invoice 77002 ($700.00) be paid?", sender=HARBOR)
+    line, = box(email)["lines"]
+    assert line["text"] == "came in Dec 1, due Dec 5, on your bills, 16 days late. Another came in Dec 4: $700.00, due Jan 15, 2027. Check which one holds"
+    answer = reply(email)
+    assert "We're checking 77002 and will get back to you by [day]." in answer["text"] and "Dec" not in answer["text"]
+    assert "Look at 77002 in What you know first." in answer["note"]
 
 
 def test_a_file_that_was_not_read_says_look_there(store, drop, box, reply):
@@ -244,6 +316,48 @@ def test_the_box_is_not_on_an_invoice_nor_on_other_mail(drop, box, harbor):
     again = drop("Invoice 55120, second copy", "Attached again. When can we expect payment?", sender=HARBOR, files=invoice("55120", "$2,310.00"))
     assert box(again) is None
     assert box(drop("Invoice 1187", "Did you receive our payment for invoice 1187?", sender="AP <ap@customer.example>")) is None
+
+
+def pay_app(n: int, day: int, drop, **lines):
+    from test_payapp import form
+    from test_payapp import pdf as printed
+
+    paper = printed(form(n=n, **lines), name=f"Pay App {n}.pdf")
+    return drop(f"Riverside Medical - Pay App {n}", "Attached.", sender=SUMMIT, day=day, files=[(paper.filename, paper.content)])
+
+
+SUMMIT = "Dale Reyes <billing@summitelectric.example>"
+
+
+def test_a_pay_app_is_known_by_its_number(drop, box, reply):
+    pay_app(3, -12, drop)
+    pay_app(4, 11, drop)
+    email = drop("Payment", "When will pay app 4 for Riverside Medical be paid?", sender=SUMMIT)
+    line, = box(email)["lines"]
+    assert line["number"] == "Pay app 4" and line["text"].startswith("came in Dec 11")
+    assert "We have pay app 4. It came in Dec 11" in reply(email)["text"] and "pay app 3" not in reply(email)["text"]
+    email = drop("Payment", "When will we be paid?", sender=SUMMIT)
+    assert list(said(box(email))) == ["Pay app 3", "Pay app 4"] and "no number" not in reply(email)["text"]
+    email = drop("Payment", "When will pay app 5 be paid?", sender=SUMMIT)
+    assert said(box(email)) == {"Pay app 5": "not in your mail"} and "We don't have pay app 5. Could you send a copy?" in reply(email)["text"]
+
+
+def test_a_pay_app_that_was_replaced_is_not_the_one_told(drop, box):
+    pay_app(4, 3, drop)
+    from test_payapp import form
+    from test_payapp import pdf as printed
+
+    rows = [row.replace("38,700.00", "36,000.00") for row in form(n=4)]
+    paper = printed(rows, name="Pay App 4 revised.pdf")
+    drop("Pay App 4 revised", "Attached.", sender=SUMMIT, day=11, files=[(paper.filename, paper.content)])
+    line, = box(drop("Payment", "When will pay app 4 be paid?", sender=SUMMIT))["lines"]
+    assert line["text"].startswith("came in Dec 11") and line["amount"] == "$36,000.00"
+
+
+def test_another_subcontractors_pay_app_is_not_theirs(drop, box, reply):
+    pay_app(4, 3, drop)
+    email = drop("Payment", "When will pay app 4 be paid?", sender=HARBOR)
+    assert "38,700" not in str(box(email)) and "We have" not in reply(email)["text"]
 
 
 # Who asks -----------------------------------------------------------------------------------------------------------
@@ -392,7 +506,7 @@ def test_both_views_have_the_box_and_show_words_as_words(store, settings, drop, 
 def test_a_long_email_is_read_quickly(store, settings, drop, box):
     begun = time.perf_counter()
     mail_words.asks_when_paid("Invoice", "when we can expect the invoice 1 and did we " * 5000)
-    payment_questions._listed("invoices 5512, " * 14_000)
+    asked_numbers.read("invoices 5512, " * 14_000)
     email = drop("Invoices", "When will these be paid? invoices " + " and ".join(f"55{n:03}" for n in range(900)))
     assert len(box(email)["lines"]) == payment_questions.MOST_LINES and "more they name" in box(email)["more"]
     assert time.perf_counter() - begun < 20
