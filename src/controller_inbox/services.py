@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import threading
 from datetime import date, datetime
 
 from controller_inbox import cost_codes, fraud, sort_again, vision
@@ -425,18 +426,57 @@ def _on_bills(store: Store, settings: Settings, email_id: str, today: date) -> b
     return any(bill["id"] == email_id for group in bills.board(store, settings, today)["groups"] for bill in group["bills"])
 
 
-def fraud_verdict(store: Store, settings: Settings, email_id: str, choice: str, note: str = "", *, now=None) -> str:
+def _recheck_behind(store: Store, settings: Settings, job, now) -> str:
+    """Finish checking a sender's or domain's mail again (``fraud.finish_rechecks``) in the background: a domain with
+    thousands of emails takes minutes. On the pages' own job, so its progress shows; beside it while a run is going, as
+    what the user said shouldn't wait for that. "-going", the end of the notice that says so."""
+    def work(progress) -> dict:
+        fraud.finish_rechecks(store, settings, now=now, on_progress=lambda i, n, whose: progress("rechecking", i, n, whose))
+        refresh_digest(store, settings)
+        return {"kind": "recheck", "message": "The mail was checked for fraud again."}
+
+    def alone() -> None:
+        try:
+            work(lambda *_: None)
+        except Exception:  # kept in the database: the next run finishes it
+            log.warning("Checking mail for fraud again stopped; the next run carries on", exc_info=True)
+
+    if not job.start(work, about={"kind": "recheck"}):
+        threading.Thread(target=alone, daemon=True).start()
+    return "-going"
+
+
+def trust_domain(store: Store, settings: Settings, domain: str, verdict: str, *, note: str = "", now=None, job=None) -> str:
+    """Trust ("safe") or report ("fraud") a domain, or take it off the list (""). "-going" when its mail is still being
+    checked again in the background, which needs the pages' ``job``; "" when that is done."""
+    fraud.set_domain_trust(store, settings, domain, verdict=verdict or "safe", note=note, remove=not verdict, now=now, wait=job is None)
+    return _rechecked(store, settings, job, now)
+
+
+def forget_sender(store: Store, settings: Settings, sender: str, *, now=None, job=None) -> str:
+    """Take a sender off the list; answers as ``trust_domain`` does."""
+    fraud.remove_sender_trust(store, settings, sender, now=now, wait=job is None)
+    return _rechecked(store, settings, job, now)
+
+
+def _rechecked(store: Store, settings: Settings, job, now) -> str:
+    refresh_digest(store, settings)
+    return _recheck_behind(store, settings, job, now) if job is not None and fraud.rechecks_waiting(store) else ""
+
+
+def fraud_verdict(store: Store, settings: Settings, email_id: str, choice: str, note: str = "", *, now=None, job=None) -> str:
     """Record the user's fraud verdict. ``choice`` is the button's value: "safe" or "fraud", with a scope after a
-    colon ("safe:domain"); the email alone without one."""
+    colon ("safe:domain"); the email alone without one. ``job``: the pages' background job, where much mail to check
+    again is gone through (``_recheck_behind``); without it, that is done before this returns."""
     verdict, _, scope = choice.partition(":")
     try:
-        fraud.record_fraud_verdict(store, settings, email_id, verdict=verdict, scope=scope or "email", note=note, now=now)
+        fraud.record_fraud_verdict(store, settings, email_id, verdict=verdict, scope=scope or "email", note=note, now=now, wait=job is None)
     except KeyError:
         raise Missing(email_id) from None
     except ValueError as exc:
         raise Invalid(notice="fraud-freemail" if "free email" in str(exc) else "fraud-invalid") from None
-    refresh_digest(store, settings)
-    return "fraud-safe" if verdict == "safe" else "fraud-reported"
+    going = _rechecked(store, settings, job, now)
+    return ("fraud-safe" if verdict == "safe" else "fraud-reported") + going
 
 
 def correct_category(store: Store, settings: Settings, email_id: str, category: str, reason: str, *, now=None) -> str:

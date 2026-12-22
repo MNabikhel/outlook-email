@@ -1,5 +1,6 @@
 """Today's first line, its bar and when the day is done; ticking the last task; and the line on what came in."""
 
+import sqlite3
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 
@@ -313,3 +314,24 @@ def test_classic_today_does_it_all_without_a_script(client, loaded):
     one = next(row for row in client.get("/api/focus", headers={"X-CloseDesk": "1"}).json()["focus"] if row["action_id"] and row["tasks_total"] == 1 and row["kind"] != "fraud" and not loaded.bringing_invoices([row["email_id"]]))
     went = client.post(f"/actions/{one['action_id']}/complete?next=/", headers=same, follow_redirects=False)
     assert went.headers["location"] == "/?last=email" and loaded.is_done(one["email_id"])
+
+
+def test_a_task_put_back_on_an_email_put_away_waits_with_it(loaded, settings, tick):
+    email = _with_one_task(loaded)
+    task = email.actions[0].id
+    assert tick(task)["closed"]
+    later.put_away(loaded, email.id, "2026-09-28", DAY)
+    tick(task)
+    assert tick(task, "open")["waits"] == "2026-09-28"
+    assert not _open(loaded, email.id), "in neither list until its day"
+    loaded.wake_later("2026-09-28")
+    assert [action.id for action in _open(loaded, email.id)] == [task]
+
+
+def test_today_opens_when_the_day_cannot_be_written_down(stand, loaded, monkeypatch):
+    """The disk is full, say: the count is still right, and only what was dealt with since isn't kept."""
+    def full(*_args, **_more):
+        raise sqlite3.OperationalError("database or disk is full")
+
+    monkeypatch.setattr(loaded, "set_state", full)
+    assert stand()["line"].startswith("13 left today.")

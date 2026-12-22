@@ -549,3 +549,10 @@ def test_a_meeting_running_past_midnight_shows_on_each_day_it_runs(page, site, l
     page.goto(f"{site}/app/calendar?view=month&date=2026-10-13")
     page.wait_for_selector(".cal-month")
     assert page.locator(".cal-chip:has-text('Audit fieldwork')").count() == 3
+
+
+def test_the_chat_says_the_last_day_of_an_all_day_meeting_over_several_days():
+    from controller_inbox.agent import meeting_when
+
+    assert meeting_when({"start": "2026-12-22", "end": "2026-12-25", "all_day": True}) == "Tuesday December 22 to Thursday December 24, all day"
+    assert meeting_when({"start": "2026-12-22", "end": "2026-12-23", "all_day": True}) == "Tuesday December 22, all day"

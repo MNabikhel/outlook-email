@@ -12,6 +12,7 @@ fraud, or past due in Bills to pay, in the same sentence. Nothing here changes a
 from __future__ import annotations
 
 import json
+import sqlite3
 from datetime import date, timedelta
 from typing import Any
 
@@ -198,7 +199,12 @@ def _seen(store: Store, day: date, left: list[str]) -> dict[str, Any]:
         elif record["finished"] is not None and set(left) & set(record["finished"]):
             record["finished"] = None  # one of those is back (Undo): the day goes on, and it isn't new
 
-    return _change(store, day, change)
+    try:
+        return _change(store, day, change)
+    except sqlite3.OperationalError:  # the disk is full, say: Today is shown all the same, and this is kept next time
+        record = _record(store, day)
+        change(record)
+        return record
 
 
 def _dealt_with(store: Store, gone: list[str]) -> tuple[int, int]:
