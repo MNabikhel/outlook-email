@@ -1,5 +1,6 @@
 .env
 .venv/
+.venv-before/
 venv/
 __pycache__/
 *.py[cod]
@@ -27,6 +28,7 @@ htmlcov/
 .DS_Store
 AP cost codes/
 .previous/
+kept from updates/
 .previous-*/
 .update-*/
 .closedesk-updating

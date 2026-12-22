@@ -767,7 +767,9 @@ def _sooner(items: list[ActionItem], day: str | None, as_of: date, importance: I
             detail = f"{bill.detail.partition(ASKED_FOR_BY)[0]}{ASKED_FOR_BY}{day_words(day)}."
             priority = _due_priority(day, as_of, importance)
             items[bills[0]] = replace(bill, due_date=day, detail=detail, priority=max(priority, bill.priority, key=_RANK.index) if late else priority)
-    return not day or len(bills) == 1 or all(items[n].due_date and items[n].due_date <= day for n in bills)
+    # A bill payable in parts: "please pay the deposit by the 18th" is said on the part that is due then.
+    a_part = any("#part" in items[n].bill and items[n].due_date == day for n in bills)
+    return not day or len(bills) == 1 or a_part or all(items[n].due_date and items[n].due_date <= day for n in bills)
 
 
 def keep_task_status(fresh: list[ActionItem], stored: list[ActionItem]) -> list[ActionItem]:
