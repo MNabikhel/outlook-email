@@ -3710,20 +3710,31 @@ class Store:
             ).fetchall()
         return [row["id"] for row in rows]
 
-    def account_was_known(self, last4: str, before: str, *, exclude: str = "") -> bool:
-        """Whether an email from before then, neither held nor cautioned, names an account with these last digits: the
-        vendor's old account, which a held email may name too."""
+    def bills_before(self, received_at: str, *, sender: str = "", domain: str = "") -> int:
+        """How many emails with a bill an address, or anyone at a domain, had sent by then."""
         with self.connect() as conn:
             return conn.execute(
-                f"""SELECT 1 FROM emails e WHERE e.received_at < ? AND e.id != ? AND NOT {_held_sql("e")} AND e.flags NOT LIKE '%"payment_caution"%'
-                      AND (e.body_text LIKE ? OR EXISTS (SELECT 1 FROM attachments a WHERE a.email_id = e.id AND a.extracted_text LIKE ?)) LIMIT 1""",
-                (before, exclude, f"%*{last4}%", f"%*{last4}%"),
+                f"SELECT COUNT(*) FROM emails WHERE lower(sender_email) {_LIKE if domain else '= ?'} AND received_at < ? AND category = 'ap_invoice' AND {_NOT_FLAGGED}",
+                (f"%@{_like_escape(domain.lower())}" if domain else sender.lower(), received_at, *_NOT_FLAGGED_ARGS),
+            ).fetchone()[0]
+
+    def account_was_known(self, last4: str, before: str, *, exclude: str = "") -> bool:
+        """Whether an email from before then, neither held nor cautioned, or that you marked Not fraud, names an account
+        with these last digits: the vendor's old account, which a held email may name too."""
+        with self.connect() as conn:
+            return conn.execute(
+                f"""SELECT 1 FROM emails e WHERE e.received_at < ? AND e.id != ? AND NOT {_held_sql("e")}
+                      AND (e.flags NOT LIKE '%"payment_caution"%' OR e.flags LIKE '%"fraud_cleared"%')
+                      AND (e.body_text LIKE ? OR EXISTS (SELECT 1 FROM attachments a WHERE a.email_id = e.id AND a.extracted_text LIKE ?)
+                           OR (e.flags LIKE '%"fraud_cleared"%' AND e.body_text || ' ' GLOB ?)) LIMIT 1""",
+                (before, exclude, f"%*{last4}%", f"%*{last4}%", f"*[0-9][0-9][0-9][0-9]{last4}[^0-9]*"),
             ).fetchone() is not None
 
     def number_was_known(self, written: Iterable[str], before: str, *, invoices: bool = False) -> bool:
-        """Whether an email from before then, neither held nor cautioned, has this number (written any of these ways) in
-        its text or a file; with ``invoices``, or such an email of any day has it as an invoice's number."""
-        ordinary = f"NOT {_held_sql('e')} AND e.flags NOT LIKE '%\"payment_caution\"%'"
+        """Whether an email from before then, neither held nor cautioned, or that you marked Not fraud, has this number
+        (written any of these ways) in its text or a file; with ``invoices``, or such an email of any day
+        has it as an invoice's number."""
+        ordinary = f"NOT {_held_sql('e')} AND (e.flags NOT LIKE '%\"payment_caution\"%' OR e.flags LIKE '%\"fraud_cleared\"%')"
         with self.connect() as conn:
             for number in sorted(written):
                 if conn.execute(
