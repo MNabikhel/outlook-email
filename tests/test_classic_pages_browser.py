@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from controller_inbox import documents, web
+from controller_inbox import documents, fraud, web
 from controller_inbox.digest import build_digest
 from controller_inbox.models import AttachmentRecord, DocumentType
 from liveserver import serving
@@ -286,7 +286,8 @@ def test_a_notice_is_said_once(desk, page):
     page.click(".focus-item:not(.fraud) .focus-top a")
     page.click(".preview-done button:has-text('Mark done')")
     page.wait_for_function("() => !document.querySelector('#drawer:not([hidden])')")
-    assert page.locator(".notice").count() == 0 and page.url == f"{desk.url}/"
+    page.wait_for_url(f"{desk.url}/")
+    assert page.locator(".notice").count() == 0
     page.goto(f"{desk.url}/inbox?q=invoice&notice=mail-gone")
     assert page.url == f"{desk.url}/inbox?q=invoice"
     page.goto(f"{desk.url}/actions")
@@ -466,6 +467,78 @@ def test_a_double_click_on_done_marks_one_row(desk, page, path, count, gap, agai
     with page.expect_navigation():
         page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
     assert desk.store.counts()[count] == for_one - 2
+
+
+@pytest.mark.parametrize("gap, again", [(60, 2), (700, 1)])
+@pytest.mark.parametrize("path, button", [
+    ("/inbox/demo-bec-wire", "#fraud button:has-text('Not fraud')"),
+    ("/inbox/demo-fyi", "#correct button:has-text('Save and learn')"),
+    ("/inbox/demo-tax", ".preview-done button:has-text('Mark done')"),
+])
+def test_a_form_pressed_twice_is_sent_once(desk, page, path, button, gap, again):
+    """A double-click, or a second click while CloseDesk still works on the first: one verdict, one correction."""
+    sent = []
+    page.on("request", lambda r: r.method == "POST" and sent.append(r.url))
+    page.goto(desk.url + path)
+    if "correct" in button:
+        page.fill("#correct textarea", "It is only a notice")
+
+    page.wait_for_timeout(600)
+    at = page.locator(button).first
+    at.scroll_into_view_if_needed()
+    box = at.bounding_box()
+    # The answer takes a second to come, as with a big mailbox.
+    page.context.new_cdp_session(page).send("Network.emulateNetworkConditions", {"offline": False, "latency": 1000, "downloadThroughput": -1, "uploadThroughput": -1})
+    _twice(page, box["x"] + box["width"] / 2, box["y"] + box["height"] / 2, gap, again)
+    page.wait_for_timeout(2500)
+    assert len(sent) == 1, sent
+
+
+@pytest.mark.parametrize("link, section", [("Wrong?", "correct"), ("Review", "coding")])
+def test_a_link_to_a_part_of_the_emails_page_goes_there(desk, page, link, section):
+    page.set_viewport_size({"width": 1280, "height": 600})
+    page.goto(f"{desk.url}/inbox/demo-inv-10482-dup")
+    page.click(f".tiny-link:text-is('{link}')")
+    page.wait_for_timeout(300)
+    assert page.locator("#drawer").is_hidden() and page.url.endswith(f"#{section}")
+    assert page.locator(f"#{section}").evaluate("el => { const box = el.getBoundingClientRect(); return box.top >= -1 && box.top < innerHeight; }")
+
+
+def test_see_why_in_a_preview_over_the_emails_own_page_goes_to_it(desk, page):
+    page.goto(f"{desk.url}/inbox/demo-bec-wire")
+    page.evaluate("""() => { const a = document.createElement('a'); a.href = '/inbox/demo-bec-wire'; a.id = 'cite'; a.textContent = '[1]';
+                     document.querySelector('.detail').prepend(a); }""")  # as an answer's citation is
+    page.click("#cite")
+    page.wait_for_selector(".preview")
+    page.evaluate("""() => { const a = document.createElement('a'); a.href = '/inbox/demo-bec-wire#fraud'; a.dataset.full = ''; a.id = 'why'; a.textContent = 'See why';
+                     document.querySelector('.preview').prepend(a); }""")
+    page.click("#why")
+    assert page.locator("#drawer").is_hidden() and page.url.endswith("#fraud")
+
+
+CONTRAST = r"""el => {
+  const light = (color) => { const [r, g, b] = color.match(/[\d.]+/g).map((v) => v / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+                             return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+  const [a, b] = [light(getComputedStyle(el).color), light(getComputedStyle(el.closest('.warn-box')).backgroundColor)].sort((x, y) => y - x);
+  return (a + 0.05) / (b + 0.05);
+}"""
+
+
+def test_a_held_file_links_to_the_fraud_check_readably(desk, page):
+    fraud.record_fraud_verdict(desk.store, desk.settings, "demo-inv-10482", verdict="fraud")
+    page.goto(f"{desk.url}/inbox/demo-inv-10482/files/1")
+    link = page.locator(".warn-box a")
+    assert link.evaluate(CONTRAST) >= 4.5
+    link.click()
+    page.wait_for_url("**/inbox/demo-inv-10482#fraud")
+    assert page.locator("#fraud button:has-text('Not fraud')").is_visible()
+
+
+def test_review_warning_on_a_bill_goes_to_the_fraud_check(desk, page):
+    fraud.record_fraud_verdict(desk.store, desk.settings, "demo-inv-10482", verdict="fraud")
+    page.goto(f"{desk.url}/bills")
+    page.locator(".review-warning").first.click()
+    page.wait_for_url("**/inbox/*#fraud")
 
 
 def test_a_double_click_opens_the_preview_and_leaves_it_open(desk, page):
@@ -818,6 +891,19 @@ def test_a_printed_list_has_its_amounts(desk, page):
         margin = {side: "0.4in" for side in ("top", "bottom", "left", "right")}
         text = "".join(sheet.extract_text() for sheet in PdfReader(io.BytesIO(page.pdf(format=paper, margin=margin))).pages)
         assert "$48,500.00" in text and "FILES" in text.upper() and "Search all mail" not in text, paper
+
+
+def test_a_list_printed_sideways_has_every_row(desk, page):
+    import io
+
+    from pypdf import PdfReader
+
+    page.goto(f"{desk.url}/actions")
+    rows = page.locator("tbody tr").count()
+    assert rows > 20
+    text = "".join(sheet.extract_text() for sheet in PdfReader(io.BytesIO(page.pdf(format="Letter", landscape=True))).pages)
+    last = page.locator("tbody tr").last.locator("td.words a").inner_text()
+    assert " ".join(last.split())[:20] in " ".join(text.split())
 
 
 def test_the_box_for_why_a_category_was_wrong_looks_like_the_others(desk, page):

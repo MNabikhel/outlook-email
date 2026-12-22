@@ -7,6 +7,10 @@ from typing import Any
 
 from controller_inbox.money import fmt_money, symbol_for
 
+# How mail is read: raised when new rules read it differently enough that people should be asked whether to have the
+# mail they have sorted again (sort_again.py). Each email keeps the number it was read under.
+READING_VERSION = 1
+
 
 class DocumentType(str, Enum):
     REPLY_NEEDED = "reply_needed"

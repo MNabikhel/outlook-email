@@ -8,8 +8,9 @@ E1 JDE codes are a business unit, an object and a subsidiary joined by periods
 (``1100.6110.100``). A scan may read a period as a comma, an O for a zero, or drop the
 business unit's leading zeros, so each code is matched with those slips allowed.
 
-When no code is printed, the code you last confirmed for the same sender comes next, then
-descriptions whose words are on the invoice. Every suggestion waits for Confirm or Revise.
+When no code is printed, the code you last confirmed for the same vendor comes next, then
+descriptions whose words are on the invoice (its tax and freight lines aren't what was bought).
+Every suggestion waits for Confirm or Revise.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ import re
 import threading
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from functools import cached_property
 from pathlib import Path
 
 from controller_inbox.models import DocumentType, EmailRecord
@@ -28,7 +30,8 @@ HEADERS = ("Description", "Cost Code")
 SIGNATURE_KEY = "cost_codes_signature"
 
 ON_INVOICE = "on the invoice"
-SENDER_HISTORY = "you used it for this sender"
+SENDER_HISTORY = "you used it for this vendor"
+SAME_ADDRESS = "you used it for another invoice from this address"
 DESCRIPTION = "description matches"
 YOU = "chosen by you"
 
@@ -62,6 +65,24 @@ class Codebook:
     codes: list[CostCode] = field(default_factory=list)
     files: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    # A workbook of the folder couldn't be opened just now (Excel has it, say): its codes are missing here, not gone.
+    unread: bool = False
+
+    # Worked out once for a book, not for every invoice: a list can have hundreds of codes.
+    @cached_property
+    def patterns(self) -> list[tuple[CostCode, str, re.Pattern]]:
+        """Each code that can be looked for as it is written: the code, its characters as ``_as_read`` gives them
+        (without which the invoice doesn't have it) and its pattern."""
+        found = ((code, _pattern(code)) for code in self.codes)
+        return [(code, _as_read(".".join(_segments(code.code))).lstrip("0"), pattern) for code, pattern in found if pattern is not None]
+
+    @cached_property
+    def shapes(self) -> list[re.Pattern]:
+        return _shapes(self)
+
+    @cached_property
+    def words(self) -> list[tuple[CostCode, set[str]]]:
+        return [(code, _words(code.description)) for code in self.codes]
 
     @property
     def signature(self) -> str:
@@ -95,12 +116,6 @@ def code_key(code: str) -> str:
 
 def _segments(code: str) -> list[str]:
     return [part for part in re.split(r"[\s.,·]+", str(code).strip()) if part]
-
-
-def is_ap_invoice(email: EmailRecord) -> bool:
-    return email.category == DocumentType.AP_INVOICE or any(
-        att.document_type == DocumentType.AP_INVOICE for att in email.attachments
-    )
 
 
 # The workbook -------------------------------------------------------------------------------
@@ -168,12 +183,12 @@ _cache: dict[tuple, Codebook] = {}
 
 
 def load(settings) -> Codebook:
-    """Every code in the folder's workbooks. Read again only when a workbook changes."""
+    """Every code in the folder's workbooks. Read again only when a workbook changes, or when one couldn't be opened."""
     files = _workbooks(settings.cost_codes_folder)
     try:
         stamp = tuple((str(path), path.stat().st_mtime_ns, path.stat().st_size) for path in files)
-    except OSError:
-        stamp = ()
+    except OSError:  # one is being replaced
+        stamp = None
     with _cache_lock:
         if stamp in _cache:
             return _cache[stamp]
@@ -183,10 +198,13 @@ def load(settings) -> Codebook:
         try:
             _read_workbook(path, book, seen)
         except Exception as exc:  # a workbook open in Excel or damaged: say so, keep the rest
+            book.unread = book.unread or isinstance(exc, OSError)
             book.warnings.append(f"{path.name} couldn't be read ({exc.__class__.__name__}). Close it in Excel and check again.")
-    with _cache_lock:
-        _cache.clear()
-        _cache[stamp] = book
+    # One that Excel had open can be read once it is closed, with nothing in the file changed: never kept.
+    if stamp is not None and not book.unread:
+        with _cache_lock:
+            _cache.clear()
+            _cache[stamp] = book
     return book
 
 
@@ -276,6 +294,15 @@ def _pattern(code: CostCode) -> re.Pattern | None:
     return re.compile(_BEFORE + _SEPARATOR.join(parts) + _AFTER, re.IGNORECASE)
 
 
+_READ_AS = str.maketrans({"O": "0", "I": "1", "L": "1", "|": "1", "S": "5", "B": "8"})
+
+
+def _as_read(text: str) -> str:
+    """Text with every character a scan mixes up written one way, and nothing around the periods, as ``_pattern`` allows:
+    a code whose characters aren't in it isn't on the invoice."""
+    return re.sub(r"\s?[.,·]\s?", ".", text.upper().translate(_READ_AS))
+
+
 def _sources(email: EmailRecord) -> list[tuple[str, str]]:
     """Where a code could be written: the email, then each attachment."""
     out = [("the email", f"{email.subject}\n{email.body_text or ''}")]
@@ -296,11 +323,11 @@ def _snippet(text: str, start: int, end: int) -> str:
 def codes_on(email: EmailRecord, book: Codebook) -> list[dict]:
     """Workbook codes written on the invoice or in the email, in the order they appear."""
     hits: list[tuple[int, int, int, CostCode, str, str]] = []
-    for code in book.codes:
-        pattern = _pattern(code)
-        if pattern is None:
-            continue
-        for order, (where, text) in enumerate(_sources(email)):
+    read = [(order, where, text, _as_read(text)) for order, (where, text) in enumerate(_sources(email))]
+    for code, characters, pattern in book.patterns:
+        for order, where, text, as_read in read:
+            if characters not in as_read:
+                continue
             hits += [(order, match.start(), match.end(), code, where, text) for match in pattern.finditer(text)]
 
     # A scan that spaces the periods ("1100.6110. 100") shows a shorter code inside a longer one: it is the longer one.
@@ -326,11 +353,10 @@ def codes_on(email: EmailRecord, book: Codebook) -> list[dict]:
 
 def unlisted_codes(email: EmailRecord, book: Codebook, *, limit: int = 6) -> list[str]:
     """Code-shaped numbers on the invoice that the workbook doesn't have, so a typo or a new code shows up."""
-    shapes = _shapes(book) or [_GENERIC_SHAPE]
+    shapes = book.shapes or [_GENERIC_SHAPE]
     known = {code.key for code in book.codes}
     # A code kept in a number cell (1100.611) is the 1100.6110 on the invoice, and "1100.6110.1OO" is 1100.6110.100
     # read with an O for a zero: codes_on already found both, so neither is a code the workbook lacks.
-    patterns = [pattern for pattern in (_pattern(code) for code in book.codes) if pattern is not None]
     out: list[str] = []
     for _where, text in _sources(email):
         for shape in shapes:
@@ -340,8 +366,10 @@ def unlisted_codes(email: EmailRecord, book: Codebook, *, limit: int = 6) -> lis
                 if tail and all(set(segment) <= {"0"} for segment in tail):
                     # "Qty 2.0000", "Unit price 1250.0000": a quantity or price, not a code.
                     continue
-                listed = code_key(code) in known or any(pattern.fullmatch(code) for pattern in patterns)
-                if not listed and code not in out:
+                if code in out or code_key(code) in known:
+                    continue
+                as_read = _as_read(code)
+                if not any(characters in as_read and pattern.fullmatch(code) for _code, characters, pattern in book.patterns):
                     out.append(code)
                 if len(out) >= limit:
                     return out
@@ -384,55 +412,219 @@ def _stem(word: str) -> str:
     return word
 
 
-def by_description(email: EmailRecord, book: Codebook, *, limit: int = 3) -> list[dict]:
-    """Codes whose description is mostly words on the invoice, best first."""
-    on_invoice = set()
+# Tax, freight and handling, as an invoice's own lines call them, with what may stand beside them ("Sales tax (8.25%)",
+# "Shipping & handling charges"): not what was bought.
+_CHARGE_WORD = (
+    r"(?:(?:sales|use|value[- ]added|excise|state|local|county|city|import|general consumption)\s+)?tax(?:es)?|v\.?a\.?t\.?|[ghpq]st|gct"
+    r"|freight|shipping|handling|s\s?&\s?h|postage|delivery|courier|fuel surcharge"
+)
+_CHARGE = re.compile(
+    rf"\W*(?:(?:estimated|plus|add|less|total)\s+)?(?:{_CHARGE_WORD})(?:\s*(?:&|and|/|\+)\s*(?:{_CHARGE_WORD}))*"
+    r"(?:\s+(?:charges?|fees?|costs?|amount|rate|total|surcharge|prepaid|collect|included|exempt))*"
+    r"(?:[^A-Za-z]|\b(?:on|of|at|USD|CAD|EUR|GBP|JMD|AUD|NZD)\b){0,120}",
+    re.I,
+)
+# "Freight terms: Prepaid", "Ship via: UPS Freight", "Tax ID: 12-3456789": nothing on the bill at all.
+_TERMS = re.compile(
+    r"\W*(?:(?:freight|shipping|delivery|tax|vat|gst)\s+(?:terms?|method|via|id|no|number|reg\w*|date|instructions?)|(?:ship(?:ped)?|deliver(?:ed)?)\s+(?:via|by|method|date))\b",
+    re.I,
+)
+# A cell as the reader writes it: "A5 (Item): Freight", "Item: Freight".
+_CELL_REF = re.compile(r"\s*[A-Z]{1,3}\d{1,7}(?:\s?\([^)]{0,80}\))?:\s*")
+_CELL_NAME = re.compile(r"\s*[A-Za-z][^:|]{0,40}:\s*(?=\S)")
+# A row's cells, and the parts of a sentence ("..., freight $9.00, sales tax $17.33."); not the comma of 1,250.00.
+_PARTS = re.compile(r"\||;|[,.]\s")
+_FIGURE = re.compile(r"(?<![\d.,])\d[\d,]*(?:\.\d+)?(?![\d%])")
+_CENTS = re.compile(r"(?<![\d.,])\d[\d,]*\.\d{2}(?!\d)")
+
+
+def _figures(pattern: re.Pattern, text: str) -> list[float]:
+    return [float(found.replace(",", "")) for found in pattern.findall(text)]
+
+
+def _bought(text: str) -> tuple[set[str], set[str]]:
+    """The words of an invoice's text, and those of its tax and freight lines alone. A charge of nothing (Freight $0.00)
+    has none, and one that is at least half of the invoice's largest amount is what was bought (a carrier's invoice)."""
+    largest = max(_figures(_CENTS, text), default=0.0)
+    kept: list[str] = []
+    charged: list[str] = []
+    for line in text.split("\n"):
+        ends = [*(found.start() for found in _PARTS.finditer(line)), len(line)]
+        begin = 0
+        for end in ends:
+            part, begin = line[begin:end], end + 1
+            ref = _CELL_REF.match(part)
+            cell = part[ref.end():] if ref else part
+            named = _CELL_NAME.match(cell)
+            value = cell[named.end():] if named else cell
+            if _TERMS.match(cell):
+                continue
+            charge = next((said for said in (cell, value) if _CHARGE.fullmatch(said.strip())), "")
+            if not charge:
+                kept.append(part)
+                continue
+            # Its amount is in the cell itself, or in another one of its row.
+            amounts = _figures(_FIGURE, charge) or (_figures(_FIGURE, line[end : end + 200]) if line[end : end + 1] == "|" else [])
+            if amounts and max(amounts) == 0:
+                continue
+            (kept if amounts and largest and max(amounts) >= largest / 2 else charged).append(charge)
+    return _words("\n".join(kept)), _words("\n".join(charged))
+
+
+def _described(email: EmailRecord, book: Codebook) -> tuple[list[dict], list[dict]]:
+    """Codes whose description is mostly words on the invoice, best first, and those that are so only through its tax
+    and freight lines."""
+    bought: set[str] = set()
+    charged: set[str] = set()
     for _where, text in _sources(email):
-        on_invoice |= _words(text[:60_000])
-    ranked = []
-    for code in book.codes:
-        wanted = _words(code.description)
-        if not wanted:
-            continue
-        hits = wanted & on_invoice
-        share = len(hits) / len(wanted)
-        enough = share >= 0.6 if len(wanted) > 1 else bool(hits) and len(next(iter(hits))) >= 4
-        if enough:
-            ranked.append((share, len(hits), sum(map(len, hits)), code, _as_written(code.description, hits)))
-    ranked.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
-    return [
-        {
-            "code": code.code,
-            "description": code.description,
-            "source": DESCRIPTION,
-            "where": "",
-            "evidence": "Matched: " + ", ".join(hits),
-        }
-        for _share, _n, _len, code, hits in ranked[:limit]
-    ]
+        mine, extra = _bought(text[:60_000])
+        bought |= mine
+        charged |= extra
+
+    def ranked(on_invoice: set[str]) -> list[tuple]:
+        out = []
+        for code, wanted in book.words:
+            hits = wanted & on_invoice
+            if not hits or (len(hits) < 0.6 * len(wanted) if len(wanted) > 1 else len(next(iter(hits))) < 4):
+                continue
+            # How many of its words, and how much of it: "Office supplies - head office" without its "head" still says
+            # more than the one word of "Insurance".
+            out.append((len(hits) * len(hits) / len(wanted), len(hits), sum(map(len, hits)), code, hits))
+        return sorted(out, key=lambda item: item[:3], reverse=True)
+
+    def said(rows: list[tuple]) -> list[dict]:
+        return [
+            {"code": code.code, "description": code.description, "source": DESCRIPTION, "where": "", "evidence": "Matched: " + ", ".join(_as_written(code.description, hits))}
+            for _points, _n, _length, code, hits in rows
+        ]
+
+    first = ranked(bought)
+    found = {row[3] for row in first}
+    return said(first), said([row for row in ranked(bought | charged) if row[3] not in found]) if charged else []
 
 
-def suggest(store, email: EmailRecord, book: Codebook) -> Suggestion:
+def by_description(email: EmailRecord, book: Codebook, *, limit: int = 3) -> list[dict]:
+    """Codes whose description is mostly words on the invoice, best first; those of its tax and freight lines last."""
+    bought, charged = _described(email, book)
+    return [*bought, *charged][:limit]
+
+
+# The vendor a code was confirmed for -------------------------------------------------------------------------
+
+# Services that send many vendors' invoices from one address, under the vendor's name or their own.
+_BILLING_SERVICES = frozenset(
+    "intuit.com quickbooks.com bill.com xero.com freshbooks.com stripe.com squareup.com square.com paypal.com melio.com meliopayments.com waveapps.com "
+    "zohoinvoice.com zohobooks.com sage.com coupahost.com ariba.com tipalti.com avidxchange.com invoicely.com invoiced.com".split()
+)
+
+
+@dataclass(frozen=True)
+class _Vendor:
+    printed: str = ""  # the name on the invoice
+    sender: str = ""  # the sender's name, when the vendor sent it
+    place: str = ""  # where the vendor's own mail is from, for one a colleague passed on
+    stem: str = ""  # the name in the address's domain ("staples"), when the vendor sent it
+
+
+def _vendor_of(email: EmailRecord, mailbox: str = "") -> _Vendor:
+    """Whose invoice an email brings, as far as it can be told. A colleague's, a scanner's or a dropped file's sender is
+    not the vendor, and neither is a billing service. ``mailbox``: the domain of the mailbox read, when it is known."""
+    from controller_inbox import invoices
+    from controller_inbox.fraud import FREEMAIL
+    from controller_inbox.pipeline import _colleague
+
+    address = (email.sender_email or "").lower()
+    domain = address.rpartition("@")[2]
+    own = {domain, mailbox, *(to.rpartition("@")[2].lower() for to in (email.threading or {}).get("to") or [])} - {""} - set(FREEMAIL)
+    files = [att.extracted_text for att in email.attachments if att.document_type == DocumentType.AP_INVOICE and att.extracted_text]
+    paper = files[0][:20_000] if files else ""  # an email's own words ("FYI", "Good morning") name nobody
+    if not domain or _colleague(email) or (domain == mailbox and domain not in FREEMAIL):
+        name, sent_from = invoices.forwarded_from(email.body_text or "", own)
+        place = sent_from if sent_from.rpartition("@")[2] in FREEMAIL else sent_from.rpartition("@")[2]
+        return _Vendor(invoices.vendor_name(paper, own, hint=sent_from), name, "" if _billing_service(place) else place)
+    service = _billing_service(domain)
+    name = re.split(r"\s+(?:via|through)\s+", (email.sender_name or "").strip(" \"'"), maxsplit=1, flags=re.I)[0]
+    if service and ("@" in name or invoices._plain(name).startswith((service, "quickbooks"))):
+        name = ""
+    stem = "" if service or domain in FREEMAIL else re.sub(r"[^a-z0-9]", "", domain.rsplit(".", 2 if re.search(r"\.(?:co|com|org|net)\.[a-z]{2}$", domain) else 1)[0].rpartition(".")[2])
+    return _Vendor(invoices.vendor_name(paper, set(), hint=address), name or ("" if service else address), "", stem)
+
+
+def _billing_service(domain: str) -> str:
+    """"bill" for hq.bill.com: the name of the billing service a domain is of, or ""."""
+    return next((service.partition(".")[0] for service in _BILLING_SERVICES if domain == service or domain.endswith(f".{service}")), "")
+
+
+def _same_vendor(one: _Vendor, other: _Vendor) -> bool:
+    """Whether two invoices from one address are surely one vendor's."""
+    from controller_inbox.invoices import _plain, _same_name
+
+    def alike(a: str, b: str) -> bool:
+        return bool(a and b) and (a.casefold() == b.casefold() or _same_name(a, b) or _same_name(b, a))
+
+    def names_the_address(vendor: _Vendor) -> bool:
+        return len(vendor.stem) >= 3 and any(_plain(name).startswith(vendor.stem) for name in (vendor.printed, vendor.sender) if "@" not in name)
+
+    if one.printed and other.printed:
+        return alike(one.printed, other.printed) or (names_the_address(one) and names_the_address(other))
+    if alike(one.sender, other.sender) or (one.place and one.place == other.place):
+        return True
+    return names_the_address(one) or names_the_address(other)  # the address is the vendor's own
+
+
+class _Past:
+    """The codes confirmed before for the same address, each with whose invoice it was; read once for a check of many."""
+
+    def __init__(self, store, settings=None) -> None:
+        self.store = store
+        self.mailbox = settings.mailbox.rpartition("@")[2].strip().lower() if settings is not None else ""
+        self._known: dict[str, list[tuple[str, list[dict], _Vendor]]] = {}
+
+    def codes(self, email: EmailRecord) -> tuple[list[dict], list[dict]]:
+        """The codes last confirmed for this email's vendor, and, when there are none, the last confirmed for another
+        invoice from its address."""
+        address = (email.sender_email or "").lower()
+        if not address:
+            return [], []
+        if address not in self._known:
+            rows = self.store.confirmed_codes(address)
+            emails = self.store.get_emails([email_id for email_id, _codes in rows])
+            self._known[address] = [(email_id, codes, _vendor_of(emails[email_id], self.mailbox)) for email_id, codes in rows if email_id in emails]
+        rows = [row for row in self._known[address] if row[0] != email.id and row[1]]
+        if not rows:
+            return [], []
+        vendor = _vendor_of(email, self.mailbox)
+        same = next((codes for _id, codes, theirs in rows if _same_vendor(vendor, theirs)), None)
+        return (same, []) if same else ([], rows[0][1])
+
+
+def suggest(store, email: EmailRecord, book: Codebook, *, past: _Past | None = None) -> Suggestion:
     unlisted = unlisted_codes(email, book)
     printed = codes_on(email, book)
-    described = by_description(email, book)
-    if printed:
-        chosen = printed
-    else:
-        chosen = []
-        for item in store.last_confirmed_codes(email.sender_email, exclude=email.id):
+    bought, charged = _described(email, book)
+    same, address = (past or _Past(store)).codes(email) if not printed else ([], [])
+
+    def used(items: list[dict], source: str) -> list[dict]:
+        out = []
+        for item in items:
             listed = book.find(item["code"])
-            chosen.append({
+            out.append({
                 "code": listed.code if listed else item["code"],
                 "description": listed.description if listed else item.get("description", ""),
-                "source": SENDER_HISTORY,
+                "source": source,
                 "where": "",
                 "evidence": "",
             })
-        if not chosen and described:
-            chosen = described[:1]
+        return out
+
+    # A tax or freight line that matches a code is offered, never suggested: it says nothing about what was bought.
+    chosen = printed or used(same, SENDER_HISTORY) or bought[:1]
     picked = {code_key(item["code"]) for item in chosen}
-    others = [item for item in described if code_key(item["code"]) not in picked]
+    others = []
+    for item in [*bought, *charged][:3] + used(address, SAME_ADDRESS):
+        if code_key(item["code"]) not in picked:
+            picked.add(code_key(item["code"]))
+            others.append(item)
     return Suggestion(chosen, others, unlisted)
 
 
@@ -454,7 +646,7 @@ def choices(book: Codebook, coding: dict | None) -> list[dict]:
 
 
 # Goes up when a suggestion or its reason comes out differently: one saved before is worked out again.
-SUGGESTIONS = 2
+SUGGESTIONS = 3
 
 
 def _stamp(book: Codebook, email: EmailRecord) -> str:
@@ -470,7 +662,8 @@ def refresh(store, settings, *, email_ids: list[str] | None = None, force: bool 
     """Suggest codes for AP invoices that are new, changed, or checked against an older workbook.
 
     A coding you confirmed is never replaced. Mail that is no longer an AP invoice loses an
-    unconfirmed suggestion, as does one held as possible payment fraud until it is cleared. Returns how many
+    unconfirmed suggestion, as does one held as possible payment fraud until it is cleared. While a workbook can't be
+    opened (Excel has it), the suggestions there are stay, and what is new is checked again later. Returns how many
     invoices were checked.
     """
     from controller_inbox.fraud import attachments_locked
@@ -485,39 +678,49 @@ def refresh(store, settings, *, email_ids: list[str] | None = None, force: bool 
         # seen as it is by then.
         codings = store.cost_codings_for(batch)
         emails = store.get_emails(batch)
+        invoices = store.bringing_invoices(batch)
+        past = _Past(store, settings)
+        found = []
         for email_id in batch:
             current = codings.get(email_id)
             if current and current["status"] == "confirmed":
                 continue
             email = emails.get(email_id)
             # One that passes on a held invoice has nothing to code until that is checked.
-            if email is None or not is_ap_invoice(email) or attachments_locked(email) or "carries_held_mail" in email.flags:
+            if email is None or email_id not in invoices or attachments_locked(email) or "carries_held_mail" in email.flags:
                 if current:
                     store.delete_cost_coding(email_id)
                     codings.pop(email_id, None)
                 continue
+            if current and book.unread:
+                continue
             stamp = _stamp(book, email)
             if current and current["signature"] == stamp and not force:
                 continue
-            suggestion = suggest(store, email, book)
-            store.save_cost_coding(
-                email_id,
-                status=suggestion.status,
-                codes=suggestion.codes,
-                others=suggestion.others,
-                unlisted=suggestion.unlisted,
-                signature=stamp,
-            )
+            suggestion = suggest(store, email, book, past=past)
+            found.append({
+                "email_id": email_id,
+                "status": suggestion.status,
+                "codes": suggestion.codes,
+                "others": suggestion.others,
+                "unlisted": suggestion.unlisted,
+                "signature": stamp,
+            })
             codings[email_id] = {"status": suggestion.status, "signature": stamp}
             checked += 1
-    if email_ids is None:
+        store.save_cost_codings(found)  # in one write: a write for each took most of a long check's time
+    if book.unread:
+        if checked:  # worked out without the codes of the workbook that couldn't be opened
+            store.set_state(SIGNATURE_KEY, "")
+    elif email_ids is None:
         store.set_state(SIGNATURE_KEY, book.signature)
     return checked
 
 
 def refresh_if_changed(store, settings) -> None:
     """Check every AP invoice again when the workbook has changed since the last check."""
-    if store.get_state(SIGNATURE_KEY) != load(settings).signature:
+    book = load(settings)
+    if not book.unread and store.get_state(SIGNATURE_KEY) != book.signature:
         refresh(store, settings)
 
 
@@ -544,7 +747,7 @@ def revise(store, settings, email_id: str, codes: list[str]) -> None:
     for code in dict.fromkeys(code.strip() for code in codes if code and code.strip()):
         listed = book.find(code)
         if listed is None:
-            raise ValueError(f"{code} is not in the cost code workbook.")
+            raise ValueError(book.warnings[0] if book.unread else f"{code} is not in the cost code workbook.")
         chosen.append({"code": listed.code, "description": listed.description, "source": YOU, "where": "", "evidence": ""})
     if not chosen:
         raise ValueError("Pick at least one code.")

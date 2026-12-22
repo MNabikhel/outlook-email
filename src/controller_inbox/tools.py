@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 from datetime import datetime, tzinfo
 
+from controller_inbox import statements
 from controller_inbox.config import Settings
 from controller_inbox.digest import build_digest, render_markdown, write_digest_files
 from controller_inbox.fraud import as_model_reads, attachments_locked, held_neighbours, rows_as_model_reads
@@ -118,6 +119,7 @@ def list_folder(store: Store, folder: str, *, limit: int = 50) -> dict:
 def _digest(store: Store, settings: Settings, on: str | None) -> dict:
     now = datetime.now(settings.tz)
     as_of = datetime.strptime(on, "%Y-%m-%d").date() if on else board_day(store, settings, now)
+    statements.refresh(store, settings)
     payload = build_digest(
         store,
         as_of=as_of,

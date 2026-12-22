@@ -21,6 +21,7 @@ import logging
 import shutil
 import tempfile
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -50,6 +51,7 @@ MISSING_KEY = "outlook_missing"
 CONSENT_KEY = "outlook_consent"
 CALENDAR_KEY = "outlook_calendar"
 CALENDAR_LAST_KEY = "outlook_calendar_last"
+CALENDAR_READ_KEY = "outlook_calendar_read"  # the days it was read for (``calendar_read``)
 CALENDAR_EVERY = timedelta(minutes=60)
 
 INTERVALS = (5, 15, 30, 60)  # minutes between automatic syncs while CloseDesk is open
@@ -93,6 +95,34 @@ def calendar_on(store: Store, conn=None) -> bool:
     return consent not in NO_CONSENT and store.get_state(CALENDAR_KEY, conn=conn) == "1"
 
 
+@dataclass(frozen=True)
+class CalendarRead:
+    """What has been read of Outlook's calendar: from when to when, last at ``at``, and whether that read got all of
+    it."""
+
+    start: datetime
+    end: datetime
+    at: datetime
+    whole: bool
+
+
+def calendar_read(store: Store) -> CalendarRead | None:
+    """How far Outlook's calendar has been read; None when it isn't on or hasn't been read. On a day outside it, no
+    meeting says nothing."""
+    from controller_inbox import calendar_events
+
+    if not calendar_on(store):
+        return None
+    try:
+        said = json.loads(store.get_state(CALENDAR_READ_KEY) or "{}")
+        if said:
+            return CalendarRead(*(datetime.fromisoformat(said[key]) for key in ("start", "end", "at")), bool(said["whole"]))
+        at = datetime.fromisoformat(store.get_state(CALENDAR_LAST_KEY) or "")  # read by a version that kept only when
+    except (ValueError, KeyError, TypeError):
+        return None
+    return CalendarRead(at - calendar_events.WINDOW_BACK, at + calendar_events.WINDOW_AHEAD, at, False)
+
+
 def _connected(store: Store, conn=None) -> bool:
     """Whether the user still agrees that CloseDesk reads Outlook (Disconnect may be clicked while a sync runs)."""
     return (store.get_state(CONSENT_KEY, conn=conn) or "") not in NO_CONSENT
@@ -130,7 +160,7 @@ def disconnect(store: Store) -> None:
     """Stop reading Outlook. The mail copied stays; the meetings read from its calendar go (they would only go
     stale); connecting again asks again."""
     store.set_state(CONSENT_KEY, "revoked")
-    for key in (CALENDAR_KEY, CALENDAR_LAST_KEY, LAST_SYNC_KEY, LAST_ERROR_KEY, MISSING_KEY):
+    for key in (CALENDAR_KEY, CALENDAR_LAST_KEY, CALENDAR_READ_KEY, LAST_SYNC_KEY, LAST_ERROR_KEY, MISSING_KEY):
         store.set_state(key, "")
     store.set_state(AUTO_KEY, "0")
     store.forget_meetings("outlook")
@@ -164,6 +194,7 @@ def set_calendar(store: Store, on: bool) -> None:
     store.set_state(CALENDAR_KEY, "1" if on else "0")
     if not on:
         store.set_state(CALENDAR_LAST_KEY, "")
+        store.set_state(CALENDAR_READ_KEY, "")
         store.forget_meetings("outlook")
 
 
@@ -503,6 +534,11 @@ def sync_calendar(store: Store, session, *, now: datetime | None = None) -> int:
         upto = f"{date.fromisoformat(last[:10]) - timedelta(days=2)}T23:59:59+00:00" if last else ""
     else:
         upto = end.isoformat()
+    whole = upto == end.isoformat()
+    was = calendar_read(store)
+    # The days before this window stay as they were read, when that read reached this one's.
+    reached = CalendarRead(was.start if was and was.start <= start <= was.end else start,
+                           datetime.fromisoformat(upto) if upto and not whole else end if whole or getattr(found, "unreadable", 0) else now, now, whole)
     with store.transaction() as conn:
         if not calendar_on(store, conn):
             return 0
@@ -511,6 +547,8 @@ def sync_calendar(store: Store, session, *, now: datetime | None = None) -> int:
         since = start.astimezone(timezone.utc).isoformat(timespec="seconds")
         kept = store.replace_meetings("outlook", meetings, start=since, end=upto, conn=conn)
         store.set_state(CALENDAR_LAST_KEY, now.astimezone(timezone.utc).isoformat(), conn=conn)
+        said = {key: getattr(reached, key).astimezone(timezone.utc).isoformat() for key in ("start", "end", "at")}
+        store.set_state(CALENDAR_READ_KEY, json.dumps(said | {"whole": whole}), conn=conn)
     return kept
 
 
@@ -655,6 +693,9 @@ def _remove(store: Store, settings: Settings, row: dict) -> bool:
         store.delete_emails([row["email_id"]], conn=conn)
     copy_path(settings, row["email_id"]).unlink(missing_ok=True)
     shutil.rmtree(kept_folder(settings, row["email_id"]), ignore_errors=True)
+    from controller_inbox.fraud import held_email_gone
+
+    held_email_gone(store, settings, row["email_id"])
     return True
 
 

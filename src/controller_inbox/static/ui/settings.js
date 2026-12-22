@@ -30,7 +30,7 @@ const SECTIONS = [
 
 const STATE_LABELS = { on: "Ready", fallback: "Older method", off: "Off" };
 // The section a change's message shows in, when it isn't the change's own name.
-const SECTION_OF = { "step-back": "context", "outlook-more": "outlook", colors: "appearance" };
+const SECTION_OF = { "step-back": "context", "outlook-more": "outlook", "sort-again": "outlook", colors: "appearance", "table-finder": "vision" };
 // The model section's two forms, each kept as it is while something in it isn't saved; the rest is drawn again.
 const MODEL_FORMS = { chat: "#set-chat-model", wait: "#set-model-wait" };
 const b = (text) => h("b", null, text);
@@ -470,7 +470,8 @@ export function createSettings(ctx) {
       "model",
       "Local model",
       "chat",
-      "An optional model on this computer, through LM Studio, reads the short packet the scripts pull from each email, writes summaries and tasks, and answers in Ask CloseDesk. Nothing leaves this computer.",
+      `An optional model${m.elsewhere ? "" : " on this computer"}, through LM Studio, reads the short packet the scripts pull from each email, writes summaries and tasks, and answers in Ask CloseDesk. ` +
+        (m.elsewhere ? `It is set to run at ${m.elsewhere}, which is not this computer: the text of your mail is sent there.` : "Nothing leaves this computer."),
       h("div", { class: "set-banner-row" }, banner, recheck),
       status("model"),
       h("h3", { class: "set-sub" }, "Models CloseDesk uses"),
@@ -746,7 +747,33 @@ export function createSettings(ctx) {
       data.ocr_engine
         ? h("p", { class: "set-help" }, icon("ok", 14), " Scanned PDFs and pictures are read with ", b(data.ocr_engine), " on this computer.")
         : h("p", { class: "note" }, data.ocr_missing),
-      form
+      form,
+      tableFinder(data.table_finder)
+    );
+  }
+
+  /** The optional file that finds tables on a scan from the page's picture: what it is, how big and from where, and
+      the one button that downloads it. */
+  function tableFinder(finder) {
+    const set = (on, busyText) => (event) => save("table-finder", "/api/settings/table-finder", { on }, event.currentTarget, { busyText });
+    return h(
+      "div",
+      { class: "set-form", id: "set-table-finder" },
+      h("div", { class: "set-label" }, "Finding tables on scans"),
+      finder.here
+        ? h("p", { class: "set-help" }, "On: the table finder is on this computer. It looks at the picture of a scanned page and marks its tables on the ", b("Page"), " tab, also when their columns don't line up. It works without the internet.")
+        : h(
+            "p",
+            { class: "set-help" },
+            "Off: a table on a scan is found only where its text lines up in columns. The table finder is an extra file that also finds the others, from the picture of the page. It is not part of CloseDesk: it is ",
+            b(`one download of ${finder.size} from ${finder.site}`),
+            ", a download site in China, made only when you click here. Nothing about you or your mail is sent, and afterwards it works on this computer without the internet."
+          ),
+      finder.here
+        ? actions("table-finder", h("button", { type: "button", class: "btn btn-quiet btn-sm", onclick: set(false, "Removing…") }, "Remove it from this computer"))
+        : finder.can_run
+          ? actions("table-finder", h("button", { type: "button", class: "btn btn-sm", onclick: set(true, "Downloading…") }, `Download it (${finder.size} from ${finder.site})`))
+          : h("p", { class: "note" }, "It needs the scan reader (OCR), which isn't installed. Open CloseDesk again (double-click it) to add it.")
     );
   }
 
@@ -881,6 +908,25 @@ export function createSettings(ctx) {
     );
   }
 
+  /** The mail stored by an older version, read again as this one reads mail (after an update). */
+  function sortAgain() {
+    const again = data.sort_again;
+    if (!again || !again.message) return null;
+    const running = ctx.job().state === "running";
+    return h(
+      "div",
+      { class: "src-card", id: "set-sort-again" },
+      h("div", { class: "src-head" }, icon("refresh", 16), b("Sort my mail again"), again.left ? null : h("span", { class: "tag tag-ok" }, "Up to date")),
+      h("p", { class: "set-help" }, again.message),
+      again.left
+        ? h("p", { class: "set-help" }, "Reads the mail you have again, the way this version of CloseDesk reads new mail. What you did stays: done, Later, the categories you chose, ticked tasks, and what you said about fraud. No file is opened and nothing leaves this computer. A copy of your mail is made first.")
+        : null,
+      again.left
+        ? actions("sort-again", h("button", { type: "button", class: "btn btn-sm", disabled: running, onclick: (event) => save("sort-again", "/api/sort-again", { answer: "yes" }, event.currentTarget, { busyText: "Starting…" }) }, icon("refresh", 14), again.button))
+        : null
+    );
+  }
+
   function outlook() {
     const o = data.outlook;
     // Signing in to Microsoft 365 needs an app IT registers; nobody is asked to type commands for it.
@@ -910,6 +956,7 @@ export function createSettings(ctx) {
           h("div", { class: "src-head" }, icon("mail", 16), b("Classic Outlook"), h("span", { class: "tag" }, "Not on this computer")),
           h("p", { class: "set-help" }, o.why)
         ),
+        sortAgain(),
         h("details", { class: "set-more", id: "set-outlook-more" }, h("summary", null, "Advanced"), graph)
       );
     }
@@ -927,6 +974,7 @@ export function createSettings(ctx) {
           h("p", { class: "set-help" }, "Copies your mail and its attachments from classic Outlook on this computer, and keeps them up to date. It only reads: nothing in Outlook is changed."),
           actions("outlook", h("button", { type: "button", class: "btn btn-primary btn-sm", onclick: (event) => askToConnect(event.currentTarget) }, icon("external", 14), "Connect to Outlook"))
         ),
+        sortAgain(),
         h("details", { class: "set-more", id: "set-outlook-more" }, h("summary", null, "Advanced"), graph)
       );
     }
@@ -1033,6 +1081,7 @@ export function createSettings(ctx) {
           h("button", { type: "button", class: "btn btn-sm btn-quiet", onclick: disconnect }, "Disconnect")
         )
       ),
+      sortAgain(),
       h(
         "details",
         { class: "set-more", id: "set-outlook-more" },

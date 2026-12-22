@@ -7,6 +7,8 @@ so a quote of it is also known by what it says: word for word, whatever the line
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -58,13 +60,16 @@ class HeldText:
     came: str  # when it was sent, or read here if its own date says later: anyone can write a date
     words: tuple[str, ...]
     sentences: tuple[Sentence, ...]
+    gone: bool = False  # it was deleted in Outlook while it was held (``Store.held_gone``)
+    keys: frozenset[str] = frozenset()  # then: what its conversation is known by
 
     @classmethod
     def of(cls, email_id: str, body: str, *, subject: str = "", sender_email: str = "", sender_name: str = "", received_at: str = "",
-           read_at: str = "") -> HeldText:
+           read_at: str = "", gone: bool = False, keys: Iterable[str] = ()) -> HeldText:
         words, sentences = _READ.get_or(body or "", lambda: _read(body or ""))
         came = min(received_at, read_at) if received_at and read_at else received_at or ""
-        return cls(email_id, subject or "", (sender_email or "").strip().lower(), (sender_name or "").strip(), came, words, sentences)
+        return cls(email_id, subject or "", (sender_email or "").strip().lower(), (sender_name or "").strip(), came, words, sentences,
+                   gone, frozenset(keys))
 
     def before(self, received_at: str) -> bool:
         """Whether it came no later than an email that would pass it on."""
@@ -72,12 +77,20 @@ class HeldText:
 
 
 def held_texts(store: Store) -> list[HeldText]:
-    """Every email held as possible payment fraud, as it is looked for in other mail."""
+    """Every email held as possible payment fraud, as it is looked for in other mail: also one deleted in Outlook since,
+    whose copies stay locked."""
     return [
         HeldText.of(row["id"], (row["body_text"] or "").replace("\r\n", "\n"), subject=row["subject"], sender_email=row["sender_email"],
-                    sender_name=row["sender_name"], received_at=row["received_at"], read_at=row["created_at"])
+                    sender_name=row["sender_name"], received_at=row["received_at"], read_at=row["created_at"],
+                    gone=bool(row["gone"]), keys=json.loads(row["keys"] or "[]"))
         for row in store.held_mail()
     ]
+
+
+def text_key(text: str | None) -> str:
+    """What a file's text is known by where the file itself was saved again; "" for one with next to no text."""
+    said = " ".join((text or "").split())
+    return hashlib.sha256(said.encode("utf-8", "replace")).hexdigest() if len(said) >= 40 else ""
 
 
 _READ = memo.LRU(512)

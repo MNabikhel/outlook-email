@@ -195,6 +195,11 @@ def conversation_members(store, email_id: str, threading: dict | None, message_i
     return set(_conversation(store, email_id, mine)) - {email_id} if mine else set()
 
 
+def conversation_of_keys(store, values) -> set[str]:
+    """The stored emails in the conversation of one that is no longer stored, by the keys it was filed under."""
+    return set(_conversation(store, "", [(kind, value) for value in values for kind in ("thread", "msg")])) - {""}
+
+
 def sender_domain(email: EmailRecord) -> str:
     return (email.sender_email or "").rpartition("@")[2].lower()
 
@@ -712,6 +717,23 @@ _PAYMENT_WORDS = re.compile(
     r"(?i)\b(bank|iban|routing|aba|swift|bic|sort code|remit|wire|ach|beneficiary)\b|"
     r"\b(account|acct)\b\.?\s*(number|num|no\b|#)|\b(account|acct)\b[^|\n\d]{0,20}\d[\d\s-]{6,}"
 )
+# A bank reconciliation's own words ("Balance per bank 9/30", "Adjusted bank balance", "Bank fees") name no bank detail.
+_RECONCILING = re.compile(
+    r"\b(?:per\s+(?:the\s+)?bank(?:\s+statement)?|adjusted\s+bank|bank\s+(?:balances?|rec|recs|reconciliations?|statements?|fees?|charges?|interest|errors?))\b",
+    re.I,
+)
+# A date, or an amount written as one (with its currency or its cents), is none either. A number alone may be an
+# account's, and "20-45-12" a sort code.
+_DATE_OR_AMOUNT = re.compile(
+    r"(?<![\w/.,-])(?:\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2}(?:/(?:\d{4}|\d{2}))?|\d{1,2}[.-]\d{1,2}[.-]\d{4}|"
+    r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]{0,6}\.?\s+\d{1,2}(?:,?\s+\d{4})?|"
+    r"\(?-?[$€£]\s?-?\d[\d,]*(?:\.\d+)?\)?|\(?-?\d[\d,]*\.\d{1,2}\)?)(?![\w/-]|[.,]\d)",
+    re.I,
+)
+
+
+def _names_payment(text: str) -> bool:
+    return bool(_PAYMENT_WORDS.search(_RECONCILING.sub(" ", text)))
 
 
 def versions(emails: list[EmailRecord], left_out: set[str] = frozenset()) -> list[dict]:
@@ -742,10 +764,10 @@ def _payment_lines(text: str | None) -> set:
     """What a file says about a bank, an account number or where to send money: any change in it is worth a call.
     A section's marker ("[sheet "Bank Rec" A1:C4]") is no part of it. A workbook counts cell by cell: a cell naming
     a bank detail, the cells under a heading that names one, and the cell right of a label that names one (a changed
-    amount on the same row is no new bank detail)."""
+    amount on the same row is no new bank detail). Dates and amounts are left out of what is compared."""
     if "[sheet " in (text or ""):
         cells = _cells(text)
-        names = lambda value: bool(_PAYMENT_WORDS.search(value))  # noqa: E731
+        names = _names_payment
         top = {}
         for sheet, ref in cells:
             top[sheet] = min(top.get(sheet, 1 << 30), _cell_order((sheet, ref))[1])
@@ -759,9 +781,10 @@ def _payment_lines(text: str | None) -> set:
             left = by_place.get((sheet, _column_before(column), row), "")
             if names(value) or names(heading) or (row != top[sheet] and names(header)) or names(left):
                 # A CSV's one sheet is named after its file, which differs between versions.
-                found.add(("" if one_sheet else sheet, key[1], value))
+                if said := " ".join(_DATE_OR_AMOUNT.sub(" ", value).split()):
+                    found.add(("" if one_sheet else sheet, key[1], said))
         return found
-    return {" ".join(line.split()) for line in (text or "").splitlines() if not line.startswith("[") and _PAYMENT_WORDS.search(line)}
+    return {" ".join(_DATE_OR_AMOUNT.sub(" ", line).split()) for line in (text or "").splitlines() if not line.startswith("[") and _names_payment(line)}
 
 
 def _column_before(letters: str) -> str:

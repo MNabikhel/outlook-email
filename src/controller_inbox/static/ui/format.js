@@ -24,8 +24,38 @@ export function clockTime(stamp) {
   return `${((hh + 11) % 12) + 1}${mm === "00" ? "" : `:${mm}`}${hh < 12 ? "am" : "pm"}`;
 }
 
-/** "9:30am–9:45am", or "All day". */
-export const meetingTime = (m) => (m.all_day ? "All day" : `${clockTime(m.start)}–${clockTime(m.end)}`);
+const meetingDay = (day, options) => new Date(`${day}T00:00:00Z`).toLocaleDateString(undefined, { timeZone: "UTC", day: "numeric", ...options });
+const dayPlus = (stamp, n) => new Date(Date.parse(`${stamp.slice(0, 10)}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
+
+/** The last day of a meeting over several days, else "": an all-day one ends the morning after its last day, and one
+    that merely passes midnight ("10pm–2am") is on the day it starts. */
+function lastDay(m) {
+  const first = m.start.slice(0, 10);
+  const end = (m.end || "").slice(0, 10);
+  if (m.all_day) return end > dayPlus(first, 1) ? dayPlus(end, -1) : "";
+  if (end <= first) return "";
+  const hours = (Date.parse(`${m.end}Z`) - Date.parse(`${m.start}Z`)) / 3600000;
+  return end === dayPlus(first, 1) && (hours <= 12 || m.end.slice(11, 16) === "00:00") ? "" : end;
+}
+
+/** "9:30am–9:45am", or "All day"; one over several days with both: "Mon, Oct 5, 9am – Wed, Oct 7, 5pm". */
+export function meetingTime(m) {
+  const last = lastDay(m);
+  const short = { weekday: "short", month: "short" };
+  if (!last) return m.all_day ? "All day" : `${clockTime(m.start)}–${clockTime(m.end)}`;
+  const [from, to] = [meetingDay(m.start.slice(0, 10), short), meetingDay(last, short)];
+  return m.all_day ? `All day, ${from} – ${to}` : `${from}, ${clockTime(m.start)} – ${to}, ${clockTime(m.end)}`;
+}
+
+/** The same with its day in full, for the meeting's own panel: "Monday, October 5 · 9am–10am". */
+export function meetingWhen(m) {
+  const last = lastDay(m);
+  const full = { weekday: "long", month: "long" };
+  const from = meetingDay(m.start.slice(0, 10), full);
+  if (!last) return `${from} · ${m.all_day ? "all day" : meetingTime(m)}`;
+  const to = meetingDay(last, full);
+  return m.all_day ? `${from} – ${to} · all day` : `${from}, ${clockTime(m.start)} – ${to}, ${clockTime(m.end)}`;
+}
 
 /** The calendar on the day of the meeting a citation's sentence names (else the first the answer names), open. */
 function calendarHref(source, context, whole) {

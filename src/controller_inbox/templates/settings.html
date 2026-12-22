@@ -9,6 +9,7 @@
   "context-line": ["step-back", "step-back-refused"] if context_line.shown else [],
   "search": ["indexing", "busy", "busy-vision", "index-off"],
   "vision": ["vision-saved"],
+  "table-finder": ["table-finder-on", "table-finder-off", "table-finder-failed", "table-finder-wrong", "table-finder-no-ocr", "table-finder-kept"],
   "context": ["context", "context-off", "context-reloaded"],
 } %}
 {% set notices_in_place = said_in.values() | sum(start=[]) %}
@@ -293,6 +294,21 @@
         {% if vision_setup.pages_read %}<span class="muted small">{{ vision_setup.pages_read }} page{{ '' if vision_setup.pages_read == 1 else 's' }} read both ways so far.</span>{% endif %}
       </form>
     </div>
+    <div class="search-box" id="table-finder">
+      <h4>Finding tables on scans</h4>
+      {{ say("table-finder") }}
+      {% if table_finder.here %}
+      <p class="muted small">On: the table finder is on this computer. It looks at the picture of a scanned page and marks its tables on the <b>Page</b> tab, also when their columns don't line up. It works without the internet.</p>
+      <form method="post" action="/settings/table-finder" class="inline"><input type="hidden" name="on" value="0"><button type="submit" class="ghost">Remove it from this computer</button></form>
+      {% else %}
+      <p class="muted small">Off: a table on a scan is found only where its text lines up in columns. The table finder is an extra file that also finds the others, from the picture of the page. It is not part of CloseDesk: it is <b>one download of {{ table_finder.size }} from {{ table_finder.site }}</b>, a download site in China, made only when you click here. Nothing about you or your mail is sent, and afterwards it works on this computer without the internet.</p>
+      {% if table_finder.can_run %}
+      <form method="post" action="/settings/table-finder" class="inline"><input type="hidden" name="on" value="1"><button type="submit" data-loading="Downloading…">Download it ({{ table_finder.size }} from {{ table_finder.site }})</button></form>
+      {% else %}
+      <p class="muted small">It needs the scan reader (OCR), which isn't installed. Open CloseDesk again (double-click it) to add it.</p>
+      {% endif %}
+      {% endif %}
+    </div>
     {% set chosen = context_steps[context_step] %}
     <form method="post" action="/settings/context" class="context-form" id="context">
       {{ say("context") }}
@@ -385,6 +401,16 @@
   <p>Keep your JDE cost codes in <code>{{ settings.cost_codes_folder / 'AP cost codes.xlsx' }}</code>: one row each, with <b>Description</b> and <b>Cost Code</b> (for example <code>1100.6110.100</code>). Every AP invoice is checked against it, and the email page shows the code with <b>Confirm</b> and <b>Revise</b>.</p>
   <p><button type="button" data-action="open-codes">Open workbook</button> <a href="/coding">Go to AP coding →</a></p>
 </section>
+{% if sort_again.message %}
+<section class="panel" id="sort-again">
+  <h3>Sort my mail again</h3>
+  <p>{{ sort_again.message }}</p>
+  {% if sort_again.left %}
+  <p class="muted">Reads the mail you have again, the way this version of CloseDesk reads new mail. What you did stays: done, Later, the categories you chose, ticked tasks, and what you said about fraud. No file is opened and nothing leaves this computer. A copy of your mail is made first.</p>
+  <form method="post" action="/sort-again"><button type="submit" name="answer" value="yes" {{ 'disabled' if job.state == 'running' else '' }}>{{ sort_again.button }}</button></form>
+  {% endif %}
+</section>
+{% endif %}
 <section class="split">
   <article class="panel">
     <h3>Outlook direct connection (optional, needs IT)</h3>
