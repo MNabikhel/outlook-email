@@ -6,7 +6,7 @@ import { $, h, icon, replace, toast, plural, isTyping, keepTabIn, reducedMotion,
 import { getJSON, inSentence, postJSON } from "./api.js";
 import { alsoWaiting, hasWords, listSpec, loadList, needsReview, pageOf, rowEl, rowId, toReview, typedWords } from "./lists.js";
 import { emailView, fileView, errorView, closeTip, draftReply, openOriginal, showPosition } from "./reader.js";
-import { todayView, todayBrief, cameIn, fraudCheckLink, getStarted, fraudView, codingView, billsView, billsBrief, digestView, emptyReader } from "./pages.js";
+import { todayView, todayBrief, cameIn, fraudCheckLink, getStarted, fraudView, codingView, codingBrief, billsView, billsBrief, digestView, emptyReader } from "./pages.js";
 import { createSettings } from "./settings.js";
 import { createChat } from "./chat.js";
 import { createOverlays } from "./palette.js";
@@ -131,7 +131,7 @@ const NAV = [
   { id: "all", label: "All mail", icon: "all", url: "/app/all", count: (m) => m.counts.emails },
   { heading: "Review" },
   { id: "fraud", label: "Fraud check", icon: "fraud", url: "/app/fraud", count: (m) => m.counts.fraud_alerts, tone: "danger" },
-  { id: "coding", label: "AP coding", icon: "coding", url: "/app/coding", count: (m) => m.coding.review },
+  { id: "coding", label: "AP coding", icon: "coding", url: "/app/coding", count: (m) => (m.coding.waiting ? 0 : m.coding.review) },
   { id: "bills", label: "Bills to pay", icon: "bills", url: "/app/bills" },
   { heading: "" },
   { id: "digest", label: "Daily digest", icon: "digest", url: "/app/digest" },
@@ -482,7 +482,7 @@ function listHeader(spec) {
       "div",
       { class: "filters status-row", role: "group", "aria-label": "Coding status" },
       Object.entries(labels).map(([status, label]) =>
-        h("a", { class: `fchip${spec.status === status ? " on" : ""}`, href: listSpec(`coding:${status}`).url, dataset: { nav: "" }, "aria-current": spec.status === status ? "true" : null }, label, counts[status] !== undefined ? h("span", { class: "fcount" }, ` ${counts[status]}`) : null)
+        h("a", { class: `fchip${spec.status === status ? " on" : ""}`, href: listSpec(`coding:${status}`).url, dataset: { nav: "" }, "aria-current": spec.status === status ? "true" : null }, label, counts[status] !== undefined && !counts.waiting ? h("span", { class: "fcount" }, ` ${counts[status]}`) : null)
       )
     );
   } else if (spec.folder) {
@@ -606,12 +606,15 @@ function renderItems() {
   const count = $(".list-count", listPane);
   // What the words typed keep is of the rows here; what a quick filter keeps, of them all.
   const kept = keptCount(shown);
+  // The words typed look through the rows here only: a list with more of them says so, and where the others are found.
+  const partly = !!S.query.trim() && matching > items.length;
   // Today's line says how many there are; here, only what a filter keeps of them.
-  if (count) count.textContent = kept === total ? (spec.kind === "focus" ? "" : String(total)) : `${kept} of ${total}`;
+  if (count) count.textContent = partly ? `${kept} in the first ${items.length}` : kept === total ? (spec.kind === "focus" ? "" : String(total)) : `${kept} of ${total}`;
   // A phone shows Today's list without the overview beside it: its warnings and meetings come first here. So do
   // what the bills of each week add up to.
   const empty = (spec.kind === "focus" || spec.key === "all") && S.meta && !S.meta.counts.emails;
-  const brief = !S.list.data ? [] : empty ? [getStarted(S.meta, { processMail, loadSample })] : spec.kind === "focus" ? [fraudCheckLink(S.list.data), ...todayBrief(S.list.data, S.meta, todayActions)].filter(Boolean) : spec.kind === "bill" ? billsBrief(S.list.data, { show: showGroup, putBack: putBillBack, pay: payMark }) : [];
+  const brief = !S.list.data ? [] : empty ? [getStarted(S.meta, { processMail, loadSample })] : spec.kind === "focus" ? [fraudCheckLink(S.list.data), ...todayBrief(S.list.data, S.meta, todayActions)].filter(Boolean) : spec.kind === "bill" ? billsBrief(S.list.data, { show: showGroup, putBack: putBillBack, pay: payMark }) : spec.kind === "coding" ? codingBrief(S.list.data, { openCodes, check: checkCoding }) : [];
+  if (partly && shown.length) brief.push(h("p", { class: "muted small" }, `Only the first ${items.length} of ${matching} are looked through. Press Enter in the box to search all mail.`));
   const top = brief.length ? h("div", { class: "list-brief" }, ...brief) : null;
   const whole = S.filter === "all" && !S.query.trim();
   // What still needs the reader and isn't on Today's list (past its end, or older): counted, with where it is.
@@ -969,7 +972,7 @@ function showOverview() {
   const again = { same: S.shown.startsWith(`overview:${spec.key}:data:`) };
   if (spec.kind === "focus") setReader(todayView(data, S.meta, todayActions), key, again);
   else if (spec.kind === "fraud") setReader(fraudView(data), key, again);
-  else if (spec.kind === "coding") setReader(codingView(data), key, again);
+  else if (spec.kind === "coding") setReader(codingView(data, { openCodes, check: checkCoding }), key, again);
   else if (spec.kind === "bill") setReader(billsView(data, { clearOld: clearOldBills, show: showGroup, putBack: putBillBack, pay: payMark }), key, again);
   else setReader(emptyReader(spec.q ? foundSaid(data.filters ? data.filters.all : data.total, spec) : "Choose an email to read it here."), key, again);
 }
@@ -1236,6 +1239,32 @@ function showDigest(date) {
     .catch((error) => {
       if (wanted()) setReader(errorView(error.message), "error");
     });
+}
+
+/** AP coding's workbook, opened in Excel. */
+async function openCodes(button) {
+  button.disabled = true;
+  try {
+    const reply = await postJSON("/coding/open");
+    toast(reply.message, { tone: reply.ok ? "ok" : "error", ms: 8000 });
+  } catch (error) {
+    toast(error.message, { tone: "error", ms: 8000 });
+  }
+  button.disabled = false;
+}
+
+/** The workbook read again, and its codes looked for on every invoice. */
+async function checkCoding(button) {
+  button.disabled = true;
+  try {
+    const reply = await postJSON("/api/coding/check");
+    toast(reply.counts.waiting ? "There are no codes in the workbook yet." : reply.message, { ms: 6000 });
+    refreshData();
+    poll();
+  } catch (error) {
+    toast(error.message, { tone: "error", ms: 8000 });
+  }
+  button.disabled = false;
 }
 
 /** Write today's digest again: what was done since it was written comes off it. */
@@ -1524,11 +1553,17 @@ function undoable(said, act, ms = 6500) {
     return act();
   };
   mine.close = toast(said, { action: "Undo", ms, onAction: mine.act });
+  mine.button = undoShown();
   S.undo = mine;
 }
 
+const undoShown = () => [...document.querySelectorAll("#toasts .toast-action")].find((button) => button.textContent === "Undo") || null;
+
 async function undoLast() {
   const last = S.undo;
+  // The Undo on the screen is of something else, done since (a reply closed, a box you fixed on a page): that one.
+  const shown = undoShown();
+  if (shown && !(last && last.button === shown)) return shown.click();
   if (!last) return toast("Nothing to undo.");
   last.close();
   if (await last.act()) toast(`Undone: ${last.said}`);
@@ -1818,7 +1853,8 @@ async function payMark(mark) {
     billsChanged(result.counts);
     if (S.email) ctx.reload();
     const undo = { id: mark.id, bill: mark.bill || "", state: "undo" };
-    toast(result.message, mark.state === "undo" ? { tone: "ok" } : { action: "Undo", ms: 6500, onAction: () => payMark(undo) });
+    if (mark.state === "undo") toast(result.message, { tone: "ok" });
+    else undoable(result.message, () => payMark(undo).then(() => false)); // it says so itself
     return true;
   } catch (error) {
     toast(error.message, { tone: "error", ms: 6000 });

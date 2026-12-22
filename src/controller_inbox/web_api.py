@@ -32,7 +32,7 @@ from starlette.concurrency import run_in_threadpool
 
 from controller_inbox import (
     agent, appearance, backups, bills, calendar_events, cost_codes, documents, fixes, fraud, later, learn, link_judge, links, local_llm, model_choice, model_fit, model_roles, ocr, outlook_desktop, outlook_sync, page_details, page_view, pay_word, payapp, payment_questions,
-    semantic, senders, services, shortcut, sort_again, statements, table_finder, table_lookup, updates, version, vision,
+    same_bill, semantic, senders, services, shortcut, sort_again, statements, table_finder, table_lookup, updates, version, vision,
 )
 from controller_inbox.local_llm import check_model
 from controller_inbox.models import DOCUMENT_LABELS, FOLDER_LABELS, IMPORTANCE_LABELS, ActionStatus, EmailRecord
@@ -42,7 +42,7 @@ from controller_inbox.clock import clock_time, day_words, effective_timezone, fo
 from controller_inbox.config import PROFILES
 from controller_inbox.services import Invalid, Missing
 from controller_inbox.web_common import (
-    DOWNLOADABLE, EMPTY, NOTICES, attachment_or_404, json_body, nearest_step, original_downloads, require_page, same_origin,
+    DOWNLOADABLE, EMPTY, NOTICES, attachment_or_404, doing, json_body, nearest_step, original_downloads, require_page, same_origin,
     why_unreadable,
 )
 from controller_inbox import today as today_page  # noqa: E402
@@ -73,6 +73,7 @@ CLIP_CHARS = 280
 RUN_STATES = {"last_run": "last_overnight_at", "last_folder": "last_folder_ingest", "last_sync": "last_sync_at"}
 STAGES = {
     "starting": "Starting",
+    "waiting": "Waiting for the run before to end",
     "model": "Loading a model in LM Studio",
     "outlook": "Copying mail from Outlook",
     "importing": "Reading files",
@@ -217,7 +218,10 @@ def table_json(table: table_lookup.Table, number: int) -> dict[str, Any]:
     verdict = table_lookup.verify(table)
     labels = list(table.labels)
     rows = []
-    for row in table.rows[:MAX_TABLE_ROWS]:
+    # Cells past the last heading get a column without a name: by its letters in a sheet, in their order elsewhere.
+    unnamed = [{ref.rstrip("0123456789") or f"{at:03}": (ref, value) for at, (ref, value) in enumerate(row.extra)} for row in table.rows[:MAX_TABLE_ROWS]]
+    more = sorted({column for row in unnamed for column, (_ref, value) in row.items() if value}, key=lambda column: (len(column), column))
+    for row, own in zip(table.rows[:MAX_TABLE_ROWS], unnamed):
         refs = {label: ref for (label, _value), ref in zip(row.cells, row.refs)}
         # The total cells a check message is about ("Totals (Net pay): printed 6,982.60, ..."), to mark on the grid.
         flagged = [
@@ -226,9 +230,9 @@ def table_json(table: table_lookup.Table, number: int) -> dict[str, Any]:
         ]
         rows.append(
             {
-                "cells": [row.value(label) for label in labels],
-                "refs": [refs.get(label, "") for label in labels],
-                "flags": flagged,
+                "cells": [row.value(label) for label in labels] + [own.get(column, ("", ""))[1] for column in more],
+                "refs": [refs.get(label, "") for label in labels] + [own.get(column, ("", ""))[0] for column in more],
+                "flags": flagged + [""] * len(more),
                 "total": row.total,
                 "name": row.name,
                 "group": row.group,
@@ -238,8 +242,8 @@ def table_json(table: table_lookup.Table, number: int) -> dict[str, Any]:
     return {
         "n": number,
         "where": table.where,
-        "labels": labels,
-        "kinds": [table.kinds.get(label, "text") for label in labels],
+        "labels": labels + ["(no heading)"] * len(more),
+        "kinds": [table.kinds.get(label, "text") for label in labels] + ["text"] * len(more),
         "rows": rows,
         "truncated": max(0, len(table.rows) - MAX_TABLE_ROWS),
         # A sheet or file too long to read to its end: how many of its rows were not read (0 when that isn't known).
@@ -302,7 +306,7 @@ def register_workspace(
         counts = store.counts()
         model = check_model(settings)
         snapshot = job.snapshot()
-        coding = store.coding_counts()
+        coding = services.coding_counts(store, settings)
         last_run = store.get_state("last_overnight_at") or ""
         # A model that fits this computer better than the one answering, offered once on Today.
         tip = model_choice.recommendation(settings, store, model)
@@ -364,21 +368,9 @@ def register_workspace(
     def focus():
         today = board_date()
         payload = services.digest_now(store, settings, today, whole=True)
-        emails = store.get_emails([row["email_id"] for row in payload["focus"]])
-        rows = []
-        for row in payload["focus"]:
-            email = emails.get(row["email_id"])
-            rows.append(
-                {
-                    **row,
-                    "importance": email.importance.value if email else "",
-                    "importance_label": IMPORTANCE_LABELS.get(email.importance, email.importance.value) if email else "",
-                    "files": len(email.attachments) if email else 0,
-                    "locked": fraud.attachments_locked(email) if email else False,
-                    "when": short_when(email.received_at, settings.tz, today) if email else "",
-                }
-            )
-        return {
+        rows = [{**row, "when": short_when(row["received_at"], settings.tz, today)} for row in payload["focus"]]
+        # Plain values already: sent as they are, without FastAPI encoding every one of thousands of rows.
+        return JSONResponse({
             "headline": payload["headline"],
             # How many are left for the day, whether it is done, and where the mail that came in went (today.py).
             "today": today_page.board(store, settings, today, payload),
@@ -393,7 +385,7 @@ def register_workspace(
             "coming_up": payload["coming_up"],
             "new_mail": {name: len(items) for name, items in payload["new_mail"].items()},
             "meetings_today": services.meetings_on(store, settings, today, today),
-        }
+        })
 
     # The days the calendar is asked for: before the first dates there are and after the last, no day can be counted.
     first_day, last_day = date(1970, 1, 1), date(2200, 12, 31)
@@ -550,6 +542,7 @@ def register_workspace(
                     preview=not broken and vision.readable_file(att.filename) and vision.can_render() and kept,
                     show=show_as(att) if kept and not broken else "",
                     zip=came_in(att),
+                    left_out=card["left_out"],
                 )
             files.append(item)
         coding = store.cost_coding(email.id)
@@ -562,6 +555,7 @@ def register_workspace(
                 "decided_label": format_when(coding.get("decided_at") or "", settings.tz),
                 "choices": cost_codes.choices(book, coding),
                 "codebook_size": len(book.codes),
+                "waiting": not book.codes and not book.warnings,
             }
         check = fraud_view(email)
         sender_domain = fraud.domain_of(email.sender_email)
@@ -628,6 +622,8 @@ def register_workspace(
             "said": pay_word.said_in(store, settings, email),
             # What is known about the invoices it asks to be paid for (payment_questions.py), or null.
             "known": payment_questions.known(store, settings, email, today),
+            # The other email with the same invoice number, and what differs (same_bill.py), or null.
+            "copy": same_bill.view(store, settings, email, today),
             "statement": statements.check(store, settings, email, today),
             "findings": [
                 {**row, "when": format_when(row.get("at") or "", settings.tz)} for row in services.findings(store, email)
@@ -948,8 +944,10 @@ def register_workspace(
                 raise HTTPException(status_code=400, detail="Type what the page says there.")
             fix = fixes.text_fix(boxes[index], now, boxes)
             fix_id = store.add_page_fix({**fix, "attachment_id": att.id, "sha256": att.sha256, "page": p, "sender": email.sender_email})
-            if fix_id in fixes.not_placed(vision.shown_text(store.stored_text(att.id) or "", store.page_readings(att.id, att.sha256)), store.page_fixes(att.id, att.sha256)):
-                message = f"Fixed on this page. Where “{fix['was']}” is in the file's text couldn't be told, so its text is as it was."
+            readings = store.page_readings(att.id, att.sha256)
+            if fix_id in fixes.not_placed(vision.shown_text(store.stored_text(att.id) or "", readings), store.page_fixes(att.id, att.sha256)):
+                left = "what you typed is written under the page in it" if p in readings else "its text is as it was"
+                message = f"Fixed on this page. Where “{fix['was']}” is in the file's text couldn't be told, so {left}."
             else:
                 message = "Fixed. The file's text has it now."
             if state["source"] == "ocr" and fixes.learnable(fix["was"], fix["now"]):
@@ -1078,10 +1076,10 @@ def register_workspace(
     @api.get("/fraud")
     def fraud_overview():
         today = board_date()
-        checked = fraud.flagged(store, limit=1000)
+        checked = fraud.flagged(store, limit=-1)
         # Each email's importance, and whether it is held: a Caution email that is Critical or High has the edge of
         # its importance, and its word when Settings → Appearance asks, as in the mail lists.
-        emails = store.get_emails([row["email_id"] for row in checked])
+        emails = store.get_emails([row["email_id"] for row in checked], brief=True)
         flagged = [
             {
                 "id": row["email_id"],
@@ -1129,13 +1127,14 @@ def register_workspace(
         status, rows, total = services.coding_rows(store, settings, status, q[:200], limit=limit, offset=offset)
         today = board_date()
         book = cost_codes.load(settings)
+        counts = services.coding_counts(store, settings)
         # Each invoice's importance, and whether it is held as possible payment fraud (a coding confirmed before it was
         # held stays listed): its edge, and its word when Settings → Appearance asks, as in the mail lists.
         emails = store.get_emails([row["email_id"] for row in rows])
         return {
             "status": status,
             "total": total,
-            "counts": store.coding_counts(),
+            "counts": counts,
             "codebook_size": len(book.codes),
             "warnings": book.warnings,
             "items": [
@@ -1147,12 +1146,19 @@ def register_workspace(
                     "invoice": row["extracted"].invoice_label,
                     "amount_label": row["extracted"].primary_amount_text,
                     "codes": [{"code": item.get("code", ""), "description": item.get("description", "")} for item in row["codes"]],
-                    "status": row["status"],
+                    "status": "waiting" if counts["waiting"] and row["status"] == "unmatched" else row["status"],
                     **_importance(emails.get(row["email_id"])),
                 }
                 for row in rows
             ],
         }
+
+    @api.post("/coding/check")
+    def coding_check():
+        """Read the workbook again and look for its codes on every invoice, as "Check invoices again" asks."""
+        cost_codes.ensure_workbook(settings)
+        cost_codes.refresh(store, settings, force=True)
+        return {"ok": True, "message": NOTICES["coding-checked"], "counts": services.coding_counts(store, settings)}
 
     @api.get("/bills")
     def bills_to_pay():
@@ -1164,7 +1170,7 @@ def register_workspace(
         """Mark the long past due bills done, or put back the ones it marked (``undo``: those it answered with)."""
         undo = data.get("undo")
         if isinstance(undo, list):
-            services.restore_bills(store, settings, undo[:5000], board_date())
+            services.restore_bills(store, settings, undo, board_date())
             return {"ok": True, "bills": [], "counts": store.counts()}
         return {"ok": True, "bills": services.clear_old_bills(store, settings, board_date()), "counts": store.counts()}
 
@@ -1236,6 +1242,13 @@ def register_workspace(
             return {"ok": True, "status": "snoozed", "message": f"Its email is put away until {day}: the task comes back with it.", "counts": store.counts()}
         return {"ok": True, "status": status, **did, "counts": store.counts()}
 
+    @api.post("/mail/{email_id}/copy")
+    def mail_copy(email_id: str, data: dict = Depends(json_body)):
+        """An email with another's invoice number: "same", close this copy, or "different", two bills (same_bill.py)."""
+        with service_errors():
+            notice = same_bill.answer(store, settings, email_id, str(data.get("answer") or ""))
+        return {**answer(notice), "counts": store.counts()}
+
     @api.post("/mail/{email_id}/needs-me")
     async def mail_needs_me(request: Request, email_id: str):
         """Put an email CloseDesk filed on Today until it is dealt with (``{"on": true}``), or take that back."""
@@ -1250,9 +1263,9 @@ def register_workspace(
         data = await json_body(request)
         undo, ids = data.get("undo"), data.get("ids")
         if isinstance(undo, list):
-            today_page.undo_filed(store, board_date(), [str(one) for one in undo[:5000]])
+            today_page.undo_filed(store, board_date(), [str(one) for one in undo])
             return {"ok": True, "ids": [], "counts": store.counts()}
-        wanted = [str(one) for one in ids[:5000]] if isinstance(ids, list) else []
+        wanted = [str(one) for one in ids] if isinstance(ids, list) else []
         return {"ok": True, "ids": today_page.mark_filed_done(store, settings, board_date(), wanted), "counts": store.counts()}
 
     @api.post("/mail/{email_id}/fraud")
@@ -1396,7 +1409,7 @@ def register_workspace(
             "corrections": store.correction_count(),
             "corrections_file": str(settings.training_path),
             "lessons": [{**row, "when": format_when(row["created_at"], settings.tz)} for row in learn.lessons_view(store)],
-            "cost_codes": {"workbook": str(cost_codes.workbook_path(settings)), "counts": store.coding_counts()},
+            "cost_codes": {"workbook": str(cost_codes.workbook_path(settings)), "counts": services.coding_counts(store, settings)},
             "sample": {
                 "emails": counts["emails"],
                 "is_sample": bool(counts["emails"]) and not store.real_mail_count(),
@@ -1411,8 +1424,8 @@ def register_workspace(
                 # "Add the CloseDesk shortcut again" (Windows and macOS).
                 "shortcut": shortcut.offer(),
             },
-            # "waits": Update now waits for the mail being processed (not for what CloseDesk reads by itself).
-            "update": {**updates.status(store, settings), "waits": updates.state_for_update(snapshot) == "running"},
+            # "waits": what Update now waits for, in a sentence (not for what CloseDesk reads by itself).
+            "update": {**updates.status(store, settings), "waits": updates.waits_for(app.state)},
         }
 
     def saved(notice: str, **extra) -> dict[str, Any]:
@@ -1446,7 +1459,7 @@ def register_workspace(
     def update_question():
         """The question the first page shown asks each time CloseDesk opens (updates.Question): whether a newer
         version is out and can be updated to now, and while GitHub is still being asked, to ask again shortly."""
-        return app.state.update_question.view(store, settings, updates.state_for_update(job.snapshot()))
+        return app.state.update_question.view(store, settings, updates.state_for_update(job.snapshot()), waits=updates.waits_for(app.state))
 
     @api.post("/update/question")
     def update_question_answer(data: dict = Depends(json_body)):
@@ -1469,7 +1482,8 @@ def register_workspace(
     def back_up():
         """Settings' "Back up now": the zip is made, then downloaded from ``download`` (what went wrong is said here)."""
         try:
-            path, said = backups.make_zip(store, settings)
+            with doing(app.state.work, "backup"):
+                path, said = backups.make_zip(store, settings)
         except RuntimeError as exc:
             raise HTTPException(status_code=507, detail=str(exc)) from None
         return {"ok": True, "message": said, "download": f"/backup.zip?file={path.name}"}
@@ -1547,7 +1561,11 @@ def register_workspace(
         if not isinstance(on, bool):
             raise HTTPException(status_code=400, detail="Say whether to download the table finder or remove it.")
         # A download can take a minute: off the event loop.
-        notice = await run_in_threadpool(table_finder.turn_on if on else table_finder.turn_off, settings)
+        if on:
+            with doing(app.state.work, "table-finder"):
+                notice = await run_in_threadpool(table_finder.turn_on, settings)
+        else:
+            notice = await run_in_threadpool(table_finder.turn_off, settings)
         if notice not in ("table-finder-on", "table-finder-off"):
             raise refused(notice)
         return saved(notice)

@@ -20,7 +20,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from controller_inbox import app_window, cli, updates, version
+from controller_inbox import app_window, cli, under_way, updates, version
 
 ROOT = Path(__file__).resolve().parent.parent
 URL = "http://127.0.0.1:8765/"
@@ -319,7 +319,7 @@ def make_app(webview, computer, tmp_path, *, owned=True) -> app_window.App:
     app = app_window.App(webview, url=URL, port=8765, owned=owned, log=tmp_path / "CloseDesk-app.log")
     app.popen = computer.popen
     app.answers = computer.answers
-    app.working = lambda: computer.busy
+    app.working = lambda: app_window.BUSY_CLOSE if computer.busy is True else computer.busy or ""
     app.open_url = computer.opened.append
     app.open_launcher = lambda why="": computer.launcher.append(why)
     app.update_running = lambda: computer.updating
@@ -818,6 +818,53 @@ def test_closedesk_stopping_by_itself_says_so_in_the_window_and_where_to_look(co
     assert len(computer.servers()) == 1, "not started again and again"
     window.person_closes()
     thread.join(10)
+
+
+@pytest.mark.parametrize("came", ["fixed", "none", "failed"])
+def test_a_new_version_that_doesnt_open_can_be_replaced_from_the_window(computer, tmp_path, monkeypatch, came):
+    # The window only said to open CloseDesk again, which failed the same way each time.
+    folder = tmp_path / "CloseDesk folder"
+    (folder / ".venv").mkdir(parents=True)
+    archival = folder / ".git_archival.txt"
+    archival.write_text(f"commit: {'a' * 40}\ndate: 2026-11-13\n", encoding="utf-8")
+    monkeypatch.setattr(version, "ROOT", folder)
+    computer.update_code = None
+    webview = FakeWebview()
+    app = make_app(webview, computer, tmp_path)
+    good = app.popen
+    broken = [True]
+
+    def popen(cmd, **options):
+        process = good(cmd, **options)
+        if broken[0] and "run" in cmd:
+            process.end(1)
+        return process
+
+    app.popen = popen
+    app.answers = lambda url: not broken[0] and computer.answers(url)
+    app.up_wait = 5
+    thread, _ = running(app)
+    window = window_of(webview)
+    until(lambda: app_window.NEWEST_BUTTON in window.htmls()[-1], what="the button")
+    assert "get_newest()" in window.htmls()[-1] and "CloseDesk-Update" in window.htmls()[-1]
+    window.js_api.get_newest()
+    until(lambda: computer.updates(), what="the update")
+    assert "Updating CloseDesk" in window.htmls()[-1]
+    if came == "fixed":
+        archival.write_text(f"commit: {'b' * 40}\ndate: 2026-11-16\n", encoding="utf-8")
+        broken[0] = False
+    elif came == "none":
+        (folder / ".venv" / updates.NEWEST_NOTE).write_text("a" * 40 + "\n", encoding="utf-8")
+    computer.updates()[0].end(1 if came == "failed" else 0)
+    if came == "fixed":
+        until(lambda: URL in window.urls(), what="the fixed version")
+    else:
+        why = {"none": "There is no newer version", "failed": "couldn't be fetched"}[came]
+        until(lambda: why in window.htmls()[-1], what="why it still doesn't open")
+        assert app_window.NEWEST_BUTTON in window.htmls()[-1], "offered again"
+    window.person_closes()
+    thread.join(10)
+    assert not thread.is_alive()
 
 
 def test_closedesk_that_never_answers_says_so_in_the_window(computer, tmp_path):
@@ -2054,6 +2101,24 @@ def test_on_a_mac_the_first_close_while_mail_is_processed_asks_closedesks_questi
     thread.join(10)
 
 
+def test_on_a_mac_the_first_close_asks_about_what_is_under_way_now(computer, tmp_path):
+    # Reading scans isn't picked up as CloseDesk opens again, as mail being processed is: on a Mac, which reads the
+    # question before the closing handler runs, it promised that all the same.
+    computer.busy = question = under_way.close_question(["vision"])
+    webview = FakeWebview()
+    app = make_app(webview, computer, tmp_path)
+    app.platform, app.ask_every = "darwin", 0.02
+    thread, _ = running(app)
+    window = window_of(webview)
+    window.cocoa = True
+    until(lambda: window.localization["global.quitConfirmation"] == question, what="the question")
+    assert window.person_closes(answer=False) is False and window.asked == [question]
+    computer.busy = False
+    until(lambda: window.localization["global.quitConfirmation"] == app_window.BUSY_CLOSE)
+    window.person_closes()
+    thread.join(10)
+
+
 def test_on_a_mac_the_first_close_during_an_update_says_it_finishes_by_itself(computer, tmp_path):
     computer.update_code = None
     webview = FakeWebview()
@@ -2337,6 +2402,41 @@ def test_closedesk_ends_in_time_whatever_still_runs_beside_it(tmp_path):
         assert done.returncode == code, done.stderr
 
 
+def test_closedesk_ends_with_its_own_code_while_a_scan_is_being_read(tmp_path):
+    # Update now stops CloseDesk while it reads a scan by itself. Python ended the reading thread inside the OCR engine,
+    # which on Linux breaks the whole program off (exit code -6): "CloseDesk stopped unexpectedly", and no update.
+    pytest.importorskip("rapidocr_onnxruntime")
+    script = tmp_path / "reading.py"
+    script.write_text(
+        "import io, runpy, sys, threading, time\nfrom PIL import Image, ImageDraw\nfrom controller_inbox import cli, ocr\n"
+        "page = Image.new('L', (1700, 2200), 255)\n"
+        "for y in range(60): ImageDraw.Draw(page).text((100, 100 + y * 33), f'Line {y}: invoice amount {y * 37}.00', fill=0, font_size=28)\n"
+        "scan = io.BytesIO()\npage.save(scan, 'PNG')\n"
+        "ocr.image_text(scan.getvalue())\n"  # the engine is loaded
+        "def read():\n    while True: ocr.image_text(scan.getvalue())\n"
+        "def main():\n    threading.Thread(target=read, daemon=True).start()\n    time.sleep(1)\n"
+        "    print('CloseDesk stops now to update')\n    return 75\n"
+        # As it ends, Python takes a moment to put away what a CloseDesk with mail holds.
+        "class Held:\n    def __del__(self, wait=time.sleep): wait(3)\n"
+        "cli.held = Held()\n"
+        "cli.main = main\nsys.argv = ['controller_inbox', 'run']\nrunpy.run_module('controller_inbox', run_name='__main__')\n",
+        encoding="utf-8",
+    )
+    env = {**os.environ, "PYTHONPATH": str(ROOT / "src")}
+    done = subprocess.run([sys.executable, str(script)], env=env, capture_output=True, text=True, timeout=120)
+    assert done.returncode == 75 and "stops now to update" in done.stdout, (done.returncode, done.stderr[-500:])
+
+
+def test_closedesk_that_cant_load_still_ends_with_an_error(tmp_path):
+    # Ending with its own code at the very end mustn't turn an error on the way into a quiet end.
+    broken = tmp_path / "broken"
+    broken.mkdir()
+    (broken / "sitecustomize.py").write_text("import sys\nsys.modules['controller_inbox.cli'] = None\n", encoding="utf-8")
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(broken), str(ROOT / "src")])}
+    done = subprocess.run([sys.executable, "-m", "controller_inbox", "status"], env=env, cwd=tmp_path, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 1 and "controller_inbox.cli" in done.stderr
+
+
 def test_leaving_in_time_keeps_the_exit_code(tmp_path):
     script = tmp_path / "leave.py"
     script.write_text(
@@ -2364,6 +2464,66 @@ def test_an_update_that_never_ends_is_given_up_on_and_closedesk_opens_as_it_is(c
     (update,) = computer.updates()
     assert update.terminated and len(computer.servers()) == 2
     assert "gave up" in capsys.readouterr().out
+    window.person_closes()
+    thread.join(10)
+
+
+class SleepyClock:
+    """The clock of a laptop that slept an hour between two looks (Windows' goes on meanwhile)."""
+
+    def __init__(self) -> None:
+        self.slept = 0.0
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+    def monotonic(self) -> float:
+        return time.monotonic() + self.slept
+
+
+def test_a_laptop_that_slept_while_closedesk_opened_is_waited_for(computer, tmp_path, monkeypatch):
+    # The lid closed in the seconds CloseDesk takes to open: at the first look after waking, the window ended the
+    # CloseDesk that was about to answer and said it didn't open in time.
+    clock = SleepyClock()
+    monkeypatch.setattr(app_window, "time", clock)
+    webview = FakeWebview()
+    app = make_app(webview, computer, tmp_path)
+    looks: list = []
+
+    def answers(_url):
+        looks.append(1)
+        if len(looks) == 1:
+            clock.slept += 3600
+        return len(looks) > 2
+
+    app.answers = answers
+    thread, _ = running(app)
+    window = window_of(webview)
+    until(lambda: URL in window.urls(), what="CloseDesk")
+    assert not computer.servers()[0].terminated and len(computer.servers()) == 1
+    app.answers = computer.answers
+    window.person_closes()
+    thread.join(10)
+
+
+def test_a_laptop_that_slept_during_another_update_still_waits_for_it(computer, tmp_path, monkeypatch, capsys):
+    # CloseDesk opened then would run from a folder that update is about to replace.
+    clock = SleepyClock()
+    monkeypatch.setattr(app_window, "time", clock)
+    computer.update_code = app_window.UPDATE_UNDER_WAY
+    computer.updating = True
+    webview = FakeWebview()
+    app = make_app(webview, computer, tmp_path)
+    thread, _ = running(app)
+    window = window_of(webview)
+    until(lambda: URL in window.urls())
+    computer.servers()[0].end(updates.UPDATE_AND_RESTART)
+    until(lambda: "Another update runs" in capsys.readouterr().out, what="the wait")
+    clock.slept += 3600
+    time.sleep(0.3)
+    assert len(computer.servers()) == 1 and "still running" not in capsys.readouterr().out
+    computer.updating = False
+    until(lambda: len(computer.servers()) == 2, what="CloseDesk once that update is done")
     window.person_closes()
     thread.join(10)
 

@@ -10,6 +10,7 @@
   {% elif 'payment_caution' in email.flags %}
   <p class="note">Worth a second look before any money moves. <a data-full href="/inbox/{{ email.id }}#fraud">See why</a></p>
   {% endif %}
+  {% include "_same_bill.html" %}
   {% include "_done.html" %}
   {% if email.summary %}<p class="preview-summary">{{ email.summary }}</p>{% endif %}
   {% with known_class="preview-part" %}{% include "_known.html" %}{% endwith %}

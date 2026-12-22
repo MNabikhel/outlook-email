@@ -639,7 +639,7 @@ def test_scanned_pdf_without_ocr_says_how_to_add_it(monkeypatch):
 
     monkeypatch.setattr(ocr, "engine_name", lambda: "")
     text = pdf_text(_scanned_pdf(["Amount due: $12,480.00"]))
-    assert "looks scanned" in text and 'pip install -e ".[ocr]"' in text and "12,480" not in text
+    assert "looks scanned" in text and "The OCR reader " in text and "open CloseDesk again" in text and "pip install" not in text and "12,480" not in text
 
 
 def test_a_landscape_scan_keeps_its_ocr_when_a_strip_cant_be_read_again():

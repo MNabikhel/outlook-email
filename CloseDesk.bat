@@ -249,6 +249,10 @@ exit /b 1
 :fail
 echo.
 echo CloseDesk stopped. The message above says why.
+if not "%~1"=="" goto :fail_end
+echo If opening it again doesn't help, double-click CloseDesk-Update.bat in this folder: it gets the newest version,
+echo and your mail and settings are kept.
+:fail_end
 pause
 popd
 exit /b 1

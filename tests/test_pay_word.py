@@ -887,3 +887,24 @@ def test_an_ok_does_not_pass_from_a_done_copy_or_a_revised_one(store, settings):
     _bill(store, settings, name="new", days=1)
     services.mark_done(store, "old", True)
     assert _rows(store, settings)["new"]["ok"] is None
+
+
+def test_a_hold_is_on_a_bill_whose_other_copy_was_closed_as_the_same(store, settings):
+    from controller_inbox import same_bill
+
+    _bill(store, settings, name="old", days=6)
+    _bill(store, settings, name="new", days=2)
+    services.mark_paying(store, settings, "new", "", "hold", TODAY, reason="wrong qty")
+    assert same_bill.answer(store, settings, "new", "same") == "copy-closed"
+    assert _rows(store, settings)["old"]["hold"] and bills.board(store, settings, TODAY)["count"] == 0
+
+
+def test_a_hold_is_not_on_what_you_said_is_a_different_bill(store, settings):
+    from controller_inbox import same_bill
+
+    _bill(store, settings, name="old", days=6)
+    _bill(store, settings, amount="700.00", name="new", days=2)
+    services.mark_paying(store, settings, "new", "", "hold", TODAY, reason="wrong qty")
+    assert _rows(store, settings)["old"]["hold"]
+    assert same_bill.answer(store, settings, "new", "different") == "copy-different"
+    assert _rows(store, settings)["old"]["hold"] is None and _rows(store, settings)["new"]["hold"]

@@ -118,8 +118,12 @@
   </article>
   {% else %}
   <article class="panel">
-    <h3>Open tasks with no due date</h3>
-    {{ item_list((payload.undated_actions or [])[:8], 'Nothing undated is open.', False) }}
+    {% set undated = payload.undated_actions or [] %}
+    <h3>Open tasks with no due date{% if undated %} <small>{{ undated | length }}</small>{% endif %}</h3>
+    {{ item_list(undated[:8], 'Nothing undated is open.', False) }}
+    {% if undated | length > 8 %}
+    <details><summary>Show {{ undated | length - 8 }} more</summary>{{ item_list(undated[8:], '', False) }}</details>
+    {% endif %}
   </article>
   {% endif %}
 </section>

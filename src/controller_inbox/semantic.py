@@ -17,6 +17,7 @@ import time
 from array import array
 from collections.abc import Callable
 from datetime import datetime
+from itertools import islice
 from typing import Any
 
 import httpx
@@ -37,6 +38,8 @@ EMBED_CHARS = 1_500
 SHORT_CHARS = 350  # of a text the model refuses whole: 512 tokens of nothing but figures is about this
 BATCH = 16
 MAX_PIECES = 250
+# Emails read and indexed together when all the mail is.
+AT_ONCE = 1_000
 # Embedding models score unrelated text well above zero (nomic-embed-text: about 0.45-0.65), so a
 # hit must also stand out from the rest of the mail for this query and be close to the best one.
 MIN_SCORE = 0.6
@@ -219,22 +222,55 @@ def index_mail(
     settings: Settings,
     *,
     emails: list[EmailRecord] | None = None,
-    limit: int = 5_000,
     on_progress: Callable[[int, int, str], None] | None = None,
 ) -> int:
     """Store vectors for emails and file sections that don't have one for their current text (all mail, or
     ``emails``). Returns how many were added, or -1 when the embedding model stopped answering. A text the model
     won't take isn't added, and is tried again the next time."""
-    model = embedding_model(settings)
-    if not model:
+    if not embedding_model(settings):
         return 0
+    if emails is not None:
+        return _index(store, settings, emails, on_progress)
+    # All of it, ``AT_ONCE`` emails at a time: a large mailbox's texts would take gigabytes held together.
+    todo = 0
+    if on_progress and store.count_emails() > AT_ONCE:
+        todo = _waiting(store, settings)
+    added = done = 0
+    mail = store.every_email()
+    while part := list(islice(mail, AT_ONCE)):
+        last = 0
+
+        def step(at: int, of: int, name: str) -> None:
+            nonlocal last
+            last = at
+            on_progress(done + at, max(todo, done + of), name)
+
+        got = _index(store, settings, part, step if on_progress else None)
+        if got < 0:
+            return -1
+        added += got
+        done += last
+    store.set_state(INDEXED_AT, datetime.now(settings.tz).isoformat(timespec="seconds"))
+    return added
+
+
+def _waiting(store: Store, settings: Settings) -> int:
+    """How many texts of all the mail have no vector yet, for the bar at the top."""
+    have = store.embedding_keys(embedding_model(settings))
+    near = held_neighbours(store)
+    return sum(have.get(key) != text_key for email in store.every_email() for key, text_key in _item_keys(as_model_reads(store, email, near=near)))
+
+
+def _index(store: Store, settings: Settings, emails: list[EmailRecord], on_progress: Callable[[int, int, str], None] | None) -> int:
+    """``index_mail`` for these emails."""
+    model = embedding_model(settings)
     have = store.embedding_keys(model)
     owners = store.embedding_owners(model)
     items: dict[str, tuple[str, str]] = {}
     indexed = set()
     held = set(store.held_ids())
     near = held_neighbours(store)
-    for email in emails if emails is not None else store.list_emails(order="newest", limit=limit):
+    for email in emails:
         indexed.add(email.id)
         # A reply quoting held mail is indexed by its own words (fraud.as_model_reads), as ``coverage`` counts it.
         for key, text in _items(as_model_reads(store, email, near=near)):
@@ -293,14 +329,14 @@ def index_mail(
         # and the same last row number as the old one, which the version check alone takes for no change.
         _forget(store, model)
         added += len(made)
-    if emails is None:
-        store.set_state(INDEXED_AT, datetime.now(settings.tz).isoformat(timespec="seconds"))
     return added
 
 
 def coverage(store: Store, settings: Settings, *, limit: int = 5_000) -> dict[str, Any]:
     """How much of the mail search by meaning covers: the model, emails and file sections indexed for
-    their current text, and when the last full run finished. ``model`` is "" when there is none."""
+    their current text, and when the last full run finished. ``model`` is "" when there is none. The newest ``limit``
+    emails are gone through text by text; an older one is counted by whether it is indexed at all, as Settings shows
+    this at every opening."""
     model = embedding_model(settings)
     out: dict[str, Any] = {"model": model, "emails": 0, "emails_done": 0, "sections": 0, "sections_done": 0}
     if not model:
@@ -314,6 +350,14 @@ def coverage(store: Store, settings: Settings, *, limit: int = 5_000) -> dict[st
         files = [done for key, done in current if key.startswith("file:")]
         out["sections"] += len(files)
         out["sections_done"] += sum(files)
+    if out["emails"] >= limit:
+        older = store.ids_after(limit)
+        out["emails"] += len(older)
+        out["emails_done"] += sum(f"email:{email_id}" in have for email_id in older)
+        old = set(older)
+        files = sum(key.startswith("file:") and email_id in old for key, (email_id, _size) in store.embedding_owners(model).items())
+        out["sections"] += files
+        out["sections_done"] += files
     out["waiting"] = out["emails"] - out["emails_done"]
     out["indexed_at"] = store.get_state(INDEXED_AT) or ""
     return out

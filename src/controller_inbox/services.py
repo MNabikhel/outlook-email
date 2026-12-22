@@ -240,6 +240,14 @@ def _say_which_are_held(store: Store, payload: dict) -> None:
             listed |= {str(item.get("id") or "") for item in held}
 
 
+def coding_counts(store: Store, settings: Settings) -> dict:
+    """How many invoices each list of AP coding has, and whether they all wait for the first codes in the workbook
+    (``waiting``): then no page counts them as work to do. Not when the workbook couldn't be read, which says so."""
+    counts = store.coding_counts()
+    book = cost_codes.load(settings)
+    return {**counts, "waiting": not book.codes and not book.warnings and not counts["suggested"]}
+
+
 def coding_rows(store: Store, settings: Settings, status: str, q: str = "", *, limit: int = 200, offset: int = 0) -> tuple[str, list[dict], int]:
     """The AP invoices the Coding page lists: (the status shown, an unknown one being "review"; up to ``limit`` of its
     rows after the first ``offset``; how many it has in all, which the page says when it doesn't show them all)."""
@@ -303,6 +311,7 @@ def mark_bill(store: Store, settings: Settings, email_id: str, bill: str, mark: 
                 if key not in marks:
                     close(key, "done")  # marked done with the email: only this one is to pay again
         tasks += store.unmark_bill(email_id, bill)
+        _settle_pay_app(store, settings, email_id)
         return {"mark": "", "email_done": False, "tasks": tasks, "left": 0}
     left = [key for key in others if key not in marks]
     finished = not left and (mark == "done" or any(marks[key]["mark"] == "done" for key in others))
@@ -311,7 +320,17 @@ def mark_bill(store: Store, settings: Settings, email_id: str, bill: str, mark: 
         if mark == "done":
             store.unmark_bill(email_id, bill)  # done with its email, and put back with it
         tasks += store.set_done(email_id, True)
+    if mark == "not_bill":
+        _settle_pay_app(store, settings, email_id)
     return {"mark": mark, "email_done": finished, "tasks": tasks, "left": len(left)}
+
+
+def _settle_pay_app(store: Store, settings: Settings, email_id: str) -> None:
+    """A pay app that is no bill replaces none, and none is compared with it: the tasks of the others say so."""
+    from controller_inbox import payapp
+
+    if (email := store.get_email(email_id)) is not None and any(att.extracted_fields.pay_app for att in email.attachments):
+        payapp.settle(store, settings, email)
 
 
 def mark_paying(

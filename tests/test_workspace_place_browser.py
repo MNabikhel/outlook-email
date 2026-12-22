@@ -310,12 +310,14 @@ def _scrolled(page):
 @pytest.mark.parametrize("path", ["app/digest", "app"])
 def test_back_from_an_email_finds_the_page_where_it_was_being_read(site, page, loaded, settings, path):
     services.write_digest(loaded, settings, date(2026, 9, 22), datetime(2026, 9, 22, 8, tzinfo=settings.tz))
-    page.set_viewport_size({"width": 1280, "height": 500})
+    page.set_viewport_size({"width": 1280, "height": 340})
     page.goto(f"{site}/{path}")
     links = page.locator("#reader a[href^='/app/mail/']").locator("visible=true")
     links.first.wait_for()
+    if path == "app":  # what came in is folded away until asked for, and is still open on the way back
+        page.locator("#reader .came-in summary").click()
     page.wait_for_timeout(300)
-    links.last.scroll_into_view_if_needed()
+    links.last.evaluate("(link) => link.scrollIntoView({ block: 'start' })")
     at = _scrolled(page)
     assert at > 50
     links.last.click()
@@ -338,9 +340,10 @@ def test_esc_from_an_email_opened_in_the_digest_goes_back_to_it(site, page, load
 def test_the_overview_stays_where_it_is_read_while_mail_is_filed(site, page, loaded):
     page.set_viewport_size({"width": 1280, "height": 500})
     _ready(page, f"{site}/app/bills")
-    page.evaluate("document.querySelector('#reader').scrollTop = 120")
+    # Not at the very end of the page, where half a pixel less of it would move it too.
+    page.evaluate("document.querySelector('#reader').scrollTop = 60")
     at = _scrolled(page)
-    assert at > 20
+    assert at == 60
     loaded.set_done(next(email.id for email in loaded.list_emails() if email.subject == PARKING), True)
     page.evaluate("window.old = document.querySelector('#reader .page')")
     _awake(page)
@@ -518,3 +521,20 @@ def test_the_palette_says_an_emails_amount_and_day(site, page):
     line.wait_for()
     page.wait_for_timeout(500)
     assert re.search(r"Harbor Packaging · \$[\d,.]+ · \S+", line.inner_text().replace("\n", " ").removeprefix(HARBOR))
+
+
+def test_z_undoes_what_the_undo_on_the_screen_is_for(site, page, loaded):
+    """A reply closed after an email was marked done: z brings the reply back, and leaves the email done."""
+    _ready(page, f"{site}/app/folder/informational")
+    first = _open(page, _rows(page).first)
+    page.keyboard.press("e")
+    page.locator(".toast", has_text="Marked done").wait_for()
+    page.wait_for_function("(id) => document.querySelector('.rd[data-email]')?.dataset.email !== id", arg=first)
+    page.get_by_role("button", name="Draft reply").click()
+    page.locator(".draft textarea").first.fill("Thanks, on it.")
+    page.locator(".draft").get_by_role("button", name="Close").click()
+    page.locator(".toast", has_text="Reply draft closed.").wait_for()
+    page.keyboard.press("z")
+    page.locator(".draft").wait_for()
+    assert loaded.is_done(first)
+    page.locator(".draft").get_by_role("button", name="Close").click()
