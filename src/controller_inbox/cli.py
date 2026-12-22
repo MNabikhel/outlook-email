@@ -21,7 +21,7 @@ from controller_inbox import local_llm, long_scans, trouble
 from controller_inbox.config import Settings, load_settings
 from controller_inbox.digest import build_digest, write_digest_files
 from controller_inbox.fraud import CHECK_FIRST, HELD_NOTE, _cell, attachments_locked, doubted
-from controller_inbox.models import DOCUMENT_LABELS, IMPORTANCE_LABELS, ActionStatus
+from controller_inbox.models import DOCUMENT_LABELS, IMPORTANCE_LABELS
 from controller_inbox.pipeline import ingest_demo, ingest_mailbox
 from controller_inbox.profile import is_finance
 from controller_inbox.services import board_day
@@ -1184,7 +1184,7 @@ def export_actions_csv(store: Store, today: str = "") -> str:
         writer.writerow(
             [
                 action.priority.value,
-                (action.shown_day(today) if today and action.status != ActionStatus.DONE else action.due_date) or "",
+                (action.shown_day(today) if today else action.due_date) or "",
                 action.status.value,
                 _cell(action.title),
                 _cell(email.subject),

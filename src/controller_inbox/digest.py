@@ -283,9 +283,12 @@ def _focus(
             score, kind, label = BACK_TODAY, "back", "Back today"
         elif email.id in asked:
             score, kind, label = ASKED, "back", "You asked for it"
-        elif overdue and not (due <= (as_of + timedelta(days=7)).isoformat() and due >= today and action.id in (sooner or {})):
+        elif overdue:
             days = (as_of - date.fromisoformat(action.own_day or due)).days
             score, kind, label = 500 + min(days, 30), "overdue", f"Overdue {days} day{'s' if days != 1 else ''}"
+            # A last day to pay by that is still to come within the week is what to act on: said as Tasks says it.
+            if (day := (sooner or {}).get(action.id)) and today <= day <= (as_of + timedelta(days=7)).isoformat():
+                label = "Overdue · asked for today" if day == today else f"Overdue · asked for by {_short_day(day)}"
         elif due == today:
             score, kind, label = 400, "due_today", "Due today"
         elif email.id in back:

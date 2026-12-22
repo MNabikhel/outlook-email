@@ -15,7 +15,7 @@ from controller_inbox.bills import board
 from controller_inbox.services import digest_now
 from controller_inbox.extract import asked_by, extract_fields, parse_due_date, within_days, written_on
 from controller_inbox.invoices import invoice_date, terms_due
-from controller_inbox.models import DocumentType
+from controller_inbox.models import ActionStatus, DocumentType
 from controller_inbox.pay_word import holds_asked
 from controller_inbox.web import create_app
 from controller_inbox.web_api import task_day
@@ -491,7 +491,7 @@ def test_a_late_bill_with_a_last_day_is_overdue_on_today_and_tasks_as_on_bills(d
     today = date(2026, 12, 22)
     now = digest_now(store, settings, today, whole=True)
     (row,) = now["focus"]
-    assert (row["overdue"], row["label"], now["kpis"]["overdue_actions"], now["kpis"]["due_today"]) == (True, "Asked for by Mon Dec 28", 1, 0)
+    assert (row["overdue"], row["label"], now["kpis"]["overdue_actions"], now["kpis"]["due_today"]) == (True, "Overdue · asked for by Mon Dec 28", 1, 0)
     assert [card["due_date"] for card in now["overdue_actions"]] == ["2026-12-01"]
     ((action, _email),) = store.list_actions(status="open")
     assert task_day(action, today) == ("2026-12-28", "Overdue · asked for by Mon Dec 28", True)
@@ -512,3 +512,26 @@ def test_the_spreadsheet_and_the_model_give_a_bill_asked_for_sooner_its_own_day(
     assert line["due_date"] == "2026-12-30"
     said = assistant._source_block(1, store.get_email(email.id), 500, on_screen=False)
     assert "due Dec 30, 2026, asked for by Dec 18, 2026" in said
+
+
+@pytest.mark.parametrize(("day", "said"), [(22, "Overdue · asked for by Mon Dec 28"), (28, "Overdue · asked for today")])
+def test_an_older_late_bill_with_a_last_day_is_still_left_for_today(drop, store, settings, day, said):  # noqa: F811
+    """It was counted overdue, and ranked and filtered as due this week: not one of those left for today."""
+    drop("Invoice ICS-9176", "Invoice ICS-9176\nDue December 1, 2026\nAmount $549.00\n\nService will be interrupted on December 28, 2026 if the invoice remains unpaid.", day=10)
+    (row,) = digest_now(store, settings, date(2026, 12, day), whole=True)["focus"]
+    assert (row["kind"], row["label"], row["overdue"], row["for_today"], row["due_today"]) == ("overdue", said, True, True, False)
+
+
+def test_a_done_bill_asked_for_sooner_has_one_day_in_both_views_and_the_spreadsheet(drop, store, settings, monkeypatch):  # noqa: F811
+    """On the Done tab the workspace gave its own day, and the classic page and the download the day asked for."""
+    drop("Invoice ICS-9177", "Invoice ICS-9177\nDue December 30, 2026\nAmount $549.00\n\nPlease pay by December 18.")
+    today = date(2026, 12, 22)
+    monkeypatch.setattr(services, "board_day", lambda *_args, **_said: today)
+    client = TestClient(create_app(settings, store))
+    ((action, _email),) = store.list_actions(status="open")
+    store.set_action_status(action.id, ActionStatus.DONE)
+    ((action, _email),) = store.list_actions(status="done")
+    assert task_day(action, today)[:2] == ("2026-12-30", "Was due Wed Dec 30")
+    assert "Wed Dec 30" in client.get("/actions?status=done").text
+    (line,) = csv.DictReader(io.StringIO(client.get("/export/actions.csv").content.decode("utf-8-sig")))
+    assert line["due_date"] == "2026-12-30"
