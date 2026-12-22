@@ -31,11 +31,12 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from controller_inbox import (
-    agent, appearance, backups, bills, calendar_events, cost_codes, documents, fixes, fraud, later, link_judge, links, local_llm, model_choice, model_fit, model_roles, ocr, outlook_desktop, outlook_sync, page_details, page_view,
-    semantic, services, shortcut, sort_again, table_lookup, updates, version, vision,
+    agent, appearance, backups, bills, calendar_events, cost_codes, documents, fixes, fraud, later, link_judge, links, local_llm, model_choice, model_fit, model_roles, ocr, outlook_desktop, outlook_sync, page_details, page_view, payment_questions,
+    semantic, services, shortcut, sort_again, statements, table_finder, table_lookup, updates, version, vision,
 )
 from controller_inbox.local_llm import check_model
 from controller_inbox.models import DOCUMENT_LABELS, FOLDER_LABELS, IMPORTANCE_LABELS, ActionStatus, EmailRecord
+from controller_inbox.overnight import GRAPH_NOTE_KEY
 from controller_inbox.profile import active_profile, set_profile
 from controller_inbox.clock import day_words, effective_timezone, format_when, offset_label, on_daylight_time, set_timezone, zone_name
 from controller_inbox.config import PROFILES
@@ -306,6 +307,7 @@ def register_workspace(
         update = updates.status(store, settings)
         # Whether to sort the mail an older version read again, asked once after an update.
         sorting = services.sort_offer(store, snapshot)
+        not_read = services.not_read(store, settings)
         return {
             **services.today_fields(today, sample=sample),
             "finance": active_profile(settings, store) == "finance",
@@ -316,10 +318,12 @@ def register_workspace(
                 "name": model.model if model.active else "",
                 "label": model.model if model.active else ("off" if model.mode == "off" else "not running"),
                 "describe": model.describe(),
+                "where": model.where,
             },
             "models": model_roles.models_in_use(settings, status=model),
             "model_tip": tip,
             "sort_again": sorting,
+            "not_read": not_read,
             "job": {**snapshot, "stage_label": STAGES.get(snapshot["stage"], snapshot["stage"])},
             # This copy's version, and whether a newer one is ready (the top bar's "Update ready").
             "closedesk": {key: update[key] for key in ("label", "newer", "message")},
@@ -339,7 +343,7 @@ def register_workspace(
             # Changes whenever a count, what is in a list or the day does ("Due today" is overdue after midnight, and
             # another time zone moves every time), so the page knows when its lists are out of date.
             "version": hashlib.sha256(
-                json.dumps([today.isoformat(), settings.tz.key, counts, coding, store.marker(), last_run, snapshot["finished_at"], tip and [tip["current"], tip["suggested"]], sorting], sort_keys=True).encode()
+                json.dumps([today.isoformat(), settings.tz.key, counts, coding, store.marker(), last_run, snapshot["finished_at"], tip and [tip["current"], tip["suggested"]], sorting, not_read], sort_keys=True).encode()
             ).hexdigest()[:12],
         }
 
@@ -448,7 +452,7 @@ def register_workspace(
         today = board_date()
         return {
             "meeting": calendar_events.shown(meeting, settings.tz),
-            "related": [mail_card(email, settings.tz, today) for email in calendar_events.related_mail(store, meeting)],
+            "related": [mail_card(email, settings.tz, today) for email in calendar_events.related_mail(store, meeting, own={settings.mailbox.lower()})],
         }
 
     @api.get("/mail")
@@ -518,6 +522,7 @@ def register_workspace(
 
     @api.get("/mail/{email_id}")
     def mail_detail(email_id: str):
+        statements.refresh(store, settings)  # before the email is read: its task's title may change
         email = known(email_id)
         cost_codes.refresh(store, settings, email_ids=[email.id])
         today = board_date()
@@ -621,6 +626,9 @@ def register_workspace(
                 and "trusted_domain" not in signal_keys,
             },
             "coding": coding,
+            # What is known about the invoices it asks to be paid for (payment_questions.py), or null.
+            "known": payment_questions.known(store, settings, email, today),
+            "statement": statements.check(store, settings, email, today),
             "findings": [
                 {**row, "when": format_when(row.get("at") or "", settings.tz)} for row in store.findings(email.id, limit=20)
             ],
@@ -931,9 +939,14 @@ def register_workspace(
                 raise HTTPException(status_code=400, detail="That box isn't on this page any more. Open the page again.")
             if not now.strip():
                 raise HTTPException(status_code=400, detail="Type what the page says there.")
-            fix = fixes.text_fix(boxes[index], now)
+            fix = fixes.text_fix(boxes[index], now, boxes)
             fix_id = store.add_page_fix({**fix, "attachment_id": att.id, "sha256": att.sha256, "page": p, "sender": email.sender_email})
-            message = "Fixed. The file's text has it now, and the same word is put right on this sender's later files." if fixes.learnable(fix["was"], fix["now"]) else "Fixed. The file's text has it now."
+            if fix_id in fixes.not_placed(vision.shown_text(store.stored_text(att.id) or "", store.page_readings(att.id, att.sha256)), store.page_fixes(att.id, att.sha256)):
+                message = f"Fixed on this page. Where “{fix['was']}” is in the file's text couldn't be told, so its text is as it was."
+            else:
+                message = "Fixed. The file's text has it now."
+            if state["source"] == "ocr" and fixes.learnable(fix["was"], fix["now"]):
+                message += " The same word is put right on the Page tab of this sender's later scans."
             # Filing the email again can take a moment: off the event loop.
             message += await run_in_threadpool(read_fixed, email.id, n)
             return {"ok": True, "id": fix_id, "message": message}
@@ -947,6 +960,7 @@ def register_workspace(
             except (TypeError, KeyError, ValueError) as exc:
                 detail = str(exc) if isinstance(exc, ValueError) and " " in str(exc) else "Drag a box round the value."
                 raise HTTPException(status_code=400, detail=detail) from None
+            fix = teach.learnable(fix, att.extracted_text or "", as_of=anchor_day)
             fix_id = store.add_page_fix({**fix, "attachment_id": att.id, "sha256": att.sha256, "page": p, "sender": email.sender_email})
             label = fix["anchor"]["label"]
 
@@ -960,6 +974,8 @@ def register_workspace(
             message = f"{teach.FIELDS[field]} set to {fix['was']}."
             if label:
                 message += f" Learned for {who}: their next files are read after “{label}”."
+            elif fix["anchor"].get("unread"):
+                message += f" The label beside it, “{fix['anchor']['unread']}”, doesn't lead to it in the file's text, so it's set for this file only."
             else:
                 message += " No label was printed beside it, so it's set for this file only."
             if others:
@@ -1031,6 +1047,7 @@ def register_workspace(
     def tasks(status: str = "open"):
         status = status if status in {"open", "done", "all"} else "open"
         today = board_date()
+        statements.refresh(store, settings)
         items = []
         for action, email in store.list_actions(status=None if status == "all" else status):
             items.append(
@@ -1225,6 +1242,15 @@ def register_workspace(
             notice = services.code_invoice(store, settings, email_id, [str(code) for code in codes][:20] if isinstance(codes, list) else None)
         return answer(notice)
 
+    @api.post("/mail/{email_id}/statement")
+    async def mail_statement(request: Request, email_id: str):
+        """"We have it" on an invoice of a vendor's statement (statements.py), or no longer."""
+        data = await json_body(request)
+        have = data.get("have") is not False
+        with service_errors():
+            await run_in_threadpool(statements.have, store, settings, known(email_id), str(data.get("number") or "")[:80], have, board_date())
+        return answer("statement-have" if have else "statement-have-not")
+
     @api.post("/mail/{email_id}/findings/clear")
     def mail_findings_clear(email_id: str):
         with service_errors():
@@ -1284,6 +1310,7 @@ def register_workspace(
                 "describe": model.describe(),
                 "base_url": model.base_url,
                 "configured_url": settings.llm_base_url,
+                "elsewhere": model.elsewhere,
                 "error": model.error,
                 "loaded": list(model.loaded if model.lm_studio else model.models),
                 "server": "LM Studio" if model.lm_studio else "the model server",
@@ -1309,6 +1336,7 @@ def register_workspace(
                 "window": context_note(model),
             },
             "vision": {**setup["vision_setup"](model), "minutes_per_run": round(settings.vision_minutes_per_run)},
+            "table_finder": table_finder.describe(settings),
             "search": {**search, "indexed_label": format_when(search.get("indexed_at") or "", settings.tz)},
             "ocr_engine": ocr.engine_name(),
             "ocr_missing": "" if ocr.engine_name() else ocr.missing_note(),
@@ -1321,6 +1349,7 @@ def register_workspace(
             },
             "runs": {name: format_when(store.get_state(key) or "", settings.tz) for name, key in RUN_STATES.items()},
             "graph_configured": settings.graph_configured,
+            "graph_note": (store.get_state(GRAPH_NOTE_KEY) or "") if settings.graph_configured else "",
             "outlook": outlook_state(),
             "corrections": store.correction_count(),
             "corrections_file": str(settings.training_path),
@@ -1473,6 +1502,18 @@ def register_workspace(
         except ValueError:
             raise HTTPException(status_code=400, detail="Choose Automatic, Only when I ask, or Off.") from None
         return saved("vision-saved")
+
+    @api.post("/settings/table-finder")
+    async def settings_table_finder(request: Request):
+        """The one yes that downloads the table finder ({"on": true}), or its removal ({"on": false})."""
+        on = (await json_body(request)).get("on")
+        if not isinstance(on, bool):
+            raise HTTPException(status_code=400, detail="Say whether to download the table finder or remove it.")
+        # A download can take a minute: off the event loop.
+        notice = await run_in_threadpool(table_finder.turn_on if on else table_finder.turn_off, settings)
+        if notice not in ("table-finder-on", "table-finder-off"):
+            raise refused(notice)
+        return saved(notice)
 
     @api.post("/settings/context")
     async def settings_context(request: Request):

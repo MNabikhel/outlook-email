@@ -14,7 +14,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
-from controller_inbox import backups, calendar_events, cost_codes, link_judge, links, model_choice
+from controller_inbox import backups, calendar_events, cost_codes, link_judge, links, model_choice, statements
 from controller_inbox.clock import parse_stamp
 from controller_inbox.config import Settings
 from controller_inbox.digest import build_digest, write_digest_files
@@ -274,18 +274,20 @@ def outlook_run(
         report = _sync_outlook(store, settings, True, now, on_progress, start=not auto)
         # CloseDesk left open overnight makes the day's copy here. Before the model reads: that can take long.
         backups.daily(store, settings)
+        unsaid = _not_said_yet(store, report)
         result = {"kind": "outlook", "outlook": report, "message": _outlook_message(report)}
         note = report.get("note") or ""
         said_before = store.get_state(OUTLOOK_NOTE_KEY) or ""
         store.set_state(OUTLOOK_NOTE_KEY, note)
         if note or not outlook_sync.changed(report):
-            result["quiet"] = not note or (auto and note == said_before)
+            result["quiet"] = (auto and note == said_before) if note else not unsaid
             return result
         reading = read_queue(store, settings, now=now, on_progress=on_progress)
         cost_codes.refresh(store, settings)
         if on_progress:
             on_progress("digest", 1, 1, "Writing the digest")
         as_of = board_day(store, settings, now)
+        statements.refresh(store, settings)
         payload = build_digest(
             store,
             as_of=as_of,
@@ -305,6 +307,22 @@ def outlook_run(
 
 
 OUTLOOK_NOTE_KEY = "outlook_last_note"
+OUTLOOK_FAILED_KEY = "outlook_failed_said"
+
+
+def _not_said_yet(store: Store, report: dict) -> bool:
+    """Whether something couldn't be read that the last sync didn't say (a message Outlook won't hand over, a folder
+    that isn't there). It goes first, as only the first is said in full."""
+    failed = report.get("failed") or []
+    try:
+        said = set(json.loads(store.get_state(OUTLOOK_FAILED_KEY) or "[]"))
+    except ValueError:
+        said = set()
+    keys = [str(row.get("entry_id") or row["error"]) for row in failed]
+    report["failed"] = [row for _key, row in sorted(zip(keys, failed, strict=True), key=lambda pair: pair[0] in said)]
+    if not report.get("note"):
+        store.set_state(OUTLOOK_FAILED_KEY, json.dumps(keys))
+    return any(key not in said for key in keys)
 
 
 def _sync_outlook(
@@ -452,6 +470,7 @@ def _run_overnight(
     if on_progress:
         on_progress("digest", 1, 1, "Writing the digest")
     as_of = board_day(store, settings, now)
+    statements.refresh(store, settings)
     payload = build_digest(
         store,
         as_of=as_of,
@@ -506,7 +525,16 @@ def _run_overnight(
     return summary
 
 
+GRAPH_NOTE_KEY = "graph_last_note"
+
+
 def _sync_graph(store: Store, settings: Settings, now: datetime) -> tuple[int, str]:
+    count, note = _read_graph(store, settings, now)
+    store.set_state(GRAPH_NOTE_KEY, note)  # shown on Today and in Settings until a read works
+    return count, note
+
+
+def _read_graph(store: Store, settings: Settings, now: datetime) -> tuple[int, str]:
     try:
         from controller_inbox.cli import _graph_mailbox
         from controller_inbox.pipeline import ingest_mailbox
@@ -517,7 +545,8 @@ def _sync_graph(store: Store, settings: Settings, now: datetime) -> tuple[int, s
         records = ingest_mailbox(mailbox, store, settings, received_after=after, now=now)
         return len(records), ""
     except Exception as exc:
-        return 0, str(exc)
+        log.warning("Couldn't read Microsoft 365 mail", exc_info=True)
+        return 0, str(exc)[:300]
 
 
 def _log(summary: dict, *, store: Store) -> str:

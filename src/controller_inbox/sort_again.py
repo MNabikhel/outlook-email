@@ -383,12 +383,14 @@ def _keep_model_reading(stored: EmailRecord, email: EmailRecord) -> None:
 
 def _write_digest(store: Store, settings: Settings, now: datetime | None) -> None:
     """The day's digest again, from the mail as it is filed now."""
+    from controller_inbox import statements
     from controller_inbox.digest import build_digest, write_digest_files
     from controller_inbox.profile import is_finance
     from controller_inbox.services import board_day
 
     now = now or datetime.now(timezone.utc)
     as_of = board_day(store, settings, now)
+    statements.refresh(store, settings)
     payload = build_digest(store, as_of=as_of, generated_at=now.astimezone(settings.tz), tz=settings.tz,
                            lookback_days=settings.digest_lookback_days, finance=is_finance(settings, store))
     write_digest_files(payload, settings.digest_dir, as_of.isoformat())
