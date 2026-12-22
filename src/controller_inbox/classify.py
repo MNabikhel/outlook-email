@@ -1845,7 +1845,7 @@ def _importance(
                 reasons.append("Due today")
             elif days <= 3:
                 score += 16
-                reasons.append(f"Due in {days} day(s)")
+                reasons.append(f"Due {day_words(due.isoformat())}")  # the day itself: "in 2 days" is wrong tomorrow
             elif days <= 7:
                 score += 10
                 reasons.append("Due within a week")
@@ -1867,7 +1867,7 @@ def _importance(
         or re.search(r"\bclose\b|month[- ]end", blob)
     ):
         score += 12
-        reasons.append(f"Month-end is in {days_to_close} day(s)")
+        reasons.append(f"Close to month-end ({day_words(last_day.isoformat())})")
         flags.append("month_end")
 
     if (outlook_importance or "").lower() == "high":

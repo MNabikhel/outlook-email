@@ -2166,7 +2166,9 @@ function finished(job) {
   const cloud = result.graph_note ? ` ${result.graph_note}` : "";
   // The start loaded a model in LM Studio (or couldn't, and says why).
   const load = result.model_load || null;
-  const loaded = load ? ` ${load.message}` : "";
+  // No model was running: said only to someone whose mail one has read, as the classic page does.
+  const without = !result.model && !load && S.meta && S.meta.counts && S.meta.counts.read_by_bionic;
+  const loaded = load ? ` ${load.message}` : without ? " No local model was running, so your mail was sorted without it." : "";
   // The model stopped reading partway (it ran out of memory, say): why, and what to do, never a toast that says all
   // is well while the mail waits unread.
   const stopped = result.model && result.model_note ? ` ${result.model_note}` : "";

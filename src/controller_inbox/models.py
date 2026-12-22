@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from dataclasses import asdict, dataclass, field, fields
 from datetime import date, datetime
 from enum import Enum
@@ -310,10 +311,22 @@ _SAID_BEFORE = {"Bionic: ": MODEL_SAID, "Guard: ": CHECK_SAID}
 
 def plain_reasons(reasons: list[str]) -> list[str]:
     """``reasons`` with today's words in place of the ones mail read by an older CloseDesk was saved with."""
+    reasons = [re.sub(r"^Due in \d+ day\(s\)$", "Due soon when it was read", reason) for reason in reasons]
+    reasons = [re.sub(r"^Month-end is in \d+ day\(s\)$", "Close to month-end", reason) for reason in reasons]
     return [
         next((now + reason[len(before):] for before, now in _SAID_BEFORE.items() if reason.startswith(before)), reason)
         for reason in reasons
     ]
+
+
+# How the summary of mail in Reference ends.
+FILED = "Filed for reference."
+
+
+def plain_summary(summary: str, open_tasks: bool) -> str:
+    """``summary`` without "Filed for reference." while the email has an open task, and in today's words."""
+    summary = summary.replace("Filed for reference, not an overnight task.", FILED)
+    return summary.removesuffix(f" {FILED}") if open_tasks else summary
 
 
 class Changed(Exception):

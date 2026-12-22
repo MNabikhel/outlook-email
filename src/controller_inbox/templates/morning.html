@@ -49,10 +49,8 @@
       Work down the list meanwhile: it is brought up to date when this is done.
       {% elif counts.waiting_on_bionic and model.active %}
       {{ counts.waiting_on_bionic }} message{{ '' if counts.waiting_on_bionic == 1 else 's' }} still waiting on the local model. Click <b>Process new mail</b> and it reads the most important first.
-      {% elif counts.waiting_on_bionic %}
-      Filed by the fast scripts. Start LM Studio's server and click <b>Process new mail</b> for the model's one-line summaries.
       {% else %}
-      {% if not not_read %}Everything has been read. {% endif %}{% if day.left %}Work down the list; mark a task done and it drops off.{% endif %}
+      {% if not not_read and not counts.waiting_on_bionic %}Everything has been read. {% endif %}{% if day.left %}Work down the list; mark a task done and it drops off.{% endif %}
       {% endif %}
     </p>
   </div>
