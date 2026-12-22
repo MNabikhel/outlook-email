@@ -32,7 +32,7 @@ from pathlib import Path
 
 from controller_inbox import answer_check, documents, memo, money, semantic, table_lookup, table_query
 from controller_inbox.config import Settings
-from controller_inbox.fraud import HELD_FILE, as_model_reads, attachments_locked, carries_held_mail
+from controller_inbox.fraud import HELD_FILE, as_model_reads, attachments_locked, carries_held_mail, drew_on_held, left_out_held
 from controller_inbox.models import AttachmentRecord, DocumentType, EmailRecord
 from controller_inbox.store import Store
 
@@ -385,6 +385,8 @@ class Workspace:
     read_files: bool = False
     last_email: str = ""
     opened: set[str] = field(default_factory=set)
+    # The emails whose words are in the prompt some other way: the focus list's, those earlier answers were written from.
+    drew_on: set[str] = field(default_factory=set)
     # The query worked out over each email's tables for the question, by email id ("" when none fits).
     worked: dict[str, str] = field(default_factory=dict)
     # What the question asks of the open file's tables, one point each with the value the table gives (see
@@ -419,6 +421,12 @@ class Workspace:
         # The emails in the prompt, plus those the model opens with a tool: the only ones it may write notes on.
         # Held mail is never read, so it is never among them.
         self.opened |= {email.id for email in self.sources if not attachments_locked(email)}
+
+    def read_from(self) -> set[str]:
+        """Every email the model has read so far, in full or in part: what it writes now may say what they say. Not one
+        it was given without the held mail in it."""
+        without = {email.id for email in self.sources if left_out_held(email)}
+        return {one for one in (self.opened | self.drew_on) - without if one != "calendar" and not one.startswith("chat-")}
 
     def number(self, email: EmailRecord) -> int:
         for index, item in enumerate(self.sources, start=1):
@@ -480,9 +488,9 @@ def original_file(settings: Settings, email: EmailRecord, att: AttachmentRecord)
     """The attachment as it arrived, from inbox/extracted/<email id>/ (never outside it). Only when the file there
     holds its bytes: a file that came in a zip ("budget.xlsx" in "older.zip") isn't kept on its own, and the
     file with its name is another attachment ("budget.xlsx" beside the zip)."""
-    from controller_inbox.folder_mail import safe_filename
+    from controller_inbox.folder_mail import kept_folder, safe_filename
 
-    root = settings.inbox_extracted.resolve()
+    root = kept_folder(settings).resolve()
     path = (root / email.id / safe_filename(att.filename)).resolve()
     if not path.is_relative_to(root) or not path.is_file() or path.stat().st_size > MAX_FILE_BYTES:
         return None
@@ -518,7 +526,9 @@ _UNZIPPED = memo.LRU(4)
 
 def _kept_zips(settings: Settings, email: EmailRecord, att: AttachmentRecord) -> tuple:
     """The zips kept for the email, as (path, size, modification time), for a file that may have come in one."""
-    root = settings.inbox_extracted.resolve()
+    from controller_inbox.folder_mail import kept_folder
+
+    root = kept_folder(settings).resolve()
     folder = (root / email.id).resolve()
     if not att.sha256 or not folder.is_relative_to(root) or not folder.is_dir():
         return ()
@@ -1043,11 +1053,13 @@ def earlier_findings(ws: Workspace, email: EmailRecord, limit: int = 5) -> str:
     """Notes from earlier questions on this email that share a word with this one (others only distract).
 
     None for an email now flagged as possible payment fraud: notes made before it was flagged may quote
-    its files, which the model must not be given. Nor for one that quotes it or passes its files on."""
+    its files, which the model must not be given. Nor for one that quotes it or passes its files on, nor a note
+    written after reading such an email."""
     if attachments_locked(email) or carries_held_mail(ws.store, ws.store.get_email(email.id) or email):
         return ""
     asked = set(documents.terms(ws.question, stop=_STOP))
-    rows = [row for row in ws.store.findings(email.id, limit=20) if asked & set(documents.terms(row["text"], stop=_STOP))][:limit]
+    rows = [row for row in ws.store.findings(email.id, limit=20) if asked & set(documents.terms(row["text"], stop=_STOP))]
+    rows = [row for row in rows if not drew_on_held(ws.store, row["drew_on"])][:limit]
     if not rows:
         return ""
     return NOTES_HEAD + "\n" + "\n".join(f"- {row['text']}" for row in reversed(rows))
@@ -1349,7 +1361,7 @@ def _search_mail(ws: Workspace, query: str) -> str:
     lines = [f"Emails matching {query!r}{few}:"]
     for email in found:
         n = ws.number(email)
-        files = ", ".join(att.filename for att in email.attachments[:5])
+        files = ", ".join(att.filename for att in ws.sources[n - 1].attachments[:5])  # as the model may read it
         lines.append(
             f"[{n}] {when_local(email.received_at, _zone(ws))} · from {email.sender_name or email.sender_email} · “{email.subject}”"
             + (f" · files: {files}" if files else "")
@@ -1559,7 +1571,7 @@ def _note(ws: Workspace, text: str, ref) -> str:
     ws.notes.append(text)
     if email is not None and email.source not in {"calendar"}:  # the calendar stand-in is no email to keep notes on
         at = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
-        ws.store.add_finding(email.id, text, question=ws.question, at=at)
+        ws.store.add_finding(email.id, text, question=ws.question, at=at, drew_on=ws.read_from())
     return "Noted."
 
 

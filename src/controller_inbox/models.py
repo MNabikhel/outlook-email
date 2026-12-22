@@ -7,6 +7,10 @@ from typing import Any
 
 from controller_inbox.money import fmt_money, symbol_for
 
+# How mail is read: raised when new rules read it differently enough that people should be asked whether to have the
+# mail they have sorted again (sort_again.py). Each email keeps the number it was read under.
+READING_VERSION = 1
+
 
 class DocumentType(str, Enum):
     REPLY_NEEDED = "reply_needed"
@@ -377,6 +381,7 @@ class RawAttachment:
     content_type: str
     size_bytes: int
     content: bytes = b""
+    quoted: bool = False  # a picture shown only in an earlier email this one quotes
 
 
 @dataclass
@@ -401,3 +406,4 @@ class RawMessage:
     # What a dropped .eml or .msg doesn't say itself and was taken from its file: "subject" (the file's name)
     # or "sent" (the file's date).
     from_file: tuple[str, ...] = ()
+    has_pictures: bool = False  # its body shows pictures, which Microsoft 365 doesn't count among the attachments

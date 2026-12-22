@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ipaddress
+import os
 import re
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -297,6 +298,19 @@ class Settings(BaseSettings):
         from controller_inbox.cost_codes import ensure_workbook
 
         ensure_workbook(self)
+
+
+def long_form(full: str) -> str:
+    """A whole Windows path in the form Windows opens whatever its length: as it is written it refuses one of 260
+    characters or more, unless long paths were turned on for the computer."""
+    if full.startswith("\\\\?\\"):
+        return full
+    return "\\\\?\\UNC" + full[1:] if full.startswith("\\\\") else "\\\\?\\" + full
+
+
+def long_path(path: Path) -> Path:
+    """``path``, on Windows in its long form, so a long file name in a deep folder can be kept and found."""
+    return Path(long_form(os.path.abspath(path))) if os.name == "nt" else path
 
 
 def load_settings() -> Settings:

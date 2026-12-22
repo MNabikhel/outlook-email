@@ -12,7 +12,7 @@ from typing import Any
 
 from controller_inbox import answer_check, documents
 from controller_inbox.config import Settings
-from controller_inbox.folder_mail import safe_filename
+from controller_inbox.folder_mail import kept_folder, safe_filename
 from controller_inbox.models import AttachmentRecord, DocumentType, EmailRecord, Importance
 from controller_inbox.pipeline import attachment_text
 from controller_inbox.store import Store, shown_text
@@ -51,7 +51,7 @@ def title_for(question: str) -> str:
 
 def files_dir(settings: Settings, chat_id: str) -> Path:
     """Originals sit where email attachments do, so opening, cell tools and the PDF viewer work the same."""
-    return settings.inbox_extracted / f"{PREFIX}{chat_id}"
+    return kept_folder(settings, f"{PREFIX}{chat_id}")
 
 
 def _kept_name(filename: str) -> str:
@@ -124,7 +124,7 @@ def remove_file(store: Store, settings: Settings, chat_id: str, filename: str) -
 def delete(store: Store, settings: Settings, chat_id: str) -> None:
     store.delete_chat(chat_id)
     folder = files_dir(settings, chat_id)
-    if folder.is_dir() and folder.resolve().is_relative_to(settings.inbox_extracted.resolve()):
+    if folder.is_dir() and folder.resolve().is_relative_to(kept_folder(settings).resolve()):
         shutil.rmtree(folder, ignore_errors=True)
 
 
@@ -200,30 +200,37 @@ def _words(text: str) -> set[str]:
     return {term for term in documents.terms(text, stop=_STOP) if not term.isdigit()}
 
 
-def _cites_locked_mail(store: Store, pair: dict[str, Any], turns: dict[str, list[dict[str, Any]]]) -> bool:
-    """Whether the earlier answer drew on an email that is now flagged as possible payment fraud.
-    What it said may come from that email's text or files, which the model must not be given."""
+def _turns_of(store: Store, pair: dict[str, Any], turns: dict[str, list[dict[str, Any]]]) -> list[dict[str, Any]]:
+    """The saved turns that gave an earlier answer."""
     chat_id = pair.get("chat_id") or ""
     if chat_id not in turns:
         turns[chat_id] = store.chat_turns(chat_id) if chat_id else []
-    return any(
-        _turn_cites_locked_mail(store, turn)
-        for turn in turns[chat_id]
-        if turn.get("role") == "assistant" and turn.get("text") == pair.get("answer")
-    )
+    return [turn for turn in turns[chat_id] if turn.get("role") == "assistant" and turn.get("text") == pair.get("answer")]
 
 
 def _turn_cites_locked_mail(store: Store, turn: dict[str, Any]) -> bool:
     """Whether the answer drew on an email held as possible payment fraud, or on one that quotes it or passes its
     files on. Of those, not when the model was given the email without the held part, as the source's card says
     (``assistant.source_cards``)."""
-    from controller_inbox.fraud import attachments_locked, carries_held_mail
+    from controller_inbox.fraud import attachments_locked, drew_on_held
 
-    for card in turn.get("sources") or []:
-        email = store.get_email(str(card.get("id") or "")) if isinstance(card, dict) else None
-        if email is not None and (attachments_locked(email) or (not card.get("held_left_out") and carries_held_mail(store, email))):
-            return True
-    return False
+    cards = [card for card in turn.get("sources") or [] if isinstance(card, dict) and card.get("id")]
+    part = store.get_emails([card["id"] for card in cards if card.get("held_left_out")])
+    if any(attachments_locked(email) for email in part.values()):
+        return True
+    if turn.get("mode") == "model" and "drew_on" not in turn and not cards and store.held_ids():
+        return True  # written from the focus list by an earlier version, which didn't keep whose tasks were on it
+    return drew_on_held(store, [*(card["id"] for card in cards if not card.get("held_left_out")), *(turn.get("drew_on") or [])])
+
+
+def drawn_on(turns: list[dict[str, Any]]) -> list[str]:
+    """The emails these answers were written from: an answer after them may say again what they said."""
+    ids: dict[str, None] = {}
+    for turn in turns:
+        cards = [card for card in turn.get("sources") or [] if isinstance(card, dict)]
+        ids.update(dict.fromkeys([str(card.get("id") or "") for card in cards if not card.get("held_left_out") and not card.get("fraud")]))
+        ids.update(dict.fromkeys(turn.get("drew_on") or []))
+    return [one for one in ids if one and one != "calendar"]
 
 
 def cited(text: str) -> set[int]:
@@ -256,14 +263,18 @@ LOCKED_ANSWER = "(An earlier answer here drew on an email now held as possible p
 CUT_OFF_THINKING = "(An earlier answer here was cut off while the model was still thinking, so it is left out.)"
 
 
-def history_for_model(store: Store, turns: list[dict[str, Any]], *, limit: int = 6) -> list[dict[str, str]]:
+def history_for_model(store: Store, turns: list[dict[str, Any]], *, limit: int = 6, drew_on: list[str] | None = None) -> list[dict[str, str]]:
     """This conversation's last turns for the model. An answer that drew on an email flagged as possible payment
     fraud since (or while it was marked "Not fraud") may quote its text or files, so it is left out, as ``past_context``
     leaves it out of other conversations. The model's reasoning is never sent back as what it answered: the part
     before a "</think>" it never opened is left out, and so is an answer cut off with nothing to set its reasoning
-    apart from a model since seen to open <think> itself (``local_llm._opens_think``)."""
+    apart from a model since seen to open <think> itself (``local_llm._opens_think``). ``drew_on`` is given the emails
+    the answers sent back were written from: the next one may say again what they said."""
     kept = turns[-limit:]
-    return [{"role": turn["role"], "text": _sent_back(store, turn)} for turn in kept]
+    said = [{"role": turn["role"], "text": _sent_back(store, turn)} for turn in kept]
+    if drew_on is not None:
+        drew_on += drawn_on([turn for turn, sent in zip(kept, said, strict=True) if turn["role"] == "assistant" and sent["text"] not in (LOCKED_ANSWER, CUT_OFF_THINKING)])
+    return said
 
 
 def _sent_back(store: Store, turn: dict[str, Any]) -> str:
@@ -282,8 +293,10 @@ def _sent_back(store: Store, turn: dict[str, Any]) -> str:
     return text
 
 
-def past_context(store: Store, question: str, *, exclude: str = "", limit: int = 3) -> str:
-    """Earlier questions and answers that share the question's words, for the model as background."""
+def past_context(store: Store, question: str, *, exclude: str = "", limit: int = 3, drew_on: list[str] | None = None) -> str:
+    """Earlier questions and answers that share the question's words, for the model as background. An answer that drew on
+    an email flagged as possible payment fraud since is left out: what it said may come from that email's text or files.
+    ``drew_on`` is given the emails the others were written from."""
     wanted = _words(question)
     if not wanted:
         return ""
@@ -303,8 +316,11 @@ def past_context(store: Store, question: str, *, exclude: str = "", limit: int =
     for item in scored:
         if len(kept) == limit:
             break
-        if not _cites_locked_mail(store, item[1], turns):
+        given = _turns_of(store, item[1], turns)
+        if not any(_turn_cites_locked_mail(store, turn) for turn in given):
             kept.append(item)
+            if drew_on is not None:
+                drew_on += drawn_on(given)
     if not kept:
         return ""
     lines = [
