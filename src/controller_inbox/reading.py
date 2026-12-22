@@ -20,6 +20,8 @@ from controller_inbox import answer_check, documents, table_lookup, trick_shapes
 from controller_inbox.actions import BANK_CHANGE_HELD, CARRIED_SUMMARY, FOLLOWS_SUMMARY, HANDING_ON_RE, HELD_FOR, VERIFY_TITLE, held_words, received_day, tasks_before
 from controller_inbox.classify import QUOTE_START_RE
 from controller_inbox.clock import day_words
+from controller_inbox.extract import extraction_failed
+from controller_inbox.file_kinds import not_read
 from controller_inbox.fraud import attachments_locked
 from controller_inbox.models import (
     ASKED_FOR_BY,
@@ -116,6 +118,26 @@ def script_folder(category: DocumentType, importance: Importance, flags: list[st
 
 
 def script_summary(email: EmailRecord, said: str | None = None) -> str:
+    """One line on the email (``_line``), then the files of it that couldn't be read, so Today and the digest say so."""
+    line = _line(email, said)
+    if (
+        {"fraud_risk", "carries_held_mail", "follows_held_mail", "bank_change_caution", "gift_card_request", "not_read"} & set(email.flags)
+        or email.category in {DocumentType.PAYMENT_INSTRUCTION_CHANGE, DocumentType.NEWSLETTER, DocumentType.NOTIFICATION}
+        or trick_shapes.words_for(email.flags)
+    ):
+        return line
+    unread = [
+        att.filename for att in email.attachments
+        if extraction_failed(att.extracted_text) or not_read(att.extracted_text) or (not att.size_bytes and not (att.extracted_text or "").strip())
+    ]
+    if not unread:
+        return line
+    what, them = (unread[0], "it") if len(unread) == 1 else (f"{len(unread)} of its files", "them")
+    end = "" if line.endswith((".", "!", "?", "…")) else "."
+    return f"{line}{end} Couldn't read {what}: open {them} to check.".lstrip(". ")
+
+
+def _line(email: EmailRecord, said: str | None) -> str:
     """One line on the email. ``said``: what its sender wrote, where that is known better than from the text itself (an
     email that passes on a held one)."""
     if "fraud_risk" in email.flags or email.category == DocumentType.PAYMENT_INSTRUCTION_CHANGE:
