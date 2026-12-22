@@ -212,7 +212,7 @@ def read(text: str, *, received: date, dated: date | None, total: float | None) 
         return None
     if pct is not None and not 0 < pct <= 10:
         return None
-    how = f"the bill says by {printed:%b} {printed.day}" if printed else next((one.how for one in found if one.how), "no last day is printed")
+    how = "the last day is the one the bill prints" if printed else next((one.how for one in found if one.how), "no last day is printed")
     quote = next((one.quote for one in found if one.pct is not None), found[0].quote)
     return Offer(
         pct=float(pct) if pct is not None else None, day=printed or counted, printed=printed is not None,
