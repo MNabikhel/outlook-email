@@ -158,9 +158,9 @@
   /* "Put away until Mon Sep 28: <subject>", or brought back, with an Undo that makes it as it was. */
   function sayLater({ what, day, undo }) {
     const typed = /^\d{4}-\d{2}-\d{2}$/.test(day); // another day, from the calendar
-    const until = typed ? new Date(`${day}T12:00`).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", year: "numeric" }) : day;
+    const until = typed ? new Date(`${day}T12:00`).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", ...(day.slice(0, 4) !== (document.body.dataset.day || "").slice(0, 4) && { year: "numeric" }) }).replace(",", "") : day;
     const said = noticed === "later-back" ? `It is back: ${what}` : `Put away until ${until}${noticed === "later-past-due" ? ", which is after it is due" : ""}: ${what}`;
-    toast(said, 8000, () => sendUndo(undo, what, [["undo", "1"], ["next", here()]]));
+    toast(said, 8000, () => sendUndo(undo, what, [["undo", noticed === "later-back" ? "back" : "away"], ["next", here()]]));
   }
 
   /* The form an Undo sends. */

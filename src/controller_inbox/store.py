@@ -3077,6 +3077,12 @@ class Store:
             else:
                 self._not_later(conn, [email_id], back=back)
 
+    def undo_later_day(self, email_id: str) -> str:
+        """The day ``undo_later`` puts it away until; "" for none."""
+        with self.connect() as conn:
+            row = conn.execute("SELECT later_was FROM emails WHERE id = ?", (email_id,)).fetchone()
+        return ((_loads(row["later_was"], None) or {}).get("until") or "") if row else ""
+
     def undo_later(self, email_id: str) -> bool:
         """Put an email back as it was before it was last put away or brought back: done, with the same tasks closed,
         put away until another day, or neither, saying again that it came back when it did. False, and nothing done,

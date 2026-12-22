@@ -1014,4 +1014,4 @@ pre.body { max-height: none; }
 .file-look .grid :is(th, td) { padding: 5px 12px; border: 1px solid var(--line); text-align: left; }
 .file-look .grid .num { text-align: right; }
 .file-text > summary { margin: 12px 0; cursor: pointer; font-weight: 600; }
-@media print { .file-text:not([open]) { display: none; } }
+@media print { .file-text:not([open]) { display: none; } .file-look .grid-wrap { overflow: visible; } }

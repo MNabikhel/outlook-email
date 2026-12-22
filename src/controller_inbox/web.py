@@ -657,11 +657,16 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         return RedirectResponse(back, status_code=303)
 
     @app.post("/inbox/{email_id}/later")
-    def put_away(email_id: str, until: str = Form(""), next: str = Form("/"), undo: int = Form(0)):
-        """Put an email away until a day (later.py), or bring it back (no day). ``undo``: as it was before either."""
+    def put_away(email_id: str, until: str = Form(""), next: str = Form("/"), undo: str = Form("")):
+        """Put an email away until a day (later.py), or bring it back (no day). ``undo``: as it was before it was put away ("away") or brought
+        back ("back")."""
         try:
             with service_errors(back=lambda why: _with_notice(next, "/", why)):
-                notice = later.put_away(store, email_id, until.strip()[:10], board_date(), undo=bool(undo)).notice
+                if undo == "back" and store.later_day(email_id):
+                    notice = "later-away"  # put away again since, in another tab
+                else:
+                    day = store.undo_later_day(email_id) if undo == "back" else until.strip()[:10]
+                    notice = later.put_away(store, email_id, day, board_date(), undo=bool(undo)).notice
         except Invalid as exc:
             notice = exc.notice
         return RedirectResponse(_with_notice(next, "/", notice), status_code=303)
@@ -685,7 +690,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         return RedirectResponse(_with_notice(next, "/", "needs-me"), status_code=303)
 
     @app.post("/today/filed/done")
-    def filed_done(id: list[str] = Form([]), undo: int = Form(0)):
+    def filed_done(id: list[str] = Form([]), undo: str = Form("")):
         """Mark done the filed emails Today showed, or put back the ones it marked today."""
         if undo:
             with service_errors(back=lambda why: _with_notice("/", "/", why)):

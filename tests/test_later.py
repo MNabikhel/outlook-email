@@ -211,3 +211,20 @@ def test_brought_back_from_classic_later_by_mistake_it_goes_back(site, page):
     with page.expect_navigation():
         page.click(".toast button:has-text('Undo')")
     assert "Lakeside Tooling" in page.inner_text(".later-list") and "Mon Sep 28" in page.inner_text(".later-list")
+
+
+def test_an_undo_left_in_one_tab_doesnt_turn_round_what_another_did(client, loaded):
+    email, same = _find(loaded, "Payroll register"), {"origin": "http://testserver"}
+    said = f"/inbox/{email.id}/later"
+    # Put away here, brought back in another tab, then Undo here: it stays back.
+    for undo in (lambda: client.post(said, data={"undo": "away"}, headers=same), lambda: client.post(f"/api/mail/{email.id}/later", headers=PAGE, json={"until": "", "undo": True})):
+        later.put_away(loaded, email.id, "2026-09-28", TODAY)
+        later.put_away(loaded, email.id, "", TODAY)
+        undo()
+        assert loaded.later_day(email.id) == ""
+    # Brought back here, put away again in another tab, then Undo here: it stays away until that day.
+    later.put_away(loaded, email.id, "2026-10-05", TODAY)
+    client.post(said, data={"undo": "back"}, headers=same)
+    assert loaded.later_day(email.id) == "2026-10-05"
+    client.post(said, data={"undo": "away"}, headers=same)
+    assert loaded.later_day(email.id) == ""

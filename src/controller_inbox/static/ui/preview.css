@@ -42,6 +42,7 @@
 .xl-tab { flex: none; padding: 5px 12px; border: 0; border-bottom: 3px solid transparent; background: none; color: #444; font: 12.5px "Segoe UI", Arial, sans-serif; cursor: pointer; }
 .xl-tab.on { border-bottom-color: #217346; background: #fff; color: #217346; font-weight: 600; }
 .xl-tab.hidden-sheet { font-style: italic; opacity: 0.7; }
+.xl-paper { display: none; }
 .xl-empty, .xl-more { margin: 10px; color: #57606a; }
 
 /* A Word document, as a page. */
@@ -71,4 +72,7 @@
 @media print {
   .xl-scroll, .text-file { height: auto; max-height: none; overflow: visible; }
   .xl-fx, .xl-tabs { display: none; }
+  .xl-paper { display: block; margin: 8px; }
+  /* A sheet wider than the paper (--w: its width in pixels) is made smaller, down to what can still be read (preview.js: PAPER). */
+  .xl-grid { zoom: max(0.4, min(1, 660 / var(--w, 660))); }
 }
