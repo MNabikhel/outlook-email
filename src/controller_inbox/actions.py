@@ -244,6 +244,15 @@ def extract_actions(
             "missing_attachment",
         )
 
+    stops: list[str] = []
+    if "pay_hold" in flags and not held and not waits:
+        from controller_inbox.pay_word import holds_asked
+
+        name = (sender or "a colleague").split("<")[0].strip() or "a colleague"
+        for number, words in holds_asked(subject, body, fields.invoice_numbers):
+            stops.append(" ".join(words.split()))
+            add(f"Hold invoice {number}: {name} asked" if number else f"Hold a payment: {name} asked", f"{stops[-1]} Put it on hold in your accounting system too.", None, Importance.HIGH, "pay_hold")
+
     own = own_words(body)
     who = (sender or "the sender").split("<")[0].strip() or "the sender"
     # What the email is about, beside its category: a quote, a contract that renews by itself, a W-9 they want.
@@ -289,9 +298,9 @@ def extract_actions(
                 title = _named("Code and enter", "invoice", number, bill.file_name if bill and len(bills) > 1 else subject)
             if figure:
                 title += f" ({figure})"
-            said = f"{day_words(day) or 'unspecified'}{f' ({note})' if note else ''}"
+            said = f"Due {day_words(day)}{f' ({note})' if note else ''}." if day else "No due date on it."
             what = "Pay application ready for AP" if app else f"It came with {bill.came_with}: its backup, or a bill of its own" if bill and bill.came_with else "Vendor invoice ready for AP"
-            add(title, f"{what}. Due {said}.", day or None, _due_priority(day, as_of, importance), "invoice", key)
+            add(title, f"{what}. {said}", day or None, _due_priority(day, as_of, importance), "invoice", key)
     elif category == DocumentType.CREDIT_MEMO:
         add(
             _named("Enter", "credit memo", fields.credit_number or (f"for invoice {invoice}" if invoice else None), subject),
@@ -372,6 +381,8 @@ def extract_actions(
                 continue  # "Payroll 12/19 - ready for your review": what to do is said plainly elsewhere
             if category == DocumentType.NEWSLETTER or told or any(item.source == "deadline" for item in items):
                 continue
+            if stops and any(" ".join(sentence.split()).rstrip(".") in stop or stop in " ".join(sentence.split()) for stop in stops):
+                continue  # its own task above
             if any(item.source == "wire" for item in items) and PAYING_RE.search(sentence) and mail_words.only_about_the_bill(sentence):
                 continue
             if any(item.source == "invoice" for item in items) and mail_words.only_about_the_bill(sentence):

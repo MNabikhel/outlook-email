@@ -578,6 +578,30 @@ def suggest(store, email: EmailRecord, book: Codebook, *, past: _Past | None = N
     return Suggestion(chosen, others, unlisted)
 
 
+def with_named(store, book: Codebook, coding: dict | None, paying: list[dict]) -> dict | None:
+    """The coding of an invoice with the workbook's codes that a colleague named in the email that says OK to pay it
+    (``paying``: ``bills.paying``), first of those also possible. Offered, never chosen: a person confirms it."""
+    if not coding or coding["status"] == "confirmed":
+        return coding
+    from controller_inbox.pay_word import typed
+
+    taken = {code_key(item["code"]) for item in coding["codes"]}
+    named = []
+    for said in (bill["ok"] for bill in paying):
+        email = store.get_email(said["email_id"]) if said and said["by"] == "mail" else None
+        text = typed(email.body_text or "")[:20_000] if email else ""
+        for code in book.codes if text else ():
+            # A short number alone could be anything: only right after "code".
+            pattern = _pattern(code) or re.compile(rf"\bcod(?:e|ed|ing)\b[^\d\n]{{0,20}}{re.escape(code.code)}(?![\w-])", re.IGNORECASE)
+            if code.key not in taken and pattern.search(text):
+                taken.add(code.key)
+                named.append({"code": code.code, "description": code.description, "source": f"{said['who']} named it, {said['day_label']}", "named": True})
+    if not named:
+        return coding
+    known = {code_key(item["code"]) for item in named}
+    return {**coding, "others": [*named, *(item for item in coding["others"] if code_key(item["code"]) not in known)]}
+
+
 def choices(book: Codebook, coding: dict | None) -> list[dict]:
     """The workbook for the Revise list: the current codes ticked first, then likely ones, then the rest."""
     current = {code_key(item["code"]) for item in (coding or {}).get("codes", [])}

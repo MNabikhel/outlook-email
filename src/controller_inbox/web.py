@@ -41,7 +41,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from controller_inbox import (
     agent, answers, appearance, backups, bills, chats, cost_codes, documents, fraud, later, learn, links, local_llm, model_choice, model_fit, model_roles, ocr,
-    outlook_sync, payapp, payment_questions, semantic, services, shortcut, sort_again, statements, table_finder, trouble, updates, version, vision,
+    outlook_sync, pay_word, payapp, payment_questions, semantic, services, shortcut, sort_again, statements, table_finder, trouble, updates, version, vision,
 )
 from controller_inbox import today as today_page
 from controller_inbox.assistant import MAX_QUESTION, answer_stream, draft_reply
@@ -78,6 +78,8 @@ from controller_inbox.web_common import (
     json_body,
     nearest_step,
     no_text_said,
+    why_blocked,
+    why_unreadable,
     original_downloads,
     require_page,
     same_origin,
@@ -125,6 +127,7 @@ templates.env.globals["appearance_attrs"] = _appearance_attrs
 # The classic chat formats answers with the workspace's own module (static/ui/classic.js loads it).
 templates.env.globals["ui_import_map"] = ui_import_map()
 templates.env.globals["coding_choices"] = cost_codes.choices
+templates.env.filters["with_said"] = pay_word.with_said
 templates.env.filters["money"] = lambda value: "" if value is None else f"${value:,.2f}"
 templates.env.filters["files_read"] = files_read_said
 templates.env.tests["held"] = fraud.attachments_locked
@@ -674,6 +677,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         if not email:
             raise HTTPException(status_code=404, detail="Message not found")
         cost_codes.refresh(store, settings, email_ids=[email.id])
+        paying, codebook = bills.paying(store, settings, email, board_date()), cost_codes.load(settings)
         return render(
             request,
             "detail.html",
@@ -682,9 +686,9 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             done=store.is_done(email.id),
             lesson=learn.lesson_view(store, email),
             known=payment_questions.known(store, settings, email, board_date()),
-            coding=store.cost_coding(email.id),
+            coding=cost_codes.with_named(store, codebook, store.cost_coding(email.id), paying),
+            codebook=codebook,
             pay_apps=payapp.view(store, settings, email),
-            codebook=cost_codes.load(settings),
             has_original=original_path(email) is not None,
             original_downloads=original_downloads(original_path(email)),
             original_locked=fraud.why_original_locked(store, email),
@@ -692,6 +696,9 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             files=file_cards(email),
             locked=fraud.attachments_locked(email),
             findings=services.findings(store, email),
+            paying=paying,
+            said=pay_word.said_in(store, settings, email),
+            today=board_date().isoformat(),
             statement=statements.check(store, settings, email, board_date()),
             sender_domain=fraud.domain_of(email.sender_email),
             freemail=fraud.domain_of(email.sender_email) in fraud.FREEMAIL,
@@ -713,7 +720,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         states = semantic.file_states(store, settings, email)
         locked = {att.id for att in email.attachments} if fraud.attachments_locked(email) else fraud.held_files(store, email)
         for index, att in enumerate(email.attachments, start=1):
-            text = att.extracted_text or ""
+            text = "" if why_unreadable(att) else att.extracted_text or ""  # a damaged file's is only the error
             suffix = Path(att.filename).suffix.lower()
             cards.append(
                 {
@@ -724,6 +731,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
                     "chars": len(text),
                     "downloadable": suffix in DOWNLOADABLE and agent.has_original(settings, email, att),
                     "blocked_type": suffix not in DOWNLOADABLE,
+                    "why_blocked": why_blocked(att.filename),
                     "search": states.get(att.id, "no_text"),
                     "no_text": no_text_said(att),
                     # A held email's file, on it or passed on by this one: named, not shown, opened or downloaded.
@@ -741,7 +749,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         email, att = email_file(email_id, n)
         locked = fraud.why_file_locked(store, email, att)
         # A held email's files are not shown, not even their text, as in the workspace.
-        text = "" if locked else att.extracted_text or ""
+        text = "" if locked or why_unreadable(att) else att.extracted_text or ""
         parts = documents.split_parts(text) if text.strip() else []
         query = q.strip()[:120]
         target, marked = documents.locate(parts, at) or (None, "")
@@ -1268,6 +1276,20 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     @app.get("/bills", response_class=HTMLResponse)
     def bills_page(request: Request):
         return render(request, "bills.html", page="bills", found=bills.board(store, settings, board_date()), warned=bills.WARNED)
+
+    @app.post("/bills/pay")
+    def pay_mark(
+        id: str = Form(""), bill: str = Form(""), state: str = Form(""), who: str = Form(""), day: str = Form(""), reason: str = Form(""),
+        note: str = Form(""), pick: str = Form(""), next: str = Form("/bills"),
+    ):
+        """What the user says about paying one bill (``services.mark_paying``). ``pick`` is a bill chosen in a list: its
+        email's id and its key."""
+        if pick:
+            id, _, bill = pick.rpartition(" ")
+        anchor = "paying" if next.startswith("/inbox/") else ""
+        with service_errors(invalid=400, back=lambda why: _with_notice(next, "/bills", why, anchor)):
+            notice = services.mark_paying(store, settings, id, bill, state, board_date(), who=who, day=day, reason=reason, note_id=note)
+        return RedirectResponse(_with_notice(next, "/bills", notice, anchor), status_code=303)
 
     @app.post("/bills/{email_id}/mark")
     def mark_bill(email_id: str, bill: str = Form(""), mark: str = Form("")):
