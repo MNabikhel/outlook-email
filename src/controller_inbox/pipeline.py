@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Protocol
 
-from controller_inbox import company, invoices, mail_asks, mail_words, payapp, trouble
+from controller_inbox import company, invoices, long_scans, mail_asks, mail_words, payapp, trouble
 from controller_inbox.actions import extract_actions, held_words, keep_task_status, received_day, tasks_before
 from controller_inbox.classify import Classification, classify_document, classify_email, is_data_file, own_words
 from controller_inbox.clock import aware_utc, parse_stamp
@@ -71,11 +71,12 @@ def process_message(
     now: datetime | None = None,
 ) -> EmailRecord:
     """Read a message and store it, or what another copy of it adds."""
-    while True:
-        try:
-            return _read_message(raw, store, settings, mailbox, as_of=as_of, now=now or datetime.now(timezone.utc))
-        except Changed:  # you showed a value on one of its files while another copy was read: read with that
-            continue
+    with long_scans.mail_coming_in():
+        while True:
+            try:
+                return _read_message(raw, store, settings, mailbox, as_of=as_of, now=now or datetime.now(timezone.utc))
+            except Changed:  # you showed a value on one of its files while another copy was read: read with that
+                continue
 
 
 def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Mailbox | None, *, as_of, now: datetime) -> EmailRecord:
@@ -407,6 +408,7 @@ def _vendor_hint(raw: RawMessage) -> str:
 
 def _file_record(raw: RawMessage, raw_att, anchor, ours: Collection[str]) -> tuple[AttachmentRecord, Classification]:
     """One attachment read, classified and its fields pulled, as stored."""
+    long_scans.next_file()
     unmasked = extract_text_from_bytes(raw_att.filename, raw_att.content_type, raw_att.content)
     text = cap(redact_financial_secrets(unmasked))
     fields = extract_fields(f"{raw_att.filename}\n{text}", as_of=anchor, extra_vendor=_vendor_hint(raw))

@@ -298,8 +298,8 @@ class ProcessJob:
 
     @property
     def stopping(self) -> bool:
-        """Asked to stop: reading scans with the vision model stops before its next page (in Process new mail too,
-        whose other steps run to the end)."""
+        """Asked to stop: reading scans with the vision model stops before its next page, and reading new
+        mail before its next page or email (in Process new mail, whose other steps run to the end)."""
         return self._stop.is_set()
 
     def request_stop(self) -> bool:
@@ -333,12 +333,9 @@ class ProcessJob:
                 # How long the step being done has taken: a summary can keep the same line up for many minutes.
                 "step_seconds": max(0, int(self.clock() - self._since)) if running else 0,
                 # Stop would hang up on the model now (the pages offer it then, as they do while scans are read), or
-                # stops sorting the mail again, or reading files again, after the one it is at.
-                "can_stop": running and ((handle is not None and not handle.done) or ((self._sorting() or self._rereading()) and not self._stop.is_set())),
+                # stops sorting the mail again, or reading new mail and files, after the one it is at.
+                "can_stop": running and ((handle is not None and not handle.done) or ((self._sorting() or self.stage in services.STOPS_AFTER) and not self._stop.is_set())),
             }
-
-    def _rereading(self) -> bool:
-        return self.stage == "rereading"
 
     def _sorting(self) -> bool:
         return (self.about or {}).get("kind") == "sort" and self.stage != "digest"

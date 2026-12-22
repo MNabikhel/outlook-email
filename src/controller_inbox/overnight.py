@@ -15,7 +15,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
-from controller_inbox import backups, calendar_events, cost_codes, link_judge, links, model_choice, on_hold, statements, trouble
+from controller_inbox import backups, calendar_events, cost_codes, link_judge, links, long_scans, model_choice, on_hold, statements, trouble
 from controller_inbox.clock import parse_stamp
 from controller_inbox.config import Settings
 from controller_inbox.digest import build_digest, write_digest_files
@@ -268,7 +268,8 @@ def run_overnight(
 
 
 def outlook_run(
-    store: Store, settings: Settings, *, now: datetime | None = None, on_progress: Progress | None = None, auto: bool = False
+    store: Store, settings: Settings, *, now: datetime | None = None, on_progress: Progress | None = None, auto: bool = False,
+    should_stop: Callable[[], bool] | None = None,
 ) -> dict:
     """Sync classic Outlook, then, when that brought or removed mail, let the model read what came in and write the
     digest again. What Settings → Sync now and the automatic sync (``auto``) run. Raises ``RunBusy`` like
@@ -281,7 +282,9 @@ def outlook_run(
         from controller_inbox import outlook_sync
 
         checked_again(store, settings, now, on_progress)
-        report = _sync_outlook(store, settings, True, now, on_progress, start=not auto)
+        with long_scans.stopped_by(should_stop):
+            report = _sync_outlook(store, settings, True, now, on_progress, start=not auto)
+        scans_read = _rest_of_scans(store, settings, on_progress, should_stop)
         # CloseDesk left open overnight makes the day's copy here. Before the model reads: that can take long.
         backups.daily(store, settings)
         unsaid = _not_said_yet(store, report)
@@ -289,7 +292,7 @@ def outlook_run(
         note = report.get("note") or ""
         said_before = store.get_state(OUTLOOK_NOTE_KEY) or ""
         store.set_state(OUTLOOK_NOTE_KEY, note)
-        if note or not outlook_sync.changed(report):
+        if note or not (outlook_sync.changed(report) or scans_read):
             result["quiet"] = (auto and note == said_before) if note else not unsaid
             return result
         reading = read_queue(store, settings, now=now, on_progress=on_progress)
@@ -379,6 +382,18 @@ def _sync_outlook(
     return {"note": note}
 
 
+def _rest_of_scans(store: Store, settings: Settings, on_progress: Progress | None, should_stop: Callable[[], bool] | None) -> int:
+    """The pages of long scans left while the mail came in (long_scans.py). A failure here doesn't end the run."""
+    try:
+        return long_scans.read_rest(
+            store, settings, should_stop=should_stop, on_progress=(lambda i, n, name: on_progress("scans", i, n, name)) if on_progress else None,
+        )
+    except Exception as exc:
+        log.warning("Reading the rest of the scans stopped; the next run carries on", exc_info=True)
+        backups.note_damage(settings, exc)
+        return 0
+
+
 def _outlook_message(report: dict) -> str:
     from controller_inbox import outlook_sync
 
@@ -419,7 +434,8 @@ def _run_overnight(
         calendar_events.catch_up_invites(store, settings, now=now)  # once, after an update: stored invitations
     except Exception:
         log.warning("Couldn't read the stored invitations yet", exc_info=True)
-    outlook = _sync_outlook(store, settings, sync_outlook, now, on_progress, start=start_outlook)
+    with long_scans.stopped_by(should_stop):
+        outlook = _sync_outlook(store, settings, sync_outlook, now, on_progress, start=start_outlook)
     folder_report: dict = {}
     ingested = ingest_folder(
         store,
@@ -427,6 +443,7 @@ def _run_overnight(
         now=now,
         report=folder_report,
         on_progress=(lambda i, n, name: on_progress("importing", i, n, name)) if on_progress else None,
+        should_stop=should_stop,
     )
     graph_note = ""
     graph_count = 0
@@ -439,6 +456,7 @@ def _run_overnight(
     except Exception:  # the rest of the run still happens
         log.warning("Reading invitations again failed", exc_info=True)
 
+    scans_read = _rest_of_scans(store, settings, on_progress, should_stop)
     reread = reread_attachments(
         store, settings, now=now, should_stop=should_stop,
         on_progress=(lambda i, n, name: on_progress("rereading", i, n, name)) if on_progress else None,
@@ -523,6 +541,7 @@ def _run_overnight(
         "ai_linked": ai_linked,
         "pages_seen": looked.pages,
         "files_reread": reread,
+        "scans_finished": scans_read,
         "meetings_refreshed": meetings_refreshed,
         "invoices_coded": coded,
         "indexed_for_search": indexed,

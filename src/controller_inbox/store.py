@@ -2640,6 +2640,27 @@ class Store:
         with self.connect() as conn:
             conn.execute("UPDATE attachments SET extracted_text = ? WHERE id = ?", (_text(text), attachment_id))
 
+    def scans_waiting(self) -> list[str]:
+        """The files with pictures still to be read (long_scans.py), the newest mail's first."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT a.id FROM attachments a JOIN emails e ON e.id = a.email_id "
+                "WHERE substr(a.extracted_text, 1, 40) LIKE '[CloseDesk hasn''t read scanned page%' ORDER BY e.received_at DESC, a.rowid"
+            ).fetchall()
+        return [row[0] for row in rows]
+
+    def attachment_file(self, attachment_id: str, *, conn: sqlite3.Connection | None = None) -> SimpleNamespace | None:
+        """One attachment's email id, file name, SHA-256, stored text and fields."""
+        with self._use(conn) as conn:
+            row = conn.execute("SELECT email_id, filename, sha256, extracted_text, extracted_fields FROM attachments WHERE id = ?", (attachment_id,)).fetchone()
+        return row and SimpleNamespace(
+            email_id=row["email_id"], filename=row["filename"] or "", sha256=row["sha256"] or "", text=row["extracted_text"] or "",
+            fields=ExtractedFields.from_dict(_loads(row["extracted_fields"], {})),
+        )
+
+    def save_file_reading(self, attachment_id: str, text: str, fields: ExtractedFields, *, conn: sqlite3.Connection) -> None:
+        conn.execute("UPDATE attachments SET extracted_text = ?, extracted_fields = ? WHERE id = ?", (_text(text), _dumps(fields.to_dict()), attachment_id))
+
     # Pages the vision model read (vision.py) ------------------------------------------------------
 
     def save_page_reading(

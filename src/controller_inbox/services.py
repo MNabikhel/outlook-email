@@ -613,16 +613,22 @@ def sort_offer(store: Store, job) -> dict | None:
     return None if job["state"] == "running" and (job["about"] or {}).get("kind") == "sort" else sort_again.offer(store)
 
 
+# The steps that stop after what is being read now, and the notice that says so.
+STOPS_AFTER = {"importing": "stopping-mail", "scans": "stopping-scans", "rereading": "stopping-files"}
+
+
 def stop_processing(job) -> str:
     """Ask the running job to stop: "stopping" (reading scans stops after its page), "stopping-model" (the model was
     hung up on: a file's summary or a related-mail question), "stopping-sort" (sorting the mail again stops after its
-    email), "stopping-files" (reading files again for a new version stops after its file), or "" when nothing is running."""
+    email), "stopping-mail" (reading new mail stops after the page or email being read), "stopping-scans" (the rest of long
+    scans, after its page), "stopping-files" (reading files again for a new version, after its file), or "" when nothing is
+    running."""
     now = job.snapshot() or {}
     model = bool(now.get("can_stop"))
     if not job.request_stop():
         return ""
     if (now.get("about") or {}).get("kind") == "sort":
         return "stopping-sort"
-    if model and now.get("stage") == "rereading":
-        return "stopping-files"
+    if model and now.get("stage") in STOPS_AFTER:
+        return STOPS_AFTER[now["stage"]]
     return "stopping-model" if model else "stopping"

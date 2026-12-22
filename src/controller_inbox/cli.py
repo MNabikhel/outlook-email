@@ -16,7 +16,7 @@ from pathlib import Path
 from controller_inbox.actions import local_today
 from controller_inbox.clock import apply_saved_timezone, parse_stamp
 from controller_inbox.vision import apply_saved_mode
-from controller_inbox import local_llm, trouble
+from controller_inbox import local_llm, long_scans, trouble
 from controller_inbox.config import Settings, load_settings
 from controller_inbox.digest import build_digest, write_digest_files
 from controller_inbox.fraud import _cell
@@ -289,6 +289,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(RunBusy())
                 return 0
             records = ingest_folder(store, settings, report=report)
+            long_scans.read_rest(store, settings)
         if records:  # none is said below ("Nothing new.")
             print(f"{new_files_said(len(records))} from {settings.inbox_incoming}")
         if report.get("already_read"):
@@ -526,7 +527,7 @@ def _run(settings: Settings, store: Store, args) -> int:
     def progress(stage: str, done: int, total: int, note: str) -> None:
         print(_progress_line(stage, done, total, note), flush=True)
 
-    def read_new_mail(on_progress=progress) -> dict:
+    def read_new_mail(on_progress=progress, should_stop=None) -> dict:
         from controller_inbox.model_choice import load_at_start, load_said
 
         loaded = {"message": ""}
@@ -539,7 +540,7 @@ def _run(settings: Settings, store: Store, args) -> int:
                 print(f"  {loaded['message']}", flush=True)
 
         # Nobody should wait on minutes-long page reads for the dashboard to open.
-        result = run_overnight(store, settings, limit=args.limit, on_progress=on_progress, vision_minutes=0, before_reading=load_model)
+        result = run_overnight(store, settings, limit=args.limit, on_progress=on_progress, vision_minutes=0, before_reading=load_model, should_stop=should_stop)
         if loaded["message"]:
             stopped = bool(result.get("model") and result.get("model_note"))
             result["model_load"] = load_said(loaded, stopped=stopped)
@@ -591,7 +592,7 @@ def _run(settings: Settings, store: Store, args) -> int:
         _open_browser_soon(url)
     # The dashboard opens first; the new mail is read behind it, its progress on the page's top bar (a local model
     # can take a minute an email: it read all of it before the page opened).
-    return _serve(settings, store, host=host, port=port, startup=lambda job_progress, stopping: _read_behind(read_new_mail, progress, job_progress, stopping))
+    return _serve(settings, store, host=host, port=port, startup=lambda job_progress, stopping: _read_behind(lambda say: read_new_mail(say, stopping), progress, job_progress, stopping))
 
 
 def _shortcut_beside_an_open_one() -> None:
@@ -609,7 +610,7 @@ def _shortcut_beside_an_open_one() -> None:
 
 # What the launcher window calls each step of a run (shorter than the pages' web_api.STAGES for some).
 _STEPS = {
-    "waiting": "Waiting for the run before to end", "model": "Loading a model in LM Studio", "outlook": "Outlook", "importing": "Reading file", "rereading": "Re-reading file",
+    "waiting": "Waiting for the run before to end", "model": "Loading a model in LM Studio", "outlook": "Outlook", "importing": "Reading file", "scans": "Reading the rest of long scans", "rereading": "Re-reading file",
     "reading": "Model reading", "summarizing": "Summarizing attachments", "vision": "Reading scans with the vision model",
     "indexing": "Indexing for search", "rechecking": "Checking for fraud again", "linking": "Looking for related mail", "digest": "Writing digest",
 }
@@ -1096,6 +1097,7 @@ def watch_tick(settings: Settings, store: Store, *, force_digest: bool = False, 
                     graph_note = trouble.said(exc, settings.data_dir) or str(exc)[:300]
                 store.set_state(GRAPH_NOTE_KEY, graph_note)
             records.extend(ingest_folder(store, settings))
+            long_scans.read_rest(store, settings)
             backups.daily(store, settings)
             if records or store.counts()["waiting_on_bionic"]:
                 reading = read_queue(store, settings)

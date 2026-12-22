@@ -11,6 +11,7 @@ import os
 import quopri
 import re
 import shutil
+import sqlite3
 import time
 import zipfile
 from collections.abc import Callable
@@ -22,7 +23,7 @@ from email.parser import BytesParser
 from email.utils import parseaddr, parsedate_to_datetime
 from pathlib import Path
 
-from controller_inbox import backups, config, links, sealed, tnef, trouble, unread_files
+from controller_inbox import backups, config, links, long_scans, sealed, tnef, trouble, unread_files
 from controller_inbox.body_pictures import BodyPictures, is_picture
 from controller_inbox.config import Settings
 from controller_inbox.documents import decode_text
@@ -51,6 +52,7 @@ def ingest_folder(
     now: datetime | None = None,
     report: dict | None = None,
     on_progress: Callable[[int, int, str], None] | None = None,
+    should_stop: Callable[[], bool] | None = None,
 ) -> list:
     """Read everything in the drop folder. Returns the records that were read.
 
@@ -59,7 +61,8 @@ def ingest_folder(
     (names of files left for a later run: still being copied in, or waiting for their message), which ``left``
     says in words for the pages (``left_said``).
     A file that cannot be read moves to ``inbox/failed`` with a note, so it is
-    not retried on every run.
+    not retried on every run. ``should_stop``: asked before each file, and before each page of a scan; the files left
+    stay where they are for the next run.
     """
     settings.ensure_data_dir()
     report = report if report is not None else {}
@@ -68,10 +71,15 @@ def ingest_folder(
     seen: set[str] = set()
     batches = collect_batches(settings, report["waiting"])
     alone = list(report["waiting"])  # waiting for their message; what is added below is still in use
+    reading = _BeingRead(store, settings)
+    batches.sort(key=reading.last)  # what may take long comes after the rest, which stays in its order
     busy = _still_copying([file for path, sidecars in batches for file in (path, *sidecars)])
     sample_checked = False
     stopped = ""
     for index, (path, sidecars) in enumerate(batches, start=1):
+        if should_stop and should_stop():
+            stopped = _stopped_said(len(batches) - index + 1, "You clicked Stop.")
+            break
         if on_progress:
             on_progress(index, len(batches), path.name)
         owned = [path, *sidecars] if path.suffix.lower() in MESSAGE_SUFFIXES else [path]
@@ -81,6 +89,8 @@ def ingest_folder(
             continue
         cleared = 0
         try:
+            if not reading.begin(path):
+                raise unread_files.NotForReading(KEEPS_CLOSING)
             raw = _read_batch(path, sidecars)
             existing = find_existing(store, raw)
             raw.attachments = without_quoted(store, existing.id if existing is not None else raw.id, raw.attachments)
@@ -108,7 +118,8 @@ def ingest_folder(
                     report["sample_cleared"] = cleared
             # The files are saved first: an email is only stored once everything that came with it is.
             write_extracted(settings, raw)
-            record = process_message(raw, store, settings, now=now)
+            with long_scans.stopped_by(should_stop):
+                record = process_message(raw, store, settings, now=now)
         except PermissionError:
             # Windows: another program (Outlook, Explorer's copy) still holds the file open.
             log.info("%s is in use; it will be read on the next run", path)
@@ -142,12 +153,78 @@ def ingest_folder(
             report["read"] += 1
         else:
             report["already_read"] += 1
+    reading.end(whole=not stopped)
     report["left"] = " ".join(filter(None, [stopped, left_said(alone, report["waiting"][len(alone):])]))
     if records and not stopped:
         stamp = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat()
         # Not ``last_sync_at``: that is the Graph cursor, and a folder import must not move it.
         store.set_state("last_folder_ingest", stamp)
     return records
+
+
+# Files of this size are read after the others: a long scan, or something damaged.
+LARGE_BYTES = 20_000_000
+# Times CloseDesk may be closed while it reads one file before the file is set aside.
+CLOSED_MOST = 3
+KEEPS_CLOSING = (
+    f"CloseDesk was closed {CLOSED_MOST} times while it was reading this file, so it reads your other mail without it. Open the file in "
+    "its own program to see what it says. To have CloseDesk try again, put it back in the drop folder."
+)
+
+
+class _BeingRead:
+    """Which dropped file is being read, kept in the database: one CloseDesk was closed on (or that made it stop) isn't
+    the first it reads when it is opened again, and one that keeps doing so is set aside."""
+
+    KEY = "folder_file_being_read"  # {"now": the file, "closed": {file: times CloseDesk was closed on it}}
+
+    def __init__(self, store: Store, settings: Settings) -> None:
+        self.store, self.root = store, settings.inbox_incoming.parent
+        kept = _kept_state(store, self.KEY)
+        self.closed: dict[str, int] = kept.get("closed") or {}
+        if was := kept.get("now"):
+            self.closed[was] = self.closed.get(was, 0) + 1
+        self.now = ""
+
+    def _name(self, path: Path) -> str:
+        """The file as it is now: another one saved under its name isn't it."""
+        try:
+            return f"{path.relative_to(self.root)}:{path.stat().st_size}"
+        except (OSError, ValueError):
+            return str(path)
+
+    def last(self, batch: tuple[Path, list[Path]]) -> tuple[int, bool]:
+        path, sidecars = batch
+        try:
+            size = sum(file.stat().st_size for file in (path, *sidecars))
+        except OSError:
+            size = 0
+        return self.closed.get(self._name(path), 0), size >= LARGE_BYTES
+
+    def begin(self, path: Path) -> bool:
+        """Whether to read this file, which is kept as being read now."""
+        self.closed.pop(self.now, None)  # the one before was read, or set aside
+        self.now = self._name(path)
+        if self.closed.get(self.now, 0) >= CLOSED_MOST:
+            self.closed.pop(self.now)
+            self.now = ""
+            self._keep()
+            return False
+        self._keep()
+        return True
+
+    def end(self, *, whole: bool) -> None:
+        """The run is over, and no file is being read. ``whole``: it got to the last file."""
+        self.closed.pop(self.now, None)
+        if self.now or self.closed:
+            self.now, self.closed = "", {} if whole else self.closed
+            try:
+                self._keep()
+            except sqlite3.Error:  # what stopped the run (the disk is full, say) stops this too; the run says so
+                log.warning("Couldn't note that the run ended", exc_info=True)
+
+    def _keep(self) -> None:
+        self.store.set_state(self.KEY, json.dumps({"now": self.now, "closed": self.closed}))
 
 
 def _stopped_said(count: int, why: str) -> str:
@@ -1243,7 +1320,7 @@ def list_rereads(store: Store, settings: Settings) -> list[str]:
         return listed["ids"][int(store.get_state(REREAD_DONE_KEY) or 0) :]
     ids = []
     for attachment_id, email_id, filename, sha, text in store.attachment_files():
-        if Path(filename).suffix.lower() not in _REREAD or "read with OCR" in text[:400] or text.startswith("[This PDF looks scanned"):
+        if Path(filename).suffix.lower() not in _REREAD or "read with OCR" in text[:400] or text.startswith("[This PDF looks scanned") or long_scans.waits(text):
             continue
         if _reads_the_same(before, filename, text):
             continue
