@@ -43,6 +43,7 @@ LATER = 45  # days after a month's end in which a bill for it is looked for
 MOST_NOTE = 1_000  # characters of a note
 MOST_SHOWN = 12  # rows of a group shown before the rest is folded away
 KINDS = ("missing", "statement", "late", "open")
+_ANSWERS = re.compile(r"\s*(?:re|fwd?|aw|wg|rv|tr|sv|antw)\s*:", re.I)
 _MONTH = re.compile(r"(20\d{2})-(0[1-9]|1[0-2])")
 OPEN_GROUPS = (
     ("hold", "On hold"),
@@ -202,6 +203,7 @@ def _expected(store: Store, settings: Settings, page: dict[str, Any], month: dat
             "subject": row["subject"] or "", "unread": row["unread"] or "", "unknown": row["unknown"] or "", "statement": bool(row["statement"]),
             "ours": colleague, "from": row["sender_name"] or row["sender_email"] or "A colleague", "text": f"{row['subject'] or ''}\n{row['body'] or ''}".casefold() if colleague else "",
         })
+    _without_passed_on(store, rows, _back(month, 2), near)
     held = [(received_day(row["received_at"], settings.tz, fallback=today), monthly_bills._goes_by(row["sender_name"] or "", row["sender_email"] or "")) for row in store.held_mail()]
     known = {name for one in every if one.day < month for name in one.goes_by}
     mail = monthly_bills.Mail(days, rows, held, every, known, loose)
@@ -229,6 +231,23 @@ def _expected(store: Store, settings: Settings, page: dict[str, Any], month: dat
             {"email_id": row["id"], "label": row["unread"], "day": _short(row["day"])} for row in rows
             if row["unread"] and since <= row["day"] <= until and (not row["goes_by"] or row["goes_by"] & own_marks)
         ][:5]
+
+
+def _without_passed_on(store: Store, rows: list[dict[str, Any]], since: date, near: Any) -> None:
+    """A reply or forward that passes on held mail counts for what its sender wrote and for their own files alone: the
+    quoted words say nothing of a vendor, a held file's name isn't listed, nor the held subject it answers."""
+    if not store.held_ids():
+        return
+    emails = store.get_emails([row["id"] for row in rows if row["day"] >= since])
+    for row in rows:
+        email = emails.get(row["id"])
+        if email is None or (own := fraud.as_model_reads(store, email, near=near)) is email:
+            continue
+        files = {att.filename for att in own.attachments}
+        row["unread"], row["unknown"] = (name if name in files else "" for name in (row["unread"], row["unknown"]))
+        row["answers"] = bool(_ANSWERS.match(row["subject"]))  # its subject is the one of what it answers
+        if row["ours"]:
+            row["text"] = f"{'' if row['answers'] else row['subject']}\n{own.body_text or ''}".casefold()
 
 
 def _say_held(store: Store, page: dict[str, Any], vendors: list[Any]) -> None:

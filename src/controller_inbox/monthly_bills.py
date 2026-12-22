@@ -480,7 +480,7 @@ def _doubt(vendor: Vendor, last: Bill, until: date, history: list[Bill], mail: M
             return f"A file they sent on {when} wasn't read as a bill"
         plain = re.sub(r"[^a-z0-9]", "", other["subject"].lower())
         if _ABOUT_A_BILL.search(other["subject"]) and not any(number and re.sub(r"[^a-z0-9]", "", number) in plain for number in own_bill):
-            return f"They wrote on {when}: \u201c{other['subject'][:80]}\u201d"
+            return f"They wrote on {when}" if other.get("answers") else f"They wrote on {when}: \u201c{other['subject'][:80]}\u201d"
     if statement:
         return ""
     amounts = [one.amount for one in history[-ENOUGH_IF_UNEVEN:] if one.amount]
