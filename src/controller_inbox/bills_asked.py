@@ -27,7 +27,7 @@ _OF_ALL = re.compile(r"\b(?:we|we['’]re|us|our|all|total|every|each|subs?|subc
 _HOLD = re.compile(
     rf"\bon[- ]hold\b|\b(?:any|which|what|open|all|the|our|payment)\s+holds\b|\b{_A_BILL}\b[^?.!\n]{{0,60}}\bheld\b(?!\s+back)|"
     rf"\bheld\s+{_A_BILL}\b|\bwho\b[^?.!\n]{{0,40}}\b(?:hold|held)\b|\bholding\s+(?:up\s+)?(?:any\s+|the\s+|which\s+)?{_A_BILL}\b|"
-    r"\bwhy\b[^?.!\n]{0,60}\bheld\b(?!\s+back)",
+    r"\bwhy\b[^?.!\n]{0,60}\bheld\b(?!\s+back)|\b(?:anything|what(?:['’]?s)?|e-?mails?|mail)\s+(?:(?:is|are|being)\s+)?held\b(?!\s+back)|\bheld\s+(?:e-?mails?|mail)\b",
     _I,
 )
 # "Which bills are not on hold?", "bills without a hold", "all but those on hold". Not "I'm not sure which are on hold".
@@ -359,7 +359,7 @@ _PAID = re.compile(r"\bdid\b[^?.!\n]{0,60}\bpay\b|\b(?:ha(?:ve|s|d)|is|was|were|
 
 
 # What goes out: "pay run for Friday", "cash needed next 2 weeks".
-_CASH_OUT = r"\b(?:(?:pay(?:ment)?|check|cheque|AP)\s+run|cash\s+(?:is\s+|do\s+(?:we|i)\s+|will\s+(?:we|i)\s+)?(?:need(?:ed)?|required?|out|requirements?))\b"
+_CASH_OUT = r"\b(?:(?:pay(?:ment)?|check|cheque|AP)\s+run|cash\s+(?:is\s+|do\s+(?:we|i)\s+|will\s+(?:we|i)\s+)?(?:need(?:ed)?|required?|out|requirements?)|need\s+cash|(?:how\s+much|money|cash)\s+(?:is\s+)?go(?:es|ing)\s+out)\b"
 _PAY_NOW = re.compile(rf"\W*(?:what|which\s+(?:bills|invoices)|who|wht)\s+(?:should|do|must|can)\s+(?:i|we)\s+(?:(?:have|need)\s+to\s+)?pay\s+(?P<when>(?:by\s+)?(?:today|tomorrow|this\s+week|{asked.WEEKDAY}))\W*", _I)
 _FIRST = re.compile(r"\W*(?:what|which\s+(?:bills?|invoices?|vendors?)|who|wht)\s+(?:should|do|must|can)\s+(?:i|we)\s+(?:(?:have|need)\s+to\s+)?pay\s+(?:first|next|now)\W*", _I)
 
@@ -378,9 +378,9 @@ _IN_ALL = re.compile(
 # Bills to pay, a day or an amount, one of these says it is about what is owed; ``_OWED_ALONE`` says so with nobody named.
 _OWED_SHORT = re.compile(rf"{_CASH_OUT}|\b(?:owe[ds]?|owing|payables?|AP|balances?|outstanding|unpaid|totals?|amt|amounts?|how\s+much)\b", _I)
 _OWED_ALONE = re.compile(
-    r"\b(?:we|i)\s+owe\b|\bpayables?\b|\b(?:AP|A/P)\b|\bunpaid\b|\boutstanding\s+(?:balance|amount|total)\b|\b(?:balance|amount|total|how\s+much\s+is)\s+(?:outstanding|owed|due)\b", _I)
+    r"\b(?:we|i)\s+owe\b|\bpayables?\b|\b(?:AP|A/P)\b|\bunpaid\b|\bopen\s+(?:bills|invoices)\b|\bleft\s+to\s+pay\b|\boutstanding\s+(?:balance|amount|total)\b|\b(?:balance|amount|total|how\s+much\s+is)\s+(?:outstanding|owed|due)\b", _I)
 _ASKS_VENDORS = re.compile(rf"\bwho\b|\b{_VENDORS}\b", _I)
-_SHORT_SAYS = _OWED_SAYS | set("amt amount run check cheque cash need needed top size date day coming upcoming wait can flow require required disbursement".split())
+_SHORT_SAYS = _OWED_SAYS | set("amt amount left goes going out run check cheque cash need needed top size date day coming upcoming wait can flow require required disbursement".split())
 _SAYS_MORE = re.compile(r"\b(?:not|no|except|excluding|besides|but|without|other|another|new|if|average|last|latest|recent|them|they|their|those|these|him|her|first\s+(?:bill|invoice)|was|were|did|had|when\s+(?:did|will|can|do))\b|n['’]t\b", _I)
 
 
@@ -407,7 +407,7 @@ def in_full(store: Store, settings: Settings, question: str, today: date) -> str
     named = [term for term in keywords(rest) if term not in _SHORT_SAYS]
     vendors = bool(_ASKS_VENDORS.search(rest)) and not named
     a_vendor = vendors and bool(re.search(rf"\b{_VENDORS}\b", rest, _I))
-    owed = bool(_OWED_SHORT.search(question) or named and re.search(r"\bdue\b", question, _I))
+    owed = bool(_OWED_SHORT.search(question) or _OWED_ALONE.search(question) or named and re.search(r"\bdue\b", question, _I))
     if not (owed or vendors and order or a_vendor and (when or limit) or (a_bill or named and re.match(r"(?:by|before|until)\b", when, _I)) and when):
         return question
     who = ""

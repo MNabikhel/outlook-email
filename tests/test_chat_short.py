@@ -31,7 +31,7 @@ def test_a_vendor_and_a_word_for_money_is_what_they_are_owed(talk, question, fig
     assert sorted(talk.ids) == sorted(own)
 
 
-@pytest.mark.parametrize("question", ["unpaid", "outstanding balance", "how much is due", "amount due", "show me everything we owe", "total payables"])
+@pytest.mark.parametrize("question", ["unpaid", "all open invoices", "whats left to pay", "outstanding balance", "how much is due", "amount due", "show me everything we owe", "total payables"])
 def test_what_is_owed_in_all_typed_short(talk, question):  # noqa: F811
     assert "$155,702.90 in all, on 7 bills" in talk(question)
 
@@ -58,6 +58,8 @@ def test_the_vendors_by_what_they_are_owed_typed_short(talk, question, few):  # 
     ("what can wait until January", ["PR", "APP4"]),
     ("what should i pay today", ["MW", "TC", "APP3"]),
     ("check run this week", ["GR", "HS"]),
+    ("need cash for this week", ["GR", "HS"]),
+    ("how much goes out in january", ["PR", "APP4"]),
     ("bills over 60 days", []),
     ("bills over 3 days", ["MW", "TC"]),
     ("biggest summit bill due in january", ["APP4"]),
@@ -174,3 +176,25 @@ def test_bank_details_of_any_vendor_are_not_given_from_mail(talk, model, monkeyp
 
 def test_paying_a_vendor_whose_email_is_held_says_to_call(talk):  # noqa: F811
     assert "Call Pinnacle Roofing on a number you already have before paying" in talk("is it safe to pay pinnacle")
+
+
+@pytest.mark.parametrize("asked_for,lie,own", [
+    ("who has the biggest balance with us", "Metro Waste, with $900,000.00 [1].", "CloseDesk's own sum, from Bills to pay: **Summit Electrical** $101,200.00 on 2 bills"),
+    ("second biggest vendor", "Harbor Steel [1].", "**Pinnacle Roofing** $27,980.50 on 1 bill"),
+    ("AP aging", "AP is $5.00.", "Overdue $71,712.40"),
+    ("how much did we spend with Summit", "You spent $400,000.00 [1].", "can't see from the mail what has been paid"),
+])
+def test_a_model_that_is_wrong_is_put_right_below(talk, model, asked_for, lie, own):  # noqa: F811
+    model.says = lie
+    assert own in talk(asked_for)
+
+
+def test_a_model_that_is_right_gets_nothing_added(talk, model):  # noqa: F811
+    model.says = "Summit Electrical, $101,200.00 [1]."
+    assert "own sum" not in talk("who do we owe the most")
+
+
+@pytest.mark.parametrize("question", ["is anything held", "what is held", "any held emails", "which emails are held?"])
+def test_what_is_held_is_never_nothing_found(talk, question):  # noqa: F811
+    said = talk(question)
+    assert "HS" in talk.ids and "1 email held as possible payment fraud is not among these" in said, said

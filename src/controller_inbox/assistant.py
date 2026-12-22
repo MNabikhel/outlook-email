@@ -2724,7 +2724,7 @@ def _sum_left_out(question: str, answer: str, listed: Listed | None, owed: bills
     from controller_inbox import bills
 
     if owed is not None:
-        groups = [("", [bill for theirs in [*owed.vendors, owed.unread] for bill in theirs])] if owed.whole else []
+        groups = [("", [bill for theirs in [*owed.vendors, owed.unread] for bill in theirs])] if owed.whole else [(f"**{theirs[0]['vendor']}** ", theirs) for theirs in owed.vendors[: min(asked.order(question)[1], 3) or 1]]  # who is owed the most
     elif listed is not None and listed.bills and (listed.owes or (_ASKS_SUM.search(question) and not listed.order)):  # not "how much is the largest?"
         rows = [bill for bill in listed.bills if bills.is_owed(bill)]
         groups = [(f"**{theirs[0]['vendor']}** ", theirs) for theirs in bills.by_vendor(rows)] if listed.owes else [("", rows)]
@@ -3185,7 +3185,7 @@ def answer_stream(
                 state["text"] += own_sum
                 yield {"type": "delta", "text": own_sum}
             yield from _checked(ws, state["text"], history=history, today=today, focus=state.get("focus"))
-            if beside_said == bills_asked.NO_BANK_DETAILS:
+            if beside_said and (beside_said == bills_asked.NO_BANK_DETAILS or not re.search(r"\b(?:Bills to pay|accounting system)\b", state["text"], re.I)):
                 yield {"type": "delta", "text": f"\n\n{beside_said}"}
     advice = agent.context_advice(context_length(settings), ws.left_out, model_server(settings), _cut_emails(ws, state["text"]) if state["wrote"] else [])
     if advice:
