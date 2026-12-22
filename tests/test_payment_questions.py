@@ -595,3 +595,15 @@ def test_a_question_about_two_invoices_names_both_and_shows_neither_ones_amount(
     assert (card["invoice"], card["amount_label"], card["fields"]["amount"], card["fields"]["also"]) == ("55120, 55163", "", "", ["$1,145.00"])
     page = client.get(f"/inbox/{asked.id}").text
     assert "<span>Invoices</span><b>55120, 55163</b>" in page and "<span>Amount</span><b>—</b>" in page
+
+
+@pytest.mark.parametrize(("body", "amount"), [
+    ("We have paid $12,500.00 by ACH today for your invoices INV-7001 and INV-7002.", "$12,500.00"),
+    ("We have paid INV-7001 for $500.00 and INV-7002 for $700.00 by ACH today, $1,200.00 in total.", "$1,200.00"),
+    ("We paid INV-7001 ($500.00) and INV-7002 ($700.00) by ACH today.", ""),  # neither is what they paid
+])
+def test_what_a_customer_paid_for_two_invoices_is_still_shown(drop, body, amount):
+    email = drop("Remittance advice", f"Remittance advice: {body}", sender=HARBOR)
+    assert email.category == DocumentType.REMITTANCE_ADVICE
+    assert (email.invoice_shown, email.amount_shown) == ("INV-7001, INV-7002", amount)
+    assert amount in email.summary and ("$" in email.summary) == bool(amount)

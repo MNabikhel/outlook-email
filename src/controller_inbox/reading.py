@@ -149,7 +149,7 @@ def script_summary(email: EmailRecord, said: str | None = None) -> str:
             bits.append(f"{invoices} {'invoice' if invoices == 1 else 'invoices'}")
     elif email.invoice_shown:
         bits.append(email.invoice_shown)
-    amount = None if email.asked_about else email.extracted.primary_amount
+    amount = None if email.amount_unclear else email.extracted.primary_amount
     if amount is not None:
         balance = "balance " if email.category == DocumentType.VENDOR_STATEMENT and email.extracted.payable is not None else ""
         bits.append(balance + email.extracted.primary_amount_text)

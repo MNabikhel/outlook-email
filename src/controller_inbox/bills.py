@@ -477,7 +477,7 @@ def read_facts(email: EmailRecord, paying: list[dict[str, Any]], ours: Collectio
     return {
         "to_pay": email.category == DocumentType.AP_INVOICE and not locked and main is not None,
         "amount": email.amount_shown,
-        "also": [fields.amount_text(amount) for amount in fields.amounts if amount != main or email.asked_about],
+        "also": [fields.amount_text(amount) for amount in fields.amounts if amount != main or email.amount_unclear],
         "due_note": next((bill["due_note"] for bill in paying if bill["due"] and bill["due"] == email.due_day), ""),
         "vendors": [name for name in dict.fromkeys(vendors) if name][:3],
     }
