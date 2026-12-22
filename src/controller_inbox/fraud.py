@@ -40,7 +40,8 @@ from controller_inbox.classify import (
 from controller_inbox.models import Changed
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    import sqlite3
+    from collections.abc import Callable, Iterable
 
     from controller_inbox.config import Settings
     from controller_inbox.models import EmailRecord
@@ -103,7 +104,12 @@ SOFT_BANK = {"bank_change_quoted", "bank_change_attachment", "model_said_bank_ch
 # Worth a phone call before paying, from anyone and whatever the score: never enough to hold an email.
 CALL_FIRST = {"bank_change_told", "payment_route"}
 CONTEXT = CORE | SOFT_BANK | CALL_FIRST | {"account_numbers", "payment_request", "lookalike_domain", "display_name_spoof", "reported"}
-LEARNABLE = {key for key, points in POINTS.items() if points > 0 and key not in {"reported", "carries_held", "account_changed"}}
+# What a report teaches to weigh more: what sets the email apart. Not that it asks for a payment, gives an account or is due
+# today, as every vendor's ordinary invoice does.
+LEARNABLE = {
+    key for key, points in POINTS.items()
+    if points > 0 and key not in {"reported", "carries_held", "account_changed", "account_numbers", "payment_request", "pressure", "first_contact"}
+}
 
 # What a check puts on an email besides the hold itself: all of it goes when the check comes out otherwise.
 CAUTION_FLAGS = {"payment_caution", "bank_change_caution", "gift_card_request", "reported_sender", "carries_held_mail", "quotes_held_mail"}
@@ -377,7 +383,8 @@ class FraudCheck:
         if self.level == "caution":
             # "bank_change_caution" says the caution is about changed bank details, so the summary and tasks say so.
             bank = {item.key for item in self.signals} & ({"bank_change", "account_changed"} | SOFT_BANK | CALL_FIRST)
-            return ["payment_caution", *(["bank_change_caution"] if bank else []), *passed_on]
+            gifts = any(item.key == "gift_cards" for item in self.signals)
+            return ["payment_caution", *(["bank_change_caution"] if bank else []), *(["gift_card_request"] if gifts else []), *passed_on]
         return passed_on
 
     def signal_dicts(self) -> list[dict]:
@@ -392,9 +399,25 @@ class TrustContext:
     known: dict[str, int] = field(default_factory=dict)
     names: dict[str, str] = field(default_factory=dict)
     weights: dict[str, float] = field(default_factory=dict)
+    mark: str = ""  # what the user had said when this was read (``Store.said_by_user``)
+    # (sender, Reply-To) of the emails you marked Not fraud: that sender's answers do go there.
+    answers: set[tuple[str, str]] = field(default_factory=set)
+    _read: list[tuple] | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         self.names = name_index(self.names)
+
+    def renew(self, store: "Store", settings: "Settings") -> None:
+        """Read it again when the user trusted or reported someone, or gave a verdict, since: whoever files many emails
+        with it goes on with what is so now."""
+        if self.mark != store.said_by_user():
+            vars(self).update(vars(trust_context(store, settings)))
+
+    def known_read(self) -> list[tuple]:
+        """The known domains, the most frequent first, each as ``_lookalike`` compares it: read once."""
+        if self._read is None:
+            self._read = [(item, count, *_as_compared(item)) for item, count in self.known.items()]
+        return self._read
 
 
 def name_key(name: str) -> str:
@@ -448,38 +471,55 @@ def domain_matches(domain: str, trusted: set[str] | list[str]) -> str:
 
 def trust_context(store: "Store", settings: "Settings") -> TrustContext:
     # Not a free-mail domain, though: a mailbox at gmail.com does not make every gmail.com sender a colleague.
-    ctx = TrustContext(domains={domain for domain in settings.trusted_domain_list if domain not in FREEMAIL})
+    ctx = TrustContext(domains={domain for domain in settings.trusted_domain_list if domain not in FREEMAIL}, mark=store.said_by_user())
     for row in store.trust_entries():
         if row["kind"] == "domain":
             (ctx.domains if row["verdict"] == "safe" else ctx.fraud_domains).add(row["value"])
         elif row["kind"] == "sender":
             ctx.senders[row["value"]] = row["verdict"]
     ctx.fraud_domains -= ctx.domains
-    ctx.known = dict(store.sender_domains(limit=200))
+    # Every domain you hear from, however many newsletters write more often. Not one whose mail was held or that you
+    # reported: the real vendor would be taken for a copy of it.
+    ctx.known = {
+        domain: count for domain, count in store.sender_domains(limit=-1, cleared=True)
+        if not (ctx.fraud_domains and domain_matches(domain, ctx.fraud_domains))
+    }
     ctx.names = name_index(store.names_at_domains(ctx.domains))
-    ctx.weights = learned_weights(store)
+    verdicts = _verdicts(store)
+    ctx.weights = learned_weights(store, verdicts)
+    answers: dict[str, set[tuple[str, str]]] = {"marked_safe": set(), "marked_fraud": set()}
+    for row in verdicts:
+        for item in row["signals"]:
+            if isinstance(item, dict) and item.get("key") == "reply_to_mismatch":
+                answers[row["event"]].add(((row["sender_email"] or "").lower(), (item.get("detail") or "").lower()))
+    ctx.answers = answers["marked_safe"] - answers["marked_fraud"]
     return ctx
 
 
-def learned_weights(store: "Store") -> dict[str, float]:
-    """How much each signal counts, nudged by every "fraud" / "not fraud" verdict the user gave. One email is one
-    lesson, their latest word on it: "Not fraud" and then "Trust this sender" on the same email teach it once."""
-    said: dict[str, str] = {}
-    seen: dict[str, set[str]] = {}
-    for row in store.fraud_log(limit=2000, events=("marked_fraud", "marked_safe")):  # newest first
-        email_id = row["email_id"] or f"#{row['id']}"
-        said.setdefault(email_id, row["event"])
-        seen.setdefault(email_id, set()).update(item.get("key") for item in row["signals"] if isinstance(item, dict))
+def _verdicts(store: "Store") -> list[dict]:
+    """What you said of each email, "fraud" or "not fraud": your latest word on it, however often you gave one,
+    with every signal it had at any of them."""
+    latest: dict[str, dict] = {}
+    for row in store.fraud_log(limit=2000, events=("marked_fraud", "marked_safe")):
+        kept = latest.setdefault(row["email_id"] or f"log {row['id']}", {**row, "signals": []})
+        had = {item.get("key") for item in kept["signals"]}
+        kept["signals"] += [item for item in row["signals"] if isinstance(item, dict) and item.get("key") not in had]
+    return list(latest.values())
+
+
+def learned_weights(store: "Store", verdicts: list[dict] | None = None) -> dict[str, float]:
+    """How much each signal counts, raised by every email you reported as fraud. A "not fraud" takes back what reports
+    raised, never more: what is right about one sender's email says nothing about a stranger's."""
     tally: dict[str, list[int]] = {}
-    for email_id, keys in seen.items():
-        for key in keys & set(LEARNABLE):
-            counts = tally.setdefault(key, [0, 0])
-            counts[0 if said[email_id] == "marked_fraud" else 1] += 1
+    for row in _verdicts(store) if verdicts is None else verdicts:
+        for item in row["signals"]:
+            key = item.get("key") if isinstance(item, dict) else None
+            if key in LEARNABLE:
+                counts = tally.setdefault(key, [0, 0])
+                counts[0 if row["event"] == "marked_fraud" else 1] += 1
     weights = {}
     for key, (fraud_n, safe_n) in tally.items():
-        # A bank-change or gift-card request always blocks; "not fraud" answers never weaken it.
-        floor = 1.0 if key in CORE else 0.5
-        weights[key] = round(max(floor, min(1.6, 1 + 0.15 * (fraud_n - safe_n))), 2)
+        weights[key] = round(max(1.0, min(1.6, 1 + 0.15 * (fraud_n - safe_n))), 2)
     return weights
 
 
@@ -759,7 +799,6 @@ def assess(
         found = PAYMENT_CHANGE_RE.finditer(words)
         return next((item for item in found if not (known and account_only_opened(words, item)) and not told_of_a_call(words, item)), None)
 
-    attached_mail = False  # the change is asked for in an email attached to this one
     text = own
     match = change_in(own)
     if not match:
@@ -778,7 +817,6 @@ def assess(
             hit = PAYMENT_CHANGE_RE.search(strip_notices(normalize_text((text or "")[:60_000])))
             if hit:
                 add("bank_change_attachment", filename)
-                attached_mail = (text or "").startswith(ATTACHED_MAIL)
                 # A stranger's "RE: Updated bank details" over a quoted thread is still theirs when they attach the
                 # bank-change letter too: a forged thread is how such a request is dressed up.
                 said = PAYMENT_CHANGE_RE.search(subject or "") if stranger and is_reply else None
@@ -823,6 +861,7 @@ def assess(
         and not same_or_under(reply_domain, domain)
         and not same_or_under(domain, reply_domain)
         and not domain_matches(reply_domain, ctx.domains)
+        and (sender, reply_to.lower()) not in ctx.answers
     ):
         add("reply_to_mismatch", reply_to.lower())
 
@@ -888,10 +927,10 @@ def assess(
         level = "high"
     elif score >= CAUTION_AT and keys & CONTEXT:
         level = "caution"
-    elif ("bank_change_quoted" in keys or attached_mail) and not (trust and DISAVOW_RE.search(mine)):
+    elif keys & {"bank_change_quoted", "bank_change_attachment"} and not (trust and DISAVOW_RE.search(mine)):
         # Bank-change wording below a quote marker ("From:", ">") can be a forged thread, and a
-        # colleague forwarding a vendor's change, under their own words or as an attached email, still needs a
-        # phone call before anyone pays.
+        # colleague forwarding a vendor's change, under their own words or in a file, still needs a phone call before
+        # anyone pays. So does a letter that says it, whoever sent it: trust is no reason to stay silent about it.
         # Only someone you trust saying it was fake ("it was not them") keeps it quiet: anyone
         # can write "this is not phishing" above a forged thread.
         level = "caution"
@@ -1231,13 +1270,17 @@ def held_email_gone(store: "Store", settings: "Settings", email_id: str, *, now:
     held = [text for text in held_texts(store) if text.id == email_id]
     near = HeldNear(conversation_of_keys(store, held[0].keys), held)
     for other_id in store.cleared_ids():
-        email = store.get_email(other_id)
-        if email is None:
-            continue
-        email.flags = [flag for flag in email.flags if flag != "fraud_cleared"]
-        carries = _carried(store, email, near)
-        if carries.passes_on or carries.files:
-            store.upsert_email(email)
+        waits = False
+
+        def take_back(email: "EmailRecord") -> bool:
+            nonlocal waits
+            cleared, email.flags = "fraud_cleared" in email.flags, [flag for flag in email.flags if flag != "fraud_cleared"]
+            carries = _carried(store, email, near)
+            waits = cleared and bool(carries.passes_on or carries.files)
+            return waits
+
+        email = store.change_email(other_id, take_back)
+        if email is not None and waits:
             reassess_email(store, settings, email, now=now)
 
 
@@ -1503,11 +1546,13 @@ def flagged(store: "Store", *, limit: int = 100, offset: int = 0) -> list[dict]:
     return rows
 
 
-def save_check(store: "Store", email: "EmailRecord", check: FraudCheck, *, now: datetime | None = None, event: str = "") -> None:
-    """Remember the check; log it when it flags something new or changes level."""
+def save_check(store: "Store", email: "EmailRecord", check: FraudCheck, *, conn: "sqlite3.Connection", now: datetime | None = None,
+               event: str = "") -> None:
+    """Remember the check; log it when it flags something new or changes level. In the same transaction (``conn``) as the
+    email it was made on is saved, so an older check never takes the place of a newer one."""
     at = _stamp(now)
-    previous = store.fraud_check(email.id)
-    store.save_fraud_check(email.id, check.score, check.level, check.signal_dicts(), at)
+    previous = store.fraud_check(email.id, conn=conn)
+    store.save_fraud_check(email.id, check.score, check.level, check.signal_dicts(), at, conn=conn)
     changed = (previous is None and check.level != "none") or (previous is not None and previous["level"] != check.level)
     if event or changed:
         store.log_fraud(
@@ -1521,72 +1566,96 @@ def save_check(store: "Store", email: "EmailRecord", check: FraudCheck, *, now: 
                 "subject": email.subject,
                 "signals": check.signal_dicts(),
                 "note": f"was {previous['level']}" if previous and previous["level"] != check.level else "",
-            }
+            },
+            conn=conn,
         )
 
 
 def reassess_email(store: "Store", settings: "Settings", email: "EmailRecord", *, ctx: TrustContext | None = None,
-                   now: datetime | None = None, event: str = "") -> tuple["EmailRecord", FraudCheck]:
+                   now: datetime | None = None, event: str = "", at_once: bool = False) -> tuple["EmailRecord", FraudCheck]:
     """Run the check again on a stored email and refile it when it is held now or no longer, or when what the check
-    says about it changed: its summary and tasks say why it is held, or what to call about."""
+    says about it changed: its summary and tasks say why it is held, or what to call about. ``at_once``: it was held
+    before it was checked (``Store.hold_at_once``), and is let go again when the check doesn't hold it."""
     from controller_inbox.actions import held_words
+
+    def said_otherwise(email: "EmailRecord", check: FraudCheck) -> bool:
+        said = CAUTION_FLAGS - {"payment_caution"}
+        held = check.level == "high"
+        kept = [flag for flag in email.flags if flag not in CAUTION_FLAGS]
+        return bool(
+            held != ("fraud_risk" in email.flags)
+            or said & set(email.flags) != said & set(check.flags)
+            # Marked as fraud when it was held already: it says so now.
+            or (held and email.model_status == "script_draft" and email.summary != held_words([*kept, *check.flags]).summary)
+        )
+
+    def not_held_yet(email: "EmailRecord") -> None:
+        email.flags = [flag for flag in email.flags if flag != "fraud_risk"]
+
+    return _check_and_file(store, settings, email, ctx=ctx, now=now, event=event, when=said_otherwise, change=not_held_yet if at_once else None)
+
+
+def refile_checked(store: "Store", settings: "Settings", email: "EmailRecord", *, ctx: TrustContext | None = None,
+                   now: datetime | None = None, settle: bool = True, change: "Callable[[EmailRecord], object] | None" = None,
+                   keep: "Callable[[EmailRecord], None] | None" = None) -> "EmailRecord":
+    """File a stored email again under a fresh fraud check, and keep that check: saved (logged when its level
+    changed) and its meetings following a hold, as ``reassess_email`` does. An email held by a refile then says
+    why it is held: the panel, the log and Ask CloseDesk give the signals that hold it. ``change`` and ``keep``: see
+    ``_check_and_file``."""
+    return _check_and_file(store, settings, email, ctx=ctx, now=now, settle=settle, change=change, keep=keep)[0]
+
+
+def _check_and_file(
+    store: "Store", settings: "Settings", email: "EmailRecord", *, ctx: TrustContext | None, now: datetime | None, event: str = "",
+    settle: bool = True, when: "Callable[[EmailRecord, FraudCheck], bool] | None" = None,
+    change: "Callable[[EmailRecord], object] | None" = None, keep: "Callable[[EmailRecord], None] | None" = None,
+) -> tuple["EmailRecord", FraudCheck | None]:
+    """The one way a stored email is checked and filed again. It and its check are saved together, and only on what they
+    were worked out from: when the user gave a verdict on it, corrected it, showed a value on it, or trusted or reported
+    someone meanwhile, it is all done again from what is so now. A hold is never let go by work that began before it.
+
+    ``when``: whether it needs filing again under this check; otherwise only its caution follows. ``change``: something
+    to change on it first, given the email as it is now each time; nothing is done when it returns False. ``keep``: what
+    is put back on it once it is filed, before it is saved."""
+    from controller_inbox import calendar_events
     from controller_inbox.pipeline import rescore_stored
 
     ctx = ctx or trust_context(store, settings)
     while True:
+        ctx.renew(store, settings)
+        if change is not None and change(email) is False:
+            return email, None
         check = assess_email(store, ctx, email)
-        held = check.level == "high"
-        was_caution = "payment_caution" in email.flags
-        said = CAUTION_FLAGS - {"payment_caution"}
-        kept = [flag for flag in email.flags if flag not in CAUTION_FLAGS]
+
+        def save(filed: "EmailRecord", changed: bool = True, check: FraudCheck = check) -> None:
+            if keep is not None and changed:
+                keep(filed)
+            with store.transaction() as conn:
+                if store.said_by_user(conn=conn) != ctx.mark:
+                    raise Changed(filed.id)
+                if changed:
+                    store.upsert_email(filed, conn=conn)
+                else:
+                    store.still_as_read(filed, conn)
+                save_check(store, filed, check, conn=conn, now=now, event=event)
+
         try:
-            if (
-                held != ("fraud_risk" in email.flags)
-                or said & set(email.flags) != said & set(check.flags)
-                # Marked as fraud when it was held already: it says so now.
-                or (held and email.model_status == "script_draft" and email.summary != held_words([*kept, *check.flags]).summary)
-            ):
-                email = rescore_stored(store, settings, email, check, now=now)
-            elif (check.level == "caution") != was_caution:
-                email.flags = kept + check.flags
-                store.upsert_email(email, unless_changed=True)
-        except Changed:  # given a verdict or corrected while it was checked: checked again as it is now
+            if when is None or when(email, check):
+                email = rescore_stored(store, settings, email, check, now=now, settle=settle, save=save)
+            else:
+                caution = (check.level == "caution") != ("payment_caution" in email.flags)
+                if caution:
+                    email.flags = [flag for flag in email.flags if flag not in CAUTION_FLAGS] + check.flags
+                save(email, caution or change is not None)
+        except Changed:
             if (latest := store.get_email(email.id)) is None:
                 return email, check  # deleted in Outlook meanwhile
             email = latest
             continue
         break
-    save_check(store, email, check, now=now, event=event)
-    from controller_inbox import calendar_events
-
     # Held now, its invitation's meetings go (only which it named stays); cleared, they are read again.
     calendar_events.follow_hold(store, settings, store.get_email(email.id) or email, now=now)
     return email, check
-
-
-def refile_checked(store: "Store", settings: "Settings", email: "EmailRecord", *, ctx: TrustContext | None = None,
-                   now: datetime | None = None, settle: bool = True) -> "EmailRecord":
-    """File a stored email again under a fresh fraud check, and keep that check: saved (logged when its level
-    changed) and its meetings following a hold, as ``reassess_email`` does. An email held by a refile then says
-    why it is held: the panel, the log and Ask CloseDesk give the signals that hold it."""
-    from controller_inbox.pipeline import rescore_stored
-
-    ctx = ctx or trust_context(store, settings)
-    while True:
-        check = assess_email(store, ctx, email)
-        try:
-            email = rescore_stored(store, settings, email, check, now=now, settle=settle)
-        except Changed:  # given a verdict or corrected while it was checked: filed again from what it is now
-            if (latest := store.get_email(email.id)) is None:
-                return email  # deleted in Outlook meanwhile
-            email = latest
-            continue
-        break
-    save_check(store, email, check, now=now)
-    from controller_inbox import calendar_events
-
-    calendar_events.follow_hold(store, settings, email, now=now)
-    return email
 
 
 # What a verdict on a sender or a domain leaves to do: each of their emails checked and filed again. Kept in the
@@ -1691,12 +1760,8 @@ def _recheck_one(store: "Store", settings: "Settings", email_id: str, *, ctx: Tr
     if record is None:
         return 0
     at_once = at_once and "fraud_risk" in record.flags
-    if at_once:
-        record.flags = [flag for flag in record.flags if flag != "fraud_risk"]
-    before = "high" if "fraud_risk" in record.flags else "caution" if "payment_caution" in record.flags else "none"
-    _, check = reassess_email(store, settings, record, ctx=ctx, now=now)
-    if at_once and check.level != "high":
-        store.undo_hold(email_id)
+    before = "high" if "fraud_risk" in record.flags and not at_once else "caution" if "payment_caution" in record.flags else "none"
+    _, check = reassess_email(store, settings, record, ctx=ctx, now=now, at_once=at_once)
     return check.level != before
 
 
@@ -1885,34 +1950,62 @@ def _lookalike(domain: str, ctx: TrustContext, *, established: bool = False, mon
     ``money``: the email asks for a payment or gives bank details. Then a name you hear from under another ending
     ("harborpointgroup.net" for "harborpointgroup.com") is a lookalike too, unless you already have mail from it.
     """
-    mine = ctx.known.get(domain, 0)
-    candidates = [(item, True) for item in ctx.domains] + [
-        (item, False) for item, count in ctx.known.items() if count > max(mine, 1)
-    ]
+    mine = max(ctx.known.get(domain, 0), 1)
     shown = _skeleton(domain)
+    letters = _letters(shown)
     name, ending = _name_and_ending(domain)
     tokens = re.split(r"[.-]", shown.rsplit(".", 1)[0])
-    for other, trusted in candidates:
+    for other in ctx.domains:
         if same_or_under(domain, other) or same_or_under(other, domain):
             continue
         theirs = _skeleton(other)
         if shown == theirs:
             return other
-        # One letter off a name you trust ("tax.com", "tazz.com", "t4z.com" for "taz.com"). A domain you
-        # merely hear from a lot needs a longer name, so "pwc.com" is not taken for "pnc.com".
-        label = other.split(".")[0]
+        # One letter off a name you trust ("tax.com", "tazz.com", "t4z.com" for "taz.com").
         limit = 2 if len(other) >= 10 else 1
-        if not established and len(label) >= (3 if trusted else 4) and _distance(shown, theirs, limit) <= limit:
+        if not established and len(other.split(".")[0]) >= 3 and _distance(shown, theirs, limit) <= limit:
             return other
         # A trusted name inside another domain ("taz-payments.net"), both read the same way.
-        if trusted and len(label) >= 3 and theirs.split(".")[0] in tokens:
+        if len(other.split(".")[0]) >= 3 and theirs.split(".")[0] in tokens:
             return other
-        # The same name with another ending. A short one ("ups.net") is often another company's own.
-        if money and not established and len(name) >= 6 and other not in FREEMAIL:
-            known_name, known_ending = _name_and_ending(other)
-            if name == known_name and ending != known_ending:
-                return other
+        if money and not established and _other_ending(name, ending, *_name_and_ending(other), other):
+            return other
+    for place, (other, count, theirs, their_letters, label, their_name, their_ending) in enumerate(ctx.known_read()):
+        if count <= mine:
+            break  # the most frequent come first
+        # A domain you merely hear from needs a longer name, so "pwc.com" is not taken for "pnc.com", and among the
+        # many that write now and then only one letter off counts: two real companies are easily two apart.
+        limit = 2 if len(other) >= 10 and place < OFTEN else 1
+        close = not established and label >= (4 if place < OFTEN else 6) and (letters ^ their_letters).bit_count() <= 2 * limit
+        close = close and _distance(shown, theirs, limit) <= limit
+        same_name = money and not established and _other_ending(name, ending, their_name, their_ending, other)
+        if (shown == theirs or close or same_name) and not same_or_under(domain, other) and not same_or_under(other, domain):
+            return other
     return ""
+
+
+# How many of the domains that write most are compared as closely as the ones you trust.
+OFTEN = 200
+
+
+@lru_cache(maxsize=32768)
+def _as_compared(domain: str) -> tuple:
+    """A known domain as ``_lookalike`` compares it: kept, as every email read is compared with all of them."""
+    shown = _skeleton(domain)
+    return shown, _letters(shown), len(domain.split(".")[0]), *_name_and_ending(domain)
+
+
+def _letters(text: str) -> int:
+    """Which characters are in it, as bits: two texts a letter apart differ in two at most, which rules most out at once."""
+    bits = 0
+    for char in text:
+        bits |= 1 << (ord(char) & 127)
+    return bits
+
+
+def _other_ending(name: str, ending: str, their_name: str, their_ending: str, other: str) -> bool:
+    """The same name with another ending. A short one ("ups.net") is often another company's own."""
+    return len(name) >= 6 and name == their_name and ending != their_ending and other not in FREEMAIL
 
 
 def _display_name_spoof(name: str, sender: str, domain: str, trusted_domain: str, ctx: TrustContext, *,

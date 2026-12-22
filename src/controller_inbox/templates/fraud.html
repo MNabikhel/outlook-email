@@ -110,12 +110,12 @@
         <tr>
           <td>{{ row.label }}</td>
           <td>{{ row.points }}</td>
-          <td class="{{ 'up' if row.weight > 1 else 'down' if row.weight < 1 else '' }}">×{{ '%.2f' | format(row.weight) }}</td>
+          <td class="{{ 'up' if row.weight > 1 else '' }}">×{{ '%.2f' | format(row.weight) }}</td>
         </tr>
         {% endfor %}
       </tbody>
     </table>
-    <p class="muted small">Each “this is fraud” raises the weight of the signals that email had; each “not fraud” lowers them. A bank-change request never drops below ×0.80.</p>
+    <p class="muted small">Each email you report as fraud raises the weight of what set it apart. A “not fraud” takes that back, and never makes the check quieter than it started: it is about that one email, and the address its answers go to.</p>
   </article>
   <article class="panel">
     <h3>Fraud log <small><a href="/fraud/log.csv" download>Download CSV</a></small></h3>

@@ -946,9 +946,19 @@ export function createSettings(ctx) {
       "Teaching it",
       "pen",
       "",
-      h("p", null, "When a category is wrong, open the message and use ", b("Wrong category?"), ". Write one sentence on why. The next email from that sender follows your correction, the model never overwrites the message you fixed, and the example is saved to ", code(data.corrections_file), "."),
+      h("p", null, "When a category is wrong, open the message and use ", b("Wrong category?"), ". Write one sentence on why. Mail like it from that sender follows your correction, the model never overwrites the message you fixed, and the example is saved to ", code(data.corrections_file), "."),
       facts([["Corrections saved", String(data.corrections)]]),
       h("p", { class: "set-help" }, "A saved correction cannot clear a payment-instruction warning on a new message."),
+      ...(data.lessons || []).map((row) =>
+        h(
+          "div",
+          { class: "src-card", dataset: { lesson: row.id } },
+          h("p", null, b(row.category_label), ` because you corrected “${row.subject}” from ${row.sender || "an unknown sender"}`),
+          h("p", { class: "set-help" }, [row.when, row.reason].filter(Boolean).join(" · ")),
+          h("div", null, h("button", { type: "button", class: "btn btn-sm btn-quiet", onclick: (event) => save("teaching", `/api/lessons/${encodeURIComponent(row.id)}/forget`, {}, event.currentTarget, { busyText: "Removing…" }) }, "Remove"))
+        )
+      ),
+      actions("teaching"),
       h("p", null, "For fraud flags, use the ", b("Fraud check"), " on the email: “Not fraud”, trust the sender or their whole domain, or report it. See what is flagged on the ", h("a", { href: "/app/fraud", dataset: { nav: "" } }, "Fraud check page"), ". To trust a whole domain (your own company's, for example), trust it from the Fraud check of any email from it.")
     );
   }

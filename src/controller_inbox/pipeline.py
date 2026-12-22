@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -22,7 +23,7 @@ from controller_inbox.extract import (
     redact_financial_secrets,
     sha256_bytes,
 )
-from controller_inbox.models import AttachmentRecord, DocumentType, EmailRecord, ExtractedFields, RawMessage
+from controller_inbox.models import AttachmentRecord, Changed, DocumentType, EmailRecord, ExtractedFields, RawMessage
 from controller_inbox.calendar_events import all_over, invitation_method
 from controller_inbox.fraud import (
     FREEMAIL,
@@ -68,7 +69,15 @@ def process_message(
     as_of=None,
     now: datetime | None = None,
 ) -> EmailRecord:
-    now = now or datetime.now(timezone.utc)
+    """Read a message and store it, or what another copy of it adds."""
+    while True:
+        try:
+            return _read_message(raw, store, settings, mailbox, as_of=as_of, now=now or datetime.now(timezone.utc))
+        except Changed:  # you showed a value on one of its files while another copy was read: read with that
+            continue
+
+
+def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Mailbox | None, *, as_of, now: datetime) -> EmailRecord:
     existing = store.get_email(raw.id)
     if existing is not None and existing.model_status in KEEP_READINGS and not raw.attachments:
         return existing
@@ -129,7 +138,7 @@ def process_message(
         att_classifications.append(_classify_file(raw, att.filename, att.content_type, att.extracted_text, att.size_bytes))
     for raw_att in attachments_raw:
         record, classified = _file_record(raw, raw_att, anchor)
-        _read_as_taught(store, raw.sender_email, record, anchor)
+        _read_as_taught(store, raw, record, anchor)
         att_records.append(record)
         att_classifications.append(classified)
     filed = [(att, c.document_type) for att, c in zip(att_records, att_classifications)]
@@ -141,9 +150,10 @@ def process_message(
     was_gone = store.held_gone([raw.id]).get(raw.id)
     if was_gone and was_gone["marked"]:
         verdicts = ["fraud_confirmed"]
+    ctx = trust_context(store, settings)
     check = assess_email(
         store,
-        trust_context(store, settings),
+        ctx,
         SimpleNamespace(
             id=raw.id, subject=clean.subject, body_text=body_text, sender_name=raw.sender_name, sender_email=raw.sender_email,
             reply_to=raw.reply_to, attachments=att_records, flags=verdicts, threading=dict(raw.threading),
@@ -199,6 +209,11 @@ def process_message(
         invitation=invitation,
         cleared="fraud_cleared" in verdicts,
         only_invitation=_only_invitation(att_records),
+        read_at=existing.created_at if existing is not None else "",
+        record=SimpleNamespace(
+            id=raw.id, subject=clean.subject, body_text=said, sender_name=raw.sender_name, sender_email=raw.sender_email, reply_to=raw.reply_to,
+            threading=dict(raw.threading), extracted=fields, attachments=[att for att, _kind in own_filed],
+        ),
     )
     _say_what_for(classified_email, check, verdicts)
 
@@ -277,9 +292,15 @@ def process_message(
     # which meeting it named, so Outlook's own copy of that meeting isn't shown either.
     with store.transaction() as conn:
         latest = store.get_email(raw.id, conn=conn)
+        if latest is not None and existing is not None and _shown_by_you(latest) != _shown_by_you(existing):
+            raise Changed(raw.id)
         verdict_changed = latest is not None and _keep_user_state(record, latest)
+        # You reported or trusted someone while it was read: the check that follows that looks at stored mail only.
+        verdict_changed |= store.said_by_user(conn=conn) != ctx.mark
         corrected = latest is not None and existing is not None and latest.model_status == "corrected" != existing.model_status
         store.upsert_email(record, conn=conn)
+        if not corrected and not verdict_changed:
+            save_check(store, record, check, now=now, conn=conn)
         store.save_invites(record.id, found, sender=raw.sender_email, received=record.received_at, held=attachments_locked(record),
                            sender_name=raw.sender_name,
                            expanded=now.astimezone(timezone.utc).isoformat(timespec="seconds"), conn=conn)
@@ -297,10 +318,8 @@ def process_message(
         elif verdict_changed:
             # Checked again under the verdict given meanwhile, as it would have been from the start.
             reassess_email(store, settings, store.get_email(record.id) or record, now=now)
-        else:
-            save_check(store, record, check, now=now)
         cost_codes.refresh(store, settings, email_ids=[record.id])
-        _settle_conversation(store, settings, record, conversation, now=now)
+        _settle_conversation(store, settings, store.get_email(record.id) or record, conversation, now=now)
         stored = store.get_email(record.id) or record
         if was_gone or attachments_locked(stored) != (existing is not None and attachments_locked(existing)):
             recheck_passed_on(store, settings, [record.id], now=now)  # who passed it on, read before it
@@ -331,6 +350,12 @@ def _only_talks(check, said: str) -> bool:
     return check.passes_on and not check.carried.files and not check.carried.own_invoice and bool(said.strip())
 
 
+def _shown_by_you(email: EmailRecord) -> list[tuple]:
+    """The values you showed on the email's files."""
+    return sorted((att.id, field, str(entry.get("value"))) for att in email.attachments
+                  for field, entry in att.extracted_fields.taught.items() if entry.get("by") == "you")
+
+
 def _keep_user_state(record: EmailRecord, latest: EmailRecord) -> bool:
     """Give ``record`` what the user did to the stored email ``latest``: its fraud verdict and what they did with
     each task. Returns whether the verdict differs from the one ``record`` was read with."""
@@ -341,13 +366,15 @@ def _keep_user_state(record: EmailRecord, latest: EmailRecord) -> bool:
     return changed
 
 
-def _read_as_taught(store: Store, sender: str, record: AttachmentRecord, anchor) -> None:
+def _read_as_taught(store: Store, raw: RawMessage, record: AttachmentRecord, anchor) -> None:
     """Fill the fields its sender's earlier files were taught (teach.py), read where those labels are printed."""
     from controller_inbox import teach
 
-    if not sender:
+    if not raw.sender_email:
         return
-    learnt = teach.templates(store, sender, not_attachment=record.id)
+    email = SimpleNamespace(id=raw.id, sender_name=raw.sender_name, sender_email=raw.sender_email, reply_to=raw.reply_to, body_text=raw.body_text,
+                            threading=dict(raw.threading), attachments=[record])
+    learnt = teach.templates(store, email, not_attachment=record.id)
     if not learnt:
         return
     record.extracted_fields, _filled = teach.with_learnt(record.extracted_fields, record.extracted_text or "", learnt, as_of=anchor)
@@ -459,6 +486,7 @@ def _classify_file(raw: RawMessage, filename: str, content_type: str, text: str,
         has_text=bool(text.strip()),
         empty=not size,
         payment_rule=False,
+        own_domains=_own_domains(raw),
     )
 
 
@@ -484,10 +512,10 @@ def _add_files(
     records = [_file_record(raw, raw_att, anchor)[0] for raw_att in attachments_raw]
     for record in records:
         # Read with what the sender's earlier files were taught, as a file on a new email is.
-        _read_as_taught(store, raw.sender_email, record, anchor)
+        _read_as_taught(store, raw, record, anchor)
     # Keep dashboard edits from landing between this last read and the attachment merge.
     with store.transaction() as conn:
-        email = store.get_email(email.id, conn=conn) or email
+        email = store.get_email(email.id, conn=conn) or replace(email, read_as=b"")  # stored again when it was deleted meanwhile
         held = {att.id for att in email.attachments}
         added = [record for record in records if record.id not in held]
         earlier = list(email.attachments)
@@ -703,8 +731,10 @@ def _classify(
     invitation: str = "",
     cleared: bool = False,
     only_invitation: bool = False,
+    record=None,
 ) -> Classification:
-    """Script classification, then any correction the user saved for this sender or subject. An email marked Not fraud
+    """Script classification, then any correction the user saved for mail like it (``learn.holds_for``, judged on
+    ``record``, the email itself). An email marked Not fraud
     (``cleared``) isn't held for a payment-instruction change they taught: that is their later word on it.
     ``copies``: those of ``holders`` it can be a repeat of (all of them). ``read_at``: when it was first read, for one
     sorted again (``learn.match_correction``).
@@ -713,7 +743,8 @@ def _classify(
     script draft is built, so it can see amounts and dates. A correction
     the user already saved is kept and is not sent back to the model.
     """
-    from controller_inbox.learn import apply_learned, match_correction, trusted_since
+    from controller_inbox.learn import HELD_BEFORE, PAYS, apply_learned, holds_for, match_correction, trusted_since
+    from controller_inbox.senders import many_senders
 
     own_file = any(c.document_type == DocumentType.AP_INVOICE for c in attachments)
     me = me or SimpleNamespace(id=email_id, subject=subject, sender_email=sender_email, threading={}, received_at="", flags=[], invoice_file=own_file)
@@ -744,11 +775,24 @@ def _classify(
         pay_hold=fraud not in {"caution", "high"} and _asks_to_hold(store, settings, me, subject, body, fields),
         invoice_known=known,
     )
-    learned = match_correction(store, sender_email=sender_email, subject=subject, email_id=email_id, read_at=read_at)
-    taught_change = bool(learned) and learned.get("corrected_category") == DocumentType.PAYMENT_INSTRUCTION_CHANGE.value
-    if learned and (trusted_since(store, learned, sender_email=sender_email) or (cleared and taught_change)):
+    passed_over: list[dict] = []
+
+    def fits(lesson: dict) -> bool:
+        if lesson["corrected_category"] == DocumentType.PAYMENT_INSTRUCTION_CHANGE.value:
+            if cleared or trusted_since(store, lesson, sender_email=sender_email):
+                return False
+            passed_over.append(lesson)
+        return record is None or holds_for(store, lesson, classified, record, fraud=fraud, mailbox=settings.mailbox.rpartition("@")[2].strip().lower())
+
+    learned = match_correction(store, sender_email=sender_email, subject=subject, email_id=email_id, read_at=read_at, fits=fits)
+    own = bool(learned) and learned["email_id"] == email_id
+    if learned and own and learned["corrected_category"] == DocumentType.PAYMENT_INSTRUCTION_CHANGE.value and (cleared or trusted_since(store, learned, sender_email=sender_email)):
         learned = None
-    return apply_learned(classified, learned) if learned else classified
+    if learned:
+        return apply_learned(classified, learned, own=own)
+    if passed_over and record is not None and classified.document_type in PAYS and many_senders(record) != "service":
+        classified.importance_reasons = [HELD_BEFORE, *classified.importance_reasons]
+    return classified
 
 
 # "RE:" or "FW:" in any of the languages Outlook writes it (AW, WG, TR, SV, VS, RES, RV, ENC, ANTW, ODP, R, I), and
@@ -765,6 +809,16 @@ def _replying(record) -> bool:
     """A reply or forward: it answers another email, or says so in its subject."""
     info = getattr(record, "threading", None) or {}
     return bool(info.get("in_reply_to") or info.get("references")) or bool(_REPLY_SUBJECT.match(getattr(record, "subject", "") or ""))
+
+
+def _own_domains(record) -> set[str]:
+    """The domain of the company an email was sent to: the sender's own when it is a colleague's, else the only other
+    one it went to. None when it went to several (a vendor in copy), or to addresses at a free mail service."""
+    sender = domain_of(getattr(record, "sender_email", "") or "")
+    went_to = {domain_of(address) for address in (getattr(record, "threading", None) or {}).get("to") or []} - {"", *FREEMAIL}
+    if sender in went_to:
+        return {sender}
+    return went_to if len(went_to) == 1 else set()
 
 
 def _colleague(record) -> bool:
@@ -981,7 +1035,8 @@ def _say_what_for(classified: Classification, check, verdicts: list[str]) -> Non
 
 
 def rescore_stored(
-    store: Store, settings: Settings, email: EmailRecord, check, *, now: datetime | None = None, settle: bool = True
+    store: Store, settings: Settings, email: EmailRecord, check, *, now: datetime | None = None, settle: bool = True,
+    save: Callable[[EmailRecord], None] | None = None,
 ) -> EmailRecord:
     """Refile a stored email after its fraud level changed (a verdict, a trusted domain, a report).
 
@@ -995,13 +1050,13 @@ def rescore_stored(
     duplicate flags change), and an invoice that is clean now settles its conversation (``_settle_conversation``).
 
     Raises ``Changed``, with nothing saved, when the user gave a verdict on it or corrected it since ``email`` was
-    loaded: ``fraud.reassess_email`` and ``fraud.refile_checked`` file it again from what it is now.
+    loaded: ``fraud._check_and_file``, which gives it its ``save``, files it again from what it is now.
     """
     # How it was filed until now. Not ``attachments_locked``: "Not fraud" puts its flag on the email first.
     was_held = "fraud_risk" in email.flags or email.category == DocumentType.PAYMENT_INSTRUCTION_CHANGE
     passed_on = "carries_held_mail" in email.flags
     holders, conversation = score_again(store, settings, email, check, now=now)
-    store.upsert_email(email, unless_changed=True)
+    (save or store.upsert_email)(email)
     if attachments_locked(email) != was_held or ("carries_held_mail" in email.flags) != passed_on:
         from controller_inbox import cost_codes
 
@@ -1053,7 +1108,8 @@ def score_again(
         conversation=conversation,
         holders=holders,
         copies=numbers.earlier(email, holders) if numbers else None,
-        read_at=email.created_at if numbers else "",
+        read_at=email.created_at,
+        record=email,
         me=me,
         email_id=email.id,
         subject=email.subject,
@@ -1117,6 +1173,7 @@ def stored_kind(email: EmailRecord, att: AttachmentRecord) -> Classification:
         has_text=bool((att.extracted_text or "").strip()),
         empty=not att.size_bytes,
         payment_rule=False,
+        own_domains=_own_domains(email),
     )
 
 

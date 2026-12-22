@@ -24,6 +24,7 @@ NOTICES = {
     "busy-vision": "The vision model is reading pages of a scan. Stop it from the bar at the top, or try again when it's done.",
     "stopping": "Stopping after the page being read now.",
     # Stop while a file's summary or a related-mail question was being written: the model is hung up on at once.
+    "stopping-files": "Stopping after this file. The rest of the run carries on, and the next one reads the files that are left.",
     "stopping-model": "Stopped the local model. The rest of the run carries on; what it didn't get to is done next run.",
     "profile": "Saved. The digest and Today page now use this profile; new mail is sorted with it.",
     "timezone": "Saved. Times and “today” now use this time zone.",
@@ -39,7 +40,7 @@ NOTICES = {
     "trust-added-going": "Domain saved. Its mail is being checked again now; you can carry on meanwhile.",
     "trust-reported-going": "Domain reported. Its mail is held already and is being filed again now; you can carry on meanwhile.",
     "trust-removed-going": "Removed. Its mail is being checked again now; you can carry on meanwhile.",
-    "fraud-safe": "Saved as not fraud. Mail it covers was checked again, and the fraud check learns from it.",
+    "fraud-safe": "Saved as not fraud. Mail it covers was checked again.",
     "fraud-reported": "Reported as fraud. Its files stay locked, and the fraud check learns from it.",
     "fraud-freemail": "That is a free email service anyone can sign up for, so it can't be trusted as a whole. "
     "Trust the sender's address instead.",
@@ -73,7 +74,8 @@ NOTICES = {
     "bill-asked": "Nothing was saved: that email isn't asked about any more. The bills are as they are now.",
     "bill-changed": "This email was read again since the page was opened. Its bills are as they are now: try again.",
     "bills-cleared": "Marked done: the bills due more than 30 days ago. They are in their folder under Done. Any you put away until later stay.",
-    "corrected": "Category corrected. Mail from this sender follows it, and the example is saved for the local model.",
+    "corrected": "Category corrected. Mail like it from this sender follows it, and the example is saved for the local model.",
+    "lesson-forgotten": "Forgotten. The email you corrected stays as you filed it; the others it had filed were filed again.",
     "findings-cleared": "Notes cleared. Ask CloseDesk reads the files fresh next time.",
     "indexing": "Indexing started. This page updates as it goes.",
     "indexed": "Indexed for search. Ask CloseDesk can now find these files by meaning.",

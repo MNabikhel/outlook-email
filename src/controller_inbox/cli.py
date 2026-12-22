@@ -171,6 +171,8 @@ def main(argv: list[str] | None = None) -> int:
         in_order = doctor.main(ask=opens) == 0
         if not in_order and (not opens or not backups.is_damage(exc)):
             return 1
+        if isinstance(exc, backups.Gone) and not in_order and _still_gone():
+            return 1  # not answered yet: an empty board now would put the question away
         # Put back from its copy; or nothing is found wrong any more (another CloseDesk was just making the database).
         try:
             settings, store = _open_database()
@@ -420,6 +422,12 @@ def main(argv: list[str] | None = None) -> int:
         except RunBusy as exc:
             print(exc)
             return 0
+        except (sqlite3.Error, OSError) as exc:
+            said = trouble.said(exc, settings.data_dir)
+            if not said:
+                raise
+            print(said)
+            return 1
         _print_overnight(result)
         return 0
 
@@ -450,14 +458,28 @@ def make_digest(store: Store, settings: Settings, *, as_of, now: datetime) -> di
     )
 
 
+def _still_gone() -> bool:
+    from controller_inbox import backups
+
+    try:
+        backups.opens(load_settings())
+    except backups.Gone:
+        return True
+    except (ValueError, OSError, sqlite3.Error):
+        pass
+    return False
+
+
 def _open_database(*, look: bool = False) -> tuple[Settings, Store]:
     """The settings and the database. ``look``: the whole of it is looked over first when the last copy found it damaged
-    (backups.py): SQLite opens a database damaged in part, and says so only once that part is read."""
+    (backups.py): SQLite opens a database damaged in part, and says so only once that part is read. One that is empty or
+    not there is begun here, but not while a copy holds mail (``backups.Gone``)."""
+    from controller_inbox import backups
+
     settings = load_settings()
     if look:
-        from controller_inbox import backups
-
         backups.look_if_noted(settings)
+    backups.opens(settings)
     return settings, Store(settings.db_path)
 
 

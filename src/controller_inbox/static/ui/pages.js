@@ -151,10 +151,7 @@ export function todayView(data, meta, actions) {
       h(
         "div",
         { class: "cards2" },
-        card(
-          "Coming up in the next 7 days",
-          itemList(data.due_this_week, "Nothing else is dated this week.", (item) => [mailLink(item.email_id, item.title, "today"), h("small", null, `Due ${item.due_label} · ${item.subject}`)])
-        ),
+        data.coming_up.length ? comingUp(data.coming_up, "today") : null,
         card(
           `What came in since ${data.since_label}`,
           cameIn(data, actions),
@@ -163,6 +160,19 @@ export function todayView(data, meta, actions) {
       ),
       h("p", { class: "muted small keys" }, "Work down the focus list: ", h("kbd", null, "j"), "/", h("kbd", null, "k"), " to move, ", h("kbd", null, "Enter"), " to open, ", h("kbd", null, "e"), " to mark done or review a payment warning.")
     )
+  );
+}
+
+/** What is due in the next 7 days, under each day: one row for each email, and none the list beside it says already. */
+function comingUp(days, listKey) {
+  return card(
+    "Coming up in the next 7 days",
+    days.length
+      ? days.map((day) => [
+          h("h3", { class: "day-h" }, day.label),
+          itemList(day.items, "", (item) => [mailLink(item.email_id, item.title, listKey), h("small", null, `${item.subject}${item.more ? ` · +${item.more} more` : ""}`)]),
+        ])
+      : h("p", { class: "muted" }, "Nothing else is dated in the next 7 days.")
   );
 }
 
@@ -569,7 +579,7 @@ export function digestView(data, { rebuild } = {}) {
         { class: "cards2" },
         card("Overdue", list(p.overdue_actions, "Nothing overdue.")),
         card("Due today", list(p.due_today, "Nothing due today.")),
-        card("Coming up in the next 7 days", list(p.due_this_week, "Nothing else dated this week.")),
+        comingUp(p.coming_up || []),
         p.finance || (p.invoices_to_enter || []).length || (p.cash_to_apply || []).length
           ? card("Invoices to enter", list(p.invoices_to_enter, "No new vendor invoices."), h("h2", { class: "rd-h" }, "Cash to apply"), list(p.cash_to_apply, "No remittances."))
           : card("Open tasks with no due date", list((p.undated_actions || []).slice(0, 8), "Nothing undated is open."))

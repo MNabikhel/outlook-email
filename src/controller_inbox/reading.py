@@ -29,7 +29,6 @@ from controller_inbox.models import (
     MODEL_SAID,
     ActionItem,
     ActionStatus,
-    Changed,
     DocumentType,
     EmailRecord,
     Importance,
@@ -88,6 +87,14 @@ def script_folder(category: DocumentType, importance: Importance, flags: list[st
         return "important"
     if "not_read" in flags:
         return "important"  # what it asks isn't known: only Outlook opens it
+    if {"bank_change_caution", "gift_card_request"} & set(flags):
+        return "important"  # there is a call to make before any money goes
+    if category != DocumentType.NEWSLETTER and {"asks_you", "act_by"} & set(flags):
+        return "important"  # whatever it is about, someone waits for the reader
+    if "for_information" in flags and category in ACTION_CATEGORIES:
+        return "informational"
+    if "vendor_form" in flags and category == DocumentType.TAX_DOCUMENT:
+        return "informational"
     if category == DocumentType.MEETING and importance in {Importance.CRITICAL, Importance.HIGH}:
         return "important"
     if category in INFO_CATEGORIES:
@@ -117,9 +124,12 @@ def script_summary(email: EmailRecord, said: str | None = None) -> str:
         return "Bank details may have changed. Confirm by phone with a number you already have before any payment."
     if "not_read" in email.flags:
         return lead_sentence(email.body_text)
+    if "gift_card_request" in email.flags:
+        return "Asks for gift cards. Call the person on a number you already have before you buy any or send codes."
     label = DOCUMENT_LABELS.get(email.category, email.category.value)
     lead = lead_sentence(email.body_text)
-    has_facts = bool(email.extracted.primary_invoice or email.extracted.primary_amount is not None)
+    # A certificate's figures are limits of cover, not an amount to show.
+    has_facts = bool(email.extracted.primary_invoice or email.extracted.primary_amount is not None) and email.category != DocumentType.INSURANCE
     if email.category in {DocumentType.NEWSLETTER, DocumentType.NOTIFICATION}:
         who = email.sender_name or email.sender_email or "an automated sender"
         return f"{label} from {who}: {email.subject}".strip()
@@ -201,8 +211,13 @@ def assign_script_draft(email: EmailRecord, said: str | None = None) -> EmailRec
 def build_packet(email: EmailRecord, corrections: list[dict] | None = None) -> dict:
     sender = (email.sender_email or "").lower()
     matched = []
+    from controller_inbox.learn import subjects_alike
+    from controller_inbox.senders import many_senders
+
+    # From an address that passes on many companies' mail, only what was said of mail with this subject.
+    any_subject = not (corrections and many_senders(email))
     for row in corrections or []:
-        if (row.get("sender_email") or "").lower() == sender and sender:
+        if (row.get("sender_email") or "").lower() == sender and sender and (any_subject or subjects_alike(row.get("subject") or "", email.subject)):
             matched.append(
                 {
                     "category": row.get("corrected_category"),
@@ -395,18 +410,14 @@ def overlay_reading(
 
 def apply_bionic_reading(store, email_id: str, parsed: dict, tz: tzinfo | None = None) -> EmailRecord:
     """Save a model reading. A message the user corrected is never overwritten (``ReadingRefused``)."""
-    while True:
-        email = store.get_email(email_id)
-        if email is None:
-            raise KeyError(email_id)
+    def read(email: EmailRecord) -> None:
         if is_corrected(email):
             raise ReadingRefused(f"Message {email_id} was corrected by you; the model reading was not saved.")
         overlay_reading(email, parsed, tz=tz)
-        try:
-            store.upsert_email(email, unless_changed=True)
-        except Changed:  # corrected or given a verdict this moment: on the email as it is now
-            continue
-        return store.get_email(email_id) or email
+
+    if (email := store.change_email(email_id, read)) is None:
+        raise KeyError(email_id)
+    return email
 
 
 def is_corrected(email: EmailRecord) -> bool:
