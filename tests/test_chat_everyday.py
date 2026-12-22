@@ -1,0 +1,154 @@
+"""Everyday questions to Ask CloseDesk with no model, in the words people use: the biggest bill, what came in last week,
+"and Friday?" after "which bills are due tomorrow?", one invoice open. Today is Tuesday December 22, 2026."""
+
+from __future__ import annotations
+
+import io
+import re
+from datetime import date, datetime, timedelta, timezone
+
+import pytest
+from fastapi.testclient import TestClient
+from openpyxl import Workbook
+
+from conftest import _test_settings
+from controller_inbox import services, web
+from controller_inbox.demo import make_pdf
+from controller_inbox.models import RawAttachment, RawMessage
+from controller_inbox.pipeline import process_message
+from controller_inbox.store import Store
+from helpers import PAGE, ndjson_events
+from test_payapp import form, pdf
+
+TODAY = date(2026, 12, 22)
+NOW = datetime(2026, 12, 22, 14, 0, tzinfo=timezone.utc)
+SHEET = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+AGING_ROWS = [
+    ["Customer", "Current", "1-30", "31-60", "61-90", "Over 90", "Total"], ["Silverline Homes", 12000, 3500, 0, 0, 0, 15500],
+    ["Bayview School District", 0, 22150, 4100, 0, 980, 27230], ["Orchard Retail", 8000, 0, 0, 6200, 0, 14200], ["Total", 20000, 25650, 4100, 6200, 980, 56930],
+]
+
+
+def _day(days: int) -> str:
+    return (TODAY + timedelta(days=days)).strftime("%m/%d/%Y")
+
+
+def _file(name: str, data: bytes, kind: str = "application/pdf") -> RawAttachment:
+    return RawAttachment(name, name, kind, len(data), data)
+
+
+def _invoice(company: str, number: str, amount: str, due: int) -> RawAttachment:
+    rows = [company, "INVOICE", f"Invoice Number: {number}", f"Invoice Date: {_day(-20)}", f"Due Date: {_day(due)}", "Bill To: Ridgeline Builders Inc", f"Total Due: ${amount}"]
+    return _file(f"Invoice {number}.pdf", make_pdf([rows]))
+
+
+def _workbook(rows) -> bytes:
+    book, out = Workbook(), io.BytesIO()
+    for row in rows:
+        book.active.append(row)
+    book.save(out)
+    return out.getvalue()
+
+
+def _pay_app(number: int, **lines) -> RawAttachment:
+    return pdf(form(number, **lines), f"Pay App {number}.pdf")
+
+
+AGING = _workbook(AGING_ROWS)
+# (id, who, address, days ago, subject, text, files)
+MAIL = [
+    ("GR", "Glacier Equipment Rental", "ar@glacierrental.example", 5, "Invoice GR-3307", "Invoice GR-3307 for the excavator is attached.", [_invoice("Glacier Equipment Rental", "GR-3307", "5,000.00", 1)]),
+    ("PR", "Pinnacle Roofing", "billing@pinnacleroof.example", 4, "Invoice PR-880", "Invoice PR-880 attached.", [_invoice("Pinnacle Roofing", "PR-880", "27,980.50", 14)]),
+    ("HELD", "Pinnacle Roofing", "billing@pinnacleroof.example", 3, "Updated bank details for Pinnacle Roofing",
+     "Hi,\n\nOur bank account has changed. Please send payment for invoice PR-880 to the new account: routing 021000021, account 88812345. Please process today and keep this confidential.\n\nThanks", []),
+    ("MW", "Metro Waste", "billing@metrowaste.example", 15, "Invoice MW-119", "Invoice MW-119 attached.", [_invoice("Metro Waste", "MW-119", "812.40", -5)]),
+    ("AGING", "Owen Clark", "owen.clark@ridgelinebuild.example", 2.2, "AR aging November", "Dana,\n\nThe November AR aging is attached.\n\nOwen", [_file("AR aging Nov 2026.xlsx", AGING, SHEET)]),
+    ("VISIT", "Tom Alvarez", "tom.alvarez@ridgelinebuild.example", 8, "Bayview site visit", "Dana,\n\nBayview moved the site visit to Thursday.\n\nTom", []),
+    ("PO", "Nina Ortiz", "nina.ortiz@ridgelinebuild.example", 0.2, "PO 4471 approval", "Hi Dana,\n\nPlease approve PO 4471 for $3,200.00 to Harbor Steel by Thursday.\n\nNina", []),
+    ("W9", "Dana Reed", "dana.reed@ridgelinebuild.example", 3.1, "W-9 needed", "Hi Janet,\n\nCould you send me your W-9 by December 18?\n\nThanks,\nDana", []),
+    ("OLD", "Tom Alvarez", "tom.alvarez@ridgelinebuild.example", 60, "Welcome to the Riverside job", "Notes from the kickoff. Nothing needed.", []),
+    ("TC", "Tri-County Concrete", "billing@tricountyconcrete.example", 33, "Invoice TC-20418", "Invoice TC-20418 is attached. Net 30.", [_invoice("Tri-County Concrete", "TC-20418", "18,400.00", -4)]),
+    ("HS", "Harbor Steel", "ar@harborsteel.example", 9, "Invoice HS-7731", "Please find invoice HS-7731 attached.", [_invoice("Harbor Steel", "HS-7731", "12,640.00", 3)]),
+    ("LT", "Lakeside Tooling", "billing@lakesidetooling.example", 6, "Invoice 55120", "Invoice 55120 attached.", [_invoice("Lakeside Tooling", "55120", "2,310.00", 6)]),
+    ("APP3", "Summit Electrical", "billing@summitelectric.example", 32, "Pay application 3", "Attached is pay application 3. Terms net 30.",
+     [_pay_app(3, done=225000, retainage=22500, earned=202500, previous=150000, due=52500, period="10/31/2026")]),
+    ("APP4", "Summit Electrical", "billing@summitelectric.example", 2, "Pay application 4", "Attached is pay application 4 for November. Terms net 30.", [_pay_app(4, previous=192500, due=48700)]),
+    ("HOLD", "Mike Reyes", "mike.reyes@ridgelinebuild.example", 1.2, "Harbor Steel HS-7731", "Dana,\n\nPlease hold payment on Harbor Steel invoice HS-7731 until they replace the damaged beams.\n\nMike", []),
+    ("OK", "Mike Reyes", "mike.reyes@ridgelinebuild.example", 1.1, "Tri-County", "Dana,\n\nOK to pay TC-20418.\n\nMike", []),
+    ("ASK", "Lakeside Tooling", "billing@lakesidetooling.example", 1, "Where is our payment?", "Hi Dana,\n\nWhen can we expect payment on invoices 55120 and 55163 ($1,145.00)?\n\nThanks,\nJanet Cole", []),
+    ("ACCR", "Priya Shah", "priya.shah@ridgelinebuild.example", 0.9, "December accruals", "Hi Dana,\n\nCould you send me the December accrual list by Wednesday?\n\nThanks,\nPriya", []),
+    ("NEWS", "CFO World Weekly", "news@cfoworld.example", 0.95, "This week in finance", "The five stories finance leaders read this week. Unsubscribe any time.", []),
+]
+
+
+@pytest.fixture(scope="module")
+def filled(tmp_path_factory):
+    """The mailbox, read once for these tests: they ask, and change none of it."""
+    root = tmp_path_factory.mktemp("everyday")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("CONTROLLER_INBOX_LLM", "false")
+        settings = _test_settings(root)
+        store = Store(settings.db_path)
+        for one, name, address, days, subject, text, files in sorted(MAIL, key=lambda mail: -mail[3]):
+            at = NOW - timedelta(days=days)
+            process_message(RawMessage(
+                id=one, subject=subject, sender_name=name, sender_email=address, received_at=at, body_text=text, body_preview="", has_attachments=bool(files),
+                attachments=files, internet_message_id=f"<{one}@everyday.example>", threading={"to": ["dana.reed@ridgelinebuild.example"]},
+            ), store, settings, now=at)
+    return settings, store
+
+
+class Talk:
+    """A conversation: ``talk(question)`` gives the answer's words, ``talk.ids`` the emails it lists, in its order."""
+
+    def __init__(self, client):
+        self.client, self.chat, self.ids = client, "", []
+
+    def __call__(self, question: str, email_id: str = "") -> str:
+        events = ndjson_events(self.client.post("/chat", headers=PAGE, json={"message": question, "chat_id": self.chat, "email_id": email_id}))
+        self.chat = events[0]["id"]
+        said = "".join(event.get("text", "") for event in events if event["type"] == "delta")
+        cards = {card["n"]: card["id"] for card in next(event for event in events if event["type"] == "sources")["sources"]}
+        self.ids = [cards[n] for n in dict.fromkeys(int(n) for n in re.findall(r"\[(\d+)\]", said)) if n in cards]
+        return said
+
+    def add(self, name: str, data: bytes) -> dict:
+        if not self.chat:
+            self.chat = self.client.post("/chats", headers=PAGE).json()["id"]
+        return self.client.post(f"/chats/{self.chat}/files", headers=PAGE, files={"files": (name, data)}).json()
+
+
+@pytest.fixture
+def new_talk(filled, monkeypatch):
+    settings, store = filled
+    monkeypatch.setattr(services, "board_day", lambda *_args, **_more: TODAY)
+    client = TestClient(web.create_app(settings, store))
+    return lambda: Talk(client)
+
+
+@pytest.fixture
+def talk(new_talk):
+    return new_talk()
+
+
+# On hold, and not on hold ------------------------------------------------------------------------------------------
+
+OWED = {"MW", "TC", "APP3", "GR", "LT", "PR", "APP4"}  # all but the one on hold
+
+
+@pytest.mark.parametrize("question", [
+    "Which bills are not on hold?", "which invoices aren't on hold?", "what bills are not held?", "bills with no hold", "list the bills without a hold",
+    "all bills except those on hold", "show me invoices that aren't being held",
+])
+def test_the_bills_not_on_hold_are_not_the_one_that_is(talk, question):
+    said = talk(question)
+    assert "These 7 bills are not on hold:" in said and set(talk.ids) == OWED, said
+
+
+def test_a_question_about_holds_keeps_the_answer_it_has(talk):
+    assert "This bill is on hold:" in talk("which bills are on hold?") and talk.ids[0] == "HS"
+    assert "This bill is on hold:" in talk("do we have any bills on hold?")
+    assert "This bill is not on hold:" in talk("is TC-20418 not on hold?") and talk.ids == ["TC"]
+    assert "This bill is on hold:" in talk("is HS-7731 not on hold?")
+    said = talk("which bills not on hold are due this week?")
+    assert "not on hold and due this week" in said and talk.ids == ["GR"]
