@@ -224,7 +224,7 @@ def test_correcting_the_held_email_reaches_its_forward(store, settings):
     _put(store, settings, "j2", subject="FW: Invoice CP-20931 corrected copy", sender="jamie@taz.com", name="Jamie Ortiz",
          body="For your file.\n\n" + _outlook("Cascade Billing", BILLING, "Invoice CP-20931 corrected copy", CASCADE),
          files=[("CP-20931 corrected.txt", CP_FILE)], minutes=30)
-    services.correct_category(store, settings, "h1", "ap_invoice", "called them, it is right")
+    services.correct_category(store, settings, "h1", "ap_invoice", "called them, it is right", release=True)
     email = store.get_email("j2")
     assert "carries_held_mail" not in email.flags and "invoice" in {task.source for task in email.actions}
 
