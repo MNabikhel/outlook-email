@@ -121,6 +121,34 @@ def test_the_held_emails_own_files_arent_named_to_it(store, settings, model):  #
     assert not _leaks(agent.files_line(ws.sources[0])) and "held file 1.txt" in agent.files_line(ws.sources[0])
 
 
+QUOTED = {
+    "wrapped": f"On Monday, September 21, 2026 at 7:00 AM Greta Olsen from Olsen Freight and Logistics\n<{SENDER}> wrote:\n\n",
+    "bold": f"*From:* Greta Olsen <{SENDER}>\n*Sent:* Monday, September 21, 2026 7:00 AM\n*Subject:* Freight for November\n\n",
+    "Polish": f"Od: Greta Olsen <{SENDER}>\nWys\u0142ano: poniedzia\u0142ek, 21 wrze\u015bnia 2026 07:00\nDo: Pat\nTemat: Freight for November\n\n",
+    "German": f"Von: Greta Olsen <{SENDER}>\nGesendet: Montag, 21. September 2026 07:00\nAn: Pat\nBetreff: Freight for November\n\n",
+}
+
+
+@pytest.mark.parametrize("header", QUOTED)
+@pytest.mark.parametrize("body", [BODY, "See attached OF-7731."], ids=["long", "one line"])
+@pytest.mark.parametrize("answers", ["h1", ""])
+def test_a_quote_is_known_whatever_its_header(store, settings, header, body, answers):
+    settings.trusted_domains = "taz.com"
+    _put(store, settings, "h1", sender=SENDER, body=body, files=[(FILE_NAME, FILE)], minutes=60)
+    services.fraud_verdict(store, settings, "h1", "fraud", now=NOW)
+    _put(store, settings, "r1", sender="dana@taz.com", subject="FW: Freight", body=f"Is this approved?\n\n{QUOTED[header]}{body}", minutes=5, answers=answers)
+    read = as_model_reads(store, store.get_email("r1")).body_text
+    assert "Is this approved?" in read and "OF-7731" not in read and "QUOKKA" not in read
+
+
+def test_the_same_senders_other_short_email_isnt_taken_for_it(store, settings):
+    settings.trusted_domains = "taz.com"
+    _put(store, settings, "h1", sender=SENDER, body="See attached OF-7731.", minutes=60)
+    services.fraud_verdict(store, settings, "h1", "fraud", now=NOW)
+    _put(store, settings, "r1", sender="dana@taz.com", subject="FW: Loads", body=f"Is this approved?\n\n{QUOTED['German']}See attached OF-8800.", minutes=5)
+    assert "OF-8800" in as_model_reads(store, store.get_email("r1")).body_text
+
+
 # --- Files, search and exports ------------------------------------------------------------------------------------
 
 def test_its_files_open_nowhere_and_no_search_finds_a_copy_by_them(copies, store, settings):

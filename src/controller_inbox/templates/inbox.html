@@ -54,7 +54,7 @@
           <small>{{ email.sender_email }}</small>
         </td>
         <td class="words long">
-          <a class="subj" href="/inbox/{{ email.id }}">{{ email.subject }}</a>
+          <a class="subj" href="/inbox/{{ email.id }}">{{ email.titled }}</a>
           {% set flags = email.flags | reject('equalto', 'needs_model') | list %}
           {% if flags %}
           <div class="flags">

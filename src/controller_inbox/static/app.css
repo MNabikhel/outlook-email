@@ -181,7 +181,7 @@ table.mail tr.high { box-shadow: inset 3px 0 0 var(--imp-high); }
 .flag.fraud_risk, .flag.do_not_process, .flag.reported_sender, .flag.gift_card_request { background: var(--danger); color: #fff; }
 /* A payment to check before it is made ("Payment Caution", "Bank Change Caution") is a warning, as the workspace's
    amber "Check before paying" and the fraud check's Caution are; not a plain label. */
-.flag.duplicate_invoice, .flag.missing_attachment, .flag.payment_caution, .flag.bank_change_caution, .flag.carries_held_mail { background: var(--warn); color: #fff; }
+.flag.duplicate_invoice, .flag.missing_attachment, .flag.not_read, .flag.payment_caution, .flag.bank_change_caution, .flag.carries_held_mail { background: var(--warn); color: #fff; }
 .flag.month_end, .flag.audit, .flag.tax { background: var(--navy); color: #fff; }
 /* Waiting for the local model: a dashed outline, apart from the High pill's amber on the same row. */
 .flag.needs_model { background: var(--card); border: 1px dashed var(--muted); padding: 1px 5px; }
