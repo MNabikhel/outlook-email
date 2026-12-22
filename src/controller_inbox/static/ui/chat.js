@@ -54,7 +54,7 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
 
   const title = h("strong", { class: "chat-name" }, "Ask CloseDesk");
   const status = h("small", { class: "chat-status" });
-  const historyBtn = h("button", { type: "button", class: "icon-btn", title: "Past conversations", "aria-label": "Past conversations", onclick: () => toggleHistory() }, icon("history"));
+  const historyBtn = h("button", { type: "button", class: "icon-btn", title: "Past conversations", "aria-label": "Past conversations", "aria-expanded": "false", onclick: () => toggleHistory() }, icon("history"));
   const head = h(
     "header",
     { class: "chat-head" },
@@ -908,20 +908,27 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
       saved.map((item) =>
         h(
           "li",
-          { class: `chat-history-item${item.id === chatId ? " current" : ""}` },
+          { class: `chat-history-item${item.id === chatId ? " current" : ""}`, dataset: { id: item.id } },
           h(
             "button",
-            { type: "button", class: "chat-history-open", onclick: () => { closeHistory(); load(item.id); } },
+            { type: "button", class: "chat-history-open", onclick: () => { closeHistory(); input.focus({ preventScroll: true }); load(item.id); } },
             h("b", null, item.title || "Files only"),
             h("small", null, `${whenSaid(item.updated_at)} · ${plural(item.questions, "question")}${item.files ? ` · ${plural(item.files, "file")}` : ""}`)
           ),
-          h("button", { type: "button", class: "icon-btn", title: "Delete this conversation", "aria-label": "Delete this conversation", onclick: () => remove(item.id) }, icon("x", 14))
+          h("button", { type: "button", class: "icon-btn", title: "Delete this conversation", "aria-label": `Delete conversation: ${item.title || "Files only"}`, onclick: () => remove(item.id) }, icon("x", 14))
         )
       ),
       total > saved.length
         ? h("li", { class: "chat-history-empty" }, `The newest ${saved.length} of ${total}. `, h("button", { type: "button", class: "btn btn-sm", onclick: () => showMore(limit) }, "Show more"))
         : null
     );
+  }
+
+  // A conversation deleted: the keys go to the one that took its place, else to the search box.
+  function focusRow(at) {
+    if (history.hidden) return;
+    const rows = historyList.querySelectorAll(".chat-history-open");
+    (rows[Math.min(Math.max(at, 0), rows.length - 1)] || historySearch).focus();
   }
 
   // The first conversation it brings has the focus, as the button pressed is gone.
@@ -941,13 +948,16 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
     // An answer being written in another conversation goes on.
     const other = Boolean(live && live.id !== id);
     if (live && !other) stop();
+    const at = [...historyList.querySelectorAll(".chat-history-item")].findIndex((row) => row.dataset.id === id);
     if (id === chatId) newChat({ keepAnswer: other });
-    showHistory();
+    await showHistory();
+    focusRow(at);
   }
 
   function toggleHistory() {
     history.hidden = !history.hidden;
     historyBtn.classList.toggle("on", !history.hidden);
+    historyBtn.setAttribute("aria-expanded", String(!history.hidden));
     if (!history.hidden) {
       showHistory();
       historySearch.focus();
@@ -956,8 +966,11 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
 
   function closeHistory() {
     if (history.hidden) return false;
+    const inside = history.contains(document.activeElement);
     history.hidden = true;
     historyBtn.classList.remove("on");
+    historyBtn.setAttribute("aria-expanded", "false");
+    if (inside) historyBtn.focus(); // not left on something out of sight
     return true;
   }
 
