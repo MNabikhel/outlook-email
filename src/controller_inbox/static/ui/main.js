@@ -268,7 +268,9 @@ function renderTop() {
                 {
                   type: "button",
                   class: "btn btn-sm btn-quiet",
-                  title: job.can_stop
+                  title: job.about && job.about.kind === "sort"
+                    ? "Stop after the email being read now: what is sorted stays so, and Settings goes on from there"
+                    : job.can_stop
                     ? "Stop the local model now: the rest of the run carries on, and what it didn't get to is done next run"
                     : "Stop reading pages with the vision model after the page being read now",
                   onclick: stopJob,
@@ -557,7 +559,7 @@ function renderItems() {
   // A phone shows Today's list without the overview beside it: its warnings and meetings come first here. So do
   // what the bills of each week add up to.
   const empty = (spec.kind === "focus" || spec.key === "all") && S.meta && !S.meta.counts.emails;
-  const brief = !S.list.data ? [] : empty ? [getStarted(S.meta, { processMail, loadSample })] : spec.kind === "focus" ? todayBrief(S.list.data, S.meta, { loadModel, keepModel }) : spec.kind === "bill" ? billsBrief(S.list.data, { show: showGroup, putBack: putBillBack }) : [];
+  const brief = !S.list.data ? [] : empty ? [getStarted(S.meta, { processMail, loadSample })] : spec.kind === "focus" ? todayBrief(S.list.data, S.meta, { loadModel, keepModel, sortAgain }) : spec.kind === "bill" ? billsBrief(S.list.data, { show: showGroup, putBack: putBillBack }) : [];
   const top = brief.length ? h("div", { class: "list-brief" }, ...brief) : null;
   const whole = S.filter === "all" && !S.query.trim();
   // What still needs the reader and isn't on Today's list (past its end, or older): counted, with where it is.
@@ -819,7 +821,7 @@ function showOverview() {
   const key = `overview:${spec.key}:${data ? "data" : "none"}:${S.meta ? S.meta.version : ""}`;
   if (S.shown === key) return;
   if (!data) return setReader(skeletonReader(), key, { animate: false });
-  if (spec.kind === "focus") setReader(todayView(data, S.meta, { processMail, loadSample, loadModel, keepModel }), key);
+  if (spec.kind === "focus") setReader(todayView(data, S.meta, { processMail, loadSample, loadModel, keepModel, sortAgain }), key);
   else if (spec.kind === "fraud") setReader(fraudView(data), key);
   else if (spec.kind === "coding") setReader(codingView(data), key);
   else if (spec.kind === "bill") setReader(billsView(data, { clearOld: clearOldBills, show: showGroup, putBack: putBillBack }), key);
@@ -1124,7 +1126,7 @@ const settings = createSettings({
     if (reply.tz) document.body.dataset.tz = reply.tz;
     if (reply.job && S.meta) {
       S.jobSeq += 1;
-      S.meta.job = { ...reply.job, stage_label: reply.job.state === "running" ? "Indexing for search" : "" };
+      S.meta.job = { ...reply.job, stage_label: reply.job.state !== "running" ? "" : reply.job.about && reply.job.about.kind === "sort" ? "Sorting your mail again" : "Indexing for search" };
       renderTop();
     }
     S.cache.clear();
@@ -1783,7 +1785,8 @@ function toldOnOpening(job) {
       Boolean(result.model && result.model_note) ||
       Boolean(result.model_load && result.model_load.failed) ||
       Boolean((result.outlook && result.outlook.note) || (result.failed_files || []).length));
-  if (wrong) finished(job);
+  // What sorting the mail again changed is said even so: it may have gone on after the page was closed.
+  if (wrong || result.kind === "sort") finished(job);
   else remember(job);
 }
 
@@ -1795,8 +1798,12 @@ function finished(job) {
   if (job.state === "error" && job.about && job.about.kind === "vision") {
     return visionDone({ ...job.about, pages: 0, message: `The read stopped: ${job.error}` });
   }
-  if (job.state === "error") return toast(`${job.about && job.about.kind === "index" ? "Indexing" : "Processing"} stopped: ${job.error}`, { tone: "error", ms: 9000 });
+  if (job.state === "error") return toast(`${{ index: "Indexing", sort: "Sorting" }[job.about && job.about.kind] || "Processing"} stopped: ${job.error}`, { tone: "error", ms: 9000 });
   const result = job.result || {};
+  // Sorted again after an update: what changed, and where to look at what is held now.
+  if (result.kind === "sort") {
+    return toast(result.message, { tone: "ok", ms: 20000, ...(result.held ? { action: "Fraud check", onAction: () => navigate("/app/fraud") } : {}) });
+  }
   if (result.kind === "index") return toast(result.indexed ? `Indexed for search: ${plural(result.indexed, "email or file section", "emails and file sections")}.` : "Nothing new to index.", { tone: "ok" });
   if (result.kind === "vision") return visionDone(result);
   if (result.kind === "outlook") {
@@ -1895,6 +1902,25 @@ function loadModel(tip, button) {
 
 function keepModel(tip, button) {
   return modelTipAction("/api/settings/chat-model/keep", { model: tip.current }, button, "Saving…");
+}
+
+/* Today's question after an update, whether to sort the mail again: begun, or put away. */
+async function sortAgain(answer, button) {
+  button.disabled = true;
+  try {
+    const reply = await postJSON("/api/sort-again", { answer });
+    toast(reply.message, { ms: 7000 });
+    if (S.meta && reply.started) {
+      S.jobSeq += 1;
+      S.meta.job = { ...reply.job, stage_label: "Starting" };
+      renderTop();
+    }
+  } catch (error) {
+    button.disabled = false;
+    toast(error.message, { tone: "error", ms: 9000 });
+  }
+  // Today is drawn again without the question.
+  await poll();
 }
 
 async function processMail() {

@@ -864,9 +864,9 @@ def test_coming_back_to_the_tab_while_a_status_check_is_out_keeps_one_poll_loop(
     for route in held:
         route.continue_()
     page.unroute("**/api/state")
+    page.wait_for_timeout(500)  # the look asked for meanwhile goes out once the first is answered
     sent = []
     page.on("request", lambda request: sent.append(request.url) if request.url.endswith("/api/state") else None)
-    page.wait_for_timeout(300)
     page.clock.run_for(16000)
     page.wait_for_timeout(300)
     assert len(sent) == 1, f"one poll loop runs, not {len(sent)}"

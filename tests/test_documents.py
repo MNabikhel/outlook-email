@@ -676,7 +676,7 @@ def test_wide_gaps_and_glued_words_become_readable():
     assert _polish("（in millions except per share data）") == "(in millions except per share data)"
     assert _polish("28.412,414") == "28,412,414"
     assert _polish("(1.097.978)") == "(1,097,978)"
-    assert _polish("7.792") == "7,792"
+    assert _polish("7.792") == "7.792", "a figure with three decimals keeps them (its column says when the dot was a comma)"
     assert _polish("0.61") == "0.61"
     assert _polish("$12,480.00") == "$12,480.00"
     assert _polish("JS'O00") == "JS'000"
@@ -804,7 +804,7 @@ def test_scanned_negatives_keep_their_column_and_rates_keep_their_decimals():
     assert "Other income | 2024: -1,234 | 2023: 450" in _rows(hits)
     assert _polish("Interest rate 5.125%") == "Interest rate 5.125%"
     assert _polish("Mileage rate $0.655 per mile") == "Mileage rate $0.655 per mile"
-    assert _polish("FX rate 0.125, fee 1.250") == "FX rate 0.125, fee 1,250"
+    assert _polish("FX rate 0.125, fee 1.250") == "FX rate 0.125, fee 1.250"
 
 
 def test_ocr_puts_back_dropped_spaces_without_splitting_codes_or_times():

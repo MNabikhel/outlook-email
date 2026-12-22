@@ -81,19 +81,27 @@ def _no_cookies() -> CookieJar:
     return _NoCookies()
 
 
+# An idle connection is dropped well before LM Studio's own 5-second keep-alive closes it, so a request never goes out on
+# a connection the server is closing.
+KEEP_IDLE_SECONDS = 2.0
+
+
+def _model_client(**options) -> httpx.Client:
+    """A client for the model server: every one is made here. It never goes through a proxy the computer is set to use
+    (Windows' Internet Options, HTTP_PROXY), which would be sent the text of each email in place of the server on this
+    computer: Python isn't told which addresses Windows leaves out. A failed connect is tried once more."""
+    # The limits go to the transport: httpx leaves out a client's own when it is given one.
+    transport = httpx.HTTPTransport(retries=1, limits=httpx.Limits(keepalive_expiry=KEEP_IDLE_SECONDS))
+    return httpx.Client(trust_env=False, cookies=_no_cookies(), transport=transport, **options)
+
+
 def shared_client() -> httpx.Client:
     """The client every model-server call goes through (thread-safe)."""
     global _shared
     if _shared is None:
         with _shared_lock:
             if _shared is None:
-                # An idle connection is dropped well before LM Studio's own 5-second keep-alive closes it, so a
-                # request never goes out on a connection the server is closing; a failed connect is tried once more.
-                _shared = httpx.Client(
-                    cookies=_no_cookies(),
-                    limits=httpx.Limits(keepalive_expiry=2.0),
-                    transport=httpx.HTTPTransport(retries=1),
-                )
+                _shared = _model_client()
     return _shared
 
 
@@ -213,13 +221,13 @@ def _model_http(name: str):
 
         @contextmanager
         def stream(method: str, url: str, **options):
-            with httpx.Client(cookies=_no_cookies(), transport=httpx.HTTPTransport(retries=1)) as client, client.stream(method, url, extensions=trace, **options) as response:
+            with _model_client() as client, client.stream(method, url, extensions=trace, **options) as response:
                 yield response
 
         return stream
 
     def post(url: str, **options) -> httpx.Response:
-        with httpx.Client(cookies=_no_cookies(), transport=httpx.HTTPTransport(retries=1)) as client:
+        with _model_client() as client:
             return client.post(url, extensions=trace, **options)
 
     return post
@@ -936,7 +944,7 @@ class LocalReader:
     ):
         self.settings = settings
         self.model = model or resolve_model(settings)
-        self.client = client or httpx.Client(timeout=settings.llm_timeout)
+        self.client = client or _model_client(timeout=settings.llm_timeout)
         # A client this reader made is closed with it (or when it is garbage-collected); a passed-in one is the caller's.
         self._closer = weakref.finalize(self, self.client.close) if client is None else None
         self.stats = ReaderStats()

@@ -115,7 +115,7 @@ def build_pdf(pages: list[list[Text | Stroke]]) -> bytes:
     objects: list[bytes] = [b"<< /Type /Catalog /Pages 2 0 R >>", b""]
     kids = []
     for items in pages:
-        stream = "\n".join(op for item in items for op in _ops(item)).encode("latin-1")
+        stream = "\n".join(op for item in items for op in _ops(item)).encode("cp1252")
         page = len(objects) + 1
         kids.append(f"{page} 0 R")
         objects.append(

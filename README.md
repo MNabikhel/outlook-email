@@ -93,7 +93,7 @@ Every address is a link you can keep, such as `/app/mail/<id>` for an email or `
 - **Read only.** CloseDesk lists Outlook's folders, reads each folder's list of messages, and saves a `.msg` copy of each new one into `inbox/processed/outlook/`. It never moves, marks read, flags, categorizes, changes or deletes anything in Outlook (`tests/test_outlook_desktop.py` checks the code for any such call).
 - **What it follows.** Each sync copies new mail from the folders you pick (the Inbox by default, with subfolders if you like) received in the last 7, 30, 90 or 365 days. Read/unread, flags and moves between folders follow Outlook. Mail you delete in Outlook (in Deleted Items, Junk, or gone for good) is removed from CloseDesk; your corrections and the fraud log are kept. Mail moved to a folder that isn't synced stays.
 - **When.** **Sync automatically** syncs when CloseDesk starts and every 5, 15, 30 or 60 minutes while it's open; between starts it waits for Outlook to be open rather than starting Outlook in the background. With it off, **Sync now** syncs whenever you click it. **Process new mail** also syncs when automatic sync is on.
-- **Safe on a bad day.** A folder Outlook can't read this time removes nothing. A message counts as deleted only when it's in Deleted Items or Junk (in any language), or Outlook no longer has it anywhere: one archived or moved to another folder, even where Outlook gives it a new id, is found by its Message-ID and kept. A folder you picked that was renamed or deleted in Outlook is reported.
+- **Safe on a bad day.** A folder Outlook can't read this time removes nothing. A message counts as deleted only when it's in Deleted Items or Junk (in any language), or Outlook no longer has it anywhere: one archived or moved to another folder, even where Outlook gives it a new id, is found by its Message-ID and kept. A folder you picked that was renamed or deleted in Outlook is reported. The mail of a shared mailbox or archive that isn't open in Outlook just now stays as it is, with what you marked done, and its folder stays picked.
 - If Outlook asks whether to allow a program to access it, choose **Allow**. Outlook starts in the background if it isn't open. The New Outlook has no such interface: use the drop folder there.
 
 ## Laptop drop folder
@@ -293,7 +293,7 @@ CloseDesk makes `AP cost codes/AP cost codes.xlsx` next to the `inbox` folder (`
 * otherwise the code you last confirmed for that vendor. An address many vendors' invoices come from (QuickBooks, Bill.com, a scanner, a colleague passing them on) isn't a vendor: the name on the invoice, or the one it was sent under, has to be the same;
 * otherwise a description whose words are on the invoice. Its tax, freight and handling lines say nothing about what was bought: a code that matches only those is offered under *Also possible*, unless that line is most of the bill (a carrier's invoice).
 
-While the workbook can't be opened (Excel has it), the suggestions there are stay as they were, and a confirmed code is never replaced. The email page shows the code with **Confirm**, or **Revise** to pick other codes (several for a split invoice). A code-shaped number on the invoice that isn't in the workbook is pointed out. The **AP coding** page lists invoices waiting for review, and *Search all mail* finds an invoice by its code or description.
+While the workbook can't be opened (Excel has it), the suggestions there are stay as they were, and a confirmed code is never replaced. The email page shows the code with **Confirm**, or **Revise** to pick other codes (several for a split invoice). A code-shaped number on the invoice that isn't in the workbook is pointed out. The **AP coding** page lists invoices waiting for review (one you marked done, or not a bill, is under All only), and *Search all mail* finds an invoice by its code or description.
 
 ## Sample mailbox
 
@@ -492,6 +492,8 @@ src/controller_inbox/
   appearance.py     How the pages look: the colors for color blindness and the importance on each email, Settings → Appearance
   services.py       What a button does, the same from the classic pages and the workspace
   doctor.py         The self-check: `controller_inbox doctor`, or `CloseDesk --check`
+  sort_again.py     Sort my mail again: after an update, the mail an older version read is read as this one reads it,
+                    from what is stored, keeping what you did with it (asked once on Today; a button in Settings)
   backups.py        A copy of the database once a day (the newest 7, in data/backups), Settings → Backups → Back up now,
                     and putting a copy back when the database is damaged
   version.py        Which version this copy is: its date-based number (2026.11.16) and commit, and the one an open
