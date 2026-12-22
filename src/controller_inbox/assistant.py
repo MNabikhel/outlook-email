@@ -30,7 +30,7 @@ from urllib.parse import quote
 
 import httpx
 
-from controller_inbox import agent, answer_check, asked, bills_asked, chats, documents, later, memo, model_fit, on_hold, pay_accounts, payment_questions, semantic, table_lookup, vision
+from controller_inbox import agent, answer_check, asked, bills_asked, chats, documents, later, memo, model_fit, on_hold, pay_accounts, payment_questions, semantic, table_lookup, vision, wordings
 from controller_inbox.asked import MONTH as _MONTH
 from controller_inbox.asked import WEEKDAY as _WEEKDAY
 from controller_inbox.asked import named_day as _named_day
@@ -2908,6 +2908,16 @@ def _numbers_as_written(store: Store, question: str) -> str:
     return question
 
 
+def _plain_wording(store: Store, settings: Settings, question: str, today: date) -> str:
+    """An everyday question in the chat's own words (``wordings.plain``), with the names Bills to pay and the mail have."""
+    from controller_inbox import bills
+
+    board = bills.board(store, settings, today)
+    vendors = {bill["vendor"] for group in board["groups"] for bill in group["bills"]}
+    people = {email.sender_name for email in store.list_emails(held=False, limit=500, brief=True) if email.sender_name}
+    return wordings.plain(question, sorted(name for name in vendors if not name.startswith("Vendor not read")), sorted(people - vendors))
+
+
 @warned_when_cited
 def answer_stream(
     store: Store,
@@ -2943,9 +2953,12 @@ def answer_stream(
         yield {"type": "step", "text": f"The question is too long: read its first and last {half:,} characters of {len(question):,}"}
         question = f"{question[:half]}\n[… left out …]\n{question[-half:]}"
     typed = question
+    day = date.fromisoformat(today) if today else None
+    if day and not email_id and uploads is None and (plain := _plain_wording(store, settings, question, day)) != question:
+        question = plain
+        yield {"type": "step", "text": f"Read as: {question}"}
     question = _with_due(question)
     question = _numbers_as_written(store, question)
-    day = date.fromisoformat(today) if today else None
     opened = store.get_email(email_id) if email_id else None
 
     def whole(text: str) -> str:
