@@ -95,6 +95,41 @@ def test_undoing_bring_back_now_puts_it_away_again(store, settings):
     assert _as_is(store, "a") == before
 
 
+def test_undoing_one_thing_after_another_goes_back_through_each(store, settings):
+    """Only the last Later could be undone: the one before it left the email put away, or not done, whatever it had been."""
+    email = _mail(store, settings, "a")
+    services.set_task_status(store, settings, email.actions[0].id, "done", TODAY)
+    services.mark_done(store, "a", True)
+    seen, undone = [], []
+    for until in ("2026-09-28", "done", "2026-10-05", "2026-10-05", "2026-10-20", "", "2026-10-06"):
+        seen.append(_as_is(store, "a"))
+        undone.append(None if until == "done" else store.later_day("a"))
+        if until == "done":
+            services.mark_done(store, "a", True)
+        else:
+            later.put_away(store, "a", until, TODAY)
+    while seen:
+        was = undone.pop()
+        if was is None:
+            services.mark_done(store, "a", False)
+        else:
+            later.put_away(store, "a", was, TODAY, undo=True)
+        assert _as_is(store, "a") == seen.pop(), f"{len(seen)} changes left"
+
+
+def test_undoing_later_on_a_done_email_closes_the_call_ticked_before_it(store, settings):
+    _mail(store, settings, "a")
+    with store.connect() as conn:  # the last one ticked, which closed the email: a call to make about a payment
+        conn.execute("UPDATE action_items SET source = 'caution_rule' WHERE email_id = 'a'")
+    for action in store.get_email("a").actions:
+        services.set_task_status(store, settings, action.id, "done", TODAY)
+    assert store.is_done("a")
+    before = _as_is(store, "a")
+    later.put_away(store, "a", "2026-09-28", TODAY)
+    later.put_away(store, "a", "", TODAY, undo=True)
+    assert _as_is(store, "a") == before
+
+
 def test_undoing_later_leaves_what_was_done_since(store, settings):
     _mail(store, settings, "a")
     later.put_away(store, "a", "2026-09-28", TODAY)
