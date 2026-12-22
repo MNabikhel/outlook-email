@@ -295,7 +295,11 @@ A bank-detail change or a request to buy gift cards **in the sender's own words*
 
 It also remembers the account a sender is paid to, by its last four digits (the full number is never kept). When an invoice or email gives another account than the last two or more from that sender did, it gets the *double-check before paying* note and a phone-call task, however ordinary it looks: "Asks for payment to an account ending 7788. The last 3 from this sender gave 4417." Only a number beside bank words (routing, ACH, wire, IBAN) counts, not a customer number or a card, and mail that was held or cautioned teaches it nothing until you mark it **Not fraud**.
 
-An email that passes on a held one (a forward, a reply that quotes it, or its file sent on) waits with it: its one task is to check the held email by phone, and its own tasks are back when you mark the held email **Not fraud**. Deleting the held email in Outlook, or reporting it there as junk, doesn't open its copies: mark the email that passes it on **Not fraud** once you have checked.
+An email that passes on a held one (a forward, a reply that quotes it, or its file sent on) waits with it: its one task is to check the held email by phone, and its own tasks are back when you mark the held email **Not fraud**. Deleting the held email in Outlook, or reporting it there as junk, doesn't open its copies: mark the email that passes it on **Not fraud** once you have checked. A follow-up from the held email's sender in the same conversation ("did you get to the update?") gets the note and one task, to check the held email first, and so does another email that gives a held email's account number again, retyped or not.
+
+Some scams change no bank details. An email gets the note and a call to make, and is never held for it, when it asks to be paid by Zelle, Venmo or Cash App, in crypto or by prepaid debit card, asks for a card number with its security code, says to pay on a new site through its link from now on, or wants you to sign in with your email password to see a file. A list of ways to pay ("check, ACH or Zelle") is none of these.
+
+The note, **Check before paying**, stands beside the email wherever it is offered as work: the lists, Today, the tasks, the digest (also printed), Bills to pay and the spreadsheets (the last column, `note`). Ask CloseDesk says it above an answer that rests on such an email, and tells the model which address it came from. **Draft reply** then says only that you have the email and will come back to them.
 
 Tell it when it is wrong: **Not fraud**, **Trust sender**, **Trust everyone at @domain**, **This is fraud**, **Report this sender**. Each answer is logged, and one email counts once, by your last answer on it. A report makes the signals that set that email apart count for more in all mail (not that it asks for a payment or gives an account, as ordinary invoices do). **Not fraud** is about that one email and the address its answers go to: no number of them makes the check quieter for anyone else's mail. The **Fraud check** page lists trusted and reported domains, what it has learned, the flagged mail, and the full log (CSV export). From a terminal: `python -m controller_inbox trust taz.com` and `python -m controller_inbox fraud-log`.
 
@@ -484,6 +488,7 @@ src/controller_inbox/
   reading.py        Script drafts, model packets, and the guard rails on a model reading
   fraud.py          Fraud score, trusted domains and senders, verdicts that teach, the fraud log
   held_text.py      Finds a held email's own sentences in another email that passes it on
+  pay_scams.py      Common scams that change no bank details: Zelle or crypto, a card's security code, a new site to pay on
   pay_accounts.py   The account a sender is paid to, by its last four digits, and whether an email gives another
   cost_codes.py     AP invoice cost coding against your own workbook of JDE codes
   invoices.py       The invoices an email brings: each one's number, amount, day due by its terms, and vendor

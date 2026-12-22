@@ -133,7 +133,7 @@
       <p class="muted">No particular reason: filed by its category.</p>
       {% endif %}
       {# The reasons above say who waits for an answer, in words. #}
-      {% set flags = email.flags | reject('in', ['needs_model', 'asks_you', 'act_by', 'for_information', 'pay_hold', 'answers_you', 'receipts']) | list %}
+      {% set flags = email.flags | reject('in', ['needs_model', 'asks_you', 'act_by', 'for_information', 'pay_hold', 'answers_you', 'receipts', 'call_first']) | list %}
       {% if flags %}
       <div class="flags big">
         {% for flag in flags %}
@@ -197,6 +197,9 @@
     <p class="muted">Say what this actually is, and why. Mail like it from this sender follows that correction, and the example is saved for the local model.</p>
     {% if 'user_trained' in email.flags %}
     <p class="note">{{ lesson.said if lesson else 'This category came from a correction you saved.' }}</p>
+    {% endif %}
+    {% if locked %}
+    <p class="note">This email is held as possible payment fraud. Saving another category also marks it Not fraud: it is no longer held, and its files open. Verify it by phone first.</p>
     {% endif %}
     <form method="post" action="/inbox/{{ email.id }}/correct">
       <label>Correct category

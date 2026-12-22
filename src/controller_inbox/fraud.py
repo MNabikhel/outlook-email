@@ -25,7 +25,7 @@ from functools import lru_cache
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
-from controller_inbox import company, pay_accounts
+from controller_inbox import company, pay_accounts, pay_scams
 from controller_inbox.held_text import HeldText, begins, carried, held_texts, text_key
 from controller_inbox.classify import (
     AUTOMATED_SENDERS,
@@ -55,6 +55,10 @@ POINTS = {
     "bank_change_attachment": 20,
     "bank_change_told": 10,
     "payment_route": 15,
+    "odd_payment": 15,
+    "card_details": 15,
+    "new_portal": 15,
+    "mail_password": 15,
     "gift_cards": 35,
     "account_numbers": 12,
     "payment_request": 5,
@@ -66,6 +70,8 @@ POINTS = {
     "first_contact": 10,
     "model_said_bank_change": 12,
     "carries_held": 20,
+    "follows_held": 20,
+    "held_account": 20,
     "account_changed": 20,
     "reported": 60,
     "automated_sender": -20,
@@ -79,6 +85,10 @@ LABELS = {
     "bank_change_attachment": "Attachment mentions changed bank details",
     "bank_change_told": "Says someone else's changed bank details were checked",
     "payment_route": "Asks to be paid another way than before",
+    "odd_payment": "Asks to be paid in a way that can't be taken back",
+    "card_details": "Asks for a card number with its security code",
+    "new_portal": "Says to pay on a new site from now on",
+    "mail_password": "Asks you to sign in with the password of your email",
     "gift_cards": "Asks for gift cards",
     "account_numbers": "Gives account or routing numbers",
     "payment_request": "Asks for a payment or wire",
@@ -90,6 +100,8 @@ LABELS = {
     "first_contact": "First email from this address",
     "model_said_bank_change": "The local model read a bank-detail change",
     "carries_held": "Passes on an email held as possible payment fraud",
+    "follows_held": "From the sender of an email held as possible payment fraud, in the same conversation",
+    "held_account": "Gives the bank account of an email held as possible payment fraud",
     "account_changed": "Gives another account to pay than this sender did before",
     "reported": "You reported this sender as fraud",
     "automated_sender": "Automated sender",
@@ -103,16 +115,25 @@ SOFT_BANK = {"bank_change_quoted", "bank_change_attachment", "model_said_bank_ch
 # Without one of these there is nothing to steal, so other oddities stay quiet.
 # Worth a phone call before paying, from anyone and whatever the score: never enough to hold an email.
 CALL_FIRST = {"bank_change_told", "payment_route"}
-CONTEXT = CORE | SOFT_BANK | CALL_FIRST | {"account_numbers", "payment_request", "lookalike_domain", "display_name_spoof", "reported"}
+# And so is one that shows a common scam, though it is about no bank details (pay_scams).
+SCAMS = {"odd_payment", "card_details", "new_portal", "mail_password"}
+CONTEXT = CORE | SOFT_BANK | CALL_FIRST | SCAMS | {"account_numbers", "payment_request", "lookalike_domain", "display_name_spoof", "reported"}
+# What a caution about something else than bank details or gift cards is worth a phone call for.
+ASKS = SCAMS | {"account_numbers", "payment_request", "lookalike_domain"}
 # What a report teaches to weigh more: what sets the email apart. Not that it asks for a payment, gives an account or is due
 # today, as every vendor's ordinary invoice does.
 LEARNABLE = {
     key for key, points in POINTS.items()
-    if points > 0 and key not in {"reported", "carries_held", "account_changed", "account_numbers", "payment_request", "pressure", "first_contact"}
+    if points > 0 and key not in {"reported", "carries_held", "follows_held", "held_account", "account_changed", "account_numbers", "payment_request", "pressure", "first_contact"}
 }
 
 # What a check puts on an email besides the hold itself: all of it goes when the check comes out otherwise.
-CAUTION_FLAGS = {"payment_caution", "bank_change_caution", "gift_card_request", "reported_sender", "carries_held_mail", "quotes_held_mail"}
+CAUTION_FLAGS = {"payment_caution", "bank_change_caution", "call_first", "gift_card_request", "reported_sender", "carries_held_mail", "quotes_held_mail", "follows_held_mail"}
+
+# Said beside every email with a caution, wherever it is offered as work: the lists, Today, the tasks, the digest, the
+# spreadsheets and the chat.
+CHECK_FIRST = "Check before paying"
+HELD_NOTE = "Held as possible payment fraud: verify by phone"  # and beside a held one, in the spreadsheets
 
 HIGH_AT = 50
 CAUTION_AT = 20
@@ -382,9 +403,15 @@ class FraudCheck:
             return ["fraud_risk", "do_not_process", *([why] if why else [])]
         if self.level == "caution":
             # "bank_change_caution" says the caution is about changed bank details, so the summary and tasks say so.
-            bank = {item.key for item in self.signals} & ({"bank_change", "account_changed"} | SOFT_BANK | CALL_FIRST)
+            bank = {item.key for item in self.signals} & ({"bank_change", "account_changed", "held_account"} | SOFT_BANK | CALL_FIRST)
             gifts = any(item.key == "gift_cards" for item in self.signals)
-            return ["payment_caution", *(["bank_change_caution"] if bank else []), *(["gift_card_request"] if gifts else []), *passed_on]
+            # Neither, and still about money, or from a copy of an address you know: a call before anything is paid or
+            # sent. Not a borrowed name alone, on an email that asks for nothing.
+            call = not bank and not gifts and not passed_on and any(item.key in ASKS for item in self.signals)
+            follows = any(item.key == "follows_held" for item in self.signals)
+            passed_on += ["follows_held_mail"] if follows else []
+            return ["payment_caution", *(["bank_change_caution"] if bank else []), *(["gift_card_request"] if gifts else []),
+                    *(["call_first"] if call else []), *passed_on]
         return passed_on
 
     def signal_dicts(self) -> list[dict]:
@@ -834,6 +861,8 @@ def assess(
     gift = _gift_ask(own) or _gift_ask(own_full)
     if gift:
         add("gift_cards", evidence.quote(gift.string, gift))
+    for key, said in pay_scams.found_in(own_full, ours=bool(trusted_domain)):
+        add(key, evidence.quote(own_full, said))
     account = ACCOUNT_RE.search(own)
     if account:
         add("account_numbers", evidence.quote(own, account))
@@ -935,7 +964,7 @@ def assess(
         # Only someone you trust saying it was fake ("it was not them") keeps it quiet: anyone
         # can write "this is not phishing" above a forged thread.
         level = "caution"
-    elif keys & CALL_FIRST:
+    elif keys & (CALL_FIRST | SCAMS):
         level = "caution"
     elif "model_said_bank_change" in keys:
         # The local model read a bank-detail change (reading.overlay_reading raised a caution for it). Its points
@@ -1035,18 +1064,29 @@ def assess_email(store: "Store", ctx: TrustContext, email: "EmailRecord", *, als
     if check.level == "high":
         return check
     check.carried = carried = _carried(store, email)
+    own = carried.own(email.body_text)
+    # Someone you trust saying it was fake passes on nothing to pay.
+    told = bool(check.trust and DISAVOW_RE.search(strip_notices(own_words(normalize_text(own)))))
     if carried.passes_on:
         passed = carried.passes_on[0]
         check.signals.append(Signal("carries_held", POINTS["carries_held"], f"“{passed.subject}” from {passed.sender_name or passed.sender_email}"))
         check.score += POINTS["carries_held"]
-        # Someone you trust saying it was fake passes on nothing to pay.
-        told = check.trust and DISAVOW_RE.search(strip_notices(own_words(normalize_text(carried.own(email.body_text)))))
         if check.level == "none" and check.verdict != "safe" and not told:
             check.level = "caution"
     if check.verdict != "safe":
+        about = ("", "")
+        if not carried.passes_on and (first := _follows_held(store, email)) is not None:
+            about = ("follows_held", f"“{first.subject}” from {first.sender_name or first.sender_email}")
+        elif not carried.passes_on and not told:
+            about = ("held_account", pay_accounts.of_held(store, email, own_words(own), colleague=bool(check.trust) or company.colleague(email, ctx.ours) is not False))
+        if about[1]:
+            check.signals.append(Signal(about[0], POINTS[about[0]], about[1]))
+            check.score += POINTS[about[0]]
+            if check.level == "none":
+                check.level = "caution"
         # Not one the wording gives away: a vendor's invoice that looks as it always did, with another account on it.
         another = pay_accounts.changed(store, email, ours=ctx.ours, leave_out=carried.files,
-                                       own=dropped_file_body(email.id, email.sender_email, own_words(carried.own(email.body_text)), files))
+                                       own=dropped_file_body(email.id, email.sender_email, own_words(own), files))
         if another:
             check.signals.append(Signal("account_changed", POINTS["account_changed"], another))
             check.score += POINTS["account_changed"]
@@ -1087,6 +1127,24 @@ def attachments_locked(email: "EmailRecord") -> bool:
     if "fraud_cleared" in email.flags:
         return False
     return "fraud_risk" in email.flags or email.category == DocumentType.PAYMENT_INSTRUCTION_CHANGE
+
+
+def doubted(email: "EmailRecord") -> bool:
+    """Whether the email has a caution: it isn't held, and is to be checked by phone before anything is paid."""
+    return "payment_caution" in email.flags and not attachments_locked(email)
+
+
+def caution_for_model(email: "EmailRecord") -> str:
+    """What the model is told of an email with a caution, wherever it is given one: to have it checked first, and the
+    addresses, as a name alone looks the same on a copy of someone's mail. "" for any other email."""
+    if not doubted(email):
+        return ""
+    reply_to = (email.reply_to or "").strip()
+    answers = f"; answers go to {reply_to}" if reply_to and domain_of(reply_to) != domain_of(email.sender_email) else ""
+    return (
+        "Warning: check before paying — tell the user to call the sender first, on a number they already have. "
+        f"The address it came from is {email.sender_email or 'not given'}{answers}."
+    )
 
 
 QUOTED_HELD = "(The quoted thread below this is left out: it includes an email held as possible payment fraud.)"
@@ -1149,6 +1207,21 @@ def _in_conversation(store: "Store", email: "EmailRecord", held: list[HeldText])
             mine |= set(store.link_values_of(sorted(members), kind))
         found |= {text.id for text in held if text.keys & mine}
     return found
+
+
+def _follows_held(store: "Store", email: "EmailRecord") -> HeldText | None:
+    """The held email whose sender writes again in the same conversation ("Can you confirm the update is done?"): what
+    they ask now waits for the same phone call. Only of one that came before it."""
+    held = [text for text in held_texts(store) if text.id != email.id and text.before(email.received_at or "")]
+    if not held:
+        return None
+    there = _in_conversation(store, email, held)
+    mine = {(address or "").strip().lower() for address in (email.sender_email, email.reply_to)} - {""}
+    for text in sorted((text for text in held if text.id in there), key=lambda text: text.came, reverse=True):
+        other = None if text.gone else store.get_email(text.id)
+        if mine & {text.sender_email, ((other.reply_to if other else "") or "").strip().lower()}:
+            return text
+    return None
 
 
 _QUOTED_SUBJECT_RE = re.compile(r"^[ \t>*]*subject[ \t]*:[ \t*]*(\S.*)$", re.I | re.M)
@@ -1296,9 +1369,12 @@ def recheck_passed_on(store: "Store", settings: "Settings", email_ids: "Iterable
     if held:
         # A word of each sentence that others are unlikely to use finds the few emails worth comparing.
         words = {max(sentence.said.split(), key=len) for text in held for sentence in text.sentences}
+        accounts = {last4 for row in store.held_mail() if row["id"] in changed for last4 in pay_accounts.named(pay_accounts.held_says(store, row))}
         for row in store.mail_since(min(text.came for text in held)):
             text = row["text"] or ""
             low = text.lower()
+            if accounts and accounts & pay_accounts.named(text).keys():
+                targets.add(row["id"])
             if row["id"] not in targets and any(word in low for word in words):
                 if carried(text.replace("\r\n", "\n"), held, sender_email=row["sender_email"], received_at=row["received_at"], colleague=True):
                     targets.add(row["id"])

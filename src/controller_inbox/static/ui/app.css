@@ -1192,7 +1192,7 @@ a.kpi:hover { border-color: var(--border-strong); text-decoration: none; }
 .card > .rd-h:not(:first-child) { margin-top: 16px; }
 .rd-h + .day-h { margin-top: 0; }
 .plain-list small { color: var(--muted); font-size: calc(12.5px * var(--size)); }
-.plain-list .tag { align-self: flex-start; }
+.plain-list .tag, .plain-list .chip { align-self: flex-start; }
 .plain-list.ranked li { display: block; }
 .plain-list.ranked small { display: block; }
 /* An email in the daily digest, or in Today's box of emails to verify by phone, has the edge it has in the lists: a

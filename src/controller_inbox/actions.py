@@ -97,6 +97,7 @@ def held_words(flags: list[str]) -> HeldWords:
     return BANK_CHANGE_HELD
 
 
+CALL_TITLE = "Call the sender on a number you already have before paying or sending anything"
 GIFT_CALL_TITLE = "Call them before buying gift cards or sending codes"
 # The one task of an email that passes on a held one, when there was something to enter, approve or pay.
 CARRIED_TITLE = "Check the held email by phone before paying anything from this one"
@@ -105,6 +106,13 @@ CARRIED_DETAIL = (
     "email. The tasks to enter or pay come back when you mark the held email Not fraud (or this one, once that email is no longer in your mail)."
 )
 CARRIED_SUMMARY = "Passes on an email held as possible payment fraud. Don't enter or pay anything from it until that is checked by phone."
+# The one task of an email from a held email's sender, in the same conversation.
+FOLLOWS_TITLE = "Check the held email by phone before answering or paying"
+FOLLOWS_DETAIL = (
+    "The same sender's earlier email in this conversation is held as possible payment fraud, so what they ask now waits for the "
+    "same call, to a number you already have. The other tasks come when you mark either email Not fraud."
+)
+FOLLOWS_SUMMARY = "From the sender of an email held as possible payment fraud, in the same conversation. Don't answer or pay until that is checked by phone."
 # What such an email asks for because of the one it passes on, not its sender's own question.
 _FOR_THE_HELD = {
     DocumentType.AP_INVOICE, DocumentType.CREDIT_MEMO, DocumentType.VENDOR_STATEMENT, DocumentType.BANK_STATEMENT,
@@ -215,6 +223,9 @@ def extract_actions(
 
     held = "fraud_risk" in flags or category == DocumentType.PAYMENT_INSTRUCTION_CHANGE
     waits = "carries_held_mail" in flags and not held
+    if "follows_held_mail" in flags and not held:
+        add(FOLLOWS_TITLE, FOLLOWS_DETAIL, as_of.isoformat(), max(importance, Importance.HIGH, key=_RANK.index), "caution_rule")
+        return items
     left_out = "bank_change_caution" in flags  # whether a task of this email's waits for the call
     if held:
         words = held_words(flags)
@@ -235,6 +246,15 @@ def extract_actions(
             GIFT_CALL_TITLE,
             "Asking for gift cards by email is a common fraud, also under a colleague's name. Call them on a number you already "
             "have, not one from this email.",
+            as_of.isoformat(),
+            max(importance, Importance.HIGH, key=_RANK.index),
+            "caution_rule",
+        )
+
+    if "call_first" in flags and not held and not waits:
+        add(
+            CALL_TITLE,
+            "Something about this email doesn't fit: its fraud check says what. Don't use a number from the email itself.",
             as_of.isoformat(),
             max(importance, Importance.HIGH, key=_RANK.index),
             "caution_rule",

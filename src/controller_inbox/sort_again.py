@@ -358,7 +358,7 @@ def read_again(store: Store, settings: Settings, stored: EmailRecord, ctx, *, no
 def _as_the_model_filed_it(stored: EmailRecord, email: EmailRecord) -> bool:
     """Whether what the local model wrote still goes with the email: it is filed as the same kind, and passes on no
     held email that it didn't before."""
-    return email.category == stored.category and all((flag in email.flags) == (flag in stored.flags) for flag in ("carries_held_mail", "quotes_held_mail"))
+    return email.category == stored.category and all((flag in email.flags) == (flag in stored.flags) for flag in ("carries_held_mail", "quotes_held_mail", "follows_held_mail"))
 
 
 def _keep_model_reading(stored: EmailRecord, email: EmailRecord) -> None:

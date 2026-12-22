@@ -206,7 +206,7 @@ def mail_card(email: EmailRecord, tz, today: date, *, done: bool | None = None, 
         "due_label": day_words(email.due_day, today),
         "files": len(email.attachments),
         "open_tasks": sum(1 for action in email.actions if action.status == ActionStatus.OPEN),
-        "caution": "payment_caution" in email.flags,
+        "caution": fraud.doubted(email),
         "model_status": email.model_status,
         "done": done,
         # Put away until a day (later.py): the day it comes back, as it is said.
@@ -1075,6 +1075,7 @@ def register_workspace(
                     "status": action.status.value,
                     "subject": email.titled,
                     "sender": email.sender_name or email.sender_email,
+                    "caution": fraud.doubted(email),
                     **_category(email.category),
                 }
             )

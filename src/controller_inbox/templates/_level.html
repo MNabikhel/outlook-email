@@ -19,3 +19,7 @@
 {% macro edge_class(item) -%}
 {% set name = edge(item) %}{% if name %} class="{{ name }}"{% endif %}
 {%- endmacro %}
+{# "Check before paying", on an email or a task of one that has a payment caution (fraud.doubted). #}
+{% macro check_first(item) -%}
+{% if item.caution and not item.locked %}<span class="tag caution">Check before paying</span>{% endif %}
+{%- endmacro %}

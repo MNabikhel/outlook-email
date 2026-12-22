@@ -19,6 +19,7 @@ from typing import Any
 from controller_inbox import services
 from controller_inbox.clock import clock_time, parse_stamp
 from controller_inbox.config import Settings
+from controller_inbox.fraud import CAUTION_FLAGS
 from controller_inbox.later import working_day
 from controller_inbox.models import ActionStatus
 from controller_inbox.services import Missing
@@ -30,7 +31,7 @@ FILED_SHOWN = 100
 # How many rows of the list classic Today draws until all are asked for (the workspace draws more as one scrolls).
 FOCUS_SHOWN = 100
 # An email with one of these asks for a check before paying: it isn't marked done with the others.
-_CAUTIONS = {"payment_caution", "bank_change_caution", "gift_card_request", "reported_sender", "carries_held_mail", "quotes_held_mail"}
+_CAUTIONS = CAUTION_FLAGS
 
 
 def board(store: Store, settings: Settings, as_of: date, payload: dict[str, Any]) -> dict[str, Any]:

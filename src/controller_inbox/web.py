@@ -137,6 +137,7 @@ templates.env.filters["with_said"] = pay_word.with_said
 templates.env.filters["money"] = lambda value: "" if value is None else f"${value:,.2f}"
 templates.env.filters["files_read"] = files_read_said
 templates.env.tests["held"] = fraud.attachments_locked
+templates.env.tests["doubted"] = fraud.doubted
 templates.env.tests["corrected_by_you"] = learn.corrected_by_you
 templates.env.filters["label_doc"] = lambda value: DOCUMENT_LABELS.get(
     value if isinstance(value, DocumentType) else DocumentType(value), value

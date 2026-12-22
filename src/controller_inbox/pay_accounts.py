@@ -130,6 +130,67 @@ def changed(store: Store, email: EmailRecord, *, ours: Collection[str] = (), lea
     return f"Asks for payment to an account ending {' or '.join(sorted(now))}. The last {count} from this sender gave {usual}."
 
 
+# A long number beside a word about sending money is an account too, though nobody wrote "account" before it ("switch
+# the remit-to to 1212009944"). Not an amount, a date, a phone number, or an invoice's own number.
+_LONG = re.compile(r"(?<![\w.,$€£/#*-])\d{8,17}(?![\w/-]|[.,]\d)")
+_SENDING = re.compile(r"\b(?:pay(?:ment|ing)?|wir(?:e|es|ing)|money|funds|bank(?:ing)?|acct|accounts?|remit(?:tance|-to)?|routing|deposit|ach|switch(?:ed)?)\b", re.IGNORECASE)
+_NOT_AN_ACCOUNT = re.compile(
+    r"\b(?:invoices?|inv|bill|p\.?o\.?|orders?|job|ticket|tracking|check|cheque|ref(?:erence)?|confirmation|case|tel|phone|call|cell|mobile|fax|text|routing|aba)"
+    r"(?:\s+(?:number|no\.?|at|on|me))*\s*[:#.]?\s*$", re.IGNORECASE)
+_ROUTED = re.compile(r"\brouting\s+\*{4}(\d{4})\b", re.IGNORECASE)
+
+
+def named(text: str) -> dict[str, str]:
+    """The accounts a text names, by their last four digits: with the whole number where it was written out without the
+    word that hides it (``extract.redact_financial_secrets``), else ""."""
+    text = text or ""
+    found = {match["last4"]: "" for match in _ENDING.finditer(text) if not _THEIRS.search(text, max(0, match.start() - 60), match.start())}
+    for match in _LONG.finditer(text):
+        start, end = match.span()
+        if _SENDING.search(text, max(0, start - _NEAR), min(len(text), end + 60)) and not _NOT_AN_ACCOUNT.search(text, max(0, start - 40), start):
+            found.setdefault(match.group(0)[-4:], match.group(0))
+    return found
+
+
+def held_says(store: Store, row) -> str:
+    """What a held email (``Store.held_mail``) says itself, with its files, for the accounts it names."""
+    from controller_inbox.classify import own_words
+    from controller_inbox.fraud import ATTACHED_MAIL
+
+    email = None if row["gone"] else store.get_email(row["id"])
+    files = [att.extracted_text or "" for att in email.attachments] if email is not None else []
+    return "\n\n".join([own_words(row["body_text"] or ""), *(text for text in files if not text.startswith(ATTACHED_MAIL))])
+
+
+def of_held(store: Store, email: EmailRecord, own: str, *, colleague: bool) -> str:
+    """Why an account that ``own`` (what the email's sender wrote) names is one of a held email's: "Account ending 7788, as
+    in “Updated bank details” from Harbor Steel, which is held."; "" when none is. The held email came first, and no
+    ordinary mail named the account before it did. Four digits can be the same by chance: from someone who is no colleague
+    and not at the held email's company, the routing number or the whole number has to be the same too."""
+    from controller_inbox.fraud import FREEMAIL, domain_of
+
+    mine = named(own)
+    if not mine:
+        return ""
+    routed = set(_ROUTED.findall(own))
+    domain = domain_of(email.sender_email)
+    for row in sorted(store.held_mail(), key=lambda row: row["received_at"] or "", reverse=True):
+        came = min(row["received_at"] or "", row["created_at"] or "") or row["received_at"] or ""
+        if row["id"] == email.id or came > (email.received_at or came):
+            continue
+        said = held_says(store, row)
+        theirs = named(said)
+        same_place = domain == domain_of(row["sender_email"]) and domain not in FREEMAIL
+        for last4, whole in mine.items():
+            if last4 not in theirs or (whole and theirs[last4] and whole != theirs[last4]):
+                continue
+            if not (colleague or same_place or routed & set(_ROUTED.findall(said)) or (whole and whole == theirs[last4])):
+                continue
+            if not store.account_was_known(last4, came, exclude=email.id):
+                return f"Account ending {last4}, as in “{row['subject']}” from {row['sender_name'] or row['sender_email']}, which is held."
+    return ""
+
+
 def _same_payee(email: EmailRecord, other: EmailRecord) -> bool:
     """Whether both are from the same company. A service sends many companies' invoices from one address (QuickBooks,
     Bill.com): there the Reply-To, or the name shown, says whose it is."""
