@@ -696,9 +696,51 @@ def still_owed(text: str) -> bool:
     return bool(_OWED.search(_ZERO_DUE.sub(" ", text or "")))
 
 
+# A stamp on a line of its own under the total: "*** PAID IN FULL ***", "Paid by VISA ending 4411", "Paid by check #1042".
+# The whole line, so "to be paid in full by ...", "PAID IN FULL?" and a blank "Paid by: ____" are not one.
+_STAMP = when_used(
+    r"[\s*=|<>~-]{0,20}paid(?:\s+in\s+full)?(?P<how>\s+(?:by|with|via)\s+(?:visa|master\s?card|amex|american\s+express|discover|(?:(?:credit|debit)\s+)?card|check|cheque|ach|eft|wire(?:\s+transfer)?|cash))?"
+    r"(?:\s+ending(?:\s+in)?)?(?:\s*(?:\#|no\.|[*x]{2,})?\s*\d{3,8}(?![\d/.,]))?(?P<sum>\s*[:-]?\s*\$\s?\d[\d,]*\.\d\d|\s+\d[\d,]*\.\d\d)?"
+    r"(?:\s*[,-]?\s*(?:on\s+)?(?:\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{1,2}(?:,?\s+\d{4})?))?"
+    r"(?:\s*[,.!-]*\s*thank\s+you)?[\s*=|<>~.!-]{0,20}", re.IGNORECASE)
+_TOTAL_PRINTED = when_used(r"\b(?P<name>total|amount\s+due|balance(?:\s+due)?)\b[^\n]*?(?P<sum>\d[\d,]*\.\d\d)[ \t|]*$", re.IGNORECASE)
+_PART_OF_IT = when_used(r"\b(?:deposit|down[\s-]?payment|retainer|previous|prior|partial\w*|last\s+(?:invoice|month))\b", re.IGNORECASE)
+
+
+def stamped_paid(text: str) -> bool:
+    """Whether a bill is stamped as paid under its total: "PAID IN FULL", or "Paid by" a card, check or bank payment. Not
+    when a balance other than the whole is printed, or the line above is about a deposit or an earlier bill."""
+    totals: list[float] = []
+    due: list[float] = []
+    stamp = None
+    before = ""
+    for line in (text or "")[:60_000].split("\n"):
+        line = line.strip()
+        if not line or len(line) > 200:
+            continue
+        if total := _TOTAL_PRINTED.search(line):
+            figure = float(total.group("sum").replace(",", ""))
+            totals.append(figure)
+            if total.group("name").lower() != "total":
+                due.append(figure)
+        elif totals and stamp is None and "paid" in line.lower():
+            found = _STAMP.fullmatch(line)
+            if found and (found.group("how") or "in full" in " ".join(line.lower().split())) and not _PART_OF_IT.search(before) and not before.endswith(":"):
+                stamp = found
+        before = line
+    if stamp is None:
+        return False
+    whole = max(totals)
+    if stamp.group("sum") and float(re.sub(r"[^\d.]", "", stamp.group("sum").lstrip(" :-"))) != whole:
+        return False
+    return not any(figure < whole for figure in due)  # a balance of 0.00 is read elsewhere: "It says nothing is due"
+
+
 def paid_already(head: str, text: str) -> bool:
     """Whether a message or a file is a receipt: a card was charged, or the payment went through, and nothing says an
     amount is still due. ``head`` is its subject or title, where "receipt" says what it is."""
+    if stamped_paid(text):
+        return True
     text = f"{head}\n{text}"
     if _NOT_A_BILL.search(text) and not re.search(r"\bstatement\b", text, re.IGNORECASE):
         return True

@@ -1681,6 +1681,45 @@ def _before_statement(text: str) -> str:
     return own if re.search(r"(?i)\binvoice\b", own) and (OWED_RE.search(own) or _TOTAL_RE.search(own)) else text
 
 
+# A part of the total said to be paid already, on a line of its own: "Less deposit (2,500.00)", "Amount paid 2,500.00",
+# "Less: deposit paid -2,500.00". Not "Deposit required", nor "Less deposit due now".
+_TAKEN_OFF = when_used(
+    r"(?im)^[ \t]*(?P<less>less\b[ \t:]*)?(?P<what>deposits?|down[ \t-]?payment|retainer|amount[ \t]+paid|paid[ \t]+to[ \t]+date|payments?)"
+    r"(?P<paid>[ \t]+(?:paid|received))?(?:[ \t]+(?:on[ \t]+)?\d{1,2}/\d{1,2}/\d{2,4})?[ \t:|]*"
+    r"(?P<minus>[-(\u2212][ \t]?)?[$€£]?[ \t]?(?P<minus2>-)?(?P<sum>\d[\d,]*\.\d\d)[ \t]?\)?[ \t|]*$"
+)
+_STRUCK_BALANCE = when_used(r"(?i)\b(?:balance|amount[ \t]+(?:now[ \t]+)?due|pay[ \t]+this[ \t]+amount)\b[^\n]*?\d\.\d\d")
+_WHOLE_TOTAL = when_used(r"(?im)(?:^|\|)[ \t]*(?:(?:invoice|grand)[ \t]+)?total\b[^\n]*?(?<![\d,.])(\d[\d,]*\.\d\d)[ \t|]*$")
+
+
+def paid_off(text: str, as_of: date) -> bool:
+    """Whether what was taken off under a bill's "Total" comes to all of it, so nothing is left to pay."""
+    if _TAKEN_OFF.search(text) is None:
+        return False
+    total = _owed(text, [], as_of)[0]
+    return total is not None and _less_paid(text, total) is None
+
+
+def _less_paid(text: str, total: float | None) -> float | None:
+    """What is left of a "Total" with money taken off under it and no balance line: the total less what was paid. None
+    when more was paid than the total, or all of it: there is no sum to ask for."""
+    if total is None or _STRUCK_BALANCE.search(text):
+        return total
+    at = next((m.end() for m in _WHOLE_TOTAL.finditer(text) if parse_amount(m.group(1)) == total), None)
+    if at is None:
+        return total
+    paid = Decimal(0)
+    for line in _TAKEN_OFF.finditer(text, at):
+        what = line.group("what").lower()
+        taken = line.group("less") or line.group("paid") or line.group("minus") or line.group("minus2")
+        if taken or "paid" in what:
+            paid += Decimal(line.group("sum").replace(",", ""))
+    if not paid:
+        return total
+    left = Decimal(str(total)) - paid
+    return float(left) if left > 0 else None
+
+
 def _owed(text: str, figures: list[tuple[int, float]], as_of: date) -> tuple[float | None, list[float]]:
     """What the text says is to be paid, and the figures it names as something else. ``figures`` is every amount read,
     with where it starts.
@@ -2000,6 +2039,9 @@ def extract_fields(text: str, *, as_of: date, extra_vendor: str | None = None) -
     if total is not None and total not in amounts[:8]:
         amounts = [total, *[amount for amount in amounts if amount != total]]
     payable, not_owed = _owed(text, placed, as_of)
+    whole_total, payable = payable, _less_paid(text, payable)
+    if payable is not None and payable != whole_total:
+        marked.append((payable, next((mark for amount, mark in marked if amount == whole_total), "")))
     if not invoices and payable is not None:
         invoices = _notice_number(text)
     if payable is not None and payable not in amounts[:8]:

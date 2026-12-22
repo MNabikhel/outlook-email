@@ -32,10 +32,10 @@ from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
 
-from controller_inbox import company, discounts, fraud, invoices, links, memo, pay_sentences, pay_word, payapp, plain_bills, vendors
+from controller_inbox import company, discounts, fraud, invoices, links, mail_words, memo, pay_sentences, pay_word, payapp, plain_bills, vendors
 from controller_inbox.classify import own_words
 from controller_inbox.config import Settings
-from controller_inbox.extract import on_show
+from controller_inbox.extract import on_show, paid_off
 from controller_inbox.later import day_label
 from controller_inbox.models import ActionItem, ActionStatus, DocumentType, EmailRecord
 from controller_inbox.money import fmt_money, symbol_for
@@ -337,7 +337,7 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
         day = None
     fields = invoice.fields
     app = invoice.pay_app
-    settled = invoice.amount is not None and invoice.amount <= 0 if app else _nothing_due(invoice.text)
+    settled = invoice.amount is not None and invoice.amount <= 0 if app else _nothing_due(invoice.text) or mail_words.stamped_paid(invoice.text) or paid_off(invoice.text, today)
     locked = fraud.attachments_locked(email)
     sender = email.sender_name or email.sender_email or "(unknown sender)"
     vendor, via, source, vendor_key = (sender, "", "", "") if locked else _vendor(email, invoice, ours, sent)
