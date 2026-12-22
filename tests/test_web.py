@@ -837,6 +837,18 @@ def test_a_form_refused_with_nowhere_to_go_back_to_is_a_page_too(client):
     assert refused.status_code == 400 and "Unknown time zone" in refused.text and 'id="rail-nav"' in refused.text
 
 
+def test_a_held_email_says_to_call_first_and_names_the_button(client, loaded):
+    """No page asks for a "mark it safe" that no button is called: the call comes first, then Not fraud."""
+    held = {"category": "payment_instruction_change", "reason": "It asks for new details."}  # one with a file
+    client.post("/inbox/demo-inv-10482/correct", data=held)
+    for where in ("/inbox/demo-bec-wire", "/inbox/demo-inv-10482", "/inbox/demo-inv-10482/preview", "/inbox/demo-inv-10482/file/1"):
+        said = client.get(where).text
+        assert "safe in the fraud check" not in said and "until you mark" not in said and "mark the email safe" not in said, where
+    assert "until you have checked by phone and pressed Not fraud" in client.get("/inbox/demo-inv-10482/preview").text
+    for words in (fraud.LOCKED_FILES, fraud.LOCKED_ORIGINAL, fraud.LOCKED_COPY, fraud.LOCKED_COPY_ORIGINAL, fraud.LOCKED_COPY_GONE):
+        assert "mark it safe" not in words and "by phone" in words and "Not fraud" in words
+
+
 def test_an_old_notice_isnt_carried_to_the_next_action(client, loaded):
     """The page a form goes back to: its own address, without the notice of the action before."""
     task = loaded.list_actions(status="open")[0][0].id

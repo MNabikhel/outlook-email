@@ -86,8 +86,8 @@ def test_the_box_names_the_other_email_and_what_differs(store, settings, client,
     assert client.get(f"/api/mail/{again}").json()["copy"] == box
     page = client.get(f"/inbox/{again}").text
     assert f'href="/inbox/{first}">Coastal Print AR' in page and "$450.00 more on this one." in page
-    assert "Same bill: this one holds" in page and "Same bill: the other one holds" in page and "Different bills" in page
-    assert "Same bill: this one holds" in client.get(f"/inbox/{again}/preview").text
+    assert "Same bill: keep this one, close the other" in page and "Same bill: keep the other, close this one" in page and "Different bills" in page
+    assert "Same bill: keep this one, close the other" in client.get(f"/inbox/{again}/preview").text
 
 
 def test_closing_the_copy_says_nothing_of_the_bill(store, settings, client):
@@ -143,7 +143,7 @@ def test_same_bill_with_another_amount_asks_which_one_holds(store, settings, cli
     first, again = read(store, settings, "a"), read(store, settings, "b", amount="1,650.00", hours=5)
     assert same_bill.view(store, settings, store.get_email(again), TODAY)["which"] is True
     refused = client.post(f"/api/mail/{again}/copy", json={"answer": "same"})
-    assert refused.status_code == 400 and "which one holds" in refused.text and not store.is_done(again)
+    assert refused.status_code == 400 and "which one to keep" in refused.text and not store.is_done(again)
     assert "The other one is closed" in client.post(f"/api/mail/{again}/copy", json={"answer": "this"}).json()["message"]
     assert store.is_done(first) and not store.is_done(again) and flagged(store, again) == (False, [])
     found, rows = _bills(store, settings)
@@ -151,6 +151,12 @@ def test_same_bill_with_another_amount_asks_which_one_holds(store, settings, cli
     # Not done after all: both are there, and each says so.
     client.post(f"/api/mail/{first}/done", json={"done": False})
     assert all("different amount" in bill["note"] for bill in _bills(store, settings)[1].values())
+
+
+def test_with_several_the_button_says_the_others_are_closed(store, settings, client):
+    read(store, settings, "a"), read(store, settings, "b", amount="1,300.00", hours=2)
+    again = read(store, settings, "c", amount="1,650.00", hours=5)
+    assert "Same bill: keep this one, close the others" in client.get(f"/inbox/{again}").text
 
 
 def test_the_other_one_holds(store, settings, client):

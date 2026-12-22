@@ -114,7 +114,7 @@ function alertBox(d) {
         "div",
         null,
         h("b", null, "Possible payment fraud. Verify by phone before anything else."),
-        h("p", null, "Use a number you already have. Don't pay, and don't reply with account details.", d.files ? " Its files stay locked until you mark it safe in the fraud check below." : ""),
+        h("p", null, "Use a number you already have. Don't pay, and don't reply with account details.", d.files ? " Its files stay locked until you have checked by phone and pressed Not fraud in the fraud check below." : ""),
         kept(d.id, "reply") ? h("p", null, "The reply you were writing is put away. It comes back when you mark the email Not fraud.") : null,
         h("a", { href: "#rd-fraud", class: "rd-alert-link" }, "See the fraud check")
       )
@@ -175,8 +175,8 @@ function copyBox(d, ctx) {
                 ? null
                 : btn("Same bill: close this copy", { class: "btn-sm btn-primary", onclick: (event) => say("same", event.currentTarget) }),
             // With another amount, which of the two is to be paid is for the user to say.
-            c.which ? btn("Same bill: this one holds", { class: "btn-sm btn-primary", onclick: (event) => say("this", event.currentTarget) }) : null,
-            c.which && c.bills <= 1 ? btn("Same bill: the other one holds", { class: "btn-sm", onclick: (event) => say("other", event.currentTarget) }) : null,
+            c.which ? btn(`Same bill: keep this one, close the ${c.others.length + c.more > 1 ? "others" : "other"}`, { class: "btn-sm btn-primary", onclick: (event) => say("this", event.currentTarget) }) : null,
+            c.which && c.bills <= 1 ? btn("Same bill: keep the other, close this one", { class: "btn-sm", onclick: (event) => say("other", event.currentTarget) }) : null,
             btn("Different bills", { class: "btn-sm", onclick: (event) => say("different", event.currentTarget) })
           )
     )
@@ -452,7 +452,7 @@ function attachments(d, ctx) {
         SEARCH_STATE[file.search] ? h("span", { class: "chip faint" }, SEARCH_STATE[file.search]) : null
       ),
       locked
-        ? h("p", { class: "file-locked" }, d.locked ? "Locked: possible payment fraud. Not shown, downloaded or read by Ask CloseDesk until you mark the email safe." : "Locked: from an email held as possible payment fraud. Not shown, downloaded or read by Ask CloseDesk until you mark that email safe (or this one Not fraud, once that email is no longer in your mail).")
+        ? h("p", { class: "file-locked" }, d.locked ? "Locked: possible payment fraud. Not shown, downloaded or read by Ask CloseDesk until you have checked by phone and pressed Not fraud." : "Locked: from an email held as possible payment fraud. Not shown, downloaded or read by Ask CloseDesk until you have checked by phone and pressed Not fraud on that email (or on this one, once that email is no longer in your mail).")
         : file.clip
           ? h("p", { class: "file-clip" }, file.clip)
           : h("p", { class: "file-clip muted" }, PICTURED.test(file.kind) ? "No readable text (a scan or a picture)." : "No readable text."),

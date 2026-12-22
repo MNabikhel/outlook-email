@@ -71,7 +71,7 @@
     {{ say(files_said) }}
     {% if files %}
     {% if locked %}
-    <p class="warn-box">Files locked: this email may be payment fraud. Their text isn't shown, they don't download and Ask CloseDesk won't open them. Verify by phone, then mark it safe in the fraud check.</p>
+    <p class="warn-box">Files locked: this email may be payment fraud. Their text isn't shown, they don't download and Ask CloseDesk won't open them. Verify by phone, then press Not fraud in the fraud check.</p>
     {% endif %}
     <div class="file-grid">
       {% for card in files %}
@@ -88,7 +88,7 @@
           {% if att.extracted_fields.primary_amount %}<span class="tag">{{ att.extracted_fields.primary_amount_text }}</span>{% endif %}
         </p>
         {% if card.locked %}
-        <p class="muted small">{{ 'Text not shown while the email is held.' if locked else 'From an email held as possible payment fraud: not shown, downloaded or read by Ask CloseDesk until you mark that email safe (or this one Not fraud, once that email is no longer in your mail).' }}</p>
+        <p class="muted small">{{ 'Text not shown while the email is held.' if locked else 'From an email held as possible payment fraud: not shown, downloaded or read by Ask CloseDesk until you have checked by phone and pressed Not fraud on that email (or on this one, once that email is no longer in your mail).' }}</p>
         {% else %}
         <pre class="clip">{{ (att.extracted_text | opening(320)) if card.chars else card.no_text }}</pre>
         {% if card.left_out %}<p class="small">{{ card.left_out }}</p>{% endif %}

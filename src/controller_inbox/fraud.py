@@ -1119,23 +1119,23 @@ def assess_email(store: "Store", ctx: TrustContext, email: "EmailRecord", *, als
 # What a page says when it won't open, show or download a held email's files (or its original, which has them).
 LOCKED_FILES = (
     "This email is flagged as possible payment fraud, so its files don't open. "
-    "Verify it by phone, then mark it safe in its fraud check."
+    "Verify it by phone, then press Not fraud in its fraud check."
 )
 LOCKED_ORIGINAL = (
     "This email is flagged as possible payment fraud, so it doesn't open in your mail app or download: there its "
-    "links and files would work. Verify it by phone, then mark it safe in its fraud check."
+    "links and files would work. Verify it by phone, then press Not fraud in its fraud check."
 )
 # The same for a held email's file, or the whole of it, that another email passes on (``held_files``).
 LOCKED_COPY = (
     "This file is from an email held as possible payment fraud, so it doesn't open here either. "
-    "Verify that email by phone, then mark it safe in its fraud check."
+    "Verify that email by phone, then press Not fraud in its fraud check."
 )
 LOCKED_COPY_ORIGINAL = (
     "This email has files from an email held as possible payment fraud, so it doesn't open in your mail app or "
-    "download. Verify that email by phone, then mark it safe in its fraud check."
+    "download. Verify that email by phone, then press Not fraud in its fraud check."
 )
 # And when that email was deleted in Outlook since: there is nothing left to mark but this one.
-_GONE = "Verify that email by phone, then mark it safe in its fraud check."
+_GONE = "Verify that email by phone, then press Not fraud in its fraud check."
 _GONE_NOW = "That email is no longer in your mail: verify by phone, then mark this one Not fraud in its fraud check."
 LOCKED_COPY_GONE = LOCKED_COPY.replace(_GONE, _GONE_NOW)
 LOCKED_COPY_ORIGINAL_GONE = LOCKED_COPY_ORIGINAL.replace(_GONE, _GONE_NOW)
