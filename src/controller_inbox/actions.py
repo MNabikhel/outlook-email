@@ -50,6 +50,9 @@ _A_PAPER_BACK = when_used(_A_PAPER_OF_OURS.pattern + r"|\bsigned\s+(?:copy|origi
 # What says no more than that something waits for you.
 _FOR_YOUR = when_used(r"\bfor\s+your\s+(?:approval|review)\b|\baction\s+required\b", re.IGNORECASE)
 
+# "Also the petty cash tin is nearly empty, can you top it up by Thursday?": "also" says it is something else.
+_ALSO_CAN_YOU = when_used(r"^\W*(?:also|and\s+also|oh,?\s+and|separately|one\s+more\s+thing)\b[^?\n]{0,160}\b(?:can|could)\s+you\b[^?\n]*\?", re.IGNORECASE)
+
 # A sentence about moving the money, which on an email with changed bank details waits for the phone call.
 PAYING_RE = when_used(r"\b(?:wire|pay(?:ment|ing)?|process|remit\w*|transfer|ach|account|bank(?:ing)?)\b", re.IGNORECASE)
 
@@ -366,7 +369,9 @@ def extract_actions(
         for bill in bills or [None]:
             number, figure, day, note, key = (bill.number, bill.amount_text, bill.due, bill.due_note, bill.key) if bill else (invoice, fields.primary_amount_text, due, "", "")
             app = payapp.label(bill.pay_app) if bill else ""
-            if app:
+            if bill and bill.part:
+                title = f"Code and enter the {bill.part} from {_billed_by(who, body, readers)}: {mail_words.without_lead(subject) or subject}"
+            elif app:
                 title = f"Code and enter {app}{f', invoice {number}' if number else ''}{f', {bill.file_name}' if len(bills) > 1 else ''}"
             elif mail_words.wants_money_back(own):
                 title = f"Pay back {who}: {mail_words.without_lead(subject)}"
@@ -465,6 +470,13 @@ def extract_actions(
         # "Can you move the temp power to electrical?" is a task when it isn't all there is: alone, it is to be answered.
         if category == DocumentType.AP_INVOICE and not told and items:
             asked += [part for part in _sentences(own) if _A_PAPER_BACK.search(part) and (mail_words.wants_work(part) or mail_words.asks_for_something(part)) and part not in asked]
+            # "Also the petty cash tin is nearly empty, can you top it up by Thursday?": work of its own with a day of its own,
+            # which is not the bill's.
+            asked += [
+                part for part in _sentences(own)
+                if part not in asked and (mail_words.wants_work(part) or _ALSO_CAN_YOU.search(part)) and day_asked(part)
+                and not (mail_words.only_about_the_bill(part) or PAYING_RE.search(part))
+            ]
         work = [part for part in _sentences(own) if mail_words.wants_work(part)] if open_kind and not told else []
         if len({piece for part in [*asked, *work] for piece in mail_words.asks_apart(part)}) > 1:
             asked = list(dict.fromkeys([*asked, *work]))

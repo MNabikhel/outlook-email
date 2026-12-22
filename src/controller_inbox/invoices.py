@@ -24,7 +24,7 @@ from datetime import date, timedelta
 from functools import lru_cache
 from itertools import islice
 
-from controller_inbox import bill_lines, memo, plain_bills, who_owes
+from controller_inbox import bill_lines, memo, part_payments, plain_bills, who_owes
 from controller_inbox.clock import day_words
 from controller_inbox.extract import _ANY_DATE, _MONTH, _one_row_tables, due_days_listed, extract_fields, in_english, on_show, parse_due_date, reads_day_first
 from controller_inbox.models import AttachmentRecord, DocumentType, EmailRecord, ExtractedFields
@@ -61,6 +61,8 @@ class Invoice:
     credits: tuple[tuple[str, str, str], ...] = ()
     # The account it is for, when one notice lists several. No number of a bill: it comes again next month.
     account: str = ""
+    # Which part of a bill payable in parts it is ("deposit", "balance"): part_payments.py.
+    part: str = ""
 
     @property
     def pay_app(self) -> dict:
@@ -503,6 +505,12 @@ def _of(files: Files, fields: ExtractedFields, body: str, received: date) -> lis
                 for number, amount, day in apart
             ]
         number = fields.primary_invoice or ""
+        # A bill in words alone, payable in parts: each part has its own sum and day. Never one that came with a file.
+        if not files and not fields.taught and not fields.several and (parts := part_payments.read(own_words(body), received)):
+            return [
+                Invoice(f"{WHOLE_EMAIL}#part{n}", None, replace(fields, payable=amount, amounts=[amount], due_dates=[day] if day else []), text, number, amount, day, part=name)
+                for n, (name, amount, day) in enumerate(parts, 1)
+            ]
         if fields.several and not files:
             from controller_inbox import asked_sums
 
