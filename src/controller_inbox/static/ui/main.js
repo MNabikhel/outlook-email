@@ -98,6 +98,20 @@ const currentKey = () => (S.list ? S.list.spec.key : null);
 const mailUrl = (id, key = currentKey()) => `/app/mail/${enc(id)}${key ? `?in=${enc(key)}` : ""}`;
 const fileUrl = (id, n, tab, key = currentKey()) => `/app/mail/${enc(id)}/file/${n}?${new URLSearchParams({ ...(key ? { in: key } : {}), tab })}`;
 
+/** The page of the classic view that shows what is open here; Today for what only the workspace has (the calendar). */
+function classicUrl() {
+  const { view, emailId, file, traceId, list, date } = S.route || {};
+  const [key, value = ""] = (list || "").split(":");
+  if (emailId || traceId) return `/inbox/${enc(emailId || traceId)}${file ? `/files/${file}` : ""}`;
+  if (view === "digest") return date ? "/digests" : "/digest";
+  if (key === "search") return `/inbox?q=${enc(list.slice(7))}`;
+  if (view === "folder") return `/folder/${enc(value)}${list.endsWith(":done") ? "?done=1" : ""}`;
+  if (view === "tasks") return `/actions?status=${enc(value)}`;
+  if (view === "coding") return `/coding?status=${enc(value)}`;
+  if (view === "all") return "/inbox";
+  return ["later", "fraud", "bills", "settings"].includes(view) ? `/${view}` : "/";
+}
+
 function navigate(url, { replace: swap = false } = {}) {
   const here = location.pathname + location.search;
   // A section of Settings ("/app/settings#set-about"), with Settings open: shown there, and what is typed there stays.
@@ -178,7 +192,7 @@ function updateRail(active) {
     $("#rail-foot"),
     h("a", { class: `rail-chip model ${meta.model.active ? "on" : "off"}`, href: "/app/settings", dataset: { nav: "" }, title: meta.model.describe }, h("span", { class: "dot" }), h("span", { class: "rail-label" }, `Local model ${meta.model.label}`)),
     meta.finance ? h("div", { class: "rail-chip close", title: `Month-end ${meta.close_label || meta.close_date}` }, h("b", null, String(meta.days_to_close)), h("span", { class: "rail-label" }, `day${meta.days_to_close === 1 ? "" : "s"} to month-end`)) : null,
-    h("a", { class: "rail-item rail-classic", href: "/", title: "The classic CloseDesk pages" }, icon("classic", 17), h("span", { class: "rail-label" }, "Classic view")),
+    h("a", { class: "rail-item rail-classic", href: classicUrl(), title: "This page in the classic CloseDesk pages" }, icon("classic", 17), h("span", { class: "rail-label" }, "Classic view")),
     meta.closedesk ? h("span", { class: "rail-version rail-label", title: meta.closedesk.label }, meta.closedesk.label) : null
   );
 }
@@ -1285,6 +1299,7 @@ async function rebuildDigest(button) {
 const STARTED = { index: "Indexing for search", outlook: "Copying mail from Outlook", sort: "Sorting your mail again" };
 
 const settings = createSettings({
+  classicUrl,
   appearance: () => ({
     theme: theme(),
     railCollapsed: root.dataset.rail === "collapsed",
@@ -2451,7 +2466,7 @@ const overlays = createOverlays({
     { label: root.dataset.colors === "color-blind" ? "Turn off colors for color blindness" : "Turn on colors for color blindness", icon: "eye", keywords: "color colour blind red orange green", run: toggleColors },
     { label: root.dataset.rail === "collapsed" ? "Show the side bar labels" : "Collapse the side bar", icon: "sidebar", keywords: "rail sidebar", keys: "[", run: toggleRail },
     { label: "Keyboard shortcuts", icon: "help", keywords: "keys help", keys: "?", run: () => overlays.help() },
-    { label: "Classic view", icon: "classic", keywords: "old dashboard", run: () => (location.href = "/") },
+    { label: "Classic view", icon: "classic", keywords: "old dashboard", run: () => (location.href = classicUrl()) },
   ],
 });
 

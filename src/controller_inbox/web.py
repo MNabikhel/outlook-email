@@ -478,6 +478,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             "notice": NOTICES.get(request.query_params.get("notice", ""), ""),
             # Which notice it is: a page can say it in the section the change goes back to (notices_in_place).
             "notice_key": request.query_params.get("notice", ""),
+            "workspace_url": _in_workspace(request),
             "done_said": _done_said(request.query_params),
             # Whether marking this email done takes a bill off Bills to pay.
             "brings_bill": lambda email_id: bool(services.bills_to_pay(store, settings, email_id, date.fromisoformat(base["today"]))),
@@ -1988,6 +1989,20 @@ def _done_said(params) -> str:
     along = f", with its {'open task' if tasks == 1 else f'{tasks} open tasks'}" if tasks else ""
     off = " Its bill is off Bills to pay too." if bills == "1" else f" Its {int(bills)} bills are off Bills to pay too." if bills.isdigit() and int(bills) else ""
     return f"Marked done{along}.{off} It is in All mail, where Undo done puts it back."
+
+
+def _in_workspace(request: Request) -> str:
+    """The workspace's page of what this classic page shows; its Today for what only the classic view has."""
+    path, asked = request.url.path.rstrip("/"), request.query_params
+    if found := re.fullmatch(r"/inbox/([^/]+)(?:/files/(\d+))?", path):
+        return f"/app/mail/{found[1]}" + (f"/file/{found[2]}" if found[2] else "")
+    if path == "/inbox":
+        return "/app/all" + (f"?{urlencode({'q': asked['q']})}" if asked.get("q") else "")
+    if path.removeprefix("/folder/") in FOLDER_LABELS:
+        return f"/app{path}" + ("?done=1" if asked.get("done") == "1" else "")
+    if path in ("/actions", "/coding"):
+        return {"/actions": "/app/tasks", "/coding": "/app/coding"}[path] + (f"?{urlencode({'status': asked['status']})}" if asked.get("status") else "")
+    return f"/app{path}" if path in ("/later", "/fraud", "/bills", "/digest", "/settings") else "/app"
 
 
 def _with_notice(next_path: str, fallback: str, notice: str, anchor: str = "", *, said: str = "notice") -> str:

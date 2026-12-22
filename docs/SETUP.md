@@ -194,7 +194,7 @@ Every day's digest is kept under **Past digests**, so you can look back at what 
 
 ## Getting around
 
-CloseDesk has two views of the same mail: the classic pages it opens on, and the **workspace**, which works like a mail app. **Open the new workspace →** at the bottom of the side bar switches to it, and **Classic view** in the same place comes back. The calendar, related mail and connecting Outlook are in the workspace.
+CloseDesk has two views of the same mail: the classic pages it opens on, and the **workspace**, which works like a mail app. **Open the new workspace →** at the bottom of the side bar switches to it, and **Classic view** in the same place comes back. The email or page you are on opens in the other view, or Today when only one has it. The calendar, related mail and connecting Outlook are in the workspace.
 
 - **Open an email:** click it anywhere (the focus list, a folder, search results), and it opens in a panel on the right. **Esc** closes it.
 - **Open in Outlook:** opens the original `.msg` or `.eml` with your mail app. The sample, and mail read through the Microsoft 365 sign-in, downloads as an `.eml` copy instead.

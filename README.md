@@ -73,7 +73,7 @@ The digest covers mail since the start of the previous working day (Friday, on a
 
 ## The workspace (/app)
 
-A second view of the same mailbox that works like a mail app: nothing reloads as you move around. Open it at `http://127.0.0.1:8765/app` (use your dashboard's address and port), or click **Open the new workspace →** in the classic side bar. **Classic view** at the bottom of the workspace's side bar goes back. Both views read and change the same data.
+A second view of the same mailbox that works like a mail app: nothing reloads as you move around. Open it at `http://127.0.0.1:8765/app` (use your dashboard's address and port), or click **Open the new workspace →** in the classic side bar. **Classic view** at the bottom of the workspace's side bar goes back. Each opens the same email or page in the other view, or Today when only one view has it. Both views read and change the same data.
 
 - **Side bar:** Today (the ranked focus list), Tasks, Later, the calendar, the Important / Informational / Reference folders and All mail with their counts, Fraud check, AP coding, Bills to pay, the daily digest and Settings.
 - **List and reading pane:** pick an email to read it beside the list: why it was flagged, what was read from it (amounts, vendor, dates), its tasks (tick them off), its attachments, the fraud check and category correction. An email held as possible payment fraud never shows its files, and doesn't open in your mail app.
