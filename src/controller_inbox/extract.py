@@ -1431,7 +1431,7 @@ def _total_read(row: list[tuple[str, str]]) -> list[str]:
     """The total a row of a table ends in, when it is the only figure after its label: "Invoice Total: 4,862.13"."""
     for n, (_name, label) in enumerate(row):
         label = label.rstrip(" :")
-        label = _LABEL_DAY.sub("", label)
+        label = _LABEL_DAY.sub("", label) if len(label) <= 80 else label  # a long one is no label
         code = re.search(r"(?:\s+in)?\s*\(?\b(" + _CODE + r")\)?$", label, re.IGNORECASE)
         label = label[: code.start()] if code else label
         if len(label) > 40 or not _TOTAL_CELL.fullmatch(label):
