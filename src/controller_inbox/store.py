@@ -3159,8 +3159,9 @@ class Store:
 
     def undo_later(self, email_id: str) -> bool:
         """Put an email back as it was before it was last put away or brought back: done, with the same tasks closed,
-        put away until another day, or neither, saying again that it came back when it did. Again, the time before that. False, and nothing done,
-        when it has been marked done, put away or brought back in another way since."""
+        put away until another day, or neither, saying again that it came back when it did. Called again, as it was before
+        the time before that. False, and nothing done, when it has been marked done, put away or brought back in another
+        way since."""
         with self.transaction() as conn:
             row = conn.execute("SELECT later_was FROM emails WHERE id = ?", (email_id,)).fetchone()
             was = _loads(row["later_was"], None) if row else None

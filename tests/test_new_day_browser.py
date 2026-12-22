@@ -179,6 +179,54 @@ def test_a_classic_list_left_open_shows_what_changed_meanwhile(desk, page):
     assert page.evaluate("window.same"), "in use a moment ago: it doesn't move under the pointer"
 
 
+def test_a_classic_list_opened_in_a_tab_behind_shows_what_changed_before_it_was_looked_at(desk, page):
+    """What had changed since was asked first when the tab was shown, so a change before that never showed."""
+    page.add_init_script("let behind = true; Object.defineProperty(document, 'hidden', { get: () => behind, set: (value) => (behind = value) })")
+    page.goto(f"{desk.url}/")
+    services.mark_done(desk.store, "accrual", True)
+    with page.expect_navigation():
+        page.evaluate("document.hidden = false")
+        awake(page)
+    assert "accrual support" not in page.inner_text(".focus-list")
+
+
+def test_a_classic_list_come_back_to_twice_in_a_moment_shows_the_second_change_too(desk, page):
+    """Asked at most every five seconds, a quick look at the other tab and back left it as it was for a minute or more."""
+    page.goto(f"{desk.url}/actions")
+    page.wait_for_timeout(300)
+    awake(page)
+    page.wait_for_timeout(300)
+    services.mark_done(desk.store, "accrual", True)
+    with page.expect_navigation():
+        awake(page)
+    assert "accrual support" not in page.inner_text(".main")
+
+
+def test_a_classic_list_is_not_loaded_again_under_a_form_on_its_way_or_words_picked_out(desk, page):
+    """Loaded again then, the answer to a slow Done was lost with its Undo, and words about to be copied were let go."""
+    page.goto(f"{desk.url}/")
+    page.wait_for_timeout(300)
+    page.evaluate("window.same = true; getSelection().selectAllChildren(document.querySelector('.focus-list'))")
+    services.mark_done(desk.store, "accrual", True)
+    awake(page)
+    page.wait_for_timeout(600)
+    assert page.evaluate("window.same")
+    page.evaluate("getSelection().removeAllRanges()")
+    waiting, asked = [], []
+    page.route("**/later*", lambda route: waiting.append(route))
+    page.on("request", lambda request: request.is_navigation_request() and asked.append(request.method))
+    page.evaluate("""() => {
+        const form = Object.assign(document.createElement("form"), { method: "post" });
+        form.setAttribute("action", "/inbox/lease/later");
+        document.body.append(form);
+        setTimeout(() => form.requestSubmit());
+        setTimeout(() => document.dispatchEvent(new Event("visibilitychange")), 300);
+    }""")
+    page.wait_for_timeout(1200)
+    assert waiting and asked == ["POST"]
+    waiting[0].abort()
+
+
 def test_a_meetings_panel_says_its_last_day_and_that_outlook_does_not_have_it(office, desk, page):
     from controller_inbox import outlook_sync
 
