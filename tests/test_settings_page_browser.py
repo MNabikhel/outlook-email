@@ -225,7 +225,9 @@ def test_connecting_outlook_says_that_mail_is_copied_not_indexed(settings, store
         assert "Copying mail from Outlook" in page.evaluate("window.said[0]")
 
 
-def test_signing_in_to_microsoft_365_shows_the_code_and_then_that_it_is_done(settings, store, page, monkeypatch):
+@pytest.fixture
+def typed(settings, store, monkeypatch):
+    """Microsoft waits for the code to be typed there, until this is set."""
     typed = threading.Event()
 
     class Microsoft:
@@ -245,6 +247,11 @@ def test_signing_in_to_microsoft_365_shows_the_code_and_then_that_it_is_done(set
     settings.azure_client_id = "configured"
     store.set_state("graph_last_note", graph.SIGN_IN)
     monkeypatch.setattr(graph.msal, "PublicClientApplication", Microsoft)
+    yield typed
+    typed.set()
+
+
+def test_signing_in_to_microsoft_365_shows_the_code_and_then_that_it_is_done(settings, store, page, typed):
     with serving(web.create_app(settings, store)) as base:
         page.goto(f"{base}/app/settings#set-outlook")
         page.click("#set-graph-sign-in")
@@ -252,3 +259,16 @@ def test_signing_in_to_microsoft_365_shows_the_code_and_then_that_it_is_done(set
         typed.set()
         page.get_by_text("signed in to Microsoft 365 as maya@taz.com").wait_for()
         assert page.locator(".sign-in-code").count() == 0 and page.get_by_text("Type the code").count() == 0
+
+
+def test_the_classic_page_says_it_is_done_without_losing_what_is_typed(settings, store, page, typed):
+    with serving(web.create_app(settings, store)) as base:
+        page.goto(f"{base}/settings")
+        page.get_by_role("button", name="Sign in to Microsoft 365").click()
+        page.locator(".sign-in-code", has_text="ABCD1234").wait_for()
+        other = page.locator(".top-search input")
+        other.fill("half a wo")
+        typed.set()
+        page.get_by_text("signed in to Microsoft 365 as maya@taz.com").wait_for()
+        assert other.input_value() == "half a wo" and page.locator(".sign-in-code").count() == 0
+        assert page.get_by_text("needs you to sign in again").count() == 0

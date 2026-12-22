@@ -836,6 +836,29 @@ def test_a_press_that_has_to_wait_for_the_database_says_it_is_still_at_it(desk, 
     assert "still working" not in page.inner_text("body")
 
 
+def test_a_press_with_nothing_seen_before_it_leaves_the_page_too(desk, page):
+    """CloseDesk closed while the pointer already rested on a button, or while words were being typed: no focus and no
+    movement of the pointer comes before the press."""
+    page.goto(desk.url)
+    done = page.locator("form[action*='/complete'] button").first
+    done.hover()
+    page.wait_for_timeout(3300)
+    page.route("**/*", lambda route: route.abort("connectionrefused"))
+    page.mouse.down()
+    page.mouse.up()
+    page.wait_for_function("(said) => document.querySelector('#toast')?.textContent === said", arg=CLOSED)
+    assert page.url == f"{desk.url}/" and done.is_visible()
+    page.unroute("**/*")
+    page.goto(desk.url)
+    page.locator(".top-search input").press_sequentially("invo")
+    page.wait_for_timeout(3300)
+    page.route("**/*", lambda route: route.abort("connectionrefused"))
+    page.keyboard.type("ice")
+    page.keyboard.press("Enter")
+    page.wait_for_function("(said) => document.querySelector('#toast')?.textContent === said", arg=CLOSED)
+    assert page.input_value(".top-search input") == "invoice"
+
+
 def test_the_run_on_today_says_so_when_closedesk_has_closed(desk, page):
     with running(desk.job) as over:
         page.goto(desk.url)

@@ -403,17 +403,17 @@
   });
   window.addEventListener("pageshow", () => sent.clear()); // Back to this page: its buttons work again
   /* CloseDesk may have been closed while this page stayed open: the browser would put its own error page in this one's
-     place, with what was typed here. So it is asked whether it still answers when the page is come back to and when the
-     pointer or the keys reach a button or a link, before the press. While it doesn't, the page stays and says why; a
-     button pressed then is sent once it answers again. A press that waits longer than usual is told it is still at it. */
+     place, with what was typed here. So it is asked whether it still answers when the page is come back to, when the
+     pointer or the keys reach a button or a link, and at the press itself when it hasn't said so in the last seconds: the
+     press goes on once it has answered. While it doesn't, the page stays and says why. A press that waits longer than
+     usual is told it is still at it. */
   const SLOW = 3000;
-  const server = { gone: false, at: 0, since: 0, asked: null };
+  const server = { gone: false, at: 0, asked: null };
   const settled = new WeakSet(); // the forms let through after the wait
 
   function askAnswering(now = false) {
     if (server.asked) return server.asked;
     if (!now && !server.gone && Date.now() - server.at < 3000) return Promise.resolve(true);
-    server.since = Date.now();
     server.asked = fetch("/static/icon.svg?answering", { method: "HEAD", cache: "no-store" })
       .then(() => false, () => true)
       .then((gone) => {
@@ -422,8 +422,11 @@
       });
     return server.asked;
   }
-  // Refused at once on a Mac; Windows tries for about two seconds first.
-  const mayBeGone = () => server.gone || (server.asked && Date.now() - server.since > 60);
+  // Whether a press has to wait for the answer. Refused at once on a Mac; Windows tries for about two seconds first.
+  function mayBeGone() {
+    askAnswering();
+    return server.gone || server.asked;
+  }
   const leads = (target) => target instanceof Element && target.closest("form[action], a[href]");
   document.addEventListener("pointerover", (event) => leads(event.target) && askAnswering());
   document.addEventListener("focusin", (event) => leads(event.target) && askAnswering());
@@ -439,13 +442,14 @@
       event.preventDefault();
       event.stopImmediatePropagation();
       const button = event.submitter;
-      if (!(await askAnswering(true))) return toast(NOT_ANSWERING, 12000);
+      if (!(await askAnswering(true))) return sayGone();
       settled.add(form);
       form.requestSubmit(button);
       settled.delete(form);
     },
     true
   );
+  const sayGone = () => toast(NOT_ANSWERING, 12000);
   function toHere(event) {
     if (event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return null;
     const link = event.target instanceof Element ? event.target.closest("a[href]") : null;
@@ -457,7 +461,7 @@
     if (!link || !mayBeGone()) return;
     event.preventDefault();
     if (await askAnswering(true)) location.assign(link.href);
-    else toast(NOT_ANSWERING, 12000);
+    else sayGone();
   });
 
   let slow = 0;
@@ -470,13 +474,18 @@
 
   document.addEventListener("submit", keepPlace);
 
-  // Settings: signing in to Microsoft 365. The page is loaded again once the code was typed there, or ran out.
+  // Settings: signing in to Microsoft 365. Once the code was typed there, or ran out, its part of the page is put anew:
+  // a question or a choice under way elsewhere on the page stays.
   if ($("[data-signing-in]")) {
     const watch = setInterval(async () => {
       const response = await fetch("/api/settings/graph-sign-in", { headers: JSON_HEADERS, cache: "no-store" }).catch(() => null);
-      if (!response || !response.ok || (await response.json()).state === "waiting") return;
+      const now = response && response.ok ? await response.json().catch(() => null) : null;
+      if (!now || now.state === "waiting") return;
+      const html = await fetch("/settings", { cache: "no-store" }).then((page) => (page.ok ? page.text() : ""), () => "");
+      const part = new DOMParser().parseFromString(html, "text/html").querySelector("#graph-sign-in");
+      if (!part) return;
       clearInterval(watch);
-      location.reload();
+      $("#graph-sign-in").replaceWith(part);
     }, 3000);
   }
 
