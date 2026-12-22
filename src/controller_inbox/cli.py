@@ -479,14 +479,13 @@ def _still_gone() -> bool:
 
 
 def _open_database(*, look: bool = False) -> tuple[Settings, Store]:
-    """The settings and the database. ``look``: the whole of it is looked over first when the last copy found it damaged
-    (backups.py): SQLite opens a database damaged in part, and says so only once that part is read. One that is empty or
+    """The settings and the database. ``look``: the whole of it is looked over first (``backups.look_at_start``): SQLite opens a database damaged in part, and says so only once that part is read. One that is empty or
     not there is begun here, but not while a copy holds mail (``backups.Gone``)."""
     from controller_inbox import backups
 
     settings = load_settings()
     if look:
-        backups.look_if_noted(settings)
+        backups.look_at_start(settings)
     backups.opens(settings)
     return settings, Store(settings.db_path)
 

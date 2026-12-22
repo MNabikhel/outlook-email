@@ -1610,7 +1610,7 @@ def _database_damaged(settings) -> bool:
     from controller_inbox import backups
 
     try:
-        backups.look_if_noted(settings)
+        backups.look_at_start(settings)
         backups.opens(settings)
     except (sqlite3.Error, OSError) as exc:
         if not backups.is_damage(exc):

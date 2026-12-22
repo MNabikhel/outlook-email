@@ -14,7 +14,7 @@ from controller_inbox.store import Store
 from controller_inbox.web import create_app
 from helpers import PAGE
 from test_backups import damage, desk, person, window  # noqa: F401 (fixtures)
-from test_database_gone_or_damaged import drop, empty, missing, opened  # noqa: F401 (fixtures)
+from test_database_gone_or_damaged import damage_mail, drop, empty, missing, noted, opened  # noqa: F401 (fixtures)
 
 
 @pytest.fixture
@@ -112,3 +112,21 @@ def test_a_locked_database_is_not_called_damaged(desk, hollow, monkeypatch):  # 
     finally:
         holder.close()
     assert "damaged" not in check.text and not check.start_over and check.copy is None
+
+
+def test_damage_a_start_would_not_read_is_found_and_asked_about(desk, mail, store, monkeypatch, opened):  # noqa: F811
+    backups.daily(store, desk)
+    damage_mail(desk)
+    assert not noted(desk)
+    asked = person(monkeypatch, "y")
+    assert cli.main(["run"]) == 0 and len(asked) == 1 and "Put the copy back" in asked[0]
+    assert opened[0].counts()["emails"] > 0 and len(aside(desk)) == 1
+
+
+def test_a_large_database_is_looked_over_only_when_damage_was_noted(desk, mail, store, monkeypatch):  # noqa: F811
+    damage_mail(desk)
+    monkeypatch.setattr(backups, "LOOK_AT_START", 10)
+    backups.look_at_start(desk)
+    backups._leave_note(desk)
+    with pytest.raises(sqlite3.DatabaseError):
+        backups.look_at_start(desk)

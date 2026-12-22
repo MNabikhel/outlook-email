@@ -43,6 +43,8 @@ FOLDER = "backups"
 KEEP = 7
 # Room left on the disk after a copy: one that would fill it isn't made (CloseDesk itself needs to write too).
 SPARE = 200 * 1024 * 1024
+# Up to this size the whole database is looked over at every start (about a second, read from a slow disk).
+LOOK_AT_START = 100 * 1024 * 1024
 # A copy that failed isn't tried again at every sync of the day.
 TRY_AGAIN_AFTER = 60 * 60
 
@@ -168,9 +170,11 @@ def look(settings: Settings) -> None:
     (folder(settings) / _NOTE).unlink(missing_ok=True)
 
 
-def look_if_noted(settings: Settings) -> None:
-    """At a start: ``look`` only when the last copy found the database damaged. Raises what is wrong with it."""
-    if (folder(settings) / _NOTE).is_file():
+def look_at_start(settings: Settings) -> None:
+    """At a start: ``look``, unless the database is so large that it would hold the start up; then only when damage was
+    noted before. Raises what is wrong with it."""
+    path = settings.db_path
+    if (folder(settings) / _NOTE).is_file() or (path.is_file() and path.stat().st_size <= LOOK_AT_START):
         look(settings)
 
 
