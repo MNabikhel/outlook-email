@@ -647,7 +647,9 @@ class Store:
     def __init__(self, path: Path):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._begun = False
         self._init()
+        self._begun = True
 
     def _init(self) -> None:
         with self.connect() as conn:
@@ -663,6 +665,8 @@ class Store:
     def _opened(self) -> sqlite3.Connection:
         # Another process (the scheduled run, the dashboard) may be writing; wait for it instead of failing.
         # A page is made in worker threads, one after the other, that hand the connection on (``kept_open``).
+        if self._begun:
+            self._still_there()
         conn = sqlite3.connect(self.path, timeout=BUSY_TIMEOUT_SECONDS, check_same_thread=False)
         conn.row_factory = sqlite3.Row
         # SQLite's lower() and LIKE only fold A-Z; search compares fold(column) with a folded pattern instead.
@@ -672,6 +676,20 @@ class Store:
         conn.execute(f"PRAGMA busy_timeout = {int(BUSY_TIMEOUT_SECONDS * 1000)}")
         conn.execute("PRAGMA foreign_keys = ON")
         return conn
+
+    def _still_there(self) -> None:
+        """A database emptied or removed while CloseDesk runs is said to be so. SQLite would make an empty one in its
+        place, or remove the changes kept beside it."""
+        try:
+            if self.path.stat().st_size:
+                return
+        except FileNotFoundError:
+            pass
+        except OSError:
+            return  # out of reach just now: SQLite says so itself
+        from controller_inbox import backups
+
+        raise backups.Gone(f"{self.path.name} is empty or isn't there")
 
     @contextmanager
     def connect(self) -> Iterator[sqlite3.Connection]:

@@ -29,6 +29,7 @@ class Check:
     todo: str = ""
     copy: Path | None = None  # a damaged database: the copy that can be put back (backups.py)
     gone: bool = False  # it isn't damaged but empty or not there
+    start_over: bool = False  # it can't be opened and no copy is in order: a new one can be begun, asked first
 
 
 def listening(host: str, port: int) -> bool:
@@ -200,6 +201,7 @@ def _database(settings) -> Check:
     from controller_inbox import backups
     from controller_inbox.store import Store
 
+    store = None
     try:
         backups.opens(settings)  # first: Store would begin a new database where there is none
         store = Store(settings.db_path)
@@ -226,12 +228,16 @@ def _database(settings) -> Check:
                 gone=True,
             )
         if copy is None:
-            return Check(
-                PROBLEM,
-                f"Database: {settings.db_path} is damaged ({exc}), and there is no copy of it in {backups.folder(settings)}",
-                "Put back a copy of the data folder from a backup of your own (a zip from Settings → Backups, say), or move "
-                "the database file aside to start with an empty board.",
-            )
+            gone = isinstance(exc, backups.Gone)
+            none = f"there is no copy of it in {backups.folder(settings)}" + (" that is in order" if backups.copies(settings) else "")
+            what = f"there is no mail in CloseDesk ({settings.db_path}: {exc})" if gone else f"{settings.db_path} is damaged ({exc})"
+            todo = "Put back a backup of your own if you have one (a zip from Settings → Backups, say)."
+            if store is None:  # it can't be opened: the launcher offers to begin again
+                todo += (
+                    f" Or close CloseDesk and double-click {backups.launcher()} in its folder: it asks whether to start with an "
+                    "empty board. The files that are there now are kept."
+                )
+            return Check(PROBLEM, f"Database: {what}, and {none}", todo, gone=gone, start_over=store is None)
         return Check(
             PROBLEM,
             f"Database: {settings.db_path} is damaged ({exc})",
@@ -417,7 +423,7 @@ def main(*, ask: bool = True) -> int:
         except (ValueError, OSError):
             pass
     print(report(found))
-    lost = next((check for check in found if check.copy), None)
+    lost = next((check for check in found if check.copy or check.start_over), None)
     if ask and lost and _someone_there() and _put_back(lost.copy, gone=lost.gone):
         found = checks()
         print()
@@ -433,7 +439,7 @@ def _someone_there() -> bool:
         return False
 
 
-def _put_back(copy: Path, *, gone: bool = False) -> bool:
+def _put_back(copy: Path | None, *, gone: bool = False) -> bool:
     from controller_inbox import backups
 
     settings, _read = _settings()
@@ -441,6 +447,8 @@ def _put_back(copy: Path, *, gone: bool = False) -> bool:
         return False
     host, port = settings.host, settings.port
     if listening(host, port) and (closedesk_on(host, port) == "mine" or next_port(host, port)[1]):
-        print("\nCloseDesk is open: close it first, then open it again here to put the copy back.")
+        print("\nCloseDesk is open: close it first, then open it again here.")
         return False
+    if copy is None:
+        return backups.ask_start_over(settings, gone=gone)
     return backups.ask(settings, copy, gone=gone)

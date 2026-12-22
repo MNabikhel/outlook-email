@@ -1622,7 +1622,7 @@ def _database_damaged(settings) -> bool:
             tell((GONE if gone else DAMAGED).format(day=backups.said_day(copy)))
             open_launcher()
             return True
-        if isinstance(exc, backups.Damaged):
+        if isinstance(exc, backups.Damaged) and not isinstance(exc, backups.Gone):
             return False  # damaged in part, and nothing to put back: it opens as it is
         tell(_cant_start(exc))
         return True
