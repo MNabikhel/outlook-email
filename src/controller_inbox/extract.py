@@ -1664,7 +1664,7 @@ def _next_part(text: str, printed: set[float], as_of: date) -> tuple[str, float]
 
 # A total on a line of its own, and whether it is printed as a credit ("Total due 757.00 CR").
 _TOTAL_LINE = when_used(
-    r"(?im)(?:^|\|)[ \t]*(?:(?:invoice|grand)[ \t]+total|total(?:[ \t]+(?:amount[ \t]+)?due)?|balance(?:[ \t]+due)?|amount[ \t]+due)\b[ \t:|]*[$€£]?[ \t]?[\d,]+\.\d\d([ \t]?CR\b)?"
+    r"(?im)(?:^|\|)[ \t]*(?:(?:invoice|grand)[ \t]+total|total(?:[ \t]+(?:amount[ \t]+)?due)?|balance(?:[ \t]+due)?|amount[ \t]+due)\b[ \t:|]*[$€£]?[ \t]?[\d,]+\.\d\d([ \t]?CR\b(?!\.?[ \t]{0,3}cards?\b))?"
 )
 
 

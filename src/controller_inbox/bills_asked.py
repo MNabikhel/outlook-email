@@ -465,6 +465,9 @@ def in_full(store: Store, settings: Settings, question: str, today: date) -> str
 
 def asks_what_is_owed(question: str) -> bool:
     """Whether a question asks what is owed in all, and names nobody, no day and no amount."""
+    from controller_inbox.assistant import _IN_A_CURRENCY
+
+    question = _IN_A_CURRENCY.sub(" ", question)  # the answer gives each currency on its own
     return _owed_and_no_more(question) if _IN_ALL.search(question) and not _WHO_IS_OWED.search(question) and not _PAID.search(question) else False
 
 
@@ -908,6 +911,9 @@ def none_of_theirs(store: Store, settings: Settings, question: str, today: date)
     first = {word: row["vendor"] for row in rows if not row["vendor"].startswith("Vendor not read") for word in _spaced_words(row["vendor"])}
     near = next((first[close[0]] for term in terms if len(term) > 3 and (close := difflib.get_close_matches(term, first, n=1, cutoff=0.8))), "")
     said = f"Bills to pay has no bill from “{' '.join(_as_typed(term, question) for term in terms)}” that isn't marked done."
+    # A held one is not "no bill": it is there, and not to pay.
+    if of_vendor(bills.board(store, settings, today)["held"], terms):
+        said += " What came from them is held as possible payment fraud: verify by phone before paying anything."
     return said + (f" It has one from {near}: ask *how much do we owe {near}?* for theirs." if near else "")
 
 
