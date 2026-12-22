@@ -2367,7 +2367,9 @@
       const response = await fetch("/api/day", { headers: { "X-CloseDesk": "1" }, cache: "no-store" });
       if (!response.ok) return;
       const now = await response.json();
+      // A note already up says the day it is now, and goes when that is the page's own day again (a clock set back).
       if (now.today === writtenOn) {
+        $("#new-day")?.remove();
         const changed = mailThen && now.mail !== mailThen;
         const quiet = shown || Date.now() - touched > 60000;
         // A form on its way, words picked out to copy, an Undo still on the screen, or a run whose end loads the page
@@ -2376,12 +2378,17 @@
         return;
       }
       if (!inUse()) return location.reload();
-      if ($("#new-day")) return;
+      const words = `It is ${now.today_long} now, and this page is from an earlier day. `;
+      if ($("#new-day")) {
+        const first = $("#new-day").firstChild;
+        if (first.textContent !== words) first.textContent = words;
+        return;
+      }
       const said = document.createElement("p");
       said.className = "notice";
       said.id = "new-day";
       said.setAttribute("role", "status");
-      said.innerHTML = `It is ${escapeHtml(now.today_long)} now, and this page is from an earlier day. <a href="">Show it as it is today</a>`;
+      said.innerHTML = `${escapeHtml(words)}<a href="">Show it as it is today</a>`;
       $("a", said).addEventListener("click", (event) => {
         event.preventDefault();
         // Month-end with no month in its address moves on after the 20th: not from under a note that was typed.

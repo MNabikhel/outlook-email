@@ -268,3 +268,22 @@ def test_a_redraw_does_not_take_the_keys_from_elsewhere(desk, page):
     awake(page)
     page.locator("#reader .rd :text('Overdue')").first.wait_for()
     assert page.evaluate("document.activeElement === document.body")
+
+
+def test_the_note_on_a_classic_page_kept_open_names_the_day_it_is_now(desk, page):
+    """Said on Wednesday, it went on saying Wednesday however many days passed with words still in the box."""
+    page.goto(f"{desk.url}/")
+    page.fill(".top-search input", "lease sched")
+    desk.day = WEDNESDAY
+    awake(page)
+    page.wait_for_selector("#new-day")
+    desk.day = WEDNESDAY + timedelta(days=5)
+    page.wait_for_timeout(5100)  # asked at most every five seconds
+    awake(page)
+    page.locator("#new-day:has-text('September 28')").wait_for(timeout=5000)
+    assert "September 23" not in page.inner_text("#new-day") and page.locator("#new-day").count() == 1
+    desk.day = TUESDAY  # the clock was wrong, and is set back to the page's own day
+    page.wait_for_timeout(5100)
+    awake(page)
+    page.locator("#new-day").wait_for(state="detached", timeout=5000)
+    assert page.input_value(".top-search input") == "lease sched"
