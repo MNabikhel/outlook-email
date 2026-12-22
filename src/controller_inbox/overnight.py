@@ -21,6 +21,7 @@ from controller_inbox.config import Settings
 from controller_inbox.digest import build_digest, write_digest_files
 from controller_inbox.file_summaries import summarize_files
 from controller_inbox.folder_mail import ingest_folder, list_rereads, reread_attachments
+from controller_inbox.pipeline import finish_filing
 from controller_inbox.local_llm import LocalReader, check_model, llm_active, stoppable
 from controller_inbox.models import Changed
 from controller_inbox.profile import is_finance
@@ -451,6 +452,7 @@ def _run_overnight(
     # Which files are to be read again for a new reader version: listed first, so the mail read below (with this version)
     # isn't read twice, and read again after it, so new mail doesn't wait for them.
     list_rereads(store, settings)
+    finish_filing(store, settings, now=now)  # CloseDesk closed just after storing an email leaves this to do
     # Mail stored before emails were linked is filed under its keys: a few seconds here, so the dashboard isn't kept
     # waiting, and the rest in the background (cli._link_stored_mail) or the next run. A failure here stops nothing.
     try:

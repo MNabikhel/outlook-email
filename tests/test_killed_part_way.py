@@ -1,0 +1,101 @@
+"""CloseDesk killed, not closed, part way through its work: what is found when it is opened again."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import time
+from email.message import EmailMessage
+
+import pytest
+from test_held_passed_on import CP_FILE, _cascade, _known, _put
+
+from controller_inbox import cost_codes, folder_mail
+from controller_inbox.pipeline import finish_filing
+from controller_inbox.store import Store
+
+
+class Killed(BaseException):
+    """Nothing catches it, as nothing runs after a kill."""
+
+
+def _killed(*args, **kwargs):
+    raise Killed
+
+
+def test_mail_that_passes_on_a_held_one_is_checked_after_a_kill(store, settings, monkeypatch):
+    _known(store, settings)
+    _put(store, settings, "j1", subject="Cascade invoice", sender="jamie@taz.com", name="Jamie Ortiz", body="Pat, here it is.",
+         files=[("CP-20931 corrected.txt", CP_FILE)], minutes=30)
+    assert "invoice" in {task.source for task in store.get_email("j1").actions}
+    with monkeypatch.context() as patch:
+        patch.setattr(cost_codes, "refresh", _killed)  # just after the held email is stored
+        with pytest.raises(Killed):
+            _cascade(store, settings)
+    finish_filing(Store(settings.db_path), settings)
+    email = store.get_email("j1")
+    assert "carries_held_mail" in email.flags and "invoice" not in {task.source for task in email.actions}
+
+
+def _drop(settings, *, beside: bool = False):
+    settings.ensure_data_dir()
+    message = EmailMessage()
+    message["Subject"], message["From"], message["To"] = "Q4 accruals", "Dana <dana@taz.com>", "pat@taz.com"
+    message["Date"], message["Message-ID"] = "Mon, 21 Dec 2026 10:00:00 -0500", "<q4@x>"
+    message.set_content("Pat, can you send me the Q4 accrual schedule by Thursday?")
+    paths = [settings.inbox_incoming / "accruals.eml"]
+    paths[0].write_bytes(bytes(message))
+    if beside:
+        paths.append(settings.inbox_incoming / "accruals.txt")
+        paths[1].write_text("Accrual schedule notes: utilities $400.00")
+    old = time.time() - 3600
+    for path in paths:
+        os.utime(path, (old, old))
+
+
+@pytest.mark.parametrize("moves_done", [0, 1])
+def test_a_file_beside_a_message_is_never_read_on_its_own_after_a_kill(store, settings, monkeypatch, moves_done):
+    _drop(settings, beside=True)
+    move, done = shutil.move, []
+
+    def killed_between(source, target):
+        if len(done) == moves_done:
+            raise Killed
+        done.append(move(source, target))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(folder_mail.shutil, "move", killed_between)
+        with pytest.raises(Killed):
+            folder_mail.ingest_folder(store, settings)
+    folder_mail.ingest_folder(store, settings)
+
+    assert store.real_mail_count() == 1
+    (email,) = [store.get_email(one) for one, *_ in _ids(store)]
+    assert [att.filename for att in email.attachments] == ["accruals.txt"]
+    assert not list(settings.inbox_incoming.glob("accruals*"))
+    assert sorted(path.name for path in settings.inbox_processed.rglob("accruals*") if path.is_file()) == ["accruals.eml", "accruals.txt"]
+    assert os.path.isfile(email.source_path)
+
+
+@pytest.mark.parametrize("moved", [False, True])
+def test_the_original_is_still_found_after_a_kill_around_its_move(store, settings, monkeypatch, moved):
+    _drop(settings)
+    move = shutil.move
+
+    def killed(source, target):
+        if moved:
+            move(source, target)
+        raise Killed
+
+    with monkeypatch.context() as patch:
+        patch.setattr(folder_mail.shutil, "move", killed)
+        with pytest.raises(Killed):
+            folder_mail.ingest_folder(store, settings)
+    folder_mail.ingest_folder(store, settings)
+    (email,) = [store.get_email(one) for one, *_ in _ids(store)]
+    assert os.path.isfile(email.source_path)
+
+
+def _ids(store):
+    with store.connect() as conn:
+        return conn.execute("SELECT id FROM emails").fetchall()

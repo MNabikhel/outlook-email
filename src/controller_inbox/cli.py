@@ -23,7 +23,7 @@ from controller_inbox.config import Settings, load_settings
 from controller_inbox.digest import build_digest, write_digest_files
 from controller_inbox.fraud import CHECK_FIRST, HELD_NOTE, _cell, attachments_locked, doubted
 from controller_inbox.models import DOCUMENT_LABELS, IMPORTANCE_LABELS
-from controller_inbox.pipeline import ingest_demo, ingest_mailbox
+from controller_inbox.pipeline import finish_filing, ingest_demo, ingest_mailbox
 from controller_inbox.profile import is_finance
 from controller_inbox.services import board_day
 from controller_inbox.store import Store
@@ -1081,6 +1081,10 @@ def _link_stored_mail(settings: Settings, store: Store, job=None) -> None:
     while job is not None and (now := job.snapshot())["state"] == "running" and now["stage"] not in _PAST_STORED_MAIL:
         time.sleep(LINK_LOOK)
 
+    try:
+        finish_filing(store, settings)  # CloseDesk was closed just after storing an email
+    except Exception:
+        log.warning("Couldn't finish filing mail yet", exc_info=True)
     try:
         links.catch_up(store, settings)
     except Exception:  # the next run catches up instead
