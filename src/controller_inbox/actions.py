@@ -522,7 +522,7 @@ def extract_actions(
             items[first] = replace(items[first], priority=max(items[first].priority, general.priority, key=_RANK.index))
         if due and due < read_from.isoformat() and category in _LOOSELY_DATED:
             due = None  # "it was due the 21st": no day to answer by
-        due = due or asked_day
+        due = due or (asked_day if category != DocumentType.MEETING else None)  # a meeting's day is when it is, not when to answer
         if asked_day:
             items = [replace(item, due_date=asked_day) if item.due_date is None and item.source in ("invoice", "w9", "tax", "audit", "expense", "renewal") else item for item in items]
     body_tasks = any(item.source in ("body", "w9") for item in items)
