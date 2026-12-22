@@ -1174,13 +1174,15 @@ def test_the_calendar_fits_a_phone_and_the_desktop_keeps_its_week(browser, serve
     assert wide.locator(".cal-month .cal-subj:visible").count() > 5, "the desktop month shows titles"
 
 
-def test_a_phone_shows_todays_warnings_and_meetings_above_the_list(browser, serve, loaded):
+def test_a_phone_shows_todays_held_mail_as_rows_and_meetings_below_the_list(browser, serve, loaded):
     base = serve()
     page = _page(browser, width=390, height=844)
     page.goto(f"{base}/app")
     page.wait_for_selector(".items")
-    brief = page.wait_for_selector(".list-brief")
-    assert brief.is_visible() and "Do not process — verify by phone" in brief.text_content() and "Today's meetings" in brief.text_content()
+    foot = page.wait_for_selector(".list-foot")
+    assert foot.is_visible() and "Today's meetings" in foot.text_content()
+    assert page.locator(".items .item.is-locked").first.is_visible(), "the warning is a row of the list"
+    assert "Do not process — verify by phone" not in " ".join(page.locator(".list-brief").all_text_contents()), "not said twice"
     wide = _page(browser, width=1280)
     wide.goto(f"{base}/app")
     wide.wait_for_selector(".items")
