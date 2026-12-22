@@ -172,6 +172,13 @@ def period(question: str, today: date) -> tuple[list[date], str] | None:
         return span(monday + timedelta(days=5), monday + timedelta(days=6), "this weekend")
     if re.search(r"\bweek after next\b", lower):
         return span(monday + timedelta(days=14), monday + timedelta(days=20), "the week after next")
+    if weekly := re.search(rf"\b(first|last) week (?:of|in) {MONTH}", lower):
+        number = MONTH_NAMES.index(weekly.group(2)[:3]) + 1
+        year = today.year + (1 if number < today.month and not past else 0)
+        if number > today.month and re.search(r"\b(?:did|was|were|had)\b", lower):
+            year -= 1
+        first = date(year, number, 1) if weekly.group(1) == "first" else month_end(date(year, number, 1)) - timedelta(days=6)
+        return span(first, first + timedelta(days=6), f"in the {weekly.group(1)} week of {MONTHS_ALL[number - 1].capitalize()}")
     if re.search(r"\blast week\b", lower):
         return span(monday - timedelta(days=7), monday - timedelta(days=1), "last week")
     if re.search(r"\bnext week\b", lower):
@@ -186,6 +193,8 @@ def period(question: str, today: date) -> tuple[list[date], str] | None:
     if month := re.search(rf"\b(?:in|during|for|through|throughout)\s+{MONTH}", lower):
         number = MONTH_NAMES.index(month.group(1)[:3]) + 1
         year = today.year + (1 if number < today.month and not past else 0)
+        if number > today.month and re.search(r"\b(?:did|was|were|had)\b", lower):  # "what did I have in September?", in January
+            year -= 1
         first = date(year, number, 1)
         return span(first, month_end(first), f"in {MONTHS_ALL[number - 1].capitalize()}")
     if (named := next((i for i, name in enumerate(DAY_NAMES) if re.search(rf"\b{name}s?\b", lower)), None)) is not None:
@@ -241,6 +250,7 @@ _A_PERIOD = (
     rf"(?:the\s+)?(?:very\s+)?end\s+of\s+(?:(?:the|this|next)\s+)?(?:{_UNIT}\b|{_A_MONTH}(?:\s+20\d\d\b)?|(?:day|business)\b)|"
     r"(?:month|quarter|year|week)[\s-]+end\b|(?:eod|cob|eow|eom|eoq|eoy|close\s+of\s+business)\b|"
     rf"(?:the\s+)?(?:next|coming|following)\s+{_COUNTED}|{_COUNTED}(?:\s+from\s+(?:now|today))?|"
+    rf"(?:the\s+)?(?:first|last)\s+week\s+(?:of|in)\s+{_A_MONTH}(?:\s+20\d\d\b)?|"
     rf"the\s+week\s+of\s+{_A_DATE}|"
     rf"the\s+week\s+after(?:\s+(?:next|that)\b|\s+{_A_DATE}|(?=\s*(?:$|[?.!,;]|(?:and|or|from|for)\b)))|"
     rf"(?:this|the\s+next|next|the\s+coming|this\s+coming|the\s+current|current|the|last)\s+{_UNIT}\b|"
@@ -383,6 +393,8 @@ def due(question: str, today: date) -> Due | None:
             first, last, said, up_to, prep = found
             if (up_to or first == today or first == date.min) and (starts := _not_until(text, match, piece, today)):
                 first, last, said, up_to = starts, date.max, f"from {_day(starts)} on", False
+            if first > today and _WAS_DUE.search(text) and not re.search(r"\b(?:next|20\d\d)\b", piece, re.I):
+                first, last, said = _a_year_back(first, last, said)
             parts.append((first, last, said, up_to))
     words = f"due {' or '.join(part[2] for part in parts)}" if parts else ""
     spans = [part[:2] for part in parts]
@@ -397,7 +409,23 @@ def due(question: str, today: date) -> Due | None:
         begins = late.start("late") if late is not None else match.start("anchor")
         if _NOT_THEN.search(text[max(0, begins - 30): begins]) and not _IS_ONE.match(text) and (late is not None or not re.search(rf"\b(?:{_UP_TO}|after|since)\b", match.group("when"), re.I)):
             return Due(tuple(spans), f"not {words}", other=True)
-    return Due(tuple(spans), words, up_to=late is None and any(up_to or first == today < last for first, last, _said, up_to in parts)) if spans else None
+    return Due(tuple(spans), words, up_to=late is None and any(up_to or first == today and (first < last or said.startswith("this ")) for first, last, said, up_to in parts)) if spans else None
+
+
+# "What was due in September?", asked in January: the September gone by. "Did they send the invoice due in March?"
+# may well mean the March to come.
+_WAS_DUE = when_used(r"\b(?:was|were)\b(?:\s+\w+){0,3}?\s+(?:over)?due\b", re.I)
+
+
+def _a_year_back(first: date, last: date, said: str) -> tuple[date, date, str]:
+    """A month or a quarter still to come, as the one a year before; anything else as it is."""
+    if found := re.fullmatch(r"(?P<how>(?:due )?in (?:Q[1-4]|[A-Z][a-z]+))(?: \d{4})?", said):
+        first = first.replace(year=first.year - 1)
+        return first, month_end(date(last.year - 1, last.month, 1)), f"{found['how']} {first.year}"
+    if last == date.max and first.day == 1:  # "since September"
+        first = first.replace(year=first.year - 1)
+        return first, last, f"from {_day(first)} {first.year} on"
+    return first, last, said
 
 
 _EACH = when_used(rf"(?:{_NEXT_ONE})?(?P<one>{_ONE})", re.I)
@@ -444,7 +472,7 @@ def _part(text: str, today: date, before: str, *, past: bool, to_come: bool = Fa
         return today if last >= today else date.min, last, f"before {_day(first)}", last >= today, prep
     if re.fullmatch(_UP_TO, prep):
         said = {"today": "today", "tomorrow": "by tomorrow"}.get(said, f"by {_day(last)}")
-        return today if last >= today else date.min, last, said, last > today, prep
+        return today if last >= today else date.min, last, said, last >= today, prep
     return first, last, said, False, prep
 
 
@@ -516,6 +544,11 @@ def _days(text: str, today: date, *, past: bool, to_come: bool = False) -> tuple
             last = today + timedelta(days=7 * count) if unit == "week" else _months_on(today, count * {"month": 1, "quarter": 3, "year": 12}[unit])
         kind = f"{'business ' if working and unit == 'day' else ''}{unit}{'' if count == 1 else 's'}"
         return today, last, f"in the next {'' if count == 1 else f'{count} '}{kind}, through {_day(last)}", False
+    if weekly := re.fullmatch(rf"(?:the )?(first|last) week (?:of|in) ({_A_MONTH}(?: 20\d\d)?)", text):
+        if (whole := _days(weekly.group(2), today, past=past, to_come=to_come)) is None:
+            return None
+        first, last = (whole[0], whole[0] + timedelta(days=6)) if weekly.group(1) == "first" else (whole[1] - timedelta(days=6), whole[1])
+        return first, last, f"in the {weekly.group(1)} week of {whole[2].removeprefix('in ')}", False
     if text.startswith("the week of "):
         if (day := named_day(re.sub(r"(?<= )(?=\d{1,2}(?:st|nd|rd|th)$)", "the ", text), today, deadline=True)) is None:
             return None
@@ -957,7 +990,7 @@ _AFTER_THE_DAY = when_used(
 )
 _A_MONTH_OR_DAY = when_used(rf"\b(?:{_A_MONTH}|{WEEKDAY}s?|q[1-4]|quarter)|\d[/.-]\d", re.I)
 _LAST_NIGHT = when_used(r"\b(?:last\s+night|overnight)\b", re.I)
-_THE_PAST = when_used(r"\b(?:in|over|during|within|from)?\s*(?:the\s+past|the\s+last|past)\s+(week|month)\b", re.I)
+_THE_PAST = when_used(r"\b(?:in|over|during|within|from)?\s*(?:the\s+past|the\s+last|past)\s+(week|month)\b(?!\s+(?:of|in)\s+[a-z])", re.I)
 _OF_THE_DAY = when_used(rf"\b(today|yesterday|{WEEKDAY}|(?:this|last)\s+(?:week|month|{WEEKDAY}))['\u2019]?s\s+(?:new\s+)?(?={_THE_MAIL}\b|{_THE_BILLS}\b)", re.I)
 
 

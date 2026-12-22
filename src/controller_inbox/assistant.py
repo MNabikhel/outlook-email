@@ -3187,7 +3187,7 @@ def answer_stream(
         emails.sort(key=lambda email: next(n for n, row in enumerate(found_off) if row["id"] == email.id))
         cards = source_cards(emails, settings)
         yield {"type": "sources", "sources": cards, "mode": "lookup"}
-        yield {"type": "delta", "text": bills_asked.discounts_answer(found_off, {card["id"]: card["n"] for card in cards})}
+        yield {"type": "delta", "text": bills_asked.discounts_answer(found_off, {card["id"]: card["n"] for card in cards}, typed, day)}
         yield {"type": "done"}
         return
     if uploads is None and asks_to_act(typed):

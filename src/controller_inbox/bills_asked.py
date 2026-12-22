@@ -769,8 +769,23 @@ def discounts_open(store: Store, settings: Settings, question: str, today: date)
     return sorted(rows, key=lambda row: row["discount"]["day"] or "9999")
 
 
-def discounts_answer(rows: list[dict[str, Any]], numbers: dict[str, int]) -> str:
+_ENDS_THEN = when_used(r"\b(?:ends?|ending|expir\w*|runs?\s+out|close[sd]?|closing|lapses?)\b", _I)
+
+
+def discounts_answer(rows: list[dict[str, Any]], numbers: dict[str, int], question: str, today: date) -> str:
     lines = [f"Early-payment discount{'' if len(rows) == 1 else 's'} still open in Bills to pay, the one ending first first:"]
+    # "Which discounts end this week?": those that do, or that none does, before any that end later.
+    when = asked.days(question, today) if _ENDS_THEN.search(question) else None
+    if when is not None and when.parts[-1][1] >= today:
+        said = asked.said_together([part[2] for part in when.parts], "or").replace("through ", "by ")
+        then = [row for row in rows if any(first.isoformat() <= (row["discount"]["day"] or "") <= last.isoformat() for first, last, _said in when.parts)]
+        if then:
+            later, rows = len(rows) - len(then), then
+            lines = [f"Early-payment discount{'' if len(rows) == 1 else 's'} ending {said}:"]
+            if later:
+                lines[0] = f"{later} more {'ends' if later == 1 else 'end'} at another time: Bills to pay has them.\n{lines[0]}"
+        else:
+            lines = [f"No discount in Bills to pay ends {said}. The ones still open:"]
     for row in rows:
         name = row["invoice"] or row["pay_app"]
         amount = " and ".join(bills.totals([row]))
