@@ -1,0 +1,468 @@
+"""Who sends a bill, or a statement, once a month, and hasn't yet: the first list on the Month-end page (month_end.py).
+
+A vendor named here wrongly is worse than one left out, so being "monthly" is judged strictly and "it is here" loosely:
+
+- Its last three bills (four when the amounts differ much) came one a month, each within ``NEAR`` days of the same day
+  of the month. By that day and not by the calendar: rent that comes Oct 31, Dec 1 and Jan 2 is on time each month. A
+  bill every week, two a month, one a quarter or a year has no such day, and is left out.
+- The next is looked for in the month its day falls in, and is late only after ``GRACE`` more days, or as many as it
+  has been late before; until then it is "not due yet".
+- Any bill of the vendor's counts as here, done or not. Copies, credit memos and mail that only asks when an invoice is
+  paid count neither way.
+- What makes it doubtful (a file of theirs that couldn't be read, their bill notice, another's invoice that prints their
+  name, days without any mail) sets the vendor apart, with the reason, and never calls the bill missing.
+
+The amounts are the ones the earlier bills print. None is worked out."""
+
+from __future__ import annotations
+
+import re
+from collections import defaultdict
+from collections.abc import Collection, Iterable
+from dataclasses import dataclass, field
+from datetime import date, timedelta
+
+from controller_inbox import bills, billing_period, company, fraud, invoices, memo, senders
+from controller_inbox.actions import received_day
+from controller_inbox.billing_period import Period
+from controller_inbox.classify import own_words
+from controller_inbox.config import Settings
+from controller_inbox.models import DocumentType, EmailRecord
+from controller_inbox.store import Store, invoice_key
+
+NEAR = 5  # days a bill may come before or after its usual day
+GRACE = 7  # days after that day before it is called missing
+STILL_THIS = 24  # a bill this long after the day is still that month's, not the next one's
+NO_MAIL = 10  # days in a row without any mail around the day: it may have come and not been read
+ENOUGH, ENOUGH_IF_UNEVEN = 3, 4
+ALIKE = 0.25  # how far amounts may be from the middle one for three bills to be enough
+_AGAIN = 20  # days within which a bill with the same number or words is a copy
+
+# Sender names that are a desk, not a company.
+_DESK = frozenset("accounts account accounting receivable receivables payable billing bill bills invoice invoices invoicing ar ap noreply no reply do not donotreply support admin office info customer service services dept department team payments payment finance statements statement notifications notification the of mail email".split())
+_ENDS = re.compile(r"\bfinal\s+(?:bill|invoice|statement|payment\s+app\w*|pay\s+app\w*)\b|\baccount\s+(?:has\s+been\s+|is\s+(?:now\s+)?)?closed\b|\bservice\s+(?:has\s+been\s+)?(?:cancelled|canceled|terminated)\b", re.I)
+_ABOUT_A_BILL = re.compile(r"\b(?:invoices?|e?bill|billing|statement|receipt|payment|autopay|amount\s+due|balance)\b", re.I)
+
+
+@dataclass(frozen=True)
+class Bill:
+    """What this page needs of one bill, or of one statement."""
+
+    id: str
+    key: str
+    day: date  # it came
+    received_at: str
+    vendor: str
+    goes_by: frozenset[str]  # its vendor's names and address; empty when whose it is couldn't be told
+    amount: float | None
+    currency: str
+    amount_label: str
+    number: str
+    dated: date | None
+    period: Period | None
+    work: tuple[date, str] | None
+    paper: str  # its text, small letters
+    sha256: str = ""
+    said: str = ""
+    conversation: str = ""
+    subject: str = ""
+    statement: bool = False
+    asks: bool = False  # it only asks when an invoice is paid, or reminds of one
+    counts: bool = True  # it asks for money, and isn't the backup of a pay application
+    ends: bool = False  # it says it is the last one
+    not_bill: bool = field(default=False, compare=False)
+
+    @property
+    def ref(self) -> tuple[str, str]:
+        return self.id, self.key
+
+
+# Whose it is -----------------------------------------------------------------------------------------------------
+
+
+def _is_desk(name: str) -> bool:
+    words = re.findall(r"[a-z]+", name.lower())
+    return not words or all(word in _DESK for word in words)
+
+
+def _goes_by(name: str, address: str) -> frozenset[str]:
+    """What a vendor goes by: its name, and where its own mail is from (never a free mail service or a billing service)."""
+    out = set()
+    if name and "@" not in name and not _is_desk(name):
+        out.add(invoices._plain(name) or name.casefold())
+    address = address.strip().lower()
+    domain = address.rpartition("@")[2]
+    if domain and not senders.billing_service(domain):
+        if domain not in fraud.FREEMAIL:
+            out.add("@" + "".join(fraud._name_and_ending(domain)))  # "billing.harbor.com" is harbor.com
+        elif "@" in address:
+            out.add(address)
+    return frozenset(out)
+
+
+def _whose(email: EmailRecord, name: str, via: bool, place: str, ours: Collection[str]) -> tuple[str, frozenset[str]]:
+    """The vendor's name as it is shown, and what it goes by."""
+    if name.startswith("Vendor not read"):
+        return name, frozenset()
+    if via:  # passed on by a colleague or dropped in: the name on it, and where it first came from
+        theirs = place and place not in {fraud.domain_of(email.sender_email), (email.sender_email or "").lower()} and place not in ours
+        return name, _goes_by(name, place if theirs else "")
+    if senders.many_senders(email, ours) == "service":
+        vendor = senders.vendor_of(email, ours)
+        name = vendor.printed or ("" if "@" in vendor.sender else vendor.sender)
+        return (name, _goes_by(name, "")) if name and not _is_desk(name) else ("Vendor not read", frozenset())
+    domain = fraud.domain_of(email.sender_email)
+    shown = name
+    if _is_desk(name) or "@" in name:
+        shown = domain if domain and domain not in fraud.FREEMAIL else email.sender_email or name
+    return shown, _goes_by(name, email.sender_email or "")
+
+
+# Reading what is stored ------------------------------------------------------------------------------------------
+
+_FACTS = memo.LRU(6_000)
+
+
+def _print_of(email: EmailRecord) -> tuple:
+    return (
+        email.id, email.category, tuple(email.flags), email.subject, email.sender_name, email.sender_email, email.reply_to, email.received_at, email.body_text, repr(email.extracted), repr(email.threading),
+        tuple((att.filename, att.sha256, att.document_type, hash(att.extracted_text or ""), repr(att.extracted_fields)) for att in email.attachments),
+    )
+
+
+def of_email(store: Store, settings: Settings, email: EmailRecord, today: date, *, near: fraud.HeldNear, ours: Collection[str]) -> tuple[Bill, ...]:
+    """The bills an email brings; none of held mail. Kept while the email stays as it was read, unless it is in a held
+    email's conversation."""
+    if fraud.attachments_locked(email):
+        return ()
+    own = fraud.as_model_reads(store, email, near=near)
+    key = (hash(_print_of(own)), own is email, frozenset(ours), str(settings.tz), settings.mailbox)
+    return _FACTS.get_or((email.id, key), lambda: _read(store, settings, email, today, near, ours))
+
+
+def _read(store: Store, settings: Settings, email: EmailRecord, today: date, near: fraud.HeldNear, ours: Collection[str]) -> tuple[Bill, ...]:
+    from controller_inbox.pipeline import only_asks_when_paid
+
+    came = received_day(email.received_at, settings.tz, fallback=today)
+    own, found = bills._brought(store, email, came, near=near)
+    asks = bool(found) and not any(att.document_type == DocumentType.AP_INVOICE for att in email.attachments) and only_asks_when_paid(email)
+    out = []
+    for one in found:
+        bill = bills._bill(own, one, came, today, settings, ours)
+        text = one.text if one.file is not None else own_words(own.body_text or "")
+        dated = invoices.invoice_date(text, came, one.number)
+        # A file dropped in the folder on its own came when it was dropped: its own date says more.
+        day = dated if dated and not email.sender_email and dated < came else came
+        vendor, goes_by = _whose(email, bill["vendor"], bool(bill["via"]), bill["_from"], ours)
+        ends = one.pay_app.get("period") if one.pay_app else ""
+        period = Period(None, date.fromisoformat(ends), f"Period to {date.fromisoformat(ends):%b} {date.fromisoformat(ends).day}") if ends else billing_period.read(text, came)
+        out.append(Bill(
+            id=email.id, key=one.key, day=day, received_at=email.received_at, vendor=vendor, goes_by=goes_by, amount=one.amount, currency=bill["currency"], amount_label=bill["amount_label"],
+            number=one.number, dated=dated, period=period, work=billing_period.work_day(text, came), paper=text[:20_000].casefold(), sha256=bill["_sha256"], said=bill["_said"],
+            conversation=bill["_conversation"], subject=own.subject or "", asks=asks or (bill["_reminds"] and one.file is None), counts=bill["counted"], ends=bool(_ENDS.search(f"{own.subject}\n{one.file_name}\n{text[:3000]}")),
+        ))
+    return tuple(out)
+
+
+def statement_of(store: Store, settings: Settings, email: EmailRecord, today: date, *, near: fraud.HeldNear, ours: Collection[str]) -> Bill | None:
+    """A vendor's statement, sent by the vendor itself."""
+    if fraud.attachments_locked(email) or company.colleague(email, ours) is not False or not email.sender_email:
+        return None
+    own = fraud.as_model_reads(store, email, near=near)
+    vendor, goes_by = _whose(email, email.sender_name or email.sender_email, False, "", ours)
+    if not goes_by:
+        return None
+    paper = "\n".join(att.extracted_text or "" for att in own.attachments if att.document_type == DocumentType.VENDOR_STATEMENT and att.extracted_text != fraud.HELD_FILE)
+    return Bill(
+        id=email.id, key=invoices.WHOLE_EMAIL, day=received_day(email.received_at, settings.tz, fallback=today), received_at=email.received_at, vendor=vendor, goes_by=goes_by, amount=None, currency="", amount_label="", number="",
+        dated=None, period=None, work=None, paper=paper[:20_000].casefold(), subject=own.subject or "", statement=True, ends=bool(_ENDS.search(own.subject or "")),
+    )
+
+
+# Vendors ---------------------------------------------------------------------------------------------------------
+
+
+@dataclass
+class Vendor:
+    names: set[str]
+    bills: list[Bill]
+    statements: list[Bill]
+
+    @property
+    def shown(self) -> str:
+        return max([*self.bills, *self.statements], key=lambda one: one.received_at).vendor
+
+
+def by_vendor(every: Iterable[Bill]) -> list[Vendor]:
+    """The bills and statements of each vendor, together: one name, or mail from one company's own address. Two that are
+    joined wrongly hide a missing bill; two kept apart could name one that is here."""
+    parent: dict[str, str] = {}
+
+    def top(name: str) -> str:
+        while parent.setdefault(name, name) != name:
+            parent[name] = parent[parent[name]]
+            name = parent[name]
+        return name
+
+    every = [one for one in every if one.goes_by]
+    for one in every:
+        first, *rest = sorted(one.goes_by)
+        for other in rest:
+            parent[top(other)] = top(first)
+    found: dict[str, Vendor] = {}
+    for one in every:
+        vendor = found.setdefault(top(min(one.goes_by)), Vendor(set(), [], []))
+        vendor.names |= one.goes_by
+        (vendor.statements if one.statement else vendor.bills).append(one)
+    # "Harbor Steel" and "Harbor Steel Supply": one name begins with the other.
+    vendors = sorted(found.values(), key=lambda vendor: min(vendor.names))
+    named = sorted((name, n) for n, vendor in enumerate(vendors) for name in vendor.names if "@" not in name and len(name) >= 6)
+    joined = list(range(len(vendors)))
+
+    def root(n: int) -> int:
+        while joined[n] != n:
+            n = joined[n]
+        return n
+
+    for at, (name, n) in enumerate(named):
+        for longer, other in named[at + 1 :]:
+            if not longer.startswith(name):
+                break
+            joined[root(other)] = root(n)
+    out: dict[int, Vendor] = {}
+    for n, vendor in enumerate(vendors):
+        whole = out.setdefault(root(n), Vendor(set(), [], []))
+        whole.names |= vendor.names
+        whole.bills += vendor.bills
+        whole.statements += vendor.statements
+    return list(out.values())
+
+
+def is_copy(one: Bill, first: Bill) -> bool:
+    """Whether a later bill is surely ``first`` again."""
+    if one.statement or first.statement:
+        return False
+    if one.id == first.id:
+        return one.key == first.key
+    if one.dated and first.dated and one.dated != first.dated and (one.day - first.day).days > _AGAIN:
+        return False  # the account's number stands for the invoice's on some: another month's bill
+    same = (one.amount, one.currency) == (first.amount, first.currency) or None in (one.amount, first.amount)
+    if one.number and first.number:
+        return invoice_key(one.number) == invoice_key(first.number) and (same or (one.day - first.day).days <= _AGAIN)
+    if one.sha256 and one.sha256 == first.sha256:
+        return True
+    return same and (one.day - first.day).days <= _AGAIN and (one.said == first.said or bool(one.conversation and one.conversation == first.conversation))
+
+
+def _once(found: Iterable[Bill]) -> list[Bill]:
+    """Each bill once, the first that came, in the order they came."""
+    kept: list[Bill] = []
+    by: dict[tuple[str, str], list[Bill]] = defaultdict(list)  # only what has something in common can be a copy (``is_copy``)
+    for one in sorted(found, key=lambda one: (one.day, one.received_at, one.key)):
+        marks = [("id", one.id), ("number", invoice_key(one.number) or ""), ("file", one.sha256), ("said", one.said), ("talk", one.conversation)]
+        marks = [mark for mark in marks if mark[1] or mark[0] == "said"]
+        if any(is_copy(one, first) for mark in marks for first in by[mark]):
+            continue
+        kept.append(one)
+        for mark in marks:
+            by[mark].append(one)
+    return kept
+
+
+# The day it comes ------------------------------------------------------------------------------------------------
+
+
+def _add_months(year: int, month: int, n: int) -> tuple[int, int]:
+    at = year * 12 + month - 1 + n
+    return at // 12, at % 12 + 1
+
+
+def _slot(year: int, month: int, day: int) -> date:
+    return date(year, month, min(day, billing_period.month_last(date(year, month, 1)).day))
+
+
+def _nearest(came: date, day: int) -> tuple[date, tuple[int, int]]:
+    """The usual ``day`` nearest to one a bill came on, and its month."""
+    near = [_add_months(came.year, came.month, n) for n in (-1, 0, 1)]
+    return min(((_slot(*month, day), month) for month in near), key=lambda one: (abs((one[0] - came).days), one[0]))
+
+
+@dataclass(frozen=True)
+class Rhythm:
+    due: date  # when the next is usually here
+    late: int  # how many days after its usual day one of them came, at most
+    bills: tuple[Bill, ...]  # those it is judged by
+
+
+def rhythm(history: list[Bill]) -> Rhythm | None:
+    """The day of the month a vendor's bills come on, by its last ones, and the next such day; None when they don't come
+    once a month."""
+    if len(history) < ENOUGH:
+        return None
+    last = history[-ENOUGH:]
+    if not last[0].statement and not _amounts_alike(last):
+        if len(history) < ENOUGH_IF_UNEVEN:
+            return None
+        last = history[-ENOUGH_IF_UNEVEN:]
+    best = None
+    for day in range(1, 32):
+        slots = [_nearest(one.day, day) for one in last]
+        months = [year * 12 + month for _slot_day, (year, month) in slots]
+        if any(b - a != 1 for a, b in zip(months, months[1:])):
+            continue
+        off = [(one.day - at).days for one, (at, _month) in zip(last, slots)]
+        worst = max(map(abs, off))
+        if worst > NEAR:
+            continue
+        score = (worst, sum(map(abs, off)), -day)
+        if best is None or score < best[0]:
+            best = score, day, slots[-1][1], max(0, *off)
+    if best is None:
+        return None
+    _score, day, month, late = best
+    # Bills before those that don't fit: one may be an extra, more is a vendor that bills when there is work.
+    earlier: dict[int, int] = defaultdict(int)
+    odd = 0
+    for one in history[: -len(last)]:
+        at, (year, number) = _nearest(one.day, day)
+        earlier[year * 12 + number] += 1
+        odd += abs((one.day - at).days) > NEAR or earlier[year * 12 + number] > 1
+    if odd > 1:
+        return None
+    return Rhythm(_slot(*_add_months(*month, 1), day), late, tuple(last))
+
+
+def _amounts_alike(found: list[Bill]) -> bool:
+    amounts = sorted(one.amount for one in found if one.amount is not None)
+    if len(amounts) < len(found) or len({one.currency for one in found}) > 1:
+        return False
+    middle = amounts[len(amounts) // 2]
+    return middle > 0 and all(abs(amount - middle) <= middle * ALIKE for amount in amounts)
+
+
+# Whether it is here ----------------------------------------------------------------------------------------------
+
+
+@dataclass
+class Mail:
+    """The mail around the month, for what a missing bill may be in."""
+
+    days: list[date]  # with any mail, in order
+    others: list[dict]  # the mail that brings no bill: id, day, sender_name, sender_email, subject, unread (a file couldn't be read), statement
+    held: list[tuple[date, frozenset[str]]]  # when held mail came, and what its sender goes by
+    every: list[Bill]  # the bills of everyone
+    known: set[str]  # what the vendors with an earlier bill go by
+
+
+@dataclass
+class Expected:
+    """A vendor whose bill, or statement, of the month isn't here."""
+
+    vendor: str
+    names: set[str]
+    due: date
+    state: str  # "missing", "waiting" (not due yet) or "unsure"
+    why: str
+    based_on: tuple[Bill, ...]
+    statement: bool = False
+
+
+def expected(vendor: Vendor, month: date, today: date, mail: Mail, *, statement: bool = False) -> Expected | None:
+    """The bill (or statement) of ``month`` that a vendor who sends one every month hasn't sent; None when it is here,
+    isn't due in that month, or the vendor has no such day."""
+    end = billing_period.month_last(month)
+    every = vendor.statements if statement else [one for one in vendor.bills if not one.asks and one.counts]
+    found = _once(one for one in every if not one.not_bill)
+    history = [one for one in found if one.day < month]
+    later = [one for one in found if one.day >= month]
+    beat = rhythm(history)
+    while beat is not None and beat.due < month:  # last month's came after the month began: the next is counted from it
+        on_time = next((one for one in later if one.day <= beat.due + timedelta(days=STILL_THIS)), None)
+        if on_time is None:
+            return None
+        later.remove(on_time)
+        history.append(on_time)
+        beat = rhythm(history)
+    if beat is None or not month <= beat.due <= end or beat.bills[-1].ends:
+        return None
+    last, until = history[-1], beat.due + timedelta(days=STILL_THIS)
+    known = [one for one in history if one is not last] + [last]
+
+    def is_new(one: Bill) -> bool:
+        return not any(is_copy(one, first) for first in known)
+
+    # Anything of theirs that isn't surely a copy counts: also one that says nothing is due, or that came with a pay app.
+    if any(last.received_at < one.received_at and is_new(one) and not one.not_bill and not one.asks and (one.day <= until or _is_for(one, month)) for one in (vendor.statements if statement else vendor.bills)):
+        return None
+    if any(day >= last.day and day <= until and _same(names, vendor.names) for day, names in mail.held):
+        return None  # it may be the held one: Fraud check has it, and nothing is said of it here
+    late = beat.due + timedelta(days=max(GRACE, beat.late + NEAR))
+    read_to = min(today, mail.days[-1]) if mail.days else today
+    make = lambda state, why="": Expected(vendor.shown, vendor.names, beat.due, state, why, beat.bills, statement)  # noqa: E731
+    if why := _doubt(vendor, last, until, history, mail, statement):
+        return make("unsure", why)
+    if read_to <= late:
+        return make("waiting")
+    for before, after in zip(mail.days, mail.days[1:]):
+        if (after - before).days > NO_MAIL and after > beat.due - timedelta(days=NEAR) and before < beat.due + timedelta(days=NEAR):
+            return make("unsure", f"No mail at all was read between {_short(before)} and {_short(after)}")
+    return make("missing")
+
+
+def _is_for(one: Bill, month: date) -> bool:
+    if one.period is not None and one.period is not billing_period.UNCLEAR:
+        return bool(one.period.in_month(month))
+    return one.dated is not None and (one.dated.year, one.dated.month) == (month.year, month.month)
+
+
+def _short(day: date) -> str:
+    return f"{day:%b} {day.day}"
+
+
+def _same(names: Collection[str], other: Collection[str]) -> bool:
+    """Whether two that go by these are, or may be, one."""
+    if set(names) & set(other):
+        return True
+    plain, theirs = ([name for name in both if "@" not in name and len(name) >= 5] for both in (names, other))
+    return any(a.startswith(b) or b.startswith(a) for a in plain for b in theirs)
+
+
+def _doubt(vendor: Vendor, last: Bill, until: date, history: list[Bill], mail: Mail, statement: bool) -> str:
+    """Why the bill may be here all the same, in words; "" when nothing says so."""
+    numbers = [invoice_key(one.number) for one in history if one.number]
+    for one in vendor.bills:
+        if one.not_bill and not statement and last.day < one.day <= until:
+            return f"You marked what they sent on {_short(one.day)} not a bill"
+    usual_statement = any(one.day <= last.day for one in vendor.statements)
+    for other in mail.others:
+        if not last.day <= other["day"] <= until or other["received_at"] <= last.received_at or not _same(other["goes_by"], vendor.names):
+            continue
+        when = _short(other["day"])
+        if other["unread"]:
+            return f"A file they sent on {when} couldn't be read"
+        if other["statement"]:
+            if statement or not usual_statement:
+                return f"They sent a statement on {when}"
+            continue
+        plain = re.sub(r"[^a-z0-9]", "", other["subject"].lower())
+        if _ABOUT_A_BILL.search(other["subject"]) and not any(number and re.sub(r"[^a-z0-9]", "", number) in plain for number in numbers):
+            return f"They wrote on {when}: \u201c{other['subject'][:80]}\u201d"
+    if statement:
+        return ""
+    # Its name as others' papers would print it.
+    words = {one.vendor.casefold() for one in history if one.vendor and "@" not in one.vendor}
+    words = {re.sub(r"[\s,.]+(?:inc|llc|ltd|co|corp|corporation|company|gmbh|plc|lp|llp)\.?$", "", name).strip() for name in words}
+    words = {name for name in words if len(name) >= 6}
+    amounts = [one.amount for one in history[-ENOUGH_IF_UNEVEN:] if one.amount]
+    mine = {one.ref for one in vendor.bills}
+    for one in mail.every:
+        if one.ref in mine or not last.day <= one.day <= until or one.received_at <= last.received_at:
+            continue
+        what = f"The invoice{f' {one.number}' if one.number else ''} that came {_short(one.day)}"
+        if any(name in one.paper for name in words):
+            return f"{what} from {one.vendor} names them" if one.goes_by else f"{what} names them"
+        if not one.goes_by and (one.amount is None or any(amount / 2 <= one.amount <= amount * 2 for amount in amounts)):
+            return f"{what} may be theirs: CloseDesk couldn't read whose it is"
+        if one.goes_by and one.amount and not one.goes_by & mail.known and any(abs(one.amount - amount) <= amount * 0.05 for amount in amounts):
+            return f"{what} from {one.vendor}, who never billed before, is for about the same amount"
+    return ""
