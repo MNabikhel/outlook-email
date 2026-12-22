@@ -2035,17 +2035,30 @@
   window.addEventListener("focus", followColors);
 
   /* A page is written for the day it was opened on: left open overnight (or on a laptop that slept), "Due today" is
-     yesterday's. When the day has changed the page is loaded again, or, while it is being used, says so. */
+     yesterday's. When the day has changed the page is loaded again, or, while it is being used, says so. A list is
+     loaded again too when the mail changed meanwhile (new mail, one marked done in another tab): as it is come back to
+     (``shown``), or once nobody has touched it for a minute, never under the pointer. */
   const writtenOn = document.body.dataset.day;
+  const isList = /^\/($|folder\/|actions$|later$|bills$|coding$|fraud$|inbox$)/.test(location.pathname);
   let askedDay = 0;
-  async function followDay() {
+  let mailThen = ""; // the mail's mark as the page was opened
+  let touched = Date.now();
+  for (const name of ["pointermove", "pointerdown", "keydown", "wheel"]) window.addEventListener(name, () => (touched = Date.now()), { capture: true, passive: true });
+  async function followDay(shown = false) {
     if (!writtenOn || document.hidden || Date.now() - askedDay < 5000) return;
-    askedDay = Date.now();
+    if (mailThen) askedDay = Date.now();
     try {
       const response = await fetch("/api/day", { headers: { "X-CloseDesk": "1" }, cache: "no-store" });
       if (!response.ok) return;
       const now = await response.json();
-      if (now.today === writtenOn) return;
+      if (now.today === writtenOn) {
+        const changed = mailThen && now.mail !== mailThen;
+        mailThen = mailThen || now.mail;
+        const quiet = shown || Date.now() - touched > 60000;
+        // An Undo still on the screen, or a run whose end loads the page (_job.html): not now.
+        if (changed && isList && quiet && !inUse() && !$("#toast:not([hidden]) button, .job.running")) location.reload();
+        return;
+      }
       if (!inUse()) return location.reload();
       if ($("#new-day")) return;
       const said = document.createElement("p");
@@ -2063,9 +2076,10 @@
     }
   }
   if (writtenOn) {
-    window.addEventListener("focus", followDay);
-    window.addEventListener("pageshow", (event) => event.persisted && followDay());
-    document.addEventListener("visibilitychange", followDay);
+    followDay();
+    window.addEventListener("focus", () => followDay());
+    window.addEventListener("pageshow", (event) => event.persisted && followDay(true));
+    document.addEventListener("visibilitychange", () => followDay(true));
     setInterval(followDay, 60000);
   }
 

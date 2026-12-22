@@ -64,7 +64,8 @@ def test_the_version_changes_with_the_day_and_the_time_zone(office):
     office.day = WEDNESDAY
     wednesday = client.get("/api/state").json()
     assert wednesday["counts"] == tuesday["counts"] and wednesday["version"] != tuesday["version"]
-    assert client.get("/api/day").json() == {"today": "2026-09-23", "today_long": "Wednesday, September 23, 2026"}
+    day = client.get("/api/day").json()
+    assert (day["today"], day["today_long"]) == ("2026-09-23", "Wednesday, September 23, 2026")
     client.post("/api/settings/timezone", json={"timezone": "America/Los_Angeles"})
     assert client.get("/api/state").json()["version"] != wednesday["version"]
 
@@ -148,6 +149,34 @@ def test_a_classic_page_left_open_moves_too_but_not_under_what_is_typed(desk, pa
     with page.expect_navigation():
         page.click("#new-day a")
     assert page.locator("#new-day").count() == 0 and "Overdue 2 days" in page.inner_text(".focus-list")
+
+
+def test_a_classic_list_left_open_shows_what_changed_meanwhile(desk, page):
+    """New mail, or an email marked done in another tab, wasn't in a classic page left open until it was loaded again."""
+    page.goto(f"{desk.url}/")
+    assert "accrual support" in page.inner_text(".focus-list")
+    page.wait_for_timeout(300)
+    services.mark_done(desk.store, "accrual", True)
+    page.focus(".top-search input")
+    awake(page)
+    page.wait_for_timeout(600)
+    assert "accrual support" in page.inner_text(".focus-list"), "not under someone typing"
+    page.evaluate("document.activeElement.blur()")
+    page.wait_for_timeout(5000)  # asked at most every five seconds
+    with page.expect_navigation():
+        awake(page)
+    assert "accrual support" not in page.inner_text(".focus-list")
+    page.wait_for_timeout(5300)
+    page.evaluate("window.same = true")
+    awake(page)
+    page.wait_for_timeout(600)
+    assert page.evaluate("window.same"), "nothing changed: it stays as it is"
+    services.mark_done(desk.store, "accrual", False)
+    page.wait_for_timeout(4700)
+    page.mouse.move(300, 300)
+    page.evaluate("window.dispatchEvent(new Event('focus'))")
+    page.wait_for_timeout(600)
+    assert page.evaluate("window.same"), "in use a moment ago: it doesn't move under the pointer"
 
 
 def test_a_meetings_panel_says_its_last_day_and_that_outlook_does_not_have_it(office, desk, page):

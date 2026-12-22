@@ -371,9 +371,10 @@ def register_workspace(
 
     @api.get("/day")
     def the_day():
-        """The day it is, in words too: a classic page left open asks whether it is still the one it was written on."""
+        """The day it is, in words too, and a mark that changes with the mail: a classic page left open asks whether it is
+        still as it was written."""
         fields = services.today_fields(board_date(), sample=False)
-        return {"today": fields["today"], "today_long": fields["today_long"]}
+        return {"today": fields["today"], "today_long": fields["today_long"], "mail": hashlib.sha256(store.marker().encode()).hexdigest()[:12]}
 
     @api.get("/focus")
     def focus():
