@@ -751,6 +751,7 @@ def pages_read(store: Store, settings, email_id: str, *, now=None) -> None:
     else:
         conversation = conversation_members(store, email.id, email.threading, email.internet_message_id, email.conversation_id)
         pipeline._settle_conversation(store, settings, email, conversation, now=now)
+        pipeline._settle_questions(store, settings, email, now=now)  # its number may be known only now
 
 
 def scans_read_again(store: Store, settings, *, batch: int = 20) -> int:

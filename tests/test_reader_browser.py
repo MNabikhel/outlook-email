@@ -62,6 +62,7 @@ def test_a_reply_is_still_there_after_a_look_at_a_file_or_another_email(site, pa
     _drafted(page, site)
     page.fill(DRAFT, MINE)
     page.fill(".draft input", "yes, Friday")
+    page.click(".file-more summary")
     page.click(".file a:has-text('Text')")
     page.wait_for_selector(".text-view")
     page.go_back()
@@ -211,6 +212,7 @@ def test_ticking_a_task_leaves_a_correction_codes_and_note_as_they_were(coded, p
     page.wait_for_selector(".rd-tasks .task-check[aria-checked='true']")
     same()
     # Nor does a look at the file lose them.
+    page.click(".file-more summary")
     page.click(".file a:has-text('Text')")
     page.wait_for_selector(".text-view")
     page.go_back()
@@ -376,6 +378,7 @@ def test_a_zipped_file_opens_and_an_empty_one_says_so(files, page):
     empty = card.filter(has_text="empty.pdf").inner_text()
     assert "This file is empty (0 bytes)" in empty and "scan" not in empty.lower() and "Preview" not in empty
     assert "scan" not in card.filter(has_text="setup.exe").inner_text().lower()
+    zipped.locator(".file-more summary").click()
     zipped.locator("a:has-text('Page')").click()
     page.locator(".pv-where", has_text="Page 1 of 1").wait_for()
     page.locator(".pv-box[aria-label='Came in a zip']").wait_for()

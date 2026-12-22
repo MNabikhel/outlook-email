@@ -22,7 +22,7 @@ from email.parser import BytesParser
 from email.utils import parseaddr, parsedate_to_datetime
 from pathlib import Path
 
-from controller_inbox import backups, config, links, sealed, tnef, trouble
+from controller_inbox import backups, config, links, sealed, tnef, trouble, unread_files
 from controller_inbox.body_pictures import BodyPictures, is_picture
 from controller_inbox.config import Settings
 from controller_inbox.documents import decode_text
@@ -129,7 +129,7 @@ def ingest_folder(
                 break
             log.warning("Couldn't read %s", path.name, exc_info=True)
             report["failed"].append({"file": path.name, "error": str(exc)[:300]})
-            _quarantine(settings, owned, exc)
+            unread_files.note(store, path.name, exc, _quarantine(settings, owned, exc))
             if cleared:
                 sample_checked = restore_sample(store, settings, report, now)
             continue
@@ -375,7 +375,7 @@ def parsed_mail(data: bytes, *, headers_only: bool = False):
 def _parse_eml(path: Path) -> RawMessage:
     data = path.read_bytes()
     if not data.strip():
-        raise ValueError(EMPTY_FILE)
+        raise unread_files.NotForReading(EMPTY_FILE)
     parsed = parsed_mail(data)
     subject = _header(parsed, "subject")
     sender_name, sender_email = _split_address(_address_header(parsed, "from"))
@@ -1042,9 +1042,11 @@ def _forward_text(subject, sender, date, filenames: list[str], body: str) -> str
 
 
 def _standalone(path: Path) -> RawMessage:
+    if path.suffix.lower() in unread_files.ARCHIVES:
+        raise unread_files.NotForReading(unread_files.A_WHOLE_ARCHIVE)
     data = path.read_bytes()
     if not data:
-        raise ValueError(EMPTY_FILE)
+        raise unread_files.NotForReading(EMPTY_FILE)
     received = datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc)
     attachment = _file_attachment(path)
     subject = path.stem
@@ -1466,8 +1468,10 @@ def unique_attachments(attachments: list[RawAttachment], *, taken: set[str] = fr
     return attachments
 
 
-def _quarantine(settings: Settings, paths: list[Path], exc: Exception) -> None:
-    """Move an unreadable file to inbox/failed with a note. A file that can't be moved (locked) stays put."""
+def _quarantine(settings: Settings, paths: list[Path], exc: Exception) -> Path | None:
+    """Move an unreadable file to inbox/failed with a note, and return where it went. One that can't be moved (locked)
+    stays put (None)."""
+    landed: list[Path | None] = []
     dest_root = settings.inbox_failed
     try:
         dest_root.mkdir(parents=True, exist_ok=True)
@@ -1477,12 +1481,13 @@ def _quarantine(settings: Settings, paths: list[Path], exc: Exception) -> None:
             note = dest_root / f"{(landed[0] or paths[0]).name}.why.txt"
             note.write_text(
                 "CloseDesk could not read this file.\n"
-                f"Reason: {exc}\n\n"
-                "If it is an Outlook message, save it again as .msg or .eml and drop it back in inbox/incoming.\n",
+                f"Reason: {exc}\n"
+                + ("" if isinstance(exc, unread_files.NotForReading) else "\nIf it is an Outlook message, save it again as .msg or .eml and drop it back in inbox/incoming.\n"),
                 encoding="utf-8",
             )
     except OSError:
         log.warning("Couldn't move %s to the failed folder", paths[0] if paths else dest_root, exc_info=True)
+    return landed[0] if landed else None
 
 
 def _file_away(store: Store, settings: Settings, path: Path, owned: list[Path], email_id: str) -> Path | None:
@@ -1541,7 +1546,10 @@ def _move_all(dest_root: Path, paths: list[Path]) -> list[Path | None]:
         target = dest_root / f"{stem}{suffix}"
         try:
             if target.exists():
-                target = dest_root / f"{stem}-{sha256_bytes(path.read_bytes())[:8]}{suffix}"
+                # Not a huge file (an Outlook archive) by its content: that would be read whole into memory.
+                huge = path.stat().st_size > _MAX_REREAD_BYTES
+                mark = str(path.stat().st_mtime_ns) if huge else sha256_bytes(path.read_bytes())[:8]
+                target = dest_root / f"{stem}-{mark}{suffix}"
             shutil.move(str(path), str(target))
         except OSError:
             log.warning("Couldn't move %s to %s", path, dest_root, exc_info=True)
