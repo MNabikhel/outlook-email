@@ -50,6 +50,7 @@ _ASKS = re.compile(r"\?[\s!?\"')\]]*$")
 # The same without its question mark, as people type: "can you put this one through please", "Dana, could you call him".
 # Not "would you believe it", nor the invitation at the end of a letter ("can you imagine").
 _ASKS_UNMARKED = re.compile(
+    r"\b(?:what|who|where|how)\s+(?:do|should|can)\s+(?:i|we)\s+(?:do|call|ask|send\s+(?:it|this|them))(?:\s+(?:now|here|about\s+(?:it|this|that)|with\s+(?:it|this|that)|to|next))?\W*$|"  # "lost my receipt. what do i do"
     r"^\W*(?:(?:hi|hey|hello)\s+)?(?:[a-z]+\s*[,-]\s*)?(?:(?:so|and|also|please|pls)\s+)?(?:can|could|would|will)\s+you\s+(?!believe\b|imagine\b|like\b|rather\b|prefer\b|guess\b|be\s+(?:able\s+to\s+)?(?:see|find)\b|see\b|find\b|hear\b)[a-z]{2,}\b",
     re.IGNORECASE,
 )
@@ -223,7 +224,10 @@ _TELLS = re.compile(
     r"(?:^|[.,;:]\s*|\b(?:please|and|but|also)\s+)(?:make|be)\s+sure\s+(?!you\s+have\b)[a-z]+\s+[a-z]{2,}|"
     r"\b(?:i|we)\s+(?:(?:'ll|will|do|still|also|really|just)\s+)*need\s+(?:you|someone|somebody)\s+to\s+[a-z]{2,}|"
     r"(?<!if )(?<!do )\byou(?:'ll|\s+will)?\s+(?:(?:still|also|just)\s+)?need\s+to\s+" + _WORK + r"\b|"
-    r"^\W*(?:[a-z]+\s*[,-]\s*)?(?:please\s+)?(?:send|forward|e-?mail|get)\s+(?:me|us)\s+(?!to\b|a\s+(?:break|moment|minute)\b)[a-z]",
+    r"^\W*(?:[a-z]+\s*[,-]\s*)?(?:please\s+)?(?:send|forward|e-?mail|get)\s+(?:me|us)\s+(?!to\b|a\s+(?:break|moment|minute)\b)[a-z]|"
+    # "Post it on the 31st and send me the number", "Book it to 6400": said to the reader with no "please".
+    r"^[^\w\n]{0,20}(?:(?:ok(?:ay)?|yes|yep|sure|then|just|so|[a-z]+,)[\s,-]+){0,2}(?:post|book|accrue|reclass(?:ify)?|record|void|reverse|pay|enter|code|reconcile|write|submit|correct|charge|expense)\s+(?:it|them|those|these|this|that|both)\b"
+    r"(?!\s+(?:forward|online|was|were|is|are|note|has|had|sold|said|came))",
     re.IGNORECASE | re.MULTILINE,
 )
 _NEEDS = re.compile(
@@ -254,6 +258,10 @@ _IF_YOU_COULD = re.compile(
     r"\b" + _KIND_WORDS + r"\s+(?:it\s+)?if\s+you\s+(?:could|can|would)(?!\W?t\b|not\b|\s+not\b)\s+[a-z]{2,}\b",
     re.IGNORECASE,
 )
+# "If I can have a corrected application, or an explanation, by then, payment will go out".
+_IF_I_CAN_HAVE = re.compile(
+    r"\bif\s+(?:i|we)\s+(?:can|could)\s+(?:please\s+|just\s+)?(?:have|get|see|receive)\s+(?:an?|the|your)\s+(?:\w+\s+){0,2}?(?:application|explanation|copy|copies|answer|response|reply|form|invoice|certificate|statement|list|letter|"
+    r"waivers?|w-?9|coi|schedule|report|version|breakdown|signature|receipts?|confirmation|backup)\b(?!\s+from\s+(?!you\b))", re.IGNORECASE)
 # "Call me", "give me a ring when you get a sec": the whole of what a colleague writes. Not "call me at 555-0110 with any
 # questions", which ends a letter.
 _CALL_ME = re.compile(
@@ -293,7 +301,7 @@ def asks_for_something(sentence: str) -> bool:
     """Whether a sentence asks the reader to do a piece of work: "please book the entry", "go ahead and post it", "I need
     the lease schedule". Not a courtesy ("please find attached", "if you have any questions, please call")."""
     text = _straight(sentence)
-    if _IF_YOU_COULD.search(text) and not _ASKS.search(text):
+    if (_IF_YOU_COULD.search(text) or _IF_I_CAN_HAVE.search(text)) and not _ASKS.search(text):
         return True
     if _ONLY_IF.search(text) or _ASKS.search(text) or _is_a_compliment(text):
         return False
@@ -314,6 +322,39 @@ def requests(own: str) -> list[str]:
     lead = asked_list(own).lead
     asked = [part for part in parts if asks_for_something(part) or part == lead]
     return asked or [part for part in parts if _WE_NEED_TO.search(_straight(part)) and not _ONLY_IF.search(_straight(part)) and not _ASKS.search(part)]
+
+
+# "Void check 10442 and reissue it", "Pay the Harlan bill Friday", "Call Harlan about the credit": work a colleague gives with no
+# "please". Not "Post office is closed Friday", nor "Check run went out": the verb needs a thing behind it, and no verb after that.
+_PLAIN_WORK = re.compile(
+    r"^[^\w\n]{0,20}(?:(?:ok(?:ay)?|yes|yep|then|also|so|and|[a-z]{2,15},)[\s,-]+){0,2}(?:"
+    r"(?:void|reverse|post|pay|book|accrue|reclass(?:ify)?|record|enter|code|re-?issue|correct|fix|update|cancel|move|transfer|remove|delete|close(?:\s+out)?|apply|split|cut|add|send|scan|file|change|email|release)\s+"
+    r"(?:(?:the|that|this|these|those|his|her|their|our|my|all|both|each|an?)\s+(?!(?:rest|best|way|link|day|night|time|same|other|hell)\b)\w|(?:checks?|p\.?o\.?|invoices?|inv|bills?|je|entry)\s+#?(?:[a-z]{1,4}-?)?\d)|"
+    r"add\s+\w+\s+to\s+(?:the|our|my)\b|(?:call|ask|tell|email)\s+(?!me\b|us\b|it\b|in\b|out\b|off\b)\w+(?:\s+\w+)?\s+(?:about|for|to|if|whether|that)\b|use\s+(?:account\s+|gl\s+)?\d{4,}\b)", re.IGNORECASE)
+_IT_WAS = re.compile(r"^\W*(?:\w+\W+){1,3}?(?:is|are|was|were|went|came|has|have|had|will|did|looks?|got)\b", re.IGNORECASE)
+
+
+# "The steps are:", "this is how I closed November:", "... - all done today": how it is done, or that it has been.
+_HOW_IT_IS_DONE = re.compile(
+    r"\b(?:the|these)\s+(?:steps|instructions)\s+(?:are|were|to)\b|\b(?:this|here)(?:\s+is|'s)\s+how\s+(?:i|we|you|it|to)\b|\bhow\s+(?:i|we)\s+(?:do|did|closed?|post(?:ed)?|r[au]n|handled?)\b[^.?!\n]{0,60}:\s*$|"
+    r"\b(?:steps|instructions|how)\s+to\s+\w+[^.?!\n]{0,60}:\s*$", re.IGNORECASE | re.MULTILINE)
+_ALL_DONE = re.compile(r"\b(?:all|is|are)\s+done\b", re.IGNORECASE)
+
+
+def told_to_do(own: str) -> list[str]:
+    """The sentences in which a colleague gives the reader work in plain words, without asking: only for a colleague's mail, as a
+    vendor's or a system's "Send the payment to ..." is their standing line."""
+    if to_everybody(own) or sells(own) or _HOW_IT_IS_DONE.search(_straight(own)):
+        return []
+    return [part for part in sentences(own) if len(part) <= 400 and not _ASKS.search(part) and not _ALL_DONE.search(part) and _PLAIN_WORK.search(_straight(part)) and not _IT_WAS.search(_straight(part)) and not _ONLY_IF.search(_straight(part)) and not _FOR_QUESTIONS.search(part) and not _is_a_compliment(_straight(part))]
+
+
+_GOES_ON = re.compile(r"^\W*(?:(?:then|and|also)\W+)?(?:post|book|accrue|record|void|reverse|re-?issue|pay|enter|code|correct|charge|expense)\s+(?:it|them)\b", re.IGNORECASE)
+
+
+def goes_on_from(asked: list[str]) -> bool:
+    """Whether a sentence that asks says "it" for what an instruction before it names ("Reverse it on January 4")."""
+    return any(_GOES_ON.search(_straight(part)) for part in asked)
 
 
 def wants_a_call(sentence: str) -> bool:
@@ -1060,6 +1101,7 @@ _DAY_SAID = (
     r"\d{1,2}(?::\d\d)?\s*(?:[ap]\.?m\b)|(?:the\s+)?end\s+of|(?:in\s+)?\d{1,2}\s+days?\b|\d{1,2}(?:st|nd|rd|th)\b)"
 )
 _BY_THEN = r"(?:\s+(?:by|before|on|in|on\s+or\s+before|no\s+later\s+than|is|date|:|for)){0,3}\s*:?\s*(?:the\s+)?"
+_SOME_STOP = r"\b(?:\d{1,3}|one|two|three|four|five|six|seven|eight|nine|ten|some)\s+of\s+your\s+(?:\w+\s+){1,3}?(?:" + _REST + r"{0,60}?\s)?will\s+stop\s+working\b"
 _MUST_DO = re.compile(
     r"\baction\s+(?:is\s+)?(?:required|needed)\b|\b(?:response|reply|decision|signature|approval)\s+(?:is\s+)?(?:required|needed|requested)\b|"
     r"\b(?:awaiting|waiting\s+(?:for|on)|needs?|need|pending|requires?)\s+your\s+(?:\w+\s+)?(?:approval|review|signature|response|decision|action|attention)\b|"
@@ -1067,12 +1109,16 @@ _MUST_DO = re.compile(
     r"\b(?:couldn't|could\s+not|unable\s+to|can't|cannot|weren't\s+able\s+to|were\s+not\s+able\s+to)\s+(?:be\s+)?(?:charged?|process(?:ed)?|collect(?:ed)?|complete[d]?|file[d]?|submit(?:ted)?|renew(?:ed)?)\b|"
     r"\b(?:has|have)\s+not\s+(?:yet\s+)?been\s+(?:submitted|approved|completed|signed|filed|certified|returned|acknowledged)\b|\bstatus\s*:\s*(?:rejected|failed|declined|overdue|action\s+\w+|pending\s+your)\b|"
     r"\byou\s+must\s+(?:approve|verify|update|confirm|correct|change|log|sign|respond|act|select|choose)\b|\bto\s+(?:avoid|prevent|keep)\b" + _REST + r"{0,60}?,\s*(?:please\s+)?(?:pay|update|submit|approve|renew|respond|verify|complete|confirm|send|sign|call|add)\b|"
-    r"\b(?:payment|charge|card|payroll|direct\s+deposit|autopay|return)\b" + _REST + r"{0,30}?\b(?:failed|(?:was|were|been)\s+(?:declined|rejected)|didn't\s+go\s+through|did\s+not\s+go\s+through)\b|\b(?:is|are)\s+(?:now\s+)?(?:delinquent|past\s+due|overdue)\b",
+    r"\b(?:payment|charge|card|payroll|direct\s+deposit|autopay|return)\b" + _REST + r"{0,30}?\b(?:failed|(?:was|were|been)\s+(?:declined|rejected)|didn't\s+go\s+through|did\s+not\s+go\s+through)\b|\b(?:is|are)\s+(?:now\s+)?(?:delinquent|past\s+due|overdue)\b|"
+    # "No hours report has been received for the month above", "three of your cards will stop working at the pump that day".
+    r"\bno\s+(?:\w+\s+){0,3}(?:report|return|filing|form)\s+has\s+(?:yet\s+)?been\s+(?:received|filed|submitted)\b|"
+    + _SOME_STOP,
     re.IGNORECASE,
 )
 _DUE_THEN = re.compile(
     r"\b" + _OWED_THING + r"\b" + _REST + r"{0,120}?\b(?:(?:is|are|now)\s+)?(?:due|expir(?:es?|ing|ation)|lapses?|runs?\s+out)" + _BY_THEN + _DAY_SAID + r"|"
     r"\b" + _OWED_THING + r"\b" + _REST + r"{0,80}?\bdue\s*$|"
+    r"^\W*report\s+(?!will\b|is\b|was\b|shows?\b|for\b|from\b|on\b|of\b|has\b|due\b)" + _REST + r"{0,100}?\b(?:by|before|no\s+later\s+than)\s+(?:the\s+)?" + _DAY_SAID + r"|"
     r"\b(?:run|file|pay|renew|submit|approve|respond|complete|sign|add|upload|register|return|provide|post|finish|make\s+(?:a|your)\s+(?:\w+\s+){0,3}?decision)\b" + _REST
     + r"{0,100}?\b(?:by|before|no\s+later\s+than)\s+(?:the\s+)?(?:on\s+)?" + _DAY_SAID,
     re.IGNORECASE,
@@ -1112,6 +1158,33 @@ _YOU_HAVE_NOT = re.compile(
 )
 
 
+# "Due: 30 Sep / Progress: 0%": a course or a form given to the reader, and not begun.
+_DUE_LINE = re.compile(r"^\W*(?:due(?:\s+(?:date|by|on))?|deadline|complete\s+by)\s*:\s*(?:" + _DAY_SAID + r"|\d{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec))", re.IGNORECASE)
+_NOT_BEGUN = re.compile(r"^[^\w\n]{0,20}(?:progress\s*:\s*0\s*%|(?:status|progress)\s*:\s*(?:not\s+(?:yet\s+)?(?:started|begun|complete\w*|submitted)|incomplete|assigned|to\s+do))", re.IGNORECASE | re.MULTILINE)
+
+
+_TO_BUY = re.compile(r"\b(?:purchase|order|booking|checkout|check-?out|cart|survey|profile|sign-?up|registration|review\s+of|feedback|questions?|re-?open)\b", re.IGNORECASE)
+
+
+def _within_days(sentence: str) -> bool:
+    """ "Approve it within 5 business days, or it is filed as is": not "complete your purchase within 24 hours"."""
+    from controller_inbox.extract import within_days
+
+    return bool(_DO_IT.search(sentence) and within_days(sentence, as_of=date(2026, 1, 5))) and not any(no.search(sentence) for no in (_NO_DUTY, _ONLY_IF, _ASKS, _TO_BUY))
+
+
+def not_begun(own: str) -> str:
+    """The line that says when something given to the reader is due, when it also says that nothing is done yet; else ""."""
+    text = _straight(own)
+    return next((line.strip() for line in text.split("\n") if _DUE_LINE.match(line)), "") if _NOT_BEGUN.search(text) else ""
+
+
+def some_of_yours_stop(own: str) -> bool:
+    """Whether some of what the reader has stops: "three of your cards will stop working at the pump that day"."""
+    text = _straight(own)
+    return bool(re.search(_SOME_STOP, text, re.IGNORECASE)) and not _SELLS.search(text) and not re.search(r"\b(?:buy\s+(?:one|a|an|any|our|the\s+new)|on\s+sale)\b", text, re.IGNORECASE)
+
+
 def _window_closing(subject: str, own: str) -> str:
     """The sentence that says when a window closes on something the reader has not done, or ""."""
     parts = [part for part in sentences(f"{_straight(subject)}\n{_straight(unwrap(own))}") if len(part) <= 400]
@@ -1131,8 +1204,12 @@ def duty(subject: str, own: str) -> str:
     for part in sentences(f"{_straight(subject)}\n{_straight(unwrap(own))}"):
         if len(part) <= 400 and (_MUST_DO.search(part) or _DUE_THEN.search(part)) and not _NO_DUTY.search(part) and not _ONLY_IF.search(part) and not _ASKS.search(part):
             return part
+    if part := next((part for part in sentences(_straight(unwrap(own))) if len(part) <= 400 and _within_days(part)), ""):
+        return part
     if closing := _window_closing(subject, own):
         return closing
+    if line := not_begun(own):
+        return line
     if _IS_LOST.search(_straight(own)):
         for part in sentences(_straight(unwrap(own))):
             if len(part) <= 400 and _DO_IT.search(part) and not _NO_DUTY.search(part) and not _ONLY_IF.search(part) and not re.search(r"\bquestions?\b", part, re.IGNORECASE):
@@ -1424,13 +1501,19 @@ _NOT_WANTED = re.compile(
 )
 
 
+# "I'll send the receipt when I get it": the sender's own promise. Not "we'll ship the parts when we get it", which may wait for a PO.
+_THEIR_PROMISE = re.compile(
+    r"\b(?:i|we)(?:'ll|\s+will)\s+(?:send|forward|bring|scan|pass|get|drop|e-?mail)\s+(?:you\s+)?(?:(?:the|a|an|its|their)\s+(?:\w+\s+)?(?:receipts?|invoice|bill|copy|quote|report|photos?|pictures?|paperwork|tickets?|estimate)|it|them)"
+    r"(?:\s+(?:to\s+you|over|along|on|in|off))?\s+(?:when|once|as\s+soon\s+as|after)\s+(?:i|we)\s+(?:get|have|receive)\s+(?:it|them)\s*(?:$|[.!,])", re.IGNORECASE)
+
+
 def leans_on_you(subject: str, own: str) -> str:
     """The first sentence with a weak sign that something is wanted of the reader, or ""."""
     text = _straight(unwrap(own))
     if _NOT_WANTED.search(f"{_straight(subject)}\n{text}") or sells(own) or _SELLS.search(text) or only_thanks(subject, own):
         return ""
     over = bool(re.search(r"\b(?:fixed|sorted|solved|resolved|corrected|found\s+(?:it|them|the|his|her)|scratch\s+that|good\s+news|no\s+longer|took\s+care|taken\s+care|moved\s+(?:it|them)|by\s+mistake|back\s+(?:up|to\s+normal))\b", text, re.IGNORECASE))
-    return next((part for part in sentences(text)[:40] if len(part) <= 400 and (_LEANS.search(part) or (not over and _TROUBLE.search(part))) and not _ONLY_IF.search(part) and not _FOR_QUESTIONS.search(part)), "")
+    return next((part for part in sentences(text)[:40] if len(part) <= 400 and (_LEANS.search(part) or (not over and _TROUBLE.search(_THEIR_PROMISE.sub(" ", part)))) and not _ONLY_IF.search(part) and not _FOR_QUESTIONS.search(part)), "")
 
 
 # A notice from a system says how things stand: something still open ("pending", "not received", "expires", "rejected") is for

@@ -205,7 +205,7 @@ _HOUR = (
 _BEFORE_DAY = r"(?:(?:" + _DAY_END + "|" + _HOUR + r")[ \t]*,?[ \t]+(?:on[ \t]+|of[ \t]+)?)?" + _WEEKDAY_BEFORE
 # A day named by its place in the month or the week: "the 5th", "the 1st of next month", "next Wednesday", "the end of the
 # week". Only where the sentence goes on or ends after it: "the 5th floor", "the 2nd quarter", "month-end close" are no days.
-_THEN = r"(?=[ \t]*(?:$|[\n.,;:!?)|]|(?:so|and|or|if|to|at|for|please|when|because|since|as|in|but|thanks|thank|with|via|by|on|unless|without|it|we|i|you)\b))"
+_THEN = r"(?=[ \t]*(?:$|[\n.,;:!?)|]|(?:so|and|or|if|to|at|for|please|when|because|since|as|in|but|thanks|thank|with|via|by|on|unless|without|it|we|i|you|would|works|is)\b))"
 _NTH_DAY = (
     r"(?:the[ \t]+)?(?:\d{1,2}(?:st|nd|rd|th)|first|last[ \t]+day)[ \t]+(?:day[ \t]+)?of[ \t]+(?:(?:the|this|next|each|every)[ \t]+month|" + _MONTH + r"(?:,?[ \t]+\d{4})?)" + _THEN + "|"
     r"the[ \t]+\d{1,2}(?:st|nd|rd|th)" + _THEN
@@ -243,7 +243,9 @@ DUE_RE = re.compile(r"\b(?:(?P<owed>" + _OWED_BY + ")|" + _ASKED_BY + r"|before)
 _ASKING = re.compile(r"(?i)\b(?:please|kindly|needs?|must|has\s+to|have\s+to|can\s+you|could\s+you|would\s+you|will\s+you|requires?|required|remember|make\s+sure|let\s+(?:me|us)\s+know|if|unless|deadline)\b")
 _TO_DO = re.compile(r"(?i)\b(?:due|pay|payable|return|send|submit|approve|respond|reply|sign|complete|get|remit)\b")
 _NOT_YET = re.compile(r"(?i)\b(?:not|never|nothing|don['\u2019]t|didn['\u2019]t|won['\u2019]t)\b")  # "do not pay before Friday" says when, not by when
-_WAS_DUE = re.compile(r"(?i)\b(?:was|were)\s+(?:due|payable)\b|\bdue(?:\s+date)?\s+was\b")
+_WAS_DUE = re.compile(r"(?i)\b(?:was|were)\s+(?:due|payable)\b|\b(?:came|fell)\s+due\b|\bdue(?:\s+date)?\s+was\b")
+# "It came due yesterday", "was due last Friday".
+_FELL_DUE = re.compile(r"(?i)\b(?:(?:was|were)\s+(?:due|payable)|(?:came|fell)\s+due)\s+(?:on\s+)?(yesterday|last\s+(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day)\b")
 _PROMISED = re.compile(
     r"(?i)\b(?:(?:we|i|they|he|she|it)(?:'ll|\u2019ll|\s+will|\s+(?:expect|plan|hope|aim)\s+to|\s+should)|(?:will|should|(?:is|are)\s+(?:expected|scheduled|estimated|due)\s+to|(?:expected|scheduled|estimated)\s+to)\s+"
     r"(?:be\s+)?(?:arriv\w*|ship\w*|deliver\w*|land|reach|there|ready|done|complete\w*|released|posted|sent|paid))\b"
@@ -254,6 +256,10 @@ _ASKED_RE = re.compile(r"\b(?:" + _OWED_BY + "|" + _ASKED_BY + r"|before)\s*[:\-
 # "needed by", which ask.
 _WAS_DONE = re.compile(r"(?i)\b(?:was|were|been)\s+(?:\w+ly\s+)?\w+\s*$")
 _DONE = re.compile(r"(?i)\b(?!need|require|request|expect|want|due)\w+(?:ed|en|wn|ilt)\s*$")
+# "Pay within 10 days (Oct 1)": the day the terms come to, worked out by the sender.
+_DAYS_WORKED_OUT = re.compile(r"(?i)\b(?:within|in|net)\s+\d{1,3}(?:\s+(?:calendar\s+)?days?)?\s*\(\s*(?:(?:by|on|i\.?e\.?,?)\s+)?(" + _DUE_DAY[1:] + r"\s*\)")
+_FOR_THE_BILL = re.compile(r"(?i)\b(?:pay\w*|paid|due|net|terms|remit\w*)\b")
+_NOT_FOR_THE_BILL = re.compile(r"(?i)\b(?:disput\w*|return\w*|claims?|report\w*|notify|cancel\w*|deliver\w*|if|unless|discount|save)\b|%")
 _DISCOUNT = re.compile(r"(?i)\bdiscount\b|\d\s*%\s*off\b|\bto\s+save\b")
 
 # What a figure on an invoice is called when it is what is to be paid. "Previous balance due" isn't.
@@ -1077,6 +1083,8 @@ def parse_due_date(raw: str, *, as_of: date, day_first: bool = False, past: bool
     }
     day = next((n for name, n in weekdays.items() if len(low) >= 3 and name.startswith(low)), None)
     if day is not None:
+        if past:  # "it was due Friday", written on a Tuesday: the Friday gone by
+            return (as_of - timedelta(days=(as_of.weekday() - day) % 7 or 7)).isoformat()
         delta = (day - as_of.weekday()) % 7
         if delta == 0:
             delta = 7
@@ -1100,7 +1108,9 @@ def parse_due_date(raw: str, *, as_of: date, day_first: bool = False, past: bool
             while not calendar.isleap(year):
                 year += 1
     shift = 0
-    if not has_year and (as_of - parsed).days > 90:
+    if not has_year and past:
+        shift = -1 if (parsed - as_of).days > 31 else 0  # "was due August 10", in December: this August
+    elif not has_year and (as_of - parsed).days > 90:
         # "January 5" written in late December is next January, not eleven months ago.
         shift = 1
     elif not has_year and (parsed - as_of).days > 270:
@@ -1114,24 +1124,78 @@ def parse_due_date(raw: str, *, as_of: date, day_first: bool = False, past: bool
     return parsed.isoformat()
 
 
+_I_WILL = re.compile(r"(?i)\b(?:i|we|he|she|they)(?:['\u2019]ll|\s+will)\s+(?!need\b|want\b|have\s+to\b|be\s+(?:looking|expecting|needing)\b|expect\b|look\b|require\b)(?:[\w'\u2019]+\s+){1,6}$")
+# "Return it within 30 days of the date of this letter", "respond within 48 hours", "file it within 7 days of service".
+_WITHIN_DAYS = re.compile(
+    r"(?i)\bwithin\s+(?:the\s+next\s+)?(?:(?P<word>[a-z]+(?:[\s-](?:two|four|five|eight))?)[\s-]+)?(?:\(?(?P<count>\d{1,3})\)?[\s-]*)?(?P<kind>(?:calendar|business|working)\s+)?(?P<unit>days?|hours|hrs?|weeks?)\b"
+    r"(?P<from>\s+(?:of|from|after|following)\s+(?:(?:the\s+)?date\s+of\s+)?(?:receipt|receiving|service|being\s+served|today|(?:this|the)\s+(?:date\s+of\s+(?:this\s+)?)?(?:letter|notice|e-?mail|message|request|date))\b)?(?P<after>[^.;\n]{0,12})")
+_DAY_COUNTS = {"three": 3, "five": 5, "seven": 7, "ten": 10, "fourteen": 14, "fifteen": 15, "twenty": 20, "thirty": 30, "forty-five": 45, "sixty": 60, "two": 2, "four": 4, "one": 1, "a": 1}
+# What the reader is told to do, before it; and what else has so many days: a refund, a reply of theirs, a dispute, a rule.
+_TOLD_TO = re.compile(r"(?i)\b(?:complete|approve|return|file|respond|reply|answer|correct|resubmit|submit|provide|send|sign|notify|confirm|contact\s+us|report|appeal|request|cure|remedy|post|upload|deliver|mail|pay|remit)\b")
+_THEIR_DAYS = re.compile(
+    r"(?i)\b(?:if|unless|should\s+you|we(?:['\u2019]ll|\s+will|\s+aim|\s+try|\s+can)|i(?:['\u2019]ll|\s+will)|(?:will|should|can|may)\s+(?:be\s+)?(?:arrive|receive|hear|ship|reply|respond|refund\w*|process\w*|deliver\w*|get)|disput\w*|return(?:s|ed)|refund\w*|exchange\w*|"
+    r"discount|shortages?|damag\w*|was|were|usually|typically|normally|invoices|policy|disagree|appeal)\b|%")
+
+
+_FOR_LESS = re.compile(r"(?i)\bdiscount\b|\d\s*%|\bsave\b")  # "pay within 10 days to take the discount": the bill has longer
+
+
+def within_days(sentence: str, *, as_of: date, written: date | None = None) -> str | None:
+    """The last of the days a sentence gives the reader to do something in: "Correct and resubmit within 7 calendar days of
+    this message". They count from the day the email came, or from the letter's own date (``written``) where it says so."""
+    for match in _WITHIN_DAYS.finditer(sentence[:1500]):
+        before = re.split(r"[;\n]|\.\s", sentence[max(0, match.start() - 200) : match.start()])[-1]
+        count = int(match.group("count") or _DAY_COUNTS.get(" ".join((match.group("word") or "").lower().split()).replace(" ", "-"), 0))
+        if not count or not _TOLD_TO.search(before) or _THEIR_DAYS.search(before) or _FOR_LESS.search(sentence[match.end("unit") : match.end("unit") + 80]):
+            continue
+        if not match.group("from") and re.match(r"(?i)\s+(?:of|from|after|following|before|prior|past|late)\b", match.group("after")):
+            continue  # "within three business days of the start date"
+        unit = match.group("unit").lower()
+        start = written if written and re.search(r"(?i)\b(?:letter|notice|date|service|served)\b", match.group("from") or "") else as_of
+        if (match.group("kind") or "").strip().lower() in ("business", "working"):
+            day = start
+            while count:
+                day += timedelta(days=1)
+                count -= day.weekday() < 5
+        else:
+            day = start + (timedelta(days=(count + 23) // 24) if unit.startswith("h") else timedelta(days=count * (7 if unit.startswith("w") else 1)))
+        return day.isoformat() if day >= as_of else None
+    return None
+
+
+_WRITTEN_ON = re.compile(r"(?im)^[ \t]*(?:(?:letter|notice|mailing|mail)[ \t]+)?(?:date[ \t]*:?[ \t]*)?(" + _ANY_DATE + r")[ \t]*$|\bserved\b[^.\n]{0,25}?\s(" + _ANY_DATE + ")")
+
+
+def written_on(text: str, *, as_of: date) -> date | None:
+    """The date a letter gives as its own at its top ("Date: September 17, 2026"), or that it was served on; None when it
+    gives none, or two."""
+    days = {parse_due_date(match.group(1) or match.group(2), as_of=as_of, past=True) for match in _WRITTEN_ON.finditer(text[:6000])} - {None}
+    day = date.fromisoformat(days.pop()) if len(days) == 1 else None
+    return day if day and 0 <= (as_of - day).days <= 60 else None
+
+
 def asked_by(sentence: str, *, as_of: date, alone: bool = True) -> str | None:
     """The day a sentence asks for something by ("can you send it by EOD Wednesday"), or None. ``alone``: also "today" or
     "tomorrow" with no "by" ("please reply today")."""
     for match in _ASKED_RE.finditer(sentence or ""):
         if re.search(r"\b(?:was|were)\s+$", sentence[max(0, match.start() - 12) : match.start()], re.IGNORECASE):
             continue  # "it was due the 21st" names the day that has been
+        if _I_WILL.search(sentence[max(0, match.start() - 80) : match.start()]):
+            continue  # "I'll drop it by today"
         if not _when_done(match, as_of) and (day := parse_due_date(match.group("day"), as_of=as_of)):
             return day
+    if day := within_days(sentence or "", as_of=as_of):
+        return day
     return _today_or_tomorrow((sentence or "")[:600], as_of) if alone else None
 
 
 # "Reply today", "can you send it tomorrow morning?": a day with no "by" before it, for something asked of the reader.
 _ASK_VERB = re.compile(
-    r"(?i)\b(?:reply|respond|answer|get\s+back|call|phone|ring|send|resend|forward|confirm|check|review|look|approve|sign|pay|release|process|post|enter|update|fix|correct|"
+    r"(?i)\b(?:reply|respond|answer|(?<!to )ask|get\s+back|call|phone|ring|send|resend|forward|confirm|check|review|look|approve|sign|pay|release|process|post|enter|update|fix|correct|"
     r"finish|complete|submit|upload|book|order|ship|deliver|void|cancel|reconcile|run|print|file|bring|let\s+(?:me|us)\s+know|needs?|get|do|have)\b"
 )
 _DAY_ALONE = re.compile(
-    r"(?i)\b(?:(?:(?:by|before)\s+)?(?P<today>today|tonight|this\s+(?:morning|afternoon|evening)|eod|cob)|(?P<tomorrow>tomorrow))\b(?!['\u2019]s|\s+(?:is|was|are|were|will)\b)"
+    r"(?i)\b(?:(?:(?:by|before)\s+)?(?P<today>today|tonight|this\s+(?:morning|afternoon|evening)|eod|cob)|(?P<tomorrow>tomorrow)|(?P<week>this\s+week))\b(?!['\u2019]s|\s+(?:is|was|are|were|will)\b)"
 )
 # "The invoice I sent today", "the payment received today", "the call today": the day of something else.
 _ANOTHERS_DAY = re.compile(
@@ -1154,6 +1218,8 @@ def _today_or_tomorrow(sentence: str, as_of: date) -> str | None:
         found = match
     if found is None:
         return None
+    if found.group("week"):  # "could you cut that check this week?": by its Friday
+        return parse_due_date("end of the week", as_of=as_of)
     return (as_of + timedelta(days=1 if found.group("tomorrow") else 0)).isoformat()
 
 
@@ -1209,7 +1275,77 @@ def _due_dates(text: str, *, as_of: date, billed: bool) -> list[str]:
                 continue
         (owed if match.group("owed") else asked).append(day)
         every.append(day)
+    for match in _FELL_DUE.finditer(text):
+        words = match.group(1).lower().split()
+        gone = (as_of - timedelta(days=1)).isoformat() if words == ["yesterday"] else parse_due_date(words[-1], as_of=as_of, past=True)
+        owed.append(gone)
+        every.append(gone)
+    for match in _DAYS_WORKED_OUT.finditer(text):
+        clause = re.split(r"[;\n]|\.\s", text[max(0, match.start() - 80) : match.end()])[-1] + re.split(r"[;\n]|\.(?:\s|$)", text[match.end() : match.end() + 80])[0]
+        if _FOR_THE_BILL.search(clause) and not _NOT_FOR_THE_BILL.search(clause) and (day := parse_due_date(match.group(1), as_of=as_of, day_first=day_first)):
+            owed.append(day)
+            every.append(day)
+    if day := _due_in_its_column(text, as_of=as_of, day_first=day_first):
+        owed.append(day)
+        every.append(day)
     return _unique(owed + asked if billed else every)
+
+
+_DUE_HEADING = re.compile(r"(?:payment[ \t]+|net[ \t]+)?due(?:[ \t]+(?:date|on|by))?|date[ \t]+due|pay(?:able)?[ \t]+by", re.IGNORECASE)
+_A_DUE_CELL = re.compile(_ANY_DATE + "|" + _MONTH_DAY + r"|\d{1,2}/\d{1,2}", re.IGNORECASE)
+
+
+def _in_columns(line: str) -> list[str]:
+    """A line's cells, set apart by bars, tabs or gaps of spaces."""
+    line = line.strip()
+    return [cell.strip() for cell in (line.strip("|").split("|") if "|" in line else re.split(r"\t+|[ \t]{2,}", line))] if len(line) < 400 else []
+
+
+def _due_in_its_column(text: str, *, as_of: date, day_first: bool) -> str | None:
+    """The day under a "Due" heading of a small table typed in an email ("Invoice | Ship date | Due | Open"), whatever its
+    other headings are. None when its rows name several days: that is a list."""
+    days = due_days_listed(text, as_of=as_of, day_first=day_first)
+    return days[0] if len(set(days)) == 1 else None
+
+
+_SETTLED_CELL = re.compile(r"(?:paid(?:\s+in\s+full)?|closed|void(?:ed)?|credit(?:ed)?)", re.IGNORECASE)
+_LEFT_HEADING = re.compile(r"(?:open|balance|remaining|outstanding|amount\s+due|open\s+(?:amount|balance)|balance\s+due)", re.IGNORECASE)
+_NOTHING_LEFT = re.compile(r"[$€£]?\s*0?[.,]00|[$€£]?\s*0|-")
+_TAKEN_OFF = re.compile(r"\(\s*[$€£]?\s*[\d,]+\.\d\d\s*\)|-\s?[$€£]?\s?[\d,]+\.\d\d|[$€£]\s?-[\d,]+\.\d\d|[$€£]?[\d,]+\.\d\d\s?(?:-|CR)", re.IGNORECASE)
+
+
+def _nothing_owed(heads: list[str], cells: list[str]) -> bool:
+    """Whether a statement's row is paid, or a payment or credit: its day is nobody's to pay by."""
+    return any(
+        _SETTLED_CELL.fullmatch(cell) or _TAKEN_OFF.fullmatch(cell) or (_LEFT_HEADING.fullmatch(head.rstrip(" :")) and _NOTHING_LEFT.fullmatch(cell))
+        for head, cell in zip(heads, cells, strict=True)
+    )
+
+
+def due_days_listed(text: str, *, as_of: date, day_first: bool = False) -> list[str | None]:
+    """The day in each row of the first such table that has any, None for a row that names none. Rows with nothing left to
+    pay are left out."""
+    lines = text.split("\n")
+    for n, line in enumerate(lines[:400]):
+        if "due" not in line.lower() and "pay" not in line.lower():
+            continue
+        heads = _in_columns(line)
+        at = [place for place, head in enumerate(heads) if _DUE_HEADING.fullmatch(head.rstrip(" :"))]
+        if len(heads) < 3 or len(at) != 1 or any(re.search(r"\d", head) for head in heads):
+            continue
+        found = []
+        for row in lines[n + 1 : n + 40]:
+            if re.fullmatch(r"[\s|=+:_-]*", row):
+                continue
+            cells = _in_columns(row)
+            if len(cells) != len(heads):
+                break
+            if _nothing_owed(heads, cells):
+                continue
+            found.append(parse_due_date(cells[at[0]], as_of=as_of, day_first=day_first, past=True) if _A_DUE_CELL.fullmatch(cells[at[0]]) else None)
+        if any(found):
+            return found
+    return []
 
 
 def _cells(line: str) -> list[tuple[str, str]]:

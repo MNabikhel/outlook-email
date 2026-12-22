@@ -733,9 +733,10 @@ _LISTS_BILLS = re.compile(r"\binvoices?\b|\binv\b|\bpast[\s-]due\b|\baging\b|\b3
 # Statements that are reports: "Income_Statement_Nov.xlsx", "statement of cash flows", "statement of work".
 _REPORT_STATEMENT = re.compile(
     r"\b(?:income|financial|cash\s*flow|p\s?&\s?l|profit\s+and\s+loss)s?\s+statements?\b|\bstatements?\s+of\s+(?:cash|operations|income|work|"
-    r"earnings|financial|changes)\b",
+    r"earnings|financial|changes)\b|\b(?:employer|physician|provider|witness|claimant|insured|applicant)(?:'?s)?[\s_]+statements?\b|\bstatements?\s+of\s+(?:claim|facts|disability|compliance|health)\b",
     re.IGNORECASE,
 )
+_MILEAGE_TO_PAY = re.compile(r"\b(?:reimburs\w*|expenses?|receipts?|trips?|drove|driven|miles|(?:my|his|her|our)\s+mileage|mileage\s+(?:log|sheet|report|claim|form|rate|is\s+attached))\b|\$\s?\d|\b\d[\d,.]*\s*mi\b", re.IGNORECASE)
 
 AUTO_REPLY_RE = re.compile(r"^\s*(?:\[[^\]\n]{1,30}\]\s*)?(?:automatic\s+reply|auto(?:mated)?[\s-]?(?:reply|response)|out\s+of\s+(?:the\s+)?office)\b", re.IGNORECASE)
 # A vendor's receipt for a payment already made.
@@ -1424,8 +1425,10 @@ def _settle_mail(scores: dict, subject: str, own: str, attachments: list[Classif
     )):
         scores[DocumentType.AP_INVOICE] = (78, ["It says what you owe, when and how to pay it"], [])
         scores.pop(DocumentType.NEWSLETTER, None)
-    if DocumentType.NEWSLETTER in scores and mail_words.owes_by_a_day(own):
+    if DocumentType.NEWSLETTER in scores and (mail_words.owes_by_a_day(own) or mail_words.some_of_yours_stop(own)):
         scores.pop(DocumentType.NEWSLETTER)  # "Amount due $2,745.03, due 10/08", over "unsubscribe from reminders"
+    if not colleague and scores.get(DocumentType.EXPENSE_REPORT, (0, [], []))[1] == ["keyword:mileage", "Expense report"] and not _MILEAGE_TO_PAY.search(f"{subject}\n{own}"):
+        scores.pop(DocumentType.EXPENSE_REPORT)  # "you will need the mileage for last year and the number of vehicles"
     if not attachments and scores.keys() & (_NAMES_MONEY | {DocumentType.TAX_DOCUMENT}) and who_owes.settled(subject, own) and not (
         mail_words.requests(own) or mail_words.open_question(own) or mail_words.leans_on_you(subject, own)
     ):
@@ -1541,11 +1544,12 @@ def _who_acts(
     fresh = _fresh_subject(subject, own)
     words = f"{fresh}\n\n{own}"
     asks = not to_another and not machine and not bulk and bool(mail_words.open_question(words) or mail_words.requests(words) or mail_words.asks_approval(words))
-    waits = "" if colleague or bulk or asks else mail_words.duty(subject, own)
+    waits = "" if (colleague and not mail_words.not_begun(own)) or bulk or asks else mail_words.duty(subject, own)
     if waits and not mail_words.must_be_done(waits):
         day = mail_words.duty_day(waits, as_of=as_of) or the_day(own, as_of=as_of)
         if (day is None and not mail_words.tells_you_to(waits)) or (day and (date.fromisoformat(day) - as_of).days > SOON):
             waits = ""
+    asks = asks or (colleague and category in _SAY_NOTHING_OF_IT and not (to_another or machine or bulk) and not who_owes.settled(subject, own) and bool(mail_words.told_to_do(own)))
     if asks:
         if category in {DocumentType.OTHER, DocumentType.INTERNAL_FYI}:
             category = DocumentType.REPLY_NEEDED
