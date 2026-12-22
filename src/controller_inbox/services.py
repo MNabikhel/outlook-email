@@ -90,8 +90,9 @@ def _meeting_overlaps(meeting: dict, first: date, last: date) -> bool:
 
 def not_read(store: Store, settings: Settings) -> list[dict]:
     """Mail CloseDesk knows it couldn't read, for Today in both views: the messages in Outlook that couldn't be copied,
-    each named so it can be opened there, and why Microsoft 365 couldn't be read. Each goes once it is read."""
-    from controller_inbox import outlook_sync
+    each named so it can be opened there, the dropped files that couldn't be read (until OK), and why Microsoft 365
+    couldn't be read. Each goes once it is read."""
+    from controller_inbox import outlook_sync, unread_files
     from controller_inbox.overnight import GRAPH_NOTE_KEY
 
     found = []
@@ -107,6 +108,8 @@ def not_read(store: Store, settings: Settings) -> list[dict]:
                 "items": items,
             }
         )
+    if files := unread_files.view(store, settings):
+        found.append(files)
     note = store.get_state(GRAPH_NOTE_KEY) if settings.graph_configured else ""
     if note:
         found.append({"title": "Microsoft 365 mail wasn't read", "text": note, "items": []})

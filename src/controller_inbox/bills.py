@@ -113,6 +113,7 @@ def board(store: Store, settings: Settings, today: date, *, also: EmailRecord | 
                 bill["file"] = ""  # its email's subject says it; of several, the file does
             if email.id in heads and only_asks_when_paid(email):
                 bill["note"] = ". ".join(part for part in (bill["note"], ONLY_ASKED) if part)
+                bill["_asks"] = True
             bill["later"] = day_label(date.fromisoformat(away[email.id]), today) if email.id in away else ""
             bill["codes"] = [item.get("code", "") for item in coded.get(email.id, {}).get("codes", [])]
             bill["codes_status"] = coded[email.id].get("status", "") if bill["codes"] else ""
@@ -302,6 +303,7 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
         "_sha256": invoice.file.sha256 if invoice.file is not None else "",
         "_conversation": email.conversation_id,
         "_copy_of": None,
+        "_asks": False,  # it only asks when the invoice is paid
         # The bills that are this one in another copy or for another amount have the same (``_mark_kin``).
         "_kin": (email.id, invoice.key),
         "_beside": None,
@@ -430,7 +432,7 @@ def _mark_copies(store: Store, bills: list[dict[str, Any]], dealt: list[dict[str
     for bill in dealt:
         done[invoice_key(bill["invoice"]) or ""].append((bill["_from"], bill["_sha256"]))
     for key, same in by_number.items():
-        same.sort(key=lambda bill: (bill["group"] == "old", bill["received_at"] or ""))
+        same.sort(key=lambda bill: (bill["group"] == "old", bill["_asks"], bill["received_at"] or ""))
         anyones = not links.one_senders(same[0]["invoice"])
 
         apart = {bill["id"]: store.different_bills(bill["id"]) for bill in same} if len(same) > 1 else {}
@@ -560,11 +562,11 @@ def paying(store: Store, settings: Settings, email: EmailRecord, today: date) ->
 
 def _only_about_one(store: Store, email_ids: list[str]) -> set[str]:
     """Which of these emails write about an invoice that has its own email ("when will ACM-1001 be paid?"), as ``board``
-    leaves them out: marked done, they say nothing about the bill."""
-    from controller_inbox.pipeline import entered_elsewhere
+    leaves them out, or only ask when it is paid: marked done, they say nothing about the bill."""
+    from controller_inbox.pipeline import entered_elsewhere, only_asks_when_paid
 
     heads = {head.id: head for head in store.email_heads(email_ids) if not head.invoice_file}
-    return {email.id for email in store.get_emails(list(heads)).values() if entered_elsewhere(store, email, head=heads[email.id])} if heads else set()
+    return {email.id for email in store.get_emails(list(heads)).values() if only_asks_when_paid(email) or entered_elsewhere(store, email, head=heads[email.id])} if heads else set()
 
 
 def totals(bills: list[dict[str, Any]]) -> list[str]:

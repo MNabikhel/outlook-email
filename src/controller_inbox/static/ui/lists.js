@@ -17,7 +17,7 @@ const mailFilters = [
 const focusFilters = [
   { id: "all", label: "All" },
   { id: "late", label: "Overdue", test: (d) => d.overdue },
-  { id: "today", label: "Due today", test: (d) => d.kind === "due_today" },
+  { id: "today", label: "Due today", test: (d) => d.due_today },
   { id: "soon", label: "This week", test: (d) => d.kind === "due_soon" || d.kind === "due_week" },
   { id: "new", label: "New", test: (d) => d.kind === "new_task" || d.kind === "decide" },
   { id: "fraud", label: "Verify", test: (d) => d.kind === "fraud" },

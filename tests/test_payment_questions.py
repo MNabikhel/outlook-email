@@ -139,6 +139,25 @@ def test_a_chase_for_an_invoice_that_never_came_says_so_on_the_bills(store, sett
     assert row["id"] == email.id and row["note"] == bills.ONLY_ASKED
 
 
+@pytest.mark.parametrize("asker", [HARBOR, "Tony Vega <tony@horizongoods.example>"])
+@pytest.mark.parametrize("words", ["When will invoice 55120 for $2,310.00 be paid?", "When will these invoices be paid?\n\n55120 11/06/2026 $2,310.00\n55163 11/20/2026 $1,145.00",
+                                   "Invoice 55120 for $2,310.00 is past due. When can we expect payment?"])
+def test_the_invoice_that_comes_after_the_question_is_the_bill(store, settings, drop, box, asker, words):
+    from controller_inbox import today
+
+    drop("Pour on Friday", "The pump truck comes at 7 on Friday.", day=2)
+    email = drop("Invoice 55120", words, sender=asker, day=18)
+    bill = drop("Invoice 55120", "Here is the copy.", sender=HARBOR, day=19, files=invoice("55120", "$2,310.00", "Due Date: 12/05/2026"))
+    email = store.get_email(email.id)
+    assert email.category == DocumentType.REPLY_NEEDED and "duplicate_invoice" not in store.get_email(bill.id).flags
+    assert not any("duplicate" in task.title for task in store.get_email(bill.id).actions)
+    late = next(group for group in bills.board(store, settings, TODAY)["groups"] if group["key"] == "overdue")
+    assert [row["id"] for row in late["bills"]] == [bill.id] and late["owed"] == 1 and late["totals"] == ["$2,310.00"]
+    assert today._what_next(store, settings, TODAY)[0] == 1
+    store.set_done(email.id, True)
+    assert "done" not in bills.board(store, settings, TODAY)["groups"][0]["bills"][0]["note"]
+
+
 @pytest.mark.parametrize(
     ("text", "numbers"),
     [
@@ -483,7 +502,46 @@ def test_the_model_is_given_only_the_reply(monkeypatch, drop, reply, harbor):
     for wrong in (plain.replace("[day]", "Friday"), plain.replace("[day]", "$2,310.00 today"), plain.replace("55163", "that one")):
         monkeypatch.setattr(assistant, "complete_text", model(wrong))
         answer = reply(email, instructions="say sorry for the wait")
-        assert answer["text"] == plain and "The model changed a fact" in answer["note"]
+        assert answer["text"] == plain and "The model changed or added a fact" in answer["note"]
+
+
+PLAIN = "Hi Janet,\n\nWe have 55120. It came in Nov 6, due Dec 5. Payment: [day].\nWe don't have 55163. Could you send a copy?\n\nBest,\n[Your name]"
+
+
+@pytest.mark.parametrize(
+    ("typed", "added"),
+    [
+        ("say sorry for the wait", "Sorry for the wait, and thank you for your patience."),
+        ("say the check went out Friday", "The check went out on Friday."),
+        ("tell them it is not approved yet", "It isn't approved yet."),
+        ("ask for their W-9", "Could I also ask you for your W-9?"),
+    ],
+)
+def test_a_models_reply_may_add_what_was_typed(typed, added):
+    assert payment_questions.keeps_the_facts(PLAIN.replace("\n\nBest", f"\n\n{added}\n\nBest"), PLAIN, typed)
+
+
+@pytest.mark.parametrize(
+    ("typed", "added"),
+    [
+        ("say sorry for the wait", "Sorry for the wait. We have approved it."),
+        ("say sorry for the wait", "Sorry for the wait. The check has been mailed."),
+        ("say sorry for the wait", "Sorry for the wait, your payment is on its way."),
+        ("say sorry for the wait", "Sorry for the wait. You will have it by the end of the week."),
+        ("say sorry for the wait", "Sorry for the wait. It is in the next batch."),
+        ("tell them it is not approved yet", "It is approved."),
+        ("don't say when it is paid", "It is paid."),
+        ("say the check went out Friday", "The check went out Monday."),
+    ],
+)
+def test_a_models_reply_may_state_nothing_else_of_paying(typed, added):
+    assert not payment_questions.keeps_the_facts(PLAIN.replace("\n\nBest", f"\n\n{added}\n\nBest"), PLAIN, typed)
+
+
+def test_a_models_reply_keeps_each_line_and_blank():
+    told = "Hi Janet,\n\nSorry for the wait. We have approved 55120, which came in Nov 6 and was due Dec 5, and the check has been mailed. We don't have 55163.\n\nBest,\n[Your name]"
+    assert not payment_questions.keeps_the_facts(told, PLAIN, "say sorry for the wait")
+    assert not payment_questions.keeps_the_facts(PLAIN.replace(" Payment: [day].", ""), PLAIN, "say sorry for the wait")
 
 
 # The pages ----------------------------------------------------------------------------------------------------------

@@ -159,17 +159,19 @@ def build_digest(
     ]
 
     focus = _focus(as_of, window_emails, open_actions, full, done, store.back_days(), store.asked_ids(), start=start, held=on_hold.line_of_task(store))
-    came = _came_in(window_emails, {row["email_id"] for row in focus}, away, done, as_of) if whole else None
+    listed = {row["email_id"] for row in focus}
+    came = _came_in(window_emails, listed, away, done, as_of)
     focus = focus if whole else focus[:FOCUS_LIMIT]
     more = _more(focus, open_actions, today, store.unlooked_ids())
-    by_folder = {name: [e for e in to_do if (e.folder or "informational") == name] for name in FOLDER_LABELS}
+    # What needs you is what is on the list, as Today counts it: also filed mail you asked for, or with a task due now.
+    by_folder = {name: [e for e in to_do if ("important" if e.id in listed else e.folder or "informational") == name] for name in FOLDER_LABELS}
     newsletters = sum(1 for e in by_folder["informational"] if e.category == DocumentType.NEWSLETTER)
 
     close_day = month_end(as_of)
     kpis = {
         "emails": len(window_emails),
         "total_emails": total_emails,
-        "need_you": len(by_folder["important"]),
+        "need_you": came["need_you"],
         "dealt_with": len(window_emails) - len(to_do),
         "worth_knowing": len(by_folder["informational"]),
         "filed": len(by_folder["reference"]),
@@ -216,7 +218,7 @@ def build_digest(
         "close_items": [_email_card(e, as_of) for e in close_items],
     }
     payload["coming_up"] = coming_up(payload)
-    if came is not None:
+    if whole:
         payload["came"] = came
     if not save:
         return payload
@@ -247,6 +249,7 @@ def _focus(
     best: dict[str, dict[str, Any]] = {}
     task_counts: Counter[str] = Counter()
     late: set[str] = set()
+    now_due: set[str] = set()  # held mail with them, as Tasks and the figures beside the list count it
 
     for action, stub in open_actions:
         email = full(stub.id)
@@ -259,6 +262,8 @@ def _focus(
         due = action.due_date
         if due and due < today and not fraud:
             late.add(email.id)
+        if due == today:
+            now_due.add(email.id)
         if fraud:
             score, kind, label = 1000, "fraud", "Verify by phone"
         elif back.get(email.id, "") >= today:
@@ -315,6 +320,7 @@ def _focus(
         row["rank"] = index
         row["for_today"] = row["email_id"] in window_ids or row["kind"] not in ("due_soon", "due_week", "waiting")
         row["overdue"] = row["email_id"] in late
+        row["due_today"] = row["email_id"] in now_due
         row["more_tasks"] = max(0, task_counts.get(row["email_id"], 0) - (1 if row.get("action_id") else 0))
     return ranked
 

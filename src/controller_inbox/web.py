@@ -42,7 +42,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from controller_inbox import (
     agent, answers, appearance, backups, bills, chats, cost_codes, documents, fraud, later, learn, links, local_llm, model_choice, model_fit, model_roles, ocr,
-    on_hold, outlook_sync, pay_word, payapp, payment_questions, same_bill, semantic, services, shortcut, sort_again, statements, table_finder, trouble, under_way, updates, version, vision,
+    on_hold, outlook_sync, pay_word, payapp, open_email, payment_questions, same_bill, semantic, services, shortcut, sort_again, statements, table_finder, trouble, under_way, unread_files, updates, version, vision,
 )
 from controller_inbox import calendar_events
 from controller_inbox import today as today_page
@@ -670,7 +670,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     def filed_done(id: list[str] = Form([]), undo: int = Form(0)):
         """Mark done the filed emails Today showed, or put back the ones it marked today."""
         if undo:
-            today_page.undo_filed(store, board_date())
+            with service_errors(back=lambda why: _with_notice("/", "/", why)):
+                today_page.undo_filed(store, board_date())
             return RedirectResponse("/?notice=filed-back", status_code=303)
         done = today_page.mark_filed_done(store, settings, board_date(), id)
         return RedirectResponse(f"/?notice={'filed-done' if done else 'filed-none'}", status_code=303)
@@ -727,6 +728,10 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             lesson=learn.lesson_view(store, email),
             known=payment_questions.known(store, settings, email, board_date()),
             copy=same_bill.view(store, settings, email, board_date()),
+            sent_to=open_email.sent_to(email),
+            summary=open_email.summary(email),
+            in_short=open_email.in_short(email, board_date()),
+            long=open_email.is_long(email.body_text or ""),
             coding=cost_codes.with_named(store, codebook, store.cost_coding(email.id), paying),
             codebook=codebook,
             pay_apps=payapp.view(store, settings, email),
@@ -979,6 +984,10 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             tasks=on_hold.titled(store, email.actions),
             known=payment_questions.known(store, settings, email, board_date()),
             copy=same_bill.view(store, settings, email, board_date()),
+            sent_to=open_email.sent_to(email),
+            summary=open_email.summary(email),
+            in_short=open_email.in_short(email, board_date()),
+            long=open_email.is_long(email.body_text or ""),
             coding=store.cost_coding(email.id),
             codebook=cost_codes.load(settings),
             back=_local_path(next, "/"),
@@ -990,6 +999,25 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             files=file_cards(email),
             locked=fraud.attachments_locked(email),
         )
+
+    @app.post("/files-not-read/ok")
+    def files_not_read_ok(to: str = Form("")):
+        """The files that couldn't be read have been seen: they go from Today, and stay in their folder."""
+        unread_files.ok(store, to)
+        return RedirectResponse("/", status_code=303)
+
+    @app.post("/files-not-read/open")
+    def files_not_read_open(request: Request):
+        """Open the folder they are kept in, on the computer running CloseDesk."""
+        require_page(request)
+        if request.client and request.client.host not in LOCAL_CLIENTS:
+            raise HTTPException(status_code=403, detail="Folders open on the computer running CloseDesk only.")
+        settings.inbox_failed.mkdir(parents=True, exist_ok=True)
+        try:
+            open_file(settings.inbox_failed)
+        except OSError:
+            return JSONResponse({"ok": False, "message": f"The folder didn't open. It is {settings.inbox_failed}."})
+        return JSONResponse({"ok": True, "message": "Opened the folder."})
 
     @app.post("/inbox/{email_id}/open")
     def open_original(request: Request, email_id: str):

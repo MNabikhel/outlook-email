@@ -485,6 +485,8 @@ src/controller_inbox/
                     it, the task to check one that doesn't match, and the retainage held
   bills.py          Bills to pay: the invoices not marked done, by when they are due, added up a week at a time
   pay_word.py       What colleagues wrote about paying a bill, and the holds and OKs set by hand
+  open_email.py     What stands under an open email's subject, and how much of a long message shows at first
+  unread_files.py   Dropped files that couldn't be read, on Today until OK, and Outlook archives, which aren't read
   pay_sentences.py  What one email says about paying: an OK, a stop, or the end of one, a clause at a time
   on_hold.py        That a bill is on hold, on its task and in the statement check, and the "Hold invoice" task closed when it is over
   same_bill.py      Two emails with one invoice number: which, what differs, and what you said of them

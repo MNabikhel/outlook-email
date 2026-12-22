@@ -420,6 +420,7 @@ def extract_actions(
                 "body",
             )
 
+        _subject_once(items, _sentences(f"{subject}."), own)
         if any(item.source == "body" for item in items) and (general := next((item for item in items if item.source in _SAID_BETTER), None)):
             items.remove(general)
             first = next(n for n, item in enumerate(items) if item.source == "body")
@@ -476,6 +477,35 @@ def statement_task(subject: str) -> tuple[str, str]:
     """The task of a vendor's statement, until it is checked against the mail (``statements.refresh``)."""
     title = _named("Check", "vendor statement", None, subject)
     return title, "Compare it with AP: invoices that never arrived, amounts that differ, and what is past due."
+
+
+_ASKS_TO_RE = re.compile(r"\b(?:please|kindly|(?:can|could|would|will)\s+you(?:\s+please)?|need\s+you\s+to)\s+([a-z]+)", re.IGNORECASE)
+_SMALL_WORDS = frozenset("a an and are as at be by can could for from i in is it me my need now of on or our please kindly re fw fwd that the their this to us we will with would you your".split())
+
+
+def _said_words(text: str) -> set[str]:
+    """What a text is about, word by word: "statements" and "statement" are one."""
+    return {word.removesuffix("s") for word in re.findall(r"[a-z0-9][a-z0-9-]*", text.lower()) if word not in _SMALL_WORDS}
+
+
+def _subject_once(items: list[ActionItem], subject: list[str], own: str) -> None:
+    """ "Your statement is ready, please reconcile" and then "Please reconcile your account.": one job, whose task is the
+    one the body words. Only when the body has every word of the subject's ask, so "invoice 101" there and "invoice
+    102" here stay two."""
+    if not any(item.source == "body" and item.detail in subject for item in items):
+        return
+    body = _said_words(own)
+    for said in [item for item in items if item.source == "body" and item.detail in subject and item.detail not in own]:
+        verb = _ASKS_TO_RE.search(said.detail)
+        if verb is None or not _said_words(said.detail) <= body:
+            continue
+        same = next((n for n, item in enumerate(items) if item.source == "body" and item is not said and item.detail not in subject
+                     and re.search(rf"\b{verb[1]}\b", item.detail, re.IGNORECASE)), None)
+        if same is None:
+            continue
+        if said.due_date and not items[same].due_date:
+            items[same] = replace(items[same], due_date=said.due_date)
+        items.remove(said)
 
 
 def _sooner(items: list[ActionItem], day: str | None, as_of: date, importance: Importance) -> bool:

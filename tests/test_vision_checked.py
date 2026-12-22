@@ -159,6 +159,7 @@ def test_a_scan_read_under_an_older_version_is_checked_after_the_update(arrive, 
 def test_a_scan_added_to_a_conversation_is_read_too(arrive, read, store, settings, monkeypatch):
     arrive("")
     chat = chats.new_id()
+    store.create_chat(chat)
     chats.add_file(store, settings, chat, "scan.pdf", PDF, _scan_pdf(1))
     monkeypatch.setattr(vision, "transcribe", lambda *_a, **_k: READ)
     _can_read(monkeypatch, READER)
