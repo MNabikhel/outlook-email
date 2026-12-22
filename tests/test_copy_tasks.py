@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi.testclient import TestClient
 
-from controller_inbox import services
+from controller_inbox import bills, services
 from controller_inbox.models import ActionStatus, RawMessage
 from controller_inbox.pipeline import process_message
 from controller_inbox.web import create_app
@@ -112,3 +112,22 @@ def test_nothing_of_a_held_email_is_said_on_another_ones_task(store, settings):
         rows = client.get("/api/tasks").json()["items"]
         assert [row for row in rows if row["email_id"] == "real"]
         assert not [row for row in rows if row.get("copy")]
+
+
+def test_a_copy_of_a_replaced_bill_is_not_said_to_be_counted(store, settings):
+    twice(store, settings)
+    mail(store, settings, "fixed", "CORRECTED INVOICE\n" + INVOICE.replace("$100.00", "$80.00"), days=2, subject="Corrected invoice TR-1001")
+    found = {bill["id"]: bill for group in bills.board(store, settings, NOW.date())["groups"] for bill in group["bills"]}
+    assert found["first"]["note"].startswith("Replaced by the corrected one")
+    assert found["copy"]["note"] == found["first"]["note"] and not found["copy"]["counted"]
+    client = TestClient(create_app(settings, store), headers=PAGE)
+    for words in said(client):
+        assert words["copy"] == {"words": "Another copy of a bill that a corrected invoice replaced: not added up", "id": "first"}
+
+
+def test_a_second_copy_of_one_marked_done_is_not_said_to_be_counted(store, settings):
+    twice(store, settings)
+    mail(store, settings, "third", INVOICE, days=3, subject="Invoice TR-1001 again")
+    services.mark_done(store, "first", True)
+    found = {bill["id"]: bill for group in bills.board(store, settings, NOW.date())["groups"] for bill in group["bills"]}
+    assert found["copy"]["note"] == found["third"]["note"] == DONE_ONE

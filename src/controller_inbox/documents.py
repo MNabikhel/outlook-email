@@ -1552,6 +1552,9 @@ def _excel_named_text(data: bytes, filename: str) -> str:
         return markup_table_text(data, filename)
     if page := file_kinds.saved_page(data):
         return markup_table_text(page.encode("utf-8", "replace"), filename)
+    # Text has next to no control characters; a damaged workbook's noise is full of them, and is no rows to show.
+    if sum(char < " " and char not in "\t\r\n\x0b\x0c\x1a" for char in text) > len(text) // 50:
+        raise ValueError("neither a workbook nor text")
     return csv_text(data, filename)
 
 

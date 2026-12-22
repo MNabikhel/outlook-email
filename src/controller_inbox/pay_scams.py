@@ -60,6 +60,8 @@ _MAIL_PASSWORD = when_used(
     r"|\b(?:enter|confirm|use|verify)\s+your\s+.{0,40}?\be-?mail\b.{0,30}?\bpassword\b",
     re.I | re.S,
 )
+# "Sign in with your company email and password", from anyone but your own programs.
+_WORK_SIGN_IN = when_used(r"\b(?:sign|log)[\s-]*in\s+with\s+your\s+(?:company|work|office|business)\s+e-?mail(?:\s+address)?\s+and\s+(?:e-?mail\s+)?password\b", re.I)
 # "Your mailbox password expires today … keep the same password by signing in here".
 _PASSWORD_ENDS = when_used(r"\b(?:mailbox|e-?mail|outlook|office\s?365|microsoft\s?365)\s+(?:account\s+)?password\s+(?:will\s+|is\s+(?:about\s+to\s+)?|has\s+)?expir", re.I)
 _BY_LINK = when_used(r"\b(?:sign|log)(?:ging|ing)?[\s-]*in\s+(?:here|below)\b|\bclick\s+(?:here|below|the)\b|\b(?:keep|retain)\s+(?:the|your)\s+(?:same|current)\s+password\b|https?://", re.I)
@@ -75,6 +77,7 @@ _THEY_SEND = when_used(
     r"\b(?:we|i|they|he|she)(?:['’]ll|\s+will|\s+can|(?:['’]re|\s+are|\s+am)\s+going\s+to)\s+(?:\w+\s+){0,2}?(?:wire|send|pay|remit|return|refund)\b"
     r"|\b(?:was|were|has\s+been|have\s+been)\s+(?:wired|sent|paid|returned|refunded)\b(?!\s+(?:too\s+much|in\s+error|by\s+(?:mistake|accident)))", re.I)
 _OWN_BILL = when_used(r"\bpay\b(?!\s+(?:statement|stub|slip))|\b(?:view|see|open|download)\s+(?:your|this|the)\s+(?:invoice|bill|statement)s?\b(?![^.\n]{0,60}\b(?:sign|log)\b)", re.I)
+_LINKED = when_used(r"https?://|\bportal\b|\b(?:link|button)\b", re.I)
 _TO_SEE = when_used(r"\b(?:view|open|see|access|review|sign|download|release)\b.{0,60}?\b(?:documents?|files?|invoices?|payments?|remittances?|authori[sz]ation|statements?|voicemail)\b", re.I | re.S)
 # The thing named before the password is asked for: "a file was shared with you. Sign in … to view it."
 _TO_SEE_IT = when_used(r"\bto\s+(?:view|open|see|access|review|read|download)(?:\s+(?:it|them))?\s*(?=[.!:\n]|$)", re.I)
@@ -118,6 +121,7 @@ def found_in(text: str, *, ours: bool = False, colleague: bool = False) -> Itera
             ("card_details", not denied and _CARD_CODE.search(sentence) and not _BY_PHONE.search(sentence)),
             ("new_portal", _new_portal(sentence, earlier, text[match.end() : match.end() + 500])),
             ("mail_password", not ours and not denied and (_MAIL_PASSWORD.search(sentence) and (_TO_SEE.search(f"{earlier} {sentence}") or _TO_SEE_IT.search(sentence))
+                                                           or _WORK_SIGN_IN.search(sentence) and _LINKED.search(text)
                                                            or _PASSWORD_ENDS.search(sentence) and _BY_LINK.search(text[match.start() : match.end() + 300]))),
             # Not the program that reads your statements: "your bank feed needs attention, update your bank login".
             ("bank_login", not denied and _BANK_LOGIN.search(sentence) and not re.search(r"\bbank(?:ing)?\s+(?:feeds?|connections?)\b", f"{earlier} {sentence}", re.I)),

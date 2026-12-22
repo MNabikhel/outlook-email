@@ -32,7 +32,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
 
-from controller_inbox import company, discounts, fraud, invoices, links, memo, pay_sentences, pay_word, payapp, plain_bills, vendors
+from controller_inbox import cancelled, company, discounts, fraud, invoices, links, memo, pay_sentences, pay_word, payapp, plain_bills, vendors
 from controller_inbox.classify import own_words
 from controller_inbox.config import Settings
 from controller_inbox.extract import on_show
@@ -63,12 +63,18 @@ ONLY_ASKED = "They ask when it is paid, and this email doesn't bring the invoice
 DIFFERENT_AMOUNT = "Same invoice number as another bill, with a different amount"
 ONE_COUNTED = "Another copy, counted once"
 COPY_OF_DONE = "Another copy of one you marked done: not added up"
+# In every note that says a bill may be paid already: nothing is to hurry it.
+CHECK_PAID = "check it isn't paid already"
 # Of one that came after you marked the other done: it is added up, as it may ask for the money again.
 CAME_AFTER_DONE = "You marked an email with this invoice number done: check it isn't paid already"
 MARKS = ("done", "not_bill")
 MOST_FOR_NAME = 20_000  # characters of an invoice read for whose it is
 _FROM_A_VENDOR = {DocumentType.AP_INVOICE, DocumentType.CREDIT_MEMO, DocumentType.VENDOR_STATEMENT, DocumentType.PURCHASE_ORDER}
 # What the total leaves out: each bill says which it is.
+# A total written as a credit: listed, as it may need entering, and never added to what is owed.
+IS_CREDIT = "It reads as a credit, not money to pay: not added up"
+# The email that only says an invoice is cancelled.
+IS_CANCELLED = "It says this invoice is cancelled: not added up"
 UNCOUNTED = "another copy of a bill, or one that says nothing is due"
 UNCOUNTED_WITH_REPLACED = "another copy of a bill, one that a corrected invoice replaces, or one that says nothing is due"
 UNCOUNTED_WITH_PAY_APPS = "another copy of a bill, one that a newer pay app replaces or that came with a pay app, or one that says nothing is due"
@@ -185,6 +191,7 @@ def _board(store: Store, settings: Settings, today: date, also: EmailRecord | No
     # What was marked done and is the same bill, or an older one of it: a hold on it is on this one too.
     gone = _marked_done(store, settings, [email_id for email_id in _same_app_done(store, bills, every) | done if email_id not in ids and (also is None or email_id != also.id)], today, near=near)
     _mark_done_copies(store, bills, [*dealt, *gone])
+    _keep_earlier_day(store, bills, [*dealt, *gone], every, today)
     _say_copies(bills)
     _mark_kin(store, [*bills, *dealt, *extra, *gone], every)
     _mark_asked_of_held(bills, [*warnings, *put_aside, *locked])
@@ -195,6 +202,7 @@ def _board(store: Store, settings: Settings, today: date, also: EmailRecord | No
         if bill["hold"]:
             bill["group"] = "hold"
         bill["no_ok"] = said["any_ok"] and not bill["hold"] and not bill["ok"] and is_owed(bill)
+    _say_cancelled(store, settings, bills, today)
     leaves = _leaving(store, bills)
     counted = {(bill["id"], bill["key"]): bill for bill in bills}
     for bill in bills:
@@ -235,7 +243,7 @@ def _board(store: Store, settings: Settings, today: date, also: EmailRecord | No
         # Those "Mark all done" takes: not one you put away until later (services.clear_old_bills).
         "old_to_clear": sum(1 for bill in bills if bill["group"] == "old" and not bill["later"]),
         "uncounted": sum(1 for bill in owed if not bill["counted"]),
-        "uncounted_said": UNCOUNTED_WITH_PAY_APPS if any(bill["pay_app"] for bill in owed) else UNCOUNTED_WITH_REPLACED if any(bill["replaced"] for bill in owed) else UNCOUNTED,
+        "uncounted_said": ("a cancelled one, " if any(bill["note"].startswith(IS_CANCELLED) for bill in owed) else "") + ("a credit, " if any(bill["note"].startswith(IS_CREDIT) for bill in owed) else "") + (UNCOUNTED_WITH_PAY_APPS if any(bill["pay_app"] for bill in owed) else UNCOUNTED_WITH_REPLACED if any(bill["replaced"] for bill in owed) else UNCOUNTED),
         "no_amount": sum(1 for bill in owed if bill["counted"] and bill["amount"] is None),
     }
 
@@ -337,6 +345,11 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
         day = None
     fields = invoice.fields
     app = invoice.pay_app
+    credited = not app and not _nothing_due(invoice.text) and invoices.reads_as_credit_total(on_show(invoice.text), invoice.amount)
+    # The email that says an invoice is cancelled, and brings no file: nothing is to be paid by it.
+    voided = invoice.file is None and not app and cancelled.takes_back(invoice.number, email.subject or "", email.body_text or "", email.flags)
+    if credited or voided:
+        day = None  # nothing is to be paid by it
     settled = invoice.amount is not None and invoice.amount <= 0 if app else _nothing_due(invoice.text)
     locked = fraud.attachments_locked(email)
     sender = email.sender_name or email.sender_email or "(unknown sender)"
@@ -350,6 +363,14 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
     elif printed:
         who = f"the invoice says {printed}"
     notes = ["It says nothing is due"] if settled else []
+    if credited:
+        notes.append(IS_CREDIT)
+    if voided:
+        notes.append(IS_CANCELLED)
+    # A charge said to have been taken, with a number to ring about it: listed, so it isn't hidden, and not added up.
+    ring = "call_this_number" in email.flags
+    if ring:
+        notes.append("Don't pay from this: check your card or bank statement, and don't call its number")
     # Of several invoices in one email, each has the PO it prints itself: the email's may be another's.
     orders = fields.po_numbers or ([] if email.extracted.several else email.extracted.po_numbers)
     if invoice.unread:
@@ -358,7 +379,7 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
         notes.append(f"This file holds {app['several']} pay apps: open it to see what each asks for")
     elif app and app["read"] not in ("all", "wrong"):
         notes.append("Couldn't read all the lines: check the amount")
-    elif invoice.amount is None and fields.amounts and not settled:
+    elif invoice.amount is None and fields.amounts and not settled and not credited and not voided:
         notes.append("Couldn't tell which figure is its total")
     if invoice.came_with:
         notes.append(f"Came with {invoice.came_with}: its backup, or a bill of its own? Not added up")
@@ -393,7 +414,7 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
         "due": day.isoformat() if day else "",
         "due_label": day_label(day, today) if day else "",
         "due_in": _due_in(day, today),
-        "due_note": invoice.due_note,
+        "due_note": "" if credited or voided else invoice.due_note,
         # "21 days past due" is said of one still to pay, however long ago that was.
         "group": "overdue" if day and invoice.due_note.startswith("They say") and day < today and (today - received).days <= OLD_DAYS else _group(day, received, today),
         "received_at": email.received_at,
@@ -419,11 +440,11 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
         # Another email about this invoice is held as possible payment fraud (new bank details, say).
         "warned": False,
         # Whether it is in the totals, and why not (or what to look at) in a few words.
-        "counted": not settled and not invoice.came_with,
+        "counted": not settled and not credited and not voided and not invoice.came_with and not ring,
         "note": ". ".join(notes),
         "copy_of": None,  # the bill that is counted instead, when this is another copy of it
         # What comes off for paying early (discounts.py), when it can still be had.
-        "discount": None if locked or app or settled else _discount(invoice, email.body_text or "", received, today),
+        "discount": None if locked or app or settled or credited or voided else _discount(invoice, email.body_text or "", received, today),
         "replaced": "",  # by which corrected invoice
         "_retainage": _holds_back(invoice.text),
         "_from": source or _place(email.sender_email),
@@ -484,8 +505,8 @@ def _discount(invoice: invoices.Invoice, body: str, received: date, today: date)
 # What an email says of an invoice that is no longer to pay. "If already paid, disregard" says nothing of it.
 _SAID_PAID = when_used(
     r"\b(?:(?:has|have|had|was|were|been|is|we|i|already|it['’]s)\s+(?:\w+\s+)?paid|paid\s+in\s+full|voided|is\s+void|cancell?ed|disregard|"
-    r"received\s+(?:your\s+)?payment|payment\s+(?:has\s+been\s+|was\s+)?received|credit\s+(?:memo|note))\b", re.I)
-_NOT_PAID = when_used(r"(?i)(?:\bnot|n['’]t|\bnever)\s+(?:\w+\s+){0,2}?paid\b")
+    r"received\s+(?:(?:your|a|the)\s+)?(?:(?:partial|part)\s+)?payment|payment\s+(?:has\s+been\s+|was\s+)?received|credit\s+(?:memo|note))\b", re.I)
+_NOT_PAID = when_used(r"(?i)(?:\bnot|n['’]t|\bnever)\s+(?:\w+\s+){0,2}?(?:paid|received)\b")
 
 
 def _no_hurry(store: Store, bills: list[dict[str, Any]], held: list[EmailRecord]) -> None:
@@ -496,19 +517,47 @@ def _no_hurry(store: Store, bills: list[dict[str, Any]], held: list[EmailRecord]
         sender = bill["vendor_email"].lower()
         if bill["discount"] and (
             bill["hold"] or bill["locked"] or bill["warned"] or bill["caution"] or not bill["counted"] or bill["group"] == "old" or bill["mark"]
-            or bill["wrote"] or bill["credit"] or sender in addresses or (sender and fraud.domain_of(sender) in domains)
+            or bill["wrote"] or bill["credit"] or CHECK_PAID in bill["note"] or sender in addresses or (sender and fraud.domain_of(sender) in domains)
         ):
             bill["discount"] = None
-    wanted = {invoice_key(bill["invoice"]): bill for bill in bills if bill["discount"] and len(bill["invoice"]) >= 3}
+    wanted: dict[str, list[dict[str, Any]]] = defaultdict(list)  # every bill with the number: which is meant can't be told
+    for bill in bills:
+        if bill["discount"] and len(bill["invoice"]) >= 3:
+            wanted[invoice_key(bill["invoice"])].append(bill)
     if not wanted:
         return
     for email_id, text in store.emails_speaking_of(("paid", "void", "cancel", "disregard", "received", "credit")):
         for sentence in re.split(r"(?<=[.!?])\s+|\n", own_words(text)):
             if _SAID_PAID.search(_NOT_PAID.sub("", sentence)) and not re.search(r"(?i)\bif\b", sentence):
                 for word in re.findall(r"[\w/-]*\d[\w/-]*", sentence) or re.findall(r"[\w/-]*\d[\w/-]*", text):
-                    bill = wanted.get(invoice_key(word))
-                    if bill is not None and bill["id"] != email_id:
-                        bill["discount"] = None
+                    for bill in wanted.get(invoice_key(word), ()):
+                        if bill["id"] != email_id:
+                            bill["discount"] = None
+
+
+def _say_cancelled(store: Store, settings: Settings, bills: list[dict[str, Any]], today: date) -> None:
+    """A bill its own sender wrote later is cancelled says so. It stays on the list and in the total: you decide."""
+    from controller_inbox.actions import received_day
+
+    wanted = [bill for bill in bills if bill["counted"] and bill["_from"] and len(bill["invoice"]) >= 3]
+    if not wanted:
+        return
+    spoken = [(email_id, text.casefold()) for email_id, text in store.emails_speaking_of(cancelled.WORDS)]
+    for bill in wanted:
+        core = cancelled.core(bill["invoice"]).casefold()
+        ids = [email_id for email_id, text in spoken if core in text and email_id != bill["id"]]
+        if not ids:
+            continue
+        number, last = cancelled.pattern(bill["invoice"]), None
+        for email in sorted(store.get_emails(ids).values(), key=lambda one: one.received_at or ""):
+            if fraud.attachments_locked(email) or _place(email.sender_email) != bill["_from"] or (email.received_at or "") <= (bill["received_at"] or ""):
+                continue
+            said = cancelled.says(number, email)
+            if said is not None:
+                last = email if said else None
+        if last is not None:
+            came = received_day(last.received_at, settings.tz, fallback=today)
+            bill["note"] = ". ".join(part for part in (bill["note"], f"They wrote on {came:%b} {came.day} that it was cancelled: check before paying") if part)
 
 
 def _open_discounts(bills: list[dict[str, Any]]) -> dict[str, Any]:
@@ -755,14 +804,20 @@ def _mark_copies(store: Store, bills: list[dict[str, Any]], dealt: list[dict[str
 
 def _say_copies(bills: list[dict[str, Any]]) -> None:
     """What each copy's task says, and which email it is a copy of, from what was found above. A copy of a copy of one
-    marked done is a copy of that one too. Nothing of one from another sending place, whatever it is counted as."""
+    marked done is a copy of that one too, and a copy of one that a corrected invoice replaced is replaced with it: neither
+    is said to be counted. Nothing of one from another sending place, whatever it is counted as."""
     known = {(bill["id"], bill["key"]): bill for bill in bills}
     for bill in bills:
         first = known.get(bill["_copy_of"])
         if first and not _same_source(bill, first):
             continue
+        if first and first["note"] == COPY_OF_DONE:
+            bill["note"] = COPY_OF_DONE
         if done := bill["_done_copy"] or (first and first["_done_copy"]):
             other, words = done
+        elif first and first["replaced"]:
+            bill["replaced"], bill["note"] = first["replaced"], first["note"]
+            other, words = first["id"], "Another copy of a bill that a corrected invoice replaced: not added up"
         elif first:
             who = first["sender"] if first["vendor"].startswith("Vendor not read") else first["vendor"]
             other, words = first["id"], f"Another copy of the bill from {who}: counted once"
@@ -1015,6 +1070,43 @@ def _mark_pay_apps(bills: list[dict[str, Any]], every: list[payapp.PayApp], *, d
         if any(other.n == one.n and other.email_id in done and other.email_id != one.email_id and one.n and payapp.same_contract(one, other) for other in every):
             bill["note"] = ". ".join(part for part in (bill["note"], f"You marked {payapp.label(one.app)} done already: check it isn't paid") if part)
         kept.append((bill, one))
+
+
+def _keep_earlier_day(store: Store, bills: list[dict[str, Any]], done: list[dict[str, Any]], every: list[payapp.PayApp], today: date) -> None:
+    """A revised pay app or corrected invoice that gives no due date keeps the date of the one it replaces, and says
+    where the date is from. The last one sent that has a date of its own gives it, marked done or not."""
+    apps = {(one.email_id, one.key): one for one in every}
+    dated = [(bill, bill["due"]) for bill in [*bills, *done] if bill["due"]]  # their own, not one taken from another here
+    for bill in bills:
+        if bill["due"] or not bill["counted"]:
+            continue
+        apart = store.different_bills(bill["id"])
+        mine = apps.get((bill["id"], bill["key"])) if bill["pay_app"] else None
+        number = invoice_key(bill["invoice"])
+        plain = _WITH_ENDING.fullmatch(number)
+
+        def replaces(old: dict[str, Any]) -> bool:
+            if old["id"] in apart or old["received_at"] >= bill["received_at"]:
+                return False
+            if mine is not None:
+                theirs = apps.get((old["id"], old["key"]))
+                return bool(theirs and mine.n and theirs.n == mine.n and payapp.same_contract(mine, theirs))
+            if not bill["_corrects"] or old["pay_app"] or not number:
+                return False
+            if invoice_key(old["invoice"]) == number:
+                return _takes_the_place(bill, old, apart)
+            return bool(plain and invoice_key(old["invoice"]) == plain.group(1) and _replaces(bill, old, apart))
+
+        earlier = [pair for pair in dated if replaces(pair[0])]
+        if not earlier:
+            continue
+        old, due = max(earlier, key=lambda pair: pair[0]["received_at"])
+        day, received, came = date.fromisoformat(due), date.fromisoformat(bill["received_on"]), date.fromisoformat(old["received_on"])
+        which, how = (old["pay_app"].replace("Pay app", "pay app"), "replaces") if mine is not None else ("the invoice", "corrects")
+        bill["due"], bill["due_label"], bill["due_in"] = due, day_label(day, today), _due_in(day, today)
+        bill["due_note"] = f"The date on {which} of {came:%b} {came.day}, which this one {how}. This one gives none"
+        # An old date puts nothing that has just come out of the total.
+        bill["group"] = "overdue" if day < today and (today - received).days <= OLD_DAYS else _group(day, received, today)
 
 
 def is_owed(bill: dict[str, Any]) -> bool:

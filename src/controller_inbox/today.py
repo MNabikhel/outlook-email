@@ -64,7 +64,8 @@ def board(store: Store, settings: Settings, as_of: date, payload: dict[str, Any]
     ids = [row["email_id"] for row in left]
     record = _seen(store, as_of, ids)
     held_off = store.undecided_ids() - {row["email_id"] for row in rows}  # its task ticked, and still held: not dealt with
-    put_away, dealt = _dealt_with(store, [one for one in record["seen"] if one not in set(ids) and one not in held_off])
+    here = set(ids)  # once: asked of everything seen today, thousands in a big mailbox
+    put_away, dealt = _dealt_with(store, [one for one in record["seen"] if one not in here and one not in held_off])
     finished = not left and bool(put_away or dealt)
     late_bills, following = _what_next(store, settings, as_of) if not left else (0, [])
     lead, rest = first_line(

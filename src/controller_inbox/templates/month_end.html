@@ -21,6 +21,7 @@
           <summary aria-label="{{ 'Change the note' if row.note else 'Add a note' }}: {{ row.said }}">{{ 'Change the note' if row.note else 'Add a note' }}</summary>
           <form method="post" action="/month-end/mark">
             <input type="hidden" name="month" value="{{ found.month }}"/><input type="hidden" name="item" value="{{ row.item }}"/>
+            <input type="hidden" name="was" value="={{ row.note }}"/>
             <textarea name="note" rows="2" maxlength="1000" aria-label="Note: {{ row.said }}">{{ row.note }}</textarea>
             <button type="submit">Save note</button>
           </form>
@@ -31,7 +32,7 @@
   </ul>
 {% endmacro %}
 {% block body %}
-<nav class="month-nav" aria-label="Another month">
+<nav class="month-nav" data-month="{{ found.month }}" aria-label="Another month">
   <a href="/month-end?month={{ found.before }}">← {{ found.before_label }}</a>
   {% if found.after %}<a href="/month-end?month={{ found.after }}">{{ found.after_label }} →</a>{% endif %}
 </nav>

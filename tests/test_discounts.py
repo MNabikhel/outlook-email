@@ -383,3 +383,76 @@ def test_a_bill_put_away_is_not_on_today(store, settings):
     email = _bill(store, settings, "HP-100")
     store.set_later(email.id, "2027-01-05")
     assert today_page.discounts_soon(store, settings, TODAY)["rows"] == []
+
+
+def _by_email(store, settings):
+    found = bills.board(store, settings, TODAY)
+    return {bill["id"]: bill for group in found["groups"] for bill in group["bills"]}
+
+
+def test_paid_takes_the_offer_off_every_bill_with_that_number(store, settings):
+    _bill(store, settings, "HP-100", days=7)
+    _bill(store, settings, "HP-100", TERMS.replace("2,000", "3,000"), days=6)
+    _mail(store, settings, "p1", "HP-100 has been paid.", sender="sam@ourco.example", name="Sam Reyes", subject="RE: Invoice HP-100")
+    _none_left(store, settings)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "We received a partial payment of $1,000.00 for HP-100.",
+        "We have received your partial payment on invoice HP-100.",
+        "We received a payment of $500.00 toward HP-100.",
+    ],
+)
+def test_no_offer_on_a_bill_partly_paid(store, settings, body):
+    _bill(store, settings, "HP-100")
+    _mail(store, settings, "p1", body, subject="RE: Invoice HP-100")
+    _none_left(store, settings)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "We have not received your payment for HP-100.",
+        "We haven't received a payment for HP-100 yet.",
+        "We do not accept partial payments on HP-100.",
+    ],
+)
+def test_an_offer_stays_while_no_payment_came(store, settings, body):
+    _bill(store, settings, "HP-100")
+    _mail(store, settings, "p1", body, subject="RE: Invoice HP-100")
+    assert _by_email(store, settings)["b-HP-100-7"]["discount"]
+
+
+def test_no_hurry_to_pay_one_that_may_be_paid_already(store, settings):
+    first = _bill(store, settings, "HP-100", days=7)
+    services.mark_done(store, first.id, True)
+    _bill(store, settings, "HP-100", days=-2, subject="Reminder: invoice HP-100")  # came after it was marked done
+    again = _by_email(store, settings)["b-HP-100--2"]
+    assert again["counted"] and "check it isn't paid already" in again["note"]
+    _none_left(store, settings)
+
+
+def test_another_vendors_done_number_takes_no_offer_off(store, settings):
+    other = _bill(store, settings, "1001", sender="ap@cedar.example", name="Cedar Supply", days=7)
+    services.mark_done(store, other.id, True)
+    _bill(store, settings, "1001", days=-2)
+    assert _by_email(store, settings)["b-1001--2"]["discount"]
+
+
+def test_an_earlier_day_the_offer_expires_is_the_last_day():
+    offer = read("Pay within 10 days and save 2%. Offer expires 12/17/2026.")
+    assert offer and offer.day == date(2026, 12, 17) and offer.printed
+    for text in ("2% 10, net 30. This discount offer is valid until December 17, 2026.", "Pay within 10 days and save 2%. The discount expires on 12/17/2026."):
+        assert read(text).day == date(2026, 12, 17), text
+
+
+@pytest.mark.parametrize("more", [
+    "This quote expires 12/17/2026.",
+    "Our holiday offer on new pallets ends 12/17/2026.",
+    "Offer expires 12/30/2026.",
+])
+def test_another_days_end_does_not_move_the_last_day(more):
+    plain = read("Pay within 10 days and save 2%.")
+    assert read(f"Pay within 10 days and save 2%. {more}").day == plain.day

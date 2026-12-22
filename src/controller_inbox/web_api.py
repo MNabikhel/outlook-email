@@ -397,8 +397,6 @@ def register_workspace(
             "focus": rows,
             "more": payload["more"],
             "alerts": payload["critical_alerts"],
-            "overdue": payload["overdue_actions"],
-            "due_today": payload["due_today"],
             "coming_up": payload["coming_up"],
             "new_mail": {name: len(items) for name, items in payload["new_mail"].items()},
             "meetings_today": services.meetings_on(store, settings, today, today),
@@ -1241,10 +1239,10 @@ def register_workspace(
     @api.post("/month-end/mark")
     def mark_month_end(data: dict = Depends(json_body)):
         """Tick a row of a month's page, or keep a note on it: ``{"month": "2026-11", "item": the row's, "ticked": true or
-        false, "note", "amount": the one the row showed}``; what is left out stays."""
-        ticked, note, amount = data.get("ticked"), data.get("note"), data.get("amount")
+        false, "note", "was": the note the writing started from, "amount": the one the row showed}``; what is left out stays."""
+        ticked, note, amount, was = data.get("ticked"), data.get("note"), data.get("amount"), data.get("was")
         with service_errors():
-            found = month_end.mark(store, settings, board_date(), str(data.get("month") or ""), str(data.get("item") or ""), ticked=ticked if isinstance(ticked, bool) else None, note=note if isinstance(note, str) else None, amount=amount if isinstance(amount, str) else None)
+            found = month_end.mark(store, settings, board_date(), str(data.get("month") or ""), str(data.get("item") or ""), ticked=ticked if isinstance(ticked, bool) else None, note=note if isinstance(note, str) else None, amount=amount if isinstance(amount, str) else None, was=was if isinstance(was, str) else None)
         return {"ok": True, **found}
 
     @api.post("/bills/pay")

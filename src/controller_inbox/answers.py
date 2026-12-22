@@ -6,11 +6,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import threading
 from collections import deque
 from collections.abc import AsyncIterator, Callable, Iterable
 from typing import Any
 
+from controller_inbox import trouble
 from controller_inbox.local_llm import HangUp, hanging_up
 from controller_inbox.model_fit import MAX_MINUTES
 from controller_inbox.under_way import STOPPING, Work
@@ -125,7 +127,12 @@ class Answer:
                 elif not self.log.text:
                     self.log.data["failed"] = True
                 if self.keep:
-                    save(self.log.text or "(No answer came.)", self.log.data)
+                    try:
+                        save(self.log.text or "(No answer came.)", self.log.data)
+                    except Exception as exc:  # shown on screen, but not in the conversation: the page is told
+                        logging.getLogger(__name__).warning("Couldn't save an answer: %s", exc)
+                        why = trouble.said(exc) or f"({type(exc).__name__})"
+                        self._say({"type": "delta", "text": f"\n\nThis answer couldn't be saved. {why} Copy it if you want to keep it."})
             finally:
                 forget()
                 self.ended = True

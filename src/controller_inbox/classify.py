@@ -598,6 +598,14 @@ def _asked_of_you(text: str, match: re.Match[str]) -> bool:
     return bool(_ASKED_OF_YOU_RE.search(before)) and not _WRITERS_OWN_RE.search(match.group(0))
 
 
+# "If your bank account has changed, bring the form to HR": the reader's own account, and only if it has.
+_IF_YOURS_RE = when_used(r"\b(?:if|whether)\s+(?:any\s+of\s+)?your\s+(?:own\s+)?$", re.IGNORECASE)
+
+
+def _if_yours(text: str, match: re.Match[str]) -> bool:
+    return bool(_IF_YOURS_RE.search(text[max(0, match.start() - 30) : match.start()]))
+
+
 class _BankChangePattern:
     """``PAYMENT_CHANGE_RE``: the bank-change wording, less a change the sentence says is not happening, a new account
     someone only plans to open ("we need to open a new bank account for the Dayton entity") and a customer's question
@@ -621,7 +629,7 @@ class _BankChangePattern:
         if len(low) != len(text):  # a letter that two make in lower case would move all that follows
             low = "".join(char.lower() if len(char.lower()) == 1 else char for char in text)
         for match in self.compiled.finditer(low):
-            if _negated(text, match.start()) or _asked_of_you(text, match):
+            if _negated(text, match.start()) or _asked_of_you(text, match) or _if_yours(text, match):
                 continue
             planned = _PLANNED_BEFORE_RE.search(text[max(0, match.start() - 20) : match.start()])
             if planned and _NEW_ACCOUNT_RE.fullmatch(match.group(0)) and not pays_there(text):
@@ -1652,6 +1660,13 @@ def _waiver_behind(text: str) -> bool:
 _NO_PLAIN_PAPER = _NO_VENDORS_BILL - {DocumentType.APPROVAL_REQUEST, DocumentType.NEWSLETTER, DocumentType.AUDIT_REQUEST} | {DocumentType.AP_INVOICE, DocumentType.PACKING_SLIP}
 
 
+# What only the slip at the foot of a bill says: it is sent back with a payment that hasn't been made.
+_SLIP_TO_SEND_BACK = when_used(
+    r"\bamount\s+(?:enclosed|remitted)\b|\b(?:return|send|include|enclose)\b[^.\n]{0,60}\bwith\s+your\s+(?:payment|remittance|che(?:ck|que))\b",
+    re.IGNORECASE,
+)
+
+
 def classify_document(
     *,
     subject: str = "",
@@ -1695,6 +1710,8 @@ def classify_document(
             scores.pop(DocumentType.AP_INVOICE)
     # What the email asks is not what its file is.
     scores.pop(DocumentType.REPLY_NEEDED, None)
+    if scores.keys() >= {DocumentType.AP_INVOICE, DocumentType.REMITTANCE_ADVICE} and _SLIP_TO_SEND_BACK.search(extracted_text) and not PAID_TO_US_RE.search(extracted_text):
+        scores.pop(DocumentType.REMITTANCE_ADVICE)  # a bill with a slip at its foot to send back with the payment
     if scores.keys() >= {DocumentType.AP_INVOICE, DocumentType.TAX_DOCUMENT} and (headed := _HEADED_INVOICE.search(extracted_text[:600])) and not mail_words.is_a_w9("", extracted_text[: headed.end()]) and re.search(r"\bw-?9\b", extracted_text, re.IGNORECASE):
         scores.pop(DocumentType.TAX_DOCUMENT)  # an invoice whose second page is the vendor's W-9
     if (not scores.keys() & _NO_PLAIN_PAPER or scores.keys() in ({DocumentType.AP_INVOICE, DocumentType.VENDOR_STATEMENT}, {DocumentType.AP_INVOICE, DocumentType.BANK_STATEMENT})) and not is_data_file(filename, content_type) and not _is_our_invoice(extracted_text, own_domains) and not _sent_out(sender, body, own_domains):
@@ -1877,6 +1894,9 @@ def classify_email(
     else:
         email_type, weight, reasons = DocumentType.OTHER, 0, []
 
+    if DocumentType.AP_INVOICE in attachment_types:
+        # A vendor's W-9 sent along with their bill: the email is the bill, to be paid.
+        attachment_types = [item.document_type for item in attachments if not (item.document_type == DocumentType.TAX_DOCUMENT and "vendor_form" in item.flags)]
     if attachment_types:
         ranked = _rank_types(attachment_types)
         primary = ranked[0]

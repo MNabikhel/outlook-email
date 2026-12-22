@@ -501,6 +501,7 @@ src/controller_inbox/
   mail_asks.py      What one sentence doesn't say: the day another one gives, an answer you waited for, a bill or receipts passed on
   worth_a_look.py   Mail the rules would file away that reads like mail needing someone: small weights for its words (worth_a_look.json, learned from made-up mail by scripts/train_worth_a_look.py) bring it up
   plain_bills.py    Bills that never say "invoice" with a number: what a vendor says you owe, by when, and what makes it no bill (a quote, a paid one, your own money)
+  part_payments.py  A bill in words alone that is payable in parts (deposit now, balance later): one bill and task for each
   asked_sums.py     Mail and papers that ask for a sum under any name: a portal notice, a table of accounts, a fee or deposit with its day
   mail_words.py     What an email's own words say it is for: a question, a request, a thank-you, a receipt, a quote
   sent_to_many.py   Mail sent to many at once: its general advice is no work for you, what it says of your own account is
@@ -513,7 +514,8 @@ src/controller_inbox/
   held_text.py      Finds a held email's own sentences in another email that passes it on
   pay_scams.py      Common scams that change no bank details: Zelle or crypto, a card's security code, a new site to pay on
   trick_shapes.py   Tricks known by their shape: a favour with no phone, an address almost like the real one, a sign-in
-                    page on somebody else's site, a fee nobody ordered; and lists of advice about fraud, which ask nothing
+                    page on somebody else's site, a fee nobody ordered, a charge to ring about, an account passed on
+                    in other words; and lists of advice about fraud, which ask nothing
   pay_accounts.py   The account a sender is paid to, by its last four digits, and whether an email gives another
                     than before; a held email's account number is cut to those four in all the local model is given
   cost_codes.py     AP invoice cost coding against your own workbook of JDE codes
@@ -536,6 +538,7 @@ src/controller_inbox/
   payment_questions.py  "Where is our payment?": what is known about the invoices it names, and the reply that starts from it
   asked_numbers.py  Which invoices such an email names, one by one, in a list or by a pay app's number, and what it says each is
   statements.py     A vendor's statement checked against the mail: which of its invoices are here, with the request for the rest
+  cancelled.py      Whether a vendor's email says that an invoice of theirs is cancelled
   statement_lines.py  The lines of a vendor's statement, read only when they add up to the total it prints
   later.py          Emails put away until a day, and brought back on it
   documents.py      Attachments to navigable text (pages, sheets, slides), search, exact cells, formula tracing
