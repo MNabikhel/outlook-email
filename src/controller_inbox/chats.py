@@ -210,6 +210,18 @@ def shown_turns(store: Store, chat_id: str) -> list[dict[str, Any]]:
     return turns
 
 
+def search(store: Store, query: str) -> list[dict[str, Any]]:
+    """The saved conversations that ``query`` finds, by their title or by what a page would show of them: an answer
+    hidden since an email was held is not found by its words."""
+    from controller_inbox.store import _TERM_CHARS, _fold
+
+    rows = store.list_chats(query, limit=-1)
+    term = _fold(query.strip())[:_TERM_CHARS]
+    if not term or not store.held_ids():
+        return rows
+    return [row for row in rows if term in _fold(row["title"] or "") or any(term in _fold(turn.get("text") or "") for turn in shown_turns(store, row["id"]))]
+
+
 HELD_SINCE = "This answer drew on an email now held as possible payment fraud, so it isn't shown. Check that email by phone first."
 
 
@@ -219,9 +231,11 @@ def _held_since(store: Store, turn: dict[str, Any]) -> bool:
     from controller_inbox.fraud import attachments_locked, drew_on_held
 
     cards = [card for card in turn.get("sources") or [] if isinstance(card, dict) and card.get("id") and not card.get("fraud")]
-    if any(attachments_locked(email) for email in store.get_emails([card["id"] for card in cards if card.get("held_left_out")]).values()):
+    # And not a lookup answer about mail that already carried held mail: it was worked out knowing that (``held_before``).
+    apart = [card["id"] for card in cards if card.get("held_left_out") or card.get("held_before")]
+    if any(attachments_locked(email) for email in store.get_emails(apart).values()):
         return True
-    return drew_on_held(store, [*(card["id"] for card in cards if not card.get("held_left_out")), *(turn.get("drew_on") or [])])
+    return drew_on_held(store, [*(card["id"] for card in cards if card["id"] not in apart), *(turn.get("drew_on") or [])])
 
 
 def file_cards(store: Store, chat_id: str) -> list[dict[str, Any]]:

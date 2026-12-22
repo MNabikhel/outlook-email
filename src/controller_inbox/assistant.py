@@ -3123,6 +3123,10 @@ def answer_stream(
     standing = bills_asked.beside(store, settings, sources, date.fromisoformat(today)) if today and stands is None and searched.get("listed") is None else {}
     shown = [as_model_reads(store, email) for email in sources] if use_model else sources
     event: dict[str, Any] = {"type": "sources", "sources": source_cards(shown, settings, store), "mode": "model" if use_model else "lookup"}
+    if not use_model:
+        for card, email in zip(event["sources"], sources):
+            if left_out_held(as_model_reads(store, email)):
+                card["held_before"] = True
     # Held mail the question itself is about (its words found it, it is open, or on the focus list the model answers
     # from): said above the answer. Among the rest of what was looked at, only once the answer names it
     # (``warned_when_cited``).
