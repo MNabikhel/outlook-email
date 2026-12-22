@@ -46,6 +46,8 @@ LAST_SYNC_KEY = "outlook_last_sync"
 LAST_RESULT_KEY = "outlook_last_result"
 # When each folder was last read to its end ({path: stamp}): what came since is read next, however long ago that was.
 READ_TO_KEY = "outlook_read_to"
+# The mail Outlook couldn't say anything about (still there? where?) in the last sync, by its ids there.
+ASK_AGAIN_KEY = "outlook_ask_again"
 # The last sync that didn't work ({"at", "error"}), shown on Settings → Sync inbox until a sync works again.
 LAST_ERROR_KEY = "outlook_last_error"
 # The messages Outlook wouldn't hand over when last tried: named on Today and in Settings until they come in.
@@ -163,7 +165,7 @@ def disconnect(store: Store) -> None:
     """Stop reading Outlook. The mail copied stays; the meetings read from its calendar go (they would only go
     stale); connecting again asks again."""
     store.set_state(CONSENT_KEY, "revoked")
-    for key in (CALENDAR_KEY, CALENDAR_LAST_KEY, CALENDAR_READ_KEY, LAST_SYNC_KEY, READ_TO_KEY, LAST_ERROR_KEY, MISSING_KEY):
+    for key in (CALENDAR_KEY, CALENDAR_LAST_KEY, CALENDAR_READ_KEY, LAST_SYNC_KEY, READ_TO_KEY, ASK_AGAIN_KEY, LAST_ERROR_KEY, MISSING_KEY):
         store.set_state(key, "")
     store.set_state(AUTO_KEY, "0")
     store.forget_meetings("outlook")
@@ -316,6 +318,13 @@ def _read_to(store: Store) -> dict[str, datetime]:
         return {}
 
 
+def _ask_again(store: Store) -> set[str]:
+    try:
+        return set(json.loads(store.get_state(ASK_AGAIN_KEY) or "[]"))
+    except (ValueError, TypeError):
+        return set()
+
+
 class NotConnected(RuntimeError):
     """The user hasn't agreed (Settings → Sync inbox) that CloseDesk reads Outlook."""
 
@@ -349,11 +358,18 @@ def sync(store: Store, settings: Settings, session, *, now: datetime | None = No
     # Closed for a while (a holiday, a night), a folder is read from as far back as the last sync looked: what came
     # meanwhile, however long ago, and what was in it then and was deleted, moved or read since.
     back_to = {path: min(since, at - timedelta(days=cfg["days"])) for path, at in read_to.items()}
+
+    def looks_back(path: str) -> datetime:
+        """How far back a folder is read. One made or renamed since, inside one that was read: as far as that one."""
+        while path and path not in back_to:
+            path = path.rpartition("/")[0]
+        return back_to.get(path, since)
+
     for path in paths:
         if not _connected(store):
             return report  # Disconnected while the folders were read: no more is read from Outlook
         try:
-            seen.extend(session.scan(path, back_to.get(path, since)))
+            seen.extend(session.scan(path, looks_back(path)))
             read.add(path)
         except OutlookError as exc:
             report["failed"].append({"folder": path, "error": str(exc)[:300]})
@@ -433,6 +449,7 @@ def sync(store: Store, settings: Settings, session, *, now: datetime | None = No
     # Outlook says "not found" for a message of a mailbox that isn't open (a shared mailbox gone from the profile, an
     # archive closed or offline) as it does for a deleted one, so nothing is asked about such mail: it stays as it is.
     open_mailboxes = {f.store_id for f in infos} | {item.store_id for item in seen}
+    ask_again = _ask_again(store) & (tracked.keys() - current)
     for row in list(tracked.values()):
         if row["entry_id"] in current or row["store_id"] not in open_mailboxes:
             continue
@@ -441,7 +458,7 @@ def sync(store: Store, settings: Settings, session, *, now: datetime | None = No
             # out of the synced folders before): left as it is. A folder that is gone from Outlook (deleted, so now
             # inside Deleted Items, or renamed) is looked into below.
             continue
-        if _before(row["received_at"], back_to.get(row["folder"], since)):
+        if row["entry_id"] not in ask_again and _before(row["received_at"], looks_back(row["folder"])):
             continue  # older than the last sync looked back: no longer followed
         if not _connected(store):
             return report
@@ -450,7 +467,9 @@ def sync(store: Store, settings: Settings, session, *, now: datetime | None = No
         except NotInOutlook:
             where = None
         except Exception:
-            continue  # Outlook couldn't say: ask again next sync
+            ask_again.add(row["entry_id"])  # Outlook couldn't say: ask again next sync, however old it is by then
+            continue
+        ask_again.discard(row["entry_id"])
         if where is None:
             # Gone under this id. A message moved to another folder can get a new id (Exchange, or another mailbox or
             # data file, such as an archive): found by its Message-ID, it was moved, not deleted.
@@ -459,7 +478,8 @@ def sync(store: Store, settings: Settings, session, *, now: datetime | None = No
             try:
                 moved = _moved_copy(session.find_message(row["message_id"]), row, trash)
             except Exception:
-                continue  # Outlook couldn't say: ask again next sync
+                ask_again.add(row["entry_id"])
+                continue
             if moved is not None:
                 store.save_outlook_item(
                     {**row, "entry_id": moved.entry_id, "store_id": moved.store_id, "folder": moved.folder},
@@ -502,6 +522,7 @@ def sync(store: Store, settings: Settings, session, *, now: datetime | None = No
         # One that couldn't be read this time goes on from where it was; one no longer picked starts afresh if it is again.
         reached = {path: at.isoformat() for path, at in read_to.items() if path in paths or path in cfg["folders"]} | dict.fromkeys(read, stamp)
         store.set_state(READ_TO_KEY, json.dumps(reached), conn=conn)
+        store.set_state(ASK_AGAIN_KEY, json.dumps(sorted(ask_again)) if ask_again else "", conn=conn)
         store.set_state(LAST_ERROR_KEY, "", conn=conn)
         # What couldn't be read is kept as a count and the first reason, for the card's "Last sync" line.
         failed = {"failed": len(report["failed"]), "problem": report["failed"][0]["error"] if report["failed"] else ""}

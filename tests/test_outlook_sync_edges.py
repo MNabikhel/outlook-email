@@ -221,3 +221,32 @@ def test_what_was_deleted_or_read_in_outlook_during_a_holiday_follows(store, set
     report = sync(store, settings, outlook, now=NOW + timedelta(days=21))
     assert report["removed"] == 2 and set(emails(store)) == {"Pay invoice 103"}
     assert emails(store)["Pay invoice 103"].is_read
+
+
+def test_mail_outlook_couldnt_say_anything_about_after_a_holiday_is_asked_about_again(store, settings, outlook):
+    """Outlook, just opened, was busy when asked about it in the first sync after the break; the next one looked back
+    30 days again, and it stayed on the board for good."""
+    outlook.add("e1", "Pay invoice 101", minutes=14 * 24 * 60)
+    outlook.add("e2", "Pay invoice 102", minutes=14 * 24 * 60)
+    sync(store, settings, outlook)
+    back = NOW + timedelta(days=21)
+    del outlook.messages["e1"]
+    outlook.confused = {"e1", "e2"}
+    assert sync(store, settings, outlook, now=back)["removed"] == 0
+    assert sync(store, settings, outlook, now=back + timedelta(minutes=15))["removed"] == 0
+    outlook.confused = set()
+    assert sync(store, settings, outlook, now=back + timedelta(minutes=30))["removed"] == 1
+    assert set(emails(store)) == {"Pay invoice 102"}
+    assert not store.get_state(outlook_sync.ASK_AGAIN_KEY), "answered: no longer followed, as any mail that old"
+
+
+def test_a_subfolder_new_or_renamed_during_a_long_break_is_read_as_far_back_as_the_one_it_is_in(store, settings, outlook):
+    """A bill that came into it more than 30 days ago was never copied, and nothing said so."""
+    outlook.add("e1", "Pay invoice 101", folder="Inbox/Vendors")
+    sync(store, settings, outlook)
+    outlook.infos = [info for info in outlook.infos if info.path != "Inbox/Vendors"] + [FolderInfo("Inbox/Suppliers", STORE, "folder-9", 2)]
+    outlook.messages["e1"]["folder"] = "Inbox/Suppliers"
+    outlook.add("e2", "Pay invoice 102", folder="Inbox/Suppliers", minutes=-2 * 24 * 60)
+    outlook.add("e3", "From last year", folder="Inbox/Suppliers", minutes=200 * 24 * 60)
+    sync(store, settings, outlook, now=NOW + timedelta(days=45))
+    assert set(emails(store)) == {"Pay invoice 101", "Pay invoice 102"}
