@@ -203,6 +203,13 @@ def test_a_scanned_letter_that_asks_by_a_day_is_brought_up(drop):  # noqa: F811
     assert not important(drop("Scan from copier", note, sender="Copier <copier@harborpointgroup.com>", files=[("SKM_2.pdf", plain)]))
 
 
+def test_a_statement_with_a_late_invoice_stays_a_statement(drop, bills):  # noqa: F811
+    """The invoice on it comes by itself: it is no second copy, and is entered once."""
+    listed = drop("Statement of account", "Statement of account. Invoice 9917 for $1,022.60 is past due, please remit.")
+    brought = drop("Invoice 9917", "Invoice 9917 for $1,022.60 is due January 31, 2027.")
+    assert listed.id not in bills() and important(listed) and "duplicate_invoice" not in brought.flags
+
+
 # Trouble, told and not asked -----------------------------------------------------------------------------------------------
 
 

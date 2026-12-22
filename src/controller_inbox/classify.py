@@ -1404,7 +1404,8 @@ def _settle_mail(scores: dict, subject: str, own: str, attachments: list[Classif
         return only(DocumentType.INTERNAL_FYI, "It is paid or settled: nothing is owed")
     if (scores.keys() & _NAMES_MONEY or not (scores or attachments)) and who_owes.owed_to_you(subject, own, colleague=colleague):
         return only(DocumentType.REPLY_NEEDED, "About money owed to you, not a bill to pay")
-    if not colleague and not invoice_known and scores.keys() & {DocumentType.AP_INVOICE, DocumentType.VENDOR_STATEMENT} and who_owes.demands_a_late_bill(subject, own):
+    # A statement stays one: the invoice it lists comes by itself, and would be called a duplicate of it.
+    if not colleague and not invoice_known and DocumentType.AP_INVOICE in scores and not ({DocumentType.VENDOR_STATEMENT} & (scores.keys() | kinds)) and who_owes.demands_a_late_bill(subject, own):
         return only(DocumentType.AP_INVOICE, A_LATE_BILL, 88)
     if not attachments and DocumentType.NEWSLETTER in scores and not mail_words.is_yours(subject, own):
         for kind in FOR_INFORMATION | {DocumentType.WORKPAPER, DocumentType.BANK_RECONCILIATION, DocumentType.CONTRACT, DocumentType.INSURANCE}:
@@ -1732,8 +1733,6 @@ def classify_email(
             category = primary
         if set(attachment_types) <= _NO_KIND and (BACK_PAY in reasons or (email_type == DocumentType.AP_INVOICE and mail_words.sends_a_bill(own)) or email_type in _ASKS_FOR or (category == DocumentType.OTHER and email_type != DocumentType.AP_INVOICE)):
             category = email_type  # the files say nothing of what the email is for, and its words do
-        if set(attachment_types) == {DocumentType.VENDOR_STATEMENT} and A_LATE_BILL in reasons:
-            category = email_type  # the statement lists it; the email asks for it to be paid
         confidence = max((item.confidence for item in attachments), default=0.5)
         reasons = [f"attachment:{item.document_type.value}" for item in attachments] + reasons
     else:
