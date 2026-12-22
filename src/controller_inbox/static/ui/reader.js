@@ -730,6 +730,12 @@ function fraudPanel(d, ctx) {
       const result = await postJSON(`/api/mail/${enc(d.id)}/fraud`, { choice, note: note.value });
       toast(result.message, { tone: "ok", ms: 6000 });
       keep(d.id, "fraud", null);
+      // The keys leave the answers for the heading: a second Enter mustn't answer again, or release anything else.
+      const heading = panel.contains(document.activeElement) && panel.closest(".rd")?.querySelector(".rd-subject");
+      if (heading) {
+        heading.tabIndex = -1;
+        heading.focus({ preventScroll: true });
+      }
       ctx.reload(true);
     } catch (error) {
       toast(error.message, { tone: "error", ms: 6000 });

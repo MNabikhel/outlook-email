@@ -378,7 +378,7 @@ a.rail-chip:hover { background: var(--surface-3); text-decoration: none; }
   transition: background var(--dur) var(--ease), border-color var(--dur) var(--ease);
 }
 .btn:hover { background: var(--surface-3); text-decoration: none; }
-.btn:disabled { opacity: 0.55; cursor: default; }
+.btn:disabled, .btn[aria-disabled="true"] { opacity: 0.55; cursor: default; }
 .btn-primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .btn-primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
 .btn-quiet { border-color: transparent; background: transparent; color: var(--text-2); }

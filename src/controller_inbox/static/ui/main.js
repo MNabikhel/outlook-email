@@ -256,7 +256,8 @@ function renderTop() {
   const job = meta.job;
   const running = job.state === "running";
   const button = $("#process-btn");
-  button.disabled = running;
+  // Not "disabled", which would drop the keys: a second press is refused where it is pressed (COMMANDS).
+  button.setAttribute("aria-disabled", String(running));
   nameProcess(running ? "Processing…" : "Process new mail");
   $("#top").toggleAttribute("data-busy", running);
   // How long the step has taken, once it is a minute: a file's summary can keep the same line up for many minutes.
@@ -532,7 +533,17 @@ function renderList() {
   const spec = S.list.spec;
   if (S.headerKey !== spec.key || !$(".list-head", listPane)) {
     S.headerKey = spec.key;
+    const at = document.activeElement;
+    const had = at !== listPane && listPane.contains(at);
+    const link = had ? at.getAttribute("href") : "";
+    const chip = had ? at.dataset.filter : "";
     replace(listPane, listHeader(spec), h("div", { class: "list-body" }));
+    // The keys were on the list: on the same tab or filter of the new one, else on the list once its rows are here.
+    if (had) {
+      const again = (link && $(`.list-head a[href="${CSS.escape(link)}"]`, listPane)) || (chip && $(`.list-head [data-filter="${CSS.escape(chip)}"]:not([hidden])`, listPane));
+      S.toList = !again;
+      (again || listPane).focus({ preventScroll: true });
+    }
   }
   renderItems();
 }
@@ -681,7 +692,8 @@ function renderItems() {
       updateSelection();
     }
   });
-  const hadFocus = body.contains(document.activeElement);
+  const hadFocus = body.contains(document.activeElement) || (S.toList && document.activeElement === listPane);
+  S.toList = false;
   const scrolled = body.scrollTop;
   const rest = undrawn > 0 && spec.kind === "focus"
     ? h("div", { class: "list-more" }, h("button", { type: "button", class: "btn btn-sm", onclick: drawMore }, `and ${undrawn} more after these`))
@@ -942,7 +954,9 @@ function setReader(node, key = "", { animate = true, same = false, keys = same }
   // again).
   if (S.updating && key !== "updating" && key !== "another-here") return;
   const top = reader.scrollTop;
-  const giveBack = keys ? keysIn() : null;
+  const at = document.activeElement;
+  // The keys were on something drawn here: given back once there is a page again (not the placeholder before it).
+  if (at !== reader && reader.contains(at)) S.lostKeys = keysAcross(at, keys);
   S.shown = key;
   // A Page tab's card is for a box in what is shown now: with that gone, its box can't close it.
   closeTip();
@@ -953,7 +967,11 @@ function setReader(node, key = "", { animate = true, same = false, keys = same }
     S.returning = false;
     reader.scrollTop = S.readAt.get(placeOf(key)) || 0;
   }
-  if (giveBack) giveBack();
+  if (S.lostKeys && !node.classList.contains("sk-reader")) {
+    // Unless they have gone somewhere else meanwhile.
+    if (document.activeElement === document.body) S.lostKeys();
+    S.lostKeys = null;
+  }
   if (animate && !same && !reducedMotion()) {
     node.classList.add("enter");
     node.addEventListener("animationend", () => node.classList.remove("enter"), { once: true });
@@ -963,6 +981,20 @@ function setReader(node, key = "", { animate = true, same = false, keys = same }
 /** What the reading pane shows, as its place is remembered: an email, the digest of a day, a whole matter, or the page
     beside a list, whatever has changed on it since. "" for the others. */
 const placeOf = (key) => (/^(email|digest|trace):/.test(key) ? key : (key.match(/^(overview:.*):data:[^:]*$/) || [])[1] || "");
+
+/** How to give the keys back after ``at``'s page is drawn over: to the same control, else to the page's heading. On
+    another page only links, the arrows to the next one and the calendar's own buttons count as the same: never a
+    button that changes something, such as another held email's Not fraud. */
+function keysAcross(at, samePage) {
+  const same = samePage || at.matches("a[href], summary, .rd-pos button, .cal-bar button") ? keysIn() : null;
+  const file = (S.shown.match(/^file:.*:(\d+):[^:]*$/) || [])[1];
+  return () => {
+    // Back from a file: on the link that opened it.
+    const opened = file && $(`.file-actions a[href*="/file/${file}"]`, reader);
+    if (opened) return opened.focus({ preventScroll: true });
+    if (!same || !same()) takeKeys($(".rd-subject, .cal-title, .page-title", reader) || reader);
+  };
+}
 
 /** The control of the reading pane that has the keys, before what it is on is drawn again; returns how to give them to
     the one that takes its place: a field with its cursor, a link by its address, a button by its words, and one whose
@@ -980,9 +1012,10 @@ function keysIn() {
   return () => {
     const found = like();
     const again = found[nth] || found[0];
-    if (!again) return;
+    if (!again) return false;
     again.focus({ preventScroll: true });
     if (cursor) again.setSelectionRange(...cursor);
+    return document.activeElement === again;
   };
 }
 
@@ -2534,11 +2567,18 @@ const COMMANDS = {
   "toggle-rail": toggleRail,
   "back-to-list": closeEmail,
   palette: () => overlays.palette(),
-  process: processMail,
+  process: () => $("#process-btn").getAttribute("aria-disabled") === "true" || processMail(),
   theme: () => setTheme(isDark() ? "light" : "dark"),
   help: () => overlays.help(),
   chat: () => chat.toggle(),
 };
+
+// Undo (or x) pressed in a message takes the message, and the keys, with it: they go back to the list.
+$("#toasts").addEventListener("click", (event) => {
+  if (!event.target.closest("button") || !$("#toasts").contains(document.activeElement)) return;
+  if ($(".items", listPane)?.offsetParent) focusList();
+  else takeKeys($(".rd-subject, .page-title", reader) || reader);
+});
 
 document.addEventListener("click", (event) => {
   const command = event.target.closest("[data-cmd]");
