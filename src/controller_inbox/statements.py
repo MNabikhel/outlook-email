@@ -81,6 +81,14 @@ class _Mail:
         return {(one.email_id, one.key): newer for one in every if (newer := payapp.replaced_by(one, every)) is not None}
 
     @cached_property
+    def superseded(self) -> tuple[set[tuple[str, str]], set[str]]:
+        """The invoices a corrected one replaced, by email and number (Bills to pay), and the emails you closed as
+        another copy of a bill: none of them is what a statement's line is compared with."""
+        found = bills.board(self.store, self.settings, board_day(self.store, self.settings))
+        replaced = {(bill["id"], bill["key"]) for group in found["groups"] for bill in group["bills"] if bill["replaced"]}
+        return replaced, self.store.closed_copies()
+
+    @cached_property
     def since(self) -> date | None:
         """The first day of the mail here, going back from the last as long as no gap is over ``GAP_DAYS``."""
         first, stamp = None, ""
@@ -109,7 +117,7 @@ class _Vendor:
 class _Hit:
     """An invoice of the statement found in an email."""
 
-    rank: int  # how good a find it is
+    rank: float  # how good a find it is
     state: str
     text: str
     email: EmailRecord
@@ -310,6 +318,10 @@ class _Finder:
         for one in brought:
             if key_of(one.number) == key:
                 hit = self._compared(key, one, other, received, done, marks)
+                replaced, copies = self.mail.superseded
+                if (other.id, one.key) in replaced or other.id in copies:
+                    # Below the invoice that took its place, whatever each one's amount; above an email that only names it.
+                    return replace(hit, rank=1.5)
                 if theirs or hit.state == SAME:
                     return hit
                 if not links.one_senders(one.number):

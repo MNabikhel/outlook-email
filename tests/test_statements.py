@@ -543,3 +543,13 @@ def test_a_statement_is_compared_with_the_revised_pay_app(store: Store, settings
     assert _task(store, settings).title.endswith("1 invoice for a different amount")
     _sent(store, settings, _statement((("SE-1104", "11/30/2026", "36,900.00"),), name="Later.pdf"), name="later")
     assert _states(_check(store, settings, "later")) == {"SE-1104": "same"}
+
+
+@pytest.mark.parametrize("on_statement", ["18,400.00", "18,900.00"])
+def test_an_invoice_is_compared_with_its_corrected_one(store: Store, settings, on_statement):
+    _mail(store, settings, "first", _invoice("RC-2201", "18,400.00"), days=20)
+    corrected = _pdf("Invoice RC-2201 corrected.pdf", ["Ridge Concrete LLC", "CORRECTED INVOICE", "Invoice Number: RC-2201", "Invoice Date: 11/05/2026", "Total Due: $17,000.00"])
+    _mail(store, settings, "second", corrected, subject="Corrected invoice RC-2201", days=10)
+    _sent(store, settings, _statement((("RC-2201", "11/05/2026", on_statement),)))
+    (row,) = _check(store, settings)["rows"]
+    assert row["state"] == "other" and row["email_id"] == "second" and row["theirs"] == "$17,000.00", row
