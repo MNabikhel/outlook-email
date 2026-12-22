@@ -211,15 +211,20 @@ def forget(store: Store, settings: Settings, correction_id: str) -> int:
     store.forget_correction(row["id"], at=datetime.now(timezone.utc).replace(microsecond=0).isoformat())
     export_training(store, settings)
     ctx = fraud.trust_context(store, settings) if filed else None
+
+    def read_anew(email: EmailRecord) -> bool:
+        if store.email_correction(email.id):
+            return False  # you corrected it yourself meanwhile: it stays as you filed it
+        email.model_status = "script_draft"  # the reading it had was made under the correction
+        return True
+
     turned = []
     for email_id in filed:
         email = store.get_email(email_id)
         if email is None:
             continue
         was_held = fraud.attachments_locked(email)
-        # The reading it had was made under the correction.
-        email.model_status = "script_draft"
-        email = fraud.refile_checked(store, settings, email, ctx=ctx)
+        email = fraud.refile_checked(store, settings, email, ctx=ctx, change=read_anew)
         if fraud.attachments_locked(email) != was_held:
             turned.append(email_id)
     if filed:

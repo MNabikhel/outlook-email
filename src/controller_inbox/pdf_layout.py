@@ -416,6 +416,10 @@ def page_text(glyphs: list[Glyph], previous: list[Table] | None = None, rules: l
         if beside is not None:
             chunks.extend(beside)
             continue
+        above = _facts_above(lines[start:end])
+        if above:
+            chunks.append(("facts", [_segment_text(segment) for line in lines[start : start + above] for segment in line.segments]))
+            start += above
         text, table, facts = _table(lines[start:end], None if found else previous)
         if facts:
             chunks.append(("facts", facts))
@@ -2023,6 +2027,25 @@ def _absorbed(rows: list[list[str]], index: int) -> bool:
         if 0 <= neighbor < len(rows) and _has_value(rows[neighbor], _value_columns(rows)) and rows[neighbor][column].strip() == text:
             return True
     return False
+
+
+_SAYS_ONE_THING = re.compile(r"[A-Za-z][^:|]{0,40}:\s*\S.*")
+
+
+def _segment_text(segment) -> str:
+    return " ".join(word.text for word in segment).strip()
+
+
+def _facts_above(block: list[Line]) -> int:
+    """How many lines at the top say one thing each ("Account No: 4471-2209   Terms: Net 30") right over a table's own
+    headings: they are no part of its headings, which would name every column after them."""
+    count = 0
+    while count < len(block) - 2 and all(_SAYS_ONE_THING.fullmatch(_segment_text(segment)) for segment in block[count].segments):
+        count += 1
+    if not count:
+        return 0
+    headings = [_segment_text(segment) for segment in block[count].segments]
+    return count if tables.names_columns(headings) and not any(":" in cell for cell in headings) else 0
 
 
 def _table(block: list[Line], previous: list[Table] | None) -> tuple[list[str], Table | None, list[str]]:

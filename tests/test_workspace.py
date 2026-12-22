@@ -123,8 +123,14 @@ def _draft(page, words: str) -> str:
     return page.input_value(".draft-text")
 
 
-def test_next_leaves_an_email_with_two_tasks_in_the_task_list(site, page):
+def test_next_leaves_an_email_with_two_tasks_in_the_task_list(site, page, loaded):
     # Next looked for the email's first row, so on an email with two tasks in a row it came back to itself.
+    # The sample's email with two tasks in a row is the last of the list: a less important task follows it here.
+    from controller_inbox.models import ActionItem, Importance
+
+    after = loaded.get_email("demo-newsletter")
+    after.actions.append(ActionItem("after", after.id, "Read the newsletter", "", None, Importance.LOW))
+    loaded.upsert_email(after)
     page.goto(f"{site}/app/tasks")
     page.wait_for_selector(".items li")
     rows = page.eval_on_selector_all(".items li a.item-main", "els => els.map(e => new URL(e.href).pathname)")
@@ -1203,6 +1209,7 @@ def test_a_meeting_over_several_days_says_its_last_day(tmp_path):
     script = tmp_path / "times.mjs"
     script.write_text(
         f"import {{ meetingTime, meetingWhen }} from {json.dumps((UI / 'format.js').as_uri())};\n"
+        "globalThis.document = { documentElement: { dataset: {} } };\n"  # a page of a computer not set to 24 hours
         "const m = (start, end) => ({ start, end, all_day: !start.includes('T') });\n"
         "for (const [a, b] of [['2026-10-05T09:00', '2026-10-05T10:30'], ['2026-10-05T22:00', '2026-10-06T02:00'], ['2026-10-05T09:00', '2026-10-06T00:00'],\n"
         "  ['2026-10-05T09:00', '2026-10-07T17:00'], ['2026-10-05T17:00', '2026-10-06T09:00'], ['2026-10-05', '2026-10-06'], ['2026-10-05', '2026-10-08'], ['2026-10-30', '2026-11-03']])\n"

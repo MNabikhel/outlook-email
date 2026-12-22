@@ -262,7 +262,7 @@ class Statement:
         if start < end and self.tokens[start].keyword in {"distinct", "all"}:
             select.distinct = self.tokens[start].keyword == "distinct"
             start += 1
-        select.items = [self._item(part) for part in self.split((start, end)) if part[1] > part[0]]
+        select.items = [self._select_item(part) for part in self.split((start, end)) if part[1] > part[0]]
         select.where, select.having = spans.get("where", (0, 0)), spans.get("having", (0, 0))
         select.group, select.from_ = spans.get("group", (0, 0)), spans.get("from", (0, 0))
         select.order, select.limit = spans.get("order", (0, 0)), spans.get("limit", (0, 0))
@@ -285,7 +285,7 @@ class Statement:
                 at += 1
         return select
 
-    def _item(self, span: Span) -> Item:
+    def _select_item(self, span: Span) -> Item:
         first, last = span
         if last - first >= 3 and self.tokens[last - 2].keyword == "as":
             return Item((first, last - 2), self.tokens[last - 1].word or self.tokens[last - 1].text.strip("'").lower())

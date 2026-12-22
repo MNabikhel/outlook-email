@@ -1,4 +1,4 @@
-{% set stage_labels = {'starting': 'Starting', 'model': 'Loading a model in LM Studio', 'outlook': 'Copying mail from Outlook', 'importing': 'Reading files', 'rereading': 'Re-reading attachments', 'reading': 'Local model reading', 'summarizing': 'Summarizing attachments', 'vision': 'Reading scans with the vision model', 'indexing': 'Indexing for search', 'copying': 'Making a copy of your mail first', 'sorting': 'Sorting your mail again', 'rechecking': 'Checking mail for fraud again', 'linking': 'Looking for related mail', 'digest': 'Writing the digest'} %}
+{% set stage_labels = {'starting': 'Starting', 'waiting': 'Waiting for the run before to end', 'model': 'Loading a model in LM Studio', 'outlook': 'Copying mail from Outlook', 'importing': 'Reading files', 'rereading': 'Re-reading attachments', 'reading': 'Local model reading', 'summarizing': 'Summarizing attachments', 'vision': 'Reading scans with the vision model', 'indexing': 'Indexing for search', 'copying': 'Making a copy of your mail first', 'sorting': 'Sorting your mail again', 'rechecking': 'Checking mail for fraud again', 'linking': 'Looking for related mail', 'digest': 'Writing the digest'} %}
 {% if job.state == 'running' %}
 {# How long the step has taken, once it is a minute: a file's summary can keep the same line up for many minutes. #}
 {% set step_minutes = (job.step_seconds or 0) // 60 %}
@@ -96,7 +96,7 @@
   <span>
     {{ job.result | files_read }}
     {# A model that read none of the mail it was given says so once, in its note after "Needs a look:". #}
-    {% if job.result.model %}{% if not (stopped and job.result.model_read_none) %}The local model read {{ job.result.read_by_bionic }}{% if job.result.avg_seconds %} (about {{ job.result.avg_seconds }}s each){% endif %}.{% endif %}{% elif not job.result.model_load %}No local model was running, so mail is filed from the script draft.{% endif %}
+    {% if job.result.model %}{% if not (stopped and job.result.model_read_none) %}The local model read {{ job.result.read_by_bionic }}{% if job.result.avg_seconds %} (about {{ job.result.avg_seconds }}s each){% endif %}.{% endif %}{% elif not job.result.model_load and counts.read_by_bionic %}No local model was running, so your mail was sorted without it.{% endif %}
     {% if job.result.files_summarized %}Summarized {{ job.result.files_summarized }} file{{ '' if job.result.files_summarized == 1 else 's' }}.{% endif %}
     {{ job.result.files_left or '' }}
     {% if job.result.failed_files %}{{ job.result.failed_files | length }} file(s) could not be read and were moved to <code>inbox/failed</code>.{% endif %}

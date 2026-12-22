@@ -15,14 +15,14 @@ import hashlib
 import logging
 import re
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from functools import cached_property
 from typing import Any
 from urllib.parse import quote
 
-from controller_inbox import bills, fraud, invoices, links, statement_lines
+from controller_inbox import bills, fraud, invoices, links, payapp, statement_lines
 from controller_inbox.actions import received_day, statement_task
 from controller_inbox.config import Settings
 from controller_inbox.extract import currencies_in, extraction_failed
@@ -73,6 +73,12 @@ class _Mail:
         for email_id, number in self.store.invoice_files():
             found[key_of(number)].append(email_id)
         return found
+
+    @cached_property
+    def replaced(self) -> dict[tuple[str, str], payapp.PayApp]:
+        """The pay app that takes the place of each one that was revised, by its email and file."""
+        every = payapp.known(self.store, self.settings, near=self.near)
+        return {(one.email_id, one.key): newer for one in every if (newer := payapp.replaced_by(one, every)) is not None}
 
     @cached_property
     def since(self) -> date | None:
@@ -154,6 +160,12 @@ def _read(email: EmailRecord) -> _Read | None:
     return _Read(everything, {key for _n, _text, found in read for key in found.named}, currency=marks.pop() if len(marks) == 1 else "")
 
 
+def listed(email: EmailRecord) -> int:
+    """How many invoices the statement an email brings lists; 0 when they couldn't be read."""
+    read = _read(email) if _is_statement(email) else None
+    return len(read.owed) if read else 0
+
+
 def _vendor(mail: _Mail, email: EmailRecord) -> _Vendor:
     """Who the statement is from: its sender, or, when a colleague passed it on or it was dropped in the folder, the
     one who sent it to them, or the name printed on it."""
@@ -207,6 +219,12 @@ def _cents(amount: float | Decimal | None) -> Decimal | None:
     return None if amount is None else Decimal(str(amount)).quantize(Decimal("0.01"), ROUND_HALF_UP)
 
 
+def _short_of_letters(one: str, other: str) -> bool:
+    """Whether two numbers are the same but for the letters one of them leaves out: "1041" and "SI-1041"."""
+    pair = [re.fullmatch(r"([a-z]*)[\W_]*0*(\d.*)", key_of(number)) for number in (one, other)]
+    return None not in pair and pair[0][2] == pair[1][2] and bool(pair[0][1]) != bool(pair[1][1])
+
+
 class _Finder:
     """Looks each invoice of a statement up in the mail, one email at a time, and keeps the best find of each: the same
     amount, then another, then a file to look at, then an email that names it. Among equals, the first received."""
@@ -220,11 +238,14 @@ class _Finder:
             self.runs[_digits(line.number)].append(key)
         self.found: dict[str, _Hit] = {}
         self.held: dict[str, EmailRecord] = {}
+        self.other_names: set[str] = set()  # the numbers, as the invoices have them, of those the statement writes short
         self.unread = 0  # the vendor's files that couldn't be read, where an invoice may be
 
     def look(self) -> None:
         store = self.mail.store
-        ids = list(dict.fromkeys([*self.own, *(email_id for key in self.wanted for email_id in self.mail.by_number.get(key, ()))]))
+        # Held mail is looked through for its numbers alone, whoever sent it: one that asks for this vendor's money names them.
+        held = [head.id for head in self.mail.near.heads if not head.gone]
+        ids = list(dict.fromkeys([*self.own, *held, *(email_id for key in self.wanted for email_id in self.mail.by_number.get(key, ()))]))
         when = store.received_times(ids)
         ids = sorted(when, key=lambda email_id: (when[email_id], email_id))
         for at in range(0, len(ids), 200):
@@ -238,7 +259,7 @@ class _Finder:
     def _in(self, other: EmailRecord, done: str, marks: dict[str, dict[str, str]]) -> None:
         theirs = other.id in self.own
         if fraud.attachments_locked(other):
-            self._in_held(other, theirs)
+            self._in_held(other)
             return
         files = other.attachments
         if theirs:
@@ -262,13 +283,13 @@ class _Finder:
             if hit is not None and (key not in self.found or hit.rank > self.found[key].rank):
                 self.found[key] = hit
 
-    def _in_held(self, other: EmailRecord, theirs: bool) -> None:
-        """Only its numbers, as they were read when it came: nothing of a held email's text is looked at or shown."""
-        numbers = {key_of(number) for fields in (other.extracted, *(att.extracted_fields for att in other.attachments)) for number in fields.invoice_numbers}
-        amounts = {_cents(amount) for fields in (other.extracted, *(att.extracted_fields for att in other.attachments)) for amount in fields.amounts}
-        for key in numbers & self.wanted.keys():
-            if theirs or amounts & {self.wanted[key].amount, *self.wanted[key].figures}:
-                self.held.setdefault(key, other)
+    def _in_held(self, other: EmailRecord) -> None:
+        """Only its numbers, as they were read when it came: nothing of a held email's text is looked at or shown. Whoever
+        sent it and whatever it says is owed: asking the vendor for a copy would pass over that it names their invoice."""
+        for fields in (other.extracted, *(att.extracted_fields for att in other.attachments)):
+            for number in fields.invoice_numbers:
+                if (key := key_of(number)) in self.wanted:
+                    self.held.setdefault(key, other)
 
     def _numbered(self, key, other, brought, theirs, received, done, marks) -> _Hit | None:
         """The email's invoice with this number, from the vendor, or from anyone for the same amount."""
@@ -281,6 +302,14 @@ class _Finder:
                     who = other.sender_name or other.sender_email or "a file"
                     amount = f" for {one.amount_text}" if one.amount is not None else ""
                     return self._look(other, one.file, f"An invoice with this number{amount} came from {who} {self._day(received)}: open it and look")
+        for one in brought if theirs and key in self.patterns else ():
+            if _short_of_letters(one.number, self.wanted[key].number) and _cents(one.amount) is not None:
+                hit = self._compared(key, one, other, received, done, marks)
+                if hit.state == SAME:
+                    self.other_names.add(key_of(one.number))
+                    # Below one with the very number.
+                    return replace(hit, rank=2, text=hit.text.replace("Here", f"Here as {one.number}", 1) if hit.text.startswith("Here") else f"{hit.text}, as {one.number}")
+                return self._look(other, one.file, f"{one.number}, for {one.amount_text}, came {self._day(received)}: open it and look whether it is this one")
         return None
 
     def _written(self, key, other, brought, received, done, marks) -> _Hit | None:
@@ -317,7 +346,9 @@ class _Finder:
         return _Hit(2, LOOK, text, other, _number_of_file(other, att))
 
     def _compared(self, key: str, one: invoices.Invoice, other: EmailRecord, received: date, done: str, marks: dict) -> _Hit:
-        """The invoice beside what the statement says of it."""
+        """The invoice beside what the statement says of it. For a pay app that was revised, that is the newest one."""
+        if one.file is not None and (newer := self.mail.replaced.get((other.id, one.key))) is not None and newer.email_id != other.id:
+            return self._revised(key, newer)
         line, amount, day = self.wanted[key], _cents(one.amount), self._day(received)
         mark = marks.get(one.key) or marks.get(invoices.WHOLE_EMAIL) or {}
         if mark.get("mark") == "not_bill":
@@ -345,6 +376,19 @@ class _Finder:
         if one.due and not done:
             text += f", due {day_label(date.fromisoformat(one.due), self.today)}"
         return _Hit(4, SAME, text, other, n, amount, symbol, done)
+
+    def _revised(self, key: str, newer: payapp.PayApp) -> _Hit:
+        store, line, symbol = self.mail.store, self.wanted[key], symbol_for(newer.currency)
+        amount, which = _cents(newer.lines["due"]), f"the revised {payapp.label(newer.app)}{f' of {newer.came}' if newer.came else ''}"
+        email = store.get_email(newer.email_id)
+        marked = store.done_times([newer.email_id]).get(newer.email_id, "") or store.bill_marks([newer.email_id]).get(newer.email_id, {}).get(newer.key, {}).get("at", "")
+        done = f"You marked it done {self._day(received_day(marked, self.mail.settings.tz, fallback=self.today))}, " if marked else ""
+        if newer.currency != self.currency:
+            return _Hit(2, LOOK, f"In {which}, in another currency: open it and look", email, newer.file)
+        if amount == line.amount:
+            return _Hit(4, SAME, f"{done or 'Here, '}same amount, in {which}", email, newer.file, amount, symbol, marked)
+        apart = f"{fmt_money(abs(line.amount - amount), symbol=symbol)} {'less' if amount < line.amount else 'more'}"
+        return _Hit(3, OTHER, f"{done or 'Here, but '}for {fmt_money(amount, symbol=symbol)} in {which}: {apart}", email, newer.file, amount, symbol, marked)
 
     def _day(self, day: date) -> str:
         return _short(day, self.today)
@@ -384,7 +428,7 @@ def check(store: Store, settings: Settings, email: EmailRecord, today: date, *, 
     counts = _counted(rows, symbol)
     for row in rows:
         del row["amount"]  # said in ``amount_label``
-    not_on_it, more = _not_on_it(store, settings, email, vendor, wanted.keys() | read.named, today) if bills_too else ([], 0)
+    not_on_it, more = _not_on_it(store, settings, email, vendor, wanted.keys() | read.named | finder.other_names, today) if bills_too else ([], 0)
     return {
         "why": "",
         "file_n": 0,

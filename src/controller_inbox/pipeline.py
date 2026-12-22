@@ -438,6 +438,8 @@ def _file_record(raw: RawMessage, raw_att, anchor) -> tuple[AttachmentRecord, Cl
 # Files whose "Amount due" is what is to be paid (or taken off, on a credit memo): a tax notice and an insurance
 # instalment ask for it as an invoice does. The total of a purchase order or a report is no amount to pay.
 ASKS_TO_BE_PAID = frozenset({DocumentType.AP_INVOICE, DocumentType.CREDIT_MEMO, DocumentType.TAX_DOCUMENT, DocumentType.INSURANCE})
+# On these the figure is what was paid, or the whole balance: also the one to show for the email.
+_ONE_FIGURE = ASKS_TO_BE_PAID | {DocumentType.REMITTANCE_ADVICE, DocumentType.VENDOR_STATEMENT}
 
 
 def _email_fields(att: AttachmentRecord, document_type: DocumentType) -> ExtractedFields:
@@ -449,10 +451,10 @@ def _email_fields(att: AttachmentRecord, document_type: DocumentType) -> Extract
     if listing and is_data_file(att.filename, att.content_type):
         fields = replace(fields, invoice_numbers=[])
     if document_type == DocumentType.VENDOR_STATEMENT:
-        return replace(fields, due_dates=[])  # those of the invoices on it: the statement itself has none
+        fields = replace(fields, due_dates=[])  # those of the invoices on it: the statement itself has none
     if fields.payable is None:
         return fields
-    if document_type in ASKS_TO_BE_PAID:
+    if document_type in _ONE_FIGURE:
         return replace(fields, payable_in_file=True)
     return replace(fields, payable=None)
 
@@ -756,7 +758,7 @@ def _classify(
     if not known and not own_file and mail_words.asks_when_paid(subject, own_words(body)):
         from controller_inbox.payment_questions import names_one_we_have
 
-        known = names_one_we_have(store, me, own_words(body))
+        known = names_one_we_have(store, settings, me, own_words(body))
     duplicate = bool(fields.primary_invoice and _repeats(store, me, holders if copies is None else copies, conversation or set(), own_file=own_file, fraud=fraud))
     classified = classify_email(
         subject=subject,
@@ -889,7 +891,8 @@ def _only_invitation(attachments: list) -> bool:
 
 def _only_asks_when_paid(me, body: str) -> bool:
     """A vendor asking when an invoice will be paid, without sending it again: the task is to answer, not to enter it."""
-    return not me.invoice_file and mail_words.asks_when_paid(me.subject, own_words(body))
+    own = own_words(body)
+    return not me.invoice_file and mail_words.asks_when_paid(me.subject, own) and not mail_words.gives_the_invoice(own)
 
 
 def only_asks_when_paid(email: EmailRecord) -> bool:
@@ -926,6 +929,9 @@ def _repeats(store: Store, me, holders: list[str], conversation: set[str], *, ow
     Everything else counts, as two copies of an invoice always did. Held or cautioned mail is never let off. Mail held as
     possible fraud is no duplicate of anything else: it is held, and flagged itself."""
     found = [other for other in holders if other != me.id]
+    if found:  # not those you said bring another bill (same_bill.py)
+        apart = store.different_bills(me.id)
+        found = [other for other in found if other not in apart]
     if not found:
         return []
     heads = {head.id: head for head in store.email_heads(found)}
@@ -1196,15 +1202,20 @@ def _refile_holders(store: Store, settings: Settings, email: EmailRecord, holder
 def possible_duplicate(store: Store, email: EmailRecord, *, fraud: str) -> bool:
     """Whether a stored email's invoice number is on another email too, as ``rescore_stored`` judges it, under the
     fraud level it is about to be filed under."""
+    return bool(repeats(store, email, fraud=fraud))
+
+
+def repeats(store: Store, email: EmailRecord, *, fraud: str = "") -> list[str]:
+    """The other emails a stored one may be a copy of (``possible_duplicate``)."""
     heads = store.email_heads([email.id])
     if not email.extracted.primary_invoice or not heads:
-        return False
+        return []
     from controller_inbox.links import conversation_members
 
     conversation = conversation_members(store, email.id, email.threading, email.internet_message_id, email.conversation_id)
     me = heads[0]
     me.flags = []
-    return bool(_repeats(store, me, _holders(store, email.extracted.primary_invoice), conversation, own_file=me.invoice_file, fraud=fraud))
+    return _repeats(store, me, _holders(store, email.extracted.primary_invoice), conversation, own_file=me.invoice_file, fraud=fraud)
 
 
 def follow_hold_change(store: Store, settings: Settings, email: EmailRecord, *, now: datetime | None = None) -> None:

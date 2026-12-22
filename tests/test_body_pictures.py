@@ -14,12 +14,18 @@ from controller_inbox.body_pictures import BodyPictures
 from controller_inbox.folder_mail import _parse_eml, ingest_folder, parse_msg
 from controller_inbox.fraud import attachments_locked
 from controller_inbox.graph import GraphMailbox
+from controller_inbox.ocr import engine_name
 from msgfactory import build_message, require
 
 RECEIPT = ["HARBOR HARDWARE", "Receipt / Invoice INV-3317", "Paint and rollers   $ 612.40", "Delivery            $  25.00", "Total due           $ 637.40"]
 BANK_LETTER = ["Dear customer,", "We have changed our bank account. Please update our bank details", "before your next payment.",
                "New routing number 021000021", "New account number 123456789", "Regards, Acme Billing"]
 SIGNED = "<p>Kind regards,</p><p>Maya Chen<br>Controller, Taz Industries<br>T: +1 415 555 0134 | maya@taz.com</p>"
+
+
+# What a picture says is read by the real OCR reader, which isn't built for Python 3.13 and newer yet. What CloseDesk does
+# without one is tried on every Python.
+READ_HERE = pytest.mark.skipif(not engine_name(), reason="no OCR reader on this computer")
 
 
 def picture(width: int, height: int, lines=(), kind: str = "PNG", size: int = 34) -> bytes:
@@ -70,6 +76,7 @@ PHOTO = picture(1000, 1300, RECEIPT, "JPEG", 40)
 # --- Kept -----------------------------------------------------------------------------------------------------------
 
 
+@READ_HERE
 def test_an_iphone_photo_of_an_invoice_is_read_and_isnt_a_missing_attachment(store, settings):
     assert len(PHOTO) < 400_000
     text = "Hi Maya, please pay this one, invoice attached."
@@ -79,6 +86,15 @@ def test_an_iphone_photo_of_an_invoice_is_read_and_isnt_a_missing_attachment(sto
     assert att.filename == "image0.jpeg" and "637.40" in att.extracted_text
     assert "missing_attachment" not in email.flags
     assert not any("missing" in action.title.lower() for action in store.get_email(email.id).actions)
+
+
+def test_without_an_ocr_reader_a_photo_and_what_is_under_a_signature_are_kept(store, settings, tmp_path, monkeypatch):
+    monkeypatch.setattr("controller_inbox.ocr.engine_name", lambda: "")
+    text = "Hi Maya, please pay this one, invoice attached."
+    (email,) = drop(store, settings, eml(f'<div>{text}<br><img src="cid:a@b"></div>', [("a@b", "image0.jpeg", PHOTO)], plain=text))
+    assert [att.filename for att in email.attachments] == ["image0.jpeg"] and "missing_attachment" not in email.flags
+    html = f'<p>See below.</p>{SIGNED}<p><img src="cid:c@d"></p>'
+    assert files(tmp_path, html, [("c@d", "image002.png", picture(560, 300, ["Deposit slip", "Total 4,250.00"], size=40))]) == ["image002.png"]
 
 
 def test_a_photo_sent_from_a_phone_with_nothing_written_is_kept(tmp_path):
@@ -106,6 +122,7 @@ def _parse(message):
         return parse_msg(path).attachments
 
 
+@READ_HERE
 def test_a_bank_letter_pasted_as_a_picture_gets_the_caution_an_attached_one_does(store, settings):
     letter = picture(1100, 700, BANK_LETTER)
     data = eml('<p>Please see the letter.</p><img src="cid:a@b">', [("a@b", "letter.png", letter)], sender="Acme Billing <ar@acme-billing.net>", subject="September documents")
@@ -118,6 +135,7 @@ def test_a_receipt_under_the_signature_is_kept(tmp_path):
     assert files(tmp_path, html, [("logo@x", "image001.png", picture(180, 60)), ("a@b", "image002.png", PHOTO)]) == ["image002.png"]
 
 
+@READ_HERE
 def test_a_smaller_picture_under_the_signature_is_kept_when_it_says_more_than_a_signature(tmp_path):
     slip = picture(560, 300, ["Deposit slip", "Total 4,250.00"], size=40)
     banner = picture(560, 160, ["Taz Industries"], size=40)

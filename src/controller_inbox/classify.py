@@ -229,7 +229,7 @@ def own_words(body: str, *, keep_disclaimers: bool = False) -> str:
     return "\n\n".join(kept).strip()
 
 
-_CREDIT_WORDS = re.compile(r"\bcredit\s+(?:memo(?:randum)?|note)s?\b|(?:^|\n)\s*C[MN][-_ ]?\d{2,10}\b", re.IGNORECASE)
+_CREDIT_WORDS = re.compile(r"\bcredit\s+(?:memo(?:randum)?|note|invoice)s?\b|(?:^|\n)\s*C[MN][-_ ]?\d{2,10}\b", re.IGNORECASE)
 
 
 def reads_as_credit(text: str) -> bool:
@@ -633,9 +633,10 @@ REPLY_RE = re.compile(
 
 APPROVAL_RE = re.compile(
     r"(\bplease\s+sign\b(?!\s*(?:in|up|out|into|on\s+to|onto)\b)|"
+    r"^\W*(?:is\s+it\s+)?ok(?:ay)?\s+(?:with\s+you\s+)?(?:if\s+(?:i|we)|to)\s+\w+(?:(?!\bor\b)[^.!?\n]){0,80}\?|\bneeds?\s+(?:an?\s+|your\s+)?(?:second|2nd|final|other)\s+approv(?:al|er)\b|"
     r"\bsign[- ]?off\s+on\b|\byour\s+sign[- ]?off\b|\bneed\s+(?:your\s+)?sign[- ]?off\b|"
     r"\b(?:sign|approve)\s+(?:the|this|attached)\s+(?:po|invoice|contract|agreement|request|document|form|quote)\b)",
-    re.IGNORECASE,
+    re.IGNORECASE | re.MULTILINE,
 )
 
 MEETING_SUBJECT_RE = re.compile(
@@ -714,6 +715,7 @@ _VENDORS_OWN = re.compile(
 # "Statement date" stands on a phone or power bill.
 _STATEMENT = re.compile(r"\b(?:statement|stmt)s?\b(?!\s+date)", re.IGNORECASE)
 _ACCOUNT_STATEMENT = re.compile(r"\b(?:statement\s+of\s+(?:your\s+)?account|account\s+statement)\b", re.IGNORECASE)
+_LISTS_BILLS = re.compile(r"\binvoices?\b|\binv\b|\bpast[\s-]due\b|\baging\b|\b31\s*-\s*60\b", re.IGNORECASE)
 # Statements that are reports: "Income_Statement_Nov.xlsx", "statement of cash flows", "statement of work".
 _REPORT_STATEMENT = re.compile(
     r"\b(?:income|financial|cash\s*flow|p\s?&\s?l|profit\s+and\s+loss)s?\s+statements?\b|\bstatements?\s+of\s+(?:cash|operations|income|work|"
@@ -813,6 +815,7 @@ RULES: tuple[Rule, ...] = (
         95,
         keywords=("cp2000", "irs", "form 941", "form 1099", "w-2", "w-9", "franchise tax", "notice of deficiency", "penalty notice"),
         filename_keywords=("w-9", "w9", "1099", "w-2", "w2", "941", "tax-notice"),
+        regexes=(re.compile(r"\bform\s+(?:1120|1065|1040|1096|94[0-5]|w-?3)\b|\bestimated\s+(?:income\s+)?tax\b", re.IGNORECASE),),
         sender_keywords=("irs.gov", "treasury.gov", "ftb.ca.gov"),
         flags=("tax", "deadline"),
         reason="Tax form or notice language",
@@ -846,7 +849,7 @@ RULES: tuple[Rule, ...] = (
     Rule(
         DocumentType.CREDIT_MEMO,
         76,
-        keywords=("credit memo", "credit note", "cm #", "amount credited"),
+        keywords=("credit memo", "credit note", "credit invoice", "cm #", "amount credited"),
         filename_keywords=("credit-memo", "credit_memo", "cm-"),
         reason="Credit memo language",
     ),
@@ -860,7 +863,7 @@ RULES: tuple[Rule, ...] = (
     Rule(
         DocumentType.PACKING_SLIP,
         62,
-        keywords=("packing slip", "packing list", "shipped qty", "delivery note"),
+        keywords=("packing slip", "packing list", "shipped qty", "delivery note", "delivery ticket", "load ticket"),
         filename_keywords=("packing", "delivery-note", "bol"),
         reason="Packing / receiving document",
     ),
@@ -897,7 +900,7 @@ RULES: tuple[Rule, ...] = (
     Rule(
         DocumentType.PAYROLL,
         84,
-        keywords=("payroll register", "pay date", "gross pay", "net pay", "employer taxes", "direct deposit register"),
+        keywords=("payroll register", "income withholding", "withhold income", "wage garnishment", "pay date", "gross pay", "net pay", "employer taxes", "direct deposit register"),
         filename_keywords=("payroll", "pay-register", "pay_register", "pay register"),
         loose_names=("register",),
         loose_needs=re.compile(r"\b(?:payroll|gross\s+pay|net\s+pay|pay\s+(?:date|period)|employer\s+tax\w*|wages)\b", re.IGNORECASE),
@@ -916,7 +919,7 @@ RULES: tuple[Rule, ...] = (
     Rule(
         DocumentType.CONTRACT,
         60,
-        keywords=("master services agreement", "statement of work", "msa", "please countersign", "terms and conditions"),
+        keywords=("master services agreement", "statement of work", "msa", "please countersign", "terms and conditions", "lease agreement", "amendment to lease", "subcontract agreement", "service agreement", "this agreement is"),
         filename_keywords=("msa", "sow", "agreement", "contract", "nda"),
         reason="Contract / agreement",
     ),
@@ -1217,9 +1220,10 @@ def _settle_statements(scores: dict, *, subject: str, own: str, name: str, text:
     if not _STATEMENT.search(head) and not _ACCOUNT_STATEMENT.search(own):
         return
     if DocumentType.BANK_STATEMENT in scores and mail_words.owes_by_a_day(text or own) and not _BANKS_OWN.search(everything) and not (
-        _ACCOUNT_STATEMENT.search(everything) or re.search(r"\b(?:open|outstanding|unpaid)\s+invoices?\b", everything, re.IGNORECASE)
+        (_ACCOUNT_STATEMENT.search(everything) and _LISTS_BILLS.search(everything)) or re.search(r"\b(?:open|outstanding|unpaid)\s+invoices?\b", everything, re.IGNORECASE)
     ):
-        # A card's, a tax office's or a store's: what is owed, and by when. There is nothing to reconcile it with.
+        # A card's, a tax office's or a store's: what is owed, and by when. There is nothing to reconcile it with. One that
+        # lists invoices is a vendor's: each of those is a bill of its own already.
         scores.pop(DocumentType.BANK_STATEMENT)
         old = scores.get(DocumentType.AP_INVOICE, (0, [], []))
         scores[DocumentType.AP_INVOICE] = (max(84, old[0]), [*old[1], "It names what is owed and the day to pay it by"], old[2])
@@ -1235,7 +1239,8 @@ def _settle_statements(scores: dict, *, subject: str, own: str, name: str, text:
         scores.pop(DocumentType.BANK_STATEMENT, None)  # an invoice in a file called "Statement 12-2026.pdf"
         return
     due = _ACCOUNT_STATEMENT.search(everything) and re.search(r"\b(?:amount|balance)\s+due\b", everything, re.IGNORECASE)
-    if not _VENDORS_OWN.search(everything) and not (due and not re.search(r"\b(?:invoice|bill)\b", everything, re.IGNORECASE)):
+    adds_up = bool(text and re.search(r"\b(?:total|account|current)\s+balance\b", text, re.IGNORECASE))
+    if not _VENDORS_OWN.search(everything) and not adds_up and not (due and not re.search(r"\b(?:invoice|bill)\b", everything, re.IGNORECASE)):
         return
     if any(_sender_hit(sender, needle) for rule in RULES if rule.document_type == DocumentType.BANK_STATEMENT for needle in rule.sender_keywords):
         return
@@ -1362,6 +1367,12 @@ def _settle_mail(scores: dict, subject: str, own: str, attachments: list[Classif
 
     if not attachments and mail_words.ends_the_thread(subject, own):
         return only(DocumentType.INTERNAL_FYI, "A thank-you that asks for nothing")
+    if not attachments and DocumentType.NEWSLETTER in scores and not mail_words.is_yours(subject, own):
+        for kind in FOR_INFORMATION | {DocumentType.WORKPAPER, DocumentType.BANK_RECONCILIATION, DocumentType.CONTRACT, DocumentType.INSURANCE}:
+            if kind in scores and "sender" not in scores[kind][1]:
+                scores.pop(kind)  # what it writes about, not what it is
+    if mail_words.invoice_to_come(own):
+        scores.pop(DocumentType.AP_INVOICE, None)
     if not colleague and mail_words.pitches(own) and not mail_words.requests(own):
         scores.pop(DocumentType.REPLY_NEEDED, None)  # "Do you have 15 minutes for a quick demo?"
     asks = DocumentType.REPLY_NEEDED in scores or bool(mail_words.requests(own))
@@ -1379,6 +1390,8 @@ def _settle_mail(scores: dict, subject: str, own: str, attachments: list[Classif
     if DocumentType.AR_INVOICE in kinds:
         for kind in (DocumentType.AP_INVOICE, DocumentType.CREDIT_MEMO, DocumentType.VENDOR_STATEMENT, DocumentType.PURCHASE_ORDER):
             scores.pop(kind, None)
+    if not attachments and DocumentType.CREDIT_MEMO in scores and mail_words.credit_to_come(own):
+        scores.pop(DocumentType.CREDIT_MEMO)  # it is still to come
     if mail_words.wants_a_w9(subject, own) and DocumentType.TAX_DOCUMENT not in kinds and DocumentType.AP_INVOICE not in scores:
         return only(DocumentType.REPLY_NEEDED, "They ask for your W-9")
     if A_QUOTE in says or (not colleague and mail_words.brings_a_quote(subject, own)):
@@ -1394,7 +1407,8 @@ def _settle_mail(scores: dict, subject: str, own: str, attachments: list[Classif
         bare = not (AMOUNT_RE.search(own) or AMOUNT_AFTER_RE.search(own) or _BILLS_RE.search(own) or ATTACHMENT_MENTION_RE.search(own))
         if not attachments and bare and mail_words.tracks_a_parcel(own):
             return only(DocumentType.NOTIFICATION, "A parcel on its way")
-        if invoice_known and mail_words.asks_when_paid(subject, own):
+        brings = _SENDS_INVOICE_RE.search(own) or ATTACHMENT_MENTION_RE.search(own)
+        if (invoice_known and mail_words.asks_when_paid(subject, own)) or (not (attachments or brings) and mail_words.chases_an_invoice(subject, own)):
             return only(DocumentType.REPLY_NEEDED, "They ask when it will be paid")
     if not attachments and mail_words.paid_already(subject, own) and DocumentType.REPLY_NEEDED not in scores and not scores.keys() & set(_TYPE_PRIORITY[:4]):
         return only(DocumentType.NOTIFICATION, "A receipt: it is paid already")
@@ -1409,7 +1423,7 @@ def _settle_mail(scores: dict, subject: str, own: str, attachments: list[Classif
 # Kinds that say what an email is about and are no answer to whether it needs the reader: news of a payroll that ran is
 # filed under Payroll, and so is a request to run one.
 FOR_INFORMATION = frozenset({
-    DocumentType.PAYROLL, DocumentType.TAX_DOCUMENT, DocumentType.REMITTANCE_ADVICE, DocumentType.BANK_STATEMENT, DocumentType.EXPENSE_REPORT, DocumentType.AUDIT_REQUEST,
+    DocumentType.PAYROLL, DocumentType.TAX_DOCUMENT, DocumentType.REMITTANCE_ADVICE, DocumentType.BANK_STATEMENT, DocumentType.EXPENSE_REPORT, DocumentType.AUDIT_REQUEST, DocumentType.AR_INVOICE,
 })
 # How soon a date has to be for a notice about it to need the reader now.
 SOON = 14
@@ -1432,9 +1446,7 @@ def _who_acts(category: DocumentType, said: DocumentType, subject: str, own: str
     asks = not machine and not bulk and bool(mail_words.open_question(words) or mail_words.requests(words) or mail_words.asks_approval(words))
     waits = "" if colleague or bulk or asks else mail_words.duty(subject, own)
     if waits and not mail_words.must_be_done(waits):
-        from controller_inbox.extract import asked_by
-
-        day = asked_by(waits, as_of=as_of)
+        day = mail_words.duty_day(waits, as_of=as_of)
         if day is None or (date.fromisoformat(day) - as_of).days > SOON:
             waits = ""
     if asks:
@@ -1449,11 +1461,13 @@ def _who_acts(category: DocumentType, said: DocumentType, subject: str, own: str
         return category, ["act_by"]
     if category == DocumentType.OTHER and mail_words.sets_a_time(subject, own):
         return DocumentType.MEETING, []
+    if machine and category in {DocumentType.OTHER, DocumentType.INTERNAL_FYI}:
+        category = DocumentType.NOTIFICATION
     if category == DocumentType.OTHER and colleague and not has_files:
         return DocumentType.INTERNAL_FYI, []  # a colleague's news, which asks nothing
     if category not in FOR_INFORMATION or (category == DocumentType.BANK_STATEMENT and has_files):
         return category, []
-    told = mail_words.tells_only(subject, own)
+    told = category == DocumentType.AR_INVOICE or mail_words.tells_only(subject, own)
     if category == DocumentType.REMITTANCE_ADVICE:
         told = not has_files and (mail_words.not_here_yet(subject, own) or (machine and not re.search(r"\binvoice\b|\bremittance\b", f"{subject}\n{own}", re.IGNORECASE)))
     if has_files and category in {DocumentType.TAX_DOCUMENT, DocumentType.AUDIT_REQUEST, DocumentType.PAYROLL}:
@@ -1502,7 +1516,7 @@ def classify_document(
         if payapp.is_ours(app, own_domains):
             return Classification(DocumentType.AR_INVOICE, 0.9, ["your own pay application"])
         return Classification(DocumentType.AP_INVOICE, 0.9, ["a pay application"])
-    if DocumentType.AP_INVOICE in scores and only_mentions_an_invoice(subject, body, own_file=True):
+    if DocumentType.AP_INVOICE in scores and (only_mentions_an_invoice(subject, body, own_file=True) or mail_words.invoice_to_come(body)):
         # A logo on an out-of-office reply, a newsletter's PDF: "invoice" is only in the email's words.
         if DocumentType.AP_INVOICE not in score_rules(subject="", body="", filename=filename, extracted_text=extracted_text, payment_rule=False):
             scores.pop(DocumentType.AP_INVOICE)
@@ -1618,9 +1632,14 @@ def classify_email(
         category = email_type
         confidence = min(0.9, 0.3 + weight / 180) if weight else 0.25
 
-    category, told = _who_acts(
+    kind, told = _who_acts(
         category, email_type, normalize_text(subject), own_words(normalize_text(body)), sender=sender, colleague=colleague, has_files=bool(attachments), as_of=as_of
     )
+    if fraud in {"high", "caution"}:
+        # One the fraud check doubts is never put aside as news or as a meeting.
+        told = [flag for flag in told if flag != "for_information"]
+        kind = category if kind == DocumentType.MEETING else kind
+    category = kind
     combined_flags.extend(told)
     # One the fraud check doubts keeps the kind that shows it is about money.
     doubted = fraud in {"high", "caution"} or category == DocumentType.PAYMENT_INSTRUCTION_CHANGE
@@ -1845,7 +1864,7 @@ def _importance(
                 reasons.append("Due today")
             elif days <= 3:
                 score += 16
-                reasons.append(f"Due in {days} day(s)")
+                reasons.append(f"Due {day_words(due.isoformat())}")  # the day itself: "in 2 days" is wrong tomorrow
             elif days <= 7:
                 score += 10
                 reasons.append("Due within a week")
@@ -1867,7 +1886,7 @@ def _importance(
         or re.search(r"\bclose\b|month[- ]end", blob)
     ):
         score += 12
-        reasons.append(f"Month-end is in {days_to_close} day(s)")
+        reasons.append(f"Close to month-end ({day_words(last_day.isoformat())})")
         flags.append("month_end")
 
     if (outlook_importance or "").lower() == "high":

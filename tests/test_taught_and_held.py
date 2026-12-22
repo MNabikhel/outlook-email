@@ -88,7 +88,7 @@ def test_nothing_of_a_conversation_deleted_while_a_file_is_read_is_kept(store, s
         assert [conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] for table in ("chats", "chat_files", "chat_turns")] == [0, 0, 0]
 
 
-# Mail with something to pay, which a payment-instruction change found on the same sender holds for.
+# Mail with something to pay: held for a payment-instruction change taught on the same sender, and never filed as a newsletter.
 BILLED = "Please approve the attached invoice INV-77 for $1,845.00, due October 1, 2026."
 
 

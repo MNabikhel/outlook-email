@@ -322,7 +322,7 @@ class _FilesOfMessages:
 
     def __init__(self, files: list[Path], roots: set[Path]) -> None:
         self._files = files
-        self._folders: dict[Path, Path] = {}
+        self._real_folders: dict[Path, Path] = {}
         self._beside: dict[tuple[Path, str], list[int]] = {}
         self._inside: dict[str, list[int]] = {}
         self._taken: set[int] = set()
@@ -334,9 +334,9 @@ class _FilesOfMessages:
                 self._inside.setdefault(path.parent.name.casefold(), []).append(number)
 
     def _folder(self, path: Path) -> Path:
-        if path.parent not in self._folders:
-            self._folders[path.parent] = path.parent.resolve()
-        return self._folders[path.parent]
+        if path.parent not in self._real_folders:
+            self._real_folders[path.parent] = path.parent.resolve()
+        return self._real_folders[path.parent]
 
     def took(self, path: Path) -> bool:
         return path in self._gone
@@ -803,7 +803,7 @@ def _msg_attachment(message, att, pictures: BodyPictures, prefix: str, depth: in
     except NotImplementedError:  # a link shared from OneDrive or SharePoint
         payload = None
     if payload is None and att.exists(f"{held}/__properties_version1.0"):
-        payload = _attached_item(message, att, held)
+        payload = _attached_mail(message, att, held)
     if payload is None and att.exists(f"{held}/Package"):
         payload = att.getStream(f"{held}/Package")  # an Excel sheet or Word page put in the email: its own file
     if payload is None:
@@ -837,7 +837,7 @@ def _forwarded_msg(message, stem: str, prefix: str, depth: int) -> list[RawAttac
     return [_attachment(f"{prefix}{stem}.txt", "text/plain", text.encode("utf-8")), *files]
 
 
-def _attached_item(message, att, held: str):
+def _attached_mail(message, att, held: str):
     """An Outlook item attached to a .msg of a kind extract-msg has no reader for (a shared calendar, a posted file, a
     recall), opened as the message it is."""
     return type(message)(message.path, prefix=message.prefix / att.dir / held, parentMsg=message, treePath=att.treePath, **message.kwargs)
@@ -1267,6 +1267,7 @@ def reread_attachments(
     better text too (``list_rereads``). Scanned PDFs keep their OCR text, and classifications stay as they are. Stopped
     partway, the next run goes on from there. A file that can't be read now keeps the text it has, and is tried again on
     a few later days. Returns how many files changed."""
+    from controller_inbox import fraud
     from controller_inbox.documents import READER_VERSION
 
     todo = list_rereads(store, settings)
@@ -1291,6 +1292,7 @@ def reread_attachments(
             store.set_state(REREAD_LATER_KEY, json.dumps(tried) if tried else "")
 
     finished = False
+    ctx = None
     try:
         for index, attachment_id in enumerate(order, start=1):
             if should_stop and should_stop():
@@ -1321,6 +1323,10 @@ def reread_attachments(
             else:
                 tried.pop(attachment_id, None)
                 if new and new.strip() and new != old:
+                    email = store.get_email(email_id)
+                    if email is not None:  # what the better reader found may be a reason to hold it
+                        ctx = ctx or fraud.trust_context(store, settings)
+                        fraud.check_read(store, settings, email, [(filename, new)], ctx=ctx)
                     store.set_attachment_text(attachment_id, new)
                     changed += 1
             if index > len(again):
