@@ -9,7 +9,7 @@ from datetime import date
 import pytest
 from fastapi.testclient import TestClient
 
-from controller_inbox import asked, assistant, mail_words
+from controller_inbox import asked, assistant, mail_words, services
 from controller_inbox.web import create_app
 from controller_inbox.actions import _close_due
 from controller_inbox.models import ActionItem, DocumentType, Importance
@@ -147,6 +147,16 @@ def test_a_bill_asked_for_early_says_so_and_is_overdue_only_after_its_own_day(dr
     assert shown(22) == ("Asked for today", False, 0, 0)
     assert shown(23) == ("Asked for by Tue Dec 22", False, 0, 0)
     assert shown(25) == ("Overdue 1 day", True, 1, 1)
+
+
+def test_a_bill_whose_asked_day_has_gone_by_is_due_on_its_own_day_everywhere(drop, store, settings, monkeypatch):  # noqa: F811
+    """The figure at the top of the classic pages left it out, and the chat named no task or gave the day asked for."""
+    email = drop("Invoice CG-901", "Please pay by December 22.", files=[file("CG-901.pdf", "CEDAR GLASS", "INVOICE CG-901", "Total due $6,200.00", "Due 12/24/2026")])
+    monkeypatch.setattr(services, "board_day", lambda *_args, **_said: date(2026, 12, 24))
+    page = TestClient(create_app(settings, store)).get("/").text
+    assert "<span>Due today</span><b>1</b>" in page
+    listed = assistant.Listed(asked.due("what is due today?", date(2026, 12, 24)), None, [email])
+    assert "Code and enter invoice CG-901" in assistant._listed_answer("", listed, [email], {email.id: 1})
 
 
 def test_the_models_wording_of_the_task_keeps_the_day_asked_for():

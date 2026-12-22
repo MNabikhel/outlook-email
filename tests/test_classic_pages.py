@@ -42,7 +42,7 @@ def test_done_goes_back_saying_how_many_tasks_were_closed_with_the_email(client,
     tasks = _statuses(loaded, "demo-inv-10482-dup").count("open")
     assert tasks > 1
     done = client.post("/inbox/demo-inv-10482-dup/done?next=/folder/important%3Flimit%3D400%23mail-demo-pbc")
-    assert done.headers["location"] == f"/folder/important?limit=400&closed={tasks}&bills=1#mail-demo-pbc"
+    assert done.headers["location"] == f"/folder/important?limit=400&closed={tasks}#mail-demo-pbc"
     # Said once: a form on the page that says it doesn't carry it on, and undoing it says nothing of the kind.
     page = client.get(f"/folder/important?closed={tasks}").text
     assert "closed=" not in page
@@ -53,13 +53,22 @@ def test_done_goes_back_saying_how_many_tasks_were_closed_with_the_email(client,
 
 def test_done_on_an_email_says_when_its_bill_leaves_bills_to_pay(client, loaded):
     """An unpaid bill went from the total and the message named only a task."""
-    owed = lambda: client.get("/api/bills", headers={"X-CloseDesk": "1"}).json()["count"]  # noqa: E731
-    done = lambda **said: client.post("/api/mail/demo-inv-10482/done", json=said, headers={"X-CloseDesk": "1"}).json()  # noqa: E731
+    owed = lambda: client.get("/api/bills").json()["totals"]  # noqa: E731
+    done = lambda id, said=True: client.post(f"/api/mail/{id}/done", json={"done": said}).json()["bills"]  # noqa: E731
     before = owed()
-    assert done(done=True)["bills"] == 1 and owed() == before - 1
-    assert done(done=False)["bills"] == 0 and owed() == before
-    assert "its bill goes off Bills to pay" in client.get("/inbox/demo-inv-10482").text
+    assert "its bill goes off Bills to pay" in client.get("/inbox/demo-missing-att").text
     assert "its bill goes off Bills to pay" not in client.get("/inbox/demo-tax").text
+    assert done("demo-missing-att") == 1 and owed() != before
+    assert done("demo-missing-att", False) == 0 and owed() == before
+
+
+@pytest.mark.parametrize("copy", ["demo-inv-10482", "demo-inv-10482-dup"])
+def test_done_on_one_copy_of_a_bill_doesnt_say_the_bill_is_off_bills_to_pay(client, copy):
+    """The other copy is still to pay there, for the same total."""
+    before = client.get("/api/bills").json()["totals"]
+    assert "its bill goes off Bills to pay" not in client.get(f"/inbox/{copy}").text
+    assert client.post(f"/api/mail/{copy}/done", json={"done": True}).json()["bills"] == 0
+    assert client.get("/api/bills").json()["totals"] == before
 
 
 def test_undo_puts_an_email_back_where_done_took_it_from(client, loaded):

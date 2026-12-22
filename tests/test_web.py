@@ -141,7 +141,7 @@ def test_folder_done_and_preview_correction(store, settings, as_of_now):
 
     done = client.post(f"/inbox/{email.id}/done", params={"next": "/folder/important"}, follow_redirects=False)
     tasks = len(email.actions)
-    said = f"/folder/important?closed={tasks}" + ("&bills=1" if store.bringing_invoices([email.id]) else "")  # what was done with it
+    said = f"/folder/important?closed={tasks}" + ("&bills=1" if services.bills_leaving(store, settings, email.id, as_of_now.date()) else "")  # what was done with it
     assert done.status_code == 303 and done.headers["location"] == said
     assert store.is_done(email.id)
     assert f'data-email="{email.id}"' not in client.get("/folder/important").text

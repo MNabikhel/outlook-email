@@ -1739,7 +1739,7 @@ def _listed_answer(note: str, listed: Listed, sources: list[EmailRecord], number
             if day is None:  # the model is given the email without what it quotes of a held one, that day with it
                 continue
             head = f"{day:%a %b} {day.day} · {head}"
-            tasks = [a.title.rstrip(".") for a in email.actions if a.status == ActionStatus.OPEN and a.due_date and str(a.due_date)[:10] == day.isoformat()]
+            tasks = [a.title.rstrip(".") for a in email.actions if a.status == ActionStatus.OPEN and a.due_date and day.isoformat() in (str(a.due_date)[:10], a.own_day)]
             what = f" — {tasks[0]}" if tasks else ""
         elif email.summary and not for_model:
             what = f" — {email.summary}"
@@ -1909,7 +1909,7 @@ def offline_answer(
             if email.id not in found:
                 continue
             summary = f" — {email.summary}" if email.summary else ""
-            due = sorted(a.due_date for a in email.actions if a.status == ActionStatus.OPEN and a.due_date)
+            due = sorted(a.own_day or a.due_date for a in email.actions if a.status == ActionStatus.OPEN and a.due_date)
             when = f" · task due {day_words(due[0])}" if due else ""
             stood = f" — **{standing[email.id]}**" if email.id in standing else ""
             lines.append(

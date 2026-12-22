@@ -135,8 +135,12 @@ def build_digest(
             emails_by_id[email_id] = found
         return emails_by_id[email_id]
 
-    # A payment-change warning stays at the top until its verify task is done (with the email, once you said it is fraud).
-    critical_alerts = [e for e in window_emails if _is_fraud(e)]
+    # A payment-change warning stays at the top until its verify task is done, and one from this window all day, unless
+    # you said it is fraud and marked it done: there is nothing left to verify.
+    marked = store.done_ids()
+    held = [e for e in window_emails if _is_fraud(e)]
+    critical_alerts = [e for e in held if not ("fraud_confirmed" in e.flags and e.id in marked)]
+    settled = len(held) - len(critical_alerts)
     alert_ids = {e.id for e in critical_alerts}
     for _action, stub in open_actions:
         email = full(stub.id)
@@ -185,7 +189,7 @@ def build_digest(
         "open_actions": len(open_actions),
         "overdue_actions": late,
         "due_today": now_due,
-        "fraud_alerts": len(critical_alerts),
+        "fraud_alerts": len(critical_alerts) + settled,  # all that is held, as the menu counts it
         "attachments": sum(len(e.attachments) for e in window_emails),
         # Held mail is never read by the model, so it isn't waiting for it (as Store.counts has it).
         "waiting_on_bionic": sum(1 for e in window_emails if e.model_status == "script_draft" and not attachments_locked(e)),

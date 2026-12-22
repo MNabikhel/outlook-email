@@ -140,6 +140,9 @@ def test_an_email_you_said_is_fraud_leaves_today_with_done(loaded, settings, tic
         assert tick(row["action_id"])["closed"]
     assert "demo-bec-wire" not in rows(loaded, settings) and not _open(loaded, "demo-bec-wire") and loaded.is_done("demo-bec-wire")
     assert fraud.attachments_locked(loaded.get_email("demo-bec-wire")), "still held"
+    now = services.digest_now(loaded, settings, DAY, whole=True)
+    assert "demo-bec-wire" not in {item["id"] for item in now["critical_alerts"]}, "nor under Do not process"
+    assert now["kpis"]["fraud_alerts"] == loaded.counts()["fraud_alerts"] == 1
     services.mark_done(loaded, "demo-bec-wire", False)
     assert "demo-bec-wire" in rows(loaded, settings)
 

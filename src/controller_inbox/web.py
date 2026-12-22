@@ -469,7 +469,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             "display_tz": settings.tz,
             "counts": counts,
             # Read by the strip at the top when no model runs, which shows it in the place of what waits for one.
-            "due_today": lambda: len(store.list_actions(due_on=today.isoformat())),
+            "due_today": lambda: sum(1 for action, _email in store.list_actions(status="open", due_on_or_before=today.isoformat()) if action.due_on(today.isoformat()) == today.isoformat()),
             **services.today_fields(today, sample=sample),
             "graph_configured": settings.graph_configured,
             "graph_note": (store.get_state(GRAPH_NOTE_KEY) or "") if settings.graph_configured else "",
@@ -493,7 +493,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             "workspace_url": _in_workspace(request),
             "done_said": _done_said(request.query_params),
             # Whether marking this email done takes a bill off Bills to pay.
-            "brings_bill": lambda email_id: bool(services.bills_to_pay(store, settings, email_id, date.fromisoformat(base["today"]))),
+            "brings_bill": lambda email_id: bool(services.bills_leaving(store, settings, email_id, date.fromisoformat(base["today"]))),
             # This page's own address, for a form on it to come back to: as it is now, without that notice.
             "here": _local_path(f"{request.url.path}?{request.url.query}", "/"),
             "profile": profile,
@@ -647,7 +647,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     @app.post("/inbox/{email_id}/done")
     def mark_done(email_id: str, undo: int = 0, next: str = Query("/")):
         with service_errors(back=lambda why: _with_notice(next, "/", why)):
-            bills_off = 0 if undo else services.bills_to_pay(store, settings, email_id, board_date())
+            bills_off = 0 if undo else services.bills_leaving(store, settings, email_id, board_date())
             tasks = services.mark_done(store, email_id, not undo)
         # How many of its tasks were closed with it, and of its bills are off Bills to pay, goes along for the page to say
         # (app.js, and ``_done_said`` without scripts).

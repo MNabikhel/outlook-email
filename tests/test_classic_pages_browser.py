@@ -349,7 +349,7 @@ def test_without_scripts_done_says_what_it_did_and_no_button_does_nothing(browse
     page.locator("li[data-email=demo-inv-10482] form[action*='/complete'] button").click()
     page.wait_for_url("**/?last=*")
     assert page.locator("noscript .notice").all_inner_texts() == ["Task done. The bill stays in Bills to pay until you mark it done there. It is under Action items, Done, if you want it back."]
-    page.goto(f"{desk.url}/inbox/demo-inv-10482")
+    page.goto(f"{desk.url}/inbox/demo-missing-att")
     assert "off Bills to pay" in page.locator(".preview-done").first.inner_text()
     shown = [button.inner_text() for button in page.locator("button[type=button]").all() if button.is_visible()]
     assert shown == [] and page.get_by_text("Download").first.is_visible()
@@ -572,7 +572,7 @@ def test_a_double_click_opens_the_preview_and_leaves_it_open(desk, page):
 
 
 @pytest.mark.parametrize("width", [1280, 390])
-@pytest.mark.parametrize("path, row", [("/folder/important", "tr#mail-demo-tax"), ("/folder/important", "tr#mail-demo-inv-10482"), ("/bills", "tr[data-email='demo-inv-10482']")])
+@pytest.mark.parametrize("path, row", [("/folder/important", "tr#mail-demo-tax"), ("/folder/important", "tr#mail-demo-missing-att"), ("/bills", "tr[data-email='demo-inv-10482']")])
 def test_done_on_an_email_says_which_with_an_undo(desk, page, path, row, width):
     page.set_viewport_size({"width": width, "height": 800})
     page.goto(desk.url + path)
@@ -584,7 +584,7 @@ def test_done_on_an_email_says_which_with_an_undo(desk, page, path, row, width):
         page.locator(f"{row} button:has-text('Done')").click()
     page.wait_for_selector("#toast button")
     closed = "open task" if len(open_before) == 1 else f"{len(open_before)} open tasks"
-    bill = ". Its bill is off Bills to pay too" if "folder" in path and "inv" in id else ""
+    bill = ". Its bill is off Bills to pay too" if "folder" in path and "missing" in id else ""
     assert _toast(page) == f"Marked done, with its {closed}: {subject}{bill}"
     assert page.url == desk.url + path and desk.store.is_done(id)
     with page.expect_navigation():

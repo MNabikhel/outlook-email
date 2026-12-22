@@ -1240,7 +1240,7 @@ def register_workspace(
     def mail_done(email_id: str, data: dict = Depends(json_body)):
         done = bool(data.get("done", True))
         with service_errors():
-            bills_off = services.bills_to_pay(store, settings, email_id, board_date()) if done else 0
+            bills_off = services.bills_leaving(store, settings, email_id, board_date()) if done else 0
             tasks = services.mark_done(store, email_id, done)
         # Put away until later before it was done: away again, until that day.
         until = "" if done else later.shown(store, email_id, board_date())

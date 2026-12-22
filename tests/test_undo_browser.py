@@ -130,6 +130,6 @@ def test_z_says_what_it_undid_without_what_is_no_longer_true(site, page, loaded)
 
 
 def test_done_on_an_email_says_its_bill_is_off_bills_to_pay(site, page, loaded):
-    _ready(page, f"{site}/app/mail/demo-inv-10482")
+    _ready(page, f"{site}/app/mail/demo-missing-att")
     page.locator(".rd-bar").get_by_role("button", name="Done", exact=True).click()
     page.locator(".toast", has_text="Its bill is off Bills to pay too.").wait_for()
