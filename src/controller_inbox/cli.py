@@ -445,9 +445,10 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def make_digest(store: Store, settings: Settings, *, as_of, now: datetime) -> dict:
-    from controller_inbox import statements
+    from controller_inbox import on_hold, statements
 
     statements.refresh(store, settings)
+    on_hold.refresh(store, settings)
     return build_digest(
         store,
         as_of=as_of,

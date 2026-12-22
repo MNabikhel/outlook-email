@@ -467,6 +467,35 @@ def test_a_credit_that_cannot_be_worked_out_has_no_sum(store, settings, more):
     assert _page(store, settings)[1]["RC-2207"]["credit"]["line"] == "Credit CM-0418 names this invoice, arrived Dec 21"
 
 
+def test_one_credit_sent_twice_is_one_credit(store, settings):
+    _bill(store, settings, "RC-2207", "22,750.00", sender=("Ridgeline Concrete AR", "ar@rconcrete.example"))
+    _credit(store, settings)
+    _credit(store, settings, "CM0418", days=0.05)
+    line = _page(store, settings)[1]["RC-2207"]["credit"]["line"]
+    assert "$1,240.91, arrived Dec 21" in line and line.endswith("$21,509.09 would be left") and "together" not in line
+    _credit(store, settings, "CM-0418-", "900.00", days=0.02)  # and again for another amount: which one holds isn't known
+    line = _page(store, settings)[1]["RC-2207"]["credit"]["line"]
+    assert "name" in line and "left" not in line
+
+
+def test_a_credit_whose_number_was_not_read_may_be_the_one_before_it(store, settings):
+    _bill(store, settings, "RC-2207", "22,750.00", sender=("Ridgeline Concrete AR", "ar@rconcrete.example"))
+    _credit(store, settings)
+    assert not _credit(store, settings, "CM 0418", days=0.05).extracted.credit_number
+    line = _page(store, settings)[1]["RC-2207"]["credit"]["line"]
+    assert line == "Credits CM-0418 and 1 with no number read name this invoice, arrived Dec 21"
+
+
+def test_a_held_email_with_two_invoices_has_both_numbers_and_no_amount(store, settings):
+    sender = ("Bright Signal", "ar@brightsignal.example")
+    _mail(store, settings, "two", "Invoices", "Two for you.", sender=sender, files=[_file("90233", "1,200.00"), _file("90234", "300.00")])
+    fraud.record_fraud_verdict(store, settings, "two", verdict="fraud", scope="email", note="", now=NOW)
+    _bill(store, settings, "90234", "300.00", sender=sender)
+    found, by = _page(store, settings)
+    assert [(bill["invoice"], bill["amount"], bill["amount_label"]) for bill in found["held"]] == [("90233, 90234", None, "")]
+    assert by["90234"]["warned"]
+
+
 def test_a_credit_from_someone_else_is_not_this_bills(store, settings):
     _bill(store, settings, "RC-2207", "22,750.00", sender=("Ridgeline Concrete AR", "ar@rconcrete.example"))
     _credit(store, settings, sender=("Someone", "x@other.example"))
@@ -625,6 +654,22 @@ def test_a_hold_is_opened_set_and_undone_in_the_workspace(store, settings, page,
             page.goto(base + path)
             page.wait_for_load_state("networkidle")
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), path
+
+
+@pytest.mark.browser
+def test_paying_this_bill_opens_the_email_at_its_card_in_the_classic_view(store, settings, page):
+    from controller_inbox import web
+    from liveserver import serving
+
+    _filled(store, settings)
+    with serving(web.create_app(settings, store)) as base:
+        page.goto(f"{base}/bills")
+        page.click("a.pay-link >> nth=0")
+        page.wait_for_url("**/inbox/*#paying")
+        assert page.locator("#paying h3").inner_text() == "Paying this bill"
+        page.goto(f"{base}/bills")
+        page.click(".bill-said.hold a")
+        page.wait_for_url("**/inbox/*#said")
 
 
 @pytest.mark.browser

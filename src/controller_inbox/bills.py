@@ -136,7 +136,8 @@ def board(store: Store, settings: Settings, today: date, *, also: EmailRecord | 
     for bill in [*bills, *dealt, *aside, *held, *extra]:
         for name in [name for name in bill if name.startswith("_")]:
             bill.pop(name)  # only to tell copies by, and what is written about it
-    doubted = {invoice_key(bill["invoice"]) for bill in held if bill["invoice"]} | {invoice_key(email.extracted.primary_invoice) for email in put_aside}
+    scams = [*warnings, *put_aside, *(email for email in emails.values() if fraud.attachments_locked(email))]
+    doubted = {invoice_key(number) for email in scams for number in ([email.extracted.primary_invoice] + (email.extracted.invoice_numbers if email.extracted.several else [])) if number}
     for bill in bills:
         bill["warned"] = bool(bill["invoice"]) and invoice_key(bill["invoice"]) in doubted
     groups = []
@@ -197,9 +198,16 @@ def of_one(store: Store, settings: Settings, email: EmailRecord, today: date, *,
 
 
 def _held_bill(email: EmailRecord, received: date, today: date, settings: Settings) -> dict[str, Any]:
-    """A bill held as possible payment fraud, as the held email has it: nothing is worked out from its text."""
+    """A bill held as possible payment fraud, as the held email has it: nothing is worked out from its text.
+    One with several invoices has all their numbers and no amount: what was read is their sum, and no one's."""
     fields = email.extracted
-    return _bill(email, invoices.Invoice("", None, fields, "", fields.primary_invoice or "", fields.primary_amount, fields.primary_due or ""), received, today, settings)
+    if not fields.several:
+        return _bill(email, invoices.Invoice("", None, fields, "", fields.primary_invoice or "", fields.primary_amount, fields.primary_due or ""), received, today, settings)
+    numbers = fields.invoice_numbers
+    named = ", ".join(numbers[:4]) + (f" and {len(numbers) - 4} more" if len(numbers) > 4 else "")
+    bill = _bill(email, invoices.Invoice("", None, fields, "", named, None, ""), received, today, settings)
+    bill["note"] = f"It brings {fields.several} invoices"
+    return bill
 
 
 def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: date, settings: Settings) -> dict[str, Any]:

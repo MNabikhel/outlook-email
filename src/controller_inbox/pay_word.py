@@ -767,20 +767,25 @@ def _credit(bill: dict[str, Any], credits: list[dict[str, Any]], hold: dict[str,
     whether they were used already."""
     if not bill["_number"]:
         return None
-    mine: dict[str, dict[str, Any]] = {}
+    mine: dict[str, list[dict[str, Any]]] = {}
     for credit in credits:
         if bill["_number"] in credit["named"] and credit["email_id"] != bill["id"] and (
             credit["from"] == bill["_from"] or (credit["ours"] and (not links.one_senders(bill["invoice"]) or _vendor_named(bill, credit["text"])))
         ):
-            mine[credit["number"] or credit["email_id"]] = credit
+            mine.setdefault(links.number_key(credit["number"]) or credit["email_id"], []).append(credit)
     if not mine:
         return None
-    every = list(mine.values())
+    every = [same[-1] for same in mine.values()]
+    amounts = [(credit["amount"], credit["currency"]) for credit in every]
+    # One sent again for another amount, or one that may be another of these with its number unread: no sum is certain.
+    sure = all(len({(credit["amount"], credit["currency"]) for credit in same}) == 1 for same in mine.values()) and not any(
+        not credit["number"] and amounts.count((credit["amount"], credit["currency"])) > 1 for credit in every)
     numbers = [credit["number"] for credit in every if credit["number"]]
-    name = f"Credit{'' if len(every) == 1 else 's'} {' and '.join(numbers)}".strip()
-    plain = all(credit["amount"] and credit["currency"] == bill["currency"] and len(credit["named"]) == 1 for credit in every)
+    unread = len(every) - len(numbers)
+    name = f"Credit{'' if len(every) == 1 else 's'} {' and '.join([*numbers, *([f'{unread} with no number read'] if unread and numbers else [])])}".strip()
+    plain = sure and all(credit["amount"] and credit["currency"] == bill["currency"] and len(credit["named"]) == 1 for credit in every)
     total = round(sum(credit["amount"] or 0 for credit in every), 2)
-    last = every[-1]
+    last = max(every, key=lambda credit: credit["at"])
     after = hold is not None and last["day"].isoformat() > hold["day"]
     arrived = f", arrived {_day(last['day'], today)}" + (", after this hold" if after else "")
     if plain and bill["amount"] is not None and total <= bill["amount"]:
