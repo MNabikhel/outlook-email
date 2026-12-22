@@ -174,3 +174,34 @@ def test_one_that_says_it_replaces_a_number(line):
 
 def test_a_new_order_number_corrects_no_invoice():
     assert not bills._CORRECTED.search("This supersedes PO-4471.")
+
+
+@pytest.mark.parametrize("line", ["INVOICE 5120 | 11/25/26", "Invoice No. 5120 | November 25, 2026"])
+def test_the_date_beside_the_heading(line):
+    assert invoices.invoice_date(f"Alder Tool Co\n{line}\nFuel 40.00", TODAY, "5120") == date(2026, 11, 25)
+
+
+def test_a_day_due_beside_the_heading_is_not_its_date():
+    assert bill_lines.date_beside("INVOICE 5120 | 12/25/26 due", "5120", bool) == []
+
+
+@pytest.mark.parametrize(
+    "text, amount",
+    [
+        ("Invoice 9001\nBalance due by 12/28/2026 | $40.00", 40.0),
+        ("Invoice 9001\nTotal in USD | 40.00", 40.0),
+        ("Facture 9001\nMontant à payer 1 240,50 $", 1240.5),
+    ],
+)
+def test_other_ways_a_total_is_labelled(text, amount):
+    assert read(text).payable == amount
+
+
+@pytest.mark.parametrize("name, domain", [("Northfork Dental Lab", "northforklab.example"), ("Cedar & Pine Supply", "cedarpine.example")])
+def test_an_address_made_of_the_names_words(name, domain):
+    assert invoices.goes_with(name, domain)
+
+
+@pytest.mark.parametrize("domain", ["northfork-pay.example", "labnorthfork.example"])
+def test_an_address_of_other_words(domain):
+    assert not invoices.goes_with("Dental Northfork Lab", domain)
