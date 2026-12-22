@@ -113,14 +113,12 @@ def _settle(store: Store, settings: Settings, found: dict[str, Any], closed: set
         gone = _done_bills(store, settings, left, today)
     received = {email.id: email.received_at or "" for email in store.get_emails(list({task.email_id for task in tasks})).values()}
     now_closed = set()
+    held_here, held_off = _by_note(listed), _by_note([*found["off"], *gone])
     for task in tasks:
-        def held_by(bill: dict[str, Any], note: str = task.email_id) -> bool:
-            return any(one["kind"] == "hold" and one["email_id"] == note for one in bill["said"])
-
-        here = [bill for bill in listed if held_by(bill)]
+        here = held_here.get(task.email_id, [])
         # Done after the task was there: one marked done before anybody could read it says nothing about the hold.
         since = max(pay_word._stamp(task.created_at), pay_word._stamp(received.get(task.email_id, "")))
-        dealt = [bill for bill in [*found["off"], *gone] if held_by(bill) and bill["mark"] == "done" and pay_word._stamp(bill["marked_at"]) > since]
+        dealt = [bill for bill in held_off.get(task.email_id, []) if bill["mark"] == "done" and pay_word._stamp(bill["marked_at"]) > since]
         over = task.email_id not in asked and bool(here or dealt) and not any(bill["hold"] for bill in here)
         if over:
             now_closed.add(task.id)
@@ -129,6 +127,15 @@ def _settle(store: Store, settings: Settings, found: dict[str, Any], closed: set
         elif not over and task.status == ActionStatus.DONE:
             store.set_action_status(task.id, "open")
     return now_closed
+
+
+def _by_note(bills: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+    """These bills by each email that asked to hold them."""
+    found: dict[str, list[dict[str, Any]]] = {}
+    for bill in bills:
+        for note in dict.fromkeys(one["email_id"] for one in bill["said"] if one["kind"] == "hold"):
+            found.setdefault(note, []).append(bill)
+    return found
 
 
 def _done_bills(store: Store, settings: Settings, notes: set[str], today: date) -> list[dict[str, Any]]:

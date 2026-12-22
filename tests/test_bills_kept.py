@@ -83,6 +83,17 @@ def test_the_words_of_a_vendor_are_looked_up_once_however_much_was_written(store
     assert len(asked) <= 5 * 12, "once for each bill, and a few for each that is named: not once for every sentence"
 
 
+def test_a_hold_that_names_no_bill_is_read_once_not_once_for_each_bill(store, settings, monkeypatch):
+    settings.mailbox = "dana.reed@horizongoods.example"
+    for n in range(12):
+        bill(store, settings, n)
+    mail(store, settings, "which", "One of the bills", "Dana,\n\nPlease hold that payment until I am back.\n\nMike")
+    taken, words = [], pay_word._words_of
+    monkeypatch.setattr(pay_word, "_words_of", lambda text: taken.append(text) or words(text))
+    assert bills.board(store, settings, TODAY)["asks"]
+    assert len(taken) < 12
+
+
 CHANGES = {
     "new mail": lambda store, settings: bill(store, settings, 9),
     "a colleague's word": lambda store, settings: mail(store, settings, "over", "TR-1001", "Dana,\n\nYou can release the hold on TR-1001.\n\nMike", days=0.5),

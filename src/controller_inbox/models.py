@@ -276,8 +276,10 @@ class ExtractedFields:
     def from_dict(cls, data: dict[str, Any] | None) -> "ExtractedFields":
         if not data:
             return cls()
-        allowed = {item.name for item in fields(cls)}
-        return cls(**{key: data[key] for key in allowed if key in data})
+        return cls(**{key: value for key, value in data.items() if key in _FIELD_NAMES})
+
+
+_FIELD_NAMES = frozenset(item.name for item in fields(ExtractedFields))
 
 
 def _merge_taught(first: dict, second: dict) -> dict:
@@ -357,10 +359,13 @@ MODEL_SAID = "Local model: "
 CHECK_SAID = "Checked: "
 # As these were written before: mail read then shows today's words (``plain_reasons``).
 _SAID_BEFORE = {"Bionic: ": MODEL_SAID, "Guard: ": CHECK_SAID}
+_OLD_STARTS = ("Due in ", "Month-end is in ", *_SAID_BEFORE)
 
 
 def plain_reasons(reasons: list[str]) -> list[str]:
     """``reasons`` with today's words in place of the ones mail read by an older CloseDesk was saved with."""
+    if not any(reason.startswith(_OLD_STARTS) for reason in reasons):
+        return list(reasons)
     reasons = [re.sub(r"^Due in \d+ day\(s\)$", "Due soon when it was read", reason) for reason in reasons]
     reasons = [re.sub(r"^Month-end is in \d+ day\(s\)$", "Close to month-end", reason) for reason in reasons]
     return [

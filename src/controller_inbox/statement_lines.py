@@ -255,7 +255,7 @@ def _number_of(cells: list[tuple[str, str]], line: str) -> str:
     return "" if labelled else _code_in(line)
 
 
-_read = memo.LRU(64)
+_read = memo.LRU(1000)  # more than are open: each is checked again when mail comes, and with fewer kept none was still here
 
 
 def read(text: str) -> Statement:

@@ -4473,6 +4473,7 @@ def _email_from_rows(
     *,
     brief: bool = False,
 ) -> EmailRecord:
+    row = dict(row)  # asked for its columns, by name, a few dozen times
     readings = readings or {}
     fixes = fixes or {}
     attachments = [
@@ -4483,7 +4484,7 @@ def _email_from_rows(
             content_type=item["content_type"],
             size_bytes=item["size_bytes"] or 0,
             sha256=item["sha256"],
-            extracted_text=shown_text(item["extracted_text"] or "", readings.get(item["id"]), item["sha256"] or "", fixes.get(item["id"])),
+            extracted_text="" if brief else shown_text(item["extracted_text"] or "", readings.get(item["id"]), item["sha256"] or "", fixes.get(item["id"])),
             document_type=DocumentType(item["document_type"]),
             document_confidence=item["document_confidence"] or 0,
             extracted_fields=ExtractedFields.from_dict(_loads(item["extracted_fields"], {})),

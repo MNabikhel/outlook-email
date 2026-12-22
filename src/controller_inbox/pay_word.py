@@ -267,6 +267,22 @@ class _Pool(list):
         return found
 
     @cached_property
+    def by_email(self) -> dict[str, list[int]]:
+        """Where in the pool the bills of each email are."""
+        found: dict[str, list[int]] = {}
+        for at, bill in enumerate(self):
+            found.setdefault(bill["id"], []).append(at)
+        return found
+
+    def of_emails(self, ids: Collection[str]) -> list[dict[str, Any]]:
+        """The bills of these emails, in the order of the pool."""
+        return [self[at] for at in sorted({at for email_id in ids for at in self.by_email.get(email_id, ())})]
+
+    def in_talk(self, note: Note) -> list[dict[str, Any]]:
+        """The bills in the note's conversation, and those it brings itself (``_in_talk``)."""
+        return self.of_emails({note.id, *note.talk})
+
+    @cached_property
     def numbered(self) -> dict[str, list[int]]:
         """Where in the pool the bills are that a number, whole or by its digits alone, may name."""
         found: dict[str, list[int]] = {}
@@ -281,13 +297,17 @@ class _Pool(list):
 
 
 def _vendor_named(bill: dict[str, Any], text: str) -> bool:
-    return bool(_vendor_words(bill) & set(re.findall(r"[a-z0-9]{3,}", text.lower())))
+    return bool(_vendor_words(bill) & _words_of(text))
+
+
+def _words_of(text: str) -> set[str]:
+    return set(re.findall(r"[a-z0-9]{3,}", text.lower()))
 
 
 def _vendors_in(text: str, pool: _Pool) -> set[str]:
     """The vendors of ``pool`` a text names (their names, in lower case). A word that several have ("concrete") names one
     of them only when no other word tells which."""
-    named = [pool.named_by[word] for word in set(re.findall(r"[a-z0-9]{3,}", text.lower())) if word in pool.named_by]
+    named = [pool.named_by[word] for word in _words_of(text) if word in pool.named_by]
     return set().union(*(vendors for vendors in named if len(vendors) == 1)) or set().union(*named)
 
 
@@ -426,7 +446,7 @@ def _beside_it(note: Note, said: Said, bills: list[dict[str, Any]]) -> bool:
     return False
 
 
-def _to_pay(said: Said, note: Note, pool: list[dict[str, Any]], today: date, talked: dict[str, set[str]]) -> list[dict[str, Any]]:
+def _to_pay(said: Said, note: Note, pool: _Pool, today: date, talked: dict[str, set[str]]) -> list[dict[str, Any]]:
     """The bills an OK is for: those it names, or the only one its email can be about. None when that isn't clear, when
     it came before the bill, or when a name, a pay app or a figure in the email isn't the bill's."""
     if note.doubted or _someone_elses(said, note):
@@ -435,7 +455,7 @@ def _to_pay(said: Said, note: Note, pool: list[dict[str, Any]], today: date, tal
     if _numbers_beside(_HASH.sub(" ", said.words), _named_in(said.words, note, pool, today)):
         return []
     if not named:
-        named = [bill for bill in pool if _in_talk(note, bill)]
+        named = pool.in_talk(note)
         seen = {id(bill) for bill in named}
         named += [bill for bill in _named_in(note.text, note, pool, today) if id(bill) not in seen]
         if _several(named) or _EVERY.search(said.words) or _another_invoice(note.text, named, today) or any(_LETTERED.fullmatch(token) for token in _numbers_beside(note.own, named)):
@@ -473,10 +493,10 @@ def _to_pay(said: Said, note: Note, pool: list[dict[str, Any]], today: date, tal
 _WHOSE = when_used(r"\b(?i:hold(?:ing)?(?:\s+off)?(?:\s+on)?|put|pay(?:ing)?|release|releasing|payment\s+to|check\s+to|pull)\s+(?i:the\s+)?((?:[A-Z][\w&.-]*\s?){1,4})(?=(?:'s)?(?:\s|\W*$))")
 
 
-def _on_hold(said: Said, note: Note, pool: list[dict[str, Any]], today: date) -> tuple[list[dict[str, Any]], bool]:
+def _on_hold(said: Said, note: Note, pool: _Pool, today: date) -> tuple[list[dict[str, Any]], bool]:
     """The bills a hold (its end, or a doubt) is for, and whether which one has to be asked: then those it may be for."""
     head = _REASON.split(said.clause, maxsplit=1)[0]
-    around = [bill for bill in pool if bill["id"] == note.id] or [bill for bill in pool if bill["id"] in note.talk]
+    around = pool.of_emails([note.id]) or pool.of_emails(note.talk)
     if _REST.search(head) and (others := _named_in(said.words, note, pool, today)):
         left = {_same(bill) for bill in others}
         rest = [bill for bill in around if _same(bill) not in left]
@@ -515,7 +535,7 @@ def _on_hold(said: Said, note: Note, pool: list[dict[str, Any]], today: date) ->
     return [], True
 
 
-def _before(said: Said, note: Note, pool: list[dict[str, Any]], today: date) -> list[dict[str, Any]]:
+def _before(said: Said, note: Note, pool: _Pool, today: date) -> list[dict[str, Any]]:
     """The bills named last before a part of a sentence that names none."""
     for part in reversed(clauses(said.before)):
         if named := _named_in(part, note, pool, today):
@@ -574,19 +594,19 @@ def attach(store: Store, settings: Settings, bills: list[dict[str, Any]], today:
                 elif said.kind == "hold":
                     unplaced = unplaced or (note, said, about)
                     # It may be this bill: no OK from before it stands.
-                    tell([*about, *(bill for bill in pool if _in_talk(note, bill))], said, _RANKS["doubt"])
+                    tell([*about, *pool.in_talk(note)], said, _RANKS["doubt"])
             elif said.doubt:
-                tell(_on_hold(said, note, pool, today)[0] or [bill for bill in pool if _in_talk(note, bill)], said, _RANKS["doubt"])
+                tell(_on_hold(said, note, pool, today)[0] or pool.in_talk(note), said, _RANKS["doubt"])
             elif said.kind == "wrote":
                 tell(_named_in(said.clause, note, pool, today), said, _RANKS["wrote"])
         if unplaced and not any(rank == _RANKS["hold"] for rank, _said in kinds.values()) and note.id not in settled:
             asks.append(unplaced)
         if note.own:
-            about = [bill for bill in pool if bill["id"] in note.talk] + _named_in(note.text, note, pool, today)
+            about = pool.of_emails(note.talk) + _named_in(note.text, note, pool, today)
             # Of the bill it brings itself, only what it says about paying: "See attached" is no word on it.
             tell([bill for bill in about if bill["id"] != note.id], None, 1)
             if note.said:
-                tell([bill for bill in pool if bill["id"] == note.id], None, 1)
+                tell(pool.of_emails([note.id]), None, 1)
         for its_id, (rank, said) in kinds.items():
             kind = next(kind for kind, its in _RANKS.items() if its == rank)
             words = said.words if said else next((one.words for one in note.said), "") or _first_words(note.own)
@@ -865,13 +885,16 @@ def _asked(store: Store, asks: list[tuple[Note, Said, list[dict[str, Any]]]], bi
     mean. Not one from long ago, one marked done, one that only speaks of a dispute, or one about a bill dealt with."""
     out = []
     done: set[str] | None = None
+    here = {id(bill) for bill in bills}
     for note, said, about in reversed(asks):
         if note.done or (today - note.day).days > ASK_DAYS:
             continue
         if _not_a_bills(said):
             continue
-        said_by_them = note.unsigned(note.text, bills)
-        offered = about or [bill for bill in bills if _vendor_named(bill, said_by_them) or (bill["amount"] is not None and bill["amount"] in _fields(note.text, today).amounts)]
+        offered = about
+        if not offered:
+            said_by_them, amounts = _words_of(note.unsigned(note.text, bills)), _fields(note.text, today).amounts
+            offered = [bill for bill in bills if _vendor_words(bill) & said_by_them or (bill["amount"] is not None and bill["amount"] in amounts)]
         numbers = set() if about else _unknown_number(said.words, today) or _another_invoice(note.text, [], today)
         if numbers:
             if done is None:
@@ -881,7 +904,7 @@ def _asked(store: Store, asks: list[tuple[Note, Said, list[dict[str, Any]]]], bi
             offered = [bill for bill in offered if not bill["_number"]]  # the others have a number, and it isn't this one
         elif not offered and not _ABOUT_PAYING.search(f"{note.subject}\n{said.words}"):
             continue
-        offered = [bill for bill in offered if any(bill is one for one in bills)]
+        offered = [bill for bill in offered if id(bill) in here]
         out.append({
             "id": note.id, "who": note.who, "day": note.day.isoformat(), "day_label": _day(note.day, today), "words": said.words, "line": f'{note.who}, {_day(note.day, today)}: "{_quoted(said.words, 300)}"',
             "bills": [{"id": bill["id"], "key": bill["key"], "label": bill["label"]} for bill in _one_of_each(offered)[:3]],
