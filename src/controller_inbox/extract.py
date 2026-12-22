@@ -273,7 +273,7 @@ _LABEL_END = (
 OWED_RE = when_used(
     r"(?<![\w-])(?P<not>(?:previous|prior|past|last|old|opening|original|minimum|min\.?)\s+(?:statement\s+)?)?"
     r"(?P<label>(?:(?:total|net|current|invoice|outstanding|remaining|new|account)\s+){0,3}"
-    r"(?:(?:amount|balance|total|payment)\s+(?:now\s+)?(?:due|payable|owing|owed|outstanding)|(?:amount|total)\s+to\s+(?:pay|be\s+paid)|net\s+(?:due|payable))"
+    r"(?:(?:amount|balance|total|payment|premium)\s+(?:now\s+)?(?:due|payable|owing|owed|outstanding)|(?:amount|total)\s+to\s+(?:pay|be\s+paid)|net\s+(?:due|payable))"
     r"|(?:please\s+)?pay\s+this\s+amount)" + _LABEL_END + r"(?P<figure>" + _FIGURE + r")(?![\w]|[.,]\d)",
     re.IGNORECASE,
 )
@@ -303,6 +303,18 @@ _LIMIT_RE = when_used(
     r"\b(?:over|above|under|below|exceed(?:s|ing)?|(?:more|less|greater|fewer)\s+than|at\s+least|up\s+to|in\s+excess\s+of|threshold(?:\s+of)?|limit\s+of)\s+(?=" + _MARK + r"?\s*\d)",
     re.IGNORECASE,
 )
+# Insurance cover, a deductible or a credit limit ("Each occurrence | $1,000,000"): how far someone is covered or may
+# borrow, never a sum to pay. Left out of the amounts unless the same figure is also printed as something else.
+_COVER_RE = when_used(
+    r"\b(?:each\s+(?:occurrence|accident|claim)|per\s+occurrence|general\s+aggregate|comp/op\s+agg|policy\s+limit|(?:coverage|liability)\s+limit|limits?\s+of\s+(?:liability|insurance)|"
+    r"combined\s+single\s+limit|med(?:ical)?\s+exp(?:ense)?|damage\s+to\s+rented\s+premises|personal\s*(?:&|and)\s*adv(?:ertising)?\s+injury|sum\s+insured|credit\s+(?:limit|line))"
+    r"(?!\s*(?:fee|charge|premium))\b[^\d\n]{0,40}?(?=" + _MARK + r"?\s*\d)|(?<!tax )(?<!tax-)\bdeductible\s*[:|]\s*(?=" + _MARK + r"?\s*\d)",
+    re.IGNORECASE,
+)
+_COVER_AFTER_RE = when_used(r"(?P<figure>" + _FIGURE + r")\s*(?:each|per)\s+(?:occurrence|accident)\b", re.IGNORECASE)
+# A certificate of insurance shows a contractor's cover and asks for nothing.
+_CERTIFICATE_RE = when_used(r"^\W{0,9}certificate\s+of\s+(?:(?:liability|property)\s+)?insurance\W*(?:\||$|date\b)", re.IGNORECASE | re.MULTILINE)
+_BILLS_RE = when_used(r"\b(?:invoice|premium\s+due|amount\s+due|balance\s+due|total\s+due)\b", re.IGNORECASE)
 # Figures that are not what is owed, however large, by what they are called.
 _NOT_OWED_RE = when_used(
     r"\b(?:credit\s+(?:limit|line)|limit\s+of\s+liability|available\s+credit|(?:previous|prior|opening|last|policy)\s+(?:statement\s+)?balance|"
@@ -1932,7 +1944,8 @@ def extract_fields(text: str, *, as_of: date, extra_vendor: str | None = None) -
             marked.append((amount, _currency(match, group)))
             placed.append((_figure_start(match, group), amount))
     # "Legal invoices over $10,000": a limit, and no amount of the email's when that is all it is.
-    limits = {m.end() for m in _LIMIT_RE.finditer(text)}
+    limits = {m.end() for pattern in (_LIMIT_RE, _COVER_RE) for m in pattern.finditer(text)}
+    limits |= {m.start("figure") for m in _COVER_AFTER_RE.finditer(text)}
     held = {amount for at, amount in placed if at not in limits}
     amounts = _unique(amount for amount, _mark in marked if amount in held)
     # A long schedule (an aging, a statement) prints its grand total after the first eight amounts kept: the
@@ -1952,6 +1965,8 @@ def extract_fields(text: str, *, as_of: date, extra_vendor: str | None = None) -
         amounts = [payable, *[amount for amount in amounts if amount != payable]]
     if payable is None:
         amounts = _without_periods(text, amounts, placed)
+    if payable is None and _CERTIFICATE_RE.search(text) and not _BILLS_RE.search(text):
+        amounts = []
     due_dates = _due_dates(text, as_of=as_of, billed=bool(invoices or amounts))
     part = _next_part(text, {amount for _at, amount in placed}, as_of)
     if part and part[1] == payable:
