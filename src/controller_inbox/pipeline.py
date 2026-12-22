@@ -335,10 +335,7 @@ def _read_as_taught(store: Store, sender: str, record: AttachmentRecord, anchor)
     learnt = teach.templates(store, sender, not_attachment=record.id)
     if not learnt:
         return
-    for field, got in teach.read_with(record.extracted_text or "", learnt, as_of=anchor).items():
-        if (record.extracted_fields.taught.get(field) or {}).get("by") == "you":
-            continue
-        record.extracted_fields = teach.with_taught(record.extracted_fields, field, got["value"], by="learnt", label=got["label"])
+    record.extracted_fields, _filled = teach.with_learnt(record.extracted_fields, record.extracted_text or "", learnt, as_of=anchor)
 
 
 def _as_stored(raw: RawMessage, stored: EmailRecord) -> RawMessage:

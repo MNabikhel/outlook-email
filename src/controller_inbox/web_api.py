@@ -924,6 +924,7 @@ def register_workspace(
             except (TypeError, KeyError, ValueError) as exc:
                 detail = str(exc) if isinstance(exc, ValueError) and " " in str(exc) else "Drag a box round the value."
                 raise HTTPException(status_code=400, detail=detail) from None
+            fix = teach.learnable(fix, att.extracted_text or "", as_of=anchor_day)
             fix_id = store.add_page_fix({**fix, "attachment_id": att.id, "sha256": att.sha256, "page": p, "sender": email.sender_email})
             label = fix["anchor"]["label"]
 
@@ -937,6 +938,8 @@ def register_workspace(
             message = f"{teach.FIELDS[field]} set to {fix['was']}."
             if label:
                 message += f" Learned for {who}: their next files are read after “{label}”."
+            elif fix["anchor"].get("unread"):
+                message += f" The label beside it, “{fix['anchor']['unread']}”, doesn't lead to it in the file's text, so it's set for this file only."
             else:
                 message += " No label was printed beside it, so it's set for this file only."
             if others:
