@@ -1120,6 +1120,7 @@ export function draftReply(d, root) {
 function askVendor(d, root) {
   const box = replyBox(d, { open: true });
   if (!box.isConnected) $(".rd-head", root).after(box);
+  $(".draft-text", box).focus({ preventScroll: true });
   box.write({ about: "statement" });
   box.scrollIntoView({ block: "center" });
 }

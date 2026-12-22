@@ -62,3 +62,31 @@ def test_what_is_typed_after_draft_reply_goes_into_the_reply(site, page, loaded,
     page.keyboard.type("Hello ")
     page.wait_for_timeout(300)
     assert page.input_value(box).startswith("Hello ") and not loaded.done_ids()
+
+
+@pytest.mark.parametrize("view", VIEWS)
+def test_the_words_typed_last_are_the_ones_shown(site, page, loaded, view):
+    """Gone on with in a second tab, and closed there: this one showed the older words, and typing in it lost the newer."""
+    box = _start(page, site, view)
+    page.fill(box, TYPED)
+    other = page.context.new_page()
+    other.goto(f"{site}/{VIEWS[view][0]}")
+    other.locator(box).wait_for()
+    other.fill(box, f"{TYPED} And thanks.")
+    other.close()
+    page.reload()
+    page.locator(box).wait_for()
+    assert page.input_value(box) == f"{TYPED} And thanks."
+
+
+@pytest.mark.parametrize("view", VIEWS)
+def test_a_reply_you_emptied_does_not_come_back_as_an_empty_box(site, page, loaded, view):
+    box = _start(page, site, view)
+    page.fill(box, TYPED)
+    page.fill(box, "")
+    context = page.context
+    page.close()
+    page = context.new_page()
+    _ready(page, f"{site}/app/mail/{APPROVAL}")
+    page.wait_for_selector(".rd-head")
+    assert not page.locator(".draft").count()

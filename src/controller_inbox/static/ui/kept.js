@@ -40,8 +40,8 @@ function load() {
   return all;
 }
 
-/** What was kept of an email under this name, or null. */
-export const kept = (emailId, name) => load().get(`${name}:${emailId}`) ?? (name.endsWith("reply") ? replies().get(`${name}:${emailId}`) : null) ?? null;
+/** What was kept of an email under this name, or null. A reply typed in another tab since is the newer one. */
+export const kept = (emailId, name) => (name.endsWith("reply") ? replies().get(`${name}:${emailId}`) : null) ?? load().get(`${name}:${emailId}`) ?? null;
 
 /** Keep this for the email, or forget it (null). */
 export function keep(emailId, name, value) {
@@ -53,5 +53,6 @@ export function keep(emailId, name, value) {
   } catch (error) {
     /* kept in memory only */
   }
-  if (name.endsWith("reply") && (value === null || value.typed)) keepReply(`${name}:${emailId}`, value);
+  // Emptied, there are no words of yours left to stay.
+  if (name.endsWith("reply") && (value === null || value.typed)) keepReply(`${name}:${emailId}`, value && (value.text.trim() || value.ask.trim()) ? value : null);
 }

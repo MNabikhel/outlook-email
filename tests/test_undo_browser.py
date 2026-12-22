@@ -211,3 +211,58 @@ def test_z_names_the_task_it_marked_done_again(site, page, loaded):
     page.locator(".toast", has_text="Task reopened.").wait_for()
     page.keyboard.press("z")
     page.locator(".toast", has_text=f"Undone: Task reopened: {task.title[:40]}").wait_for()
+
+
+def test_z_tries_again_what_closedesk_did_not_answer(site, page, loaded):
+    """CloseDesk was closed for a moment: z again undid the one before that, and the last one stayed done."""
+    _ready(page, f"{site}/app/folder/informational")
+    page.keyboard.press("j")
+    after = []
+    for _ in range(2):
+        page.keyboard.press("e")
+        page.locator(".toast").get_by_role("button", name="Undo", exact=True).wait_for()
+        page.wait_for_timeout(500)
+        after.append(loaded.done_ids())
+    assert [len(ids) for ids in after] == [1, 2]
+    page.route("**/done", lambda route: route.abort())
+    page.keyboard.press("z")
+    page.locator(".toast", has_text="isn't answering").wait_for()
+    page.unroute("**/done")
+    page.keyboard.press("z")
+    page.locator(".toast", has_text="Undone").wait_for()
+    assert loaded.done_ids() == after[0]
+
+
+def test_z_right_after_done_undoes_that_one_and_not_the_one_before(site, page, loaded):
+    """The Done still on its way was passed over: the email before it came back, and this one stayed done."""
+    _ready(page, f"{site}/app/folder/informational")
+    page.keyboard.press("j")
+    page.keyboard.press("e")
+    page.locator(".toast").get_by_role("button", name="Undo", exact=True).wait_for()
+    page.wait_for_timeout(500)
+    first = loaded.done_ids()
+    held = []
+    page.route("**/done", lambda route: route.continue_() if held else held.append(route))
+    page.keyboard.press("e")
+    page.wait_for_timeout(300)
+    page.keyboard.press("z")
+    page.wait_for_timeout(300)
+    held[0].continue_()
+    page.unroute("**/done")
+    page.locator(".toast", has_text="Undone").wait_for()
+    page.wait_for_timeout(300)
+    assert len(first) == 1 and loaded.done_ids() == first
+
+
+def test_a_message_stays_while_the_keys_are_on_it_though_the_pointer_left(site, page, loaded):
+    _ready(page, f"{site}/app/folder/informational")
+    page.locator("#list .item .item-done").first.click()
+    undo = page.locator(".toast").get_by_role("button", name="Undo", exact=True)
+    undo.focus()
+    undo.hover()
+    page.mouse.move(5, 5)
+    page.wait_for_timeout(7500)
+    assert undo.count()
+    page.keyboard.press("Enter")
+    page.wait_for_timeout(500)
+    assert loaded.done_ids() == set()

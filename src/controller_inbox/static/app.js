@@ -459,7 +459,8 @@
       if (!reply.typed) return;
       const replies = keptReplies();
       replies.delete(replyKey(box));
-      replies.set(replyKey(box), { ...reply, at: Date.now() });
+      // Emptied, there are no words of yours left to stay.
+      if (reply.text.trim() || reply.ask.trim()) replies.set(replyKey(box), { ...reply, at: Date.now() });
       localStorage.setItem(REPLIES_KEY, JSON.stringify([...replies].slice(-REPLIES_KEPT)));
     } catch (error) {
       /* no storage: it lasts as long as the page */
@@ -480,7 +481,7 @@
     const notes = keptNotes();
     const replies = keptReplies();
     $$(".draft-box[data-draft-for]", root).forEach((box) => {
-      const reply = notes.get(replyKey(box)) || replies.get(replyKey(box));
+      const reply = replies.get(replyKey(box)) || notes.get(replyKey(box)); // typed in another tab since: the newer one
       if (!reply || !(reply.text || "").trim()) return;
       fillReply(box, reply);
       if (reply.typed) box.dataset.typed = "1";
@@ -513,8 +514,8 @@
     // The request to a vendor (about a statement) is another text: what is there can be brought back.
     if (text.value.trim() && !box.contains(button) && !button.dataset.about) return text.focus({ preventScroll: true });
     if (button.dataset.about) box.scrollIntoView({ block: "center" });
-    // The keys are in the box from here on: left on the button, what is typed next would be the list's keys (e is Done).
-    else if (!box.contains(button)) text.focus({ preventScroll: true });
+    // The keys are in the box from here on: what is typed next goes into the reply.
+    if (!box.contains(button)) text.focus({ preventScroll: true });
     const before = { text: text.value, note: note.textContent, mail: box.dataset.mail, safety: box.classList.contains("safety") };
     // What is there stays until the new draft has come, and can't be typed over by it meanwhile.
     text.readOnly = true;
