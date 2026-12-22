@@ -313,3 +313,12 @@ def test_done_says_the_call_before_paying_is_still_to_make(client, loaded):
     assert client.post(f"/api/mail/{wire}/done", json={"done": True}).json()["call"] is True
     assert client.post(f"/api/mail/{wire}/done", json={"done": False}).json()["call"] is False
     assert client.post("/api/mail/demo-newsletter/done", json={"done": True}).json()["call"] is False
+
+
+# What is flagged comes first on Fraud check ---------------------------------------------------------------------
+
+
+def test_fraud_check_shows_what_is_flagged_before_its_explanation_and_forms(client):
+    page = client.get("/fraud").text
+    flagged = page.index('id="flagged"')
+    assert flagged < page.index('<p class="lede">') and flagged < page.index('class="trust-form"')

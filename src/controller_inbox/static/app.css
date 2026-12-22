@@ -197,6 +197,7 @@ table.mail tr.high { box-shadow: inset 3px 0 0 var(--imp-high); }
 .flag.user_trained { background: var(--navy); color: #fff; }
 .summary { display: block; color: var(--muted); margin-top: 4px; }
 .lede { margin: 0 0 16px; color: var(--muted); max-width: 68ch; }
+#flagged + .lede { margin-top: 16px; }
 .detail-head { display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 16px; }
 .detail-head h2 { font-family: var(--serif); margin: 8px 0 4px; font-size: calc(28px * var(--size)); }
 .facts { display: grid; grid-template-columns: repeat(2, minmax(120px, 1fr)); gap: 8px; min-width: 280px; }
