@@ -348,19 +348,21 @@ _RAISE_CONTEXT = {
 }
 
 
-def context_advice(context_tokens: int, left_out: list[str], server: str = "lm_studio") -> str:
-    if not left_out:
+def context_advice(context_tokens: int, left_out: list[str], server: str = "lm_studio", emails: list[str] = ()) -> str:
+    """The notice under an answer that rests on parts of files (``left_out``) or of emails' own text (``emails``)."""
+    if not left_out and not emails:
         return ""
-    named = [item for item in left_out if not item.startswith("the ")]
+    named = [item for item in left_out if not item.startswith("the ")] + list(emails)
     what = ", ".join(dict.fromkeys(named or left_out))
     if (context_tokens or DEFAULT_CONTEXT) < RECOMMENDED_CONTEXT:
         known = f"{context_tokens:,}-token" if context_tokens else "small (probably 4,096-token)"
         raise_it = _RAISE_CONTEXT.get(server, _RAISE_CONTEXT[""])
         return f"Your model has a {known} context window, so I only read parts of {what}. For whole documents, {raise_it}, then ask again."
     several = len(dict.fromkeys(named)) > 1 or not named
+    more = "Ask about a page or sheet to read more." if len(named) > len(emails) or not named else "Ask about one part of it to read more."
     return (
         f"{what[0].upper()}{what[1:]} {'are' if several else 'is'} long, so I read only part of {'them' if several else 'it'}. "
-        "Ask about a page or sheet to read more."
+        + more
     )
 
 
@@ -374,8 +376,12 @@ class Workspace:
     notes: list[str] = field(default_factory=list)
     evidence: list[str] = field(default_factory=list)
     left_out: list[str] = field(default_factory=list)
+    # Of each email in the prompts, by id: whether part of its text was left out of all of them.
+    cut: dict[str, bool] = field(default_factory=dict)
     reads: list[str] = field(default_factory=list)
     past: str = ""
+    # What CloseDesk itself counted or listed for the question (part of ``past``): an answer may rest on it.
+    told: list[str] = field(default_factory=list)
     read_files: bool = False
     last_email: str = ""
     opened: set[str] = field(default_factory=set)
@@ -1315,13 +1321,17 @@ def _books(ws: Workspace, att: AttachmentRecord, data: bytes) -> documents.Books
     return held.get_or(key, lambda: documents.Books(data))
 
 
+MAX_SEARCHED = 5  # emails one search gives
+
+
 def _search_mail(ws: Workspace, query: str) -> str:
-    from controller_inbox.assistant import keywords
+    from controller_inbox.assistant import count_mail, keywords
 
     terms = keywords(query)
     if not terms:
         return "Give a name, company, invoice number or file name to search for."
-    found, by_meaning, _how = semantic.find_mail(ws.store, ws.settings, query, terms, limit=5)
+    found, by_meaning, _how = semantic.find_mail(ws.store, ws.settings, query, terms, limit=MAX_SEARCHED)
+    full = len(found) == MAX_SEARCHED
     if not found:
         return f"No emails mention {query!r}."
     from controller_inbox.assistant import is_fraud
@@ -1330,7 +1340,13 @@ def _search_mail(ws: Workspace, query: str) -> str:
     found = [email for email in found if not attachments_locked(email)]
     if not found:
         return f"No emails mention {query!r}" + (f" (and {len(held)} held as possible payment fraud, which aren't shown)." if held else ".")
-    lines = [f"Emails matching {query!r}:"]
+    # Said at the top: a model counts what it is given.
+    count = count_mail(ws.store, query, terms, [], listed=len(found), most=len(found) if full else MAX_SEARCHED, held=False)
+    if count.said and count.partly:
+        few = f" ({count.said}; the {len(found)} that fit best are given here)"
+    else:
+        few = f" (only the {len(found)} that fit best; there may be more)" if full else ""
+    lines = [f"Emails matching {query!r}{few}:"]
     for email in found:
         n = ws.number(email)
         files = ", ".join(att.filename for att in email.attachments[:5])
@@ -1375,6 +1391,7 @@ def _fraud_note(email: EmailRecord) -> str:
 def _open_email(ws: Workspace, email: EmailRecord) -> str:
     n = ws.number(email)
     body = _body(email)
+    ws.cut[email.id] = ws.cut.get(email.id, True) and len(body) > OPENED
     more = (
         f" …\n[The email goes on: this is {OPENED:,} of its {len(body):,} characters. read_file with file \"email text\" and part "
         "\"part 2\" reads on, and find_in_file looks through all of it.]"
