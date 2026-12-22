@@ -103,6 +103,18 @@ def said(found) -> dict[str, str]:
         "status of invoice 7702 please",
         "Can you tell me when this will be paid?",
         "We have not received payment for invoice 7702. Can you check?",
+        "Has VP-2051 been paid yet?",
+        "Have VP-2051 and VP-2052 been paid?",
+        "Can you tell me if VP-2051 has been paid?",
+        "Did VP-2051 get paid?",
+        "Is VP-2051 scheduled for payment?",
+        "Where are we on payment for our open invoices?",
+        "Where do things stand on payment?",
+        "Following up on VP-2051 and VP-2052. When can we expect the check?",
+        "Has a check been cut for VP-2051?",
+        "When will the check for VP-2051 go out?",
+        "Is there a payment date for VP-2051?",
+        "What's the hold up on VP-2051? It is still unpaid.",
     ],
 )
 def test_a_question_about_payment_is_one_however_it_is_put(body):
@@ -120,6 +132,17 @@ def test_a_question_about_payment_is_one_however_it_is_put(body):
         "Where is the payment supposed to go for invoice 77?",
         "When this invoice is paid we will release the lien.",
         "Are you able to pay invoice 12 by credit card?",
+        "VP-2051 has been paid. Thank you.",
+        "If VP-2051 has been paid, please disregard this notice.",
+        "Please have VP-2051 paid by Friday.",
+        "We have VP-2051 marked as paid, can you confirm?",
+        "Has our check for VP-2051 been received?",
+        "When can we expect the check?",
+        "When can we expect the background check for unit 204?",
+        "Where are we on payment terms with them?",
+        "Where are we on delivery of SO-4411?",
+        "What is the status of PO-2210? The invoice was paid.",
+        "Have the 12 days been paid out?",
     ],
 )
 def test_mail_that_only_speaks_of_payment_is_no_question(body):
@@ -561,9 +584,19 @@ def test_both_views_have_the_box_and_show_words_as_words(store, settings, drop, 
     assert client.get(f"/api/mail/{harbor.id}").json()["known"] is None and "What you know" not in client.get(f"/inbox/{harbor.id}").text
 
 
+@pytest.mark.parametrize("body, numbers", [
+    ("Has 55120 been paid yet?", ["55120"]), ("Where are we on payment for our open invoices?", ["55120"]),
+    ("Following up on 55120 and 55163. When can we expect the check?", ["55120", "55163"]),
+])
+def test_an_invoice_named_by_its_number_alone_gets_the_box(drop, box, harbor, body, numbers):
+    email = drop("Checking in", body, sender=HARBOR)
+    assert [line["number"] for line in box(email)["lines"]] == numbers
+
+
 def test_a_long_email_is_read_quickly(store, settings, drop, box):
     begun = time.perf_counter()
     mail_words.asks_when_paid("Invoice", "when we can expect the invoice 1 and did we " * 5000)
+    mail_words.asks_when_paid("Invoice", "has the check for vp-2051 been what is the status of 5512 where are we on have 5513 " * 3000)
     asked_numbers.read("invoices 5512, " * 14_000)
     email = drop("Invoices", "When will these be paid? invoices " + " and ".join(f"55{n:03}" for n in range(900)))
     assert len(box(email)["lines"]) == payment_questions.MOST_LINES and "more they name" in box(email)["more"]
