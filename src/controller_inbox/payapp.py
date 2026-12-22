@@ -183,9 +183,20 @@ def _to_the_cent(text: str) -> str:
     return _PAST_CENTS.sub(lambda match: f"{Decimal(match.group().replace(',', '')).quantize(CENT, ROUND_HALF_UP):,}", text)
 
 
+def _is_a_waiver(text: str) -> bool:
+    """Whether a page is the lien waiver that goes with a pay application, which names it and its sum: the waiver's words
+    come before the form's own. "Enclosed: conditional waiver" under the payment due is the form."""
+    head = re.sub(r"[\s|]+", "", text[:900].lower())
+    waiver = _WAIVER.search(head)
+    if waiver is None:
+        return False
+    before = {key for key, _number, _label, words in WORDS if words.search(head[: waiver.start()])}
+    return not ("due" in before and len(before) > 2)
+
+
 def _page(text: str, scan: bool) -> dict[str, Any] | None:
     """The form's lines on one page, or None when it holds no pay application's summary."""
-    if not _NAMED.search(re.sub(r"[\s|]+", "", text.lower())) or _WAIVER.search(re.sub(r"[\s|]+", "", text[:900].lower())):
+    if not _NAMED.search(re.sub(r"[\s|]+", "", text.lower())) or _is_a_waiver(text):
         return None
     text = _plain_rows(_CONTINUED.split(f"\n{text}\n", maxsplit=1)[0])
     labels = _labels(text)

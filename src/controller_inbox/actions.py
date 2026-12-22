@@ -7,7 +7,7 @@ from datetime import date, datetime, timedelta, timezone, tzinfo
 from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
-from controller_inbox import mail_words, payapp
+from controller_inbox import mail_asks, mail_words, payapp
 from controller_inbox.classify import POSITIVE_PAY_RE, own_words
 from controller_inbox.clock import aware_utc, day_words, parse_stamp
 from controller_inbox.extract import asked_by
@@ -134,6 +134,19 @@ _OPEN_KINDS = {
 _SAID_BETTER = frozenset({"audit", "tax", "payroll", "bank_rec", "close", "bank_statement"})
 
 
+_SET_UP_RE = re.compile(r"\bset(?:ting)?\s+(?:(?:him|her|them|us|me|it|this|the\s+\w+)\s+)?up\b|\badd\s+(?:him|her|them|us|me)\s+(?:as\s+a|to\s+the)\s+vendor", re.IGNORECASE)
+
+
+def _only_sets_up(sentence: str, items: list[ActionItem]) -> bool:
+    """ "Can you set him up so I can pay him?", with the W-9 whose task that is. "Get them set up and also ask for the
+    insurance certificate" asks for more, and stays a task."""
+    said = _SET_UP_RE.search(sentence)
+    return bool(said and any(item.source == "vendor_form" for item in items) and not re.search(r"\b(?:and|also)\b", sentence[said.end() :], re.IGNORECASE))
+
+
+_NO_LIST = {DocumentType.NEWSLETTER, DocumentType.MEETING, DocumentType.AP_INVOICE, DocumentType.WIRE_ACH_REQUEST}
+
+
 def extract_actions(
     *,
     email_id: str,
@@ -174,6 +187,11 @@ def extract_actions(
     created = now.replace(microsecond=0).isoformat()
     items: list[ActionItem] = []
     seen: set[str] = set()
+
+    read_from = received_on or as_of
+
+    def day_asked(sentence: str) -> str | None:
+        return mail_asks.last_of_two_days(sentence, as_of=read_from) or asked_by(sentence, as_of=read_from)
 
     def add(title: str, detail: str, due: str | None, priority: Importance, source: str, bill: str = "") -> None:
         key = title.strip().lower()
@@ -287,7 +305,7 @@ def extract_actions(
         day = mail_words.duty_day(waits_for, as_of=received_on or as_of) or due
         add(mail_words.without_lead(subject) or _title_from_sentence(waits_for), waits_for, day, _due_priority(day, as_of, importance), "deadline")
     elif category == DocumentType.TAX_DOCUMENT and "vendor_form" in flags:
-        if "asks_you" not in flags:
+        if "asks_you" not in flags or _SET_UP_RE.search(own):
             add(f"Set up vendor: {who} (W-9 attached)", "Keep the W-9 with the vendor's record: it is what their 1099 is made from.", None, Importance.MEDIUM, "vendor_form")
     elif category == DocumentType.AP_INVOICE and entered_elsewhere:
         pass
@@ -340,6 +358,8 @@ def extract_actions(
             Importance.HIGH,
             "cash_app",
         )
+    elif category == DocumentType.EXPENSE_REPORT and "receipts" in flags:
+        add(f"Record the receipts from {who}", subject, due, Importance.MEDIUM, "expense")
     elif category == DocumentType.EXPENSE_REPORT:
         add("Review and approve expense report", subject, due, importance if importance != Importance.LOW else Importance.MEDIUM, "expense")
     elif category == DocumentType.AUDIT_REQUEST:
@@ -371,11 +391,24 @@ def extract_actions(
         theirs = bool({"carries_held_mail", "quotes_held_mail"} & set(flags)) and _ANSWERS_RE.match(subject or "")
         open_kind = category in _OPEN_KINDS or ("asks_you" in flags and not any(item.source == "invoice" for item in items))
         asked = mail_words.requests(own) if open_kind else []
+        asked_day = mail_asks.day_for_it(own, as_of=read_from, asked=asked) if not told else None
+        listed = mail_words.AskedList()
+        if not (told or theirs or waits or "bank_change_caution" in flags or category in _NO_LIST or any(item.source in ("invoice", "deadline") for item in items)):
+            listed = mail_words.asked_list(own)
+        for item in listed.items:
+            if _only_sets_up(item, items):
+                continue
+            whole = next((day for part in (listed.lead, *listed.about_all) if (day := day_asked(part))), None)
+            day = day_asked(item) or whole or asked_day or due
+            add(_title_from_sentence(mail_words.item_title(item, who)), f"{listed.lead} {item}", day, _due_priority(day, as_of, importance), "body")
+        if asked_day and items and items[-1].source == "vendor_form":
+            items[-1] = replace(items[-1], due_date=asked_day)
+        listed_words = " ".join(" ".join((listed.lead, *listed.items, *listed.about_all)).split())
         plain = [part for part in _sentences(own) if part in asked or ACTION_RE.search(_FOR_YOUR.sub(" ", part))]
         if open_kind and not plain and not mail_words.REPLY_SUBJECT.match(subject or ""):
             asked = [f"{part.rstrip('.')}." for part in mail_words.requests(subject or "")]  # "Please book the audit accrual", and an empty email
         found = _sentences(own if theirs else f"{subject}.\n{own}")
-        days = {day for part in found if (part in asked or ACTION_RE.search(part)) and (day := asked_by(part, as_of=received_on or as_of))}
+        days = {day for part in found if (part in asked or ACTION_RE.search(part)) and (day := day_asked(part))}
         for sentence in found:
             if not ACTION_RE.search(sentence) and sentence not in asked:
                 continue
@@ -384,6 +417,14 @@ def extract_actions(
             ):
                 continue  # "Payroll 12/19 - ready for your review": what to do is said plainly elsewhere
             if category == DocumentType.NEWSLETTER or told or any(item.source == "deadline" for item in items):
+                continue
+            if listed.items and re.sub(r"^\W*(?:\d{1,2}[.)]\s*)?|[\s.;,]+$", "", " ".join(sentence.replace("\u2019", "'").split())) in listed_words:
+                continue  # on the list above
+            if _only_sets_up(sentence, items):
+                continue  # to set the vendor up is the task it has
+            if mail_words.wants_a_call(sentence):
+                about = "" if mail_words.wants_a_call(subject or "") else f": {subject}" if subject else ""
+                add(f"Call {who}{about}", sentence.strip(), day_asked(sentence) or asked_day, importance if importance != Importance.LOW else Importance.MEDIUM, "body")
                 continue
             if stops and any(" ".join(sentence.split()).rstrip(".") in stop or stop in " ".join(sentence.split()) for stop in stops):
                 continue  # its own task above
@@ -398,7 +439,7 @@ def extract_actions(
             if (w9 and mail_words.sends_the_w9(sentence)) or (renewal and mail_words.says_no_in_time(sentence)):
                 continue
             if category in (DocumentType.REPLY_NEEDED, DocumentType.APPROVAL_REQUEST) and mail_words.only_wants_an_answer(sentence):
-                due = asked_by(sentence, as_of=received_on or as_of) or due
+                due = day_asked(sentence) or due
                 continue
             if "bank_change_caution" in flags and PAYING_RE.search(sentence):
                 # "Process the wire today" waits for the phone call above; the payment is its own task after it.
@@ -406,7 +447,7 @@ def extract_actions(
             if waits and HANDING_ON_RE.search(sentence):
                 left_out = True
                 continue
-            sent_due = asked_by(sentence, as_of=received_on or as_of)
+            sent_due = day_asked(sentence)
             if sent_due is None and decides_today:
                 sent_due = (received_on or as_of).isoformat()
             if sent_due in (None, due) and BARE_ASK_RE.fullmatch(sentence) and any(item.source in ("invoice", "wire") for item in items):
@@ -415,7 +456,7 @@ def extract_actions(
                 _title_from_sentence(f"{mail_words.without_lead(subject)}: {sentence}" if mail_words.says_nothing_alone(sentence) and subject and sentence not in subject else sentence),
                 sentence.strip(),
                 # Another sentence's day is that sentence's.
-                sent_due or (due if due not in days else None),
+                sent_due or (due if due not in days else None) or asked_day,
                 importance if importance != Importance.LOW else Importance.MEDIUM,
                 "body",
             )
@@ -426,6 +467,7 @@ def extract_actions(
             if items[first].due_date is None and due and due not in days:
                 items[first] = replace(items[first], due_date=due)
             items[first] = replace(items[first], priority=max(items[first].priority, general.priority, key=_RANK.index))
+        due = due or asked_day
     body_tasks = any(item.source in ("body", "w9") for item in items)
     if waits:
         if left_out and "payment_caution" in flags:
@@ -433,6 +475,12 @@ def extract_actions(
             items.insert(0, items.pop())
         elif category == DocumentType.REPLY_NEEDED and not body_tasks:
             who = (sender or "the sender").split("<")[0].strip() or "the sender"
+            add(f"Reply to {who}: {subject}", "They asked you something and are waiting on an answer.", due, _due_priority(due, as_of, importance), "reply")
+    elif "answers_you" in flags and not body_tasks:
+        add(f"{who} answered: {mail_words.without_lead(subject) or subject}", "You wrote that something waits for this answer.", None, max(importance, Importance.MEDIUM, key=_RANK.index), "answer")
+    elif any(item.source == "vendor_form" for item in items):
+        # "Here is his W-9. Does he need a certificate of insurance too?"
+        if "asks_you" in flags and not body_tasks and any(part.rstrip().endswith("?") and not _only_sets_up(part, items) for part in _sentences(own)):
             add(f"Reply to {who}: {subject}", "They asked you something and are waiting on an answer.", due, _due_priority(due, as_of, importance), "reply")
     elif category == DocumentType.APPROVAL_REQUEST and not any(item.source == "deadline" for item in items) and not (body_tasks and decides_today) and not any(
         item.source == "body" and re.search(r"\b(approv\w*|sign)\b", item.title, re.I) for item in items
