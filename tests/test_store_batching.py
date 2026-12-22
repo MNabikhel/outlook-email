@@ -24,7 +24,9 @@ NEW_INDEXES = {
     "idx_emails_held",
     "idx_emails_later",
     "idx_emails_done",
-    "idx_emails_from",
+    "idx_emails_by_domain",
+    "idx_emails_invoices",
+    "idx_att_invoices",
 }
 
 
@@ -215,12 +217,123 @@ def test_what_every_page_asks_reads_no_mail_through(store):
     store.held_mail(), store.wake_later("2026-12-22"), store.sender_domains(cleared=True), store.done_ids()
     store._opened = real
     asked = [sql for sql in plans if "FROM emails" in sql]
-    assert len(asked) == 4
+    assert len(asked) == 3  # who mail comes from is counted as it is stored (``mail_from``)
     with store.connect() as conn:
         for sql in asked:
             [step] = [row[3] for row in conn.execute(f"EXPLAIN QUERY PLAN {sql}") if "emails" in row[3]]
-            wanted = "COVERING INDEX idx_emails_from" if "GROUP BY domain" in sql else "INDEX idx_emails_"
-            assert wanted in step, (sql, step)
+            assert "INDEX idx_emails_" in step, (sql, step)
+
+
+def _plans(store, ask) -> list[str]:
+    """How SQLite finds what ``ask`` asks of the emails and their files."""
+    asked = []
+    real = store._opened
+
+    def opened():
+        conn = real()
+        conn.set_trace_callback(asked.append)
+        return conn
+
+    store._opened = opened
+    ask()
+    store._opened = real
+    with store.connect() as conn:
+        return [row[3] for sql in asked if "SELECT" in sql for row in conn.execute(f"EXPLAIN QUERY PLAN {sql}")]
+
+
+def test_what_every_email_read_asks_goes_through_no_other_mail(loaded):
+    """Whatever is asked for each new email costs the same in a mailbox of 200 as in one of 20,000."""
+    plans = _plans(loaded, lambda: (
+        loaded.sender_history("a@b.example", exclude="x"), loaded.domain_history("b.example", exclude="x"), loaded.sender_domains(limit=-1, cleared=True),
+        loaded.names_at_domains({"b.example"}), loaded.find_duplicate_invoices("INV-1234", ""), loaded.held_word(),
+    ))
+    through = [step for step in plans if step.startswith("SCAN") and ("emails" in step or "attachments" in step) and "COVERING INDEX" not in step]
+    assert plans and not through, through
+
+
+def _counted(store) -> tuple[list, list]:
+    with store.connect() as conn:
+        kept = conn.execute("SELECT sender_email, flags, source, n FROM mail_from ORDER BY 1, 2, 3").fetchall()
+        there = conn.execute("SELECT COALESCE(sender_email, ''), COALESCE(flags, ''), COALESCE(source, ''), COUNT(*) FROM emails GROUP BY 1, 2, 3 ORDER BY 1, 2, 3").fetchall()
+    return [tuple(row) for row in kept], [tuple(row) for row in there]
+
+
+def test_who_mail_comes_from_is_counted_with_every_change(loaded, tmp_path):
+    def same():
+        kept, there = _counted(loaded)
+        assert kept == there
+        return kept
+
+    before = same()
+    assert before
+    emails = loaded.list_emails(limit=-1)
+    first = emails[0]
+    first.flags = [*first.flags, "fraud_risk"]
+    loaded.upsert_email(first)
+    assert same() != before
+    loaded.upsert_email(first)  # saved as it was
+    with loaded.connect() as conn:
+        conn.execute("UPDATE emails SET flags = NULL, sender_email = NULL WHERE id = ?", (emails[1].id,))
+        conn.execute("UPDATE emails SET source = 'folder'")
+    same()
+    domain = emails[2].sender_email.rpartition("@")[2]
+    assert dict(loaded.sender_domains(limit=-1))[domain] == sum((e.sender_email or "").endswith(f"@{domain}") for e in loaded.list_emails(limit=-1))
+    loaded.delete_emails([emails[2].id])
+    same()
+    # A database from before it was kept, or written to without it, is counted when it opens.
+    with loaded.connect() as conn:
+        conn.execute("DROP TRIGGER mail_from_delete")
+        conn.execute("DELETE FROM mail_from WHERE rowid IN (SELECT rowid FROM mail_from LIMIT 2)")
+    Store(loaded.path)
+    same()
+    loaded.clear_mail()
+    assert same() == []
+
+
+def test_earlier_mail_is_counted_without_the_email_itself(loaded):
+    emails = [email for email in loaded.list_emails(limit=-1) if "@" in email.sender_email][:4]
+    for email, flags in zip(emails, ([], ["fraud_risk"], ["fraud_risk", "fraud_cleared"], []), strict=True):
+        email.sender_email, email.flags = "Pat@Corner.example", flags
+        loaded.upsert_email(email)
+    for ask, who in ((loaded.sender_history, "pat@corner.example"), (loaded.domain_history, "corner.example")):
+        assert [ask(who), *(ask(who, exclude=email.id) for email in emails)] == [3, 2, 3, 2, 2]
+
+
+def test_the_held_mail_is_read_again_only_when_it_changes(loaded, monkeypatch):
+    from controller_inbox import held_text
+
+    reads = []
+    real = type(loaded).held_mail
+    monkeypatch.setattr(type(loaded), "held_mail", lambda self: reads.append(1) or real(self))
+
+    def held():
+        """What is kept, after checking it is what is held now."""
+        got = held_text.held_texts(loaded)
+        assert got == list(held_text._held_texts(loaded))
+        reads.pop()
+        return [text.id for text in got]
+
+    first = held()
+    assert first and reads == [1]
+    other = next(email for email in loaded.list_emails(limit=-1) if email.id not in first and not email.flags)
+    other.summary = "Another summary"
+    loaded.upsert_email(other)
+    assert held() == first and reads == [1]
+    other.flags = ["fraud_risk"]
+    loaded.upsert_email(other)
+    assert other.id in held() and len(reads) == 2
+    other.body_text = "Another text altogether, as it was read again this morning."
+    loaded.upsert_email(other)
+    held()
+    assert len(reads) == 3
+    other.flags = ["fraud_risk", "fraud_cleared"]
+    loaded.upsert_email(other)
+    assert held() == first and len(reads) == 4
+    loaded.delete_emails([first[0]])  # its copies stay locked
+    assert first[0] in held() and len(reads) == 5
+    with loaded.connect() as conn:
+        conn.execute("DELETE FROM held_gone")
+    assert held() == first[1:] and len(reads) == 6
 
 
 
@@ -264,6 +377,7 @@ def test_a_new_invoice_number_has_no_long_pattern_made_for_it(monkeypatch):
 
     from controller_inbox import invoices
 
+    invoices.invoice_date("Net 30\nTF-0911 / 09/12/2026", date(2026, 9, 20), "TF-0911")  # the module's own patterns are made ready when first used
     made = []
     compiled = invoices.re.compile
     monkeypatch.setattr(invoices.re, "compile", lambda pattern, flags=0: made.append(pattern) or compiled(pattern, flags))
