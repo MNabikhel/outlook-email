@@ -17,7 +17,7 @@ from datetime import date, datetime, timedelta, timezone, tzinfo
 from functools import cached_property
 
 from controller_inbox import answer_check, documents, table_lookup
-from controller_inbox.actions import BANK_CHANGE_HELD, CARRIED_SUMMARY, HANDING_ON_RE, HELD_FOR, VERIFY_TITLE, held_words, received_day
+from controller_inbox.actions import BANK_CHANGE_HELD, CARRIED_SUMMARY, HANDING_ON_RE, HELD_FOR, VERIFY_TITLE, held_words, received_day, tasks_before
 from controller_inbox.classify import QUOTE_START_RE
 from controller_inbox.clock import day_words
 from controller_inbox.fraud import attachments_locked
@@ -29,6 +29,7 @@ from controller_inbox.models import (
     MODEL_SAID,
     ActionItem,
     ActionStatus,
+    Changed,
     DocumentType,
     EmailRecord,
     Importance,
@@ -320,7 +321,7 @@ def overlay_reading(
     email.flags = [flag for flag in email.flags if flag != "needs_model"]
     # The day the message arrived where the user is: evening mail west of UTC is already tomorrow in UTC.
     as_of = received_day(email.received_at, tz)
-    previous_actions = list(email.actions)
+    previous_actions = tasks_before(email)
     provided = parsed.get("actions")
     if isinstance(provided, list) and provided:
         made_up = []
@@ -394,14 +395,18 @@ def overlay_reading(
 
 def apply_bionic_reading(store, email_id: str, parsed: dict, tz: tzinfo | None = None) -> EmailRecord:
     """Save a model reading. A message the user corrected is never overwritten (``ReadingRefused``)."""
-    email = store.get_email(email_id)
-    if email is None:
-        raise KeyError(email_id)
-    if is_corrected(email):
-        raise ReadingRefused(f"Message {email_id} was corrected by you; the model reading was not saved.")
-    overlay_reading(email, parsed, tz=tz)
-    store.upsert_email(email)
-    return store.get_email(email_id) or email
+    while True:
+        email = store.get_email(email_id)
+        if email is None:
+            raise KeyError(email_id)
+        if is_corrected(email):
+            raise ReadingRefused(f"Message {email_id} was corrected by you; the model reading was not saved.")
+        overlay_reading(email, parsed, tz=tz)
+        try:
+            store.upsert_email(email, unless_changed=True)
+        except Changed:  # corrected or given a verdict this moment: on the email as it is now
+            continue
+        return store.get_email(email_id) or email
 
 
 def is_corrected(email: EmailRecord) -> bool:
@@ -497,9 +502,7 @@ class _Message:
 
     @cached_property
     def figures(self) -> answer_check.Grounding:
-        found = answer_check.Grounding([])
-        found.values = sorted({number.value for part in self.parts for number in answer_check.numbers_in(part)})
-        return found
+        return answer_check.Grounding(self.parts)
 
     @cached_property
     def days(self) -> set[str]:
@@ -540,7 +543,7 @@ class _Message:
                 exact = number.percent or "," in number.shown or "." in number.shown
                 if not exact or not answer_check._is_claim(text, number):
                     continue
-            if self.figures.has(number):
+            if self.figures.has(replace(number, money=True) if before or after else number):
                 continue
             rounded = number.tolerance >= 50  # "$48k", "$1.2M"
             if any(abs(number.value - item) <= (max(0.06 * item, 1) if rounded else number.tolerance + 1e-9) for item in self.amounts):
@@ -615,7 +618,9 @@ def _with_user_tasks(previous: list[ActionItem], model: list[ActionItem], *, kee
         claimed[old.id] = old
         # The day the scripts read beside "due" counts over a later one the model took from elsewhere in the message.
         due = min(day for day in (item.due_date, old.due_date) if day) if item.due_date or old.due_date else None
-        return replace(item, id=old.id, status=old.status, created_at=old.created_at, bill=old.bill, due_date=due, source=old.source)
+        # The task to enter a bill stays known as one: the day its terms come to is read from it (``due_day``).
+        source = old.source if old.source == "invoice" else item.source
+        return replace(item, id=old.id, status=old.status, created_at=old.created_at, bill=old.bill, due_date=due, source=source)
 
     for item in model:
         old = next((b for b in previous if b.id not in claimed and _same_purpose(item, b)), None)
