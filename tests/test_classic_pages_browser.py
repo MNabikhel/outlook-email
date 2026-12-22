@@ -1113,3 +1113,16 @@ def test_a_printed_workbook_names_its_sheet_and_the_others_and_has_every_column(
     assert "It is too wide for the paper: the columns from C18 on may be cut off. Download the file to print them." in said.inner_text()
     fits = page.locator(".xl-grid thead th").nth(17).bounding_box()
     assert fits["x"] + fits["width"] <= frame["x"] + frame["width"] + 1
+
+
+# The Done column is in sight ----------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("folder", ["important", "informational", "reference"])
+def test_done_in_a_folder_list_is_never_off_the_right_edge(desk, page, folder):
+    page.set_viewport_size({"width": 1100, "height": 700})
+    page.goto(f"{desk.url}/folder/{folder}")
+    button = page.locator(".mail tbody tr :is(button, a.review-warning)").first
+    wrap = page.locator(".table-wrap").bounding_box()
+    box = button.bounding_box()
+    assert box["x"] >= wrap["x"] and box["x"] + box["width"] <= wrap["x"] + wrap["width"], (box, wrap)
