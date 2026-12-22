@@ -105,7 +105,7 @@ def test_the_start_whose_environment_was_just_made_says_so_to_closedesk_and_no_l
 
     assert launch.NEW_ENVIRONMENT_ENV == shortcut.NEW_ENVIRONMENT_ENV
     monkeypatch.setattr(launch, "in_venv", lambda: True)
-    monkeypatch.setattr(launch, "install", lambda *what: True)
+    monkeypatch.setattr(launch, "install", lambda *what, longest=None: True)
     monkeypatch.setattr(launch.check_deps, "problem", lambda req: "")
     monkeypatch.setattr(launch.check_deps, "extra_installed", lambda reqs: True)
     handed: list = []
@@ -208,7 +208,7 @@ def test_an_app_whose_environment_must_be_made_again_opens_the_double_click_laun
 def test_installing_in_the_app_says_so_without_a_console(launch, monkeypatch):
     monkeypatch.setenv("CLOSEDESK_APP", "1")
     monkeypatch.setattr(launch, "runs_this_folder", lambda: False)
-    monkeypatch.setattr(launch, "install", lambda *what: True)
+    monkeypatch.setattr(launch, "install", lambda *what, longest=None: True)
     launch.write_state({"extras": {}, "python": "3.12.0"})
     assert launch.ensure_packages() == 0
     assert launch.noticed == [launch.INSTALLING], "nothing on screen for a minute would look like nothing happened"
@@ -249,28 +249,44 @@ def test_the_check_after_the_windows_update_installs_without_a_second_message(la
     (launch.ROOT / "pyproject.toml").write_text(
         '[project]\nname = "controller-inbox"\ndependencies = ["surely-not-installed-new-part>=1"]\n', encoding="utf-8")
     installs: list = []
-    monkeypatch.setattr(launch, "install", lambda *what: installs.append(what) or True)
+    monkeypatch.setattr(launch, "install", lambda *what, longest=None: installs.append(what) or True)
     monkeypatch.setattr(launch, "_hand_over", lambda cmd: 0)
     launch.write_state({"extras": {}, "python": "3.12.0"})
     assert launch.main(["--check"]) == 0
     assert installs and launch.noticed == [], "the window says CloseDesk is updating already"
 
 
-def test_the_window_is_tried_again_at_each_app_start_until_it_installs(launch, monkeypatch):
+def test_the_window_is_tried_again_from_the_app_once_a_day_for_a_minute_at_most(launch, monkeypatch):
     # The window's add-on (pywebview) that didn't install (offline, say) would mean the browser for good if it were
-    # tried only once, as the other add-ons are.
+    # tried only once, as the other add-ons are. Tried at every opening, each waited for it, with nothing on screen, up
+    # to 100 seconds behind a proxy that never answers.
     (launch.ROOT / "pyproject.toml").write_text(
         '[project]\nname = "controller-inbox"\ndependencies = []\n'
         '[project.optional-dependencies]\nwindow = ["surely-not-installed-window>=1"]\n', encoding="utf-8")
     monkeypatch.setattr(launch.check_deps, "LAUNCHER_EXTRAS", ("window",))
     installs: list = []
-    monkeypatch.setattr(launch, "install", lambda *what: installs.append(what) or False)
+    monkeypatch.setattr(launch, "install", lambda *what, longest=None: installs.append((what, longest)) or False)
     launch.ensure_packages()
     launch.ensure_packages()
-    assert installs == [("surely-not-installed-window>=1",)], "the ordinary start tries it once"
+    assert installs == [(("surely-not-installed-window>=1",), None)], "the ordinary start tries it once"
     monkeypatch.setenv("CLOSEDESK_APP", "1")
     launch.ensure_packages()
-    assert len(installs) == 2
+    assert installs[1:] == [(("surely-not-installed-window>=1",), launch.WINDOW_AGAIN_LONGEST)]
+    assert launch.noticed == [launch.INSTALLING], "what it waits for is said"
+    launch.ensure_packages()
+    assert len(installs) == 2 and len(launch.noticed) == 1, "the next opening goes straight to the browser"
+    state = launch.read_state()
+    launch.write_state({**state, launch.WINDOW_TRIED_KEY: state[launch.WINDOW_TRIED_KEY] - launch.WINDOW_AGAIN})
+    launch.ensure_packages()
+    assert len(installs) == 3, "a day later it is tried once more"
+
+
+def test_an_install_with_a_limit_is_stopped_at_it(launch, monkeypatch):
+    monkeypatch.setattr(launch, "NO_WINDOW", getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    monkeypatch.setattr(launch, "_console_python", lambda executable=None: sys.executable)
+    started = time.monotonic()
+    assert launch._run([sys.executable, "-c", "import time; time.sleep(60)"], until=time.monotonic() + 1) is False
+    assert time.monotonic() - started < 30
 
 
 def test_the_window_add_on_is_for_windows_and_macos_only():
@@ -573,7 +589,7 @@ def test_the_environment_says_which_kind_of_processor_it_was_set_up_for(launch, 
 
 
 def test_the_set_up_records_the_kind_of_processor(launch, monkeypatch, tmp_path):
-    monkeypatch.setattr(launch, "install", lambda *what: True)
+    monkeypatch.setattr(launch, "install", lambda *what, longest=None: True)
     monkeypatch.setattr(launch.check_deps, "problem", lambda req: "")
     monkeypatch.setattr(launch.check_deps, "extra_installed", lambda reqs: True)
     monkeypatch.setattr(launch.platform, "machine", lambda: "x86_64")
