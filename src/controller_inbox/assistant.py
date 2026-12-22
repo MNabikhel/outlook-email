@@ -30,11 +30,12 @@ from urllib.parse import quote
 
 import httpx
 
-from controller_inbox import agent, answer_check, asked, chats, documents, memo, model_fit, semantic, table_lookup, vision
+from controller_inbox import agent, answer_check, asked, chats, documents, memo, model_fit, payment_questions, semantic, table_lookup, vision
 from controller_inbox.asked import MONTH as _MONTH
 from controller_inbox.asked import WEEKDAY as _WEEKDAY
 from controller_inbox.asked import named_day as _named_day
 from controller_inbox.asked import period as _period
+from controller_inbox.classify import own_words
 from controller_inbox.clock import day_words
 from controller_inbox.config import Settings
 from controller_inbox.fraud import as_model_reads, attachments_locked, left_out_held, rows_as_model_reads
@@ -3039,13 +3040,17 @@ def _tool_loop(ws: agent.Workspace, messages: list[dict], budget: int, finished:
     return ""
 
 
-def draft_reply(settings: Settings, email: EmailRecord, *, instructions: str = "", store: Store | None = None) -> dict[str, Any]:
+def draft_reply(settings: Settings, email: EmailRecord, *, instructions: str = "", store: Store | None = None, today: date | None = None) -> dict[str, Any]:
     """A reply to copy or open in the mail app. Payment-change emails get safety advice instead. With ``store``, a
-    reply quoting held mail is read without the quote (``fraud.as_model_reads``), as the chat reads it."""
+    reply quoting held mail is read without the quote (``fraud.as_model_reads``), as the chat reads it, and one that asks
+    when it is paid gets a reply that starts from what is known (payment_questions.py)."""
     if is_fraud(email):
         return {"mode": "safety", "text": FRAUD_REPLY, "mailto": "", "note": "This looks like a payment-change request."}
     if store is not None:
+        box = payment_questions.known(store, settings, email, today or datetime.now(settings.tz).date())
         email = as_model_reads(store, email)
+        if box is not None:
+            return _payment_reply(settings, email, box, instructions.strip()[:300])
     note = ""
     text = ""
     mode = "template"
@@ -3073,6 +3078,34 @@ def draft_reply(settings: Settings, email: EmailRecord, *, instructions: str = "
         text = template_reply(email)
         mode = "template"
         note = note or "Starter template. Start a local model for a written draft."
+    return _reply(email, text, mode, note)
+
+
+def _payment_reply(settings: Settings, email: EmailRecord, box: dict[str, Any], instructions: str) -> dict[str, Any]:
+    """The reply to "where is our payment?", from what is known (payment_questions.py). A model is asked only to work in
+    what you typed, and is given that, the email and the plain reply: never the box, which has what stays inside."""
+    plain, note = payment_questions.draft(box, _first_name(email.sender_name, email.sender_email))
+    if not instructions:
+        return _reply(email, plain, "facts", note)
+    ask_again_if_silent(settings)
+    if not llm_active(settings):
+        return _reply(email, plain, "facts", f"{note} With no model running, what you asked for isn't in it: add it yourself.")
+    theirs = f"Subject: {email.subject}\n\n{own_words(email.body_text or '')[:2500]}"
+    ask = (
+        f"Email from {email.sender_name or email.sender_email}\n{theirs}\n\nThe reply so far:\n\n{plain}\n\n"
+        f"Change it so that it also says: {instructions}\nKeep every other sentence, number, date and [blank]. Write the whole reply."
+    )
+    try:
+        text = complete_text(settings, [{"role": "system", "content": DRAFT_SYSTEM}, {"role": "user", "content": ask}], max_tokens=320)
+    except Exception as exc:  # any model failure leaves the plain reply
+        why = failure_note(exc, settings).replace("Ask again", "Press Redo").replace("ask again", "press Redo")
+        return _reply(email, plain, "facts", f"{note} What you asked for isn't in it. {why}")
+    if not text or not payment_questions.keeps_the_facts(text, plain, instructions):
+        return _reply(email, plain, "facts", f"{note} The model changed a fact, so this is the reply without what you asked for.")
+    return _reply(email, text, "facts", f"Written by your local model. {note}")
+
+
+def _reply(email: EmailRecord, text: str, mode: str, note: str) -> dict[str, Any]:
     if _automated(email):
         note = "This came from an automated sender; replies usually go nowhere. " + note
     subject = email.subject if email.subject.lower().startswith("re:") else f"Re: {email.subject}"

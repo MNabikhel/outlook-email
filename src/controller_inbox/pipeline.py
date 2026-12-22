@@ -682,6 +682,11 @@ def _classify(
     own_file = any(c.document_type == DocumentType.AP_INVOICE for c in attachments)
     me = me or SimpleNamespace(id=email_id, subject=subject, sender_email=sender_email, threading={}, received_at="", flags=[], invoice_file=own_file)
     holders = _holders(store, fields.primary_invoice) if holders is None else holders
+    known = any(_brings_it(head) for head in store.email_heads([other for other in holders if other != email_id]))
+    if not known and not own_file and mail_words.asks_when_paid(subject, own_words(body)):
+        from controller_inbox.payment_questions import names_one_we_have
+
+        known = names_one_we_have(store, me, own_words(body))
     duplicate = bool(fields.primary_invoice and _repeats(store, me, holders if copies is None else copies, conversation or set(), own_file=own_file, fraud=fraud))
     classified = classify_email(
         subject=subject,
@@ -700,7 +705,7 @@ def _classify(
         invitation=invitation,
         colleague=_colleague(me),
         only_invitation=only_invitation,
-        invoice_known=any(_brings_it(head) for head in store.email_heads([other for other in holders if other != email_id])),
+        invoice_known=known,
     )
     learned = match_correction(store, sender_email=sender_email, subject=subject, email_id=email_id, read_at=read_at)
     taught_change = bool(learned) and learned.get("corrected_category") == DocumentType.PAYMENT_INSTRUCTION_CHANGE.value

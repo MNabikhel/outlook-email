@@ -122,6 +122,39 @@ function alertBox(d) {
 // Which row of "What was read from it" a taught field (teach.py) belongs to.
 const TAUGHT_ROW = { invoice_number: "Invoice", po_number: "PO", total: "Total", due_date: "Due", invoice_date: "Invoice date", vendor: "Vendor" };
 
+/** What is known about the invoices an email asks to be paid for: the server's words, as the classic page has them. */
+function knownBox(d) {
+  const box = d.known;
+  if (!box) return null;
+  const mail = (id, words) => (id && id !== d.id ? h("a", { href: `/app/mail/${encodeURIComponent(id)}` }, words) : words);
+  return section(
+    "What you know",
+    { class: "rd-known" },
+    box.careful ? h("p", { class: "known-warn" }, icon("alert", 14), h("span", null, box.careful)) : null,
+    box.head ? h("p", null, box.head) : null,
+    box.lines.length
+      ? h(
+          "ul",
+          null,
+          box.lines.map((line) =>
+            h(
+              "li",
+              { class: `known-${line.state}` },
+              h("b", null, mail(line.id, line.number)),
+              `${line.amount ? `, ${line.amount}` : ""}: `,
+              h("span", null, `${line.text}.`),
+              line.notes.map((note) =>
+                h("p", { class: "known-note" }, note.who ? [`${note.who} wrote ${note.when}: “`, mail(note.id, note.words), "”"] : mail(note.id, note.words))
+              )
+            )
+          )
+        )
+      : null,
+    box.more ? h("p", null, box.more) : null,
+    h("p", { class: "muted small" }, box.foot)
+  );
+}
+
 function facts(d) {
   const f = d.fields;
   const coding = d.coding;
@@ -741,6 +774,7 @@ export function emailView(d, ctx) {
         replyBox(d),
         alertBox(d),
         d.summary ? h("p", { class: "rd-summary" }, d.summary) : null,
+        knownBox(d),
         facts(d),
         tasks(d, ctx),
         attachments(d, ctx),

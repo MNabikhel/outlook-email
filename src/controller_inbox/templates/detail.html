@@ -38,6 +38,7 @@
       {% endif %}
     </div>
   </header>
+  {% with known_class="panel" %}{% include "_known.html" %}{% endwith %}
   {% include "_mail_tools.html" %}
   {% with back="/inbox/" ~ email.id %}{% include "_done.html" %}{% endwith %}
 

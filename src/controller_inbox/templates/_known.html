@@ -1,0 +1,23 @@
+{# What is known about the invoices an email asks to be paid for (payment_questions.py), in the words the workspace has too
+   (knownBox in ui/reader.js). Needs: email, known, known_class. #}
+{% macro mail(id, words) %}{% if id and id != email.id %}<a data-full href="/inbox/{{ id }}">{{ words }}</a>{% else %}{{ words }}{% endif %}{% endmacro %}
+{% if known %}
+<section class="{{ known_class }} known">
+  <h3>What you know</h3>
+  {% if known.careful %}<p class="known-warn">{{ known.careful }}</p>{% endif %}
+  {% if known.head %}<p>{{ known.head }}</p>{% endif %}
+  {% if known.lines %}
+  <ul>
+    {% for line in known.lines %}
+    <li class="known-{{ line.state }}"><b>{{ mail(line.id, line.number) }}</b>{% if line.amount %}, {{ line.amount }}{% endif %}: <span>{{ line.text }}.</span>
+      {% for note in line.notes %}
+      <p class="known-note">{% if note.who %}{{ note.who }} wrote {{ note.when }}: “{{ mail(note.id, note.words) }}”{% else %}{{ mail(note.id, note.words) }}{% endif %}</p>
+      {% endfor %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+  {% if known.more %}<p>{{ known.more }}</p>{% endif %}
+  <p class="muted small">{{ known.foot }}</p>
+</section>
+{% endif %}
