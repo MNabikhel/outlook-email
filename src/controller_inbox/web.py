@@ -43,7 +43,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from controller_inbox import (
     agent, answers, appearance, backups, bills, chats, company, cost_codes, documents, fraud, graph_sign_in, later, learn, links, local_llm, model_choice, model_fit, model_roles, month_end, ocr,
-    on_hold, outlook_sync, pay_word, payapp, open_email, payment_questions, same_bill, semantic, services, sheet_preview, shortcut, sort_again, statements, table_finder, trouble, under_way, unread_files, updates, vendor_page, version, vision,
+    on_hold, outlook_sync, pay_word, payapp, open_email, payment_questions, same_bill, semantic, services, sheet_preview, shared_folder, shortcut, sort_again, statements, table_finder, trouble, under_way, unread_files, updates, vendor_page, version, vision,
 )
 from controller_inbox import calendar_events
 from controller_inbox import today as today_page
@@ -470,6 +470,16 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     # What was done about the CloseDesk shortcut as this one opened, for the first page that asks (cli._serve).
     app.state.shortcut_note = shortcut.Note()
 
+    # Said on every page: the folder is synced or on a network drive; another computer has turned up (cli.py).
+    app.state.mark = None
+    place_warnings = shared_folder.warnings(settings)
+
+    def folder_warnings() -> list[str]:
+        other = app.state.mark.other if app.state.mark else ""
+        return ([shared_folder.opened_elsewhere(other)] if other else []) + place_warnings
+
+    app.state.folder_warnings = folder_warnings
+
     def board_date(sample: bool | None = None):
         """Today, or the sample's date when only the sample mailbox is loaded (``sample``: whether it is, when
         already known). What was put away until this day (later.py) is brought back before anything is shown."""
@@ -490,6 +500,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         base_job = job.snapshot()
         base = {
             "request": request,
+            "folder_warnings": folder_warnings(),
             "settings": settings,
             "display_tz": settings.tz,
             "counts": counts,

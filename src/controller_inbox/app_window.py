@@ -45,7 +45,7 @@ from html import escape
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from controller_inbox import app_log, mac_window, under_way, updates, version
+from controller_inbox import app_log, mac_window, shared_folder, under_way, updates, version
 from controller_inbox.config import load_settings
 
 ROOT = version.ROOT
@@ -1599,6 +1599,12 @@ def prepare(args, webview) -> App | None:
     if not port:
         tell(NO_PORT.format(port=wanted))
         return None
+    if not running:
+        other = shared_folder.held_elsewhere(settings.data_dir)
+        if other:  # before the database is looked at
+            tell(shared_folder.refusal(other))
+            return None
+        shared_folder.take_over(settings.data_dir)
     if not running and _database_damaged(settings):
         return None
     return App(webview, url=url_for(host, port), port=port, owned=not running, log=log_path(), host=args.host)
