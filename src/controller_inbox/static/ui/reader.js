@@ -139,7 +139,17 @@ function copyBox(d, ctx) {
     button.disabled = true;
     try {
       const result = await postJSON(`/api/mail/${enc(d.id)}/copy`, { answer });
-      toast(result.message, { tone: "ok", ms: 7000 });
+      // Closing this copy marks this email done, so it can be taken back. Closing the others can't be, from here.
+      const undo = async () => {
+        try {
+          const back = await postJSON(`/api/mail/${enc(d.id)}/done`, { done: false });
+          toast(back.message || "Back in its list.", { tone: "ok" });
+          ctx.reload(true);
+        } catch (error) {
+          toast(error.message, { tone: "error", ms: 8000 });
+        }
+      };
+      toast(result.message, answer === "same" || answer === "other" ? { tone: "ok", ms: 8000, action: "Undo", onAction: undo } : { tone: "ok", ms: 7000 });
       ctx.reload(true);
     } catch (error) {
       button.disabled = false;

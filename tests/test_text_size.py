@@ -70,5 +70,6 @@ def test_the_settings_have_the_mail_first_and_the_local_model_last(client):
     built = script[script.index("const BUILDERS = {"):script.index("  };", script.index("const BUILDERS = {"))]
     assert re.findall(r'^    "?([a-z-]+)"?[:,]', built, flags=re.M) == named  # drawn in the order of the side list
     page = client.get("/settings").text
-    order = [page.index(f"<h3>{title}") for title in ("Getting mail in", "Sync inbox", "Text size", "Colors", "Local model")]
+    # Here the two mail cards are stacked, the easier way in (Sync inbox) on top.
+    order = [page.index(f"<h3>{title}") for title in ("Sync inbox", "Getting mail in", "Text size", "Colors", "Local model")]
     assert order == sorted(order)

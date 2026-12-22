@@ -2,7 +2,7 @@
 {% block title %}AP coding · CloseDesk{% endblock %}
 {% block heading %}AP coding{% endblock %}
 {% block body %}
-<section class="split coding-top">
+<section class="coding-top">
   <article class="panel">
     <h3>{{ 'Add your cost codes to start' if coding_counts.waiting else 'Your cost code workbook' }}</h3>
     <p class="workbook-path"><code>{{ workbook }}</code></p>
@@ -16,15 +16,16 @@
       <button type="button" data-action="open-codes">Open workbook</button>
       <form method="post" action="/coding/check"><button type="submit" class="ghost">Check invoices again</button></form>
     </div>
-  </article>
-  <article class="panel">
-    <h3>How codes are matched</h3>
+    <p class="muted">Nothing is final until you confirm it.</p>
+    <details class="coding-how">
+    <summary>How codes are matched</summary>
     <ul class="plain">
       <li><b>On the invoice</b>: a code from your workbook stamped or typed on the invoice or in the email, even where a scan read a period as a comma or an O for a zero.</li>
       <li><b>You used it for this sender</b>: no code printed, so the code you last confirmed for the same sender.</li>
       <li><b>Description matches</b>: otherwise, a description whose words are on the invoice.</li>
     </ul>
-    <p class="muted">Nothing is final until you confirm it. Revise lets you pick other codes, or several for a split invoice. Search all mail finds an invoice by its code or description.</p>
+    <p class="muted">Revise lets you pick other codes, or several for a split invoice. Search all mail finds an invoice by its code or description.</p>
+    </details>
   </article>
 </section>
 

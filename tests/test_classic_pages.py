@@ -322,3 +322,46 @@ def test_fraud_check_shows_what_is_flagged_before_its_explanation_and_forms(clie
     page = client.get("/fraud").text
     flagged = page.index('id="flagged"')
     assert flagged < page.index('<p class="lede">') and flagged < page.index('class="trust-form"')
+
+
+# Controls that say what they are --------------------------------------------------------------------------------
+
+
+def test_classic_filters_and_done_buttons_have_names_of_their_own(client):
+    for path in ("/inbox", "/folder/important"):
+        page = client.get(path).text
+        assert '<select name="importance" aria-label="Importance">' in page and '<select name="category" aria-label="Category">' in page
+    for path in ("/actions", "/folder/important", "/inbox/demo-pbc"):
+        buttons = re.findall(r'<button class="tiny"[^>]*>(?:Done|Mark done)</button>', client.get(path).text)
+        buttons = [button for button in buttons if "Mark done" not in button]
+        names = [re.search('aria-label="(Done — [^"]+)"', button) for button in buttons]
+        assert all(names), (path, buttons)
+
+
+def test_an_emails_page_has_one_mark_done_and_its_tasks_a_small_done(client):
+    page = client.get("/inbox/demo-pbc").text
+    assert page.count(">Mark done</button>") == 1
+    assert re.search(r'<button class="tiny" type="submit" aria-label="Done — [^"]+">Done</button>', page)
+
+
+def test_classic_search_hint_is_short_enough_to_read(client):
+    assert 'placeholder="Search mail and files"' in client.get("/inbox").text
+
+
+def test_processing_started_is_said_only_where_no_progress_bar_is(client):
+    job = client.app.state.job
+    over = threading.Event()
+    assert job.start(lambda progress: over.wait(30) and {"ingested": 0})
+    try:
+        today = client.get("/?notice=processing").text
+        assert 'class="job running"' in today and "Processing started" not in re.sub(r"<script.*?</script>|data-said=\"[^\"]*\"", "", today, flags=re.S)
+        assert "Processing started" in client.get("/bills?notice=processing").text  # no bar on that page
+    finally:
+        over.set()
+
+
+def test_how_cost_codes_are_matched_is_folded_inside_the_workbook_card(client):
+    page = client.get("/coding").text
+    card = page[page.index('<section class="coding-top'):page.index('class="toolbar coding-toolbar"')]
+    assert card.count("<article") == 1 and "<details" in card and "<summary>How codes are matched</summary>" in card
+    assert card.index("Nothing is final until you confirm it") < card.index("<details")  # in sight

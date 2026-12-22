@@ -140,9 +140,9 @@ input, select, textarea { border: 1px solid var(--field-edge); }
 button { background: var(--navy); color: #fff; border-color: var(--navy); cursor: pointer; }
 button:hover { background: #152a49; }
 button.tiny { padding: 4px 8px; font-size: calc(12.5px * var(--size)); }
-button.ghost, .ghost { background: transparent; color: var(--navy); border: 1px solid var(--line); padding: 8px 10px; }
+button.ghost, .ghost { background: transparent; color: var(--navy); border: 1px solid var(--line); padding: 8px 10px; border-radius: 8px; }
 .tabs, .chips { display: flex; gap: 8px; flex-wrap: wrap; }
-.tabs a, .chips a { border: 1px solid var(--line); padding: 6px 10px; background: #fff; color: var(--ink); }
+.tabs a, .chips a { border: 1px solid var(--line); padding: 6px 10px; background: #fff; color: var(--ink); border-radius: 8px; }
 .tabs a.on, .chips a.on { background: var(--navy); color: #fff; border-color: var(--navy); text-decoration: none; }
 
 .table-wrap { overflow: auto; border: 1px solid var(--line); background: var(--card); border-radius: 12px; }
@@ -772,7 +772,8 @@ details.correct summary { cursor: pointer; font-family: var(--serif); font-size:
 .code-pick label.likely { background: #fbf6e9; }
 .code-pick label small { margin-left: auto; color: var(--muted); font-size: calc(12px * var(--size)); }
 .code-pick input { margin: 0; }
-.coding-top { margin-top: 0; }
+.coding-top { margin: 0 0 12px; }
+.coding-how summary { cursor: pointer; color: var(--navy); font-weight: 600; }
 .workbook-path code { overflow-wrap: anywhere; }
 .coding-buttons { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 10px; }
 .coding-buttons form { margin: 0; }
@@ -1007,6 +1008,8 @@ table.bills .uncounted td.num { text-decoration: line-through; color: var(--mute
 
 /* The invoice, amount and due day under the sender; the first lines of a long message; a file's other actions. */
 .detail > .panel + .panel { margin-top: 12px; }
+/* Settings: the same gap under Sync inbox, which comes first, as between all its cards. */
+#outlook ~ .panel { margin-top: 12px; }
 .in-short { font-weight: 600; font-variant-numeric: tabular-nums; }
 pre.body { max-height: none; }
 .preview pre.body:has(+ .show-all:not([open])), pre.body:has(+ .show-all:not([open])) { max-height: calc(14 * 1.45em); overflow: hidden; }

@@ -128,6 +128,10 @@
     const row = form.closest("tr, li");
     const named = row ? $(".subj, .focus-top a, strong", row) : $("h2", form.closest(".preview, .detail") || main);
     const what = form.dataset.what || named?.textContent.trim();
+    // "Close this copy" and "keep the other" mark this email done: taken back as Done is. Not the answer that closes the
+    // other emails, which this Undo wouldn't open again.
+    const copy = action.pathname.match(/^(\/inbox\/[^/]+)\/copy$/);
+    if (copy && what) return ["same", "other"].includes(button?.value) ? { what, copy: true, undo: `${copy[1]}/done?undo=1` } : null;
     if (!item || !what) return null;
     if (how === "mark") {
       const mark = (button?.name === "mark" ? button : form.elements.mark)?.value || "";
@@ -264,11 +268,13 @@
     // Put away, or back; not what an Undo made of it, nor a day that was refused.
     const putAway = Boolean(place.done?.later) && !place.done.undone && ["later-away", "later-past-due", "later-back"].includes(noticed);
     if (putAway && arrived.redirectCount) sayLater(place.done);
-    else if (place.done && !place.done.later && arrived.redirectCount && (!noticed || aBill)) sayDone(place.done);
-    if (aBill || putAway) forgetNotice(); // said once, with its name
+    else if (place.done && !place.done.later && !place.done.copy && arrived.redirectCount && (!noticed || aBill)) sayDone(place.done);
+    const closedCopy = Boolean(place.done?.copy) && noticed === "copy-closed" && arrived.redirectCount;
+    if (closedCopy) toast(document.body.dataset.said, 8000, () => sendUndo(`${place.done.undo}&next=${encodeURIComponent(here())}`, place.done.what));
+    if (aBill || putAway || closedCopy) forgetNotice(); // said once, with its name
     // An address that points at a part of this page goes there: what happened is said in it.
     if (place.at !== here() || document.getElementById(decodeURIComponent(location.hash.slice(1)))) return;
-    const said = noticed && !aBill && !putAway && document.body.dataset.said;
+    const said = noticed && !aBill && !putAway && !closedCopy && document.body.dataset.said;
     const notice = said && $$(".main > .notice").find((el) => el.textContent.trim() === said);
     // The notice at the top of the page pushes the rest down by its own height.
     goTo(place, notice ? notice.nextElementSibling.offsetTop - notice.offsetTop : 0);
@@ -562,6 +568,20 @@
     event.preventDefault();
     if (await askAnswering(true)) location.assign(link.href);
     else sayGone();
+  });
+
+  /* A button whose work takes a while says so once it is pressed, and can't be pressed again. */
+  const loading = new Map(); // button: what it said before
+  window.addEventListener("submit", (event) => {
+    const button = event.submitter;
+    if (event.defaultPrevented || !button?.dataset.loading) return;
+    loading.set(button, button.textContent);
+    button.disabled = true;
+    button.textContent = button.dataset.loading;
+  });
+  window.addEventListener("pageshow", () => {
+    loading.forEach((said, button) => ((button.disabled = false), (button.textContent = said))); // Back to this page
+    loading.clear();
   });
 
   let slow = 0;
@@ -2049,6 +2069,10 @@
     return open[0];
   };
   document.addEventListener("click", (event) => closeMenus(event.target instanceof Element ? event.target.closest("details.later") : null), true);
+  // One that opens below the window's edge is scrolled into sight.
+  document.addEventListener("toggle", (event) => {
+    if (event.target.matches?.("details.later[open]")) $(".later-pop", event.target).scrollIntoView({ block: "nearest" });
+  }, true);
 
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape") {

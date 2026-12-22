@@ -5,14 +5,14 @@
 {% if blurb %}<p class="lede">{{ blurb }}</p>{% endif %}
 <section class="toolbar">
   <form class="filters" method="get" action="/inbox">
-    <input type="search" name="q" value="{{ query }}" placeholder="Search subject, sender, text, attachments…"/>
-    <select name="importance">
+    <input type="search" name="q" value="{{ query }}" placeholder="Search mail and files"/>
+    <select name="importance" aria-label="Importance">
       <option value="">All importance</option>
       {% for key in ['critical','high','medium','low'] %}
       <option value="{{ key }}" {{ 'selected' if filter_importance == key else '' }}>{{ key | label_imp }}</option>
       {% endfor %}
     </select>
-    <select name="category">
+    <select name="category" aria-label="Category">
       <option value="">All categories</option>
       {% for key, label in doc_labels.items() %}
       <option value="{{ key.value }}" {{ 'selected' if filter_category == key.value else '' }}>{{ label }}</option>
@@ -58,7 +58,7 @@
           <a data-full class="review-warning" href="/inbox/{{ email.id }}#fraud">Review warning</a>
           {% else %}
           <form method="post" action="/inbox/{{ email.id }}/done?next={{ back | urlencode }}">
-            <button class="tiny" type="submit" title="Mark as done and remove it from this list. A bill it brings goes off Bills to pay too.">Done</button>
+            <button class="tiny" type="submit" aria-label="Done — {{ email.titled }}" title="Mark as done and remove it from this list. A bill it brings goes off Bills to pay too.">Done</button>
           </form>
           {% endif %}
         </td>

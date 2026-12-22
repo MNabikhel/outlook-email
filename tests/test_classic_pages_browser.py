@@ -66,7 +66,7 @@ def test_today_shows_the_new_mail_by_itself_when_nobody_is_using_it(desk, page):
     page.goto(f"{desk.url}/settings")
     with running(desk.job) as over:
         page.goto(f"{desk.url}/?notice=processing")
-        assert "Processing started" in page.inner_text(".notice")
+        assert page.locator(".job.running").is_visible() and page.locator(".notice").count() == 0  # said once, by the bar
         over()
         page.wait_for_selector(".job.done")
     assert "Read 2 new files" in page.inner_text(".job.done") and page.locator(".notice").count() == 0
@@ -1321,3 +1321,47 @@ def test_a_link_within_grey_text_is_underlined(desk, page):
         page.evaluate("""document.body.insertAdjacentHTML('beforeend', '<p class="muted">See <a id="grey-link" href="#x">this</a>.</p>')""")
         line = page.locator("#grey-link").evaluate("el => getComputedStyle(el).textDecorationLine")
         assert line == "underline", address
+
+
+# Settings ----------------------------------------------------------------------------------------------------------
+
+
+def test_settings_cards_are_stacked_with_sync_inbox_first_and_one_gap_between_all(desk, page):
+    page.set_viewport_size({"width": 1366, "height": 768})
+    page.goto(f"{desk.url}/settings")
+    boxes = page.eval_on_selector_all(".main .panel", "all => all.map(e => { const b = e.getBoundingClientRect(); return [e.id, b.left, b.top, b.bottom, e.parentElement.className]; })")
+    assert boxes[0][0] == "outlook" and boxes[0][1] == boxes[1][1], boxes[:2]
+    gaps = [round(later[2] - earlier[3]) for earlier, later in zip(boxes, boxes[1:]) if later[1] == earlier[1]]
+    assert gaps and min(gaps) == max(gaps) == 12, (gaps, boxes)
+
+
+# Loading the sample -------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("path, full", [("/", False), ("/settings", True)])
+def test_loading_the_sample_says_so_on_its_button(settings, store, request, page, path, full):
+    app = web.create_app(settings, request.getfixturevalue("loaded") if full else store)
+    with serving(app) as base:
+        page.goto(base + path)
+        page.route("**/demo/reload", lambda route: route.fulfill(status=204))  # no new page: this one, as it is while it loads
+        button = page.locator("form[action='/demo/reload'] button")
+        button.click()
+        page.wait_for_timeout(300)
+        assert button.inner_text() == "Loading the sample…" and button.is_disabled()
+
+
+def test_laters_menu_is_scrolled_into_sight_where_it_opens_below_the_window(desk, page):
+    page.set_viewport_size({"width": 1366, "height": 768})
+    page.goto(desk.url)
+    opener = page.locator(".focus-list details.later > summary").first
+    opener.evaluate("e => { const main = document.querySelector('.main'); main.scrollTop += e.getBoundingClientRect().bottom - (innerHeight - 20); }")
+    opener.click()
+    page.wait_for_timeout(200)
+    box = page.locator("details.later[open] .later-pop").bounding_box()
+    assert box["y"] + box["height"] <= 769, box  # a part of a pixel over is in sight
+
+
+def test_classic_link_buttons_and_tabs_have_the_round_corners_of_buttons(desk, page):
+    for path, selector in (("/actions", ".tabs a"), ("/actions", ".toolbar a.ghost"), ("/coding", ".chips a"), ("/inbox", ".toolbar a.ghost")):
+        page.goto(desk.url + path)
+        assert page.locator(selector).first.evaluate("e => getComputedStyle(e).borderTopLeftRadius") == "8px", (path, selector)
