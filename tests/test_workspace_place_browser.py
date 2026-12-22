@@ -422,13 +422,14 @@ def test_typing_on_in_the_box_of_a_search_keeps_what_it_found(site, page, added)
 
 
 @pytest.mark.parametrize("path", ["app", "app/tasks", "app/bills", "app/all"])
-def test_only_filters_with_something_in_them_are_offered_on_one_line(site, page, path):
+def test_only_filters_with_something_in_them_are_offered_none_cut_off(site, page, path):
     _ready(page, f"{site}/{path}")
     chips = page.locator("#list button.fchip[data-filter]:visible")
     for chip in chips.all():
         assert int(chip.locator(".fcount").inner_text()) > 0 and chip.is_enabled()
     assert chips.count() != 1
-    assert len({round(chip.bounding_box()["y"]) for chip in chips.all()}) <= 1
+    if chips.count():
+        assert page.locator("#list .filters").evaluate("el => el.scrollWidth <= el.clientWidth"), "a filter past the edge is one a mouse can't reach"
 
 
 def test_no_filters_are_offered_when_only_all_is_left(site, page, loaded):

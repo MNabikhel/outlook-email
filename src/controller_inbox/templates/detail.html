@@ -44,7 +44,8 @@
   {% include "_mail_tools.html" %}
   {% with back="/inbox/" ~ email.id %}{% include "_done.html" %}{% endwith %}
 
-  {% set flags = email.flags | reject('equalto', 'needs_model') | list %}
+  {# The reasons below say who waits for an answer, in words. #}
+  {% set flags = email.flags | reject('in', ['needs_model', 'asks_you', 'act_by', 'for_information']) | list %}
   {% if flags %}
   <div class="flags big">
     {% for flag in flags %}

@@ -1763,8 +1763,9 @@ def _importance(
     if "act_by" in flags:
         score += 40 if category in {DocumentType.NOTIFICATION, DocumentType.OTHER} else 10
         reasons.append("It says something has to be done by you")
-    if "asks_you" in flags and category not in {DocumentType.REPLY_NEEDED, DocumentType.APPROVAL_REQUEST}:
-        score += 16
+    asked = 16 if "asks_you" in flags and category not in {DocumentType.REPLY_NEEDED, DocumentType.APPROVAL_REQUEST} else 0
+    if asked:
+        score += asked
         reasons.append("Someone is waiting on your reply")
     if category == DocumentType.TAX_DOCUMENT and "vendor_form" in flags:
         score += 10
@@ -1886,6 +1887,8 @@ def _importance(
         score += 8
         reasons.append("Urgent timing language")
 
+    if score - asked < 85 <= score:
+        score = 84  # high, but never critical for that alone: most mail asks for something
     score = max(0, min(99, score))
     if score >= 85:
         importance = Importance.CRITICAL

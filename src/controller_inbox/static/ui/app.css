@@ -494,7 +494,7 @@ a.rail-chip:hover { background: var(--surface-3); text-decoration: none; }
 .list-search { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; font-size: 13px; color: var(--text); }
 .list-search::-webkit-search-cancel-button { cursor: pointer; }
 /* One line, at the filters' own widths, that scrolls sideways when they don't all fit: the mail starts right under it. */
-.filters { display: flex; gap: 5px; overflow-x: auto; scrollbar-width: thin; padding: 4px; margin: 4px -4px -4px; }
+.filters { display: flex; flex-wrap: wrap; gap: 5px; padding: 4px; margin: 4px -4px -4px; }
 .filters:not(:has(> :not([hidden]))) { display: none; }
 .fchip[hidden] { display: none; }
 /* What each week's bills add up to is shown (beside the list, or above it on a phone), each a button that narrows the

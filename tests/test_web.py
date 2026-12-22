@@ -546,7 +546,7 @@ def test_flag_filter_finds_old_mail_past_the_limit(loaded: Store):
     base = loaded.list_emails(limit=1)[0]
     for i in range(210):
         email = copy.deepcopy(base)
-        email.id, email.flags, email.attachments, email.actions = f"new-{i}", [], [], []
+        email.id, email.read_as, email.flags, email.attachments, email.actions = f"new-{i}", b"", [], [], []
         email.received_at = f"2030-01-01T00:{i // 60:02d}:{i % 60:02d}+00:00"
         loaded.upsert_email(email)
     assert {e.id for e in loaded.list_emails(flag="fraud_risk")} == {e.id for e in fraud}
@@ -914,7 +914,7 @@ def test_the_fraud_page_lists_every_flagged_email_a_page_at_a_time(settings, loa
     base = loaded.get_email("demo-newsletter")
     for i in range(230):
         email = copy.deepcopy(base)
-        email.id, email.attachments, email.actions, email.subject = f"caution-{i}", [], [], f"Caution {i:03d}"
+        email.id, email.read_as, email.attachments, email.actions, email.subject = f"caution-{i}", b"", [], [], f"Caution {i:03d}"
         loaded.upsert_email(email)
         loaded.save_fraud_check(email.id, level="caution", score=30, signals=[], at="2026-09-22T12:00:00+00:00")
     client = TestClient(create_app(settings, loaded))
