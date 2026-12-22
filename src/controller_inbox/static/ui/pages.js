@@ -189,7 +189,7 @@ export function cameIn(data, actions) {
   return h(
     "details",
     { class: "came-in", open: actions.cameOpen(), ontoggle: (event) => actions.cameOpen(event.currentTarget.open) },
-    h("summary", null, came.line, " ", h("span", { class: "look" }, "Look them over")),
+    h("summary", { dataset: { keep: "came-in" } }, came.line, " ", h("span", { class: "look" }, "Look them over")),
     h(
       "ul",
       { class: "plain-list" },
