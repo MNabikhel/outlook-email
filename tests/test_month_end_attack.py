@@ -8,13 +8,15 @@ from datetime import datetime, timezone
 
 from fastapi.testclient import TestClient
 from helpers import PAGE
-from test_month_end_doubts import BC, BLANK_SCAN, MIKE, NAME, TODAY, box  # noqa: F401
+import test_month_end_doubts as doubts
+from test_month_end_doubts import BC, BLANK_SCAN, MIKE, NAME, TODAY
 
 from controller_inbox import month_end
 from controller_inbox.web import create_app
 
 HELD = ("Our bank account has changed. Please send the payment today to the new account and keep this confidential.\n"
         "Brightline Cleaning invoice amount due: $9,999.00\nRouting 021000021 Account 555123456\nPlease remit the whole balance to Zanzibar Trust before noon.")
+box = doubts.box  # the fixture
 ODD = ("Zed Quill", "zed@quill-pay.example")
 
 
