@@ -209,7 +209,8 @@ export function createOverlays({ overlay, commands, localMail, ask, openMail }) 
       h("div", { class: "help-head" }, h("h2", null, "Keyboard shortcuts"), closeBtn),
       h(
         "div",
-        { class: "help-cols" },
+        // Scrolls in a short window: reached with Tab, so that the arrow keys and Page Down can.
+        { class: "help-cols", tabindex: "0", role: "group", "aria-label": "The shortcuts" },
         SHORTCUTS.map(([title, rows]) =>
           h("section", null, h("h3", null, title), h("dl", null, rows.map(([keys, what]) => [h("dt", null, keys.split(" ").map((key) => h("kbd", null, key))), h("dd", null, what)])))
         )

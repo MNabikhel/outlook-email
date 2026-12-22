@@ -218,7 +218,7 @@ exit /b 0
 echo.
 echo CloseDesk needs Python 3.11 or newer (3.12 is the best choice), and this computer has none it can use.
 echo.
-echo Install Python from https://www.python.org/downloads/ and tick "Add python.exe to PATH".
+echo Install Python from https://www.python.org/downloads/release/python-31210/ and tick "Add python.exe to PATH".
 echo "Install for me only" needs no admin rights. Then double-click CloseDesk again.
 echo.
 echo If you can't install it, CloseDesk can download a copy for itself into your own folder instead,

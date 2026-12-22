@@ -139,7 +139,7 @@ no_python() {
   echo
   echo "CloseDesk needs Python 3.11 or newer (3.12 is the best choice), and this computer has none it can use."
   echo
-  echo "Install Python from https://www.python.org/downloads/ and open CloseDesk again."
+  echo "Install Python from https://www.python.org/downloads/release/python-31210/ and open CloseDesk again."
   if [ "$OS" = "Darwin" ]; then
     echo
     echo "Python's installer asks for an administrator on a Mac. If you don't have one, CloseDesk can download"

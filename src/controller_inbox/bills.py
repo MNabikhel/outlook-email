@@ -59,14 +59,15 @@ MOST_SET_ASIDE = 50  # how many of those taken off are listed
 _NOTHING_DUE = re.compile(r"\b(?:amount|balance|total)\s+(?:now\s+)?due\s*[:|\-]?\s*(?:US\$|CA\$|[$€£]|USD|CAD|EUR|GBP)?\s*0[.,]00\b(?!\d)", re.I)
 
 
-def board(store: Store, settings: Settings, today: date, *, also: EmailRecord | None = None) -> dict[str, Any]:
+def board(store: Store, settings: Settings, today: date, *, also: EmailRecord | None = None, only: set[str] | None = None) -> dict[str, Any]:
     """The page: its groups (each with its bills, first due first, and what they add up to), the bills held as
     possible fraud, the total owed (what is long past due isn't in it), and what was taken off. ``also``: an
-    email whose bills are wanted as well when it is done (``paying``), listed apart."""
+    email whose bills are wanted as well when it is done (``paying``), listed apart. ``only``: from these emails
+    alone."""
     from controller_inbox.actions import received_day
     from controller_inbox.pipeline import entered_elsewhere, only_asks_when_paid
 
-    emails = store.get_emails(store.unpaid_invoice_ids())
+    emails = store.get_emails([email_id for email_id in store.unpaid_invoice_ids() if only is None or email_id in only])
     # Held mail that names an invoice is shown too, whatever it is filed as: "our bank details changed" about a bill
     # here is the reason not to pay it as that email says.
     warnings = [email for email in store.list_emails(held=True, done=False, limit=200) if email.extracted.primary_invoice and email.id not in emails]

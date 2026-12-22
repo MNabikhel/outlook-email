@@ -16,7 +16,7 @@ const mailFilters = [
 
 const focusFilters = [
   { id: "all", label: "All" },
-  { id: "late", label: "Overdue", test: (d) => d.kind === "overdue" },
+  { id: "late", label: "Overdue", test: (d) => d.overdue },
   { id: "today", label: "Due today", test: (d) => d.kind === "due_today" },
   { id: "soon", label: "This week", test: (d) => d.kind === "due_soon" || d.kind === "due_week" },
   { id: "new", label: "New", test: (d) => d.kind === "new_task" || d.kind === "decide" },
@@ -205,7 +205,7 @@ export function listSpec(key) {
     empty: "Nothing needs you right now.",
     items: (data) =>
       data.focus.map((d) => ({
-        key: d.action_id || d.email_id,
+        key: d.email_id, // one row an email: it keeps its place when its next task takes the ticked one's
         emailId: d.email_id,
         kind: "focus",
         data: d,
@@ -281,6 +281,8 @@ function mailRow(d) {
   ];
 }
 
+const several = (d) => Boolean(d.action_id) && d.tasks_total > 1;
+
 function focusRow(d) {
   return [
     h(
@@ -292,12 +294,12 @@ function focusRow(d) {
     ),
     h("div", { class: "item-subj" }, d.title),
     h("div", { class: "item-snip" }, d.sender, d.title !== d.subject ? ` · ${d.subject}` : ""),
-    d.more_tasks || d.files || d.locked
+    several(d) || d.files || d.locked
       ? h(
           "div",
           { class: "item-meta" },
           d.locked ? heldChip(d) : null,
-          d.more_tasks ? chip(`+${plural(d.more_tasks, "more task")}`) : null,
+          several(d) ? chip(`Task ${d.tasks_done + 1} of ${d.tasks_total}`) : null,
           d.files ? chip(String(d.files), "", "clip") : null
         )
       : null,

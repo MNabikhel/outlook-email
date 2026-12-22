@@ -98,10 +98,10 @@ MEANING_RULES = {
         (".focus-item.is-held", "border-left-color", "--danger"),
         (".focus-item.imp-critical", "border-left-color", "--imp-critical"),
         (".focus-item.imp-high", "border-left-color", "--imp-high"),
-        # Today's folder cards and the digest's lists of emails.
-        (".folder-card li.imp-critical::before", "background", "--imp-critical"),
-        (".folder-card li.imp-high::before", "background", "--imp-high"),
-        (".folder-card li.is-held::before", "background", "--danger"),
+        # Today's line on what came in and the digest's lists of emails.
+        (".came-in li.imp-critical::before", "background", "--imp-critical"),
+        (".came-in li.imp-high::before", "background", "--imp-high"),
+        (".came-in li.is-held::before", "background", "--danger"),
         ("ul.stack li.imp-critical::before", "background", "--imp-critical"),
         ("ul.stack li.imp-high::before", "background", "--imp-high"),
         ("ul.stack li.is-held::before", "background", "--danger"),
