@@ -2132,12 +2132,15 @@ class Store:
 
     def reopen_task(self, action_id: str) -> bool:
         """Put a task back. Its email isn't done any more, or the task would be open where nobody sees it; the tasks
-        ticked before stay ticked."""
+        ticked before stay ticked. The call to make before paying, ticked after its email was done, is only itself open
+        again, as it was."""
         with self.transaction() as conn:
-            row = conn.execute("SELECT email_id FROM action_items WHERE id = ?", (action_id,)).fetchone()
+            row = conn.execute(f"SELECT email_id, {_GOES_WITH_DONE} AS goes FROM action_items WHERE id = ?", (action_id,)).fetchone()
             if row is None:
                 return False
             self.set_action_status(action_id, "open", conn=conn)
+            if not row["goes"] and action_id not in self._closed_with(conn, row["email_id"]):
+                return True
             conn.execute("UPDATE emails SET done_at = '', done_tasks = '', done_later = '' WHERE id = ? AND COALESCE(done_at, '') != ''", (row["email_id"],))
         return True
 

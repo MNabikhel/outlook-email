@@ -130,6 +130,18 @@ def test_undoing_later_on_a_done_email_closes_the_call_ticked_before_it(store, s
     assert _as_is(store, "a") == before
 
 
+def test_a_call_ticked_after_its_email_was_done_is_opened_again_by_itself(store, settings):
+    """Undoing the tick put the whole email back to do."""
+    email = _mail(store, settings, "a")
+    with store.connect() as conn:
+        conn.execute("UPDATE action_items SET source = 'caution_rule' WHERE id = ?", (email.actions[0].id,))
+    services.mark_done(store, "a", True)
+    before = _as_is(store, "a")
+    services.set_task_status(store, settings, email.actions[0].id, "done", TODAY)
+    services.set_task_status(store, settings, email.actions[0].id, "open", TODAY)
+    assert _as_is(store, "a") == before and store.call_left("a")
+
+
 def test_undoing_later_leaves_what_was_done_since(store, settings):
     _mail(store, settings, "a")
     later.put_away(store, "a", "2026-09-28", TODAY)
