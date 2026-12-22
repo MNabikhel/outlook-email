@@ -15,9 +15,9 @@ from functools import lru_cache
 
 MOST = 60_000  # characters looked through: a longer file is a list, or one invoice with its backup
 
-_ID = r"(?=[A-Z0-9/-]{0,20}\d)(?P<id>[A-Z0-9]{1,16}(?:[/-][A-Z0-9]{1,16}){0,5})(?![\w/-]|[.,]\d)"
+_ID = r"(?=[A-Z0-9/-]{0,20}\d)(?P<id>[A-Z0-9]{1,16}(?:[/-][A-Z0-9]{1,16}){0,5})(?![\w/(-]|[.,]\d)"
 _BEFORE = r"(?:(?:tax|sales|commercial|service|freight|progress|final|revised|corrected|renewal|premium|rental|replacement)[ ]{1,9}){0,2}"
-_TITLE = re.compile(_BEFORE + r"(?:invoice|inv|bill)\b\.?[ ]{0,9}(?:(?:number|num|no|nr|id)\b\.?|#)?[ :#.]{0,9}" + _ID + r"(?![ ]{0,3}(?:of[ ]{0,3}\d|days?\b|pages?\b))", re.IGNORECASE)
+_TITLE = re.compile(_BEFORE + r"(?:invoice|inv|bill)\b\.?[ ]{0,9}(?:(?:number|num|no|nr|id)\b\.?|#)?[ :#.]{0,9}" + _ID + r"(?![ ]{0,3}(?:of[ ]{0,3}\d|days?\b|pages?\b|(?:is|was|has|had|will|are)\b))", re.IGNORECASE)
 _A_DATE = re.compile(r"\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?|\d{4}-\d{1,2}-\d{1,2}|(?:19|20)\d\d")
 _CENTS = re.compile(r"(?<![\d.,/])\d[\d,. ]{0,14}[.,]\d\d(?![\d/]|[.,]\d)")
 _MARKER = re.compile(r"\[(?:page \d{1,5}|table|notes|facts|columns)\]\s*$")
@@ -113,8 +113,7 @@ def split(text: str) -> tuple[Piece, ...]:
 # --- What the figures come to -----------------------------------------------------------------------------------------------------
 
 _LAST = re.compile(r"(?:^|(?<=[\s:=|]))(?P<off>-|\()?(?:(?:US|CA|C)?[$\u20ac\u00a3]\s?)?(?P<minus>-)?(?P<sum>\d{1,3}(?:,\d{3}){1,3}\.\d\d|\d{1,3}(?:[. \u00a0\u202f]\d{3}){1,3},\d\d|\d{1,9}[.,]\d\d)(?P<close>\))?(?:\s?(?:[$\u20ac\u00a3]|USD|CAD|EUR|GBP))?$")
-# A line with a figure under a sum that changes it, or says what is to be paid now: with one, the sum above isn't that.
-_CHANGES_IT = re.compile(r"(?i)\b(?:tax|vat|gst|hst|pst|freight|shipping|delivery|surcharge|deposit|paid|payments?|received|credits?|discount|less|retainage|due|owed|payable|balance|acompte|solde|payer|anticipo|saldo|anzahlung)\b")
+_A_COUNT = re.compile(r"(?i)\b(?:hours|hrs|qty|quantity|units|miles|gallons|weight|lbs)\b")
 
 
 def _cents(raw: str) -> int:
@@ -135,19 +134,16 @@ def _figures(text: str) -> list[tuple[int, str]]:
 
 
 def added_up(text: str) -> float | None:
-    """The last figure that the lines right above it come to, whatever it is called or when it is called nothing. None when a
-    tax, a payment, a deposit to pay or the like stands under it."""
-    column = _figures(text)[:600]
-    for n in range(len(column) - 1, 1, -1):
-        total = column[n][0]
-        if total <= 0:
-            continue
-        come_to = column[n - 1][0]
-        for start in range(n - 2, max(-1, n - 41), -1):
-            come_to += column[start][0]
-            if come_to == total:
-                changed = any(cents and _CHANGES_IT.search(line) for cents, line in column[n + 1 :])
-                return None if changed else total / 100
+    """A bill's last figure, where the lines right above it come to it, whatever it is called or when it is called nothing. None
+    when any figure stands under that sum (a tax, a payment), or it is a count of hours or the like."""
+    column = [(cents, line) for cents, line in _figures(text) if cents]
+    if not column or column[-1][0] <= 0 or _A_COUNT.search(column[-1][1]):
+        return None
+    total, come_to = column[-1][0], 0
+    for n, (cents, _line) in enumerate(reversed(column[-41:-1])):
+        come_to += cents
+        if n and come_to == total:
+            return total / 100
     return None
 
 
@@ -161,7 +157,7 @@ def next_part(text: str, printed: set[float], read_day: Callable[[str], str | No
     "Balance $1,036.00 due 28 January"): the first of them, when its day isn't past and the parts come to a figure on it."""
     parts = []
     for line in text[:MOST].split("\n"):
-        if len(line) > 400 or not _A_PART.search(line):
+        if len(line) > 400 or not _A_PART.search(line) or re.search(r"(?i)\b(?:paid|received)\b", line):
             continue
         joined = " ".join(values(line))
         sums = _ONE_SUM.findall(joined)
