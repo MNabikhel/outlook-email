@@ -386,7 +386,7 @@ _PAIR_LABEL = when_used(
     r"(?:invoice|inv\.?|bill|(?:(?:customer|cust\.?|client|your)\s+)?p\.?o\.?|purchase\s+order|credit\s+(?:memo|note))\s*(?:#|no\.?|num\.?|number)?|"
     r"(?:(?:invoice|inv\.?|bill(?:ing)?|issue)\s+)?date|(?:payment\s+)?due(?:\s+(?:date|by|on))?|date\s+due|"
     r"(?:pay(?:ment)?|remit|respond)\s+by|(?:sub-?\s?|grand\s+|invoice\s+)?total(?:\s+(?:amount\s+)?(?:due|payable))?|"
-    r"(?:(?:total|net|current|outstanding)\s+)?(?:amount|balance)\s+(?:due|payable|owing|owed|outstanding)|pay\s+this\s+amount|"
+    r"(?:(?:total|net|current|outstanding)\s+)?(?:amount|balance)\s+(?:now\s+)?(?:due|payable|owing|owed|outstanding)|pay\s+this\s+amount|"
     r"final\s+amount|(?:credit|final)\s+total|(?:invoice|total)\s+amount|net\s+(?:due|payable)|total\s+(?:for\s+)?this\s+invoice|"
     r"credit\s+limit|previous\s+balance|(?:total\s+)?policy\s+balance|minimum\s+(?:amount|payment)\s+due|payments?\s+received|deposits?\s+received|year[\s-]to[\s-]date",
     re.IGNORECASE,
@@ -1701,6 +1701,23 @@ def _before_statement(text: str) -> str:
     return own if re.search(r"(?i)\binvoice\b", own) and (OWED_RE.search(own) or _TOTAL_RE.search(own)) else text
 
 
+# A table's rows of what it comes to, what was paid and what is left: "A4: Total | B4: 3,150", "Please pay | $445.00".
+_SUM_ROW = when_used(
+    r"^(?:[A-Z]{1,3}\d{1,7}: )?(?P<label>(?:invoice )?total|paid|deposit|balance|please pay)(?: \||:) (?:[A-Z]{1,3}\d{1,7}: )?\$?(?P<figure>[\d,]+(?:\.\d\d?)?)$",
+    re.IGNORECASE | re.MULTILINE,
+)
+_SUM_ROWS = {"total": "total", "invoice total": "total", "paid": "paid", "deposit": "paid", "balance": "left", "please pay": "left"}
+
+
+def _less_paid(text: str) -> list[tuple[str, float]]:
+    """A table's "Balance" or "Please pay" row, when it is its total less what was paid: what is left to pay."""
+    rows = {_SUM_ROWS[m.group("label").lower()]: parse_amount(m.group("figure")) for m in _SUM_ROW.finditer(text)}
+    total, paid, left = (rows.get(name) for name in ("total", "paid", "left"))
+    if total and paid and left and abs(total - paid - left) < 0.005:
+        return [("balance", left)]
+    return []
+
+
 def _owed(text: str, figures: list[tuple[int, float]], as_of: date) -> tuple[float | None, list[float]]:
     """What the text says is to be paid, and the figures it names as something else. ``figures`` is every amount read,
     with where it starts.
@@ -1738,6 +1755,8 @@ def _owed(text: str, figures: list[tuple[int, float]], as_of: date) -> tuple[flo
         found = least
     if ends_in_credit(text):
         return None, not_owed  # what is owed is owed to you
+    if not found:
+        found = _less_paid(text)
     if found:
         last = found[-1][0]
         owed = max(amount for label, amount in found if label == last)
