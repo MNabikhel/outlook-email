@@ -486,6 +486,7 @@ src/controller_inbox/
   bills.py          Bills to pay: the invoices not marked done, by when they are due, added up a week at a time
   pay_word.py       What colleagues wrote about paying a bill, and the holds and OKs set by hand
   pay_sentences.py  What one email says about paying: an OK, a stop, or the end of one, a clause at a time
+  on_hold.py        That a bill is on hold, on its task and in the statement check, and the "Hold invoice" task closed when it is over
   same_bill.py      Two emails with one invoice number: which, what differs, and what you said of them
   payment_questions.py  "Where is our payment?": what is known about the invoices it names, and the reply that starts from it
   asked_numbers.py  Which invoices such an email names, one by one, in a list or by a pay app's number, and what it says each is

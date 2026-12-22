@@ -16,7 +16,6 @@ from collections import Counter
 from datetime import date, datetime, time, timedelta, timezone, tzinfo
 from typing import Any
 
-from controller_inbox import on_hold
 from controller_inbox.classify import month_end
 from controller_inbox.clock import aware_utc, day_words, parse_stamp
 from controller_inbox.fraud import attachments_locked
@@ -90,6 +89,8 @@ def build_digest(
 ) -> dict[str, Any]:
     """``finance`` adds month-end and close sections; invoices and cash show whenever there are any. ``whole``, for the
     Today pages: every row of the focus list, not the first ``FOCUS_LIMIT``, and where each email that came in went."""
+    from controller_inbox import on_hold
+
     tz = tz or generated_at.tzinfo or timezone.utc
     store.wake_later(as_of.isoformat())  # what was put away until today is back
     start, end = digest_window(as_of, tz, lookback_days)
