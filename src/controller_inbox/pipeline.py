@@ -3,13 +3,13 @@ from __future__ import annotations
 import json
 import logging
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Protocol
 
-from controller_inbox import invoices, mail_words, payapp, trouble
+from controller_inbox import company, invoices, mail_words, payapp, trouble
 from controller_inbox.actions import extract_actions, held_words, keep_task_status, received_day, tasks_before
 from controller_inbox.classify import Classification, classify_document, classify_email, is_data_file, own_words
 from controller_inbox.clock import aware_utc, parse_stamp
@@ -127,6 +127,7 @@ def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Ma
     if existing is not None and existing.model_status in KEEP_READINGS:
         return _add_files(store, settings, existing, raw, attachments_raw, anchor, now=now)
 
+    ctx = trust_context(store, settings)
     att_records: list[AttachmentRecord] = []
     att_classifications: list[Classification] = []
     merged_fields = extract_fields(
@@ -136,9 +137,9 @@ def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Ma
     )
     for att in kept:
         att_records.append(att)
-        att_classifications.append(_classify_file(raw, att.filename, att.content_type, att.extracted_text, att.size_bytes))
+        att_classifications.append(_classify_file(raw, att.filename, att.content_type, att.extracted_text, att.size_bytes, ctx.ours))
     for raw_att in attachments_raw:
-        record, classified = _file_record(raw, raw_att, anchor)
+        record, classified = _file_record(raw, raw_att, anchor, ctx.ours)
         _read_as_taught(store, raw, record, anchor)
         att_records.append(record)
         att_classifications.append(classified)
@@ -151,7 +152,6 @@ def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Ma
     was_gone = store.held_gone([raw.id]).get(raw.id)
     if was_gone and was_gone["marked"]:
         verdicts = ["fraud_confirmed"]
-    ctx = trust_context(store, settings)
     check = assess_email(
         store,
         ctx,
@@ -207,6 +207,7 @@ def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Ma
         as_of=as_of,
         has_attachments=bool(att_records) or raw.has_attachments,
         fraud=check.level,
+        ours=ctx.ours,
         invitation=invitation,
         cleared="fraud_cleared" in verdicts,
         only_invitation=_only_invitation(att_records),
@@ -404,7 +405,7 @@ def _vendor_hint(raw: RawMessage) -> str:
     return raw.sender_name if raw.sender_email else ""
 
 
-def _file_record(raw: RawMessage, raw_att, anchor) -> tuple[AttachmentRecord, Classification]:
+def _file_record(raw: RawMessage, raw_att, anchor, ours: Collection[str]) -> tuple[AttachmentRecord, Classification]:
     """One attachment read, classified and its fields pulled, as stored."""
     unmasked = extract_text_from_bytes(raw_att.filename, raw_att.content_type, raw_att.content)
     text = cap(redact_financial_secrets(unmasked))
@@ -418,7 +419,7 @@ def _file_record(raw: RawMessage, raw_att, anchor) -> tuple[AttachmentRecord, Cl
         mentions_routing_or_account=fields.mentions_routing_or_account or bank.mentions_routing_or_account,
     )
     fields = payapp.with_pay_app(fields, raw_att.filename, text)
-    classified = _classify_file(raw, raw_att.filename, raw_att.content_type, text, raw_att.size_bytes or len(raw_att.content))
+    classified = _classify_file(raw, raw_att.filename, raw_att.content_type, text, raw_att.size_bytes or len(raw_att.content), ours)
     record = AttachmentRecord(
         id=f"{raw.id}:{raw_att.id}",
         email_id=raw.id,
@@ -481,7 +482,7 @@ def merged_files(
     return invoices.sum_up(fields, every, sent)
 
 
-def _classify_file(raw: RawMessage, filename: str, content_type: str, text: str, size: int) -> Classification:
+def _classify_file(raw: RawMessage, filename: str, content_type: str, text: str, size: int, ours: Collection[str]) -> Classification:
     return classify_document(
         subject=raw.subject,
         body=raw.body_text,
@@ -492,7 +493,7 @@ def _classify_file(raw: RawMessage, filename: str, content_type: str, text: str,
         has_text=has_text(text),
         empty=not size,
         payment_rule=False,
-        own_domains=_own_domains(raw),
+        own_domains=company.bills_as(raw, ours),
     )
 
 
@@ -515,7 +516,8 @@ def _add_files(
     give a fraud verdict on it. So the files are read first and then added to the email as it is by then."""
     if not attachments_raw:
         return email
-    records = [_file_record(raw, raw_att, anchor)[0] for raw_att in attachments_raw]
+    ours = company.ours(store, settings)
+    records = [_file_record(raw, raw_att, anchor, ours)[0] for raw_att in attachments_raw]
     for record in records:
         # Read with what the sender's earlier files were taught, as a file on a new email is.
         _read_as_taught(store, raw, record, anchor)
@@ -740,6 +742,7 @@ def _classify(
     as_of,
     has_attachments: bool,
     fraud: str,
+    ours: Collection[str],
     conversation: set[str] | None = None,
     holders: list[str] | None = None,
     copies: list[str] | None = None,
@@ -754,7 +757,7 @@ def _classify(
     ``record``, the email itself). An email marked Not fraud
     (``cleared``) isn't held for a payment-instruction change they taught: that is their later word on it.
     ``copies``: those of ``holders`` it can be a repeat of (all of them). ``read_at``: when it was first read, for one
-    sorted again (``learn.match_correction``).
+    sorted again (``learn.match_correction``). ``ours``: the user's own company's domains (company.py).
 
     The model is the parser when it is enabled. That happens after the
     script draft is built, so it can see amounts and dates. A correction
@@ -788,9 +791,9 @@ def _classify(
         finance=is_finance(settings, store),
         fraud=fraud,
         invitation=invitation,
-        colleague=_colleague(me),
+        colleague=company.likely(me, ours),
         only_invitation=only_invitation,
-        pay_hold=fraud not in {"caution", "high"} and _asks_to_hold(store, settings, me, subject, body, fields),
+        pay_hold=fraud not in {"caution", "high"} and _asks_to_hold(me, subject, body, fields, ours),
         invoice_known=known,
     )
     passed_over: list[dict] = []
@@ -800,7 +803,7 @@ def _classify(
             if cleared or trusted_since(store, lesson, sender_email=sender_email):
                 return False
             passed_over.append(lesson)
-        return record is None or holds_for(store, lesson, classified, record, fraud=fraud, mailbox=settings.mailbox.rpartition("@")[2].strip().lower())
+        return record is None or holds_for(store, lesson, classified, record, fraud=fraud, ours=ours)
 
     learned = match_correction(store, sender_email=sender_email, subject=subject, email_id=email_id, read_at=read_at, fits=fits)
     own = bool(learned) and learned["email_id"] == email_id
@@ -829,32 +832,12 @@ def _replying(record) -> bool:
     return bool(info.get("in_reply_to") or info.get("references")) or bool(_REPLY_SUBJECT.match(getattr(record, "subject", "") or ""))
 
 
-def _own_domains(record) -> set[str]:
-    """The domain of the company an email was sent to: the sender's own when it is a colleague's, else the only other
-    one it went to. None when it went to several (a vendor in copy), or to addresses at a free mail service."""
-    sender = domain_of(getattr(record, "sender_email", "") or "")
-    went_to = {domain_of(address) for address in (getattr(record, "threading", None) or {}).get("to") or []} - {"", *FREEMAIL}
-    if sender in went_to:
-        return {sender}
-    return went_to if len(went_to) == 1 else set()
-
-
-def _colleague(record) -> bool:
-    """Whether the sender is at the company the email was sent to: a colleague of the person reading it."""
-    domain = domain_of(getattr(record, "sender_email", "") or "")
-    if not domain or domain in FREEMAIL:
-        return False
-    return any(domain_of(address) == domain for address in (getattr(record, "threading", None) or {}).get("to") or [])
-
-
-def _asks_to_hold(store: Store, settings: Settings, record, subject: str, body: str, fields) -> bool:
-    """Whether a colleague asks to hold a payment: someone at the user's own company, when it is known, not a vendor
-    who copied one of theirs."""
+def _asks_to_hold(record, subject: str, body: str, fields, ours: Collection[str]) -> bool:
+    """Whether a colleague asks to hold a payment. When the company can't be told, one who may be a colleague counts: a
+    hold too many is only a task to look at, a missed one is a payment made."""
     from controller_inbox import pay_word
 
-    if not _colleague(record) or not pay_word.holds_asked(subject, body, fields.invoice_numbers):
-        return False
-    return pay_word.home(store, settings) in ("", domain_of(record.sender_email))
+    return company.colleague(record, ours) is not False and pay_word.holds_asked(subject, body, fields.invoice_numbers)
 
 
 def _talk(record) -> bool:
@@ -1131,7 +1114,7 @@ def rescore_stored(
 
 def score_again(
     store: Store, settings: Settings, email: EmailRecord, check, *, now: datetime | None = None, as_of=None,
-    kinds: dict[str, Classification] | None = None, numbers=None,
+    kinds: dict[str, Classification] | None = None, numbers=None, ours: Collection[str] | None = None,
 ) -> tuple[list[str], set[str]]:
     """File ``email``, a stored one, again under ``check``, without saving it (``rescore_stored`` does): its category,
     importance, flags, tasks, folder and summary. ``as_of``: the day it is urgent or overdue on (today). ``kinds``: what
@@ -1147,7 +1130,8 @@ def score_again(
     if check.passes_on:
         said, fields, files = without_held(check, email.subject, email.body_text, email.attachments, anchor=anchor,
                                            vendor=email.sender_name if email.sender_email else "")
-    attachments = [(kinds or {}).get(att.id) or stored_kind(email, att) for att in files]
+    ours = company.ours(store, settings) if ours is None else ours
+    attachments = [(kinds or {}).get(att.id) or stored_kind(email, att, ours) for att in files]
     from controller_inbox.links import conversation_members
 
     conversation = conversation_members(store, email.id, email.threading, email.internet_message_id, email.conversation_id)
@@ -1182,6 +1166,7 @@ def score_again(
         as_of=as_of,
         has_attachments=email.has_attachments,
         fraud=check.level,
+        ours=ours,
         invitation=invitation,
         cleared="fraud_cleared" in email.flags,
         only_invitation=_only_invitation(email.attachments),
@@ -1226,8 +1211,9 @@ def score_again(
     return holders, conversation
 
 
-def stored_kind(email: EmailRecord, att: AttachmentRecord) -> Classification:
-    """What a stored email's file is, read from its text again."""
+def stored_kind(email: EmailRecord, att: AttachmentRecord, ours: Collection[str]) -> Classification:
+    """What a stored email's file is, read from its text again. ``ours``: the user's own company's domains
+    (company.py)."""
     return classify_document(
         subject=email.subject,
         body=email.body_text,
@@ -1238,7 +1224,7 @@ def stored_kind(email: EmailRecord, att: AttachmentRecord) -> Classification:
         has_text=has_text(att.extracted_text),
         empty=not att.size_bytes,
         payment_rule=False,
-        own_domains=_own_domains(email),
+        own_domains=company.bills_as(email, ours),
     )
 
 

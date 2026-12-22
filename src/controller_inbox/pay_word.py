@@ -30,7 +30,7 @@ from functools import lru_cache
 from typing import Any
 from urllib.parse import quote
 
-from controller_inbox import fraud, links
+from controller_inbox import company, fraud, links
 from controller_inbox.clock import aware_utc
 from controller_inbox.classify import normalize_text
 from controller_inbox.config import Settings
@@ -56,15 +56,8 @@ _AUTOMATIC = re.compile(r"\s*(?:automatic\s+reply|auto[- ]?reply|out\s+of\s+(?:t
 
 
 def home(store: Store, settings: Settings) -> str:
-    """The user's own company, as a mail domain: the mailbox's in the settings, else the one most mail is addressed to
-    when it is clearly one. "" when it can't be told, or is a free mail service, where anyone has an address."""
-    if domain := fraud.domain_of(settings.mailbox):
-        return "" if domain in fraud.FREEMAIL else domain
-    counted, total = store.recipient_domains()
-    top = [(domain, times) for domain, times in counted if domain not in fraud.FREEMAIL][:2]
-    if not top or top[0][1] * 2 < total or (len(top) > 1 and top[0][1] < 2 * top[1][1]):
-        return ""
-    return top[0][0]
+    """The user's own company, as a mail domain (company.py); "" when it can't be told."""
+    return company.home(store, settings)
 
 
 @dataclass

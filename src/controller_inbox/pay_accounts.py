@@ -8,8 +8,10 @@ bank words stand beside it: a routing number, "ACH", "wire", "bank".
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from typing import TYPE_CHECKING
+
+from controller_inbox import company
 
 if TYPE_CHECKING:
     from controller_inbox.models import EmailRecord
@@ -85,22 +87,23 @@ def given(email: EmailRecord, own: str, *, leave_out: Iterable[str] = ()) -> lis
     return found or [got for got in [endings(own)] if got]
 
 
-def changed(store: Store, email: EmailRecord, *, leave_out: Iterable[str] = (), own: str | None = None) -> str:
+def changed(store: Store, email: EmailRecord, *, ours: Collection[str] = (), leave_out: Iterable[str] = (), own: str | None = None) -> str:
     """Why an email's account isn't the one its sender's earlier mail gave ("Asks for payment to an account ending 7788.
     The last 3 from this sender gave 4417."), or "" when it is, or when that can't be told.
 
     Its earlier mail is that from its address, or from its domain where that isn't a public mail provider, that wasn't
     held or cautioned, or that the user marked Not fraud. At least the last two emails or files that gave an account gave
-    the same one. An email that gives a known account among others says nothing new."""
+    the same one. An email that gives a known account among others says nothing new. ``ours``: the user's own company's
+    domains (company.py)."""
     from controller_inbox.classify import own_words
     from controller_inbox.fraud import FREEMAIL, domain_of
-    from controller_inbox.pipeline import _colleague
 
     own = own_words(email.body_text or "") if own is None else own
     now = {last4 for one in given(email, own, leave_out=leave_out) for last4 in one}
     sender = (email.sender_email or "").strip().lower()
     domain = domain_of(sender)
-    if not now or not sender or _colleague(email):  # a colleague passes on many vendors' accounts
+    # A colleague passes on many vendors' accounts. One who only may be a colleague is checked as a vendor is.
+    if not now or not sender or company.colleague(email, ours):
         return ""
     ids = store.account_mail_before(email.received_at or "", exclude=email.id, **({"sender": sender} if domain in FREEMAIL or not domain else {"domain": domain}))
     known: set[str] = set()

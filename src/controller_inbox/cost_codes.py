@@ -23,6 +23,7 @@ from datetime import datetime, timezone
 from functools import cached_property
 from pathlib import Path
 
+from controller_inbox import company
 from controller_inbox.models import EmailRecord
 from controller_inbox.senders import Vendor, same_vendor, vendor_of
 
@@ -543,17 +544,12 @@ def by_description(email: EmailRecord, book: Codebook, *, limit: int = 3) -> lis
 # The codes confirmed before ----------------------------------------------------------------------------------
 
 
-def _mailbox(settings) -> str:
-    """The domain of the mailbox read, when it is known."""
-    return settings.mailbox.rpartition("@")[2].strip().lower() if settings is not None else ""
-
-
 class _Past:
     """The codes confirmed before for the same address, each with whose invoice it was; read once for a check of many."""
 
     def __init__(self, store, settings=None) -> None:
         self.store = store
-        self.mailbox = _mailbox(settings)
+        self.ours = company.ours(store, settings) if settings is not None else ()
         self._known: dict[str, list[tuple[str, list[dict], EmailRecord | None, Vendor | None]]] = {}
 
     def codes(self, email: EmailRecord) -> tuple[list[tuple[list[dict], EmailRecord | None]], list[dict]]:
@@ -567,13 +563,13 @@ class _Past:
             emails = self.store.get_emails([email_id for email_id, _codes, _kept in rows])
             # Of an email deleted in Outlook since, the vendor kept with its codes; none kept matches no vendor for sure.
             self._known[address] = [
-                (email_id, codes, emails.get(email_id), vendor_of(emails[email_id], self.mailbox) if email_id in emails else Vendor(**kept) if kept else None)
+                (email_id, codes, emails.get(email_id), vendor_of(emails[email_id], self.ours) if email_id in emails else Vendor(**kept) if kept else None)
                 for email_id, codes, kept in rows
             ]
         rows = [row for row in self._known[address] if row[0] != email.id and row[1]]
         if not rows:
             return [], []
-        vendor = vendor_of(email, self.mailbox)
+        vendor = vendor_of(email, self.ours)
         same = [(codes, invoice) for _id, codes, invoice, theirs in rows if theirs and same_vendor(vendor, theirs)]
         return (same, []) if same else ([], rows[0][1])
 
@@ -815,7 +811,7 @@ def _vendor_kept(store, settings, email_id: str) -> dict:
     """Whose invoice it is, kept with the codes you confirm: it is still told apart from the address's other vendors
     once its email is deleted in Outlook."""
     email = store.get_email(email_id)
-    return asdict(vendor_of(email, _mailbox(settings))) if email else {}
+    return asdict(vendor_of(email, company.ours(store, settings) if settings is not None else ())) if email else {}
 
 
 def _recheck_sender(store, settings, email_id: str) -> None:

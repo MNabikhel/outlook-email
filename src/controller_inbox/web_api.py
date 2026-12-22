@@ -31,7 +31,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from controller_inbox import (
-    agent, appearance, backups, bills, calendar_events, cost_codes, documents, fixes, fraud, later, learn, link_judge, links, local_llm, model_choice, model_fit, model_roles, ocr, open_email, outlook_desktop, outlook_sync, page_details, page_view, pay_word, payapp, payment_questions,
+    agent, appearance, backups, bills, calendar_events, company, cost_codes, documents, fixes, fraud, later, learn, link_judge, links, local_llm, model_choice, model_fit, model_roles, ocr, open_email, outlook_desktop, outlook_sync, page_details, page_view, pay_word, payapp, payment_questions,
     same_bill, semantic, senders, services, shortcut, sort_again, statements, table_finder, table_lookup, unread_files, updates, version, vision,
 )
 from controller_inbox.local_llm import check_model
@@ -580,7 +580,7 @@ def register_workspace(
                 "pos": fields.po_numbers,
                 "amounts": [fields.amount_text(amount) for amount in fields.amounts],
                 "due_dates": fields.due_dates,
-                **bills.read_facts(email, paying),
+                **bills.read_facts(email, paying, company.ours(store, settings)),
                 "due_labels": {due: day_words(due, today) for due in fields.due_dates},
                 "accounts": [f"••{last4}" for last4 in fields.account_last4],
                 "bank_details": fields.mentions_routing_or_account,

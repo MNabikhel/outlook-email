@@ -2074,16 +2074,35 @@ class Store:
                 conn.execute("DELETE FROM pay_marks WHERE n = ?", (max(row["n"] for row in rows),))
         return bool(rows)
 
-    def recipient_domains(self, *, limit: int = 5000) -> tuple[list[tuple[str, int]], int]:
-        """The domains the latest mail is addressed to, the most frequent first, each counted once an email; and how many
-        of those emails say whom they went to."""
+    def company_signs(self) -> dict[str, Any]:
+        """What says which company is the user's own (company.py): the mailboxes open in Outlook, the default one first,
+        the domains the user trusts, and how many emails there are to go by."""
+        from controller_inbox.outlook_sync import ACCOUNT_KEY, FOLDER_LIST_KEY
+
         with self.connect() as conn:
-            rows = conn.execute("SELECT threading FROM emails WHERE COALESCE(threading, '') LIKE '%\"to\"%' ORDER BY received_at DESC LIMIT ?", (limit,)).fetchall()
+            account = self.get_state(ACCOUNT_KEY, conn=conn)
+            folders = _loads(self.get_state(FOLDER_LIST_KEY, conn=conn), []) or []
+            trusted = conn.execute("SELECT value FROM fraud_trust WHERE kind = 'domain' AND verdict = 'safe'").fetchall()
+            emails = conn.execute("SELECT COUNT(*) FROM emails").fetchone()[0]
+        return {"mailboxes": [account or "", *dict.fromkeys(row.get("mailbox") or "" for row in folders)], "trusted": [row["value"] for row in trusted], "emails": emails}
+
+    def recipient_domains(self, *, limit: int = 5000) -> tuple[list[tuple[str, int]], int, dict[str, dict[str, int]]]:
+        """The domains the latest mail is addressed to, the most frequent first, each counted once an email; how many of
+        those emails say whom they went to; and, for each domain, how many went to it alone from each other domain."""
+        with self.connect() as conn:
+            rows = conn.execute("SELECT threading, sender_email FROM emails WHERE COALESCE(threading, '') LIKE '%\"to\"%' ORDER BY received_at DESC LIMIT ?", (limit,)).fetchall()
         counted: Counter[str] = Counter()
+        alone: dict[str, dict[str, int]] = {}
         for row in rows:
             to = (_loads(row["threading"], {}) or {}).get("to") or []
-            counted.update({str(address).rpartition("@")[2].strip().lower() for address in to} - {""})
-        return counted.most_common(), len(rows)
+            domains = {str(address).rpartition("@")[2].strip().lower() for address in to} - {""}
+            counted.update(domains)
+            sender = (row["sender_email"] or "").rpartition("@")[2].strip().lower()
+            if len(domains) == 1 and sender and sender not in domains:
+                [domain] = domains
+                theirs = alone.setdefault(domain, {})
+                theirs[sender] = theirs.get(sender, 0) + 1
+        return counted.most_common(), len(rows), alone
 
     def mail_from_domain(self, domain: str, since: str, limit: int) -> list[dict[str, Any]]:
         """The latest emails from a domain received since then, without their files: what was written, and by whom. Not

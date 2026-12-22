@@ -11,11 +11,11 @@ from __future__ import annotations
 import json
 import re
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import replace
 from datetime import datetime, timezone
 
-from controller_inbox import invoices, payapp, senders
+from controller_inbox import company, invoices, payapp, senders
 from controller_inbox.actions import extract_actions, keep_task_status, local_today, received_day, tasks_before
 from controller_inbox.calendar_events import all_over, invitation_method
 from controller_inbox.classify import _INVOICE_TYPES as INVOICE_TYPES
@@ -78,7 +78,7 @@ def match_correction(
     return next((row for row in found if fits is None or fits(row)), None)
 
 
-def holds_for(store: Store, correction: dict, fresh: Classification, email, *, fraud: str, mailbox: str = "") -> bool:
+def holds_for(store: Store, correction: dict, fresh: Classification, email, *, fraud: str, ours: Collection[str] = ()) -> bool:
     """Whether what you said of one email holds for ``email``, another one, read as ``fresh``: it does for mail like it.
 
     An address that passes on many companies' mail (``senders.many_senders``) is no one sender: there it must be the same
@@ -89,14 +89,16 @@ def holds_for(store: Store, correction: dict, fresh: Classification, email, *, f
     target, previous = DocumentType(correction["corrected_category"]), correction.get("previous_category") or ""
     kind, fields = fresh.document_type, email.extracted
     has_bill = any(att.document_type in INVOICE_TYPES for att in email.attachments)
-    many = senders.many_senders(email, mailbox)
+    many = senders.many_senders(email, ours)
     alike = subjects_alike(email.subject, correction.get("subject") or "")
     same_sender = not many
     if many:
         taught_on = store.get_email(correction["email_id"] or "")
-        same_sender = alike and not has_bill or taught_on is not None and senders.from_one_vendor(email, taught_on, mailbox)
+        same_sender = alike and not has_bill or taught_on is not None and senders.from_one_vendor(email, taught_on, ours)
     if target == DocumentType.PAYMENT_INSTRUCTION_CHANGE:
-        return not many or (fraud in ("caution", "high") and (many != "service" or same_sender))
+        # One who only may be a colleague is held as any other sender is.
+        unsure = many == "colleague" and company.colleague(email, ours) is None and not company.likely(email, ours)
+        return not many or unsure or (fraud in ("caution", "high") and (many != "service" or same_sender))
     if kind in _ASKS and target not in _ASKS and not alike:
         # A question, an approval or a wire is taken for what it reads as, unless a machine sends it.
         if many or kind.value != previous or not _UNSUBSCRIBE.search(email.body_text or ""):

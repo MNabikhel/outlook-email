@@ -331,13 +331,13 @@ def read_again(store: Store, settings: Settings, stored: EmailRecord, ctx, *, no
     sent = pipeline.sent_date(email.received_at, settings, fallback=today)
     kinds = {}
     for att in email.attachments:
-        kinds[att.id] = kind = pipeline.stored_kind(email, att)
+        kinds[att.id] = kind = pipeline.stored_kind(email, att, ctx.ours)
         att.document_type, att.document_confidence, att.classification_reasons = kind.document_type, kind.confidence, kind.reasons
         att.extracted_fields = teach.file_read_again(store, email, att, sent)
     email.extracted = teach.email_read_again(email, sent)
     check = fraud.assess_email(store, ctx, email)
     pipeline.score_again(store, settings, email, check, now=now, as_of=received_day(stored.created_at, settings.tz, fallback=today),
-                         kinds=kinds, numbers=numbers)
+                         kinds=kinds, numbers=numbers, ours=ctx.ours)
     was = {item.id: item.status for item in stored.actions}
     for item in email.actions:  # put away or done with its email, as it was: ``Store.upsert_email`` says so of a new one
         item.status = was.get(item.id, item.status)

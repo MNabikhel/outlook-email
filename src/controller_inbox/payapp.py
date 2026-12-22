@@ -17,13 +17,14 @@ from __future__ import annotations
 import copy
 import re
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any
 
+from controller_inbox import company
 from controller_inbox.models import ActionItem, ActionStatus, DocumentType, EmailRecord, ExtractedFields, Importance
 from controller_inbox.money import fmt_money, symbol_for
 
@@ -531,10 +532,10 @@ class PayApp:
 _SENT_FOR_OTHERS = re.compile(r"(?:^|[@.])(?:procore|procoretech|texturacorp|textura|gcpay|docusign|buildertrend|bill|sitecapture|dropbox|adobesign|echosign)\.(?:com|net)$")
 
 
-def of(email: EmailRecord, settings: Settings, *, hidden: Iterable[str] = ()) -> list[PayApp]:
-    """The pay applications an email brings, without the files ``hidden`` (those of a held email it passes on)."""
+def of(email: EmailRecord, settings: Settings, *, ours: Collection[str], hidden: Iterable[str] = ()) -> list[PayApp]:
+    """The pay applications an email brings, without the files ``hidden`` (those of a held email it passes on).
+    ``ours``: the user's own company's domains (company.py)."""
     from controller_inbox.actions import received_day
-    from controller_inbox.pipeline import _colleague
 
     out = []
     day = received_day(email.received_at, settings.tz, fallback=None) if email.received_at else None
@@ -546,7 +547,8 @@ def of(email: EmailRecord, settings: Settings, *, hidden: Iterable[str] = ()) ->
             app = {**app, "n": number_in(email.subject)}
         sender = (email.sender_email or "").lower()
         out.append(PayApp(
-            email.id, n, att.sha256 or att.id, att.filename.rsplit(" › ", 1)[-1], sender, not sender or _colleague(email),
+            email.id, n, att.sha256 or att.id, att.filename.rsplit(" › ", 1)[-1], sender,
+            not sender or company.colleague(email, ours) is not False,  # or may be one: then only the form says, too
             app.get("by") or email.sender_name or sender or "Not read", email.received_at or "",
             day.isoformat() if day else "", att.extracted_fields.currency_of(app["lines"].get("due")), app,
         ))
@@ -562,10 +564,11 @@ def known(store: Store, settings: Settings, *, near=None) -> list[PayApp]:
     emails = store.get_emails(store.pay_app_emails())
     near = near or (fraud.held_neighbours(store) if emails else None)
     marks = store.bill_marks(list(emails))
+    ours = company.ours(store, settings) if emails else ()
     for email in emails.values():
         if fraud.attachments_locked(email) or _no_bill(email):
             continue
-        mine = of(email, settings, hidden=fraud.held_files(store, email, near=near))
+        mine = of(email, settings, ours=ours, hidden=fraud.held_files(store, email, near=near))
         out += [one for one in mine if marks.get(email.id, {}).get(one.key, {}).get("mark") != "not_bill"]
     return sorted(out, key=lambda one: one.received_at, reverse=True)
 
@@ -727,7 +730,7 @@ def view(store: Store, settings: Settings, email: EmailRecord) -> list[dict[str,
 
     if fraud.attachments_locked(email) or not any(att.extracted_fields.pay_app for att in email.attachments):
         return []
-    mine = of(email, settings, hidden=fraud.held_files(store, email))
+    mine = of(email, settings, ours=company.ours(store, settings), hidden=fraud.held_files(store, email))
     others = known(store, settings) if mine else []
     return [_card(one, others, email.attachments[one.file - 1].extracted_fields, len(mine) > 1) for one in mine]
 
@@ -792,7 +795,8 @@ def _wrong(one: PayApp, others: list[PayApp]) -> tuple[str, str] | None:
 def settle(store: Store, settings: Settings, email: EmailRecord, *, now: datetime | None = None) -> None:
     """Make, or take away, the task to check a pay app, on this email and on those with the next pay app of the same
     contract: the mail isn't always read in the order it was sent. What the user did with such a task stays."""
-    mine = of(email, settings)  # held or not: the ones after it follow a hold too
+    pay_app = any(att.extracted_fields.pay_app for att in email.attachments)
+    mine = of(email, settings, ours=company.ours(store, settings)) if pay_app else []  # held or not: the ones after it follow a hold too
     if not mine:
         if any(item.source == SOURCE and item.status == ActionStatus.OPEN for item in email.actions):
             store.drop_open_tasks(email.id, source=SOURCE)
