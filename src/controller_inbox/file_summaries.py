@@ -29,6 +29,7 @@ from controller_inbox.local_llm import (
     hung_up,
     ran_out_of_memory,
     reply_budget,
+    request_refused,
     said_briefly,
 )
 from controller_inbox.models import AttachmentRecord
@@ -118,17 +119,18 @@ def summarize_files(
     Each waits as long as the model needs (``model_fit.background_wait``: at least the wait set in Settings → Local
     model, longer when the model needs it). When the model gives nothing usable for a file, or the file is too long
     for its context, that is remembered (as an empty summary), so the file isn't tried again every night;
-    it is tried again when its text changes or another model is loaded. A file that runs out of time is left for the
-    next run, and the run's summaries stop there: the next long file would only run out the same way. That is added
-    to ``notes``. The file is set aside (``model_fit.call_ran_out``): the next run summarizes the others first, and
+    it is tried again when its text changes or another model is loaded. A file that the server refuses for no reason it
+    names is left for the next run, after the others, until that has happened ``FAILED_MOST`` times. One that runs out
+    of time is left for the next run, and the run's summaries stop there: the next long file would only run out the
+    same way. That is added to ``notes``. The file is set aside (``model_fit.call_ran_out``): the next run summarizes the others first, and
     tries it after them only when it would wait longer than it had (twice as long, up to 30 minutes, or a longer
-    wait set in Settings), so it never holds up the rest. When the server is down or refuses (no connection, any other
-    error: the model crashed, or was unloaded), which ``notes`` says too, or the run's Stop hung up on the model
-    (``local_llm.stoppable``), the run's summaries stop and nothing is saved: the next run summarizes the others first,
-    and then the file it stopped on, until that has failed ``FAILED_MOST`` times.
+    wait set in Settings), so it never holds up the rest. When the server is down (no connection, or an error that is
+    about the model and not the file: it crashed, or was unloaded), which ``notes`` says too, or the run's Stop hung up
+    on the model (``local_llm.stoppable``), the run's summaries stop and nothing is saved.
     ``on_progress`` is told each file as it starts, and again with how long the model may take on it.
     """
     written = 0
+    refused: list[httpx.HTTPStatusError] = []  # files the model said no to, left for the next run
     aside = model_fit.set_aside(store, model)
     # A held email's files that a colleague's email passes on aren't summarized either, and don't use up the quota.
     near = held_neighbours(store)
@@ -162,11 +164,14 @@ def summarize_files(
             # Remembered like an empty summary: this file mustn't be first in line, and fail, every night.
             summary = ""
         except httpx.HTTPStatusError as exc:
-            _left(notes, exc, len(queue) - index + 1)
             if model_fit.failed_on(store, model, att.id, summary_key(att)) >= FAILED_MOST:
                 store.save_file_summary(att.id, summary_key(att), "", model=model, at=datetime.now(timezone.utc).isoformat())
                 model_fit.done_with(store, model, att.id)
-            break
+            if request_refused(exc.response):  # it said no to this one, and answers: the others may go
+                refused.append(exc)
+                continue
+            _left(notes, exc, len(queue) - index + 1 + len(refused))
+            return written
         except (httpx.ReadTimeout, httpx.WriteTimeout, httpx.PoolTimeout) as exc:
             # Not saved: the file is tried again after the others, once the model can wait longer for it.
             if waits:
@@ -184,6 +189,8 @@ def summarize_files(
         if att.id in aside:
             model_fit.done_with(store, model, att.id)
         written += bool(summary)
+    if refused:
+        _left(notes, refused[-1], len(refused))
     return written
 
 

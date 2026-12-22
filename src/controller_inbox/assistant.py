@@ -3022,6 +3022,9 @@ def _tool_loop(ws: agent.Workspace, messages: list[dict], budget: int, finished:
     return ""
 
 
+DRAFT_TOKENS = 640  # room for a longer reply than most, so it is rarely cut off
+
+
 def draft_reply(settings: Settings, email: EmailRecord, *, instructions: str = "", store: Store | None = None) -> dict[str, Any]:
     """A reply to copy or open in the mail app. Payment-change emails get safety advice instead. With ``store``, a
     reply quoting held mail is read without the quote (``fraud.as_model_reads``), as the chat reads it."""
@@ -3050,10 +3053,10 @@ def draft_reply(settings: Settings, email: EmailRecord, *, instructions: str = "
             ).seconds
 
         try:
-            text = complete_text(settings, messages, max_tokens=320, limit=wait_for, finished=finished)
+            text = complete_text(settings, messages, max_tokens=DRAFT_TOKENS, limit=wait_for, finished=finished)
             mode = "model"
             if finished.get("reason") == "length":
-                note = "It was cut off at the end: the model ran out of room. Finish it yourself, or press Redo."
+                note = "The draft was cut off at the end: finish it before you send it."
         except Exception as exc:  # any model failure falls back to the template
             why = failure_note(exc, settings).replace("Ask again", "Press Redo").replace("ask again", "press Redo")
             note = f"This is a starter template. {why}"

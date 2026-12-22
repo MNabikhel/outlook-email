@@ -176,8 +176,17 @@ def test_a_model_that_crashed_or_is_gone_leaves_the_files_for_the_next_run(store
     assert file_summaries.summarize_files(store, settings, limit=10, model="m") == 2
 
 
-def test_a_file_that_fails_every_run_comes_after_the_others_and_is_left_after_three(store, settings, two_files, monkeypatch):
-    calls = _failing_on_first(monkeypatch, store, two_files, _status(400, "Compute error."))
+def test_a_file_the_server_just_says_no_to_is_left_alone_not_the_others(store, settings, two_files, monkeypatch):
+    calls = _failing_on_first(monkeypatch, store, two_files, _status(400))
+    notes = []
+    assert file_summaries.summarize_files(store, settings, limit=10, model="m", notes=notes) == 1 and len(calls) == 2
+    assert len(notes) == 1 and notes[0].endswith("so 1 file wasn't summarized; the next run does it.")
+    assert len(store.files_to_summarize(min_chars=agent.SUMMARY_MIN_CHARS, limit=10, model="m")) == 1, "not given up on"
+
+
+@pytest.mark.parametrize(("status", "said"), [(400, "Compute error."), (400, "")])
+def test_a_file_that_fails_every_run_comes_after_the_others_and_is_left_after_three(store, settings, two_files, monkeypatch, status, said):
+    calls = _failing_on_first(monkeypatch, store, two_files, _status(status, said))
     assert file_summaries.summarize_files(store, settings, limit=1, model="m") == 0
     assert file_summaries.summarize_files(store, settings, limit=1, model="m") == 1, "the other file first"
     for _run in range(4):

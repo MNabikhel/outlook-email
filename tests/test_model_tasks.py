@@ -217,7 +217,7 @@ def test_a_draft_waits_as_long_as_the_user_set(loaded, settings, monkeypatch):
 
 def test_a_draft_that_ran_out_of_room_says_so(loaded, settings, monkeypatch):
     draft, _waits = _draft(loaded, settings, monkeypatch, "Hi Maya,\n\nThere are a few points to go", finish="length")
-    assert draft["mode"] == "model" and draft["text"].endswith("points to go") and draft["note"].startswith("It was cut off at the end")
+    assert draft["mode"] == "model" and draft["text"].endswith("points to go") and draft["note"].startswith("The draft was cut off at the end")
     draft, _waits = _draft(loaded, settings, monkeypatch, "Hi Maya,\n\nWill do.")
     assert draft["note"] == ""
 

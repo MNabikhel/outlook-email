@@ -246,6 +246,7 @@ BUSY_GRACE_SECONDS = 600.0
 # Once a check found it too busy to answer, the status from before is used this long without asking again: a question
 # or a page asks several times, and each would wait as long for nothing.
 BUSY_KEEP_SECONDS = 12.0
+BUSY_AGAIN_SECONDS = 3.0  # and this long for a check that asks for what is so right now
 # By server and model: when it was last asked and what it said, then until when it is taken for busy (0: it isn't).
 _status_cache: dict[str, tuple[float, "ModelStatus", float]] = {}
 
@@ -327,7 +328,9 @@ def check_model(settings: Settings, *, timeout: float = 2.0, use_cache: bool = T
     key = f"{base}|{settings.llm_model}"
     cached = _status_cache.get(key)
     now = time.monotonic()
-    if cached and ((use_cache and now - cached[0] < _STATUS_TTL_SECONDS) or now < cached[2]):
+    # A check that must be fresh (``use_cache`` off) isn't repeated right after one that waited for nothing.
+    busy = cached is not None and now < cached[2] - (0 if use_cache else BUSY_KEEP_SECONDS - BUSY_AGAIN_SECONDS)
+    if cached and (busy or (use_cache and now - cached[0] < _STATUS_TTL_SECONDS)):
         return ModelStatus(**{**cached[1].__dict__, "mode": mode})
 
     def as_before() -> ModelStatus | None:
@@ -889,7 +892,7 @@ def _timeout(settings: Settings, budget: int) -> float:
 _TROUBLE_RE = re.compile(r"crash|\bunload|\breload|\bno models? (?:is |are )?loaded|\bstill loading|\bexit code\b", re.I)
 
 
-def _refused(response: httpx.Response) -> bool:
+def request_refused(response: httpx.Response) -> bool:
     """The server said no to something in the request, rather than that its model crashed, ran out of memory or isn't
     loaded: only then is it left out of the requests that follow."""
     return response.status_code in _REFUSES and not _TROUBLE_RE.search(response.text) and not out_of_memory(response.text)
@@ -925,7 +928,7 @@ def _post_chat_once(post, url: str, payload: dict, settings: Settings, **options
             # A prompt too long for the context is no shorter without the effort (or the schema): not sent again.
             _raise_for(response)
         if "reasoning_effort" in payload and response.status_code in _REFUSES:
-            effort, refused = payload["reasoning_effort"], _refused(response)
+            effort, refused = payload["reasoning_effort"], request_refused(response)
             if refused:
                 del payload["reasoning_effort"]
             retry = post(url, json=payload, headers=auth_headers(settings), **options)
@@ -1220,14 +1223,14 @@ class LocalReader:
             self._effort = None
         if self._structured and response.status_code in _RETRYABLE:
             # Older LM Studio / Ollama builds reject response_format. Ask again, plain.
-            refused = _refused(response)
+            refused = request_refused(response)
             payload.pop("response_format", None)
             response = _post_chat(self._send, url, payload, self.settings, timeout=httpx.Timeout(self._wait(), connect=5.0))
             if refused and response.status_code < 400:
                 self._structured = False
             if self.model in _effort_rejected:
                 self._effort = None
-        if self._streams and _refused(response):
+        if self._streams and request_refused(response):
             # A server that doesn't stream: the whole reply in one piece, from then on.
             payload.pop("stream", None)
             response = _post_chat(self._send, url, payload, self.settings, timeout=httpx.Timeout(self._wait(), connect=5.0))
@@ -1678,11 +1681,11 @@ def _stream_once(
             _usage_rejected.add(str(payload.get("model")))
             rejected = False
             without_usage = True
-        elif asks_probs and _refused(response):
+        elif asks_probs and request_refused(response):
             # A server that doesn't know ``logprobs``: the reading matters, how sure it was is a nice-to-have.
             rejected = False
             without_probs = True
-        elif effort and _refused(response):
+        elif effort and request_refused(response):
             rejected = True
         elif effort and not again and (
             response.status_code in _REFUSES or (response.status_code in _RETRYABLE and not out_of_memory(response.text))

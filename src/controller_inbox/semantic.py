@@ -133,7 +133,7 @@ def _each(settings: Settings, texts: list[str]) -> list[array | None] | None:
     out: list[array | None] = []
     for text in texts:
         vector = None
-        for piece in (text, text[:SHORT_CHARS]):
+        for piece in (text, text[: len(text) // 2], text[:SHORT_CHARS]):
             try:
                 found = _embed(settings, [piece])
             except httpx.HTTPStatusError:
