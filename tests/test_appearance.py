@@ -542,7 +542,8 @@ def test_a_held_invoice_on_a_digest_saved_before_it_said_so_is_held_in_every_lis
         for item in items:
             if isinstance(item, dict):
                 item.pop("locked", None)
-    assert [item for item in payload["invoices_to_enter"] if item["id"] == INVOICE], "it is an invoice to enter"
+    ours = next(item for item in payload["new_mail"]["important"] if item["id"] == INVOICE)
+    payload["invoices_to_enter"].append(dict(ours))  # as that version had it
     demo.save_digest(row["period_date"], row["generated_at"], row["markdown"], row["html"], payload)
 
     shown = client.get("/api/digest", headers=PAGE).json()["payload"]
@@ -550,7 +551,7 @@ def test_a_held_invoice_on_a_digest_saved_before_it_said_so_is_held_in_every_lis
     rows += [item for items in shown["new_mail"].values() for item in items]
     ours = [item for item in rows if (item.get("email_id") or item.get("id")) == INVOICE and item.get("importance_label")]
     assert len(ours) >= 3 and all(item["locked"] is True for item in ours), ours
-    assert [item["locked"] for item in shown["invoices_to_enter"] if item["id"] == INVOICE] == [True]
+    assert not [item for item in shown["invoices_to_enter"] if item["id"] == INVOICE], "nothing to enter while it is held"
     words = _words_on(client.get("/digest").text, INVOICE)
     assert len(words) >= 3 and set(words) == {("pill held item-level", "Held for fraud")}, words
 

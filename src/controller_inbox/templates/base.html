@@ -23,7 +23,7 @@
     })();
   </script>
 </head>
-<body{% if email is defined and email %} data-email-id="{{ email.id }}"{% endif %}{% if display_tz %} data-tz="{{ display_tz.key }}"{% endif %}{% if notice %} data-said="{{ notice }}"{% endif %}>
+<body{% if email is defined and email %} data-email-id="{{ email.id }}"{% endif %}{% if request.method == 'GET' and today %} data-day="{{ today }}"{% endif %}{% if display_tz %} data-tz="{{ display_tz.key }}"{% endif %}{% if notice %} data-said="{{ notice }}"{% endif %}>
   <div class="shell">
     <aside class="rail">
       <a class="brand" href="/">
