@@ -581,6 +581,12 @@ def extract_actions(
             if items[first].due_date is None and due and due not in days:
                 items[first] = replace(items[first], due_date=due)
             items[first] = replace(items[first], priority=max(items[first].priority, general.priority, key=_RANK.index))
+        # "We need the waiver signed. We would need it by Thursday." The second asks for the same: its day is the only task's.
+        only = [n for n, item in enumerate(items) if item.source == "body"]
+        said_days = {day for part in asked if (day := day_asked(part))} if len(only) == 1 and not items[only[0]].due_date and not told else set()
+        if len(said_days) == 1:
+            day = said_days.pop()
+            items[only[0]] = replace(items[only[0]], due_date=day, priority=_due_priority(day, as_of, items[only[0]].priority))
         if due and due < read_from.isoformat() and category in _LOOSELY_DATED:
             due = None  # "it was due the 21st": no day to answer by
         due = due or (asked_day if category != DocumentType.MEETING else None)  # a meeting's day is when it is, not when to answer

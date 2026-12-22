@@ -36,7 +36,7 @@ _CHANGES = re.compile(
     r"\bsent\s+you\b|\byour\s+(?:[\w-]+\s+){0,3}?(?:is|are)\s+(?:now\s+)?(?:ready|available|attached|enclosed|due)\b|\b(?:attached|enclosed)\s+(?:is|are|please\s+find)\b", re.IGNORECASE)
 # "Balance $1,286.00", "Pay by Dec 12", "$318.44   10/01/2026": sums to the cent and days in fields are a bill's, not an article's.
 _OWED = re.compile(
-    r"\b(?:balance|amount|total|payable|payment|due|owe[ds]?|invoice|premium|fee|charge)\b[^\n]{0,60}?(?<![\d.,])(?!0+\.00)\d[\d,]{0,12}\.\d\d\b|^[^\w\n]*(?:pay\s+by|due(?:\s+(?:date|by|on))?|deadline|respond\s+by|expires?(?:\s+on)?)\b[\s:]{1,20}\w|"
+    r"\b(?:balance|amount|total|payable|payment|due|owe[ds]?|invoice|premium|fee|charge)\b[^\n]{0,60}?(?<![\d.,])(?!0+\.00)\d[\d,]{0,12}\.\d\d\b|^[^\w\n]*(?:(?:pay|submit|sign|file|return|approve)\s+by|due(?:\s+(?:date|by|on))?|deadline|respond\s+by|expires?(?:\s+on)?)\b[\s:]{1,20}\w|"
     r"\d\.\d\d\s{1,20}\d{1,2}/\d{1,2}/\d{2}", re.IGNORECASE | re.MULTILINE)
 # "Please pay $450", "Kindly send it by Friday": asked of whoever gets it, with a sum or a day to it.
 _ASKED = re.compile(r"\b(?:please|kindly|must|(?:we|you)\s+need|por\s+favor)\b", re.IGNORECASE)

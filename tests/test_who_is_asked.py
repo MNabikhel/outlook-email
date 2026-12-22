@@ -8,6 +8,7 @@ import pytest
 from controller_inbox import mail_words, sent_to_many, the_day, who_is_asked, worth_a_look
 from controller_inbox.classify import classify_email
 from controller_inbox.models import ExtractedFields
+from test_plain_bills import drop, eml
 
 ME = "maren@acme.example"
 TESS = "tess@acme.example"
@@ -219,3 +220,23 @@ def test_long_odd_input_is_read_quickly(unit):
     sent_to_many.only_advice("x", text)
     who_is_asked.somebody_else("x", "Tess, hi\n" + text, text, ME, (TESS,))
     assert time.perf_counter() - started < 8
+
+
+@pytest.mark.parametrize(
+    ("body", "day"),
+    [
+        ("Good afternoon,\n\nTo release your portion we need the attached waiver signed and returned.\n\nWe would need the waiver no later than December 28, 2026 to stay on schedule.\n\nKelli Ransom", "2026-12-28"),
+        ("Please confirm directly to us the balance our client owed you at November 30, 2026.\n\nWe would appreciate your answer by January 6, 2027.\n\nBirch & Loomis", "2027-01-06"),
+    ],
+)
+def test_the_day_said_in_a_second_sentence_is_the_only_tasks_day(store, settings, body, day):
+    """The second sentence asks for the same thing and makes no task of its own: its day was lost."""
+    [email] = drop(store, settings, eml("Paper needed", body, sender="Kelli Ransom <kelli@meridian-title.example>"))
+    assert [task.due_date for task in email.actions if task.source == "body"] == [day]
+
+
+def test_a_payroll_notice_with_a_day_to_submit_by_is_the_readers_own():
+    own = "Hi Dana,\n\nYour next payroll needs attention.\n\nPay period: 12/11/2026 - 12/24/2026\nSubmit by: Thursday, 12/24/2026, 5:00 PM ET\nStatus: NOT STARTED\n\nYou are receiving this because you are the payroll administrator."
+    assert not sent_to_many.only_advice("Timesheets - payroll cutoff Thursday", own)
+    advice = "Tips for a smooth year end.\n\nClose your books early and check your vendors' W-9s.\n\nYou are receiving this because you signed up for our newsletter."
+    assert sent_to_many.only_advice("Year-end tips", advice)
