@@ -504,7 +504,7 @@ a.rail-chip:hover { background: var(--surface-3); text-decoration: none; }
 .list-search-wrap:focus-within { border-color: var(--accent); background: var(--surface); box-shadow: 0 0 0 3px var(--accent-soft); }
 .list-search { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; font-size: calc(13px * var(--size)); color: var(--text); }
 .list-search::-webkit-search-cancel-button { cursor: pointer; }
-/* One line, at the filters' own widths, that scrolls sideways when they don't all fit: the mail starts right under it. */
+/* At the filters' own widths, on as many lines as they need: none is past the edge. */
 .filters { display: flex; flex-wrap: wrap; gap: 5px; padding: 4px; margin: 4px -4px -4px; }
 .filters:not(:has(> :not([hidden]))) { display: none; }
 .fchip[hidden] { display: none; }
