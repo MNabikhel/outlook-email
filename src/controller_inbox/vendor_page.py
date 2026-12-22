@@ -406,7 +406,10 @@ def _owed(rows: list[dict[str, Any]], groups: list[dict[str, Any]]) -> dict[str,
     if unread and said:
         more.append(f"No amount was read on {_so_many(unread, 'bill')} of these: open {'it' if unread == 1 else 'them'}.")
     if held:
-        more.append(f"{'Another ' if owed else ''}{' + '.join(bills.totals(held)) or 'No amount read'} on hold in {_so_many(len(held), 'bill')}, not in this sum.")
+        sums = " + ".join(bills.totals(held))
+        blank = sum(1 for bill in held if bill["amount"] is None)
+        more.append(f"{'Another ' if owed else ''}{sums or 'No amount read'} on hold in {_so_many(len(held), 'bill')}, not in this sum."
+                    + (f" No amount was read on {blank} of them." if sums and blank else ""))
     if old:
         more.append(f"{_so_many(len(old), 'bill')} due more than {bills.OLD_DAYS} days ago{f', {sums}' if (sums := ' + '.join(bills.totals(old))) else ''}: most likely paid, so not in this sum.")
     if passed:
@@ -512,12 +515,20 @@ def _two_names(rows: list[dict[str, Any]]) -> str:
     by: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for bill in rows:
         if bills.is_owed(bill):
-            by[vendors.plain(bill["prints"])].append(bill)
+            by[vendors.plain(bill["prints"]) if _a_company(bill) else ""].append(bill)
+    nameless = by.pop("", [])
     if len(by) < 2:
         return ""
     each = [f"{theirs[0]['prints']} {' + '.join(bills.totals(theirs)) or 'no amount read'}" for theirs in list(by.values())[:4]]
     more = f", and {len(by) - 4} more" if len(by) > 4 else ""
-    return f"{len(by)} names on these bills: {', '.join(each)}{more}."
+    rest = f", and {' + '.join(bills.totals(nameless)) or 'no amount read'} on bills with no company name" if nameless else ""
+    return f"{len(by)} names on these bills: {', '.join(each)}{more}{rest}."
+
+
+def _a_company(bill: dict[str, Any]) -> bool:
+    """Whether the name a bill goes by is a company's: one it prints, one that ends as a company's does, or that of the
+    domain it came from. A person who emails a bill is no second company."""
+    return bool(bill["who"] or invoices._COMPANY.search(bill["prints"]) or invoices.goes_with(bill["prints"], fraud.domain_of(bill["vendor_email"])))
 
 
 # Their statement, and what is open ----------------------------------------------------------------------------------
@@ -541,8 +552,10 @@ def _statement(store: Store, settings: Settings, known: Index, key: str, heads: 
     if found["why"]:
         return out
     # "Here, same amount" is said of an invoice from anyone: one that isn't from them settles nothing.
-    strange = [row for row in found["rows"] if row["email_id"] and row["state"] == statements.SAME and known.key_of.get(row["email_id"]) != key]
-    agree, facts = found["agree"] - len(strange), []
+    strange = [row for row in found["rows"] if row["email_id"] and row["state"] == statements.SAME and known.key_of.get(row["email_id"]) != key
+               and not _also_from_them(store, settings, known, key, row, today)]
+    had = [row["number"] for row in found["rows"] if row["state"] == statements.HAVE]  # not in the mail: your word for it
+    agree, facts = found["agree"] - len(strange) - len(had), []
     for state, said in ((statements.MISSING, "not in your mail"), (statements.NAMED, "in an email here, but with no invoice file to check")):
         if rows := [f"{row['number']} ({row['amount_label']})" for row in found["rows"] if row["state"] == state]:
             facts.append(f"{len(rows)} {said}: {_listed(rows)}.")
@@ -551,11 +564,21 @@ def _statement(store: Store, settings: Settings, known: Index, key: str, heads: 
         facts.append(f"{_listed(different)}.")
     if strange:
         facts.append(f"{len(strange)} found only in an email that isn't from them: {_listed([row['number'] for row in strange])}. Check who sent {'it' if len(strange) == 1 else 'them'}.")
+    if had:
+        facts.append(f"{len(had)} you said you have: {_listed(had)}.")
     if found["to_look_at"]:
         facts.append(f"{found['to_look_at']} to look at yourself.")
     if found["before"]:
         facts.append(f"{found['before']} from before the mail here begins.")
     return {**out, "text": f"{found['head']} {agree} agree{'s' if agree == 1 else ''} with the bills in your mail.", "facts": facts}
+
+
+def _also_from_them(store: Store, settings: Settings, known: Index, key: str, row: dict[str, Any], today: date) -> bool:
+    """Whether they sent an invoice of this number and amount themselves too: the statement check names the one that
+    came first, which may be somebody else's copy."""
+    theirs = [one for one in store.find_duplicate_invoices(row["number"], row["email_id"]) if known.key_of.get(one) == key]
+    return any(invoice_key(one.number) == invoice_key(row["number"]) and one.amount_text == row["amount_label"]
+               for email in store.get_emails(theirs).values() for one in bills.of_email(store, settings, email, today))
 
 
 def _listed(items: list[str], most: int = 5) -> str:

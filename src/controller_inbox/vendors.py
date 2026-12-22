@@ -54,6 +54,18 @@ def plain(name: str) -> str:
     return short or re.sub(r"[\W_]+", "-", name.casefold()).strip("-")
 
 
+# What a billing service puts beside its own name: "Intuit E-Commerce Service", "Melio Payments", "Sage Intacct".
+_SERVICE_WORDS = frozenset("com billing payments payment invoices invoice invoicing payables receipts notifications service services team online network cloud e "
+                           "commerce accounting no reply noreply support intacct inc llc".split())
+
+
+def _own_name(name: str, service: str) -> bool:
+    """Whether a billing service signs as itself. "Billings Electric" through Bill.com is a vendor, not Bill.com."""
+    words = re.findall(r"[a-z0-9]+", name.lower())
+    rest = [word for word in words if word not in _SERVICE_WORDS and word != service]
+    return not rest or "".join(words) == service or words[0].startswith("quickbooks")
+
+
 def of_address(address: str, name: str = "", reply_to: str = "", sent: Collection[str] = ()) -> str:
     """The vendor an address is of. ``name``: the sender's, which tells a billing service's customers apart. ``sent``: the
     domains that write here (``sending``)."""
@@ -64,7 +76,7 @@ def of_address(address: str, name: str = "", reply_to: str = "", sent: Collectio
     if service := billing_service(domain):
         name = re.split(r"\s+(?:via|through)\s+", (name or "").strip(" \"'"), maxsplit=1, flags=re.I)[0]
         who = "" if "@" in name else plain(name)
-        if not who or who.startswith((service, "quickbooks")):
+        if not who or _own_name(name, service):
             return ""  # under its own name it could be for anybody
         at = next(one for one in BILLING_SERVICES if domain == one or domain.endswith(f".{one}"))
         at = "intuit.com" if at == "quickbooks.com" else at  # one service, which writes from both
