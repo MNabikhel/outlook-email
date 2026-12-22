@@ -40,6 +40,8 @@ def test_the_workspace_card(mailbox, page, width):
     page.click("#rd-statement button:has-text('Ask for the 2 missing invoices')")
     page.wait_for_function(f"() => document.querySelector('{DRAFT}')?.value.includes('RC-2212')")
     assert "RC-2225" not in page.input_value(DRAFT)
+    page.keyboard.type("Hello ")  # typed next, it goes into the request: on the button, e was Done
+    assert "Hello " in page.input_value(DRAFT)
 
     page.click("#rd-statement a:has-text('RC-2207')")
     page.wait_for_url("**/app/mail/second/file/1?tab=preview")
@@ -61,3 +63,5 @@ def test_the_classic_card(mailbox, page, width):
 
     page.click("#statement button[data-about='statement']")
     page.wait_for_function("() => [...document.querySelectorAll('.draft-text')].some((box) => box.value.includes('RC-2212'))")
+    page.keyboard.type("Hello ")
+    assert page.evaluate("() => [...document.querySelectorAll('.draft-text')].some((box) => box.value.includes('Hello '))")

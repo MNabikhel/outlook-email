@@ -490,15 +490,27 @@
   }
 
   /* A reply being written is kept in the tab's own storage until the tab is closed, so reading another email, marking
-     this one done or loading the page again loses nothing. The workspace keeps its replies in the same place
-     (ui/kept.js), under the same names. */
+     this one done or loading the page again loses nothing; one with words of yours in it (``typed``) stays for a month,
+     also when CloseDesk is closed meanwhile. The workspace keeps its replies in the same places (ui/kept.js), under the
+     same names. */
   const KEPT_KEY = "closedesk-kept";
+  const REPLIES_KEY = "closedesk-replies";
+  const REPLY_DAYS = 30;
+  const REPLIES_KEPT = 50;
   // A mail link longer than this doesn't open in every mail app (assistant.draft_reply cuts at the same length).
   const MAIL_CHARS = 1500;
 
   function keptNotes() {
     try {
       return new Map(JSON.parse(sessionStorage.getItem(KEPT_KEY) || "[]"));
+    } catch (error) {
+      return new Map();
+    }
+  }
+
+  function keptReplies() {
+    try {
+      return new Map(JSON.parse(localStorage.getItem(REPLIES_KEY) || "[]").filter(([, one]) => Date.now() - one.at < REPLY_DAYS * 86400000));
     } catch (error) {
       return new Map();
     }
@@ -518,15 +530,23 @@
   function keepReply(box) {
     linkReply(box);
     const notes = keptNotes();
-    notes.set(replyKey(box), {
+    const reply = {
       text: $(".draft-text", box).value,
       ask: $(".draft-ask", box).value,
       note: $(".draft-note", box).textContent,
       mail: box.dataset.mail || "",
       safety: box.classList.contains("safety"),
-    });
+      typed: Boolean(box.dataset.typed),
+    };
+    notes.set(replyKey(box), reply);
     try {
       sessionStorage.setItem(KEPT_KEY, JSON.stringify([...notes]));
+      if (!reply.typed) return;
+      const replies = keptReplies();
+      replies.delete(replyKey(box));
+      // Emptied, there are no words of yours left to stay.
+      if (reply.text.trim() || reply.ask.trim()) replies.set(replyKey(box), { ...reply, at: Date.now() });
+      localStorage.setItem(REPLIES_KEY, JSON.stringify([...replies].slice(-REPLIES_KEPT)));
     } catch (error) {
       /* no storage: it lasts as long as the page */
     }
@@ -544,10 +564,12 @@
   /** The replies left on the emails now on the page, back as they were. */
   function bringBackReplies(root = document) {
     const notes = keptNotes();
+    const replies = keptReplies();
     $$(".draft-box[data-draft-for]", root).forEach((box) => {
-      const reply = notes.get(replyKey(box));
+      const reply = replies.get(replyKey(box)) || notes.get(replyKey(box)); // typed in another tab since: the newer one
       if (!reply || !(reply.text || "").trim()) return;
       fillReply(box, reply);
+      if (reply.typed) box.dataset.typed = "1";
       box.hidden = false;
     });
   }
@@ -555,7 +577,9 @@
 
   document.addEventListener("input", (event) => {
     const box = event.target.closest(".draft-box[data-draft-for]");
-    if (box) keepReply(box);
+    if (!box) return;
+    box.dataset.typed = "1";
+    keepReply(box);
   });
   document.addEventListener("click", (event) => {
     const box = event.target.closest(".draft-mailto") && event.target.closest(".draft-box");
@@ -575,6 +599,8 @@
     // The request to a vendor (about a statement) is another text: what is there can be brought back.
     if (text.value.trim() && !box.contains(button) && !button.dataset.about) return text.focus({ preventScroll: true });
     if (button.dataset.about) box.scrollIntoView({ block: "center" });
+    // The keys are in the box from here on: what is typed next goes into the reply.
+    if (!box.contains(button)) text.focus({ preventScroll: true });
     const before = { text: text.value, note: note.textContent, mail: box.dataset.mail, safety: box.classList.contains("safety") };
     // What is there stays until the new draft has come, and can't be typed over by it meanwhile.
     text.readOnly = true;
@@ -602,6 +628,7 @@
         mail: (data.mailto || "").split("&body=")[0],
         safety: data.mode === "safety",
       });
+      if (!before.text) text.setSelectionRange(0, 0); // typing goes on from its top, not after your name
       keepReply(box);
       back.hidden = !before.text.trim() || before.text === text.value;
       back.onclick = () => {

@@ -185,7 +185,17 @@ export function toast(message, { action = "", onAction = null, ms = 4000, tone =
   item.append(h("button", { type: "button", class: "toast-close", "aria-label": "Dismiss", onclick: close }, icon("x", 14)));
   box.append(item);
   while (box.children.length > 3) box.firstElementChild.remove();
-  timer = setTimeout(close, ms);
+  const on = new Set(); // the pointer, the keys, or both
+  const wait = () => {
+    clearTimeout(timer);
+    if (!on.size && !item.classList.contains("leaving")) timer = setTimeout(close, ms);
+  };
+  // Being read, or its Undo about to be pressed: it stays while the pointer or the keys are on it.
+  for (const [what, comes, goes] of [["pointer", "mouseenter", "mouseleave"], ["keys", "focusin", "focusout"]]) {
+    item.addEventListener(comes, () => (on.add(what), wait()));
+    item.addEventListener(goes, () => (on.delete(what), wait()));
+  }
+  wait();
   return close;
 }
 
