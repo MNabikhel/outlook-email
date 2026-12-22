@@ -33,7 +33,7 @@ _TAKEN_BACK = re.compile(
     re.IGNORECASE,
 )
 _WHAT_IS_OWED = re.compile(r"\b(?:balance(?:\s+(?:due|owed|owing|outstanding|now))?|(?:amount|total|payment)\s+(?:now\s+)?(?:due|owed|owing|outstanding|payable|past\s+due))\b", re.IGNORECASE)
-_NOT_THIS_ONE = re.compile(r"\b(?:previous|prior|opening|beginning|starting|last|remaining\s+credit)\s+(?:\w+\s+)?$|^\s+(?:brought\s+)?forward\b", re.IGNORECASE)
+_NOT_THIS_ONE = re.compile(r"\b(?:previous|prior|opening|beginning|starting|last|remaining\s+credit|trust|escrow|retainer|iolta)\s+(?:\w+\s+)?$|^\s+(?:brought\s+)?forward\b", re.IGNORECASE)
 _FIGURE = re.compile(r"(?<![\d/.,-])\d[\d,]{0,14}\.\d\d(?!\d)")
 
 
@@ -91,7 +91,7 @@ _BILLED_BY_US = re.compile(
 )
 _WONT_PAY_YET = re.compile(
     r"\b(?:can't|cannot|can\s+not|unable\s+to|won't|not\s+able\s+to|haven't)\s+(?:be\s+able\s+to\s+)?(?:release|pay|process|approve|issue|get\s+(?:it|this)\s+through|code|match)\b|\bbefore\s+(?:i|we)\s+(?:do|pay|can\s+pay|approve|release|process|send\s+payment)\b|"
-    r"\b(?:happy|glad|ready)\s+to\s+pay\b|\bdoes(?:n't|\s+not)\s+(?:match|agree|tie)\b|\b(?:more|higher|less|lower|different)\s+than\b|\bour\s+agreement\b|\bwe\s+(?:have\s+(?:it|this)|show|agreed|only\s+(?:got|received|ordered))\b|"
+    r"\b(?:happy|glad|(?<!invoice\sis\s)(?<!bill\sis\s)ready)\s+to\s+pay\b|\bdoes(?:n't|\s+not)\s+(?:match|agree|tie)\b|\b(?:more|higher|less|lower|different)\s+than\b|\bour\s+agreement\b|\bwe\s+(?:have\s+(?:it|this)|show|agreed|only\s+(?:got|received|ordered))\b|"
     r"\b(?:send|get|need|issue|have)\s+(?:(?:me|us)\s+)?(?:a|the)\s+(?:revised|corrected|new|updated|amended)\s+(?:one|invoice|bill|copy)\b|\bdispute\b|\boverc?harged?\b|\bquestions?\s+(?:on|about)\b|\bwhat\s+(?:is|was)\s+(?:the|this)\b",
     re.IGNORECASE,
 )
@@ -193,11 +193,19 @@ _WANTS_INVOICE = re.compile(
     r"\b(?:once|when|as\s+soon\s+as)\s+(?:we|i)\s+(?:have|get|receive)\s+" + _AN_INVOICE,
     re.IGNORECASE,
 )
+# A lender's list: "September's request should include the G702, invoices over $5,000 and lien waivers".
+_WANTS_PAPERS = re.compile(r"\b(?:requests?|packages?|packets?|submissions?|applications?)\s+(?:should|must|needs?\s+to|has\s+to|have\s+to)\s+(?:include|have|contain|come\s+with)\b" + _REST + r"{0,80}?\binvoices\b", re.IGNORECASE)
 _YOU_WANT_IT = re.compile(r"\byou(?:'ll|'d|\s+will|\s+would|\s+may|\s+do)?\s+(?:also\s+)?(?:need|want|require|like|wish|have)\b|\bif\s+(?!you\s+(?:can|could|would)\b)", re.IGNORECASE)
 
 
 # "Please send them by Monday": the papers, where "please send a check" is a bill.
 _SEND_PAPERS = re.compile(r"\b(?:please|kindly)\s+(?:send|mail|submit)\s+(?:(?:me|us)\s+)?(?:them|both|it|those|these|(?:an?|your|the)\s+(?:[\w-]+\s+){0,2}?(?:invoice|w-?9))\b", re.IGNORECASE)
+
+
+def lists_papers(subject: str, own: str) -> bool:
+    """Whether invoices are among the papers a request to them has to come with."""
+    text = f"{_straight(subject)}\n{_straight(unwrap(own))}"
+    return bool(_WANTS_PAPERS.search(text)) and not states_a_bill(text) and not _THEIR_BILL.search(text)
 
 
 def wants_your_invoice(subject: str, own: str) -> bool:

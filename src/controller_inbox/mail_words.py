@@ -1312,12 +1312,18 @@ _FOR_THE_MONEY = re.compile(
 _WITH_IT = re.compile(r"\b(?:and|or|but)\s+(?!(?:mail|remit|send|pay|avoid|include)\b)\w+|\b(?:confirm|copy|w-?9|certificate|waiver|sign\w*|call|reply|tell|know|instead|details|address)\b|;", re.IGNORECASE)
 
 
+# "Please confirm this one will make it into the October 9 payment run."
+_IN_THE_RUN = re.compile(r"(?:please\s+confirm|can\s+you\s+confirm)\s+(?:that\s+)?(?:this|it)(?:\s+one)?\s+will\s+(?:make\s+it\s+into|be\s+in|go\s+in(?:to)?)\s+[^.;?!\n]{0,40}\b(?:payment|check|pay)\s+run\b[.?!]?", re.IGNORECASE)
+
+
 def only_about_the_bill(sentence: str) -> bool:
     """Whether a sentence beside a bill asks no more than to enter or pay it: "Please remit payment today to avoid a hold",
     "pay app 4 attached for your review". The task to enter the bill says as much."""
     text = _straight(sentence)
     if _MORE_THAN_PAYING.search(text):
         return False
+    if _IN_THE_RUN.fullmatch(text.strip()):
+        return True
     if _FOR_THE_MONEY.match(text) and len(text.split()) <= 20 and not _WITH_IT.search(text):
         return True
     return bool((_BILL_VERB.search(text) or re.search(r"\bfor\s+your\s+(?:review|payment|processing)\b", text, re.IGNORECASE)) and not _OTHER_ASK.search(text) and not _ASKS.search(text))
