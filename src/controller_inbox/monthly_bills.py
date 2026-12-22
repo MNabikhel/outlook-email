@@ -71,6 +71,7 @@ class Bill:
     asks: bool = False  # it only asks when an invoice is paid, or reminds of one
     counts: bool = True  # it asks for money, and isn't the backup of a pay application
     ends: bool = False  # it says it is the last one
+    corrects: bool = False  # it says it takes the place of one sent before
     not_bill: bool = field(default=False, compare=False)
 
     @property
@@ -166,6 +167,7 @@ def _read(store: Store, settings: Settings, email: EmailRecord, today: date, nea
             id=email.id, key=one.key, day=day, received_at=email.received_at, vendor=vendor, goes_by=goes_by, amount=one.amount, currency=bill["currency"], amount_label=bill["amount_label"],
             number=one.number, dated=dated, period=period, work=billing_period.work_day(text, came), paper=text[:20_000].casefold(), sha256=bill["_sha256"], said=bill["_said"],
             conversation=bill["_conversation"], subject=own.subject or "", asks=asks or (bill["_reminds"] and one.file is None), counts=bill["counted"], ends=_is_last(f"{own.subject}\n{one.file_name}\n{text[:3000]}"),
+            corrects=bill["_corrects"],
         ))
     return tuple(out)
 

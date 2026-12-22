@@ -26,14 +26,14 @@ from collections.abc import Collection
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
-from controller_inbox import billing_period, bills, company, fraud, memo, monthly_bills, statements
+from controller_inbox import billing_period, bills, company, fraud, memo, monthly_bills, payapp, statements
 from controller_inbox.actions import received_day
 from controller_inbox.clock import day_words
 from controller_inbox.config import Settings
 from controller_inbox.models import DocumentType
 from controller_inbox.monthly_bills import Bill
 from controller_inbox.services import Invalid
-from controller_inbox.store import Store
+from controller_inbox.store import Store, invoice_key
 
 log = logging.getLogger(__name__)
 
@@ -153,7 +153,7 @@ def _worked_out(store: Store, settings: Settings, today: date, month: date) -> d
     page["held"] = len(store.held_ids()) and sum(1 for _ in store.list_emails(held=True, limit=-1, brief=True))
     page["read_to"] = day_words(days[-1].isoformat(), today) if days[-1].year == today.year else day_words(days[-1].isoformat())
     _expected(store, settings, page, month, today, days, every, told, others, billing, near, ours)
-    page["late"] = _late(every, month, end)
+    page["late"] = _late(_not_replaced(store, settings, every, near), month, end)
     page["open"] = _open(store, settings, month, end, today, sent, near)
     return page
 
@@ -266,6 +266,24 @@ def _row(kind: str, email_id: str, bill: str, vendor: str, **more: Any) -> dict[
 
 
 # Came later, for the month ---------------------------------------------------------------------------------------
+
+
+def _not_replaced(store: Store, settings: Settings, every: list[Bill], near: Any) -> list[Bill]:
+    """The bills without those a later one took the place of, as Bills to pay tells it: a revised pay application, or a
+    corrected invoice from the same sender for another amount."""
+    apps = payapp.known(store, settings, near=near)
+    gone = {(one.email_id, one.key) for one in apps if payapp.replaced_by(one, apps)}
+    by_number: dict[str, list[Bill]] = {}
+    for one in every:
+        if key := invoice_key(one.number):
+            by_number.setdefault(key, []).append(one)
+    for newer in every:
+        if not newer.corrects or newer.not_bill or newer.amount is None:
+            continue
+        for old in by_number.get(invoice_key(newer.number), []):
+            if old.received_at < newer.received_at and old.amount not in (None, newer.amount) and old.currency == newer.currency and old.goes_by & newer.goes_by and newer.id not in store.different_bills(old.id):
+                gone.add(old.ref)
+    return [one for one in every if one.ref not in gone]
 
 
 def _late(every: list[Bill], month: date, end: date) -> list[dict[str, Any]]:

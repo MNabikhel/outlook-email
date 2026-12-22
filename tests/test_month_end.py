@@ -381,3 +381,28 @@ def test_a_vendor_left_out_for_held_mail_isnt_kept_below(filled, box, settings):
     assert email.id in filled.held_ids()
     found = page(filled, settings)
     assert found["expected"] == [] and found["off"] == []
+
+
+def test_a_corrected_invoice_takes_the_place_of_the_one_before(filled, box, settings):
+    period = "Service period: 11/01/2026 - 11/30/2026"
+    bill(box, "GR", "2026-12-02", "$700.00", number="GR-1", more=period)
+    bill(box, "GR", "2026-12-05", "$650.00", number="GR-1", more=period + "\nCorrected invoice - replaces the one sent before", name="fix")
+    assert [(row["email_id"], row["amount_label"]) for row in page(filled, settings)["late"]] == [("fix", "$650.00")]
+
+
+def test_a_correction_of_a_bill_that_came_in_the_month_is_listed(filled, box, settings):
+    period = "Service period: 11/01/2026 - 11/30/2026"
+    bill(box, "GR", "2026-11-28", "$700.00", number="GR-1", more=period)
+    bill(box, "GR", "2026-12-04", "$650.00", number="GR-1", more=period + "\nCorrected invoice - replaces the one sent before", name="fix")
+    assert [row["email_id"] for row in page(filled, settings)["late"]] == ["fix"]
+
+
+def test_a_revised_pay_application_is_listed_once(filled, box, settings):
+    def pay_app(name, day, completed, due):
+        lines = ["APPLICATION AND CERTIFICATE FOR PAYMENT", "Application No: 3", "Period to: 11/30/2026", "1. Original contract sum $100,000.00", "2. Net change by change orders $0.00", "3. Contract sum to date $100,000.00", f"Total completed and stored to date: ${completed}", "Retainage: $0.00",
+                 f"Total earned less retainage: ${completed}", "Less previous certificates for payment: $17,000.00", f"Current payment due: ${due}"]
+        box(name, day, "Pay app 3", "Attached.", ("Stone Build", "ar@stonebuild.example"), pdf=("Pay App 3.pdf", lines))
+
+    pay_app("first", "2026-12-02", "27,000.00", "10,000.00")
+    pay_app("revised", "2026-12-04", "25,000.00", "8,000.00")
+    assert [(row["email_id"], row["amount_label"]) for row in page(filled, settings)["late"]] == [("revised", "$8,000.00")]
