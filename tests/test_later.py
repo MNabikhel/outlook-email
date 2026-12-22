@@ -188,5 +188,26 @@ def test_later_on_classic_today_opens_its_menu_and_not_the_email(site, page):
     page.locator(".focus-item:has-text('Lakeside Tooling') details.later summary").click()
     with page.expect_navigation():
         page.locator(".later-pop:visible button:has-text('Next week')").click()
-    page.wait_for_selector(".notice:has-text('Put away')")
+    page.wait_for_selector(".toast:has-text('Put away until Mon Sep 28')")
+    assert "Lakeside Tooling" not in page.locator(".notice").all_inner_texts()
     assert page.locator(".focus-item:has-text('Lakeside Tooling')").count() == 0
+    with page.expect_navigation():
+        page.click(".toast button:has-text('Undo')")
+    # Back as it was, not "Back today".
+    assert page.locator(".focus-item:has-text('Lakeside Tooling')").get_by_text("Due today").count() == 1
+    assert page.locator(".rail nav a[href='/later'] i").count() == 0
+
+
+def test_brought_back_from_classic_later_by_mistake_it_goes_back(site, page):
+    page.goto(site + "/")
+    page.locator(".focus-item:has-text('Lakeside Tooling') details.later summary").click()
+    with page.expect_navigation():
+        page.locator(".later-pop:visible button:has-text('Next week')").click()
+    page.goto(site + "/later")
+    with page.expect_navigation():
+        page.click("button:has-text('Bring back now')")
+    page.wait_for_selector(".toast:has-text('It is back')")
+    assert page.locator(".later-list .subj").count() == 0
+    with page.expect_navigation():
+        page.click(".toast button:has-text('Undo')")
+    assert "Lakeside Tooling" in page.inner_text(".later-list") and "Mon Sep 28" in page.inner_text(".later-list")

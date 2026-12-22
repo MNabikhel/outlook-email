@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import io
+from dataclasses import replace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -359,3 +360,30 @@ def test_an_empty_file_says_it_is_empty_and_no_program_is_called_a_scan(store, s
     assert files["statement.pdf"]["type_label"] == "Empty file" and email.actions == []
     opened = client.get(f"/api/mail/{email.id}/files/{empty['n']}", headers=PAGE).json()
     assert opened["file"]["unreadable"] == empty["clip"] and opened["vision"]["offer"] is None and not opened["file"]["view"]
+
+
+def test_the_attachments_page_opens_each_file_and_speaks_plainly(client, store, mail):
+    budget = mail["Q4 budget draft"]
+    files = [
+        replace(budget.attachments[0], id=f"{budget.id}:{name}", filename=name, size_bytes=size, extracted_text=text, sha256=name)
+        for name, size, text in [("b.xlsx", 11, "[extraction error: File is not a zip file]"), ("c.pdf", 0, ""), ("a.xlsx", 900, "Rent 1,200.00")]
+    ]
+    store.upsert_email(replace(budget, attachments=files))
+    page = client.get("/attachments").text
+    for n, name in enumerate(["a.xlsx", "b.xlsx", "c.pdf"], start=1):
+        assert f'<a href="/inbox/{budget.id}/files/{n}">{name}</a>' in page
+        assert f"<h2>{name}" in client.get(f"/inbox/{budget.id}/files/{n}").text, "the link opens that file"
+    assert "Excel workbook" in page and "openxmlformats" not in page
+    assert "extraction error" not in page and "damaged or cut short" in page
+    assert "This file is empty" in page and "Empty file" in page
+    scam = next(email for email in mail.values() if "fraud_risk" in email.flags)
+    assert f"/inbox/{scam.id}/files/" not in page
+
+
+def test_a_workbooks_page_shows_it_as_it_looks_unless_words_are_looked_for(client, mail):
+    budget = mail["Q4 budget draft"]
+    at = f"/inbox/{budget.id}/files/{_n(budget, 'Q4 budget.xlsx')}"
+    page = client.get(at).text
+    assert "data-look" in page and "preview.css" in page and "The text CloseDesk read from it" in page
+    found = client.get(at, params={"q": "Q4"}).text
+    assert "data-look" not in found and "See the file as it looks" in found and "file-text" not in found

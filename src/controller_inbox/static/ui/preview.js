@@ -72,16 +72,21 @@ function showBlob(img, blob) {
 
 /* ---------- Workbooks, CSV and Word ---------- */
 
-function sheetPane(emailId, file) {
+/** ``unshown``: called when the file can't be drawn, once the reason is said in its place. */
+export function sheetPane(emailId, file, unshown = () => {}) {
   const holder = h("div", { class: "pvw-sheet-wrap" }, h("p", { class: "muted" }, "Opening the file…"));
   getJSON(`${apiFile(emailId, file.n)}/sheet`)
     .then((got) => {
       if (!holder.isConnected) return;
-      if (got.note) return replace(holder, h("p", { class: "muted" }, got.note));
+      if (got.note) return replace(holder, h("p", { class: "muted" }, got.note)), unshown();
       const views = { doc: () => docView(got.blocks, got.source), slides: () => slidesView(got.slides), text: () => textView(got.text), zip: () => zipView(got) };
       replace(holder, (views[got.kind] || (() => workbook(got.sheets)))());
     })
-    .catch((error) => holder.isConnected && replace(holder, h("p", { class: "muted" }, error.message)));
+    .catch((error) => {
+      if (!holder.isConnected) return;
+      replace(holder, h("p", { class: "muted" }, error.message));
+      unshown();
+    });
   return h("div", { class: "pvw" }, holder);
 }
 
@@ -171,7 +176,7 @@ function grid(sheet, formula) {
     sheet.note ? h("p", { class: "muted small xl-more" }, sheet.note) : null,
     h("table", { class: "xl-grid" }, colgroup, head, h("tbody", null, rows)),
     more ? h("p", { class: "muted small xl-more" }, `${more} not shown here. Download the file, or ask CloseDesk about them.`) : null,
-    sheet.hidden_rows ? h("p", { class: "muted small xl-more" }, `${plural(sheet.hidden_rows, "row")} with data ${sheet.hidden_rows === 1 ? "is" : "are"} hidden in this sheet (by a filter, or by hand), so ${sheet.hidden_rows === 1 ? "it isn't" : "they aren't"} drawn here. The Text tab has ${sheet.hidden_rows === 1 ? "it" : "them"}.`) : null
+    sheet.hidden_rows ? h("p", { class: "muted small xl-more" }, `${plural(sheet.hidden_rows, "row")} with data ${sheet.hidden_rows === 1 ? "is" : "are"} hidden in this sheet (by a filter, or by hand), so ${sheet.hidden_rows === 1 ? "it isn't" : "they aren't"} drawn here. The file's text has ${sheet.hidden_rows === 1 ? "it" : "them"}.`) : null
   );
 }
 

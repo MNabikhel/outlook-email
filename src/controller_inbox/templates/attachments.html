@@ -26,11 +26,11 @@
       {% for row in rows %}
       <tr>
         <td class="nowrap">{{ row.received_at | shortdt }}</td>
-        <td class="words">{{ row.filename }}<br/><small>{{ row.content_type }}</small></td>
-        <td>{{ row.document_type | label_doc }}<br/><small>{{ '%.0f'|format((row.document_confidence or 0) * 100) }}%</small></td>
+        <td class="words">{% if row.held %}{{ row.filename }}{% else %}<a href="/inbox/{{ row.email_id }}/files/{{ row.n }}">{{ row.filename }}</a>{% endif %}<br/><small>{{ row.kind }}</small></td>
+        <td>{% if row.empty %}<span class="muted">Empty file</span>{% else %}{{ row.document_type | label_doc }}<br/><small>{{ '%.0f'|format((row.document_confidence or 0) * 100) }}%</small>{% endif %}</td>
         <td class="words">{{ row.sender_name }}<br/><small>{{ row.sender_email }}</small></td>
         <td class="words"><a href="/inbox/{{ row.email_id }}">{{ row.subject or '(no subject)' }}</a></td>
-        <td class="words">{% if row.held %}<span class="muted small">Not shown: from an email held as possible payment fraud.</span>{% else %}<pre class="clip">{{ (row.extracted_text or '') | opening(400) }}</pre>{% endif %}</td>
+        <td class="words">{% if row.held %}<span class="muted small">Not shown: from an email held as possible payment fraud.</span>{% elif row.said %}<span class="muted small">{{ row.said }}</span>{% else %}<pre class="clip">{{ (row.extracted_text or '') | opening(400) }}</pre>{% endif %}</td>
       </tr>
       {% else %}
       <tr><td colspan="6" class="muted">No attachments stored yet.</td></tr>

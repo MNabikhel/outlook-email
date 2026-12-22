@@ -18,6 +18,7 @@ from email.utils import formataddr, format_datetime
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import quote, urlencode, urlsplit
 
 from jinja2 import pass_context
@@ -42,7 +43,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from controller_inbox import (
     agent, answers, appearance, backups, bills, chats, company, cost_codes, documents, fraud, later, learn, links, local_llm, model_choice, model_fit, model_roles, ocr,
-    on_hold, outlook_sync, pay_word, payapp, open_email, payment_questions, same_bill, semantic, services, shortcut, sort_again, statements, table_finder, trouble, under_way, unread_files, updates, version, vision,
+    on_hold, outlook_sync, pay_word, payapp, open_email, payment_questions, same_bill, semantic, services, sheet_preview, shortcut, sort_again, statements, table_finder, trouble, under_way, unread_files, updates, version, vision,
 )
 from controller_inbox import calendar_events
 from controller_inbox import today as today_page
@@ -74,6 +75,7 @@ from controller_inbox.services import Invalid, Missing
 from controller_inbox.store import Store
 from controller_inbox.web_api import register_workspace, ui_import_map, written_at
 from controller_inbox.web_common import (
+    EMPTY,
     DOWNLOADABLE,
     MAIL_FILES,
     NOTICES,
@@ -655,11 +657,11 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         return RedirectResponse(back, status_code=303)
 
     @app.post("/inbox/{email_id}/later")
-    def put_away(email_id: str, until: str = Form(""), next: str = Form("/")):
-        """Put an email away until a day (later.py), or bring it back (no day)."""
+    def put_away(email_id: str, until: str = Form(""), next: str = Form("/"), undo: int = Form(0)):
+        """Put an email away until a day (later.py), or bring it back (no day). ``undo``: as it was before either."""
         try:
             with service_errors(back=lambda why: _with_notice(next, "/", why)):
-                notice = later.put_away(store, email_id, until.strip()[:10], board_date()).notice
+                notice = later.put_away(store, email_id, until.strip()[:10], board_date(), undo=bool(undo)).notice
         except Invalid as exc:
             notice = exc.notice
         return RedirectResponse(_with_notice(next, "/", notice), status_code=303)
@@ -779,6 +781,10 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         taught = f"{fraud.TAUGHT_HOLD}, so this email is held." if fraud.taught_hold(email) else ""
         return {**saved, "verdict": verdict, "held": fraud.attachments_locked(email), "held_reason": taught}
 
+    def drawn(att) -> bool:
+        """Whether its page shows the file as it looks, as in the workspace (static/ui/preview.js)."""
+        return sheet_preview.kind(att.filename) in ("sheet", "doc", "slides", "zip") and not why_unreadable(att)
+
     def file_cards(email) -> list[dict]:
         cards = []
         states = semantic.file_states(store, settings, email)
@@ -794,6 +800,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
                     "kind": agent.file_kind(att),
                     "sections": len(documents.split_parts(text)) if text.strip() else 0,
                     "chars": len(text),
+                    "drawn": drawn(att),
                     "downloadable": suffix in DOWNLOADABLE and agent.has_original(settings, email, att),
                     "blocked_type": suffix not in DOWNLOADABLE,
                     "why_blocked": why_blocked(att.filename),
@@ -820,9 +827,12 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         parts = documents.split_parts(text) if text.strip() else []
         query = q.strip()[:120]
         target, marked = documents.locate(parts, at) or (None, "")
+        kept = agent.has_original(settings, email, att)
         return render(
             request,
             "file.html",
+            # Finding in a file and an answer's source go by its text, so the page shows that instead then.
+            look=not locked and kept and email.source != "chat" and drawn(att),
             page="inbox",
             email=email,
             att=att,
@@ -837,8 +847,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             marked=marked,
             locked=locked,
             locked_copy=locked and not fraud.attachments_locked(email),
-            downloadable=Path(att.filename).suffix.lower() in DOWNLOADABLE and agent.has_original(settings, email, att),
-            viewable=Path(att.filename).suffix.lower() in agent.VIEWABLE and agent.has_original(settings, email, att),
+            downloadable=Path(att.filename).suffix.lower() in DOWNLOADABLE and kept,
+            viewable=Path(att.filename).suffix.lower() in agent.VIEWABLE and kept,
             search="" if email.source == "chat" else semantic.file_states(store, settings, email).get(att.id, "no_text"),
             readings=[] if locked else vision.side_by_side(store.page_readings(att.id, att.sha256)),
             vision_offer=vision.offer(store, settings, email, att) if vision.readable_file(att.filename) and not locked else None,
@@ -1487,6 +1497,12 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         pages = page_links(request, page, type_counts.get(type, 0) if type else sum(type_counts.values()), 200)
         rows = store.attachment_previews(document_type=type or None, limit=pages["page_size"], offset=pages["offset"])
         fraud.hide_held_copies(store, rows)
+        for row in rows:
+            att = SimpleNamespace(**{**row, "extracted_text": row["extracted_text"] or ""})
+            row["kind"] = agent.file_kind(att)
+            if not row["held"]:  # what its own page says in place of the text of a file that has none
+                row["said"] = "" if att.extracted_text.strip() and not why_unreadable(att) else no_text_said(att)
+                row["empty"] = why_unreadable(att) == EMPTY
         return render(
             request,
             "attachments.html",

@@ -967,3 +967,20 @@ def test_a_phones_rows_name_their_figures(desk, page):
     assert not page.locator("td.empty").filter(visible=True).count(), "a count of nothing isn't shown"
     page.set_viewport_size({"width": 1280, "height": 800})
     assert cell.evaluate("el => getComputedStyle(el, '::before').content") == "none"
+
+
+def test_a_workbook_is_drawn_as_it_looks_with_its_text_folded_away(desk, page):
+    email = desk.store.get_email("demo-payroll")
+    at = f"{desk.url}/inbox/{email.id}/files/1"
+    page.goto(at)
+    page.wait_for_selector(".file-look .xl-grid")
+    row = page.locator(".xl-grid tbody tr", has_text="A. Chen").inner_text().split()
+    assert "4,200.00" in row or "4,200" in row
+    assert not page.locator(".file-part").first.is_visible()
+    page.click(".file-text > summary")
+    assert page.locator(".file-part").first.is_visible()
+    # A file that can't be drawn has its text open.
+    page.route("**/sheet", lambda route: route.fulfill(status=422, json={"detail": "This file couldn't be shown."}))
+    page.goto(at)
+    page.wait_for_selector(".file-look:has-text(\"couldn't be shown\")")
+    assert page.locator(".file-part").first.is_visible()

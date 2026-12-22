@@ -1005,3 +1005,13 @@ pre.body { max-height: none; }
 .same-bill p { margin: 0 0 8px; }
 .same-bill-answers { display: flex; flex-wrap: wrap; gap: 8px; }
 .not-same { background: var(--warn-soft); color: var(--warn); font-weight: 600; padding: 1px 5px; border-radius: 4px; }
+
+/* A file as it looks (static/ui/preview.css), in these pages' colors. */
+.file-look { --border: var(--line); --border-strong: #c9bfa9; --radius: 8px; --surface: var(--card); --surface-2: var(--paper); --text: var(--ink); margin: 12px 0; }
+.file-look p { max-width: none; }
+.file-look .grid-wrap { overflow: auto; }
+.file-look .grid { border-collapse: collapse; }
+.file-look .grid :is(th, td) { padding: 5px 12px; border: 1px solid var(--line); text-align: left; }
+.file-look .grid .num { text-align: right; }
+.file-text > summary { margin: 12px 0; cursor: pointer; font-weight: 600; }
+@media print { .file-text:not([open]) { display: none; } }
