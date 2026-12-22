@@ -42,7 +42,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from controller_inbox import (
     agent, answers, appearance, backups, bills, chats, cost_codes, documents, fraud, later, learn, links, local_llm, model_choice, model_fit, model_roles, ocr,
-    outlook_sync, pay_word, payapp, payment_questions, semantic, services, shortcut, sort_again, statements, table_finder, trouble, updates, version, vision,
+    outlook_sync, pay_word, payapp, payment_questions, same_bill, semantic, services, shortcut, sort_again, statements, table_finder, trouble, under_way, updates, version, vision,
 )
 from controller_inbox import today as today_page
 from controller_inbox.assistant import MAX_QUESTION, answer_stream, draft_reply
@@ -77,6 +77,7 @@ from controller_inbox.web_common import (
     MAIL_FILES,
     NOTICES,
     attachment_or_404,
+    doing,
     host_name,
     json_body,
     nearest_step,
@@ -254,6 +255,22 @@ def allowed_hosts(bind_host: str, extra: str = "") -> set[str]:
     return hosts
 
 
+class BackupDownload(FileResponse):
+    """The backup's zip, under way (under_way.py) until it is sent, or the page that asked for it is gone."""
+
+    def __init__(self, path: Path, work: under_way.Work, **options) -> None:
+        super().__init__(path, **options)
+        self.work = work
+
+    async def __call__(self, scope, receive, send) -> None:
+        begun = self.work.begin("backup")
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            if begun:
+                self.work.end("backup")
+
+
 class ProcessJob:
     """The dashboard's 'Process new mail' run, in a background thread so the page stays usable. ``clock``: seconds, for
     how long the step being done has taken (time.monotonic)."""
@@ -402,6 +419,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
 
     job = ProcessJob()
     app.state.job = job
+    # What requests have under way (an answer, a file, a backup), which closing CloseDesk would cut off.
+    work = app.state.work = under_way.Work()
     # This start of CloseDesk (/health says it): a page waiting for CloseDesk to start again after Update now knows a
     # start that came back as the same version (the update didn't finish) from this one, however quick it was.
     app.state.run = secrets.token_hex(8)
@@ -463,11 +482,11 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             "profile": profile,
             "profiles": PROFILES,
             "finance": profile == "finance",
-            "coding_counts": store.coding_counts(),
+            "coding_counts": services.coding_counts(store, settings),
             "closedesk": updates.status(store, settings),
             "appearance": appearance.current(store),
             # Update waits for mail the person asked to be processed, not for what CloseDesk reads by itself.
-            "update_waits": updates.state_for_update(base_job) == "running",
+            "update_waits": updates.waits_for(app.state),
             # Called by the pages that show it, so one that doesn't (the chat's own window) leaves it for the next.
             "shortcut_note": app.state.shortcut_note.take,
             # The days an email can be put away until (later.py), and the day one that is put away comes back.
@@ -626,6 +645,17 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             notice = exc.notice
         return RedirectResponse(_with_notice(next, "/", notice), status_code=303)
 
+    @app.post("/inbox/{email_id}/copy")
+    def copy_or_not(email_id: str, answer: str = Form("")):
+        """Another email has its invoice number: the same bill, or a different one (same_bill.py)."""
+        back = f"/inbox/{email_id}"
+        try:
+            with service_errors(back=lambda why: _with_notice(back, "/", why)):
+                notice = same_bill.answer(store, settings, email_id, answer)
+        except Invalid as exc:
+            notice = exc.notice or "copy-none"
+        return RedirectResponse(_with_notice(back, "/", notice), status_code=303)
+
     @app.post("/inbox/{email_id}/needs-me")
     def needs_me(email_id: str, next: str = Query("/")):
         """Put an email CloseDesk filed on Today, until it is dealt with (today.py)."""
@@ -692,6 +722,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             done=store.is_done(email.id),
             lesson=learn.lesson_view(store, email),
             known=payment_questions.known(store, settings, email, board_date()),
+            copy=same_bill.view(store, settings, email, board_date()),
             coding=cost_codes.with_named(store, codebook, store.cost_coding(email.id), paying),
             codebook=codebook,
             pay_apps=payapp.view(store, settings, email),
@@ -937,6 +968,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             "_preview.html",
             email=email,
             known=payment_questions.known(store, settings, email, board_date()),
+            copy=same_bill.view(store, settings, email, board_date()),
             coding=store.cost_coding(email.id),
             codebook=cost_codes.load(settings),
             back=_local_path(next, "/"),
@@ -1019,11 +1051,12 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         if data.get("about") == "statement":
             with service_errors(invalid=409):
                 return JSONResponse(await run_in_threadpool(statements.ask, store, settings, email, board_date()))
-        return JSONResponse(await run_in_threadpool(draft_reply, settings, email, instructions=instructions, store=store, today=board_date()))
+        with doing(work, "reply"):
+            return JSONResponse(await run_in_threadpool(draft_reply, settings, email, instructions=instructions, store=store, today=board_date()))
 
     # The answers being written now. A page that opens one of their conversations (another tab, or the page loaded
     # again) shows that it is, and the answer once it is there.
-    writing = app.state.answers = answers.Answers(lambda chat_id, text, data: store.add_chat_turn(chat_id, "assistant", text, data))
+    writing = app.state.answers = answers.Answers(lambda chat_id, text, data: store.add_chat_turn(chat_id, "assistant", text, data), work)
 
     def start_answer(data: dict, question: str) -> answers.Answer:
         """Saves the question and gathers what its answer needs, then starts writing it."""
@@ -1178,22 +1211,23 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         problems = []
         together: set[str] = set()
         replaced: list[str] = []
-        for upload in files[: chats.MAX_FILES]:
-            data = await upload.read(chats.MAX_UPLOAD_BYTES + 1)
-            # A browser sends a quote or a line break in a file's name as %22, %0D or %0A.
-            name = re.sub("%(22|0D|0A)", lambda sent: chr(int(sent[1], 16)), upload.filename or "file")
-            try:
-                row = await run_in_threadpool(
-                    chats.add_file, store, settings, chat_id, name, upload.content_type or "", data, together=together
-                )
-                together.add(row["filename"])
-                if row["replaced"]:
-                    replaced.append(row["filename"])
-            except ValueError as exc:
-                problems.append(str(exc))
-            except Exception as exc:  # a damaged file is reported, the others still go in
-                why = trouble.said(exc, settings.data_dir)
-                problems.append(f"{name} wasn't added. {why}" if why else f"{name}: couldn't be read ({type(exc).__name__}).")
+        with doing(work, "file"):
+            for upload in files[: chats.MAX_FILES]:
+                data = await upload.read(chats.MAX_UPLOAD_BYTES + 1)
+                # A browser sends a quote or a line break in a file's name as %22, %0D or %0A.
+                name = re.sub("%(22|0D|0A)", lambda sent: chr(int(sent[1], 16)), upload.filename or "file")
+                try:
+                    row = await run_in_threadpool(
+                        chats.add_file, store, settings, chat_id, name, upload.content_type or "", data, together=together
+                    )
+                    together.add(row["filename"])
+                    if row["replaced"]:
+                        replaced.append(row["filename"])
+                except ValueError as exc:
+                    problems.append(str(exc))
+                except Exception as exc:  # a damaged file is reported, the others still go in
+                    why = trouble.said(exc, settings.data_dir)
+                    problems.append(f"{name} wasn't added. {why}" if why else f"{name}: couldn't be read ({type(exc).__name__}).")
         for upload in files[chats.MAX_FILES :]:
             problems.append(f"{upload.filename or 'file'} wasn't added: up to {chats.MAX_FILES} files can be added at once.")
         notes = [f"{name} replaced the file of that name you added before. To keep both, add it again under another name." for name in replaced]
@@ -1344,7 +1378,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
 
     @app.get("/process/status")
     def process_status():
-        return JSONResponse(job.snapshot())
+        # "closing": what closing CloseDesk now would cut off, as its window asks it ("" when nothing is under way).
+        return JSONResponse({**job.snapshot(), "closing": under_way.close_question(under_way.going(app.state, own=True))})
 
     @app.post("/process/stop")
     def process_stop():
@@ -1558,7 +1593,11 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     @app.post("/settings/table-finder")
     def save_table_finder(on: str = Form(...)):
         """Setup → Reading scans: the one yes that downloads the table finder, or its removal."""
-        notice = table_finder.turn_on(settings) if on == "1" else table_finder.turn_off(settings)
+        if on == "1":
+            with doing(work, "table-finder"):
+                notice = table_finder.turn_on(settings)
+        else:
+            notice = table_finder.turn_off(settings)
         return RedirectResponse(f"/settings?notice={notice}#table-finder", status_code=303)
 
     # What Setup's buttons do, shared by the classic forms and the workspace's Settings page. Each returns the
@@ -1603,7 +1642,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         if job.snapshot()["state"] == "running":
             return "sample-busy"
         try:
-            load_sample(store, settings)
+            with doing(work, "sample"):
+                load_sample(store, settings)
         except RunBusy:
             return "sample-busy"
         except RealMail:
@@ -1737,13 +1777,16 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         one is made here. It is removed once it was sent."""
         if not same_origin(dict(request.scope["headers"]), request.headers.get("host", "")):
             raise HTTPException(status_code=403, detail="Use the CloseDesk page for this.")
-        path = backups.made_zip(settings, file) if file else None
-        if path is None:
-            try:
-                path, _said = backups.make_zip(store, settings)
-            except RuntimeError as exc:  # said in Settings too: the browser shows only that the download failed
-                raise HTTPException(status_code=507, detail=str(exc)) from None
-        return FileResponse(path, media_type="application/zip", filename=path.name, background=BackgroundTask(path.unlink, missing_ok=True))
+        with doing(work, "backup"):
+            path = backups.made_zip(settings, file) if file else None
+            if path is None:
+                try:
+                    path, _said = backups.make_zip(store, settings)
+                except RuntimeError as exc:  # said in Settings too: the browser shows only that the download failed
+                    raise HTTPException(status_code=507, detail=str(exc)) from None
+        return BackupDownload(
+            path, work, media_type="application/zip", filename=path.name, background=BackgroundTask(path.unlink, missing_ok=True)
+        )
 
     @app.get("/health")
     def health():

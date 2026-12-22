@@ -312,7 +312,7 @@ CloseDesk makes `AP cost codes/AP cost codes.xlsx` next to the `inbox` folder (`
 * otherwise the code you last confirmed for that vendor. An address many vendors' invoices come from (QuickBooks, Bill.com, a scanner, a colleague passing them on) isn't a vendor: the name on the invoice, or the one it was sent under, has to be the same. When the invoice names a job that is a business unit of the workbook (or its PO starts with one), only that job's codes are suggested: the vendor's last one there, else the same account under it. Another job's code is only mentioned, as *last used on 23092*;
 * otherwise a description whose words are on the invoice. Its tax, freight and handling lines say nothing about what was bought: a code that matches only those is offered under *Also possible*, unless that line is most of the bill (a carrier's invoice).
 
-While the workbook can't be opened (Excel has it), the suggestions there are stay as they were, and a confirmed code is never replaced. The email page shows the code with **Confirm**, or **Revise** to pick other codes (several for a split invoice). A code-shaped number on the invoice that isn't in the workbook is pointed out. The **AP coding** page lists invoices waiting for review (one you marked done, or not a bill, is under All only), and *Search all mail* finds an invoice by its code or description.
+Until the workbook has a code, AP coding says to add them first, its invoices say **Waiting for your codes**, and nothing counts them as work to do. While the workbook can't be opened (Excel has it), the suggestions there are stay as they were, and a confirmed code is never replaced. The email page shows the code with **Confirm**, or **Revise** to pick other codes (several for a split invoice). A code-shaped number on the invoice that isn't in the workbook is pointed out. The **AP coding** page lists invoices waiting for review (one you marked done, or not a bill, is under All only), and *Search all mail* finds an invoice by its code or description.
 
 ## Sample mailbox
 
@@ -359,9 +359,9 @@ For any inbox:
 For invoices, banking, payroll, and close (the finance profile adds the month-end view; the fraud and invoice checks run in every profile):
 
 - **Payment-instruction / BEC trap.** “Our bank details have changed, please wire today” is treated as critical. The only task is *verify by phone*; any other task the model suggests is removed, and the summary says to phone and not to pay.
-- **Duplicate invoice detection** on invoice number (the classic double-entry from a resent PDF).
+- **Duplicate invoice detection** on invoice number (the classic double-entry from a resent PDF). The email says which other one has the number and what differs, with **Same bill: close this copy** and **Different bills**, which is remembered.
 - **Missing attachment** when the body says “please see attached” and nothing arrived.
-- **Month-end countdown** and extra weight on recs, payroll, and workpapers in the last week of the month.
+- **Month-end countdown** and extra weight on recs, payroll, and workpapers in the last week of the month. A bank statement or workpaper that comes in the first ten days of a month is due five working days later: it belongs to the month being closed.
 - **Cash application** vs **AP invoice** vs **outgoing wire**, so remittances and bills are not one pile.
 - **CSV export** of the action list for the spreadsheet workflow you already have.
 - **Local-first.** SQLite on disk. The sample mailbox needs no Azure tenant.
@@ -485,6 +485,7 @@ src/controller_inbox/
                     it, the task to check one that doesn't match, and the retainage held
   bills.py          Bills to pay: the invoices not marked done, by when they are due, added up a week at a time
   pay_word.py       What colleagues wrote about paying a bill, and the holds and OKs set by hand
+  same_bill.py      Two emails with one invoice number: which, what differs, and what you said of them
   payment_questions.py  "Where is our payment?": what is known about the invoices it names, and the reply that starts from it
   statements.py     A vendor's statement checked against the mail: which of its invoices are here, with the request for the rest
   statement_lines.py  The lines of a vendor's statement, read only when they add up to the total it prints
@@ -513,6 +514,7 @@ src/controller_inbox/
   agent.py          Ask CloseDesk's read-only tools, notepad, and context budget
   assistant.py      Ask CloseDesk chat and reply drafts (local model, or lookups without one)
   asked.py          The days and amounts a question names: "by Friday", "over $5,000", "in the next 7 days"
+  bills_asked.py    What is on hold, who said OK, the retainage and the pay apps that don't match, asked of Ask CloseDesk: as Bills to pay has it
   answers.py        An answer being written: it goes on when its page is left, and Stop ends it
   answer_check.py   Checks a finished answer's figures and citations against what was read
   chats.py          Ask CloseDesk conversations kept with their files, to reopen and to inform later answers
@@ -537,6 +539,8 @@ src/controller_inbox/
                     CloseDesk started as (what it says and compares, whatever CloseDesk-Update puts in its folder); and
                     whose it is (its folder's and user's fingerprints, in /health): only your own is shown instead of a
                     second started
+  under_way.py      What CloseDesk is doing that closing it would cut off (mail, an answer, a backup), in one sentence:
+                    closing the window asks with it, and Update now waits with it
   updates.py        Whether a newer CloseDesk is out (asked of GitHub as it opens and once a day), the question the
                     first page asks about it, and Settings' Update button
   app_window.py     The CloseDesk window (`launch.py --app`, pywebview): starts CloseDesk and shows it, stops it when

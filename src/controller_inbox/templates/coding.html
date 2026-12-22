@@ -4,12 +4,12 @@
 {% block body %}
 <section class="split coding-top">
   <article class="panel">
-    <h3>Your cost code workbook</h3>
+    <h3>{{ 'Add your cost codes to start' if coding_counts.waiting else 'Your cost code workbook' }}</h3>
     <p class="workbook-path"><code>{{ workbook }}</code></p>
     {% if codebook.codes %}
     <p><b>{{ codebook.codes | length }}</b> cost code{{ '' if codebook.codes | length == 1 else 's' }} loaded from {{ codebook.files | join(', ') }}.</p>
     {% else %}
-    <p class="note">No codes yet. Open the workbook, fill in <b>Description</b> and <b>Cost Code</b> (one per row, for example <code>Office supplies</code> and <code>1100.6110.100</code>), and save it.</p>
+    <p>One row each in the workbook, for example <b>Office supplies</b> and <code class="cost-code">1100.6110.100</code>. Save it, and CloseDesk suggests a code for every AP invoice.</p>
     {% endif %}
     {% for warning in codebook.warnings %}<p class="warn-box">{{ warning }}</p>{% endfor %}
     <div class="coding-buttons">
@@ -30,11 +30,11 @@
 
 <section class="toolbar coding-toolbar">
   <div class="chips">
-    <a class="{{ 'on' if status == 'review' else '' }}" href="/coding?status=review">Needs review ({{ coding_counts.review }})</a>
-    <a class="{{ 'on' if status == 'suggested' else '' }}" href="/coding?status=suggested">Suggested ({{ coding_counts.suggested }})</a>
-    <a class="{{ 'on' if status == 'unmatched' else '' }}" href="/coding?status=unmatched">No code found ({{ coding_counts.unmatched }})</a>
-    <a class="{{ 'on' if status == 'confirmed' else '' }}" href="/coding?status=confirmed">Confirmed ({{ coding_counts.confirmed }})</a>
-    <a class="{{ 'on' if status == 'all' else '' }}" href="/coding?status=all">All ({{ coding_counts.all }})</a>
+    <a class="{{ 'on' if status == 'review' else '' }}" href="/coding?status=review">Needs review{% if not coding_counts.waiting %} ({{ coding_counts.review }}){% endif %}</a>
+    <a class="{{ 'on' if status == 'suggested' else '' }}" href="/coding?status=suggested">Suggested{% if not coding_counts.waiting %} ({{ coding_counts.suggested }}){% endif %}</a>
+    <a class="{{ 'on' if status == 'unmatched' else '' }}" href="/coding?status=unmatched">No code found{% if not coding_counts.waiting %} ({{ coding_counts.unmatched }}){% endif %}</a>
+    <a class="{{ 'on' if status == 'confirmed' else '' }}" href="/coding?status=confirmed">Confirmed{% if not coding_counts.waiting %} ({{ coding_counts.confirmed }}){% endif %}</a>
+    <a class="{{ 'on' if status == 'all' else '' }}" href="/coding?status=all">All{% if not coding_counts.waiting %} ({{ coding_counts.all }}){% endif %}</a>
   </div>
   <form method="get" action="/coding" class="coding-filter" role="search">
     <input type="hidden" name="status" value="{{ status }}"/>
@@ -68,7 +68,7 @@
           <span class="muted">—</span>
           {% endfor %}
         </td>
-        <td><span class="coding-state {{ row.status }}">{{ {'confirmed': 'Confirmed', 'suggested': 'Suggested', 'unmatched': 'No code found'}[row.status] }}</span></td>
+        <td>{% set state = 'waiting' if coding_counts.waiting and row.status == 'unmatched' else row.status %}<span class="coding-state {{ state }}">{{ {'waiting': 'Waiting for your codes', 'confirmed': 'Confirmed', 'suggested': 'Suggested', 'unmatched': 'No code found'}[state] }}</span></td>
       </tr>
       {% else %}
       <tr><td colspan="6" class="muted">{% if coding_q %}No AP invoice matches “{{ coding_q }}”.{% elif status == 'review' %}Nothing waiting: every AP invoice is confirmed.{% else %}No AP invoices here yet.{% endif %}</td></tr>

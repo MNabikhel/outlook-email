@@ -191,6 +191,34 @@ def test_correcting_the_category_and_the_fraud_verdict_use_the_same_learning(cli
     assert demo.fraud_log(limit=5)[0]["note"].endswith("Called the CFO; not from us.")
 
 
+def test_ap_coding_before_there_are_codes_says_what_to_do(client, demo, settings):
+    """It said "3 invoices to review." with every row "No code found", and counted 3 in the side bar, while the workbook
+    had no codes at all: nothing to review, and nothing said to fill the workbook in first."""
+    from controller_inbox import cost_codes
+
+    assert api(client, "/api/state")["coding"]["waiting"] is True
+    found = api(client, "/api/coding", status="review")
+    assert found["counts"]["waiting"] is True and {row["status"] for row in found["items"]} == {"waiting"}
+    assert api(client, f"/api/mail/{found['items'][0]['id']}")["coding"]["waiting"] is True
+    page = client.get("/coding").text
+    assert "Add your cost codes to start" in page and "Waiting for your codes" in page and "No code found" not in page.split("coding-table")[1]
+    assert "Needs review</a>" in page and "AP coding <i>" not in page
+    # The first code: they are counted again.
+    path = cost_codes.ensure_workbook(settings)
+    book = Workbook()
+    book.active.append(["Description", "Cost Code"])
+    book.active.append(["Zeppelin hangar", "1100.6110.100"])
+    book.save(path)
+    reply = post(client, "/api/coding/check", {}).json()
+    assert reply["ok"] and reply["counts"]["waiting"] is False and reply["counts"]["review"]
+    assert {row["status"] for row in api(client, "/api/coding", status="review")["items"]} == {"unmatched"}
+    page = client.get("/coding").text
+    assert "Add your cost codes to start" not in page and "AP coding <i>" in page
+    # A workbook that can't be read isn't an empty one.
+    path.write_bytes(b"not a workbook")
+    assert api(client, "/api/state")["coding"]["waiting"] is False and "couldn&#39;t be read" in client.get("/coding").text
+
+
 def test_coding_confirm_and_revise(client, demo, settings):
     from controller_inbox import cost_codes
 

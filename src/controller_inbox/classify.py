@@ -229,7 +229,7 @@ def own_words(body: str, *, keep_disclaimers: bool = False) -> str:
     return "\n\n".join(kept).strip()
 
 
-_CREDIT_WORDS = re.compile(r"\bcredit\s+(?:memo(?:randum)?|note)s?\b|(?:^|\n)\s*C[MN][-_ ]?\d{2,10}\b", re.IGNORECASE)
+_CREDIT_WORDS = re.compile(r"\bcredit\s+(?:memo(?:randum)?|note|invoice)s?\b|(?:^|\n)\s*C[MN][-_ ]?\d{2,10}\b", re.IGNORECASE)
 
 
 def reads_as_credit(text: str) -> bool:
@@ -633,9 +633,10 @@ REPLY_RE = re.compile(
 
 APPROVAL_RE = re.compile(
     r"(\bplease\s+sign\b(?!\s*(?:in|up|out|into|on\s+to|onto)\b)|"
+    r"^\W*(?:is\s+it\s+)?ok(?:ay)?\s+(?:with\s+you\s+)?(?:if\s+(?:i|we)|to)\s+\w+(?:(?!\bor\b)[^.!?\n]){0,80}\?|\bneeds?\s+(?:an?\s+|your\s+)?(?:second|2nd|final|other)\s+approv(?:al|er)\b|"
     r"\bsign[- ]?off\s+on\b|\byour\s+sign[- ]?off\b|\bneed\s+(?:your\s+)?sign[- ]?off\b|"
     r"\b(?:sign|approve)\s+(?:the|this|attached)\s+(?:po|invoice|contract|agreement|request|document|form|quote)\b)",
-    re.IGNORECASE,
+    re.IGNORECASE | re.MULTILINE,
 )
 
 MEETING_SUBJECT_RE = re.compile(
@@ -848,7 +849,7 @@ RULES: tuple[Rule, ...] = (
     Rule(
         DocumentType.CREDIT_MEMO,
         76,
-        keywords=("credit memo", "credit note", "cm #", "amount credited"),
+        keywords=("credit memo", "credit note", "credit invoice", "cm #", "amount credited"),
         filename_keywords=("credit-memo", "credit_memo", "cm-"),
         reason="Credit memo language",
     ),
@@ -862,7 +863,7 @@ RULES: tuple[Rule, ...] = (
     Rule(
         DocumentType.PACKING_SLIP,
         62,
-        keywords=("packing slip", "packing list", "shipped qty", "delivery note"),
+        keywords=("packing slip", "packing list", "shipped qty", "delivery note", "delivery ticket", "load ticket"),
         filename_keywords=("packing", "delivery-note", "bol"),
         reason="Packing / receiving document",
     ),
@@ -899,7 +900,7 @@ RULES: tuple[Rule, ...] = (
     Rule(
         DocumentType.PAYROLL,
         84,
-        keywords=("payroll register", "pay date", "gross pay", "net pay", "employer taxes", "direct deposit register"),
+        keywords=("payroll register", "income withholding", "withhold income", "wage garnishment", "pay date", "gross pay", "net pay", "employer taxes", "direct deposit register"),
         filename_keywords=("payroll", "pay-register", "pay_register", "pay register"),
         loose_names=("register",),
         loose_needs=re.compile(r"\b(?:payroll|gross\s+pay|net\s+pay|pay\s+(?:date|period)|employer\s+tax\w*|wages)\b", re.IGNORECASE),
@@ -1370,6 +1371,8 @@ def _settle_mail(scores: dict, subject: str, own: str, attachments: list[Classif
         for kind in FOR_INFORMATION | {DocumentType.WORKPAPER, DocumentType.BANK_RECONCILIATION, DocumentType.CONTRACT, DocumentType.INSURANCE}:
             if kind in scores and "sender" not in scores[kind][1]:
                 scores.pop(kind)  # what it writes about, not what it is
+    if mail_words.invoice_to_come(own):
+        scores.pop(DocumentType.AP_INVOICE, None)
     if not colleague and mail_words.pitches(own) and not mail_words.requests(own):
         scores.pop(DocumentType.REPLY_NEEDED, None)  # "Do you have 15 minutes for a quick demo?"
     asks = DocumentType.REPLY_NEEDED in scores or bool(mail_words.requests(own))
@@ -1513,7 +1516,7 @@ def classify_document(
         if payapp.is_ours(app, own_domains):
             return Classification(DocumentType.AR_INVOICE, 0.9, ["your own pay application"])
         return Classification(DocumentType.AP_INVOICE, 0.9, ["a pay application"])
-    if DocumentType.AP_INVOICE in scores and only_mentions_an_invoice(subject, body, own_file=True):
+    if DocumentType.AP_INVOICE in scores and (only_mentions_an_invoice(subject, body, own_file=True) or mail_words.invoice_to_come(body)):
         # A logo on an out-of-office reply, a newsletter's PDF: "invoice" is only in the email's words.
         if DocumentType.AP_INVOICE not in score_rules(subject="", body="", filename=filename, extracted_text=extracted_text, payment_rule=False):
             scores.pop(DocumentType.AP_INVOICE)

@@ -4,11 +4,13 @@ email's attachment."""
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from fastapi import HTTPException, Request
 
-from controller_inbox import agent, chats, fraud
+from controller_inbox import agent, chats, fraud, under_way
 from controller_inbox.extract import extraction_failed
 
 NOTICES = {
@@ -106,6 +108,11 @@ NOTICES = {
     "statement-have": "Saved. The next statement from this vendor remembers it.",
     "statement-have-not": "Put back: it isn't counted as one you have any more.",
     "statement-refused": "Nothing was saved: that invoice isn't on this statement.",
+    "copy-closed": "Closed as another copy. The bill itself stays as it was.",
+    "copy-different": "Saved as a different bill. It is no longer flagged because of the other one, and both count in Bills to pay.",
+    "copy-held": "This email is held as possible payment fraud: verify by phone first.",
+    "copy-none": "No other email has this invoice number any more, so nothing was changed.",
+    "copy-several": "This email brings other bills too, so it wasn't closed. Mark this one done in Bills to pay.",
     "coding-none": "Nothing was saved: no cost code was ticked. Tick one on the invoice, then press Save and confirm.",
     "coding-unlisted": "Nothing was saved: that code isn't in the cost code workbook any more. Choose another one on the invoice.",
     "coding-nothing": "Nothing was confirmed: that invoice has no cost code yet. Choose one on it first.",
@@ -177,6 +184,18 @@ async def json_body(request: Request) -> dict:
     except (ValueError, UnicodeDecodeError):
         return {}
     return data if isinstance(data, dict) else {}
+
+
+@contextmanager
+def doing(work: under_way.Work, kind: str) -> Iterator[None]:
+    """While a request does something that takes a while (``under_way.WORK``'s ``kind``), so that closing CloseDesk asks
+    first and Update now waits for it. Refused once CloseDesk stops to update."""
+    if not work.begin(kind):
+        raise HTTPException(status_code=409, detail=under_way.STOPPING)
+    try:
+        yield
+    finally:
+        work.end(kind)
 
 
 def nearest_step(tokens: int) -> int:
