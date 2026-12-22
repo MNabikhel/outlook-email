@@ -1213,3 +1213,107 @@ def test_the_batch_files_are_ascii_and_never_let_windows_download_a_python_unask
     text = (ROOT / "CloseDesk.bat").read_text(encoding="ascii")
     # Python's install manager installs one when "python" or "py" is run and it has none.
     assert text.index('set "PYTHON_MANAGER_AUTOMATIC_INSTALL=false"') < text.index("call :try")
+
+
+@pytest.mark.parametrize("started", [-31 * 60, 5 * 60], ids=["asleep over half an hour", "the clock set back"])
+def test_an_update_still_running_after_the_laptop_slept_is_left_alone(launch, monkeypatch, started):
+    """The laptop slept in the middle of an update (or its clock was put right): a second double-click took the update
+    for a stale one, removed what it had downloaded and put its files back under it. It still holds the set-up's lock."""
+    holder = subprocess.Popen(
+        [sys.executable, "-c",
+         "import sys, time; sys.path.insert(0, sys.argv[1]); import launch; "
+         "handle = open(sys.argv[2], 'a+b'); launch._lock(handle); print('held', flush=True); time.sleep(60)",
+         str(ROOT / "scripts"), str(launch.ROOT / launch.SETUP_LOCK)],
+        stdout=subprocess.PIPE, text=True,
+    )
+    try:
+        assert holder.stdout.readline().strip() == "held"
+        # Running since before it said so (asked of the system, this stand-in started only now).
+        monkeypatch.setattr(launch, "_alive", lambda pid, started=0.0, **_: pid == holder.pid and holder.poll() is None)
+        download = launch.ROOT / ".update-abc"
+        download.mkdir()
+        mark = launch.ROOT / launch.UPDATING_MARK
+        mark.write_text(json.dumps({"pid": holder.pid, "started": time.time() + started, "folder": download.name}),
+                        encoding="utf-8")
+        assert launch.update_under_way()
+        assert download.is_dir() and mark.is_file()
+    finally:
+        holder.kill()
+        holder.wait()
+    # Ended (its window closed): no lock and no program, and what it left goes.
+    assert not launch.update_under_way()
+    assert not download.exists() and not mark.exists()
+
+
+def _damaged(path: Path) -> Path:
+    """The same ZIP with what one file's compressed bytes are spoiled: its list of files still reads."""
+    with zipfile.ZipFile(path, "a", compression=zipfile.ZIP_DEFLATED) as bundle:
+        bundle.writestr("outlook-email-main/big.txt", "a line of text\n" * 2000)
+    with zipfile.ZipFile(path) as bundle:
+        info = bundle.getinfo("outlook-email-main/big.txt")
+    data = bytearray(path.read_bytes())
+    start = info.header_offset + 30 + len(info.filename)
+    data[start:start + 8] = b"\xff" * 8
+    path.write_bytes(bytes(data))
+    return path
+
+
+def test_a_damaged_download_is_said_not_to_be_an_update_rather_than_a_traceback(launch, monkeypatch, tmp_path, capsys):
+    _installed(launch)
+    before = _files(launch)
+    monkeypatch.setenv("CLOSEDESK_UPDATE_URL", _damaged(_download(tmp_path)).as_uri())
+    assert launch.update() == 1
+    assert "isn't a CloseDesk update" in capsys.readouterr().out
+    assert {name: text for name, text in _files(launch).items() if not name.startswith(".closedesk")} == before
+
+
+@pytest.mark.parametrize("refused", [PermissionError(errno.EACCES, "Access is denied"),
+                                     FileNotFoundError(errno.ENOENT, "No such file or directory")],
+                         ids=["held by an antivirus", "a path too long for Windows"])
+def test_a_good_download_that_cant_be_unpacked_isnt_called_a_bad_download(launch, monkeypatch, tmp_path, capsys, refused):
+    _installed(launch)
+    before = _files(launch)
+    monkeypatch.setenv("CLOSEDESK_UPDATE_URL", _download(tmp_path).as_uri())
+
+    def cant(*_args, **_options):
+        raise refused
+
+    monkeypatch.setattr(launch.zipfile.ZipFile, "extractall", cant)
+    assert launch.update() == 1
+    out = capsys.readouterr().out
+    assert "couldn't be unpacked" in out and "Nothing was changed" in out and "isn't a CloseDesk update" not in out, out
+    assert {name: text for name, text in _files(launch).items() if not name.startswith(".closedesk")} == before
+
+
+@pytest.mark.parametrize("name", ["CloseDesk.bat", "CloseDesk-Update.bat"])
+def test_a_windows_launcher_calls_itself_so_a_percent_sign_in_the_folder_is_kept(name):
+    """``call`` reads its line a second time: written out there, a folder such as "100% done" or "a^b" lost its sign,
+    and the update (and the start after Update now) said "The system cannot find the path specified"."""
+    text = (ROOT / name).read_text(encoding="ascii")
+    code = [line.strip() for line in text.splitlines() if line.strip() and not line.strip().lower().startswith("rem")]
+    calls = [line for line in code if line.lower().startswith("call ") and ".bat" in line.lower() or
+             line.lower().startswith("call ") and "%~" in line and not line.startswith("call :")]
+    assert not calls, "name it through a variable: call \"%%CLOSEDESK_BAT%%\""
+    assert any(line.startswith('call "%%CLOSEDESK_BAT%%"') for line in code)
+    assert any(line.startswith('set "CLOSEDESK_BAT=%~') for line in code)
+
+
+@pytest.mark.parametrize("app", [False, True], ids=["launcher", "app"])
+def test_a_set_up_folder_moved_where_nothing_can_be_written_says_so(launch, monkeypatch, capsys, app):
+    """Moved to a read-only share (or a folder of another person's) after it was set up, the install that the move asks
+    for failed: it blamed the internet, and with a package missing went on to remove the environment."""
+    told: list = []
+    monkeypatch.setattr(launch, "runs_this_folder", lambda: False)
+    monkeypatch.setattr(launch, "cant_write", lambda: True)
+    monkeypatch.setattr(launch, "install", lambda *what, **k: False)
+    monkeypatch.setattr(launch, "in_venv", lambda: True)
+    monkeypatch.setattr(launch, "tell", lambda text, **k: told.append(text))
+    monkeypatch.setattr(launch, "notice", lambda text, **k: None)
+    monkeypatch.setattr(launch, "APP_LOGS", False)
+    monkeypatch.delenv("CLOSEDESK_APP", raising=False)
+    (launch.ROOT / "pyproject.toml").write_text(
+        '[project]\nname = "controller-inbox"\ndependencies = ["surely-not-installed>=1"]\n', encoding="utf-8")
+    assert launch.main(["--app"] if app else []) == 1
+    said = " ".join(told) if app else capsys.readouterr().out
+    assert "can't write in its folder" in said and "internet" not in said, said
+    os.environ.pop("CLOSEDESK_APP", None)

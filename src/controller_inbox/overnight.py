@@ -257,6 +257,7 @@ def run_overnight(
     with run_lock(settings) as locked, store.kept_open():
         if not locked:
             raise RunBusy()
+        had_sample = store.only_sample()
         checked_again(store, settings, now, on_progress)
         result = _run_overnight(
             store, settings, now=now, limit=limit, sync_graph=sync_graph, sync_outlook=sync_outlook, reader=reader,
@@ -264,6 +265,7 @@ def run_overnight(
             before_reading=before_reading,
         )
         backups.daily(store, settings)  # after the day's first run: with what it read
+        result["sample_note"] = _sample_note(store, had_sample)
         return result
 
 
@@ -281,6 +283,7 @@ def outlook_run(
             raise RunBusy()
         from controller_inbox import outlook_sync
 
+        had_sample = store.only_sample()
         checked_again(store, settings, now, on_progress)
         with long_scans.stopped_by(should_stop):
             report = _sync_outlook(store, settings, True, now, on_progress, start=not auto)
@@ -288,7 +291,8 @@ def outlook_run(
         # CloseDesk left open overnight makes the day's copy here. Before the model reads: that can take long.
         backups.daily(store, settings)
         unsaid = _not_said_yet(store, report)
-        result = {"kind": "outlook", "outlook": report, "message": _outlook_message(report)}
+        gone = _sample_note(store, had_sample)
+        result = {"kind": "outlook", "outlook": report, "message": " ".join(filter(None, (_outlook_message(report), gone)))}
         note = report.get("note") or ""
         said_before = store.get_state(OUTLOOK_NOTE_KEY) or ""
         store.set_state(OUTLOOK_NOTE_KEY, note)
@@ -393,6 +397,14 @@ def _rest_of_scans(store: Store, settings: Settings, on_progress: Progress | Non
         log.warning("Reading the rest of the scans stopped; the next run carries on", exc_info=True)
         backups.note_damage(settings, exc)
         return 0
+
+
+SAMPLE_REMOVED = "The sample mailbox was removed, so only your own mail is here now."
+
+
+def _sample_note(store: Store, had_sample: bool) -> str:
+    """Said by the run that took the sample mailbox away for your own mail, which otherwise just vanishes."""
+    return SAMPLE_REMOVED if had_sample and not store.only_sample() and store.real_mail_count() else ""
 
 
 def _outlook_message(report: dict) -> str:

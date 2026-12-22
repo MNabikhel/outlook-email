@@ -62,6 +62,14 @@ class _Mail:
 
     store: Store
     settings: Settings
+    # Emails already read, kept for the next statement: for a run that only looks. None: read each time.
+    kept: dict[str, EmailRecord] | None = None
+
+    def emails(self, ids: list[str]) -> dict[str, EmailRecord]:
+        if self.kept is None:
+            return self.store.get_emails(ids)
+        self.kept.update(self.store.get_emails([one for one in ids if one not in self.kept]))
+        return {one: self.kept[one] for one in ids if one in self.kept}
 
     @cached_property
     def near(self) -> fraud.HeldNear:
@@ -274,7 +282,7 @@ class _Finder:
         for at in range(0, len(ids), 200):
             chunk = ids[at : at + 200]
             done, marks = store.done_times(chunk), store.bill_marks(chunk)
-            emails = store.get_emails(chunk)
+            emails = self.mail.emails(chunk)
             for email_id in chunk:
                 if email_id in emails:
                     self._in(emails[email_id], done.get(email_id, ""), marks.get(email_id, {}))
