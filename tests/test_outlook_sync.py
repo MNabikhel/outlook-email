@@ -1090,7 +1090,7 @@ def test_the_self_check_says_when_outlook_was_synced_in_the_apps_time_zone(store
     store.set_state(outlook_sync.CALENDAR_LAST_KEY, "2026-10-20T14:30:00+00:00")
     store.set_state("timezone", "Europe/Berlin")  # chosen in Setup, over the settings file's New York
     said = doctor._outlook_sync(settings).text
-    assert "17:00" in said and "16:30" in said and "UTC" not in said, said
+    assert "Oct 20, 5pm" in said and "Oct 20, 4:30pm" in said and "UTC" not in said, said
 
 
 def test_the_self_check_says_when_outlook_syncs_have_stopped_working(store, settings):

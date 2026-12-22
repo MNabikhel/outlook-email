@@ -107,6 +107,16 @@ CREATE TABLE IF NOT EXISTS bill_marks (
     PRIMARY KEY (email_id, bill)
 );
 
+-- What the user said of two emails with one invoice number (same_bill.py): 'same', this one is another copy and was
+-- closed as one, or 'different', two bills.
+CREATE TABLE IF NOT EXISTS copy_answers (
+    email_id TEXT NOT NULL,
+    other_id TEXT NOT NULL,
+    answer TEXT NOT NULL,
+    at TEXT NOT NULL,
+    PRIMARY KEY (email_id, other_id)
+);
+
 -- What the user set about paying a bill (pay_word.py), each kept: 'hold', 'ok' (who gave it, and when), 'lifted', or
 -- 'not' for a colleague's hold about none of the bills. ``bill`` is as in ``bill_marks``; ``note_id`` the colleague's
 -- email a hold was taken from, with who wrote it.
@@ -507,6 +517,8 @@ EMAIL_ROWS = (
     ("cost_codings", "email_id"),
     ("bill_marks", "email_id"),
     ("pay_marks", "email_id"),
+    ("copy_answers", "email_id"),
+    ("copy_answers", "other_id"),
     ("outlook_items", "email_id"),
     ("corrections", "email_id"),
     ("fraud_log", "email_id"),
@@ -516,6 +528,7 @@ EMAIL_ROWS = (
 # files' pages: page_fixes), the fraud log, and the meetings its invitation named (Outlook deletes a meeting request
 # once it is answered; the meeting is still on). A cost code they confirmed for it is kept too (``delete_emails``).
 HISTORY_TABLES = frozenset({"corrections", "page_fixes", "fraud_log", "meetings", "requests_gone"})
+_CLOSED_COPY = "COALESCE(done_at, '') != '' AND id IN (SELECT email_id FROM copy_answers WHERE answer = 'same')"
 # The calendar's meetings for a window (meetings_between): those starting from ``LONGEST_MEETING`` before it, read by
 # their start; and the few begun before that which end in the window, read by their end.
 LONGEST_MEETING = timedelta(days=31)
@@ -1858,10 +1871,29 @@ class Store:
                 "SELECT substr(received_at, 1, 10) AS day, MIN(received_at) FROM emails WHERE COALESCE(received_at, '') != '' GROUP BY day ORDER BY day DESC"
             )]
 
-    def done_times(self, email_ids: list[str]) -> dict[str, str]:
-        """When each of these emails was marked done, by id; none for one that isn't."""
+    def answer_copy(self, email_id: str, others: list[str], answer: str) -> None:
+        """Remember whether this email's invoice is the ``others``' ("same") or a bill of its own ("different")."""
+        at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        with self.transaction() as conn:
+            for other in others:
+                conn.execute("INSERT OR REPLACE INTO copy_answers (email_id, other_id, answer, at) VALUES (?, ?, ?, ?)", (email_id, other, answer, at))
+
+    def closed_copies(self) -> set[str]:
+        """The emails marked done as another copy of a bill: that says nothing about whether the bill is done."""
         with self.connect() as conn:
-            rows = _in_chunks(conn, "SELECT id, done_at FROM emails WHERE COALESCE(done_at, '') != '' AND id IN ({})", email_ids)
+            return {row[0] for row in conn.execute(f"SELECT id FROM emails WHERE {_CLOSED_COPY}")}
+
+    def different_bills(self, email_id: str) -> set[str]:
+        """The emails with this one's invoice number that the user said bring another bill, whichever was asked about."""
+        with self.connect() as conn:
+            return {row[0] for row in conn.execute(
+                "SELECT other_id FROM copy_answers WHERE email_id = ? AND answer = 'different'"
+                " UNION SELECT email_id FROM copy_answers WHERE other_id = ? AND answer = 'different'", (email_id, email_id))}
+
+    def done_times(self, email_ids: list[str]) -> dict[str, str]:
+        """When each of these emails was marked done, by id; none for one that isn't, or was closed as another copy."""
+        with self.connect() as conn:
+            rows = _in_chunks(conn, f"SELECT id, done_at FROM emails WHERE COALESCE(done_at, '') != '' AND NOT ({_CLOSED_COPY}) AND id IN ({{}})", email_ids)
         return {row["id"]: row["done_at"] for row in rows}
 
     def statement_haves(self, vendor: str) -> dict[str, str]:
@@ -1910,7 +1942,7 @@ class Store:
         """The invoices of the bills marked done, as ``find_duplicate_invoices`` finds them, in one go: (number, its
         sender's address, the file's SHA-256, the email's id). Not of mail that only names one (a colleague's question),
         nor of mail held as possible payment fraud: marking those done says nothing about the bill."""
-        done = _INVOICES_HELD.format(emails=f"WHERE COALESCE(done_at, '') != '' AND {_BRINGS_INVOICE} AND NOT {_HELD_SQL}")
+        done = _INVOICES_HELD.format(emails=f"WHERE COALESCE(done_at, '') != '' AND {_BRINGS_INVOICE} AND NOT {_HELD_SQL} AND NOT ({_CLOSED_COPY})")
         with self.connect() as conn:
             rows = conn.execute(f"SELECT number, sender_email, sha256, email_id FROM ({done}) WHERE COALESCE(number, '') != ''").fetchall()
         return [(row["number"], row["sender_email"] or "", row["sha256"] or "", row["email_id"]) for row in rows]

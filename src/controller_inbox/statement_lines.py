@@ -10,7 +10,7 @@ Works on the stored text line by line, with no model and nothing guessed: two re
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from decimal import ROUND_HALF_UP, Decimal
 
 from controller_inbox import memo, tables
@@ -33,18 +33,20 @@ _DATE = re.compile(
 # A figure with its cents, as a statement prints one: "1,204.80", "$2,310.00", "(300.00)", "812.00-", "1.250,00 €".
 _MONEY = re.compile(
     r"(?<![\w.,/#-])-?[€$£]?\s?\d{1,3}(?:\.\d{3})+,\d\d(?!\d)"
-    r"|(?<![\w.,/#-])[(]?-?[$€£]?\s?-?(?:\d{1,3}(?:,\d{3})+|\d+)\.\d\d(?![\d.,]\d)[)]?-?"
+    r"|(?<![\w.,/#-])[(]?-?[$€£]?\s?-?(?:\d{1,3}(?:,\d{3})+|\d+)\.\d\d(?!\d|[.,]\d)[)]?-?"
     r"|(?<![\w.,/#-])[(]?-?[$€£]?\.\d\d(?![\d.,])[)]?"
     r"|(?<![\w.,/#-])-?[€$£]?\s?\d{1,3}(?:\.\d{3})*,\d\d(?!\d)"
     r"|(?<![\w.,/#-])[(]?-?[$€£]\s?\d{1,3}(?:,?\d{3})*(?![\d,]|\.\d)[)]?"
 )
-_CODE = r"[A-Z]{0,5}[-\s]{0,2}\d[\w/-]{0,40}"
+# "1041.1" and "1041.2" are two invoices. With two digits after the point it can't be told from an amount: no number.
+_PART = r"(?:\.(?:\d|\d{3})(?![\w.,]))?+(?![.,]\d)"
+_CODE = rf"[A-Z]{{0,5}}[-\s]{{0,2}}\d[\w/-]{{0,40}}+{_PART}"
 _SAID = re.compile(rf"\binv(?:oice)?\b\.?\s?(?:no\.?|number|num|#)?\s?[:#]?\s?({_CODE})", re.I)
-_BARE = re.compile(r"(?<![\w-])([A-Z]{1,5}-?\s?\d[\w-]*|\d{4}-\d{3,}|\d{4,}[\w-]*)", re.I)
+_BARE = re.compile(rf"(?<![\w.-])((?:[A-Z]{{1,5}}-?\s?\d[\w-]*+|\d{{4}}-\d{{3,}}+|\d{{4,}}+[\w-]*+){_PART})", re.I)
 _PO = re.compile(r"\b(?:p\.?o\.?|purchase order|job|acct|account|check|ck|chk|card)\b\.?\s?(?:no\.?|number|#)?\s?[\w-]{0,30}\d[\w-]{0,30}", re.I)
 # The headings a number stands under, best first. One in words ("Description: Contract 71120") counts only with letters.
 _NUMBER_HEADS = (
-    re.compile(r"\b(?:inv|invoices?|bill)\b", re.I), re.compile(r"\b(?:doc|document)\b|^(?:number|no\.?|#)$", re.I),
+    re.compile(r"\b(?:inv|invoices?|bill)\b", re.I), re.compile(r"\b(?:doc|document)\b|^(?:number|num|no\.?|#)$", re.I),
     re.compile(r"\b(?:ref|reference|trans|transaction|ticket|activity|description)\b", re.I),
 )
 _TOTAL_ROW = re.compile(r"\b(?:sub-?)?totals?\b(?!\s+(?:wine|quality))|\b(?:balance|amount)\s+due\b|\bpay\s+this\b", re.I)
@@ -53,6 +55,14 @@ _FORWARD = re.compile(r"\b(?:balance\s+(?:brought\s+)?forward|(?:previous|prior|
 _PAYMENT = re.compile(r"\b(?:pmts?|payments?|py|paid|receipt|unapplied|ach|check|chk|ck)\b", re.I)
 _CREDIT = re.compile(r"\b(?:credits?(?:\s+memo)?|cm|cr|returns?|refund)\b", re.I)
 _CHARGE = re.compile(r"\b(?:finance|service|late|interest)\s+(?:charges?|fees?)\b|\binterest\b", re.I)
+# Where a row's words are of something else: "Due on receipt" is its terms, "1200 CR 214" where the job is.
+_ELSEWHERE = re.compile(r"\b(?:terms?|job|project|site|location|address|ship(?:ped)?|customer|store|branch|p\.?\s?o)\b", re.I)
+_TYPE_HEAD = re.compile(r"\btype$", re.I)
+_AN_INVOICE = re.compile(r"(?:inv|invoice|bill)s?\.?", re.I)
+_REFERENCE = re.compile(r"\b(?:ref|reference|trans|transaction|ticket)\b", re.I)
+_SERVICE_CHARGE = re.compile(r"\bservice\s+(?:charges?|fees?)\b", re.I)
+# The headings of a day that isn't the invoice's own.
+_OTHER_DAY = re.compile(r"\b(?:due|terms?|paid|pay|payment|ship\w*|service|disc\w*|age)\b", re.I)
 _DUE_WORDS = re.compile(r"\b(?:(?:total|balance|amount)\s+(?:now\s+)?(?:due|outstanding|open|owed|owing|balance|amount\s+due)|please\s+pay|pay\s+this|total\s+(?:open|outstanding|balance)|outstanding|account\s+shows|total)\b", re.I)
 _OPEN_HEAD = re.compile(r"\b(?:open|balance|remaining|outstanding|unpaid|due|owing)\b", re.I)
 _AMOUNT_HEAD = re.compile(r"\b(?:amounts?|amt|total|original|orig|gross|billed|charges?|debits?|net)\b", re.I)
@@ -180,13 +190,53 @@ def _code_in(text: str) -> str:
     return match.group(1).strip() if match else ""
 
 
+def _type_of(cells: list[tuple[str, str]]) -> str:
+    """What a row says it is under "Type"."""
+    return next((value.strip() for label, value in cells if _TYPE_HEAD.search(label)), "")
+
+
+def _said_kind(cells: list[tuple[str, str]], number: str, bare: str) -> str:
+    """The words that can say whether a row is a payment, a credit or a charge: its type, or else all of them but what
+    stands under a heading of something else."""
+    typed = _type_of(cells)
+    if typed and any(words.search(typed) for words in (_AN_INVOICE, _PAYMENT, _CREDIT, _CHARGE)):
+        return typed
+    if not number:
+        return bare
+    return _MONEY.sub(" ", _DATE.sub(" ", " ".join(value for label, value in cells if not _ELSEWHERE.search(label))))
+
+
+def _own_day(days: list[tuple[str, list[tuple]]]) -> tuple | None:
+    """The invoice's own date, of the dates on its row with their headings: not its due date, whichever is first."""
+    own = sorted((one for one in days if not _OTHER_DAY.search(one[0])), key=lambda one: not re.search(r"(?i)\binv", one[0]))
+    # Two in one cell, or on a line with no headings: an invoice is dated before it is due.
+    found = own[0][1] if own else max((dates for _label, dates in days), key=len, default=[])
+    if not own and len(found) < 2:
+        return None
+    return min(found) if all(day[0] for day in found) else found[0]
+
+
+def _paid_off(rows: list[_Row], brought: Decimal) -> list[_Row] | None:
+    """The rows without the payments that come to exactly what was brought forward; None when none do."""
+    left, paying = brought, []
+    for n, row in enumerate(rows):
+        if row.kind not in ("payment", "credit") or row.number:
+            continue
+        paid = [abs(amount) for label, amount in row.cells if amount and _AWAY_HEAD.search(label)] or [abs(amount) for _label, amount in row.cells if amount]
+        left -= paid[0] if paid else 0
+        paying.append(n)
+        if left <= 0:
+            break
+    return [row for n, row in enumerate(rows) if n not in paying] if left == 0 else None
+
+
 def _number_of(cells: list[tuple[str, str]], line: str) -> str:
     said = _SAID.search(_DATE.sub(" ", " | ".join(value for _label, value in cells)))
     if said:
         # "INV-3288" is the whole number; "INV #10231" and "Invoice 7001" only name it.
-        whole = re.match(r"(?i)inv-?\d[\w-]*", said.group(0))
+        whole = re.match(r"(?i)inv-?\d[\w-]*(?:\.\d+)?", said.group(0))
         return whole.group(0) if whole else said.group(1).strip()
-    ranked = []
+    ranked, typed = [], _AN_INVOICE.fullmatch(_type_of(cells))
     for label, value in cells:
         rank = next((n for n, head in enumerate(_NUMBER_HEADS, start=1) if head.search(label)), 0)
         if not rank or re.search(r"(?i)\bp\.?o\.?$", label) or cell_date(value) is not None or _MONEY.fullmatch(value):
@@ -194,8 +244,8 @@ def _number_of(cells: list[tuple[str, str]], line: str) -> str:
         value = _DATE.sub(" ", value)  # "12/02 301882 01" under "Date Invoice"
         bare = re.fullmatch(rf"({_CODE}(?: \d{{1,4}})?)", value.strip(), re.I)
         code = bare.group(1) if bare and rank < 3 else _code_in(value)
-        if rank == 3 and code.isdigit():
-            continue  # "Contract 71120": a number in words isn't an invoice's
+        if rank == 3 and code.isdigit() and not (typed and _REFERENCE.search(label) and code == value.strip()):
+            continue  # "Contract 71120": a number in words isn't an invoice's. "Invoice | 88121" under Type and Reference is.
         if code:
             ranked.append((rank, code))
     if ranked:
@@ -217,7 +267,7 @@ def _read_text(text: str) -> Statement:
     named: set[str] = set()
     rows: list[_Row] = []
     outside: list[tuple[Decimal, bool]] = []  # figures printed outside the lines, and whether they are said to be due
-    forward = Decimal(0)
+    forward, forwards = Decimal(0), 0
     table, pending = 0, ""
     heads: list[str] = []
     misplaced = False  # the headings were taken for a row, so the rows after them are under the wrong ones
@@ -247,33 +297,43 @@ def _read_text(text: str) -> Statement:
         if len(cells) == 1 and _IF_PAID.search(words):
             continue
         if _FORWARD.search(raw):
-            forward += amounts[-1][1]
+            forward, forwards = forward + amounts[-1][1], forwards + 1
             continue
         if any(re.search(r"(?i)\bstatus\b", label) and re.fullmatch(r"(?i)paid(?: in full)?|closed", value) for label, value in cells):
             named.add(key_of(_number_of(cells, raw)))
             continue
-        dates = [day for _label, value in cells for match in _DATE.finditer(value) if (day := cell_date(match.group(0).rstrip(","), day_first=day_first))]
+        days = [(label, found) for label, value in cells
+                if (found := [day for match in _DATE.finditer(value) if (day := cell_date(match.group(0).rstrip(","), day_first=day_first))])]
+        dates = [day for _label, found in days for day in found]
         bare = _MONEY.sub(" ", _DATE.sub(" ", words))
         number = "" if _TOTAL_ROW.search(bare) else _number_of(cells, raw)
-        away = bool(_PAYMENT.search(bare)) and not _SAID.search(words) and not re.search(r"(?i)\bpay(?:ment)?\s+app", bare)
+        told = _said_kind(cells, number, bare)
+        away = bool(_PAYMENT.search(told)) and not _SAID.search(words) and not re.search(r"(?i)\bpay(?:ment)?\s+app", bare)
         if _TOTAL_ROW.search(bare) and _SAID.search(words) and dates:
             return Statement(why=UNREAD)  # a line that is both an invoice and a total
         if (not dates and not number) or _TOTAL_ROW.search(bare) or not (dates or _number_label(cells)):
             for label, amount in amounts:
                 outside.append((amount, not re.search(r"(?i)\bsub-?\s?total", bare) and bool(_DUE_WORDS.search(f"{label} {bare}"))))
             continue
-        if not number and pending and not away and not _CHARGE.search(bare):
+        if not number and pending and not away and not _CHARGE.search(told):
             number = _number_of([("", pending)], pending)
         pending = ""
-        credit = bool(_CREDIT.search(bare)) or bool(re.match(r"(?i)(?:cm|cr)[-\s]?\d", number)) or bool(re.search(r"(?i)\d-?cm$", number))
-        kind = "charge" if _CHARGE.search(bare) else "credit" if credit else "payment" if away else "invoice"
-        rows.append(_Row(table, number, kind, amounts, dates[0] if dates else None, bare.strip()))
+        credit = bool(_CREDIT.search(told)) or bool(re.match(r"(?i)(?:cm|cr)[-\s]?\d", number)) or bool(re.search(r"(?i)\d-?cm$", number))
+        # "Service charge - elevator" on a numbered invoice is what it is for.
+        numbered = bool(number) and any(_NUMBER_HEADS[0].search(label) and number in value for label, value in cells)
+        charge = _CHARGE.search(_SERVICE_CHARGE.sub(" ", told) if numbered else told)
+        kind = "charge" if charge else "credit" if credit else "payment" if away else "invoice"
+        rows.append(_Row(table, number, kind, amounts, _own_day(days), bare.strip()))
     if forward:
-        return Statement(why=FORWARD, forward=forward)
+        # Paid off on the statement itself, it is owed no more: the lines alone then have to come to what is due.
+        rest = _paid_off(rows, forward) if forwards == 1 else None
+        if rest is None:
+            return Statement(why=FORWARD, forward=forward)
+        rows = rest
     tables_read = sorted({row.table for row in rows})
     if not 0 < len(rows) <= _MOST_ROWS or len({label for row in rows for label, _amount in row.cells}) > _MOST_HEADS:
         return Statement(why=UNREAD)
-    found = _reading(rows, outside, need_due=False)
+    found = _reading(rows, outside, need_due=bool(forward))
     if found is None:
         # The same lines printed twice (a second reading of one table): one table alone, when the others add nothing to it.
         for n in tables_read if len(tables_read) <= _MOST_TABLES else ():
@@ -284,8 +344,11 @@ def _read_text(text: str) -> Statement:
                     break
     if found is None:
         return Statement(why=UNREAD if outside else NO_TOTAL)
-    found.named = frozenset(named | {row.key for row in rows if row.kind == "invoice"}) - {""}
+    found.named = frozenset(named | {row.key for row in rows if row.kind == "invoice"} | {key_of(line.number) for line in found.invoices}) - {""}
     return found
+
+
+_NOT_AN_INVOICES = re.compile(r"(?:cm|cr|ck|chk|pmt|py)[-\s]?\d|.*\d-?cm$", re.I)
 
 
 def _number_label(cells: list[tuple[str, str]]) -> bool:
@@ -338,6 +401,10 @@ def _reading(rows: list[_Row], outside: list[tuple[Decimal, bool]], *, need_due:
     if len(top) != 1:
         return None  # two ways to read it both add up: not told apart
     _rank, _result, values, total = top[0]
+    # A payment or credit takes off what is owed. A numbered line that adds to it is an invoice, whatever it is for
+    # ("Check valves 4 in", "Return air grilles").
+    rows = [replace(row, kind="invoice") if row.kind in ("payment", "credit") and value > 0 and row.number and not _NOT_AN_INVOICES.match(row.number) else row
+            for row, value in zip(rows, values)]
     owed: dict[str, Line] = {}
     out: list[Line] = []
     running = Decimal(0)

@@ -1553,11 +1553,17 @@ function undoable(said, act, ms = 6500) {
     return act();
   };
   mine.close = toast(said, { action: "Undo", ms, onAction: mine.act });
+  mine.button = undoShown();
   S.undo = mine;
 }
 
+const undoShown = () => [...document.querySelectorAll("#toasts .toast-action")].find((button) => button.textContent === "Undo") || null;
+
 async function undoLast() {
   const last = S.undo;
+  // The Undo on the screen is of something else, done since (a reply closed, a box you fixed on a page): that one.
+  const shown = undoShown();
+  if (shown && !(last && last.button === shown)) return shown.click();
   if (!last) return toast("Nothing to undo.");
   last.close();
   if (await last.act()) toast(`Undone: ${last.said}`);
@@ -1847,7 +1853,8 @@ async function payMark(mark) {
     billsChanged(result.counts);
     if (S.email) ctx.reload();
     const undo = { id: mark.id, bill: mark.bill || "", state: "undo" };
-    toast(result.message, mark.state === "undo" ? { tone: "ok" } : { action: "Undo", ms: 6500, onAction: () => payMark(undo) });
+    if (mark.state === "undo") toast(result.message, { tone: "ok" });
+    else undoable(result.message, () => payMark(undo).then(() => false)); // it says so itself
     return true;
   } catch (error) {
     toast(error.message, { tone: "error", ms: 6000 });

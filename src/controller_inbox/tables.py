@@ -17,6 +17,8 @@ import re
 
 BLANK = "not listed"
 EMPTY = "(empty)"
+# The most rows a block over a list has ("Customer | Statement date | Due date" and its one line).
+SMALL_BLOCK = 3
 
 # The currencies an amount can be written with by their code ("EUR 1,234.56", "1,234.56 USD").
 CURRENCY_CODES = (
@@ -209,7 +211,8 @@ def table_lines(rows: list[list[str | None]], *, header: bool) -> list[str]:
 
 
 def labelled_row(labels: list[str | None], row: list[str | None]) -> str:
-    """``Label: value`` for each column, ``Label: not listed`` where the cell is empty."""
+    """``Label: value`` for each column, ``Label: not listed`` where the cell is empty. The cells past the last heading
+    are written bare, the blank ones among them too, so each figure can be put back in its own column."""
     # A "|" or ": " in a heading, or " | " in a cell, would read as the end of a cell or of its name.
     labels = [(_clean(label) or "").replace("|", "/").replace(": ", " - ") for label in labels]
     row = [None if cell is None else cell.replace(" | ", " / ") for cell in map(_clean, row)] + [""] * (len(labels) - len(row))
@@ -218,6 +221,12 @@ def labelled_row(labels: list[str | None], row: list[str | None]) -> str:
     if len(filled) == 1 and len(labels) > 2 and not is_value(filled[0]):
         return filled[0]
     cells = []
+    named = max((index for index, label in enumerate(labels) if label), default=-1) + 1
+    beyond = row[named:] if named else []
+    if any(beyond):
+        labels, row = labels[:named], row[:named]
+    else:
+        beyond = []
     for label, cell in zip(labels, row):
         if cell is None:
             continue
@@ -226,7 +235,23 @@ def labelled_row(labels: list[str | None], row: list[str | None]) -> str:
                 cells.append(cell)
             continue
         cells.append(f"{label}: {cell or BLANK}")
-    return " | ".join(cells)
+    return " | ".join([*cells, *(cell or EMPTY for cell in beyond if cell is not None)])
+
+
+def names_columns(cells: list[str]) -> bool:
+    """Whether a row could be the headings of the rows under it: three or more words or phrases, no two alike."""
+    return len(cells) >= 3 and all(cells) and not any(is_value(cell) or cell in (BLANK, EMPTY) for cell in cells) and len({cell.casefold() for cell in cells}) == len(cells)
+
+
+def wider_heading(header: list[str], rows: list[list[str]]) -> int | None:
+    """Where in ``rows`` a second table begins with headings of its own, wider than ``header``: the lines of a statement
+    under its "Customer | Statement date | Due date". None when it is one table."""
+    width = max((index for index, cell in enumerate(header) if cell), default=-1) + 1
+    for at, row in enumerate(rows[: min(len(rows) - 1, SMALL_BLOCK + 1)]):
+        filled = max((index for index, cell in enumerate(row) if cell), default=-1) + 1
+        if at and filled > width and names_columns(row[:filled]) and any(is_value(cell) for cell in rows[at + 1]) and any(rows[at + 1][width:]):
+            return at if not any(any(above[width:]) for above in rows[:at]) else None
+    return None
 
 
 def _plain(row: list[str | None]) -> str:

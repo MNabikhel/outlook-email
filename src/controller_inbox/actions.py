@@ -222,10 +222,10 @@ def extract_actions(
             "caution_rule",
         )
 
-    if "duplicate_invoice" in flags and fields.primary_invoice:
+    if "duplicate_invoice" in flags and fields.primary_invoice and not held:  # a held email is checked by phone, not as a copy
         add(
             f"Review possible duplicate invoice {fields.primary_invoice}",
-            "This invoice number was already seen on another message. Confirm it is not a double-entry.",
+            "Another email has this invoice number. The top of this email says which, and what differs.",
             as_of.isoformat(),
             Importance.HIGH,
             "duplicate_rule",
@@ -390,7 +390,8 @@ def extract_actions(
             if any(item.source == "wire" for item in items) and PAYING_RE.search(sentence) and mail_words.only_about_the_bill(sentence):
                 continue
             if any(item.source == "invoice" for item in items) and mail_words.only_about_the_bill(sentence):
-                if _sooner(items, asked_by(sentence, as_of=received_on or as_of), as_of, importance):
+                # "Please enter it today" is the vendor's wish, not when the bill falls due; "please pay it today" is a day.
+                if _sooner(items, asked_by(sentence, as_of=received_on or as_of, alone=bool(PAYING_RE.search(sentence))), as_of, importance):
                     continue  # entering the invoice is the first step of paying it
             if mail_words.only_says_review(sentence) and (quote or category == DocumentType.NOTIFICATION or any(item.source == "invoice" for item in items)):
                 continue  # the task to enter the invoice, or to decide on the quote, says as much

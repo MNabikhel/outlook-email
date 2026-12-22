@@ -131,7 +131,7 @@ def _unit(code: str) -> str:
 
 
 # "Job 24-118", "Project no. 24118", "PROJECT: 24-118 Riverside".
-_JOB = re.compile(r"\b(?:job\s?site|job|project)\s*(?:(?:no|number|num|id)\b\.?)?\s*[:#|-]?\s*(\d{2,8}(?:-\d{2,6}){0,2})(?![\w.,/-]?\d)", re.IGNORECASE)
+_JOB = re.compile(r"\b(?:job\s?site|job|project)\s{0,8}(?:(?:no|number|num|id)\b\.?\s{0,8})?(?:[:#|-]\s{0,8})?(\d{2,8}(?:-\d{2,6}){0,2})(?![\w.,/-]?\d)", re.IGNORECASE)
 
 
 def jobs_on(email: EmailRecord) -> set[str]:

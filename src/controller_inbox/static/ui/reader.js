@@ -129,6 +129,53 @@ function alertBox(d) {
   return null;
 }
 
+/** The other email with this one's invoice number, what differs, and the two answers (same_bill.py). */
+function copyBox(d, ctx) {
+  const c = d.copy;
+  if (!c) return null;
+  const say = async (answer, button) => {
+    button.disabled = true;
+    try {
+      const result = await postJSON(`${mailPath(d.id)}/copy`, { answer });
+      toast(result.message, { tone: "ok", ms: 7000 });
+      ctx.reload(true);
+    } catch (error) {
+      button.disabled = false;
+      toast(error.message, { tone: "error", ms: 8000 });
+    }
+  };
+  return h(
+    "section",
+    { class: "rd-alert plain same-bill" },
+    icon("copy", 18),
+    h(
+      "div",
+      null,
+      c.others.map((other) =>
+        h(
+          "p",
+          null,
+          h("b", null, "Same number as ", h("a", { href: `/app/mail/${enc(other.id)}`, dataset: { nav: "" } }, `${other.sender}'s email of ${other.when}`), "."),
+          other.same_file ? " Same file, sent twice." : "",
+          other.done ? " You marked that one done." : "",
+          other.differs ? [" ", h("mark", { class: "differs" }, `${other.differs}.`)] : other.same_file ? "" : " Same amount."
+        )
+      ),
+      c.more ? h("p", null, `${plural(c.more, "more email")} with this number.`) : null,
+      c.closed
+        ? h("p", { class: "muted" }, "You closed this one as another copy.")
+        : h(
+            "div",
+            { class: "row-actions" },
+            c.bills > 1
+              ? h("a", { class: "btn btn-sm", href: "/app/bills", dataset: { nav: "" } }, "Mark it in Bills to pay")
+              : btn("Same bill: close this copy", { class: "btn-sm btn-primary", onclick: (event) => say("same", event.currentTarget) }),
+            btn("Different bills", { class: "btn-sm", onclick: (event) => say("different", event.currentTarget) })
+          )
+    )
+  );
+}
+
 /* ---------- What was read from it ---------- */
 
 // Which row of "What was read from it" a taught field (teach.py) belongs to.
@@ -1063,6 +1110,7 @@ export function emailView(d, ctx) {
         header(d),
         replyBox(d),
         alertBox(d),
+        copyBox(d, ctx),
         d.summary ? h("p", { class: "rd-summary" }, d.summary) : null,
         payApp(d, ctx),
         knownBox(d),
