@@ -1683,7 +1683,7 @@ def _before_statement(text: str) -> str:
 
 # A part of the total said to be paid already, on a line of its own: "Less deposit (2,500.00)", "Amount paid 2,500.00",
 # "Less: deposit paid -2,500.00". Not "Deposit required", nor "Less deposit due now".
-_TAKEN_OFF = when_used(
+_PAID_LINE = when_used(
     r"(?im)^[ \t]*(?P<less>less\b[ \t:]*)?(?P<what>deposits?|down[ \t-]?payment|retainer|amount[ \t]+paid|paid[ \t]+to[ \t]+date|payments?)"
     r"(?P<paid>[ \t]+(?:paid|received))?(?:[ \t]+(?:on[ \t]+)?\d{1,2}/\d{1,2}/\d{2,4})?[ \t:|]*"
     r"(?P<minus>[-(\u2212][ \t]?)?[$€£]?[ \t]?(?P<minus2>-)?(?P<sum>\d[\d,]*\.\d\d)[ \t]?\)?[ \t|]*$"
@@ -1694,7 +1694,7 @@ _WHOLE_TOTAL = when_used(r"(?im)(?:^|\|)[ \t]*(?:(?:invoice|grand)[ \t]+)?total\
 
 def paid_off(text: str, as_of: date) -> bool:
     """Whether what was taken off under a bill's "Total" comes to all of it, so nothing is left to pay."""
-    if _TAKEN_OFF.search(text) is None:
+    if _PAID_LINE.search(text) is None:
         return False
     total = _owed(text, [], as_of)[0]
     return total is not None and _less_paid(text, total) is None
@@ -1709,7 +1709,7 @@ def _less_paid(text: str, total: float | None) -> float | None:
     if at is None:
         return total
     paid = Decimal(0)
-    for line in _TAKEN_OFF.finditer(text, at):
+    for line in _PAID_LINE.finditer(text, at):
         what = line.group("what").lower()
         taken = line.group("less") or line.group("paid") or line.group("minus") or line.group("minus2")
         if taken or "paid" in what:
