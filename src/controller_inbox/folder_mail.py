@@ -19,6 +19,7 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from email import policy
 from email.header import decode_header, make_header
+from email.headerregistry import HeaderRegistry
 from email.parser import BytesParser
 from email.utils import parseaddr, parsedate_to_datetime
 from pathlib import Path
@@ -438,6 +439,20 @@ def _parse_message(path: Path) -> RawMessage:
 EMPTY_FILE = "This file is empty: nothing was saved in it. Save it again and drop the new copy in."
 
 
+class _ReadOnce(HeaderRegistry):
+    """One message's headers, each read once: the standard parser reads a header again every time it is asked for, and a
+    part's type and name are asked for a dozen times."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._read: dict[tuple[str, str], object] = {}
+
+    def __call__(self, name: str, value: str):
+        if (name, value) not in self._read:
+            self._read[name, value] = super().__call__(name, value)
+        return self._read[name, value]
+
+
 def parsed_mail(data: bytes, *, headers_only: bool = False):
     """A MIME message from its bytes. A file can hold more than the message as it was sent: a byte-order mark or blank
     lines first, UTF-16 letters, line ends doubled by a program that copied it. The headers would then be taken for text
@@ -447,7 +462,7 @@ def parsed_mail(data: bytes, *, headers_only: bool = False):
     data = data.removeprefix(b"\xef\xbb\xbf").lstrip()
     if b"\r\r\n" in data[:2000]:
         data = data.replace(b"\r\r\n", b"\r\n")
-    return BytesParser(policy=policy.default).parsebytes(data, headersonly=headers_only)
+    return BytesParser(policy=policy.default.clone(header_factory=_ReadOnce())).parsebytes(data, headersonly=headers_only)
 
 
 def _parse_eml(path: Path) -> RawMessage:
