@@ -254,6 +254,8 @@ Leave LM Studio's server running overnight. In the morning, double-click CloseDe
 | **Sync inbox** says classic Outlook isn't on this computer | It works on Windows with classic Outlook only. On New Outlook or a Mac, use the drop folder; meeting invitations in that mail still show in the calendar. |
 | The calendar shows only some meetings | Without Outlook connected, it shows the meetings from invitations in your mail. Connect Outlook in **Settings → Sync inbox** with **Read my calendar too** on for the whole calendar; it is read once an hour. |
 | **Sync inbox** says "Last sync didn't work" | The reason follows it (Outlook wasn't open, or couldn't be read). Open classic Outlook and click **Sync now**; the line goes once a sync works. Mail already copied stays. |
+| **Today** says "… emails in Outlook couldn't be read" | Those messages aren't in CloseDesk: open them in Outlook. Each is named with the reason, and tried again at every sync; it goes from the list once it is read. |
+| An email says it is encrypted | Only Outlook, with your keys, can open it. CloseDesk keeps it with what needs you, with a task to read it in Outlook. |
 | Outlook asks "A program is trying to access…" | Choose **Allow**. If IT blocks programs from reading Outlook, the sync says so; use the drop folder instead. |
 | A file landed in `inbox/failed` | Open the `.why.txt` next to it. Usually re-saving the message from Outlook fixes it. |
 | A category is wrong | Open the message, use **Wrong category?**, and write one sentence on why. That sender is learned. |

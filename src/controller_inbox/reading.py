@@ -66,9 +66,9 @@ ACTION_CATEGORIES = {
 
 INFO_CATEGORIES = {DocumentType.NEWSLETTER, DocumentType.INTERNAL_FYI, DocumentType.MEETING}
 
-# Script tasks that guard a payment ("call before paying", "check this isn't a double entry"): the model's
-# reading adds its own tasks but never takes these away.
-SAFEGUARD_SOURCES = {"caution_rule", "duplicate_rule"}
+# Script tasks that guard a payment ("call before paying", "check this isn't a double entry"), or say that an email
+# couldn't be read: the model's reading adds its own tasks but never takes these away.
+SAFEGUARD_SOURCES = {"caution_rule", "duplicate_rule", "not_read_rule"}
 
 FRAUD_SUMMARY = (
     "Possible payment-instruction fraud — verify by phone before anything else. "
@@ -83,6 +83,8 @@ class ReadingRefused(ValueError):
 def script_folder(category: DocumentType, importance: Importance, flags: list[str]) -> str:
     if "fraud_risk" in flags or category == DocumentType.PAYMENT_INSTRUCTION_CHANGE:
         return "important"
+    if "not_read" in flags:
+        return "important"  # what it asks isn't known: only Outlook opens it
     if category == DocumentType.MEETING and importance in {Importance.CRITICAL, Importance.HIGH}:
         return "important"
     if category in INFO_CATEGORIES:
@@ -110,6 +112,8 @@ def script_summary(email: EmailRecord, said: str | None = None) -> str:
         return f"{lead} (Passes on an email held as possible payment fraud.)".strip()
     if "bank_change_caution" in email.flags:
         return "Bank details may have changed. Confirm by phone with a number you already have before any payment."
+    if "not_read" in email.flags:
+        return lead_sentence(email.body_text)
     label = DOCUMENT_LABELS.get(email.category, email.category.value)
     lead = lead_sentence(email.body_text)
     has_facts = bool(email.extracted.primary_invoice or email.extracted.primary_amount is not None)
@@ -260,7 +264,7 @@ def overlay_reading(
     now = now or datetime.now(timezone.utc)
     # Today where the user is: what due dates and "within a week" are measured against.
     today = received_day(now, tz)
-    script_line = email.summary
+    script_line, unread_kind = email.summary, email.category
     category = _category(parsed.get("category"), email.category)
     importance = _importance(parsed.get("importance"), email.importance)
     folder = parsed.get("folder") if parsed.get("folder") in FOLDERS else email.folder or "informational"
@@ -347,6 +351,10 @@ def overlay_reading(
             email.actions = [item for item in email.actions if item not in waiting]
         if script_line and any(item.source in SAFEGUARD_SOURCES and item.status == ActionStatus.OPEN for item in email.actions):
             email.summary = script_line
+    elif "not_read" in email.flags:
+        # The model was given only the sentence that says so.
+        email.folder, email.category = "important", unread_kind
+        email.summary = script_line
     elif email.folder != "important":
         soon = (today + timedelta(days=7)).isoformat()
         pressing = [

@@ -81,6 +81,15 @@ def process_message(
     # sent (``anchor``); how urgent or overdue it is now is judged against today (``as_of``).
     as_of = as_of or now.astimezone(settings.tz).date()
     anchor = sent_date(raw.received_at, settings, fallback=as_of)
+    files = list(raw.attachments)
+    if mailbox is not None:
+        from controller_inbox.folder_mail import unsealed, without_quoted
+
+        if not files and (raw.has_attachments or raw.has_pictures):
+            files = without_quoted(store, raw.id, list(mailbox.get_attachments(raw.id)))
+        said, files = unsealed(raw.body_text, files)
+        if said != raw.body_text:
+            raw = replace(raw, body_text=said, body_preview=said[:240])
     # The raw text is kept for field extraction (it needs the account digits to see that a bank
     # change is asked for); everything stored or shown is built from the masked text.
     clean = replace(
@@ -89,11 +98,6 @@ def process_message(
         body_text=redact_financial_secrets(raw.body_text),
         body_preview=redact_financial_secrets(raw.body_preview or raw.body_text[:240]),
     )
-    files = list(raw.attachments)
-    if mailbox is not None and not files and (raw.has_attachments or raw.has_pictures):
-        from controller_inbox.folder_mail import without_quoted
-
-        files = without_quoted(store, raw.id, list(mailbox.get_attachments(raw.id)))
     if mailbox is not None and existing is None and files:
         # Mail read from a mailbox (Microsoft 365, the sample) keeps its files as they came, as the drop folder and
         # classic Outlook keep theirs: the Preview tab, Download and the page view open them.
@@ -620,9 +624,10 @@ def _another_scan(stored: EmailRecord, raw: RawMessage) -> bool:
 def _add_new_files(store: Store, settings: Settings, mailbox: Mailbox, raw: RawMessage, stored: EmailRecord, *, now: datetime | None) -> EmailRecord | None:
     """Add the files of another copy of a stored message that aren't stored with it yet, as the drop folder does.
     None when it brings none."""
-    from controller_inbox.folder_mail import _new_files, without_quoted, write_extracted
+    from controller_inbox.folder_mail import _new_files, unsealed, without_quoted, write_extracted
 
-    copy = replace(raw, id=stored.id, source=stored.source, attachments=without_quoted(store, stored.id, list(mailbox.get_attachments(raw.id))))
+    _said, files = unsealed(raw.body_text, list(mailbox.get_attachments(raw.id)))
+    copy = replace(raw, id=stored.id, source=stored.source, attachments=without_quoted(store, stored.id, files))
     copy.attachments = _new_files(settings, copy, stored)
     if not copy.attachments:
         return None
