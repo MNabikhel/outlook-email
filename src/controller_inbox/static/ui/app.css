@@ -674,6 +674,8 @@ a.fchip:hover { text-decoration: none; }
 .rd-facts dt { color: var(--muted); font-size: 12.5px; }
 .rd-facts dd { margin: 0; font-weight: 550; min-width: 0; overflow-wrap: anywhere; }
 .rd-facts dd.num { font-variant-numeric: tabular-nums; }
+.more-figures { display: inline; font-weight: 400; }
+.more-figures summary { display: inline; cursor: pointer; color: var(--accent); }
 /* A pay application: its lines as on the form, and what checking them says. */
 .pay-app > p { margin: 0 0 8px; }
 .pay-app > p:last-child { margin-bottom: 0; }
