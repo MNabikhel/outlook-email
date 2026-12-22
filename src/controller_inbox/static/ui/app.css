@@ -1946,7 +1946,7 @@ dialog.update-ask progress { width: 100%; }
 
 /* The Month-end page (month_end.js): a list to work down, a tick and a note on each row. */
 .month-end .month-held { margin: 0; color: var(--text-2); }
-.month-end .month-held .ico, .month-end .month-held svg { vertical-align: -2px; }
+.month-end .month-held .ico, .month-end .month-held svg { display: inline-block; vertical-align: -2px; }
 .month-section > p { margin: 4px 0 0; }
 .month-section details { margin-top: 10px; }
 .month-section summary { cursor: pointer; font-weight: 600; padding: 4px 0; }

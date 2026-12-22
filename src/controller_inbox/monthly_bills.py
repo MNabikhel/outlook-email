@@ -129,6 +129,19 @@ def _goes_by(name: str, address: str) -> frozenset[str]:
     return frozenset(out)
 
 
+def mailbox_of(address: str) -> str:
+    """Where mail is from: the company's domain, or the whole address at a free mail service."""
+    address = address.strip().lower()
+    domain = address.rpartition("@")[2]
+    return address if domain in fraud.FREEMAIL else domain
+
+
+def held_goes_by(name: str, address: str, seen: Collection[str]) -> frozenset[str]:
+    """What the sender of held mail goes by. Nothing when no other mail came from there (``seen``): an address that only
+    looks like a company's (a 1 for an l) isn't theirs, and mustn't take them off the list."""
+    return _goes_by(name, address) if mailbox_of(address) in seen else frozenset()
+
+
 def _whose(email: EmailRecord, name: str, via: bool, place: str, ours: Collection[str]) -> tuple[str, frozenset[str]]:
     """The vendor's name as it is shown, and what it goes by."""
     if name.startswith("Vendor not read"):

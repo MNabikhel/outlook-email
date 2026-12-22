@@ -205,7 +205,8 @@ def _expected(store: Store, settings: Settings, page: dict[str, Any], month: dat
             "ours": colleague, "from": row["sender_name"] or row["sender_email"] or "A colleague", "text": f"{row['subject'] or ''}\n{row['body'] or ''}".casefold() if colleague else "",
         })
     _without_passed_on(store, rows, _back(month, 2), near)
-    held = [(received_day(row["received_at"], settings.tz, fallback=today), monthly_bills._goes_by(row["sender_name"] or "", row["sender_email"] or "")) for row in store.held_mail()]
+    seen = {monthly_bills.mailbox_of(row["sender_email"] or "") for row in others}
+    held = [(received_day(row["received_at"], settings.tz, fallback=today), monthly_bills.held_goes_by(row["sender_name"] or "", row["sender_email"] or "", seen)) for row in store.held_mail()]
     known = {name for one in every if one.day < month for name in one.goes_by}
     mail = monthly_bills.Mail(days, rows, held, every, known, loose, said)
     vendors = monthly_bills.by_vendor([*every, *told])
