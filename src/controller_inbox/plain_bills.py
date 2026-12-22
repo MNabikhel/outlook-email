@@ -97,7 +97,7 @@ _DEPOSIT_ASKED = when_used(
 _DEPOSIT_SUM = when_used(r"(?:\b(?:deposit|down\s+payment)|\d\d\s?%\s+(?:down|up\s+front|to\s+start))\b(?:\s*\(\d\d\s?%\))?(?:\s+(?:of|is|for)\b)?[ \t:=,-]*" + _SUM, re.IGNORECASE)
 # The job is agreed: it has an order or an invoice, or a place on the calendar. Else a deposit is part of an offer.
 _AGREED = when_used(r"\b(?:your\s+order|order\s+total|(?:sales\s+)?order\s+(?:no\.?\s*|\#\s*)?[a-z]{0,3}-?\d|invoice\s+(?:no\.?\s*|\#\s*)?[a-z]{0,4}-?\d)", re.IGNORECASE)
-_BY_THEN = when_used(r"\b(?:have|need|get|receive|want|due|pay)\b(?:\s+(?:it|this|that|payment|the\s+deposit))?\s+(?:in\s+hand\s+)?by\s+(?:the\s+\d|(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?,?\s+)?(?:\d{1,2}/\d|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d)|(?:mon|tues|wednes|thurs|fri)day)", re.IGNORECASE)
+_BY_THEN = when_used(r"\b(?:have|need|get|receive|want|due|pay)\b(?:\s+(?:it|this|that|payment|the\s+deposit))?\s+(?:in\s+hand\s+)?by\s+(?:the\s+\d|(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?,?\s+)?(?:\d{1,2}/\d|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d)|(?:mon|tues|wednes|thurs|fri)day)|\bdue\s+(?:on\s+)?(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d", re.IGNORECASE)
 _OF_AN_ORDER = when_used(r"\border\s+total\b|\bpro[\s-]?forma\s+(?:is\s+)?(?:attached|enclosed)\b", re.IGNORECASE)
 
 
@@ -117,6 +117,9 @@ def _found(pattern: re.Pattern[str], text: str) -> list[float]:
             continue
         lead = _NOT_IN.sub(" ", lead)
         value = _value(match.group(name))
+        # "You paid a deposit, so the balance due is X": what paid says nothing about the balance after "the".
+        if pattern is _OWED and match.group(0).lower().startswith(("balance", "remaining")) and re.search(r"[,;]\s{0,3}(?:(?:and|so)\s+)?the\s+$", lead, re.IGNORECASE):
+            lead = ""
         # "The first payment of $900 is due": said to be owed, though a payment's sum mostly is one that was made.
         part = pattern is _OWED_AFTER and re.search(r"\bpayments?\s+(?:of|for)\s+$", lead, re.IGNORECASE)
         if value and (part or not _RATE_BEFORE.search(lead)) and not _RATE_AFTER.match(text[end : end + 40]):
