@@ -19,12 +19,15 @@ _NOT_SURE = when_used(
     r"\b(?:if|unless|when|once|until|whether|should|will|would|can|could|may|might|shall|need\w*|not|never|still|reinstat\w*|"
     r"paid|settled|pay(?:ment)?s?|paying|che(?:ck|que)s?|credit\w*)\b|n't|\?")
 _NUMBER = r"(?:(?:the|our|this)\s+)?(?:(?:invoice|bill)\s*)?(?:(?:no\.?|number)\s*)?#?\s*§"
+# The invoice's amount said beside its number: "($450.00)", "for USD 450.00".
+_SUM = r"(?:(?:us\$|ca\$|[$\u20ac\u00a3]|usd|cad|eur|gbp)\s?\d[\d,]*(?:\.\d{2})?|\d[\d,]*\.\d{2})(?:\s?(?:usd|cad|eur|gbp))?"
+_ASIDE = rf"(?:\s*\(\s*{_SUM}\s*\)|\s+for\s+{_SUM}(?![.,]?\d))?"
 _START = r"(?:^|[,;:.!\-\u2013\u2014]\s+)"
 _END = r"(?=\s*(?:$|[.,;:!)]|[\-\u2013\u2014]\s|(?:it|which|as|that|because|since|and|issued|sent|raised|dated|on\s+our)\b))"
 _SAYS = when_used(
-    rf"\b(?:disregard|ignore|discard)\s+{_NUMBER}{_END}"
-    rf"|{_START}{_NUMBER}\s*(?:(?:has\s+been|have\s+been|has|was|is)\s+)?(?:now\s+)?(?:cancell?ed|voided|void|withdrawn){_END}"
-    rf"|{_START}(?:we|i)(?:\s+have|'ve)?\s+(?:now\s+)?(?:cancell?ed|voided|withdrawn)\s+{_NUMBER}{_END}")
+    rf"\b(?:disregard|ignore|discard)\s+{_NUMBER}{_ASIDE}{_END}"
+    rf"|{_START}{_NUMBER}{_ASIDE}\s*(?:(?:has\s+been|have\s+been|has|was|is)\s+)?(?:now\s+)?(?:cancell?ed|voided|void|withdrawn){_END}"
+    rf"|{_START}(?:we|i)(?:\s+have|'ve)?\s+(?:now\s+)?(?:cancell?ed|voided|withdrawn)\s+{_NUMBER}{_ASIDE}{_END}")
 
 
 # "Already paid? Disregard invoice ...": said of those who have paid, not of everyone.

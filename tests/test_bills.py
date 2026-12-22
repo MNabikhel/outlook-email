@@ -909,3 +909,38 @@ def test_a_dash_that_separates_or_a_column_heading_is_no_credit(text):
 )
 def test_what_is_written_as_a_credit_still_is(text):
     assert invoices.reads_as_credit_total(text, 450.0)
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "Please ignore invoice INV-2611 ($450.00) - sent in error.",
+        "Please disregard invoice INV-2611 for $450.00, it was sent in error.",
+        "Please ignore invoice INV-2611 (USD 450.00).",
+    ],
+)
+def test_the_amount_beside_the_number_doesnt_hide_a_cancellation(said):
+    assert cancelled.takes_back("INV-2611", "Sent in error", said, [])
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "Please ignore invoice INV-2611 ($450.00) reminders.",
+        "Please ignore invoice INV-2611 (copy) - sent twice.",
+        "If you paid, please ignore invoice INV-2611 ($450.00).",
+        "Please don't ignore invoice INV-2611 ($450.00).",
+        "Please ignore invoice INV-2611 ($450.00 is wrong, the right figure is $500.00).",
+        "Please ignore invoice INV-2611 for the second shipment.",
+    ],
+)
+def test_words_around_the_amount_that_arent_a_cancellation(said):
+    assert not cancelled.takes_back("INV-2611", "Sent in error", said, [])
+
+
+def test_the_original_says_it_was_cancelled(store, settings):
+    _bill(store, settings, "INV-2611", "Amount due: $450.00\nDue date: September 30, 2026", days=3)
+    _bill(store, settings, "INV-2612", "Please ignore invoice INV-2611 ($450.00) - sent in error.", subject="Sent in error")
+    found, _ = _groups(store, settings)
+    original = next(bill for group in found["groups"] for bill in group["bills"] if bill["amount"] == 450.0 and bill["counted"])
+    assert "that it was cancelled" in original["note"]
