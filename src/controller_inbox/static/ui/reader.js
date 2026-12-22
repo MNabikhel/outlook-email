@@ -148,9 +148,17 @@ function copyBox(d, ctx) {
   const c = d.copy;
   if (!c) return null;
   const say = async (answer, button) => {
-    button.disabled = true;
+    // Busy, not switched off: switching it off would drop the keyboard off the page.
+    if (button.getAttribute("aria-disabled") === "true") return;
+    button.setAttribute("aria-disabled", "true");
     try {
       const result = await postJSON(`/api/mail/${enc(d.id)}/copy`, { answer });
+      // The question goes once answered: the keys go to the heading, never to another button (a second Enter).
+      const heading = button.contains(document.activeElement) && button.closest(".rd")?.querySelector(".rd-subject");
+      if (heading) {
+        heading.tabIndex = -1;
+        heading.focus({ preventScroll: true });
+      }
       // Closing this copy marks this email done, so it can be taken back. Closing the others can't be, from here.
       const undo = async () => {
         try {
@@ -164,7 +172,7 @@ function copyBox(d, ctx) {
       toast(result.message, answer === "same" || answer === "other" ? { tone: "ok", ms: 8000, action: "Undo", onAction: undo } : { tone: "ok", ms: 7000 });
       ctx.reload(true);
     } catch (error) {
-      button.disabled = false;
+      button.removeAttribute("aria-disabled");
       toast(error.message, { tone: "error", ms: 8000 });
     }
   };

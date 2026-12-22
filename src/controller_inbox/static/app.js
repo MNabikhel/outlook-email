@@ -159,13 +159,19 @@
       return (how === "complete" ? "done" : how) === kind && (kind !== "mark" || button.value === mark);
     });
 
+  /* The same form on the page that comes back: where it goes, and the hidden values that say which row it is. */
+  const formSaid = (form) => [actionOf(form), ...$$("input[type='hidden']", form).filter((field) => field.name !== "next").map((field) => `${field.name}=${field.value}`)].join(" ");
+  const buttonsOf = (form) => $$("button, input[type='submit']", form);
+
   function keysAfter(form, action, button) {
     if (/\/fraud(\/|$)|\/correct$/.test(action.pathname)) return { say: true };
     // Buttons that change the whole page (the sample, new mail, today's digest, the cost codes): to what it says, else its heading.
     // Loading the sample comes back on the dashboard, also when it was pressed in Settings.
     if (/^\/(demo\/reload|process|digest\/rebuild|coding\/check)$/.test(action.pathname)) return { say: true, anywhere: true };
     const [, item, how] = action.pathname.match(ROW_ACTION) || [];
-    if (!item) return null;
+    // Any other form (a setting, a month-end tick or note): back to what sent it. Paying and statement rows see to
+    // their own (KEYS_AT).
+    if (!item) return action.pathname === "/bills/pay" || /\/statement$/.test(action.pathname) || form.hidden ? null : { same: formSaid(form), at: buttonsOf(form).indexOf(button) };
     if (form.hidden) return { item }; // an Undo from the message
     const later = button?.closest("details.later");
     const kind = later ? "later" : how === "complete" ? "done" : how;
@@ -176,9 +182,21 @@
     return { kind, mark, inRow, row, at: sameButtons(kind, mark, inRow).indexOf(control) };
   }
 
-  function giveKeys({ say, item, row, kind, mark, inRow, at }) {
+  function giveKeys({ say, same, item, row, kind, mark, inRow, at }) {
     let to = null;
-    if (say) to = $("#fraud .notice", main) || $(".main > .notice") || $("#fraud h3", main);
+    if (same) {
+      const form = $$("form", main).find((one) => !one.hidden && formSaid(one) === same);
+      to = form && buttonsOf(form)[Math.max(0, at)];
+      // In a part that is shut again (a note): its heading.
+      const shut = to?.closest("details:not([open])");
+      if (shut) to = $("summary", shut);
+      // What happened is read with it.
+      const notice = $(".main > .notice");
+      if (to && notice) {
+        notice.id ||= "what-happened";
+        to.setAttribute("aria-describedby", notice.id);
+      }
+    } else if (say) to = $("#fraud .notice", main) || $(".main > .notice") || $("#fraud h3", main);
     else if (item) {
       const form = $$("form", main).find((one) => !one.hidden && actionOf(one).includes(`/${item}/`));
       const later = form?.closest("details.later");
@@ -1673,7 +1691,7 @@
           `<li class="chat-history-item${item.id === chatId ? " current" : ""}">` +
           `<button type="button" class="chat-history-open" data-chat-open="${escapeHtml(item.id)}">` +
           `<b>${escapeHtml(item.title || "Files only")}</b><small>${escapeHtml(time)} · ${bits.join(" · ")}</small></button>` +
-          `<button type="button" class="icon chat-history-delete" data-chat-delete="${escapeHtml(item.id)}" title="Delete this conversation" aria-label="Delete this conversation">` +
+          `<button type="button" class="icon chat-history-delete" data-chat-delete="${escapeHtml(item.id)}" title="Delete this conversation" aria-label="Delete conversation: ${escapeHtml(item.title || "Files only")}">` +
           '<svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>' +
           "</button></li>"
         );
@@ -1691,6 +1709,7 @@
     if (!historyPanel) return;
     historyPanel.hidden = !historyPanel.hidden;
     $("[data-action='chat-history']", chat).classList.toggle("on", !historyPanel.hidden);
+    $("[data-action='chat-history']", chat).setAttribute("aria-expanded", String(!historyPanel.hidden));
     if (!historyPanel.hidden) {
       showHistory();
       historySearch.focus();
@@ -1699,8 +1718,12 @@
 
   function closeHistory() {
     if (!historyPanel || historyPanel.hidden) return false;
+    const inside = historyPanel.contains(document.activeElement);
     historyPanel.hidden = true;
-    $("[data-action='chat-history']", chat).classList.remove("on");
+    const button = $("[data-action='chat-history']", chat);
+    button.classList.remove("on");
+    button.setAttribute("aria-expanded", "false");
+    if (inside) button.focus(); // not left on something out of sight
     return true;
   }
 
@@ -1713,7 +1736,11 @@
       rememberChat(null);
       loadChat(null);
     }
-    showHistory();
+    const at = $$("[data-chat-delete]", historyList).findIndex((button) => button.dataset.chatDelete === id);
+    await showHistory();
+    // The keys go to the conversation that took its place, else to the search box.
+    const rows = $$("[data-chat-open]", historyList);
+    if (!historyPanel.hidden) (rows[Math.min(Math.max(at, 0), rows.length - 1)] || historySearch).focus();
   }
 
   /* Files added to the conversation */
@@ -1964,6 +1991,7 @@
       const open = event.target.closest("[data-chat-open]");
       if (open) {
         closeHistory();
+        chatInput.focus(); // to go on with it
         return loadChat(open.dataset.chatOpen);
       }
       const more = event.target.closest("[data-chat-more]");

@@ -1338,14 +1338,16 @@ function showDigest(date) {
 
 /** AP coding's workbook, opened in Excel. */
 async function openCodes(button) {
-  button.disabled = true;
+  // Busy, not switched off: switching it off would drop the keyboard off the page.
+  if (button.getAttribute("aria-disabled") === "true") return;
+  button.setAttribute("aria-disabled", "true");
   try {
     const reply = await postJSON("/coding/open");
     toast(reply.message, { tone: reply.ok ? "ok" : "error", ms: 8000 });
   } catch (error) {
     toast(error.message, { tone: "error", ms: 8000 });
   }
-  button.disabled = false;
+  button.removeAttribute("aria-disabled");
 }
 
 /** The workbook read again, and its codes looked for on every invoice. */
@@ -1962,7 +1964,9 @@ function taskSaid({ left, closed, bill, held }, title) {
 
 /** One of Today's changes, with Undo, and Today read again after both. */
 async function onToday(button, ask, undo, said) {
-  button.disabled = true;
+  // Busy, not switched off: the keys stay on it until Today is drawn again.
+  if (button.getAttribute("aria-disabled") === "true") return;
+  button.setAttribute("aria-disabled", "true");
   try {
     const done = await onItsWay(ask());
     afterChange(done.counts);
@@ -1978,7 +1982,7 @@ async function onToday(button, ask, undo, said) {
       }
     }, 8000);
   } catch (error) {
-    button.disabled = false;
+    button.removeAttribute("aria-disabled");
     toast(error.message, { tone: "error" });
   }
 }
