@@ -184,3 +184,19 @@ def test_undoing_later_opens_the_email_it_put_back(site, page, loaded, path):
     page.wait_for_timeout(600)
     assert _chosen(page) == first and not loaded.later_day(first)
     page.locator(".rd-bar").get_by_role("button", name="Later", exact=True).wait_for()
+
+
+def test_a_message_with_undo_waits_while_the_pointer_is_on_it(site, page, loaded):
+    """It went after a few seconds also from under the pointer on its way to Undo."""
+    _ready(page, f"{site}/app/folder/informational")
+    page.locator("#list .item .item-done").first.click()
+    undo = page.locator(".toast").get_by_role("button", name="Undo", exact=True)
+    undo.hover()
+    page.wait_for_timeout(7500)
+    undo.click()
+    page.wait_for_timeout(500)
+    assert loaded.done_ids() == set()
+    page.locator("#list .item .item-done").first.click()
+    undo.hover()
+    page.mouse.move(5, 5)
+    undo.wait_for(state="detached", timeout=9000)
