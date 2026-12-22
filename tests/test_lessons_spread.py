@@ -223,7 +223,7 @@ def test_a_report_puts_no_warning_on_ordinary_invoices(store, settings, mail):
         mail(f"bad{n}", "Pay", f"ar@bad{n}.example", "Please pay the invoice of $900.00 today. Account number 5566778899, routing 021000021.")
         record_fraud_verdict(store, settings, f"bad{n}", verdict="fraud")
     mail("p", "Hello", "ar@pine.example", "Hello, nice to meet you.")
-    mail("b", "Invoice 883", "ar@pine.example", "Please pay the invoice of $900.00. Account number 5566778899, routing 021000021.")
+    mail("b", "Invoice 883", "ar@pine.example", "Please pay the invoice of $900.00. Account number 4433221100, routing 021000021.")
     assert store.fraud_check("b")["level"] == "none"
 
 

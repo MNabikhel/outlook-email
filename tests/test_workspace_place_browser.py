@@ -172,6 +172,7 @@ def test_j_opens_the_row_after_an_email_whose_row_has_gone(site, page):
     for at, row in enumerate(rows[:-1]):
         if at and "is-locked" not in row.get_attribute("class"):
             _open(page, row)
+            page.wait_for_timeout(400)  # the tasks of the one opened before are still drawn for a moment
             if page.locator("#reader .task-check[aria-checked=false]").count() == 1:
                 break
     follows = _of(rows[at + 1])
