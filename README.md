@@ -585,6 +585,7 @@ src/controller_inbox/
   appearance.py     How the pages look: how large the text is, the colors for color blindness and the importance on each email, Settings → Appearance
   services.py       What a button does, the same from the classic pages and the workspace
   doctor.py         The self-check: `controller_inbox doctor`, or `CloseDesk --check`
+  shared_folder.py  Two computers and one folder: the warning for a synced folder or network drive, the refusal while another has it open
   trouble.py        A full disk or a database in use, told from a file that can't be read and said in plain words
   sort_again.py     Sort my mail again: after an update, the mail an older version read is read as this one reads it,
                     from what is stored, keeping what you did with it (asked once on Today; a button in Settings)

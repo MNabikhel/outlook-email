@@ -15,7 +15,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from controller_inbox import app_log, trouble, version
+from controller_inbox import app_log, shared_folder, trouble, version
 
 OK, NOTE, PROBLEM = "ok", "note", "problem"
 # The newest Python CloseDesk's tests run on. A newer one is tried all the same.
@@ -295,7 +295,7 @@ def _python() -> Check:
     return Check(OK, text)
 
 
-def _optional(settings) -> list[Check]:
+def _optional(settings, *, database: bool = True) -> list[Check]:
     import importlib.util
 
     from controller_inbox import ocr, outlook_desktop, vision
@@ -320,7 +320,8 @@ def _optional(settings) -> list[Check]:
         found.append(Check(NOTE, "PDF tables: read by the built-in reader only (the second reader, Camelot, isn't installed)"))
     if sys.platform == "win32":
         why = outlook_desktop.available()
-        found.append(Check(NOTE, f"Classic Outlook: {why}") if why else _outlook_sync(settings))
+        if why or database:  # when it was last synced is read from the database
+            found.append(Check(NOTE, f"Classic Outlook: {why}") if why else _outlook_sync(settings))
     try:
         from controller_inbox.local_llm import check_model
 
@@ -383,11 +384,17 @@ def checks(*, port: bool = True, settings=None) -> list[Check]:
         found.append(Check(OK, "Settings: read"))
     folders = _folders(settings)
     found.append(folders)
+    other = ""
     if folders.state != PROBLEM:
-        found.append(_database(settings))
+        found.extend(Check(NOTE, warning) for warning in shared_folder.warnings(settings))
+        other = shared_folder.held_elsewhere(settings.data_dir)
+        if other:  # its database is left alone: opening it writes to it
+            found.append(Check(PROBLEM, shared_folder.refusal(other)))
+        else:
+            found.append(_database(settings))
     if port:
         found.append(_port(settings))
-    found.extend(_optional(settings))
+    found.extend(_optional(settings, database=not other))
     return found
 
 

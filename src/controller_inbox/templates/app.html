@@ -14,6 +14,12 @@
 </head>
 <body data-tz="{{ tz }}">
   <a class="skip" href="#list">Skip to the mail list</a>
+  {% if folder_warnings %}
+  <details class="folder-warning" open style="position: fixed; left: 12px; bottom: 12px; z-index: 50; max-width: 34rem; padding: 10px 14px; border: 2px solid #b45309; border-radius: 8px; background: #fffbeb; color: #1f2937">
+    <summary><strong>CloseDesk's folder needs attention</strong></summary>
+    {% for warning in folder_warnings %}<p role="alert">{{ warning }}</p>{% endfor %}
+  </details>
+  {% endif %}
   <div class="ws" id="ws">
     <aside class="rail" id="rail" aria-label="Folders and views">
       <div class="rail-head">

@@ -1879,7 +1879,8 @@ def register_workspace(
         return templates.TemplateResponse(
             request,
             "app.html",
-            {"ui_version": UI_VERSION, "import_map": ui_import_map(), "tz": settings.tz.key, "appearance": appearance.current(store)},
+            {"ui_version": UI_VERSION, "import_map": ui_import_map(), "tz": settings.tz.key, "appearance": appearance.current(store),
+             "folder_warnings": request.app.state.folder_warnings()},
             headers={"Cache-Control": "no-store"},
         )
 
