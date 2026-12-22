@@ -487,6 +487,13 @@ def test_the_currency_is_the_one_printed(store, settings, said, currency):
     assert [(bill["amount"], bill["currency"]) for bill in rows(store, settings)] == [(1200, currency)]
 
 
+@pytest.mark.parametrize("by, to, listed", [("QUARRY BEND LLC", "Mercer Holdings", 0), ("VARGA TRADES", "Quarry Bend LLC", 1)])
+def test_our_own_request_to_be_paid_is_no_bill(store, settings, by, to, listed):
+    paper = f"{by}\nDRAW REQUEST 9\nTo: {to}\nTotal due this draw 71,300.00\nPayment due within 15 days"
+    drop(store, settings, eml("September bill", "Sending you the September bill as a file.", sender=SAM, files=[("draw 9.pdf", paper)]))
+    assert len(rows(store, settings)) == listed
+
+
 # --- A new account to pay, in a bill ---------------------------------------------------------------------------------------------
 
 

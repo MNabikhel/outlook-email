@@ -1315,7 +1315,7 @@ A_LETTER = "a letter that asks for something by a day"
 BACK_PAY = "A colleague wants to be paid back"
 A_LATE_BILL = "A bill that is late, and no other email brings it"
 NOTHING_OPEN = "a statement that ends at 0.00"
-_BILLED_TO = re.compile(r"\b(?:bill(?:ed)?|sold|invoice|charge)\s*[- ]?to\b\s*:?|\bcustomer(?:\s+name)?\s*:", re.IGNORECASE)
+_BILLED_TO = re.compile(r"\b(?:bill(?:ed)?|sold|invoice|charge)\s*[- ]?to\b\s*:?|\bcustomer(?:\s+name)?\s*:|^[^\S\n]*to[^\S\n]*:", re.IGNORECASE | re.MULTILINE)
 
 
 def _is_our_invoice(text: str, own_domains: frozenset[str] | set[str]) -> bool:
