@@ -172,3 +172,11 @@ def test_ask_closedesk_lists_a_bill_on_hold_as_on_hold(store, settings):
     said = "".join(event["text"] for event in events if event["type"] == "delta")
     assert f"On hold: Code and enter invoice {NUMBER}" in said, said
     assert store.get_email(f"bill-{NUMBER}").actions[0].title.startswith("Code and enter")
+
+
+def test_what_is_owed_by_a_day_says_which_bills_have_no_due_date(store, settings):
+    _bill(store, settings)
+    _bill(store, settings, "TCC-20500", "40,500.00", due="")
+    events = list(assistant.answer_stream(store, settings, "What do we owe by December 31?", today=TODAY.isoformat()))
+    said = "".join(event["text"] for event in events if event["type"] == "delta")
+    assert "1 bill has no due date and isn't counted: ask *which bills have no due date?* to see it. It comes to $40,500.00." in said, said
