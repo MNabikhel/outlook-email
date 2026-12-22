@@ -384,6 +384,7 @@ a.rail-chip:hover { background: var(--surface-3); text-decoration: none; }
 .btn-quiet { border-color: transparent; background: transparent; color: var(--text-2); }
 .btn-quiet:hover { background: var(--surface-3); }
 .btn-danger { background: var(--danger); border-color: var(--danger); color: var(--on-danger); }
+.btn-danger:hover { background: var(--danger); border-color: var(--danger); filter: brightness(.92); }
 .btn-danger-quiet { color: var(--danger); border-color: var(--danger-line); }
 .btn-sm { height: calc(27px * var(--size)); padding: 0 9px; font-size: calc(13px * var(--size)); }
 .btn-chat { border-color: var(--border-strong); }

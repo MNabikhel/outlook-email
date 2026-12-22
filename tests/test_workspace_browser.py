@@ -317,3 +317,18 @@ def test_review_warning_shows_the_verdict_under_the_button_bar(site, page, way):
     bar = page.locator(".rd-bar").bounding_box()
     heading = page.locator("#rd-fraud .rd-h").first.bounding_box()
     assert heading["y"] >= bar["y"] + bar["height"], (bar, heading)
+
+
+def test_this_is_fraud_stays_readable_under_the_mouse(site, page, loaded):
+    held = next(email.id for email in loaded.list_emails(held=True))
+    page.goto(f"{site}/app/mail/{held}")
+    button = page.locator("#rd-fraud .btn-danger")
+    look = "el => [getComputedStyle(el).backgroundColor, getComputedStyle(el).color]"
+    for theme in ("light", "dark"):
+        page.evaluate(f"document.documentElement.dataset.theme = '{theme}'")
+        page.mouse.move(0, 0)
+        page.wait_for_timeout(400)  # colors fade in
+        before = button.evaluate(look)
+        button.hover()
+        page.wait_for_timeout(400)
+        assert button.evaluate(look) == before, theme  # its red and its words; only a shade darker
