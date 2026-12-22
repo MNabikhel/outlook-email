@@ -1,7 +1,9 @@
 import io
 
+import pytest
 from pypdf import PdfReader
 
+from controller_inbox import table_lookup
 from controller_inbox.documents import _pdf_page, pdf_text
 from pdffactory import Text, build_pdf, sheet_rows, width
 
@@ -54,6 +56,69 @@ def test_a_sheet_saved_as_pdf_keeps_blank_cells_in_their_columns():
     ) in lines
     assert "Employee: Sofia Rossi | ID: E-1003 | Department: Operations | Manager: not listed | Start date: 2022-11-30 | Salary: $87,250" in lines
     assert "Employee: Liam O'Brien | ID: E-1004 | Department: Sales | Manager: Dana Kim | Start date: not listed | Salary: $91,000" in lines
+
+
+def _statement(headings: list[str], lines: list[tuple], *, first: str = "") -> list[Text]:
+    """A financial statement: names on the left, each figure right-aligned under its heading, a blank row before each
+    section (a line of None)."""
+    xs = [430, 540][-len(headings):]
+    items = [Text(60, 700, first, bold=True)] if first else []
+    items += [Text(x, 700, heading, bold=True, right=True) for x, heading in zip(xs, headings)]
+    y = 700
+    for line in lines:
+        y -= 16
+        if line is None:
+            continue
+        name, *figures = line
+        items.append(Text(60, y, name, bold=not figures))
+        items += [Text(x, y, figure, right=True) for x, figure in zip(xs, figures)]
+    return items
+
+
+_BALANCE_SHEET = [
+    ("ASSETS",), ("Current Assets",), ("Checking", "412,300", "388,120"), ("Accounts Receivable", "583,924", "540,010"),
+    ("TOTAL ASSETS", "996,224", "928,130"), None,
+    ("LIABILITIES AND EQUITY",), ("Liabilities",), ("Current Liabilities",), ("Accounts Payable", "312,004", "298,455"),
+    ("Accrued Payroll", "84,220", "79,675"), ("Total Liabilities", "396,224", "378,130"), None,
+    ("Equity",), ("Retained Earnings", "600,000", "550,000"), ("TOTAL LIABILITIES AND EQUITY", "996,224", "928,130"),
+]
+
+
+def test_a_balance_sheet_keeps_its_years_below_liabilities_and_equity():
+    # Three headings in a row after the blank row ended the table: every figure below had lost its year.
+    text = _page(*_statement(["2026", "2025"], _BALANCE_SHEET))
+    line = next(line for line in text.splitlines() if "Accounts Payable" in line)
+    assert "2026: 312,004" in line and "2025: 298,455" in line
+    said = table_lookup.lookup(text, "What were accounts payable in 2025?")
+    assert "298,455" in said and "312,004" not in said.split("row:")[0]
+    assert "Retained Earnings" in text and "2025: 550,000" in text
+
+
+def test_a_balance_sheet_with_one_column_is_read_as_a_table():
+    one = [line[:2] if line else line for line in _BALANCE_SHEET]
+    text = _page(*_statement(["TOTAL"], one))
+    assert "TOTAL: 312,004" in next(line for line in text.splitlines() if "Accounts Payable" in line)
+    assert "312,004" in table_lookup.lookup(text, "How much is accounts payable?")
+    assert "996,224" in table_lookup.lookup(text, "What are total assets?")
+
+
+@pytest.mark.parametrize("bold", [True, False], ids=["bold", "plain"])
+def test_the_aging_under_a_vendors_statement_is_a_table_of_its_own(bold):
+    # "1-30 days" was taken for a figure, so the aging ran on as rows of the invoices above it.
+    lines = [("Date", "Invoice", "Charges", "Balance"), ("08/12/2026", "KP-54880", "640.00", "1,844.55"),
+             ("09/01/2026", "KP-55120", "2,118.40", "2,758.40"), ("09/22/2026", "CM-0093", "(100.00)", "2,658.40")]
+    aging = [("Current", "1-30 days", "31-60 days", "61-90 days", "Amount due"), ("2,018.40", "640.00", "0.00", "0.00", "$2,658.40")]
+    items = [Text(x, 700 - 16 * r, cell, bold=r == 0, right=x > 300) for r, row in enumerate(lines) for x, cell in zip((60, 180, 400, 540), row)]
+    items += [Text(x, 610 - 16 * r, cell, bold=bold and r == 0, right=x > 60) for r, row in enumerate(aging) for x, cell in zip((60, 220, 330, 440, 540), row)]
+    text = _page(*items)
+    assert "Current: 2,018.40 | 1-30 days: 640.00 | 31-60 days: 0.00 | 61-90 days: 0.00 | Amount due: $2,658.40" in text
+    assert "Charges: 2,118.40" in text
+    assert "1-30 days: 640.00" in table_lookup.lookup(text, "What is the 1-30 days amount?").split("row:")[0]
+    assert "$2,658.40" in table_lookup.lookup(text, "What is the amount due?")
+    # The aging stops at 90 days: nothing here is over 90 days.
+    assert "2,658.40" not in table_lookup.lookup(text, "How much is over 90 days?").split("row:")[0]
+    # Only the charges: the credit is a line of its own.
+    assert "4,762.95" not in table_lookup.lookup(text, "What is the total of the charges?")
 
 
 def test_a_table_without_a_header_still_marks_blank_cells():

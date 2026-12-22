@@ -39,7 +39,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from controller_inbox import (
     agent, answers, appearance, backups, bills, chats, cost_codes, documents, fraud, later, links, local_llm, model_choice, model_fit, model_roles, ocr,
-    outlook_sync, semantic, services, shortcut, sort_again, statements, updates, version, vision,
+    outlook_sync, payment_questions, semantic, services, shortcut, sort_again, statements, table_finder, updates, version, vision,
 )
 from controller_inbox.assistant import answer_stream, draft_reply
 from controller_inbox.cli import DEMO_NOW, export_actions_csv, files_read_said, load_sample
@@ -635,6 +635,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             page="inbox",
             email=email,
             done=store.is_done(email.id),
+            known=payment_questions.known(store, settings, email, board_date()),
             coding=store.cost_coding(email.id),
             codebook=cost_codes.load(settings),
             has_original=original_path(email) is not None,
@@ -876,6 +877,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             request,
             "_preview.html",
             email=email,
+            known=payment_questions.known(store, settings, email, board_date()),
             coding=store.cost_coding(email.id),
             codebook=cost_codes.load(settings),
             back=_local_path(next, "/"),
@@ -957,7 +959,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         if data.get("about") == "statement":
             with service_errors(invalid=409):
                 return JSONResponse(await run_in_threadpool(statements.ask, store, settings, email, board_date()))
-        return JSONResponse(await run_in_threadpool(draft_reply, settings, email, instructions=instructions, store=store))
+        return JSONResponse(await run_in_threadpool(draft_reply, settings, email, instructions=instructions, store=store, today=board_date()))
 
     # The answers being written now. A page that opens one of their conversations (another tab, or the page loaded
     # again) shows that it is, and the answer once it is there.
@@ -1390,6 +1392,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             backup=backups.describe(store, settings),
             shortcut_said=shortcut_said if request.query_params.get("notice") == "shortcut" else None,
             vision_setup=vision_setup(model),
+            table_finder=table_finder.describe(settings),
             search=semantic.coverage(store, settings),
             timezone_choice=settings.timezone,
             timezone_options=_timezone_options(settings.timezone),
@@ -1456,6 +1459,12 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         except ValueError:
             return RedirectResponse("/settings#vision", status_code=303)
         return RedirectResponse("/settings?notice=vision-saved#vision", status_code=303)
+
+    @app.post("/settings/table-finder")
+    def save_table_finder(on: str = Form(...)):
+        """Setup → Reading scans: the one yes that downloads the table finder, or its removal."""
+        notice = table_finder.turn_on(settings) if on == "1" else table_finder.turn_off(settings)
+        return RedirectResponse(f"/settings?notice={notice}#table-finder", status_code=303)
 
     # What Setup's buttons do, shared by the classic forms and the workspace's Settings page. Each returns the
     # key of the notice that says what happened (see NOTICES).
