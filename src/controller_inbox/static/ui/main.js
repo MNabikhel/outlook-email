@@ -2,7 +2,7 @@
    from /api. Moving around changes the address (so Back works and a link reopens the same email) without
    reloading the page. */
 
-import { $, h, icon, replace, toast, plural, isTyping, keepTabIn, reducedMotion, skeletonList, skeletonReader } from "./dom.js";
+import { $, h, icon, replace, toast, plural, isTyping, keepTabIn, keysAfterReload, keysWereAsked, reducedMotion, skeletonList, skeletonReader } from "./dom.js";
 import { getJSON, inSentence, postJSON, unanswered, whenSlow } from "./api.js";
 import { alsoWaiting, hasWords, listSpec, loadList, needsReview, pageOf, rowEl, rowId, toReview, typedWords } from "./lists.js";
 import { emailView, fileView, errorView, closeTip, draftReply, openOriginal, showPosition, toKept } from "./reader.js";
@@ -688,7 +688,11 @@ function renderItems() {
   if (!shown.length) {
     const none =
       !items.length && S.filter === "all"
-        ? spec.kind === "focus" && S.list.data.today.finished
+        ? empty
+          ? "No mail yet."
+          : spec.kind === "coding" && !S.list.data.counts.all
+          ? "No AP invoices here yet."
+          : spec.kind === "focus" && S.list.data.today.finished
           ? "Nothing left on the list."
           : also
           ? "Nothing new needs you."
@@ -1351,7 +1355,9 @@ async function openCodes(button) {
 
 /** The workbook read again, and its codes looked for on every invoice. */
 async function checkCoding(button) {
-  button.disabled = true;
+  // Busy, not switched off: switching it off would drop the keyboard off the page.
+  if (button.getAttribute("aria-disabled") === "true") return;
+  button.setAttribute("aria-disabled", "true");
   try {
     const reply = await postJSON("/api/coding/check");
     toast(reply.counts.waiting ? "There are no codes in the workbook yet." : reply.message, { ms: 6000 });
@@ -1360,7 +1366,7 @@ async function checkCoding(button) {
   } catch (error) {
     toast(error.message, { tone: "error", ms: 8000 });
   }
-  button.disabled = false;
+  button.removeAttribute("aria-disabled");
 }
 
 /** Write today's digest again: what was done since it was written comes off it. */
@@ -2504,6 +2510,7 @@ async function loadSample(event) {
   event.currentTarget.disabled = true;
   try {
     await postJSON("/api/settings/sample");
+    keysAfterReload();
     // The whole mailbox changed: start again on Today, as Settings does.
     location.assign("/app");
   } catch (error) {
@@ -2756,6 +2763,13 @@ document.addEventListener("click", (event) => {
 let goPending = 0;
 const GO = { t: "/app", m: "/app/calendar", i: "/app/folder/important", n: "/app/folder/informational", r: "/app/folder/reference", a: "/app/all", k: "/app/tasks", l: "/app/later", f: "/app/fraud", c: "/app/coding", b: "/app/bills", e: "/app/month-end", d: "/app/digest", s: "/app/settings" };
 
+// A key held down on a button presses it once, not again on what is drawn in its place (as on the classic pages). The
+// arrows to the next email and the calendar's own buttons only move, so they go on while the key is down.
+document.addEventListener("keydown", (event) => {
+  const button = event.key === "Enter" && event.repeat && event.target.closest?.("button, summary");
+  if (button && !button.closest(".rd-pos, .cal-bar")) event.preventDefault();
+}, true);
+
 document.addEventListener("keydown", (event) => {
   if (S.updating) return; // nothing to go to or start while CloseDesk is down to update
   if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === "k") {
@@ -2796,7 +2810,10 @@ document.addEventListener("keydown", (event) => {
     // email. A ticked checkbox or a chosen option keeps focus but holds nothing typed, so Esc closes as usual.
     if (isTyping(event.target, { text: true })) {
       event.preventDefault();
-      event.target.blur();
+      // The keys stay with what the field is part of (a reply's box, a form), so Tab goes on from there.
+      const around = event.target.closest("form, section, .rd");
+      if (around) takeKeys(around);
+      else event.target.blur();
       return;
     }
     if (S.route && (S.route.view === "trace" || S.route.view === "vendor")) {
@@ -2915,6 +2932,8 @@ async function boot() {
   chat.setModel(S.meta.model);
   modelDot(S.meta.model);
   await sync();
+  // Loaded again by a button pressed on the page before: the keys start at this page's heading, not at nothing.
+  if (keysWereAsked() && document.activeElement === document.body) takeKeys($(".rd-subject, .page-title", reader) || reader);
   countToday();
   S.poll = setTimeout(poll, S.meta.job.state === "running" ? 1500 : 15000);
   document.body.classList.add("ready");

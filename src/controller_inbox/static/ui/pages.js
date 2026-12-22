@@ -71,7 +71,7 @@ export function getStarted(meta, actions) {
         "div",
         { class: "row-actions" },
         h("button", { type: "button", class: "btn btn-primary", disabled: running, onclick: actions.processMail }, icon("play", 14), running ? "Processing…" : "Process new mail"),
-        h("button", { type: "button", class: "btn", onclick: actions.openDropFolder }, icon("folder", 14), "Open the drop folder"),
+        h("button", { type: "button", class: "btn", "data-once": true, onclick: actions.openDropFolder }, icon("folder", 14), "Open the drop folder"),
         h("button", { type: "button", class: "btn", onclick: actions.loadSample }, "Load sample mailbox")
       ),
       h("p", { class: "muted small" }, "The sample mailbox lets you try it first; it is removed the first time you process your own mail. ", h("a", { href: "/app/settings#set-mail-in", dataset: { nav: "" } }, "More on getting mail in"), ".")
@@ -93,7 +93,7 @@ function notRead(rows, actions) {
         ? h(
             "div",
             { class: "row-actions" },
-            h("button", { type: "button", class: "btn btn-sm", onclick: () => actions.openFailed() }, "Open the folder"),
+            h("button", { type: "button", class: "btn btn-sm", "data-once": true, onclick: () => actions.openFailed() }, "Open the folder"),
             h("button", { type: "button", class: "btn btn-sm btn-primary", title: "Take this off Today. The files stay in their folder.", onclick: () => actions.okFailed(row.files_to) }, "Take off Today")
           )
         : null
@@ -367,8 +367,8 @@ const codingButtons = (first, { openCodes, check }) =>
   h(
     "div",
     { class: "row-actions" },
-    h("button", { type: "button", class: `btn${first ? " btn-primary" : ""}`, onclick: (event) => openCodes(event.currentTarget) }, icon("external", 14), "Open workbook"),
-    h("button", { type: "button", class: "btn", onclick: (event) => check(event.currentTarget) }, icon("refresh", 14), "Check invoices again")
+    h("button", { type: "button", class: `btn${first ? " btn-primary" : ""}`, "data-once": true, onclick: (event) => openCodes(event.currentTarget) }, icon("external", 14), "Open workbook"),
+    h("button", { type: "button", class: "btn", "data-once": true, onclick: (event) => check(event.currentTarget) }, icon("refresh", 14), "Check invoices again")
   );
 
 /** The same above the list, where the window has no room for the page beside it. */
@@ -406,7 +406,8 @@ function billWeeks(data, show) {
     "div",
     { class: "bill-weeks" },
     data.groups
-      .filter((group) => group.key !== "old" && (group.key !== "hold" || group.count))
+      // Held back and no due date are shown only when a bill is in them.
+      .filter((group) => group.key !== "old" && (!["hold", "undated"].includes(group.key) || group.count))
       .map((group) =>
         h(
           "button",

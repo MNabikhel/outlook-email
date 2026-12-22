@@ -113,7 +113,7 @@
     {% for key, label in text_sizes.items() %}
     <label class="choice"><input type="radio" name="size" value="{{ key }}" autocomplete="off" {{ 'checked' if (appearance.text_size or 'normal') == key }}/> <span>{{ label }}</span></label>
     {% endfor %}
-    <button type="submit">Save</button>
+    <button type="submit" aria-label="Save text size">Save</button>
   </form>
   <p class="muted">Saved for CloseDesk on this computer: these pages and the workspace both use it.</p>
 </section>
@@ -132,7 +132,7 @@
       <span><b>Colors for color blindness</b> <small class="muted">Critical and fraud turn crimson, done turns blue-green, and High and warnings stay amber.</small></span></label>
     <label class="choice"><input type="checkbox" name="importance_words" value="1" autocomplete="off" {{ 'checked' if appearance.importance_words }}/>
       <span><b>Show Critical, High, Medium or Low on each email</b> <small class="muted">On Today and the digest here (not its printable page), and in the workspace's lists and digest. The Inbox and folder lists here always show it, in their Importance column. With a Windows contrast theme (high contrast) on, Critical, High and held emails have the same edge: tick this to tell them apart.</small></span></label>
-    <button type="submit">Save</button>
+    <button type="submit" aria-label="Save colors">Save</button>
   </form>
 </section>
 <section class="panel profile-card">
@@ -144,7 +144,7 @@
       <span>{{ label }}</span>
     </label>
     {% endfor %}
-    <button type="submit">Save</button>
+    <button type="submit" aria-label="Save inbox kind">Save</button>
   </form>
   <p class="muted">General works for anyone: replies, approvals, meetings, deadlines, and notifications. Finance adds the month-end countdown and close sections. Invoices and payment warnings are caught either way.</p>
 </section>
@@ -161,7 +161,7 @@
         {% endfor %}
       </select>
     </label>
-    <button type="submit">Save</button>
+    <button type="submit" aria-label="Save time zone">Save</button>
   </form>
   <p class="muted" data-tz-preview>Time there now: <b>{{ now_local }}</b> · {{ active_zone_name }} is {{ active_offset }} right now{% if active_daylight %} (daylight saving time){% endif %}.</p>
 </section>
@@ -297,7 +297,7 @@
     {% if wait_problem %}<p class="warn-box small">{{ wait_problem }}</p>{% endif %}
     <input type="hidden" name="model" value="{{ model_fit.model }}">
     <label>Wait up to <input type="number" name="minutes" min="2" max="120" step="1" value="{{ model_fit.minutes }}" inputmode="numeric" style="width:5em"> minutes</label>
-    <button type="submit">Save</button>
+    <button type="submit" aria-label="Save the wait">Save</button>
     {% if model_fit.yours %}<button type="submit" name="automatic" value="1" class="ghost" formnovalidate>Automatic</button>{% endif %}
     <p class="muted small">How long CloseDesk waits for this model: for Ask CloseDesk to read a question and its files before it writes a word, and between words while it reads new mail. A file's summary or a related-mail check is written whole before anything comes back, so it waits at least this long, and longer when the model needs it. CloseDesk works the wait out from how fast the model has been on this computer, or from its size; a wait you set is kept for this model.</p>
   </form>
@@ -428,7 +428,7 @@
         </select>
       </label>
       {% endif %}
-      <button type="submit">Save</button>
+      <button type="submit" aria-label="Save reading scans">Save</button>
       {% if vision_setup.pages_read %}<span class="muted small">{{ vision_setup.pages_read }} page{{ '' if vision_setup.pages_read == 1 else 's' }} read both ways so far.</span>{% endif %}
     </form>
   </div>
@@ -458,7 +458,7 @@
       {% for item in context_steps %}<span>{{ 'Off' if not item.tokens else ('{}k'.format(item.tokens // 1024)) }}</span>{% endfor %}
     </div>
     <p id="context-capacity" class="context-capacity {{ chosen.tier }}" data-context-text aria-live="polite">{{ chosen.text }}</p>
-    <button type="submit">Save</button>
+    <button type="submit" aria-label="Save context length">Save</button>
     <span class="muted"><small>A model loaded in LM Studio with less is reloaded with this on the next question, and one CloseDesk loaded with more is reloaded with it now. A model too big for that is loaded with the most this computer fits. Other servers: set the context length there.</small></span>
   </form>
   <p><a href="/settings?recheck=1">Check again</a></p>

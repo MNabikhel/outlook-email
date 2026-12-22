@@ -124,6 +124,8 @@ table.mail tr:hover td { background: #fbf8f1; }
 .panel .day-h { margin: 14px 0 2px; font-size: calc(14px * var(--size)); font-weight: 650; }
 .panel h3 + .day-h { margin-top: 0; }
 .panel.not-read { margin: 16px 0; overflow-wrap: anywhere; }
+/* Today's boxes stand apart, the payment warning from what follows it most of all. */
+.panel.alert + .panel, .day-discounts, .day-next { margin-top: 16px; }
 .panel.alert { background: var(--danger); color: #fff; border-color: var(--danger-deep); }
 .panel.alert a { color: #fff; }
 .panel.alert small, .panel.alert .muted { color: #f3c5cc; }

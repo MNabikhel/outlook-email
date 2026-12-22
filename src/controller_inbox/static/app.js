@@ -161,6 +161,9 @@
 
   function keysAfter(form, action, button) {
     if (/\/fraud(\/|$)|\/correct$/.test(action.pathname)) return { say: true };
+    // Buttons that change the whole page (the sample, new mail, today's digest, the cost codes): to what it says, else its heading.
+    // Loading the sample comes back on the dashboard, also when it was pressed in Settings.
+    if (/^\/(demo\/reload|process|digest\/rebuild|coding\/check)$/.test(action.pathname)) return { say: true, anywhere: true };
     const [, item, how] = action.pathname.match(ROW_ACTION) || [];
     if (!item) return null;
     if (form.hidden) return { item }; // an Undo from the message
@@ -262,7 +265,7 @@
     }
     if (!place || !main) return;
     // Once the page is up and has gone to what its address names.
-    if (place.keys && arrived.redirectCount && place.at.split("?")[0] === location.pathname) window.addEventListener("load", () => setTimeout(() => giveKeys(place.keys)));
+    if (place.keys && arrived.redirectCount && (place.keys.anywhere || place.at.split("?")[0] === location.pathname)) window.addEventListener("load", () => setTimeout(() => giveKeys(place.keys)));
     // Only on the page the form's answer sent the browser to: a form CloseDesk never got did nothing.
     const aBill = Boolean(place.done) && place.done.mark !== undefined && noticed === BILL_SAID[place.done.mark];
     // Put away, or back; not what an Undo made of it, nor a day that was refused.
@@ -1968,6 +1971,18 @@
   }
 
   /* ---------- One click handler for the whole page ---------- */
+
+  /* The second click of a double-click: it would open the program or folder again, or save a second copy. */
+  const ONCE = "a[download], [data-action^='open-']";
+  window.addEventListener(
+    "click",
+    (event) => {
+      if (event.detail < 2 || !event.target.closest?.(ONCE)) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    },
+    true
+  );
 
   document.addEventListener("click", (event) => {
     if (event.defaultPrevented || event.button !== 0) return;

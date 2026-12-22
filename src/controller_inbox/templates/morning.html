@@ -33,7 +33,7 @@
       <button class="tiny ghost" type="submit" data-icon="check" aria-label="Done — {{ row.title }}" title="Mark this email done">Done</button>
     </form>
     {% endif %}
-    {% if not (row.locked or row.kind == 'fraud') %}{{ later_menu(row.email_id, row.due, '/', later_choices(row.due)) }}{% endif %}
+    {% if not (row.locked or row.kind == 'fraud') %}{{ later_menu(row.email_id, row.due, '/', later_choices(row.due), about=row.title) }}{% endif %}
   </div>
 </li>
 {% endmacro %}
@@ -94,7 +94,7 @@
 
 {% if day.discounts.rows %}
 <section class="panel day-discounts">
-  <h3>Pay early and save</h3>
+  <h2>Pay early and save</h2>
   {% for d in day.discounts.rows %}<p><a href="/inbox/{{ d.id }}">{{ [d.vendor, d.invoice] | select | join(' · ') }}</a><br><b>{{ d.line }}</b></p>{% endfor %}
   {% if day.discounts.more %}<p>{{ day.discounts.more }} more on <a href="/bills">Bills to pay</a>.</p>{% endif %}
   <p class="muted small">CloseDesk can't see what has been paid. Check the bill's terms before you take anything off.</p>
