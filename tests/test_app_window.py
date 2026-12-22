@@ -1117,7 +1117,23 @@ def test_the_page_can_reach_only_what_the_bridge_offers(computer, tmp_path):
     # pywebview offers the page every public method of the bridge, and of every object one of its attributes holds.
     bridge = app_window.Bridge(make_app(FakeWebview(), computer, tmp_path))
     public = {name for name in dir(bridge) if not name.startswith("_")}
-    assert public == {"open_outside", "page_ready"}
+    assert public == {"get_newest", "open_outside", "page_ready"}
+
+
+def test_a_page_that_asks_for_the_newest_version_while_closedesk_works_gets_nothing(computer, tmp_path, monkeypatch):
+    # Only the button on the window's page that says CloseDesk doesn't open counts: an update is the person's choice.
+    monkeypatch.setattr(version, "installed", lambda: ("a" * 40, "2026-11-13"))
+    webview = FakeWebview()
+    app = make_app(webview, computer, tmp_path)
+    app.poll = 0.05
+    thread, _ = running(app)
+    window = window_of(webview)
+    until(lambda: URL in window.urls())
+    window.js_api.get_newest()
+    app._failed = lambda html: threading.Timer(0.3, lambda: setattr(app, "closing", True)).start()
+    assert app._get_newest(lambda *a, **k: "") is False and not computer.updates()
+    window.person_closes()
+    thread.join(10)
 
 
 # On Windows the window works as a browser does: its right-click menu and the browser's own keys ---------------------
