@@ -588,6 +588,7 @@ def _sync_graph(store: Store, settings: Settings, now: datetime) -> tuple[int, s
 
 def _read_graph(store: Store, settings: Settings, now: datetime) -> tuple[int, str]:
     try:
+        from controller_inbox import graph
         from controller_inbox.cli import _graph_mailbox
         from controller_inbox.pipeline import ingest_mailbox
 
@@ -598,7 +599,7 @@ def _read_graph(store: Store, settings: Settings, now: datetime) -> tuple[int, s
     except Exception as exc:
         log.warning("Couldn't read Microsoft 365 mail", exc_info=True)
         backups.note_damage(settings, exc)
-        return 0, trouble.said(exc, settings.data_dir) or str(exc)[:300]
+        return 0, trouble.said(exc, settings.data_dir) or graph.said(exc)
 
 
 def _log(summary: dict, *, store: Store) -> str:

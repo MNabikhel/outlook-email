@@ -31,7 +31,7 @@ const SECTIONS = [
 
 const STATE_LABELS = { on: "Ready", fallback: "Older method", off: "Off" };
 // The section a change's message shows in, when it isn't the change's own name.
-const SECTION_OF = { "step-back": "context", "outlook-more": "outlook", "sort-again": "outlook", colors: "appearance", "text-size": "appearance", "table-finder": "vision" };
+const SECTION_OF = { graph: "outlook", "step-back": "context", "outlook-more": "outlook", "sort-again": "outlook", colors: "appearance", "text-size": "appearance", "table-finder": "vision" };
 // Sections whose changes are never held back by a redraw: a box there saves as it is ticked, and Advanced under Sync
 // inbox keeps what was chosen in ``draft``.
 const ALWAYS_DRAWN = new Set(["appearance", "outlook"]);
@@ -900,7 +900,7 @@ export function createSettings(ctx) {
         pathRow("Attachments saved apart", `${f.attachments}/<same name as the message>/`),
       ]),
       h("p", { class: "set-help" }, "Anything that cannot be read goes to the folder above with a note saying why."),
-      h("div", { class: "set-actions" }, h("button", { type: "button", class: "btn btn-primary btn-sm", disabled: running, onclick: () => ctx.processMail() }, icon("play", 13), running ? "Processing…" : "Process new mail"))
+      h("div", { class: "set-actions" }, h("button", { type: "button", class: "btn btn-primary btn-sm", disabled: running, onclick: () => ctx.processMail() }, icon("play", 13), running ? "Processing…" : "Process new mail"), h("button", { type: "button", class: "btn btn-sm", onclick: () => ctx.openDropFolder() }, icon("folder", 13), "Open the drop folder"))
     );
   }
 
@@ -992,16 +992,49 @@ export function createSettings(ctx) {
     );
   }
 
+  let signingIn = 0; // the timer that asks whether the code was typed at Microsoft
+  function followSignIn() {
+    clearTimeout(signingIn);
+    signingIn = setTimeout(async () => {
+      if (!ctx.isShown() || !data || data.graph_sign_in.state !== "waiting") return;
+      try {
+        const now = await getJSON("/api/settings/graph-sign-in");
+        if (now.state !== "waiting") {
+          if (flash && flash.id === "graph") flash = null; // "Type the code ...": typed, or run out
+          return load({ keepScroll: true });
+        }
+      } catch (error) {
+        /* CloseDesk isn't answering: asked again */
+      }
+      followSignIn();
+    }, 3000);
+  }
+
+  function microsoft365() {
+    const now = data.graph_sign_in;
+    const waiting = now.state === "waiting";
+    if (waiting) followSignIn();
+    return h(
+      "div",
+      { class: `src-card${data.graph_note || waiting ? "" : " on"}` },
+      h("div", { class: "src-head" }, icon("mail", 16), b("Microsoft 365"), h("span", { class: `tag${data.graph_note || waiting ? "" : " tag-ok"}` }, data.graph_note || waiting ? "Not read" : "Set up")),
+      h("p", { class: "set-help" }, `Microsoft 365 sign-in is set up on this computer and only reads your mail. Last read ${data.runs.last_sync || "never"}.${data.graph_note && !waiting ? ` ${data.graph_note}` : ""}`),
+      waiting ? h("p", null, "Open ", h("a", { href: now.url, target: "_blank", rel: "noopener" }, now.url), ", type this code, and sign in with your work account:") : null,
+      waiting ? h("p", { class: "sign-in-code" }, now.code) : null,
+      waiting ? h("p", { class: "set-help" }, "Only type a code you asked for here yourself. This page says when you are signed in.") : now.said ? h("p", { class: "set-help", role: "status" }, now.said) : null,
+      now.can
+        ? actions("graph", h("button", { type: "button", id: "set-graph-sign-in", class: `btn btn-sm${data.graph_note && !waiting ? " btn-primary" : ""}`, onclick: (event) => save("graph", "/api/settings/graph-sign-in", {}, event.currentTarget, { busyText: "Asking Microsoft…" }) }, waiting ? "Get a new code" : "Sign in to Microsoft 365"))
+        : null
+    );
+  }
+
   function outlook() {
     const o = data.outlook;
-    // Signing in to Microsoft 365 needs an app IT registers; nobody is asked to type commands for it.
-    const graph = h(
-      "p",
-      { class: "set-help" },
-      data.graph_configured
-        ? `Microsoft 365 sign-in is set up on this computer and only reads your mail. Last read ${data.runs.last_sync || "never"}.${data.graph_note ? ` ${data.graph_note}` : ""}`
-        : "Microsoft 365 sign-in (for new Outlook or Outlook on the web) isn't set up on this computer: it needs an app your IT team registers for CloseDesk, and it would only read your mail. Ask IT if you need it. The drop folder works without it."
-    );
+    // Signing in to Microsoft 365 needs an app IT registers; nobody is asked to type commands for it. Once it is set up,
+    // it has a card of its own, in sight.
+    const set = data.graph_configured;
+    const microsoft = set ? microsoft365() : null;
+    const graph = set ? null : h("p", { class: "set-help" }, "Microsoft 365 sign-in (for new Outlook or Outlook on the web) isn't set up on this computer: it needs an app your IT team registers for CloseDesk, and it would only read your mail. Ask IT if you need it. The drop folder works without it.");
     const dropFolder = h(
       "div",
       { class: "src-card" },
@@ -1021,8 +1054,9 @@ export function createSettings(ctx) {
           h("div", { class: "src-head" }, icon("mail", 16), b("Classic Outlook"), h("span", { class: "tag" }, "Not on this computer")),
           h("p", { class: "set-help" }, o.why)
         ),
+        microsoft,
         sortAgain(),
-        h("details", { class: "set-more", id: "set-outlook-more" }, h("summary", null, "Advanced"), graph)
+        graph ? h("details", { class: "set-more", id: "set-outlook-more" }, h("summary", null, "Advanced"), graph) : null
       );
     }
     if (!o.consent) {
@@ -1039,8 +1073,9 @@ export function createSettings(ctx) {
           h("p", { class: "set-help" }, "Copies your mail and its attachments from classic Outlook on this computer, and keeps them up to date. It only reads: nothing in Outlook is changed."),
           actions("outlook", h("button", { type: "button", id: "set-outlook-connect", class: "btn btn-primary btn-sm", onclick: (event) => askToConnect(event.currentTarget) }, icon("external", 14), "Connect to Outlook"))
         ),
+        microsoft,
         sortAgain(),
-        h("details", { class: "set-more", id: "set-outlook-more" }, h("summary", null, "Advanced"), graph)
+        graph ? h("details", { class: "set-more", id: "set-outlook-more" }, h("summary", null, "Advanced"), graph) : null
       );
     }
     const now = ctx.job();
@@ -1163,6 +1198,7 @@ export function createSettings(ctx) {
           h("button", { type: "button", id: "set-outlook-disconnect", class: "btn btn-sm btn-quiet", onclick: disconnect }, "Disconnect")
         )
       ),
+      microsoft,
       sortAgain(),
       h(
         "details",

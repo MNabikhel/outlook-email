@@ -76,11 +76,12 @@
 
   /* What an action did ("Category corrected…") is said once: the notice's name goes from the address, so a reload, Back
      or the next action doesn't say it again. */
-  const SAID = ["notice", "closed", "bills", "last"];
+  const SAID = ["notice", "closed", "bills", "call", "last"];
   const address = new URLSearchParams(location.search);
   const noticed = address.get("notice");
   const closed = Number(address.get("closed")) || 0; // tasks done with their email
   const billsOff = Number(address.get("bills")) || 0; // and its bills, off Bills to pay
+  const callLeft = address.get("call") === "1"; // the call to make before paying is still open
   // What ticking a task did when it was its email's last (static/ui/main.js says the same).
   const LAST = {
     email: "It was the last task, so the email is done too",
@@ -123,7 +124,7 @@
 
   /* What Done marked (or Undo and Reopen put back), as its row names it, and the address that takes a Done back. */
   function doneBy(form, action, button) {
-    const [, item, how] = action.pathname.match(/^(\/(?:inbox|actions|bills)\/[^/]+)\/(done|complete|reopen|mark)$/) || [];
+    const [, item, how] = action.pathname.match(/^(\/(?:inbox|actions|bills)\/[^/]+)\/(done|complete|reopen|mark|later)$/) || [];
     const row = form.closest("tr, li");
     const named = row ? $(".subj, .focus-top a, strong", row) : $("h2", form.closest(".preview, .detail") || main);
     const what = form.dataset.what || named?.textContent.trim();
@@ -131,6 +132,10 @@
     if (how === "mark") {
       const mark = (button?.name === "mark" ? button : form.elements.mark)?.value || "";
       return { what, mark, undo: mark && `${item}/mark`, bill: form.elements.bill.value };
+    }
+    if (how === "later") {
+      const day = button?.querySelector("small")?.textContent.trim() || form.elements.until?.value || "";
+      return { what, later: true, day, undo: `${item}/later`, undone: Boolean(form.elements.undo) };
     }
     const back = how === "reopen" || action.searchParams.has("undo");
     return { what, undo: back ? "" : how === "done" ? `${item}/done?undo=1` : `${item}/reopen` };
@@ -151,27 +156,40 @@
     form.setAttribute("action", action.pathname + action.search);
   }
 
+  /* "Put away until Mon Sep 28: <subject>", or brought back, with an Undo that makes it as it was. */
+  function sayLater({ what, day, undo }) {
+    const typed = /^\d{4}-\d{2}-\d{2}$/.test(day); // another day, from the calendar
+    const until = typed ? new Date(`${day}T12:00`).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", ...(day.slice(0, 4) !== (document.body.dataset.day || "").slice(0, 4) && { year: "numeric" }) }).replace(",", "") : day;
+    const said = noticed === "later-back" ? `It is back: ${what}` : `Put away until ${until}${noticed === "later-past-due" ? ", which is after it is due" : ""}: ${what}`;
+    toast(said, 8000, () => sendUndo(undo, what, [["undo", noticed === "later-back" ? "back" : "away"], ["next", here()]]));
+  }
+
+  /* The form an Undo sends. */
+  function sendUndo(address, what, fields = []) {
+    const form = document.createElement("form");
+    form.method = "post";
+    form.action = address;
+    for (const [name, value] of fields) {
+      const field = document.createElement("input");
+      Object.assign(field, { type: "hidden", name, value });
+      form.append(field);
+    }
+    form.dataset.what = what;
+    form.hidden = true;
+    document.body.append(form);
+    form.requestSubmit();
+  }
+
   /* "Marked done: <subject>", with Undo for a few seconds: a slip on the wrong row is put back from where it was made. */
   function sayDone({ what, undo, mark, bill }) {
     if (!undo) return toast(`Put back: ${what}`);
     const tasks = closed ? `, with its ${closed === 1 ? "open task" : `${closed} open tasks`}` : "";
     const off = billsOff ? `Its ${billsOff === 1 ? "bill is" : `${billsOff} bills are`} off Bills to pay too` : "";
     // A task that ends in "?" or "!" needs no full stop before what follows (static/ui/main.js: stop).
-    const said = [`Marked done${tasks}: ${what}`, LAST, off].filter(Boolean).reduce((all, next) => `${all}${/[.?!…]$/.test(all) ? "" : "."} ${next}`);
-    toast(mark === "not_bill" ? `Taken off, not a bill: ${what}` : said, 8000, () => {
-      const form = document.createElement("form");
-      form.method = "post";
-      form.action = `${undo}${undo.includes("?") ? "&" : "?"}next=${encodeURIComponent(here())}`;
-      for (const [name, value] of mark ? [["bill", bill], ["mark", ""]] : []) {
-        const field = document.createElement("input");
-        Object.assign(field, { type: "hidden", name, value });
-        form.append(field);
-      }
-      form.dataset.what = what;
-      form.hidden = true;
-      document.body.append(form);
-      form.requestSubmit();
-    });
+    const said = [`Marked done${tasks}: ${what}`, callLeft && "The call to make before paying stays in Action items", LAST, off].filter(Boolean).reduce((all, next) => `${all}${/[.?!…]$/.test(all) ? "" : "."} ${next}`);
+    toast(mark === "not_bill" ? `Taken off, not a bill: ${what}` : said, 8000, () =>
+      sendUndo(`${undo}${undo.includes("?") ? "&" : "?"}next=${encodeURIComponent(here())}`, what, mark ? [["bill", bill], ["mark", ""]] : [])
+    );
   }
 
   function backToPlace() {
@@ -185,11 +203,14 @@
     if (!place || !main) return;
     // Only on the page the form's answer sent the browser to: a form CloseDesk never got did nothing.
     const aBill = Boolean(place.done) && place.done.mark !== undefined && noticed === BILL_SAID[place.done.mark];
-    if (place.done && arrived.redirectCount && (!noticed || aBill)) sayDone(place.done);
-    if (aBill) forgetNotice(); // said once, with the bill's name
+    // Put away, or back; not what an Undo made of it, nor a day that was refused.
+    const putAway = Boolean(place.done?.later) && !place.done.undone && ["later-away", "later-past-due", "later-back"].includes(noticed);
+    if (putAway && arrived.redirectCount) sayLater(place.done);
+    else if (place.done && !place.done.later && arrived.redirectCount && (!noticed || aBill)) sayDone(place.done);
+    if (aBill || putAway) forgetNotice(); // said once, with its name
     // An address that points at a part of this page goes there: what happened is said in it.
     if (place.at !== here() || document.getElementById(decodeURIComponent(location.hash.slice(1)))) return;
-    const said = noticed && !aBill && document.body.dataset.said;
+    const said = noticed && !aBill && !putAway && document.body.dataset.said;
     const notice = said && $$(".main > .notice").find((el) => el.textContent.trim() === said);
     // The notice at the top of the page pushes the rest down by its own height.
     goTo(place, notice ? notice.nextElementSibling.offsetTop - notice.offsetTop : 0);
@@ -352,10 +373,10 @@
     }
   }
 
-  // The folder with the files that couldn't be read, opened on this computer.
-  async function openFailed() {
+  // The folder with the files that couldn't be read, or the drop folder, opened on this computer.
+  async function openFolder(path) {
     try {
-      const response = await fetch("/files-not-read/open", { method: "POST", headers: JSON_HEADERS });
+      const response = await fetch(path, { method: "POST", headers: JSON_HEADERS });
       const data = (await response.json().catch(() => null)) || {};
       toast(response.ok ? data.message || "Opened the folder." : refusal(response, data), 6000);
     } catch (error) {
@@ -402,18 +423,116 @@
     sent.set(button, { says, at: Date.now() });
   });
   window.addEventListener("pageshow", () => sent.clear()); // Back to this page: its buttons work again
+  /* CloseDesk may have been closed while this page stayed open: the browser would put its own error page in this one's
+     place, with what was typed here. So it is asked whether it still answers when the page is come back to, when the
+     pointer or the keys reach a button or a link, and at the press itself when it hasn't said so in the last seconds: the
+     press goes on once it has answered. While it doesn't, the page stays and says why. A press that waits longer than
+     usual is told it is still at it. */
+  const SLOW = 3000;
+  // A page just loaded came from it a moment ago; one that Back brought may be the browser's own copy.
+  const server = { gone: false, at: performance.getEntriesByType("navigation")[0]?.type === "back_forward" ? 0 : Date.now(), asked: null };
+  const settled = new WeakSet(); // the forms let through after the wait
+
+  function askAnswering(now = false) {
+    if (server.asked) return server.asked;
+    if (!now && !server.gone && Date.now() - server.at < 3000) return Promise.resolve(true);
+    server.asked = fetch("/static/icon.svg?answering", { method: "HEAD", cache: "no-store" })
+      .then(() => false, () => true)
+      .then((gone) => {
+        Object.assign(server, { gone, at: Date.now(), asked: null });
+        return !gone;
+      });
+    return server.asked;
+  }
+  // Whether a press has to wait for the answer. Refused at once on a Mac; Windows tries for about two seconds first.
+  function mayBeGone() {
+    askAnswering();
+    return server.gone || server.asked;
+  }
+  const leads = (target) => target instanceof Element && target.closest("form[action], a[href]");
+  document.addEventListener("pointerover", (event) => leads(event.target) && askAnswering());
+  document.addEventListener("focusin", (event) => leads(event.target) && askAnswering());
+  window.addEventListener("focus", () => askAnswering(true));
+  document.addEventListener("visibilitychange", () => document.hidden || askAnswering(true));
+
+  // First of all that looks at a press (window, capture): one held back here isn't counted as sent.
+  window.addEventListener(
+    "submit",
+    async (event) => {
+      const form = event.target;
+      if (event.defaultPrevented || !form.hasAttribute("action") || settled.delete(form) || !mayBeGone()) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      const button = event.submitter;
+      if (!(await askAnswering(true))) return sayGone();
+      settled.add(form);
+      form.requestSubmit(button);
+      settled.delete(form);
+    },
+    true
+  );
+  const sayGone = () => toast(NOT_ANSWERING, 12000);
+  function toHere(event) {
+    if (event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return null;
+    const link = event.target instanceof Element ? event.target.closest("a[href]") : null;
+    if (!link || link.target || link.hasAttribute("download") || link.origin !== location.origin) return null;
+    return link.pathname === location.pathname && link.search === location.search && link.hash ? null : link;
+  }
+  window.addEventListener("click", async (event) => {
+    const link = toHere(event);
+    if (!link || !mayBeGone()) return;
+    event.preventDefault();
+    if (await askAnswering(true)) location.assign(link.href);
+    else sayGone();
+  });
+
+  let slow = 0;
+  window.addEventListener("submit", (event) => {
+    if (event.defaultPrevented || !event.target.hasAttribute("action") || event.target.target) return;
+    clearTimeout(slow);
+    slow = setTimeout(() => toast("CloseDesk is still working on that. No need to press it again.", 60000), SLOW);
+  });
+  window.addEventListener("pagehide", () => clearTimeout(slow));
+
   document.addEventListener("submit", keepPlace);
 
+  // Settings: signing in to Microsoft 365. Once the code was typed there, or ran out, its part of the page is put anew:
+  // a question or a choice under way elsewhere on the page stays.
+  if ($("[data-signing-in]")) {
+    const watch = setInterval(async () => {
+      const response = await fetch("/api/settings/graph-sign-in", { headers: JSON_HEADERS, cache: "no-store" }).catch(() => null);
+      const now = response && response.ok ? await response.json().catch(() => null) : null;
+      if (!now || now.state === "waiting") return;
+      const html = await fetch("/settings", { cache: "no-store" }).then((page) => (page.ok ? page.text() : ""), () => "");
+      const part = new DOMParser().parseFromString(html, "text/html").querySelector("#graph-sign-in");
+      if (!part) return;
+      clearInterval(watch);
+      $("#graph-sign-in").replaceWith(part);
+    }, 3000);
+  }
+
   /* A reply being written is kept in the tab's own storage until the tab is closed, so reading another email, marking
-     this one done or loading the page again loses nothing. The workspace keeps its replies in the same place
-     (ui/kept.js), under the same names. */
+     this one done or loading the page again loses nothing; one with words of yours in it (``typed``) stays for a month,
+     also when CloseDesk is closed meanwhile. The workspace keeps its replies in the same places (ui/kept.js), under the
+     same names. */
   const KEPT_KEY = "closedesk-kept";
+  const REPLIES_KEY = "closedesk-replies";
+  const REPLY_DAYS = 30;
+  const REPLIES_KEPT = 50;
   // A mail link longer than this doesn't open in every mail app (assistant.draft_reply cuts at the same length).
   const MAIL_CHARS = 1500;
 
   function keptNotes() {
     try {
       return new Map(JSON.parse(sessionStorage.getItem(KEPT_KEY) || "[]"));
+    } catch (error) {
+      return new Map();
+    }
+  }
+
+  function keptReplies() {
+    try {
+      return new Map(JSON.parse(localStorage.getItem(REPLIES_KEY) || "[]").filter(([, one]) => Date.now() - one.at < REPLY_DAYS * 86400000));
     } catch (error) {
       return new Map();
     }
@@ -433,15 +552,23 @@
   function keepReply(box) {
     linkReply(box);
     const notes = keptNotes();
-    notes.set(replyKey(box), {
+    const reply = {
       text: $(".draft-text", box).value,
       ask: $(".draft-ask", box).value,
       note: $(".draft-note", box).textContent,
       mail: box.dataset.mail || "",
       safety: box.classList.contains("safety"),
-    });
+      typed: Boolean(box.dataset.typed),
+    };
+    notes.set(replyKey(box), reply);
     try {
       sessionStorage.setItem(KEPT_KEY, JSON.stringify([...notes]));
+      if (!reply.typed) return;
+      const replies = keptReplies();
+      replies.delete(replyKey(box));
+      // Emptied, there are no words of yours left to stay.
+      if (reply.text.trim() || reply.ask.trim()) replies.set(replyKey(box), { ...reply, at: Date.now() });
+      localStorage.setItem(REPLIES_KEY, JSON.stringify([...replies].slice(-REPLIES_KEPT)));
     } catch (error) {
       /* no storage: it lasts as long as the page */
     }
@@ -459,10 +586,12 @@
   /** The replies left on the emails now on the page, back as they were. */
   function bringBackReplies(root = document) {
     const notes = keptNotes();
+    const replies = keptReplies();
     $$(".draft-box[data-draft-for]", root).forEach((box) => {
-      const reply = notes.get(replyKey(box));
+      const reply = replies.get(replyKey(box)) || notes.get(replyKey(box)); // typed in another tab since: the newer one
       if (!reply || !(reply.text || "").trim()) return;
       fillReply(box, reply);
+      if (reply.typed) box.dataset.typed = "1";
       box.hidden = false;
     });
   }
@@ -470,7 +599,9 @@
 
   document.addEventListener("input", (event) => {
     const box = event.target.closest(".draft-box[data-draft-for]");
-    if (box) keepReply(box);
+    if (!box) return;
+    box.dataset.typed = "1";
+    keepReply(box);
   });
   document.addEventListener("click", (event) => {
     const box = event.target.closest(".draft-mailto") && event.target.closest(".draft-box");
@@ -490,6 +621,8 @@
     // The request to a vendor (about a statement) is another text: what is there can be brought back.
     if (text.value.trim() && !box.contains(button) && !button.dataset.about) return text.focus({ preventScroll: true });
     if (button.dataset.about) box.scrollIntoView({ block: "center" });
+    // The keys are in the box from here on: what is typed next goes into the reply.
+    if (!box.contains(button)) text.focus({ preventScroll: true });
     const before = { text: text.value, note: note.textContent, mail: box.dataset.mail, safety: box.classList.contains("safety") };
     // What is there stays until the new draft has come, and can't be typed over by it meanwhile.
     text.readOnly = true;
@@ -517,6 +650,7 @@
         mail: (data.mailto || "").split("&body=")[0],
         safety: data.mode === "safety",
       });
+      if (!before.text) text.setSelectionRange(0, 0); // typing goes on from its top, not after your name
       keepReply(box);
       back.hidden = !before.text.trim() || before.text === text.value;
       back.onclick = () => {
@@ -1714,7 +1848,9 @@
         case "open-codes":
           return openCodes();
         case "open-failed":
-          return openFailed();
+          return openFolder("/files-not-read/open");
+        case "open-drop-folder":
+          return openFolder("/drop-folder/open");
         case "draft":
           return draftReply(id, actionButton);
         case "copy-draft":

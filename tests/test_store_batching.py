@@ -4,20 +4,27 @@ counts match what the separate queries counted, and an existing database gets th
 from __future__ import annotations
 
 import sqlite3
+import threading
 from dataclasses import replace
 
-from controller_inbox.store import Store
+import pytest
+
+from controller_inbox.models import DocumentType
+from controller_inbox.store import Store, _invoice_key
 
 NEW_INDEXES = {
     "idx_att_email",
     "idx_actions_email",
     "idx_emails_message_id",
     "idx_emails_sender",
-    "idx_emails_domain",
     "idx_corrections_email",
     "idx_corrections_sender",
     "idx_fraud_log_email",
     "idx_embeddings_email",
+    "idx_emails_held",
+    "idx_emails_later",
+    "idx_emails_done",
+    "idx_emails_from",
 }
 
 
@@ -143,3 +150,125 @@ def test_email_correction_is_the_latest_for_that_email(store: Store):
     assert store.email_correction("e1") == expected
     assert expected["id"] == "c2"
     assert store.email_correction("e9") is None
+
+
+def test_a_run_uses_its_connections_again(store):
+    with store.kept_open():
+        with store.connect() as first:
+            with store.connect() as second:
+                assert second is not first
+        with store.connect() as again:
+            assert again in (first, second)
+        with pytest.raises(RuntimeError):
+            with store.connect() as conn:
+                conn.execute("INSERT INTO sync_state (key, value) VALUES ('half', '1')")
+                raise RuntimeError("stopped half way")
+        assert store.get_state("half") is None
+        with store.connect() as after:
+            assert after is not conn, "one that something went wrong on isn't used again"
+        with store.kept_open():  # one inside another ends with the outer one
+            store.set_state("a", "1")
+        assert store.get_state("a") == "1"
+    with pytest.raises(sqlite3.ProgrammingError):
+        after.execute("SELECT 1")
+    with store.connect() as later:
+        assert later is not after
+
+
+def test_other_work_has_connections_of_its_own(store):
+    """A page opened while mail is read doesn't share what the reading has open, and sees what it has saved."""
+    seen = []
+    with store.kept_open():
+        store.set_state("a", "1")
+        with store.connect() as mine:
+            pass
+
+        def page():
+            with store.kept_open(), store.connect() as conn:
+                seen.append((conn is mine, conn.execute("SELECT value FROM sync_state WHERE key = 'a'").fetchone()[0]))
+
+        thread = threading.Thread(target=page)
+        thread.start()
+        thread.join(10)
+    assert seen == [(False, "1")]
+
+
+def test_a_page_opens_the_database_once(client, store, monkeypatch):
+    opened = []
+    real = type(store)._opened
+    monkeypatch.setattr(type(store), "_opened", lambda self: opened.append(1) or real(self))
+    assert client.get("/api/state", headers={"X-CloseDesk": "1"}).status_code == 200
+    assert 1 <= len(opened) <= 3
+
+
+def test_what_every_page_asks_reads_no_mail_through(store):
+    """The held mail, what is put away and who mail comes from are looked up, not found by reading every email."""
+    plans = []
+    real = store._opened
+
+    def opened():
+        conn = real()
+        conn.set_trace_callback(plans.append)
+        return conn
+
+    store._opened = opened
+    store.held_mail(), store.wake_later("2026-12-22"), store.sender_domains(cleared=True), store.done_ids()
+    store._opened = real
+    asked = [sql for sql in plans if "FROM emails" in sql]
+    assert len(asked) == 4
+    with store.connect() as conn:
+        for sql in asked:
+            [step] = [row[3] for row in conn.execute(f"EXPLAIN QUERY PLAN {sql}") if "emails" in row[3]]
+            wanted = "COVERING INDEX idx_emails_from" if "GROUP BY domain" in sql else "INDEX idx_emails_"
+            assert wanted in step, (sql, step)
+
+
+
+def test_mail_of_the_same_second_stays_in_the_order_it_was_read(loaded):
+    """A colleague's "hold it" and "pay it" sent in one minute are told apart by which was read last, not by what else
+    the lookup by domain holds."""
+    with loaded.connect() as conn:
+        ids = [row[0] for row in conn.execute("SELECT id FROM emails ORDER BY rowid LIMIT 6")]
+        marks = ", ".join("?" * len(ids))
+        conn.execute(
+            f"UPDATE emails SET sender_email = 'sam@ours.example', received_at = '2026-09-20T10:00:00+00:00', category = 'ap_invoice', model_status = 'corrected' WHERE id IN ({marks})", ids)
+        conn.execute(f"DELETE FROM attachments WHERE email_id IN ({marks})", ids)
+        for n, email_id in enumerate(ids):  # as the lookup sorts them, the last read is the first
+            conn.execute("UPDATE emails SET flags = ? WHERE id = ?", (f'["{"zyxwvu"[n]}"]', email_id))
+    assert [row["id"] for row in loaded.mail_from_domain("ours.example", "2026-09-01", 9)] == ids
+    assert [row["id"] for row in loaded.mail_from_domain("ours.example", "2026-09-01", 3)] == ids[:3]
+    assert loaded.filed_by_lessons("ours.example") == ids
+    assert loaded.bills_without_file(["ours.example"]) == ids
+
+
+@pytest.mark.parametrize("asked", ["INV-001234", "inv 1234", "A-12/0045", "12-345", "123-45", "Ünit 77", "no digits", "0", "٣٤"])
+def test_a_repeat_is_found_as_when_every_number_is_read(loaded, asked):
+    """Only what has the number's digits in it is looked into, which leaves none out."""
+    ways = ["INV-001234", "inv_1234", "INV1234", "1234", "A-12/45", "a 12 0045", "12-345", "123-45", "12345", "ünit-077", "No Digits", "0", "٣٤", "--", "51234"]
+    for email, number in zip(loaded.list_emails(limit=-1), ways, strict=False):
+        email.extracted.invoice_numbers = [number]
+        email.extracted.several = False
+        for att in email.attachments[:1]:
+            att.extracted_fields.invoice_numbers = [number]
+        email.category = DocumentType.AP_INVOICE
+        loaded.upsert_email(email)
+    wanted = _invoice_key(asked)
+    every = {email_id for email_id, number in loaded.invoice_numbers() if number == wanted}
+    assert set(loaded.find_duplicate_invoices(asked, "")) == every
+    if asked in ways:
+        assert every
+
+
+def test_a_new_invoice_number_has_no_long_pattern_made_for_it(monkeypatch):
+    from datetime import date
+
+    from controller_inbox import invoices
+
+    made = []
+    compiled = invoices.re.compile
+    monkeypatch.setattr(invoices.re, "compile", lambda pattern, flags=0: made.append(pattern) or compiled(pattern, flags))
+    came = date(2026, 9, 20)
+    assert invoices.invoice_date("Net 30\nTF-0912 / 09/12/2026", came, "TF-0912") == date(2026, 9, 12)
+    assert invoices.invoice_date("Invoice TF-0913      12 Sept 2026\nNet 30", came, "TF-0913") == date(2026, 9, 12)
+    assert invoices.invoice_date("Payment due\nTF-0914   12 Sept 2026\nNet 30", came, "TF-0914") is None
+    assert [len(pattern) < 100 for pattern in made] == [True] * 3

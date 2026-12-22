@@ -155,7 +155,7 @@ def ingest_folder(
             report["already_read"] += 1
     reading.end(whole=not stopped)
     report["left"] = " ".join(filter(None, [stopped, left_said(alone, report["waiting"][len(alone):])]))
-    if records and not stopped:
+    if not stopped:
         stamp = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat()
         # Not ``last_sync_at``: that is the Graph cursor, and a folder import must not move it.
         store.set_state("last_folder_ingest", stamp)

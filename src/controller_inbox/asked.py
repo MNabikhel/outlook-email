@@ -32,7 +32,42 @@ _DATE_PATTERNS = (
     re.compile(r"\b(\d{1,2})/(\d{1,2})\b(?:/(\d{4}|\d{2})\b)?"),  # 12/1, 12/1/26
     re.compile(r"\bthe\s+(\d{1,2})(?:st|nd|rd|th)\b", re.I),  # the 23rd
 )
+MONTHS_BACK = 3  # a month named with no year that is this short a time gone by is that one
 DAYS_BACK = 7  # a date gone by this recently is that one, not next year's
+
+
+# What is typed in a hurry, as the word it stands for.
+_SHORTHAND = {
+    "tomorrow": "tmrw|tmr|tmrow|2mrw|2moro|tomorow|tommorow|tommorrow|tomorrrow|tomorro",
+    "yesterday": "yday|yest|yestarday|yesteday|yesterdy|yesturday|ysterday", "monday": "monady|mondya", "tuesday": "tuseday|teusday|tuesady",
+    "wednesday": "wensday|wednsday|wendsday|wedensday", "thursday": "thurdsay|thrusday|thurday|thursady", "friday": "firday|friady|fridya",
+    "invoice": "invocie|invioce|invoce|inovice", "invoices": "invocies|invioces|invoces|inovices", "received": "recieved|recived",
+    "receive": "recieve", "overdue": "over-due|ovedue|overdeu", "statement": "stmt|statment", "statements": "stmts|statments", "approved": "aproved|approvd",
+}
+_SHORT = {short: word for word, shorts in _SHORTHAND.items() for short in shorts.split("|")}
+# Not in a number or a file's name: "STMT-1101", "stmt.pdf".
+_SHORT_WORD = re.compile(rf"(?<![\w.#/-])(?:{'|'.join(sorted(_SHORT, key=len, reverse=True))})(?![\w#/-]|\.\w)", re.I)
+_WK = re.compile(r"\b(this|next|last)(\s+)wk\b", re.I)
+_BEFORE_DAY = re.compile(r"\bb4(?=\s+(?:the\s+)?(?:next|this|end|tomorrow|today|noon|\d|(?:mon|tue|wed|thu|fri|sat|sun|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|christmas|xmas|new\s+year)))")
+# A holiday where a question names a day by it: "due after new years", not "the Christmas party".
+_HOLIDAYS = tuple(
+    (re.compile(rf"\b(on|by|before|after|until|till|due|since|over)(\s+)(?:{name})(?=\W*(?:$|(?:and|or|to|in|at|from)\b))", re.I), rf"\1\2{day}")
+    for name, day in (
+        (r"(?:xmas|christmas)\s+eve", "December 24"), (r"(?:xmas|christmas)(?:\s+day)?", "December 25"),
+        (r"new\s+year['\u2019]?s?\s+eve", "December 31"), (r"(?:the\s+)?new\s+year['\u2019]?s?(?:\s+day)?", "January 1"),
+    )
+)
+
+
+def spelled_out(question: str) -> str:
+    """The question with its shorthand and its commonest slips written out: "whats due tmrw" as "whats due tomorrow",
+    "due b4 friday" as "due before friday", "due after new years" as "due after January 1". A cell ("B4") and what is
+    called after a holiday ("the xmas party") stay."""
+    text = _SHORT_WORD.sub(lambda match: _SHORT[match.group(0).lower()], question or "")
+    text = _WK.sub(r"\1\2week", _BEFORE_DAY.sub("before", text))
+    for pattern, day in _HOLIDAYS:
+        text = pattern.sub(day, text)
+    return text
 
 
 def named_day(question: str, today: date, *, deadline: bool = False) -> date | None:
@@ -164,12 +199,14 @@ class Due:
 
     ``spans``: the days, as (first, last) pairs with both ends in ("tomorrow or Friday" is two). ``up_to``: asked by a
     day ("by Friday"), or of what is still to come of a period ("this month", from today on), so what is overdue
-    already is worth a word. ``other``: asked for what falls due on any day but those ("not overdue"), or on none."""
+    already is worth a word. ``other``: asked for what falls due on any day but those ("not overdue"), or on none.
+    ``undated``: asked for what has no due date at all."""
 
     spans: tuple[tuple[date, date], ...]
     said: str
     up_to: bool = False
     other: bool = False
+    undated: bool = False
 
     def holds(self, day: date) -> bool:
         return any(first <= day <= last for first, last in self.spans) is not self.other
@@ -292,7 +329,26 @@ def _due_found(text: str) -> tuple[re.Match | None, re.Match | None]:
 
 # "Which are not overdue?", "the ones that aren't due this week"; not "not due by Friday" nor "not due until May", which mean days after.
 _NOT_THEN = re.compile(r"(?:\bnot|n['\u2019]t)\s+(?:(?:yet|already|currently)\s+)?$", re.I)
+_NOT_BEFORE = re.compile(r"(?:until|till?|before|prior\s+to)\s+", re.I)
+
+
+def _not_until(text: str, match: re.Match, piece: str, today: date) -> date | None:
+    """The first day of "not due until January": what isn't due before it, where "due until January" is up to it."""
+    if not (said := _NOT_BEFORE.match(piece)) or not _NOT_THEN.search(text[max(0, match.start("anchor") - 30) : match.start("anchor")]) or _IS_ONE.match(text):
+        return None
+    period = _days(piece[said.end() :], today, past=False, to_come=True)
+    return period[0] if period and period[0] > today else None
+
+
 _IS_ONE = re.compile(r"\W*is\s+(?!any|there\b)", re.I)  # "is TC-20418 not overdue?": whether that one is
+
+
+# "Which bills don't have a due date?", "bills with no due date".
+_NO_DATE = re.compile(r"(?:\b(?:no|without(?:\s+an?y?)?|missing(?:\s+an?|\s+the(?:ir)?)?|lack\w*(?:\s+an?)?)|(?:n['\u2019]?t|\bnot)\s+(?:have|show|say|list|got)(?:\s+(?:an?y?|the(?:ir)?))?)\s+due\s+dates?\b", re.I)
+
+
+def _undated(text: str) -> re.Match | None:
+    return None if on_a_document(text) or not re.search(r"\b(?:bills?|invoices?)\b", text, re.I) else _NO_DATE.search(text)
 
 
 def due(question: str, today: date) -> Due | None:
@@ -300,14 +356,19 @@ def due(question: str, today: date) -> Due | None:
     next 7 days", "between" two days, "after" one, several of them ("tomorrow or Friday"), or overdue; None when it
     names none ("what's due?"), asks for the day itself ("when is it due?"), or asks about a document's own lines."""
     text = _plain(question)
+    if _undated(text):
+        return Due((), "without a due date", undated=True)
     match, late = _due_found(text)
     parts: list[tuple[date, date, str, bool]] = []
     if match is not None:
         past, prep = bool(re.search(r"\b(?:was|were|did|had)\b", text, re.I)), ""
+        to_come = bool(re.search(r"\b(?:will|(?:coming|falling)\s+due|upcoming)\b", text, re.I))
         for piece in _pieces(match.group("when")):
-            if (found := _part(piece, today, prep, past=past)) is None:
+            if (found := _part(piece, today, prep, past=past, to_come=to_come)) is None:
                 return None
             first, last, said, up_to, prep = found
+            if (up_to or first == today or first == date.min) and (starts := _not_until(text, match, piece, today)):
+                first, last, said, up_to = starts, date.max, f"from {_day(starts)} on", False
             parts.append((first, last, said, up_to))
     words = f"due {' or '.join(part[2] for part in parts)}" if parts else ""
     spans = [part[:2] for part in parts]
@@ -340,9 +401,10 @@ def _day(day: date) -> str:
     return f"{day:%A %B} {day.day}"
 
 
-def _part(text: str, today: date, before: str, *, past: bool) -> tuple[date, date, str, bool, str] | None:
+def _part(text: str, today: date, before: str, *, past: bool, to_come: bool = False) -> tuple[date, date, str, bool, str] | None:
     """One period as (first day, last day, how it is said, whether it was asked "by" a day, its preposition).
-    ``before``: the preposition of the period before it, which "by Thursday or Friday" says once."""
+    ``before``: the preposition of the period before it, which "by Thursday or Friday" says once. ``to_come``: it asks about
+    what will fall due, as "by" and "before" a month do too."""
     text = " ".join(text.lower().split())
     if ends := _range(text, today):
         return *ends, f"from {_day(ends[0])} to {_day(ends[1])}", False, ""
@@ -350,7 +412,8 @@ def _part(text: str, today: date, before: str, *, past: bool) -> tuple[date, dat
     if match is None or (text == "may" and not before):  # "is anything due, may I ask"
         return None
     prep, when = match.group("prep") or before or "", match.group("when")
-    if (found := _days(when, today, past=past)) is None:
+    ahead = to_come or prep in {"before", "prior to", "ahead of"} or bool(re.fullmatch(_UP_TO, prep))
+    if (found := _days(when, today, past=past, to_come=ahead)) is None:
         return None
     first, last, said, one_day = found
     if prep in {"after", "later than"}:
@@ -394,7 +457,7 @@ def _range(text: str, today: date, *, past: bool = False) -> tuple[date, date] |
     return (first, last) if first <= last else None
 
 
-def _days(text: str, today: date, *, past: bool) -> tuple[date, date, str, bool] | None:
+def _days(text: str, today: date, *, past: bool, to_come: bool = False) -> tuple[date, date, str, bool] | None:
     """A period on its own, as (first day, last day, how it is said with its preposition, whether it is one day)."""
     text = re.sub(rf"^{_CLOCK}(?=\S)", "", re.sub(r"\s+", " ", text.lower()).strip(" ."))
     sunday = today + timedelta(days=6 - today.weekday())
@@ -464,7 +527,10 @@ def _days(text: str, today: date, *, past: bool) -> tuple[date, date, str, bool]
         return first, last, f"in Q{quartered.group(1)} {first.year}", False
     if month := re.fullmatch(rf"(?:next |this )?{MONTH}(?: (20\d\d))?", text):
         number = MONTH_NAMES.index(month.group(1)[:3]) + 1
-        first = date(int(month.group(2)) if month.group(2) else today.year + (1 if number < today.month and not past else 0), number, 1)
+        # "Who do we owe for November?", asked in December: the month just gone by, not the one eleven months off.
+        back = 0 if (to_come or text.startswith("next ")) and not past else MONTHS_BACK
+        ahead = number < today.month and today.month - number > back and not past
+        first = date(int(month.group(2)) if month.group(2) else today.year + (1 if ahead else 0) - (1 if number - today.month >= 12 - back else 0), number, 1)
         return first, month_end(first), f"in {MONTHS_ALL[number - 1].capitalize()}{'' if first.year == today.year else f' {first.year}'}", False
     # "15th" as "the 15th", and a day gone by when that is what is asked about ("what was due on March 3?").
     dated = re.sub(r"^(?=\d{1,2}(?:st|nd|rd|th)$)", "the ", text)
@@ -606,7 +672,9 @@ def _asked(words: str, when: str, prep: str, today: date, *, past: bool, several
 def names_due(question: str) -> str:
     """How a question names a deadline: "due" ("due by Friday", "overdue"), "meant" ("what do I need to do by
     Friday?", which only counts when it names no mail of its own), or "" when it names none."""
-    match, late = _due_found(_plain(question))
+    if _undated(text := _plain(question)):
+        return "due"
+    match, late = _due_found(text)
     if match is not None and match.re in _MEANT_DUE:
         return "meant" if late is None else "due"
     return "due" if match is not None or late is not None else ""
@@ -615,6 +683,8 @@ def names_due(question: str) -> str:
 def without_due(question: str) -> str:
     """The question less the days its deadline names, and the "due", "overdue" or "deadline" they go with."""
     text = _plain(question)
+    if (none := _undated(text)) is not None:
+        return _cut(text, [none.span()])
     match, late = _due_found(text)
     cut = [match.span("anchor"), match.span("when")] if match is not None else []
     return _cut(text, cut + ([late.span("late")] if late is not None else [])) if match is not None or late is not None else question or ""

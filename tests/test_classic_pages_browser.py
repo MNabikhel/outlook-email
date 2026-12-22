@@ -3,6 +3,7 @@ is in a mail, say what a button did in sight and once, and come back to the same
 
 from __future__ import annotations
 
+import sqlite3
 import unicodedata
 import threading
 from contextlib import contextmanager
@@ -468,6 +469,7 @@ def _twice(page, x, y, gap, again=2):
     page.mouse.up(click_count=again)
     page.wait_for_timeout(900)
     page.wait_for_load_state("load")  # a busy computer takes longer
+    page.wait_for_timeout(600)  # and a click at the same place counts once the page has been up half a second
 
 
 # The second click of a double-click, or (a slow one) a click of its own where the first one's row was.
@@ -786,6 +788,77 @@ def test_every_button_says_so_when_closedesk_has_closed(desk, page):
     page.wait_for_selector(".preview")
 
 
+def closing(page):
+    """CloseDesk closes: nothing on this computer answers any more."""
+    page.route("**/*", lambda route: route.abort("connectionrefused"))
+    page.evaluate("dispatchEvent(new Event('focus'))")  # the page is come back to
+    page.wait_for_timeout(300)
+
+
+def test_a_button_or_a_link_pressed_after_closedesk_closed_leaves_the_page_as_it_is(desk, page):
+    page.goto(desk.url)
+    before = desk.store.counts()["open_actions"]
+    done = page.locator("form[action*='/complete'] button").first
+    closing(page)
+    for press in (done, page.locator("nav a[href='/bills']")):
+        press.click()
+        page.wait_for_function("(said) => !document.querySelector('#toast').hidden && document.querySelector('#toast').textContent === said", arg=CLOSED)
+        page.evaluate("document.querySelector('#toast').hidden = true")
+        assert page.url == f"{desk.url}/" and done.is_visible()
+    page.fill(".top-search input", "invoice")
+    page.keyboard.press("Enter")
+    page.wait_for_function("() => !document.querySelector('#toast').hidden")
+    assert page.input_value(".top-search input") == "invoice"
+    # Opened again: the same press goes through, though it was pressed a moment ago.
+    page.unroute("**/*")
+    with page.expect_navigation():
+        done.click()
+    page.wait_for_load_state()
+    assert desk.store.counts()["open_actions"] == before - 1
+
+
+def test_a_press_that_has_to_wait_for_the_database_says_it_is_still_at_it(desk, page):
+    page.goto(desk.url)
+    # The browser answers nothing here while a page is on its way: what the page showed meanwhile is kept for after.
+    page.evaluate(
+        "() => new MutationObserver(() => sessionStorage.setItem('said', document.querySelector('#toast').innerText))"
+        ".observe(document.querySelector('#toast'), { childList: true, attributes: true })"
+    )
+    holding = sqlite3.connect(desk.store.path, isolation_level=None, check_same_thread=False)
+    holding.execute("BEGIN IMMEDIATE")
+    let_go = threading.Timer(5, lambda: (holding.execute("ROLLBACK"), holding.close()))
+    let_go.start()
+    with page.expect_navigation():
+        page.locator("form[action*='/complete'] button").first.click(no_wait_after=True)
+    let_go.join()
+    page.wait_for_load_state()
+    assert "still working" in page.evaluate("sessionStorage.getItem('said') || ''")
+    assert "still working" not in page.inner_text("body")
+
+
+def test_a_press_with_nothing_seen_before_it_leaves_the_page_too(desk, page):
+    """CloseDesk closed while the pointer already rested on a button, or while words were being typed: no focus and no
+    movement of the pointer comes before the press."""
+    page.goto(desk.url)
+    done = page.locator("form[action*='/complete'] button").first
+    done.hover()
+    page.wait_for_timeout(3300)
+    page.route("**/*", lambda route: route.abort("connectionrefused"))
+    page.mouse.down()
+    page.mouse.up()
+    page.wait_for_function("(said) => document.querySelector('#toast')?.textContent === said", arg=CLOSED)
+    assert page.url == f"{desk.url}/" and done.is_visible()
+    page.unroute("**/*")
+    page.goto(desk.url)
+    page.locator(".top-search input").press_sequentially("invo")
+    page.wait_for_timeout(3300)
+    page.route("**/*", lambda route: route.abort("connectionrefused"))
+    page.keyboard.type("ice")
+    page.keyboard.press("Enter")
+    page.wait_for_function("(said) => document.querySelector('#toast')?.textContent === said", arg=CLOSED)
+    assert page.input_value(".top-search input") == "invoice"
+
+
 def test_the_run_on_today_says_so_when_closedesk_has_closed(desk, page):
     with running(desk.job) as over:
         page.goto(desk.url)
@@ -967,3 +1040,46 @@ def test_a_phones_rows_name_their_figures(desk, page):
     assert not page.locator("td.empty").filter(visible=True).count(), "a count of nothing isn't shown"
     page.set_viewport_size({"width": 1280, "height": 800})
     assert cell.evaluate("el => getComputedStyle(el, '::before').content") == "none"
+
+
+def test_a_workbook_is_drawn_as_it_looks_with_its_text_folded_away(desk, page):
+    email = desk.store.get_email("demo-payroll")
+    at = f"{desk.url}/inbox/{email.id}/files/1"
+    page.goto(at)
+    page.wait_for_selector(".file-look .xl-grid")
+    row = page.locator(".xl-grid tbody tr", has_text="A. Chen").inner_text().split()
+    assert row[1:4] == ["A.", "Chen", "4200"], "a cell each, as Excel shows it"
+    assert not page.locator(".file-part").first.is_visible()
+    page.click(".file-text > summary")
+    assert page.locator(".file-part").first.is_visible()
+    # A file that can't be drawn has its text open.
+    page.route("**/sheet", lambda route: route.fulfill(status=422, json={"detail": "This file couldn't be shown."}))
+    page.goto(at)
+    page.wait_for_selector(".file-look:has-text(\"couldn't be shown\")")
+    assert page.locator(".file-part").first.is_visible()
+
+
+def test_a_printed_workbook_names_its_sheet_and_the_others_and_has_every_column(desk, page):
+    email = desk.store.get_email("demo-payroll")
+    row = {"n": 1, "cells": [{"c": n, "v": f"col{n}"} for n in range(1, 17)]}
+    cols = [{"n": n, "letter": f"C{n}", "w": 90, "hidden": False} for n in range(1, 17)]
+    sheets = [{"name": name, "hidden": False, "cols": cols, "rows": [row]} for name in ("Summary", "Detail")]
+    page.route("**/sheet", lambda route: route.fulfill(json={"kind": "sheet", "sheets": sheets}))
+    page.set_viewport_size({"width": 720, "height": 900})
+    page.goto(f"{desk.url}/inbox/{email.id}/files/1")
+    page.click(".xl-tab:has-text('Detail')")
+    said = page.locator(".xl-paper")
+    assert not said.is_visible()
+    page.emulate_media(media="print")
+    assert said.is_visible() and said.inner_text() == "Sheet: Detail (2 of 2). Not on this printout: Summary."
+    last, frame = page.locator(".xl-grid td").last.bounding_box(), page.locator(".xl").bounding_box()
+    assert last["x"] + last["width"] <= frame["x"] + frame["width"] + 1, "the last column is on the paper"
+    # One so wide that it would be too small to read is cut off, and the paper says where.
+    cols += [{"n": n, "letter": f"C{n}", "w": 90, "hidden": False} for n in range(17, 40)]
+    page.emulate_media(media="screen")
+    page.reload()
+    page.wait_for_selector(".xl-grid")
+    page.emulate_media(media="print")
+    assert "It is too wide for the paper: the columns from C18 on may be cut off. Download the file to print them." in said.inner_text()
+    fits = page.locator(".xl-grid thead th").nth(17).bounding_box()
+    assert fits["x"] + fits["width"] <= frame["x"] + frame["width"] + 1

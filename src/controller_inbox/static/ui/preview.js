@@ -72,23 +72,43 @@ function showBlob(img, blob) {
 
 /* ---------- Workbooks, CSV and Word ---------- */
 
-function sheetPane(emailId, file) {
+/** ``unshown``: called when the file can't be drawn, once the reason is said in its place. */
+export function sheetPane(emailId, file, unshown = () => {}) {
   const holder = h("div", { class: "pvw-sheet-wrap" }, h("p", { class: "muted" }, "Opening the file…"));
   getJSON(`${apiFile(emailId, file.n)}/sheet`)
     .then((got) => {
       if (!holder.isConnected) return;
-      if (got.note) return replace(holder, h("p", { class: "muted" }, got.note));
+      if (got.note) return replace(holder, h("p", { class: "muted" }, got.note)), unshown();
       const views = { doc: () => docView(got.blocks, got.source), slides: () => slidesView(got.slides), text: () => textView(got.text), zip: () => zipView(got) };
       replace(holder, (views[got.kind] || (() => workbook(got.sheets)))());
     })
-    .catch((error) => holder.isConnected && replace(holder, h("p", { class: "muted" }, error.message)));
+    .catch((error) => {
+      if (!holder.isConnected) return;
+      replace(holder, h("p", { class: "muted" }, error.message));
+      unshown();
+    });
   return h("div", { class: "pvw" }, holder);
+}
+
+/** How wide a sheet can be, in pixels, and still be read when it is made small enough for the paper (preview.css). */
+const PAPER = 1650;
+
+/** Which sheet is on the paper, which aren't, and the columns that don't fit on it. */
+function onPaper(sheets, index) {
+  const others = sheets.filter((_, i) => i !== index).map((sheet) => sheet.name);
+  let wide = 44;
+  const cut = sheets[index].cols.filter((col) => !col.hidden).find((col) => (wide += col.w) > PAPER);
+  return (
+    `Sheet: ${sheets[index].name}${others.length ? ` (${index + 1} of ${sheets.length}). Not on this printout: ${others.join(", ")}` : ""}.` +
+    (cut && sheets[index].rows.length ? ` It is too wide for the paper: the columns from ${cut.letter} on may be cut off. Download the file to print them.` : "")
+  );
 }
 
 function workbook(sheets) {
   if (!sheets.length) return h("p", { class: "muted" }, "This workbook has no sheets to show.");
   const formula = h("div", { class: "xl-fx", "aria-live": "polite" }, h("span", { class: "xl-fx-ref" }, ""), h("span", { class: "xl-fx-label" }, "fx"), h("code", { class: "xl-fx-text" }, "Click a cell to see what's in it."));
   const body = h("div", { class: "xl-body" });
+  const paper = h("p", { class: "xl-paper" }); // on paper only
   const visible = sheets.map((sheet, index) => ({ sheet, index })).filter(({ sheet }) => !sheet.hidden);
   const first = (visible[0] || { index: 0 }).index;
   const tabs = sheets.map((sheet, index) =>
@@ -104,10 +124,11 @@ function workbook(sheets) {
       tab.setAttribute("aria-selected", String(i === index));
     });
     replace(body, grid(sheets[index], formula));
+    paper.textContent = onPaper(sheets, index);
     $fx(formula, "", "", "Click a cell to see what's in it.");
   }
   pick(first);
-  return h("div", { class: "xl" }, formula, body, h("div", { class: "xl-tabs", role: "tablist", "aria-label": "Sheets" }, tabs));
+  return h("div", { class: "xl" }, paper, formula, body, h("div", { class: "xl-tabs", role: "tablist", "aria-label": "Sheets" }, tabs));
 }
 
 function $fx(formula, ref, label, text) {
@@ -165,13 +186,15 @@ function grid(sheet, formula) {
     return h("tr", null, h("th", { scope: "row" }, String(row.n)), tds);
   });
   const more = [sheet.more_rows ? plural(sheet.more_rows, "more row") : "", sheet.more_cols ? plural(sheet.more_cols, "more column") : ""].filter(Boolean).join(" and ");
+  const table = h("table", { class: "xl-grid" }, colgroup, head, h("tbody", null, rows));
+  table.style.setProperty("--w", 44 + cols.reduce((sum, col) => sum + col.w, 0)); // for printing (preview.css)
   return h(
     "div",
     { class: "xl-scroll" },
     sheet.note ? h("p", { class: "muted small xl-more" }, sheet.note) : null,
-    h("table", { class: "xl-grid" }, colgroup, head, h("tbody", null, rows)),
+    table,
     more ? h("p", { class: "muted small xl-more" }, `${more} not shown here. Download the file, or ask CloseDesk about them.`) : null,
-    sheet.hidden_rows ? h("p", { class: "muted small xl-more" }, `${plural(sheet.hidden_rows, "row")} with data ${sheet.hidden_rows === 1 ? "is" : "are"} hidden in this sheet (by a filter, or by hand), so ${sheet.hidden_rows === 1 ? "it isn't" : "they aren't"} drawn here. The Text tab has ${sheet.hidden_rows === 1 ? "it" : "them"}.`) : null
+    sheet.hidden_rows ? h("p", { class: "muted small xl-more" }, `${plural(sheet.hidden_rows, "row")} with data ${sheet.hidden_rows === 1 ? "is" : "are"} hidden in this sheet (by a filter, or by hand), so ${sheet.hidden_rows === 1 ? "it isn't" : "they aren't"} drawn here. The file's text has ${sheet.hidden_rows === 1 ? "it" : "them"}.`) : null
   );
 }
 

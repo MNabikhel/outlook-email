@@ -70,3 +70,27 @@ def test_open_the_folder(store, settings, client, monkeypatch):
     monkeypatch.setattr(web, "open_file", opened.append)
     assert client.post("/files-not-read/open").json()["ok"] and opened == [settings.inbox_failed]
     assert TestClient(create_app(settings, store)).post("/files-not-read/open").status_code == 403
+
+
+def test_the_drop_folder_opens_from_where_it_is_named(store, settings, client, monkeypatch):
+    opened = []
+    monkeypatch.setattr(web, "open_file", opened.append)
+    said = client.post("/drop-folder/open").json()
+    assert said["ok"] and "Process new mail" in said["message"] and opened == [settings.inbox_incoming] and settings.inbox_incoming.is_dir()
+    assert TestClient(create_app(settings, store)).post("/drop-folder/open").status_code == 403
+    for page in ("/", "/settings"):
+        assert 'data-action="open-drop-folder"' in client.get(page).text
+
+
+def test_an_empty_drop_folder_was_read_too(store, settings):
+    settings.ensure_data_dir()
+    folder_mail.ingest_folder(store, settings)
+    assert store.get_state("last_folder_ingest")
+
+
+def test_a_drop_folder_that_cant_be_made_is_named_instead_of_a_fault(settings, client, monkeypatch):
+    settings.inbox_dir = settings.data_dir / "a file"
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    settings.inbox_dir.write_text("in the way")
+    said = client.post("/drop-folder/open").json()
+    assert said == {"ok": False, "message": f"The folder didn't open. It is {settings.inbox_incoming}."}

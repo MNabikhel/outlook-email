@@ -252,6 +252,10 @@ details.panel summary { cursor: pointer; font-family: var(--serif); font-size: c
 /* The row a form comes back to isn't right at the edge of the window. */
 table.mail tr[id] { scroll-margin-top: 120px; }
 .refused { max-width: 68ch; }
+/* The page shown when nothing can be read from the database: no menu beside it. */
+.alone { max-width: 760px; margin: 0 auto; padding: 12vh 24px 24px; }
+.alone h1 { margin: 0 0 16px; }
+.sign-in-code { font: 700 1.5em/1.4 ui-monospace, Consolas, monospace; letter-spacing: 0.08em; user-select: all; }
 .refused p { margin: 0 0 14px; }
 .refused-links { display: flex; flex-wrap: wrap; gap: 8px; }
 .refused .refused-links { margin: 0; }
@@ -1005,3 +1009,13 @@ pre.body { max-height: none; }
 .same-bill p { margin: 0 0 8px; }
 .same-bill-answers { display: flex; flex-wrap: wrap; gap: 8px; }
 .not-same { background: var(--warn-soft); color: var(--warn); font-weight: 600; padding: 1px 5px; border-radius: 4px; }
+
+/* A file as it looks (static/ui/preview.css), in these pages' colors. */
+.file-look { --border: var(--line); --border-strong: #c9bfa9; --radius: 8px; --surface: var(--card); --surface-2: var(--paper); --text: var(--ink); margin: 12px 0; }
+.file-look p { max-width: none; }
+.file-look .grid-wrap { overflow: auto; }
+.file-look .grid { border-collapse: collapse; }
+.file-look .grid :is(th, td) { padding: 5px 12px; border: 1px solid var(--line); text-align: left; }
+.file-look .grid .num { text-align: right; }
+.file-text > summary { margin: 12px 0; cursor: pointer; font-weight: 600; }
+@media print { .file-text:not([open]) { display: none; } .file-look .grid-wrap { overflow: visible; } }

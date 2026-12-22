@@ -1,5 +1,7 @@
 """Mail actions from the keyboard, a screen reader or a touch screen."""
 
+import sqlite3
+
 import pytest
 
 PHONE = {"width": 390, "height": 844}
@@ -60,3 +62,20 @@ def test_touching_held_mail_opens_it_for_review(site, browser):
         assert "Review warning" in row.get_by_role("button").get_attribute("aria-label")
         row.get_by_role("button").tap()
         page.wait_for_url("**/app/mail/demo-bec-wire**")
+
+
+def test_a_change_that_has_to_wait_for_the_database_says_it_is_still_at_it(site, page, store):
+    page.goto(f"{site}/app/tasks")
+    row = page.locator("#list .item").first
+    row.hover()
+    holding = sqlite3.connect(store.path, isolation_level=None)
+    try:
+        holding.execute("BEGIN IMMEDIATE")
+        row.locator(".item-done").click()
+        waiting = page.locator("#toasts .toast", has_text="still working on that")
+        waiting.wait_for()
+    finally:
+        holding.execute("ROLLBACK")
+        holding.close()
+    page.locator("#toasts .toast", has_text="Task done").wait_for()
+    waiting.wait_for(state="detached")

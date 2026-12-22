@@ -43,7 +43,17 @@
     <h4>Microsoft 365 sign-in (optional, needs IT)</h4>
     {% if graph_configured %}
     <p>Microsoft 365 sign-in is set up on this computer and only reads your mail. Last Outlook sync: {{ last_sync | shortdt if last_sync else 'never' }}</p>
-    {% if graph_note %}<p class="warn-box">{{ graph_note }}</p>{% endif %}
+    <div id="graph-sign-in"{% if graph_sign_in.state == "waiting" %} data-signing-in{% endif %}>
+      {% if graph_note and graph_sign_in.state != "waiting" %}<p class="warn-box">{{ graph_note }}</p>{% endif %}
+      {% if graph_sign_in.can %}
+      {% if graph_sign_in.state == "waiting" %}
+      <p>Open <a href="{{ graph_sign_in.url }}" target="_blank" rel="noopener">{{ graph_sign_in.url }}</a>, type this code, and sign in with your work account:</p>
+      <p class="sign-in-code">{{ graph_sign_in.code }}</p>
+      <p class="muted">Only type a code you asked for here yourself. This page says when you are signed in.</p>
+      {% elif graph_sign_in.said %}<p class="{{ 'notice' if graph_sign_in.state == 'done' else 'warn-box' }}" role="status">{{ graph_sign_in.said }}</p>{% endif %}
+      <form method="post" action="/settings/graph-sign-in"><button type="submit"{% if not graph_note %} class="ghost"{% endif %}>{{ "Get a new code" if graph_sign_in.state == "waiting" else "Sign in to Microsoft 365" }}</button></form>
+      {% endif %}
+    </div>
     {% else %}
     <p>Microsoft 365 sign-in (for new Outlook or Outlook on the web) isn't set up on this computer: it needs an app your IT team registers for CloseDesk, and it would only read your mail. Ask IT if you need it. The drop folder works without it.</p>
     {% endif %}

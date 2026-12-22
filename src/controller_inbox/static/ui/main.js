@@ -3,7 +3,7 @@
    reloading the page. */
 
 import { $, h, icon, replace, toast, plural, isTyping, keepTabIn, reducedMotion, skeletonList, skeletonReader } from "./dom.js";
-import { getJSON, inSentence, postJSON } from "./api.js";
+import { getJSON, inSentence, postJSON, unanswered, whenSlow } from "./api.js";
 import { alsoWaiting, hasWords, listSpec, loadList, needsReview, pageOf, rowEl, rowId, toReview, typedWords } from "./lists.js";
 import { emailView, fileView, errorView, closeTip, draftReply, openOriginal, showPosition, toKept } from "./reader.js";
 import { todayView, todayBrief, cameIn, fraudCheckLink, getStarted, fraudView, codingView, codingBrief, billsView, billsBrief, digestView, emptyReader } from "./pages.js";
@@ -44,7 +44,7 @@ const S = {
   back: false, // the browser's Back or Forward is being followed
   returning: false, // the page gone back to isn't drawn yet
   busy: new Set(), // the emails whose Done is on its way
-  undo: null, // { said, act, close }: the last thing done that can be undone (z)
+  undo: [], // { short, act, close, button }: what was done that can be undone, the last one at the end (z)
   email: null, // the open email's JSON
   shown: "", // what the reading pane shows, so a repeat visit doesn't redraw it
   listToken: 0,
@@ -1302,6 +1302,8 @@ async function rebuildDigest(button) {
 // What a run started in Settings is called until the next look at it.
 const STARTED = { index: "Indexing for search", outlook: "Copying mail from Outlook", sort: "Sorting your mail again" };
 
+whenSlow(() => toast("CloseDesk is still working on that. No need to press it again.", { ms: 60000 }));
+
 const settings = createSettings({
   classicUrl,
   appearance: () => ({
@@ -1314,6 +1316,7 @@ const settings = createSettings({
   setTheme,
   toggleRail,
   processMail: () => processMail(),
+  openDropFolder: () => openDropFolder(),
   syncOutlook: () => syncOutlook(),
   job: () => (S.meta ? S.meta.job : { state: "idle" }),
   isShown: () => Boolean(S.route && S.route.view === "settings"),
@@ -1570,24 +1573,49 @@ function leaveAll(rows) {
   return () => back.sort((a, b) => a[0] - b[0]).forEach(([, putBack]) => putBack());
 }
 
-/** Say what was done, with Undo: the button, or z, also once the message has gone (until something else is done).
-    ``act`` undoes it and gives whether it could. ``short``: what was done, without what is no longer true once it is
+const UNDO_KEPT = 50;
+const sending = new Set(); // what can be undone and is still on its way
+let undoing = Promise.resolve();
+
+/** Something being done that can be undone: z pressed meanwhile waits for it. */
+function onItsWay(work) {
+  const end = () => sending.delete(work);
+  sending.add(work);
+  work.then(end, end);
+  return work;
+}
+
+/** Say what was done, with Undo: the button, or z, also once the message has gone (again, the one before it).
+    ``act`` undoes it and gives whether it could; null when CloseDesk didn't answer, and it can be tried again. ``short``: what was done, without what is no longer true once it is
     undone (its bill stays, the email is done too). */
 function undoable(said, act, ms = 6500, short = said) {
   const mine = { short };
   mine.act = () => {
-    if (S.undo === mine) S.undo = null;
-    return act();
+    const at = S.undo.indexOf(mine);
+    S.undo = S.undo.filter((one) => one !== mine);
+    return onItsWay(
+      act().then((could) => {
+        if (could === null && at >= 0) S.undo.splice(at, 0, mine);
+        return could;
+      })
+    );
   };
   mine.close = toast(said, { action: "Undo", ms, onAction: mine.act });
   mine.button = undoShown();
-  S.undo = mine;
+  S.undo = [...S.undo, mine].slice(-UNDO_KEPT);
 }
 
-const undoShown = () => [...document.querySelectorAll("#toasts .toast-action")].find((button) => button.textContent === "Undo") || null;
+// Not one on its way out: z pressed twice at once is two of them.
+const undoShown = () => [...document.querySelectorAll("#toasts .toast:not(.leaving) .toast-action")].find((button) => button.textContent === "Undo") || null;
 
-async function undoLast() {
-  const last = S.undo;
+/** One after the other: the last thing done, also when it is still on its way, and only then the one before it. */
+function undoLast() {
+  undoing = undoing.then(undoOne, undoOne);
+}
+
+async function undoOne() {
+  while (sending.size) await Promise.allSettled(sending);
+  const last = S.undo[S.undo.length - 1];
   // The Undo on the screen is of something else, done since (a reply closed, a box you fixed on a page): that one.
   const shown = undoShown();
   if (shown && !(last && last.button === shown)) return shown.click();
@@ -1596,13 +1624,16 @@ async function undoLast() {
   if (await last.act()) toast(`Undone: ${last.short}`);
 }
 
+/** What an undo gives when it failed. */
+const notUndone = (error) => (unanswered(error) ? null : false);
+
 async function optimistic({ apply, revert, request, undo, message, short, item, changed = null }) {
   apply();
   let result;
   // A second click or key while the first is on its way does nothing (doneItem).
   if (item) item.busy = true;
   try {
-    result = await request();
+    result = await onItsWay(request());
   } catch (error) {
     revert();
     toast(error.message, { tone: "error" });
@@ -1623,7 +1654,7 @@ async function optimistic({ apply, revert, request, undo, message, short, item, 
     } catch (error) {
       apply();
       toast(error.message, { tone: "error" });
-      return false;
+      return notUndone(error);
     }
   }, undefined, short);
 }
@@ -1645,7 +1676,9 @@ function doneSaid(result, name, bills = 0) {
   const along = [tasks, bills > 1 ? `${bills} bills` : ""].filter(Boolean).join(" and ");
   // Marked done elsewhere, its bill goes from a list that isn't in sight.
   const off = !bills && result && result.bills ? ` Its ${result.bills === 1 ? "bill is" : `${result.bills} bills are`} off Bills to pay too.` : "";
-  return stop(`Marked done${along ? `, with its ${along}` : ""}: ${called(name)}`) + off;
+  // Marking an email done verifies nothing: that task stays open, and isn't among those said to be done with it.
+  const call = result && result.call ? " The call to make before paying stays in Tasks." : "";
+  return stop(`Marked done${along ? `, with its ${along}` : ""}: ${called(name)}`) + call + off;
 }
 
 function setEmailDone(id, done, item = null) {
@@ -1747,7 +1780,7 @@ function setTask(actionId, status, item = null) {
     request: () => postJSON(`/api/tasks/${enc(actionId)}`, { status }),
     undo: () => postJSON(`/api/tasks/${enc(actionId)}`, { status: back }),
     message: (result) => result.message || (status === "done" ? taskSaid(result, title) : "Task reopened."),
-    short: status === "done" ? taskSaid({}, title) : "Task reopened.",
+    short: status === "done" ? taskSaid({}, title) : title ? stop(`Task reopened: ${called(title)}`) : "Task reopened.",
     changed: () => {
       // Done with its last task, or not after all; or put away until later, and the task waits with it.
       if (owner) emailChanged(owner);
@@ -1772,7 +1805,7 @@ function taskSaid({ left, closed, bill, held }, title) {
 async function onToday(button, ask, undo, said) {
   button.disabled = true;
   try {
-    const done = await ask();
+    const done = await onItsWay(ask());
     afterChange(done.counts);
     poll();
     undoable(said(done), async () => {
@@ -1782,7 +1815,7 @@ async function onToday(button, ask, undo, said) {
         return true;
       } catch (error) {
         toast(error.message, { tone: "error" });
-        return false;
+        return notUndone(error);
       }
     }, 8000);
   } catch (error) {
@@ -1821,7 +1854,7 @@ async function undoFiled(button) {
 
 const cameOpen = (open) => (open === undefined ? S.cameOpen : (S.cameOpen = open));
 
-const todayActions = { processMail, loadSample, loadModel, keepModel, sortAgain, needsMe, filedDone, undoFiled, cameOpen, openFailed, okFailed };
+const todayActions = { processMail, loadSample, loadModel, keepModel, sortAgain, needsMe, filedDone, undoFiled, cameOpen, openFailed: () => openFailed(), openDropFolder: () => openDropFolder(), okFailed };
 
 /* ---------- Bills to pay ---------- */
 
@@ -1836,7 +1869,7 @@ function showGroup(group) {
 async function clearOldBills(button) {
   button.disabled = true;
   try {
-    const done = await postJSON("/api/bills/old/done");
+    const done = await onItsWay(postJSON("/api/bills/old/done"));
     billsChanged(done.counts);
     undoable(`${plural(done.bills.length, "bill")} marked done.`, async () => {
       try {
@@ -1844,7 +1877,7 @@ async function clearOldBills(button) {
         return true;
       } catch (error) {
         toast(error.message, { tone: "error" });
-        return false;
+        return notUndone(error);
       }
     }, 8000);
   } catch (error) {
@@ -1868,7 +1901,7 @@ function setBill(item, mark) {
   if (item.leaving) return;
   const bill = item.data;
   const back = leave(item);
-  return postJSON("/api/bills/mark", { id: bill.id, bill: bill.key, mark }).then(
+  return onItsWay(postJSON("/api/bills/mark", { id: bill.id, bill: bill.key, mark })).then(
     (result) => {
       billsChanged(result.counts);
       const more = result.left ? ` ${plural(result.left, "other bill")} of this email ${result.left === 1 ? "stays" : "stay"} to pay.` : "";
@@ -1892,7 +1925,7 @@ async function putBillBack(bill, button) {
   } catch (error) {
     if (button) button.disabled = false;
     toast(error.message, { tone: "error" });
-    return false;
+    return notUndone(error);
   }
 }
 
@@ -1902,16 +1935,16 @@ async function payMark(mark) {
   // Undo in the message goes with it: the keys go back to the bill.
   if (mark.state === "undo" && $("#toasts").contains(document.activeElement)) toKept(`pay ${mark.bill} hold`);
   try {
-    const result = await postJSON("/api/bills/pay", mark);
+    const result = await onItsWay(postJSON("/api/bills/pay", mark));
     billsChanged(result.counts);
     if (S.email) ctx.reload();
     const undo = { id: mark.id, bill: mark.bill || "", state: "undo" };
     if (mark.state === "undo") toast(result.message, { tone: "ok" });
-    else undoable(result.message, () => payMark(undo).then(() => false)); // it says so itself
+    else undoable(result.message, () => payMark(undo).then((could) => could && false)); // it says so itself
     return true;
   } catch (error) {
     toast(error.message, { tone: "error", ms: 6000 });
-    return false;
+    return notUndone(error);
   }
 }
 
@@ -1928,25 +1961,27 @@ async function askLater(id) {
 
 /** Put an email away until a day, or bring it back (""). The day can be refused, so the rows go once the server has
     said yes: every row of the email in the list shown, but on All mail and in search, where it stays and says so. */
-async function setLater(id, until, { undo = false } = {}) {
+async function setLater(id, until, { undo = false, putBack = null } = {}) {
   let result;
   try {
-    result = await postJSON(`/api/mail/${enc(id)}/later`, { until, undo });
+    result = await onItsWay(postJSON(`/api/mail/${enc(id)}/later`, { until, undo }));
   } catch (error) {
     toast(error.message, { tone: "error" });
-    return false;
+    return notUndone(error);
   }
   const spec = S.list && S.list.spec;
   const stays = !spec || spec.key === "all" || spec.q || spec.key === "tasks:all" || spec.kind === "fraud" || spec.kind === "coding" || spec.kind === "bill";
   const goes = !stays && Boolean(until) !== Boolean(spec.later);
   const rows = goes && S.list.items ? S.list.items.filter((x) => x.emailId === id && !x.leaving) : [];
-  if (rows.length) leaveAll(rows);
+  const back = rows.length ? leaveAll(rows) : null;
+  // Undone: its rows are back where they stood, and it is the email open again if the next one still is (leave).
+  if (putBack) putBack();
   afterChange(result.counts);
   // Undone, or a list it stays in: read again (Today ranks its rows).
   if (!goes && spec) ensureList(spec.key, { force: true });
   if (S.email && S.email.id === id) reloadEmail();
-  if (undo) toast(result.message);
-  else undoable(result.message, () => setLater(id, result.was, { undo: true }).then(() => false), 8000); // it says so itself
+  if (undo) return toast(result.message), false; // it says so itself
+  undoable(result.message, () => setLater(id, result.was, { undo: true, putBack: back }), 8000);
 }
 
 /** What the keys act on: the email being read (``email``), with its row in the list when it has one there, or else the
@@ -2316,10 +2351,12 @@ async function modelTipAction(path, body, button, busyText) {
   await poll();
 }
 
-/** The folder with the files that couldn't be read, opened on this computer. */
-async function openFailed() {
+/** The folder with the files that couldn't be read, or the drop folder, opened on this computer. */
+const openFailed = () => openFolder("/files-not-read/open");
+const openDropFolder = () => openFolder("/drop-folder/open");
+async function openFolder(path) {
   try {
-    const reply = await postJSON("/files-not-read/open");
+    const reply = await postJSON(path);
     toast(reply.message, { tone: reply.ok ? "ok" : "error", ms: reply.ok ? 4000 : 12000 });
   } catch (error) {
     toast(error.message, { tone: "error" });

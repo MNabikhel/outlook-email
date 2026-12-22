@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
-from controller_inbox import cli, doctor, folder_mail, outlook_sync, overnight, pipeline, store as store_module, trouble
+from controller_inbox import cli, doctor, folder_mail, outlook_sync, overnight, pipeline, services, store as store_module, trouble
 from controller_inbox.store import Store
 from controller_inbox.web import create_app
 
@@ -166,3 +166,12 @@ def test_the_sample_never_replaces_mail_that_came_in_since_it_was_asked_for(stor
         reply = client.post("/api/settings/sample", json={}, headers=PAGE)
     assert reply.status_code == 409, json.dumps(reply.json())
     assert store.real_mail_count() == 3
+
+
+def test_a_press_that_came_to_nothing_is_said_to_be_so(client, monkeypatch):
+    monkeypatch.setattr(services, "set_task_status", lambda *a, **k: (_ for _ in ()).throw(LOCKED))
+    page = client.post("/actions/any/complete", headers={"accept": "text/html", "origin": "http://testserver"})
+    assert page.status_code == 503 and "may not have been saved" in page.text
+    monkeypatch.setattr(Store, "counts", lambda self: (_ for _ in ()).throw(LOCKED))
+    read = client.get("/inbox", headers={"accept": "text/html"})
+    assert read.status_code == 503 and "may not have been saved" not in read.text

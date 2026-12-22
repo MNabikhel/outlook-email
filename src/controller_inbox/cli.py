@@ -1077,7 +1077,7 @@ def watch_tick(settings: Settings, store: Store, *, force_digest: bool = False, 
     After the digest hour, today's digest is (re)built when there is none yet or new mail came in, even if
     another run already saved one.
     """
-    from controller_inbox import backups, outlook_sync
+    from controller_inbox import backups, graph, outlook_sync
     from controller_inbox.folder_mail import ingest_folder
     from controller_inbox.overnight import GRAPH_NOTE_KEY, _sync_outlook, checked_again, graph_since, read_queue, run_lock
 
@@ -1098,7 +1098,7 @@ def watch_tick(settings: Settings, store: Store, *, force_digest: bool = False, 
                     records.extend(ingest_mailbox(_graph_mailbox(settings), store, settings, received_after=after))
                 except Exception as exc:  # Outlook being down must not stop the drop folder or the digest
                     log.warning("Outlook sync failed", exc_info=True)
-                    graph_note = trouble.said(exc, settings.data_dir) or str(exc)[:300]
+                    graph_note = trouble.said(exc, settings.data_dir) or graph.said(exc)
                 store.set_state(GRAPH_NOTE_KEY, graph_note)
             records.extend(ingest_folder(store, settings))
             long_scans.read_rest(store, settings)
@@ -1144,7 +1144,7 @@ def _watch(settings: Settings, store: Store, *, once: bool) -> int:
             else:
                 print(f"{stamp} read {len(result['records'])} message(s); model read {result['read']}")
             if result.get("graph_note"):
-                print(f"{stamp} Outlook could not be read ({result['graph_note']}); the drop folder was still read.", flush=True)
+                print(f"{stamp} {result['graph_note']} The drop folder was still read.", flush=True)
             note = result.get("outlook_note") or ""
             if note and note != said:
                 print(f"{stamp} {note} The drop folder was still read.", flush=True)

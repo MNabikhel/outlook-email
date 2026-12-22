@@ -188,5 +188,43 @@ def test_later_on_classic_today_opens_its_menu_and_not_the_email(site, page):
     page.locator(".focus-item:has-text('Lakeside Tooling') details.later summary").click()
     with page.expect_navigation():
         page.locator(".later-pop:visible button:has-text('Next week')").click()
-    page.wait_for_selector(".notice:has-text('Put away')")
+    page.wait_for_selector(".toast:has-text('Put away until Mon Sep 28')")
+    assert "Lakeside Tooling" not in page.locator(".notice").all_inner_texts()
     assert page.locator(".focus-item:has-text('Lakeside Tooling')").count() == 0
+    with page.expect_navigation():
+        page.click(".toast button:has-text('Undo')")
+    # Back as it was, not "Back today".
+    assert page.locator(".focus-item:has-text('Lakeside Tooling')").get_by_text("Due today").count() == 1
+    assert page.locator(".rail nav a[href='/later'] i").count() == 0
+
+
+def test_brought_back_from_classic_later_by_mistake_it_goes_back(site, page):
+    page.goto(site + "/")
+    page.locator(".focus-item:has-text('Lakeside Tooling') details.later summary").click()
+    with page.expect_navigation():
+        page.locator(".later-pop:visible button:has-text('Next week')").click()
+    page.goto(site + "/later")
+    with page.expect_navigation():
+        page.click("button:has-text('Bring back now')")
+    page.wait_for_selector(".toast:has-text('It is back')")
+    assert page.locator(".later-list .subj").count() == 0
+    with page.expect_navigation():
+        page.click(".toast button:has-text('Undo')")
+    assert "Lakeside Tooling" in page.inner_text(".later-list") and "Mon Sep 28" in page.inner_text(".later-list")
+
+
+def test_an_undo_left_in_one_tab_doesnt_turn_round_what_another_did(client, loaded):
+    email, same = _find(loaded, "Payroll register"), {"origin": "http://testserver"}
+    said = f"/inbox/{email.id}/later"
+    # Put away here, brought back in another tab, then Undo here: it stays back.
+    for undo in (lambda: client.post(said, data={"undo": "away"}, headers=same), lambda: client.post(f"/api/mail/{email.id}/later", headers=PAGE, json={"until": "", "undo": True})):
+        later.put_away(loaded, email.id, "2026-09-28", TODAY)
+        later.put_away(loaded, email.id, "", TODAY)
+        undo()
+        assert loaded.later_day(email.id) == ""
+    # Brought back here, put away again in another tab, then Undo here: it stays away until that day.
+    later.put_away(loaded, email.id, "2026-10-05", TODAY)
+    client.post(said, data={"undo": "back"}, headers=same)
+    assert loaded.later_day(email.id) == "2026-10-05"
+    client.post(said, data={"undo": "away"}, headers=same)
+    assert loaded.later_day(email.id) == ""

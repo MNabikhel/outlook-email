@@ -462,8 +462,12 @@ def register_workspace(
             only = ""
 
         def counted(filters: dict, sent: int) -> dict[str, Any]:
-            total = store.count_emails(**filters)
-            return {"total": total, **({"filters": store.quick_counts(**filters)} if only or offset + sent < total else {})}
+            if only:
+                return {"total": store.count_emails(**filters), "filters": store.quick_counts(**filters)}
+            if sent < limit and (sent or not offset) and not flag:  # the last of them: nothing is left to count
+                return {"total": offset + sent}
+            counts = store.quick_counts(**filters)  # one look through the mail for both: a search reads every email
+            return {"total": counts["all"], **({"filters": counts} if offset + sent < counts["all"] else {})}
 
         if folder:
             if folder not in FOLDER_LABELS:
@@ -818,7 +822,7 @@ def register_workspace(
             return sheet_preview.preview(original, att.filename, rows=rows, cols=cols)
         except Exception as exc:
             log.warning("Couldn't preview %s", att.filename, exc_info=True)
-            raise HTTPException(status_code=422, detail=f"This file couldn't be shown ({type(exc).__name__}). Its Text tab has what was read from it.") from None
+            raise HTTPException(status_code=422, detail=f"This file couldn't be shown ({type(exc).__name__}). Its text has what was read from it.") from None
 
     def page_file(email_id: str, n: int) -> tuple[Any, Any, bytes]:
         """The email, the attachment and its bytes as they arrived, for showing its pages; never a locked file's."""
@@ -1194,7 +1198,7 @@ def register_workspace(
         """One bill done, not a bill, or put back: ``{"id": its email, "bill": its key, "mark": "done"|"not_bill"|""}``."""
         with service_errors(missing="That email isn't here any more."):
             said = services.mark_bill(store, settings, str(data.get("id") or ""), str(data.get("bill") or ""), str(data.get("mark") or ""), board_date())
-        return {"ok": True, **said, "counts": store.counts()}
+        return {"ok": True, **said, "call": said["email_done"] and store.call_left(str(data["id"])), "counts": store.counts()}
 
     @api.post("/bills/pay")
     async def pay_mark(request: Request):
@@ -1247,7 +1251,7 @@ def register_workspace(
             tasks = services.mark_done(store, email_id, done)
         # Put away until later before it was done: away again, until that day.
         until = "" if done else later.shown(store, email_id, board_date())
-        return {"ok": True, "done": done, "tasks": tasks, "bills": bills_off, "counts": store.counts(), **({"message": f"Put away until {until} again."} if until else {})}
+        return {"ok": True, "done": done, "tasks": tasks, "bills": bills_off, "call": done and store.call_left(email_id), "counts": store.counts(), **({"message": f"Put away until {until} again."} if until else {})}
 
     @api.post("/tasks/{action_id}")
     def task_status(action_id: str, data: dict = Depends(json_body)):
@@ -1430,6 +1434,7 @@ def register_workspace(
             "runs": {name: format_when(store.get_state(key) or "", settings.tz) for name, key in RUN_STATES.items()},
             "graph_configured": settings.graph_configured,
             "graph_note": (store.get_state(GRAPH_NOTE_KEY) or "") if settings.graph_configured else "",
+            "graph_sign_in": app.state.graph_sign_in.view(store, settings),
             "outlook": outlook_state(),
             "corrections": store.correction_count(),
             "corrections_file": str(settings.training_path),
@@ -1803,6 +1808,17 @@ def register_workspace(
 
     # Started by ``cli._serve`` when the dashboard runs for real (not in tests).
     app.state.start_outlook_sync = start_ticker
+
+    @api.post("/settings/graph-sign-in")
+    def graph_sign_in_start():
+        shown = app.state.graph_sign_in.start(store, settings)
+        if shown["state"] == "failed":
+            raise HTTPException(status_code=502, detail=shown["said"])
+        return {"ok": True, "message": "Type the code at Microsoft to finish."}
+
+    @api.get("/settings/graph-sign-in")
+    def graph_sign_in_now():
+        return app.state.graph_sign_in.view(store, settings)
 
     @api.post("/settings/sample")
     def settings_sample():

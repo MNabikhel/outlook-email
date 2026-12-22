@@ -23,9 +23,9 @@ Drag emails out of Outlook into a folder and open **CloseDesk**. You get a ranke
 **Using it:**
 - **Open an email:** click it, and it opens right there. **Open in Outlook** opens the original.
 - **Ask a question:** use **Ask CloseDesk** at the top of the page or email preview, for example *what's urgent today?* On an email, ask about it and its attachments: *summarize the draft*, *is the Q4 total right?*
-- **Read an attachment:** on the email page, **Read text** shows every page, sheet, or slide; **Summarize** and **Ask…** send it to the chat.
+- **Read an attachment:** on the email page, **Open** shows a workbook, Word document or deck as it looks, with the text read from it below, and **Read text** every page of any other file; **Summarize** and **Ask…** send it to the chat.
 - **Fraud check:** a flagged email says why, with points per signal. Answer **Not fraud**, **Trust** the sender or their domain, or **This is fraud**; it learns from that, and everything is logged on the **Fraud check** page.
-- **Later:** puts an email away until a day you pick (tomorrow, next week, after the month closes, the day before it is due, or any date). It leaves Today, its folder and the open tasks, and is back on Today by itself on that day. **Undo**, after **Done** or (in the workspace) after **Later**, puts the email and its tasks back exactly as they were. Mail held as possible payment fraud can't be put away.
+- **Later:** puts an email away until a day you pick (tomorrow, next week, after the month closes, the day before it is due, or any date). It leaves Today, its folder and the open tasks, and is back on Today by itself on that day. **Undo**, after **Done** or **Later**, puts the email and its tasks back exactly as they were. Mail held as possible payment fraud can't be put away.
 - **Bills to pay:** the invoices vendors sent you, by the week they are due, with what each week adds up to. A bill in plain words counts too ("Two trees down and hauled, $900, mail it to the shop"). Another copy of a bill is counted once, currencies are added up separately, and mail held as possible payment fraud is never counted. CloseDesk can't see what has been paid, so mark a bill done once it is. Every invoice of an email has its own row. **Not a bill** takes a receipt, a quote or your own invoice off the list; it can be put back. What someone at your own company wrote about paying a bill ("OK to pay", "hold this one") is shown on it, with who, when and a link to the email; a bill on hold leaves the week totals and has a sum of its own. You can put a bill on hold or note an OK yourself. CloseDesk approves nothing. **Download as a spreadsheet** gives the list as a CSV file. A subcontractor's **pay application** (AIA G702 style) is listed for the payment it asks for this month, never its contract sum. Its lines are on the email, added up again and compared with the pay app before it in your mail; one whose figures don't match is on Today. The retainage held is one line at the foot of the page.
 - **Search:** press `/` to search everything.
 - **Draft a reply:** open an email and click **Draft a reply**.
@@ -82,7 +82,7 @@ A second view of the same mailbox that works like a mail app: nothing reloads as
 - **Tables:** an attachment's **Tables** button shows each table CloseDesk read as a grid, with a badge saying whether its printed totals add up. A total that doesn't is highlighted, with the difference spelled out.
 - **Page view:** a PDF or picture attachment opens on its **Page** tab: the page itself, with a box over every piece of text CloseDesk read there. Point at a box (or tab to it) to see what was read. On a PDF made by a program the text is the file's own, so it is exact. On a scan or photo the box shows OCR's reading and how sure OCR was (for example *99% sure*), and, once the vision model has read the page, what OvisOCR2 read there, how sure it was, and whether the two agree. Green means they agree or the text is exact, amber (a dotted edge) means OCR was less than 80% sure, the vision model was less than 90% sure, or its reading doesn't clearly cover the box, and red (a heavier edge) means the vision model read a different figure. How sure the vision model was comes from the chance it gave each word as it wrote it (a figure is as sure as its least sure digit). CloseDesk asks the model server for those chances (`logprobs`); llama.cpp sends them, and a server that doesn't still reads the page, with agreement with OCR shown instead. Above the page, **Key details** lists the invoice number, dates, PO, vendor, subtotal, tax and total; click one to jump to it on the page. Tables CloseDesk read are outlined; click one to see it as a table, and point at a cell to see where it sits on the page. **Next to check** steps through the amber and red boxes, and the page zooms to fit, 100% or 150%. On a scan, tables are found where the text lines up in columns, or by a small layout model once you download it in Settings (see *Finding tables on a page*), and anything read wrong can be fixed right there (see *Fixing what was read*).
 - **Ask CloseDesk:** the chat docks on the right and shows its sources, steps and checks as it answers; on an email it asks about that email.
-- **Keys:** `j`/`k` move, `Enter` opens, `e` marks done (a held message goes to its fraud check instead), `z` undoes the last one, `l` puts away until later, `/` filters the list, `c` opens the chat, `Ctrl/Cmd+K` searches mail and jumps anywhere, `?` lists them all.
+- **Keys:** `j`/`k` move, `Enter` opens, `e` marks done (a held message goes to its fraud check instead), `z` undoes the last one (again, the one before it), `l` puts away until later, `/` filters the list, `c` opens the chat, `Ctrl/Cmd+K` searches mail and jumps anywhere, `?` lists them all.
 - **Light or dark:** follows the computer, or pick one with the moon/sun button or in Settings.
 - **Times and dates** read one way on every page: "10:30am" and "Sep 22, 10:30am" (24-hour on a computer set to 24 hours), and "Mon Dec 21" for a day. File names, logs and CSV files keep 2026-12-21.
 - **Text size:** Settings → Appearance (Settings → Text size on the classic pages) makes all the text Normal, Large or Larger, in both views. Saved for CloseDesk on this computer. A file is shown as it is.
@@ -405,7 +405,7 @@ python -m controller_inbox sync --hours 72
 python -m controller_inbox serve
 ```
 
-**Process new mail** and each start read Microsoft 365 too from then on. When the sign-in has run out, they don't wait for a new one: they say so, and `python -m controller_inbox auth` signs in again.
+**Process new mail** and each start read Microsoft 365 too from then on. When the sign-in has run out, they don't wait for a new one: they say so, and **Sign in to Microsoft 365** in Settings → Sync inbox signs in again with a code (`python -m controller_inbox auth` does the same in a terminal).
 
 Leave it running in the background:
 
@@ -465,6 +465,7 @@ src/controller_inbox/
   memo.py           Small caches for work that depends only on its inputs (a file's text or hash)
   profile.py        General / finance inbox profile
   graph.py          Microsoft Graph client (device code or client secret)
+  graph_sign_in.py  Signing in to Microsoft 365 from Settings, with a code typed at Microsoft
   outlook_desktop.py Classic Outlook on this Windows computer, read only (COM)
   outlook_sync.py   Copies mail from classic Outlook in, and keeps the copies in step with it
   folder_mail.py    Drop folder: .msg / .eml / loose files, inbox/failed

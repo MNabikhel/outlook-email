@@ -145,7 +145,7 @@ def _preview(data: bytes, filename: str, *, rows: int, cols: int) -> dict:
             raise
     elif suffix == ".xls" and (_MARKUP.match(data[:512]) or file_kinds.saved_page(data)):
         # Many reporting tools save a web page or an XML spreadsheet and call it .xls; Excel opens it, this doesn't.
-        note = "This .xls file is really a web page or XML file saved by another program, so it isn't drawn here. Download it to open it in Excel, or see its Text tab."
+        note = "This .xls file is really a web page or XML file saved by another program, so it isn't drawn here. Download it to open it in Excel, or see its text."
         return {"kind": "sheet", "sheets": [], "note": note}
     else:
         sheets = [_csv(data, filename, rows, cols, tab=suffix == ".tsv")]
@@ -1079,7 +1079,7 @@ def docx_blocks(data: bytes) -> list[dict]:
     top, bottom = docx_margins(document)
     for child in itertools.chain(top, _block_elements(document.element.body), bottom):
         if len(blocks) >= MAX_DOC_BLOCKS:
-            blocks.append({"t": "p", "text": "[The rest of the document isn't shown here; it's in the Text tab.]"})
+            blocks.append({"t": "p", "text": "[The rest of the document isn't shown here; it's in the file's text.]"})
             break
         if _tag(child) == "p":
             paragraph = Paragraph(child, document)

@@ -10,10 +10,11 @@
   <link rel="stylesheet" href="/static/app.css?v={{ static_version }}">
 </head>
 <body>
-<main class="content">
+<main class="alone">
   <h1>CloseDesk can't show this now</h1>
   <section class="panel refused">
     <p>{{ said }}</p>
+    {% if pressed %}<p>What you pressed may not have been saved. Go back, see whether it shows, and press it again if it doesn't.</p>{% endif %}
     <p class="refused-links">
       {% if back %}<a class="ghost" href="{{ back }}">Go back</a>{% endif %}
       <a class="ghost" href="{{ again }}">Try again</a>

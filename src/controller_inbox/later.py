@@ -82,6 +82,8 @@ def put_away(store: Store, email_id: str, until: str, today: date, *, undo: bool
     email = store.get_email(email_id)
     if email is None:
         raise Missing(email_id)
+    if undo and store.later_day(email_id) == until:  # as wanted already (from another tab): undoing that would turn it round
+        return Put(f"Put away until {shown(store, email_id, today)}.", "later-away") if until else Put("It is back.", "later-back")
     if undo and not (until and fraud.attachments_locked(email)) and store.undo_later(email_id):
         if day := shown(store, email_id, today):
             return Put(f"Put away until {day} again.", "later-away")

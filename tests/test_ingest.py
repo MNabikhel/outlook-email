@@ -1212,7 +1212,7 @@ def test_watch_reads_the_drop_folder_while_outlook_is_down(settings: Settings, s
 
     class Down:
         def list_messages(self, received_after=None):
-            raise GraphError("Graph 503: Service Unavailable")
+            raise GraphError("Graph 503: Service Unavailable", 503)
 
     settings.ensure_data_dir()
     settings.azure_client_id = "configured"
@@ -1220,10 +1220,10 @@ def test_watch_reads_the_drop_folder_while_outlook_is_down(settings: Settings, s
     _eml(settings, "Dropped while Outlook is down", message_id="<w1@x>")
     result = cli.watch_tick(settings, store, now=datetime(2026, 10, 6, 9, 0, tzinfo=settings.tz))
     assert [record.subject for record in result["records"]] == ["Dropped while Outlook is down"]
-    assert "503" in result["graph_note"] and result["digest"] is not None
+    assert "too busy" in result["graph_note"] and result["digest"] is not None
     assert not list(settings.inbox_incoming.iterdir())
     assert cli._watch(settings, store, once=True) == 0
-    assert "Outlook could not be read (Graph 503" in capsys.readouterr().out
+    assert "too busy to answer just now" in capsys.readouterr().out
 
 
 # Reading attachments again never gives a zipped file another file's text --------------------

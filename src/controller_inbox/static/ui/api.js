@@ -63,16 +63,34 @@ export async function getBlob(path, { signal } = {}) {
   return response.blob();
 }
 
+// Small changes that are saved at once as a rule. What a model or a file is waited for says so by itself.
+const SAVED_AT_ONCE = /^\/api\/(tasks|bills|today)\/|^\/api\/mail\/[^/]+\/(done|later|copy|statement|coding|fraud|category|needs-me)$/;
+const SLOW = 3000;
+let onSlow = null;
+
+/** ``say`` is called when a small change takes longer than usual (another program holds the database, say), and gives
+    back what takes its words away once the change is saved or refused. */
+export function whenSlow(say) {
+  onSlow = say;
+}
+
 export async function postJSON(path, body = {}, { signal } = {}) {
-  return handle(
-    await send(path, {
-      method: "POST",
-      headers: { ...PAGE, "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-      signal,
-      credentials: "same-origin",
-    })
-  );
+  let over = null;
+  const late = onSlow && SAVED_AT_ONCE.test(path) ? setTimeout(() => (over = onSlow()), SLOW) : 0;
+  try {
+    return await handle(
+      await send(path, {
+        method: "POST",
+        headers: { ...PAGE, "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+        signal,
+        credentials: "same-origin",
+      })
+    );
+  } finally {
+    clearTimeout(late);
+    if (over) over();
+  }
 }
 
 /** A streamed POST: calls onEvent for each line of newline-delimited JSON. */

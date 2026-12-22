@@ -105,7 +105,7 @@ def test_with_a_model_the_first_citation_is_that_invoice(talk, model):
 
 def test_the_order_is_the_one_the_last_answer_numbered_them_in(talk, model):
     model.says = "The invoice came twice: first [1], then again [2]."
-    talk("how much do we owe Northwind?")
+    talk("did Northwind send the invoice?")
     assert _ids(talk("who sent them?")) == [NORTHWIND, COPY]
     model.says = "The copy is [2]."
     assert _ids(talk("which of them is the copy?")) == [NORTHWIND, COPY]
