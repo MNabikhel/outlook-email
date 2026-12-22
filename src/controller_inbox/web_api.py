@@ -32,7 +32,7 @@ from starlette.concurrency import run_in_threadpool
 
 from controller_inbox import (
     agent, appearance, backups, bills, calendar_events, cost_codes, documents, fixes, fraud, later, link_judge, links, local_llm, model_choice, model_fit, model_roles, ocr, outlook_desktop, outlook_sync, page_details, page_view,
-    semantic, services, shortcut, sort_again, table_lookup, updates, version, vision,
+    semantic, services, shortcut, sort_again, statements, table_lookup, updates, version, vision,
 )
 from controller_inbox.local_llm import check_model
 from controller_inbox.models import DOCUMENT_LABELS, FOLDER_LABELS, IMPORTANCE_LABELS, ActionStatus, EmailRecord
@@ -521,6 +521,7 @@ def register_workspace(
 
     @api.get("/mail/{email_id}")
     def mail_detail(email_id: str):
+        statements.refresh(store, settings)  # before the email is read: its task's title may change
         email = known(email_id)
         cost_codes.refresh(store, settings, email_ids=[email.id])
         today = board_date()
@@ -624,6 +625,7 @@ def register_workspace(
                 and "trusted_domain" not in signal_keys,
             },
             "coding": coding,
+            "statement": statements.check(store, settings, email, today),
             "findings": [
                 {**row, "when": format_when(row.get("at") or "", settings.tz)} for row in store.findings(email.id, limit=20)
             ],
@@ -1042,6 +1044,7 @@ def register_workspace(
     def tasks(status: str = "open"):
         status = status if status in {"open", "done", "all"} else "open"
         today = board_date()
+        statements.refresh(store, settings)
         items = []
         for action, email in store.list_actions(status=None if status == "all" else status):
             items.append(
@@ -1235,6 +1238,15 @@ def register_workspace(
         with service_errors():
             notice = services.code_invoice(store, settings, email_id, [str(code) for code in codes][:20] if isinstance(codes, list) else None)
         return answer(notice)
+
+    @api.post("/mail/{email_id}/statement")
+    async def mail_statement(request: Request, email_id: str):
+        """"We have it" on an invoice of a vendor's statement (statements.py), or no longer."""
+        data = await json_body(request)
+        have = data.get("have") is not False
+        with service_errors():
+            await run_in_threadpool(statements.have, store, settings, known(email_id), str(data.get("number") or "")[:80], have, board_date())
+        return answer("statement-have" if have else "statement-have-not")
 
     @api.post("/mail/{email_id}/findings/clear")
     def mail_findings_clear(email_id: str):

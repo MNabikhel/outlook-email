@@ -205,6 +205,76 @@ function tasks(d, ctx) {
   );
 }
 
+/* ---------- A vendor's statement beside the invoices in the mail (statements.py) ---------- */
+
+const STATEMENT_ROWS = 12;
+
+function statementCheck(d, ctx) {
+  const s = d.statement;
+  if (!s) return null;
+  const aside = h("span", { class: `rd-h-aside chip ${{ ok: "chip-ok", warn: "chip-warn" }[s.tone] || "faint"}` }, s.badge);
+  const file = d.attachments.find((f) => f.n === s.file_n);
+  if (s.why) {
+    return section(
+      "Statement check",
+      { id: "rd-statement", aside },
+      h("p", { class: "stmt-note" }, s.why, file && file.tables ? [" ", h("a", { href: ctx.fileUrl(file.n, "tables"), dataset: { nav: "" } }, "See what was read from it")] : null)
+    );
+  }
+  const have = async (number, on) => {
+    try {
+      const result = await postJSON(`/api/mail/${enc(d.id)}/statement`, { number, have: on });
+      toast(result.message, on ? { tone: "ok", action: "Undo", ms: 8000, onAction: () => have(number, false) } : { tone: "ok" });
+      ctx.reload(true);
+    } catch (error) {
+      toast(error.message, { tone: "error" });
+    }
+  };
+  const url = (row) => (row.file_n ? `/app/mail/${enc(row.email_id)}/file/${row.file_n}?tab=preview` : `/app/mail/${enc(row.email_id)}`);
+  const line = (row, words) => {
+    const cells = [
+      h("b", { class: "stmt-no" }, row.number),
+      h("span", { class: "stmt-day" }, row.date_label || ""),
+      h("span", { class: "stmt-sum num" }, row.amount_label),
+      h("span", { class: `stmt-said${row.ends ? " is-open" : ""}` }, words),
+    ];
+    return row.email_id ? h("a", { class: "stmt-line", href: url(row), dataset: { nav: "" } }, cells, icon("right", 14)) : h("div", { class: "stmt-line" }, cells);
+  };
+  const rows = s.rows.map((row, at) =>
+    h(
+      "li",
+      { hidden: at >= STATEMENT_ROWS ? true : null },
+      line(row, row.text),
+      row.can_have ? btn("We have it", { class: "btn-sm stmt-have", "aria-label": `We have it: ${row.number}`, title: "It came another way: on paper, through a portal, to a colleague", onclick: () => have(row.number, true) }) : null,
+      row.have ? btn("Undo", { class: "btn-sm btn-quiet stmt-have", "aria-label": `Undo: we have ${row.number}`, onclick: () => have(row.number, false) }) : null
+    )
+  );
+  const all = rows.length > STATEMENT_ROWS
+    ? btn(`Show all ${rows.length}`, { class: "btn-sm btn-quiet", onclick: (event) => {
+        rows.forEach((row) => (row.hidden = false));
+        event.currentTarget.remove();
+      } })
+    : null;
+  return section(
+    "Statement check",
+    { id: "rd-statement", aside },
+    h("p", { class: "stmt-note" }, s.head, s.since ? h("span", { class: "muted" }, ` Checked against the mail here since ${s.since}.`) : null),
+    h("ul", { class: "stmt" }, rows),
+    all,
+    s.also.length ? h("p", { class: "stmt-note muted" }, `Also on it: ${s.also.join("; ")}`) : null,
+    s.not_on_it.length
+      ? [
+          h("h3", { class: "stmt-h" }, "In Bills to pay but not on this statement"),
+          h("ul", { class: "stmt" }, s.not_on_it.map((bill) => h("li", null, line({ ...bill, date_label: "" }, bill.due_label ? `due ${bill.due_label}` : "no due date")))),
+          h("p", { class: "stmt-note muted" }, `${s.more_not_on_it ? `And ${s.more_not_on_it} more in Bills to pay. ` : ""}Paid already, or left off by the vendor. Mark it done if it is paid.`),
+        ]
+      : null,
+    s.ask_label ? h("div", { class: "row-actions" }, btn(s.ask_label, { class: "btn-primary btn-sm", onclick: (event) => askVendor(d, event.currentTarget.closest(".rd")) }, "pen")) : null,
+    s.unread ? h("p", { class: "stmt-note" }, `${plural(s.unread, "file")} from this vendor couldn't be read: an invoice may be in ${s.unread === 1 ? "it" : "one of them"}.`) : null,
+    s.missing ? h("p", { class: "stmt-note muted" }, "“Not in your mail” can still mean it came on paper, through a portal or to a colleague.") : null
+  );
+}
+
 // The files whose pages can be pictures of text (agent.file_kind); any other without text is no scan.
 const PICTURED = /^(pdf|picture|heic|heif|webp)$/i;
 const SEARCH_STATE = { indexed: "Indexed for search", waiting: "Not indexed yet", changed: "Changed since indexed" };
@@ -669,7 +739,8 @@ function newReply(id, name, left) {
     locked = Boolean(held);
     link();
   };
-  box.write = async () => {
+  // ``about``: "statement" for the request to the vendor (statements.ask) in place of a reply to the email.
+  box.write = async ({ about = "" } = {}) => {
     if (writing) return;
     const before = { text: text.value, note: note.textContent, mail, safety: box.classList.contains("safety") };
     writing = true;
@@ -678,7 +749,7 @@ function newReply(id, name, left) {
     text.placeholder = "Writing a draft…";
     note.textContent = before.text ? "Writing a new draft…" : "";
     try {
-      const data = await postJSON(`${mailPath(id)}/draft`, { instructions: askFor.value });
+      const data = await postJSON(`${mailPath(id)}/draft`, { instructions: askFor.value, about });
       if (replies.get(key) !== box) {
         note.textContent = before.note; // closed meanwhile: what was in it can still be brought back
         return;
@@ -723,6 +794,14 @@ function draftReply(d, root) {
   box.scrollIntoView({ block: "nearest", behavior: "smooth" });
 }
 
+/** The request for what the statement check didn't find, in the reply box; one being written comes back with Undo. */
+function askVendor(d, root) {
+  const box = replyBox(d, { open: true });
+  if (!box.isConnected) $(".rd-head", root).after(box);
+  box.write({ about: "statement" });
+  box.scrollIntoView({ block: "center" });
+}
+
 /* ---------- The email ---------- */
 
 export function emailView(d, ctx) {
@@ -743,6 +822,7 @@ export function emailView(d, ctx) {
         d.summary ? h("p", { class: "rd-summary" }, d.summary) : null,
         facts(d),
         tasks(d, ctx),
+        statementCheck(d, ctx),
         attachments(d, ctx),
         coding(d, ctx),
         // Before the rest of its conversation, which can be long.

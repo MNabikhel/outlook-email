@@ -458,6 +458,8 @@ src/controller_inbox/
   cost_codes.py     AP invoice cost coding against your own workbook of JDE codes
   invoices.py       The invoices an email brings: each one's number, amount, day due by its terms, and vendor
   bills.py          Bills to pay: the invoices not marked done, by when they are due, added up a week at a time
+  statements.py     A vendor's statement checked against the mail: which of its invoices are here, with the request for the rest
+  statement_lines.py  The lines of a vendor's statement, read only when they add up to the total it prints
   later.py          Emails put away until a day, and brought back on it
   documents.py      Attachments to navigable text (pages, sheets, slides), search, exact cells, formula tracing
   pdf_layout.py     PDF characters by position back into words, lines and table rows

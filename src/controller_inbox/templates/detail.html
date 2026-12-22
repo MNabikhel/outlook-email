@@ -4,7 +4,8 @@
 {% set fraud_said = ["fraud-safe", "fraud-reported", "fraud-freemail", "fraud-invalid"] %}
 {% set files_said = ["indexed", "index-failed", "index-off"] %}
 {% set correct_said = ["correct-why"] %}
-{% set notices_in_place = coding_said + fraud_said + files_said + correct_said %}
+{% set statement_said = ["statement-have", "statement-have-not", "statement-refused"] if statement else [] %}
+{% set notices_in_place = coding_said + fraud_said + files_said + correct_said + statement_said %}
 {% macro say(keys) %}{% if notice and notice_key in keys %}<p class="notice">{{ notice }}</p>{% endif %}{% endmacro %}
 {% block title %}{{ email.subject }} · CloseDesk{% endblock %}
 {% block heading %}Message{% endblock %}
@@ -93,6 +94,7 @@
     </section>
   </div>
 
+  {% if statement %}{% include "_statement.html" %}{% endif %}
   <section class="panel" id="files">
     <div class="files-head">
       <h3>Attachments{% if files %} <small>{{ files | length }} file{{ '' if files | length == 1 else 's' }}</small>{% endif %}</h3>

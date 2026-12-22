@@ -1,0 +1,470 @@
+{
+ "qbd": {
+  "open": {
+   "10231": 2310,
+   "10255": 4480,
+   "10270": 1815
+  },
+  "text": "[page 1]\n[heading]\nSam's Concrete Pumping\nStatement\n\n[notes]\nPO Box 114, Kyle TX\n\n[heading]\nDate\n\n[notes]\n12/31/2026\nTo:\nRidgeline Builders Inc\n400 Congress\n\n[table]\nTerms | Amount Due | Amount Enc.\nTerms: Net 30 | Amount Due: $7,405.00 | Amount Enc.: not listed\n\n[table]\nDate | Transaction | Amount | Balance\nDate: 11/30/2026 | Transaction: Balance forward | Amount: not listed | Balance: 0.00\nINV #10231. Due 01/01/2027. Orig. Amount\nDate: 12/02/2026 | Transaction: not listed | Amount: 2,310.00 | Balance: 2,310.00\nDate: not listed | Transaction: $2,310.00. | Amount: not listed | Balance: not listed\nINV #10255. Due 01/08/2027. Orig. Amount\nDate: 12/09/2026 | Transaction: not listed | Amount: 4,480.00 | Balance: 6,790.00\nDate: not listed | Transaction: $4,480.00. | Amount: not listed | Balance: not listed\nDate: 12/15/2026 | Transaction: PMT #20144. | Amount: -1,200.00 | Balance: 5,590.00\nINV #10270. Due 01/17/2027. Orig. Amount\nDate: 12/18/2026 | Transaction: not listed | Amount: 1,815.00 | Balance: 7,405.00\nDate: not listed | Transaction: $1,815.00. | Amount: not listed | Balance: not listed\n\n[heading]\nOVER 90\n\n[table]\nCURRENT | 1-30 DAYS PAST DUE | 31-60 DAYS PAST DUE | 61-90 DAYS DAYS PAST PAST DUE | 61-90 DAYS DAYS PAST | Amount DAYS PAST Due\nGroup: DUE\nCURRENT: 7,405.00 | 1-30 DAYS PAST DUE: 0.00 | 31-60 DAYS PAST DUE: 0.00 | 61-90 DAYS DAYS PAST PAST DUE: 0.00 | 61-90 DAYS DAYS PAST: 0.00 | Amount DAYS PAST Due: $7,405.00"
+ },
+ "qbo": {
+  "open": {
+   "2231": 1960,
+   "2240": 2360,
+   "2248": 1800
+  },
+  "text": "[page 1]\n[heading]\nPruitt Electric LLC\nStatement\n\n[notes]\nTO\nRidgeline Builders\nSTATEMENT NO. 1187\nDATE 12/31/2026\nTOTAL DUE $6,120.00\nENCLOSED\n\n[table]\nDATE | ACTIVITY | AMOUNT OPEN AMOUNT | AMOUNT OPEN AMOUNT (2)\nDATE: 10/14/2026 | ACTIVITY: Invoice #2231: Due 11/13/2026. | 1,960.00 | AMOUNT OPEN AMOUNT: 1,960.00 | AMOUNT OPEN AMOUNT (2): not listed\nDATE: 11/20/2026 | ACTIVITY: Invoice #2240: Due 12/20/2026. | 3,360.00 | AMOUNT OPEN AMOUNT: 2,360.00 | AMOUNT OPEN AMOUNT (2): not listed\nDATE: 12/10/2026 | ACTIVITY: Invoice #2248: Due 01/09/2027. | 1,800.00 | AMOUNT OPEN AMOUNT: 1,800.00 | AMOUNT OPEN AMOUNT (2): not listed\nDATE: Current | ACTIVITY: 1-30 Days | 31-60 Days | 61-90 Days | AMOUNT OPEN AMOUNT: 90+ Days | AMOUNT OPEN AMOUNT (2): Amount\n\n[table]\nDue | Past Due | Past Due (2) | Past Due (3) | Past Due (4) | Due (2)\nDue: 1,800.00 | Past Due: 2,360.00 | Past Due (2): 1,960.00 | Past Due (3): 0.00 | Past Due (4): 0.00 | Due (2): $6,120.00"
+ },
+ "sage": {
+  "open": {
+   "0088190": 6315,
+   "0088214": 27904.16
+  },
+  "text": "[page 1]\n[heading]\nSTATEMENT\n\n[notes]\nLone Star Steel Co\n\n[facts]\nCUSTOMER NO: 01-RIDGE\nSTATEMENT DATE: 12/31/2026\n\n[table]\nINVOICE DATE INVOICE NO | INVOICE DATE INVOICE NO (2) | TYPE REFERENCE | TYPE REFERENCE (2) | AMOUNT BALANCE | AMOUNT BALANCE (2)\nINVOICE DATE INVOICE NO: 11/12/26 | INVOICE DATE INVOICE NO (2): 0088101-IN | TYPE REFERENCE: IN | TYPE REFERENCE (2): PO 24-1187 | AMOUNT BALANCE: 12,400.00 | AMOUNT BALANCE (2): not listed\nINVOICE DATE INVOICE NO: 12/01/26 | INVOICE DATE INVOICE NO (2): 0088101-IN | TYPE REFERENCE: PY | TYPE REFERENCE (2): CK 10448 | AMOUNT BALANCE: -12,400.00 0.00 | AMOUNT BALANCE (2): not listed\nINVOICE DATE INVOICE NO: 12/04/26 | INVOICE DATE INVOICE NO (2): 0088190-IN | TYPE REFERENCE: IN | TYPE REFERENCE (2): PO 24-1201 | AMOUNT BALANCE: 6,315.00 | AMOUNT BALANCE (2): 6,315.00\nINVOICE DATE INVOICE NO: 12/18/26 | INVOICE DATE INVOICE NO (2): 0088214-IN | TYPE REFERENCE: IN | TYPE REFERENCE (2): PO 24-1201 | AMOUNT BALANCE: 27,904.16 27,904.16 | AMOUNT BALANCE (2): not listed\nINVOICE DATE INVOICE NO: 12/20/26 | INVOICE DATE INVOICE NO (2): 0088214-CM | TYPE REFERENCE: CM | TYPE REFERENCE (2): FREIGHT | AMOUNT BALANCE: -2,114.16 | AMOUNT BALANCE (2): -2,114.16\nINVOICE DATE INVOICE NO: CURRENT | INVOICE DATE INVOICE NO (2): 30 DAYS 60 DAYS | TYPE REFERENCE: not listed | TYPE REFERENCE (2): 90 DAYS 120 DAYS BALANCE DUE | AMOUNT BALANCE: not listed | AMOUNT BALANCE (2): not listed\nINVOICE DATE INVOICE NO: 32,105.00 | INVOICE DATE INVOICE NO (2): 0.00 0.00 | TYPE REFERENCE: not listed | TYPE REFERENCE (2): 0.00 0.00 | AMOUNT BALANCE: 32,105.00 | AMOUNT BALANCE (2): not listed"
+ },
+ "aging": {
+  "open": {
+   "HC-40122": 3118.4,
+   "HC-40388": 2750,
+   "HC-40501": 5002.15
+  },
+  "text": "[page 1]\n[heading]\nHill Country Aggregates\nCustomer Aged Statement\n\n[notes]\nAs of 12/20/2026\n\n[table]\nInvoice | Inv Date | Current | 1-30 | 31-60 | Over 60 | Total\nInvoice: HC-40122 | Inv Date: 10/02/2026 | Current: not listed | 1-30: not listed | 31-60: not listed | Over 60: 3,118.40 | Total: 3,118.40\nInvoice: HC-40388 | Inv Date: 11/14/2026 | Current: not listed | 1-30: 2,750.00 | 31-60: not listed | Over 60: not listed | Total: 2,750.00\nInvoice: HC-40501 | Inv Date: 12/09/2026 | Current: 5,002.15 | 1-30: not listed | 31-60: not listed | Over 60: not listed | Total: 5,002.15\nInvoice: Totals | Inv Date: not listed | Current: 5,002.15 | 1-30: 2,750.00 | 31-60: 0.00 | Over 60: 3,118.40 | Total: 10,870.55"
+ },
+ "aging2": {
+  "open": {
+   "BA-9917": 5860,
+   "BA-9830": 1440
+  },
+  "text": "[page 1]\n[heading]\nBayou Aggregates\nSTATEMENT\n\n[table]\nInv # | Date | Due | PO | Current | 30 Days | 60 Days | 90 Days\nInv #: BA-9917 | Date: 11/28/2026 | Due: 12/28/2026 | PO: 2425-07 | Current: 5,860.00 | 30 Days: not listed | 60 Days: not listed | 90 Days: not listed\nInv #: BA-9830 | Date: 10/20/2026 | Due: 11/19/2026 | PO: 2418-11 | Current: not listed | 30 Days: 1,440.00 | 60 Days: not listed | 90 Days: not listed\nInv #: not listed | Date: not listed | Due: not listed | PO: not listed | Current: 5,860.00 | 30 Days: 1,440.00 | 60 Days: 0.00 | 90 Days: 0.00\n\n[notes]\nTotal Balance $7,300.00"
+ },
+ "supply": {
+  "open": {
+   "8841100": 1204.8,
+   "8841150": 388.12,
+   "8841207": 2892.9
+  },
+  "text": "[page 1]\n[heading]\nFERRIS PLUMBING SUPPLY\nMONTHLY STATEMENT\n\n[notes]\nAccount 004471 Page 1 of 1\n\n[table]\nTRANS DATE | DUE DATE | CUST INVOICE PO | CUST INVOICE | CUST JOB NAME | ORIG JOB NAME AMT | ORIG PAID | ORIG BALANCE\nRIVERSIDE\nTRANS DATE: 12/03/26 | DUE DATE: 01/10/27 | CUST INVOICE PO: 2411844 | CUST INVOICE: 8841100 | CUST JOB NAME: not listed | ORIG JOB NAME AMT: 1,204.80 | ORIG PAID: 0.00 | ORIG BALANCE: 1,204.80\nMED\nRIVERSIDE\nTRANS DATE: 12/08/26 | DUE DATE: 01/10/27 | CUST INVOICE PO: 2411844 | CUST INVOICE: 8841150 | CUST JOB NAME: not listed | ORIG JOB NAME AMT: 388.12 | ORIG PAID: 0.00 | ORIG BALANCE: 388.12\nMED\nTRANS DATE: 12/14/26 | DUE DATE: 01/10/27 | CUST INVOICE PO: 2411845 | CUST INVOICE: 8841207 | CUST JOB NAME: OAKHURST | ORIG JOB NAME AMT: 3,892.90 | ORIG PAID: 1,000.00 | ORIG BALANCE: 2,892.90\n\n[facts]\nTOTAL DUE: 4,485.82"
+ },
+ "stub": {
+  "open": {
+   "GF-3391": 612.4,
+   "GF-3420": 1877.05
+  },
+  "text": "[page 1]\n[heading]\nGulf Fasteners\nStatement\n\n[table]\nDate | Invoice | Charges | Credits | Balance | Invoice Amount Paid\nDate: 12/01/26 | Invoice: GF-3391 | Charges: 612.40 | Credits: not listed | Balance: 612.40 | Invoice Amount Paid: GF-3391\nDate: 12/08/26 | Invoice: GF-3420 | Charges: 1,877.05 | Credits: not listed | Balance: 2,489.45 | Invoice Amount Paid: GF-3420\nDate: 12/11/26 | Invoice: CR-118 | Charges: not listed | Credits: 150.00 | Balance: 2,339.45 | Invoice Amount Paid: CR-118\n\n[facts]\nPLEASE PAY THIS AMOUNT: $2,339.45\n\n[notes]\nPlease detach and return with your payment"
+ },
+ "byjob": {
+  "open": {
+   "7701": 4400,
+   "7688": 2150,
+   "7702": 3180.25
+  },
+  "text": "[page 1]\n[heading]\nApex Plumbing\nStatement of Account\n\n[table]\nInvoice | Date | Due Date | Amount\nJob 2418 Riverside\nInvoice: 7701 | Date: 12/17/2026 | Due Date: 01/16/2027 | Amount: 4,400.00\nInvoice: 7688 | Date: 11/30/2026 | Due Date: 12/30/2026 | Amount: 2,150.00\nInvoice: Subtotal 2418 | Date: not listed | Due Date: not listed | Amount: 6,550.00\nJob 2425 Oakhurst\nInvoice: 7702 | Date: 12/17/2026 | Due Date: 01/16/2027 | Amount: 3,180.25\nInvoice: Subtotal 2425 | Date: not listed | Due Date: not listed | Amount: 3,180.25\nInvoice: Total | Date: not listed | Due Date: not listed | Amount: 9,730.25"
+ },
+ "retain": {
+  "open": {
+   "KD-2291": 57600,
+   "KD-2304": 11025
+  },
+  "text": "[page 1]\n[heading]\nKeystone Drywall Inc\nOpen Invoice Statement\n\n[table]\nInvoice # | Date | Job | Billed | Retainage | Paid | Open\nInvoice #: KD-2250 | Date: 10/10/2026 | Job: 24-118 | Billed: 53,500.00 | Retainage: 5,350.00 | Paid: 48,150.00 | Open: 0.00\nInvoice #: KD-2291 | Date: 12/10/2026 | Job: 24-118 | Billed: 64,000.00 | Retainage: 6,400.00 | Paid: 0.00 | Open: 57,600.00\nInvoice #: KD-2304 | Date: 12/15/2026 | Job: 24-131 | Billed: 12,250.00 | Retainage: 1,225.00 | Paid: 0.00 | Open: 11,025.00\nInvoice #: Total | Date: not listed | Job: not listed | Billed: 129,750.00 | Retainage: 12,975.00 | Paid: 48,150.00 | Open: 68,625.00"
+ },
+ "activity": {
+  "open": null,
+  "text": "[page 1]\n[heading]\nHarbor Equipment Rental\nSTATEMENT\n\n[table]\nDate | Description | Charges | Payments | Balance\nDate: 12/01/2026 | Description: Previous balance | Charges: not listed | Payments: not listed | Balance: 3,455.00\nDate: 12/07/2026 | Description: Payment - thank you ck 10450 | Charges: not listed | Payments: 1,145.00 | Balance: 2,310.00\nDate: 12/12/2026 | Description: Contract 71120 scissor lift | Charges: 2,890.00 | Payments: not listed | Balance: 5,200.00\nDate: 12/20/2026 | Description: Finance charge | Charges: 46.20 | Payments: not listed | Balance: 5,246.20\nBalance due $5,246.20"
+ },
+ "totals": {
+  "open": null,
+  "text": "[page 1]\n[heading]\nWaste Partners\nStatement of Account\n\n[notes]\nAccount 7741-02\nPrevious balance $812.00\nPayments $812.00-\nNew charges $845.50\nTotal balance $845.50\nDue 01/05/2027"
+ },
+ "twopage": {
+  "open": {
+   "MW-5200": 100.0,
+   "MW-5207": 113.37,
+   "MW-5214": 126.74,
+   "MW-5221": 140.11,
+   "MW-5228": 153.48,
+   "MW-5235": 166.85,
+   "MW-5242": 180.22,
+   "MW-5249": 193.59,
+   "MW-5256": 206.96,
+   "MW-5263": 220.33,
+   "MW-5270": 233.7,
+   "MW-5277": 247.07,
+   "MW-5284": 260.44,
+   "MW-5291": 273.81,
+   "MW-5298": 287.18,
+   "MW-5305": 300.55,
+   "MW-5312": 313.92,
+   "MW-5319": 327.29,
+   "MW-5326": 340.66,
+   "MW-5333": 354.03,
+   "MW-5340": 367.4,
+   "MW-5347": 380.77,
+   "MW-5354": 394.14,
+   "MW-5361": 407.51,
+   "MW-5368": 420.88,
+   "MW-5375": 434.25,
+   "MW-5382": 447.62,
+   "MW-5389": 460.99,
+   "MW-5396": 474.36,
+   "MW-5403": 487.73,
+   "MW-5410": 501.1,
+   "MW-5417": 514.47,
+   "MW-5424": 527.84,
+   "MW-5431": 541.21,
+   "MW-5438": 554.58,
+   "MW-5445": 567.95,
+   "MW-5452": 581.32,
+   "MW-5459": 594.69,
+   "MW-5466": 608.06,
+   "MW-5473": 621.43,
+   "MW-5480": 634.8,
+   "MW-5487": 648.17,
+   "MW-5494": 661.54,
+   "MW-5501": 674.91
+  },
+  "text": "[page 1]\n[heading]\nMidwest Drywall Supply\nStatement\n\n[table]\nDate 12/01/2026 | Invoice MW-5200 | Open Balance 100.00\nDate 12/01/2026: 12/01/2026 | Invoice MW-5200: MW-5207 | Open Balance 100.00: 113.37\nDate 12/01/2026: 12/02/2026 | Invoice MW-5200: MW-5214 | Open Balance 100.00: 126.74\nDate 12/01/2026: 12/02/2026 | Invoice MW-5200: MW-5221 | Open Balance 100.00: 140.11\nDate 12/01/2026: 12/03/2026 | Invoice MW-5200: MW-5228 | Open Balance 100.00: 153.48\nDate 12/01/2026: 12/03/2026 | Invoice MW-5200: MW-5235 | Open Balance 100.00: 166.85\nDate 12/01/2026: 12/04/2026 | Invoice MW-5200: MW-5242 | Open Balance 100.00: 180.22\nDate 12/01/2026: 12/04/2026 | Invoice MW-5200: MW-5249 | Open Balance 100.00: 193.59\nDate 12/01/2026: 12/05/2026 | Invoice MW-5200: MW-5256 | Open Balance 100.00: 206.96\nDate 12/01/2026: 12/05/2026 | Invoice MW-5200: MW-5263 | Open Balance 100.00: 220.33\nDate 12/01/2026: 12/06/2026 | Invoice MW-5200: MW-5270 | Open Balance 100.00: 233.70\nDate 12/01/2026: 12/06/2026 | Invoice MW-5200: MW-5277 | Open Balance 100.00: 247.07\nDate 12/01/2026: 12/07/2026 | Invoice MW-5200: MW-5284 | Open Balance 100.00: 260.44\nDate 12/01/2026: 12/07/2026 | Invoice MW-5200: MW-5291 | Open Balance 100.00: 273.81\nDate 12/01/2026: 12/08/2026 | Invoice MW-5200: MW-5298 | Open Balance 100.00: 287.18\nDate 12/01/2026: 12/08/2026 | Invoice MW-5200: MW-5305 | Open Balance 100.00: 300.55\nDate 12/01/2026: 12/09/2026 | Invoice MW-5200: MW-5312 | Open Balance 100.00: 313.92\nDate 12/01/2026: 12/09/2026 | Invoice MW-5200: MW-5319 | Open Balance 100.00: 327.29\nDate 12/01/2026: 12/10/2026 | Invoice MW-5200: MW-5326 | Open Balance 100.00: 340.66\nDate 12/01/2026: 12/10/2026 | Invoice MW-5200: MW-5333 | Open Balance 100.00: 354.03\nDate 12/01/2026: 12/11/2026 | Invoice MW-5200: MW-5340 | Open Balance 100.00: 367.40\nDate 12/01/2026: 12/11/2026 | Invoice MW-5200: MW-5347 | Open Balance 100.00: 380.77\nDate 12/01/2026: 12/12/2026 | Invoice MW-5200: MW-5354 | Open Balance 100.00: 394.14\n\n[page 2]\nDate 12/12/2026 | Invoice MW-5361 | Open Balance 407.51\nDate 12/12/2026: 12/13/2026 | Invoice MW-5361: MW-5368 | Open Balance 407.51: 420.88\nDate 12/12/2026: 12/13/2026 | Invoice MW-5361: MW-5375 | Open Balance 407.51: 434.25\nDate 12/12/2026: 12/14/2026 | Invoice MW-5361: MW-5382 | Open Balance 407.51: 447.62\nDate 12/12/2026: 12/14/2026 | Invoice MW-5361: MW-5389 | Open Balance 407.51: 460.99\nDate 12/12/2026: 12/15/2026 | Invoice MW-5361: MW-5396 | Open Balance 407.51: 474.36\nDate 12/12/2026: 12/15/2026 | Invoice MW-5361: MW-5403 | Open Balance 407.51: 487.73\nDate 12/12/2026: 12/16/2026 | Invoice MW-5361: MW-5410 | Open Balance 407.51: 501.10\nDate 12/12/2026: 12/16/2026 | Invoice MW-5361: MW-5417 | Open Balance 407.51: 514.47\nDate 12/12/2026: 12/17/2026 | Invoice MW-5361: MW-5424 | Open Balance 407.51: 527.84\nDate 12/12/2026: 12/17/2026 | Invoice MW-5361: MW-5431 | Open Balance 407.51: 541.21\nDate 12/12/2026: 12/18/2026 | Invoice MW-5361: MW-5438 | Open Balance 407.51: 554.58\nDate 12/12/2026: 12/18/2026 | Invoice MW-5361: MW-5445 | Open Balance 407.51: 567.95\nDate 12/12/2026: 12/19/2026 | Invoice MW-5361: MW-5452 | Open Balance 407.51: 581.32\nDate 12/12/2026: 12/19/2026 | Invoice MW-5361: MW-5459 | Open Balance 407.51: 594.69\nDate 12/12/2026: 12/20/2026 | Invoice MW-5361: MW-5466 | Open Balance 407.51: 608.06\nDate 12/12/2026: 12/20/2026 | Invoice MW-5361: MW-5473 | Open Balance 407.51: 621.43\nDate 12/12/2026: 12/21/2026 | Invoice MW-5361: MW-5480 | Open Balance 407.51: 634.80\nDate 12/12/2026: 12/21/2026 | Invoice MW-5361: MW-5487 | Open Balance 407.51: 648.17\nDate 12/12/2026: 12/22/2026 | Invoice MW-5361: MW-5494 | Open Balance 407.51: 661.54\nDate 12/12/2026: 12/22/2026 | Invoice MW-5361: MW-5501 | Open Balance 407.51: 674.91\nTotal due $17,048.02"
+ },
+ "wrapped": {
+  "open": {
+   "BE-1201": 42750,
+   "BE-1204": 1980
+  },
+  "text": "[page 1]\n[heading]\nBeacon Electric\nCustomer Statement\n\n[table]\nDate | Invoice | Description | Amount | Paid | Due\nRiverside Medical Office\nDate: 11/05/2026 | Invoice: BE-1187 | Description: Building, pay application 3, period to | Amount: 38,200.00 | Paid: 38,200.00 | Due: 0.00\nDate: not listed | Invoice: not listed | Description: October 31 | Amount: not listed | Paid: not listed | Due: not listed\nRiverside Medical Office\nDate: 12/15/2026 | Invoice: BE- 1201 | Description: Building, pay application 4, period to | Amount: 42,750.00 | Paid: 0.00 | Due: 42,750.00\nDate: not listed | Invoice: not listed | Description: November 30 | Amount: not listed | Paid: not listed | Due: not listed\nDate: 12/17/2026 | Invoice: BE- 1204 | Description: T&M ticket 18, temp power | Amount: 1,980.00 | Paid: 0.00 | Due: 1,980.00\n\n[heading]\nAmount due $44,730.00\n\n[heading]\nRiverside Medical Office\nBuilding,\n\n[table]\nLine | Column 2 | Riverside Medical Office Building, | Column 4 | Column 5 | Column 6\nLine: 11/05/2026 | Column 2: BE-1187 | Riverside Medical Office Building,: not listed | Column 4: 38,200.00 | Column 5: 38,200.00 | Column 6: 0.00\npay application 3, period to\nLine: not listed | Column 2: not listed | Riverside Medical Office Building,: October 31 | Column 4: not listed | Column 5: not listed | Column 6: not listed\nRiverside Medical Office\nLine: not listed | Column 2: BE- | Riverside Medical Office Building,: Building, | Column 4: not listed | Column 5: not listed | Column 6: not listed\nLine: 12/15/2026 | Column 2: not listed | Riverside Medical Office Building,: not listed | Column 4: 42,750.00 | Column 5: 0.00 | Column 6: 42,750.00\nLine: not listed | Column 2: 1201 | Riverside Medical Office Building,: pay application 4, period to | Column 4: not listed | Column 5: not listed | Column 6: not listed\nLine: not listed | Column 2: not listed | Riverside Medical Office Building,: November 30 | Column 4: not listed | Column 5: not listed | Column 6: not listed\nBE-\nLine: 12/17/2026 | Column 2: not listed | Riverside Medical Office Building,: T&M ticket 18, temp power | Column 4: 1,980.00 | Column 5: 0.00 | Column 6: 1,980.00\nLine: not listed | Column 2: 1204 | Riverside Medical Office Building,: not listed | Column 4: not listed | Column 5: not listed | Column 6: not listed"
+ },
+ "disc": {
+  "open": {
+   "91822014": 4218.77,
+   "91828841": 990.1
+  },
+  "text": "[page 1]\n[heading]\nBuilders Firsthand\nSTATEMENT OF ACCOUNT\n\n[table]\nINV | INVOICE | DISC | NET IF PAID BY | DUE\nGroup: JOB GROSS\nINV: DATE | INVOICE: NO | DISC: AVAIL | NET IF PAID BY: 01/10 | DUE: DATE\nINV: DATE | INVOICE: 24- | DISC: not listed | NET IF PAID BY: not listed | DUE: not listed\nINV: 12/02/26 91822014 | INVOICE: 4,218.77 84.38 | DISC: not listed | NET IF PAID BY: 4,134.39 | DUE: 01/31/27\nINV: 12/02/26 91822014 | INVOICE: 118 | DISC: not listed | NET IF PAID BY: not listed | DUE: not listed\nINV: 12/02/26 91822014 | INVOICE: 24- | DISC: not listed | NET IF PAID BY: not listed | DUE: not listed\nINV: 12/11/26 91828841 | INVOICE: 990.10 19.80 970.30 | DISC: not listed | NET IF PAID BY: not listed | DUE: 01/31/27\nINV: 12/11/26 91828841 | INVOICE: 131 | DISC: not listed | NET IF PAID BY: not listed | DUE: not listed\n\n[notes]\nTOTAL DUE 5,208.87\nLESS DISCOUNT IF PAID BY 01/10/27 104.18\nNET 5,104.69"
+ },
+ "xlsx": {
+  "open": {
+   "77031": 4120,
+   "77120": 6315,
+   "77188": 2870
+  },
+  "text": "Workbook with 1 sheet: \"Sheet\"\n\n[sheet \"Sheet\" A1:F10]\n(9 rows with data)\nA1: Granite Supply\nA2: Statement of account\nA3: As of | B3: 2026-12-20\nA5: Doc No | B5: Doc Date | C5: Type | D5: Job | E5: Original | F5: Remaining\nA6 (Doc No): 77031 | B6 (Doc Date): 2026-11-12 | C6 (Type): Invoice | D6 (Job): 2433 | E6 (Original): 4,120 | F6 (Remaining): 4,120\nA7 (Doc No): 77120 | B7 (Doc Date): 2026-12-04 | C7 (Type): Invoice | D7 (Job): 2433 | E7 (Original): 6,315 | F7 (Remaining): 6,315\nA8 (Doc No): CM-91 | B8 (Doc Date): 2026-12-09 | C8 (Type): Credit | D8 (Job): 2433 | E8 (Original): -200 | F8 (Remaining): -200\nA9 (Doc No): 77188 | B9 (Doc Date): 2026-12-15 | C9 (Type): Invoice | D9 (Job): 2418 | E9 (Original): 2,870 | F9 (Remaining): 2,870\nE10 (Original): Total | F10 (Remaining): 13,105"
+ },
+ "scan": {
+  "open": {
+   "55120": 2310,
+   "55163": 1145,
+   "55231": 890.5
+  },
+  "text": "[Scanned page 1 read with OCR: check figures against the file.]\n\n[page 1]\nHARBOR EQUIPMENT RENTAL\nSTATEMENTOFACCOUNT\nStatementdate 12/20/2026\nRidgeline Builders Inc\nDate Invoice PO Amount Balance\n11/05/2026 24-1201 | HARBOR EQUIPMENT RENTAL STATEMENTOFACCOUNT Statementdate 12/20/2026 Ridgeline Builders Inc Invoice: 55120 | HARBOR EQUIPMENT RENTAL STATEMENTOFACCOUNT Statementdate 12/20/2026 Ridgeline Builders Inc Amount: 2,310.00 | HARBOR EQUIPMENT RENTAL STATEMENTOFACCOUNT Statementdate 12/20/2026 Ridgeline Builders Inc Balance: 2,310.00\n11/28/2026 24-1201 | HARBOR EQUIPMENT RENTAL STATEMENTOFACCOUNT Statementdate 12/20/2026 Ridgeline Builders Inc Invoice: 55163 | HARBOR EQUIPMENT RENTAL STATEMENTOFACCOUNT Statementdate 12/20/2026 Ridgeline Builders Inc Amount: 1,145.00 | HARBOR EQUIPMENT RENTAL STATEMENTOFACCOUNT Statementdate 12/20/2026 Ridgeline Builders Inc Balance: 1,145.00\n12/12/2026 24-1219 | HARBOR EQUIPMENT RENTAL STATEMENTOFACCOUNT Statementdate 12/20/2026 Ridgeline Builders Inc Invoice: 55231 | HARBOR EQUIPMENT RENTAL STATEMENTOFACCOUNT Statementdate 12/20/2026 Ridgeline Builders Inc Amount: 890.50 | HARBOR EQUIPMENT RENTAL STATEMENTOFACCOUNT Statementdate 12/20/2026 Ridgeline Builders Inc Balance: 890.50\nTotal due | HARBOR EQUIPMENT RENTAL STATEMENTOFACCOUNT Statementdate 12/20/2026 Ridgeline Builders Inc Invoice: not listed | HARBOR EQUIPMENT RENTAL STATEMENTOFACCOUNT Statementdate 12/20/2026 Ridgeline Builders Inc Amount: not listed | HARBOR EQUIPMENT RENTAL STATEMENTOFACCOUNT Statementdate 12/20/2026 Ridgeline Builders Inc Balance: 4,345.50"
+ },
+ "body1": {
+  "open": {
+   "INV-3288": 1210,
+   "INV-3310": 8400,
+   "INV-3325": 655
+  },
+  "text": "Dear customer,\n\nOur records show the following open invoices:\n\nINV-3288  07/22/2026  $1,210.00\nINV-3310  08/24/2026  $8,400.00\nINV-3325  09/02/2026  $655.00\n\nTotal outstanding $10,265.00. Please advise payment dates.\n"
+ },
+ "body2": {
+  "open": {
+   "4471": 2118,
+   "4490": 1900.15,
+   "4502": 1312
+  },
+  "text": "Hi Dana,\n\nYour account shows $5,330.15 open:\n\n- 4471 from 10/12, $2,118.00 (your PM is disputing this one)\n- 4490 from 11/03, $1,900.15\n- 4502 from 11/20, $1,312.00\n\nCan you let me know?\n"
+ },
+ "bf": {
+  "open": null,
+  "text": "[page 1]\n[heading]\nHill Pumping\nStatement\n\n[table]\nDate | Transaction | Amount | Balance\nDate: 11/30/2026 | Transaction: Balance forward | Amount: not listed | Balance: 1,250.00\nDate: 12/02/2026 | Transaction: INV #311 | Amount: 500.00 | Balance: 1,750.00\nDate: 12/12/2026 | Transaction: INV #316 | Amount: 725.00 | Balance: 2,475.00\nAmount Due $2,475.00"
+ },
+ "unapplied": {
+  "open": {
+   "D-8801": 7120,
+   "D-8833": 2905.5
+  },
+  "text": "[page 1]\n[heading]\nDelta Rebar\nStatement\n\n[table]\nDate | Doc # | Type | Due | Open Amount\nDate: 12/02/2026 | Doc #: D-8801 | Type: Invoice | Due: 01/01/2027 | Open Amount: 7,120.00\nDate: 12/08/2026 | Doc #: D-8833 | Type: Invoice | Due: 01/07/2027 | Open Amount: 2,905.50\nDate: 12/10/2026 | Doc #: CK 20331 | Type: Unapplied payment | Due: not listed | Open Amount: -1,000.00\n\n[notes]\nBalance due 9,025.50"
+ },
+ "credit_paren": {
+  "open": {
+   "104412": 3300,
+   "104490": 1212.12
+  },
+  "text": "[page 1]\n[heading]\nOrion Glass\nStatement of Account\n\n[table]\nInvoice No. | Invoice Date | PO | Number | Amount Due\nInvoice No.: 104412 | Invoice Date: 12/01/2026 | PO: PO | Number: 77120 | Amount Due: 3,300.00\nInvoice No.: 104490 | Invoice Date: 12/11/2026 | PO: PO | Number: 77133 | Amount Due: 1,212.12\nInvoice No.: CM104412 | Invoice Date: 12/12/2026 | PO: PO | Number: 77120 | Amount Due: (300.00)\nTotal Due: $4,212.12"
+ },
+ "po_first": {
+  "open": {
+   "90118": 212,
+   "90125": 98.4,
+   "90140": 1002.1
+  },
+  "text": "[page 1]\n[heading]\nZed Tool\nStatement\n\n[table]\nPO # | Invoice # | Invoice Date | Balance\nPO #: 448812 | Invoice #: 90118 | Invoice Date: 12/01/2026 | Balance: 212.00\nPO #: 448813 | Invoice #: 90125 | Invoice Date: 12/04/2026 | Balance: 98.40\nPO #: 448820 | Invoice #: 90140 | Invoice Date: 12/09/2026 | Balance: 1,002.10\nTotal 1,312.50"
+ },
+ "daysago": {
+  "open": {
+   "WP5501": 640,
+   "WP5533": 1310.75
+  },
+  "text": "[page 1]\n[heading]\nWestlake Paint\nStatement\n\n[table]\nInvoice | Date | Terms | Days Past Due | Amount\nInvoice: WP5501 | Date: 11/02/2026 | Terms: Net 30 | Days Past Due: 18 | Amount: 640.00\nInvoice: WP5533 | Date: 12/02/2026 | Terms: Net 30 | Days Past Due: 0 | Amount: 1,310.75\n\n[notes]\nTotal Amount Due $1,950.75"
+ },
+ "wrongtotal": {
+  "open": null,
+  "text": "[page 1]\n[heading]\nMesa Lumber\nStatement\n\n[table]\nInvoice | Date | Amount\nInvoice: M-1 | Date: 12/01/2026 | Amount: 100.00\nInvoice: M-2 | Date: 12/03/2026 | Amount: 250.00\nTotal due $900.00"
+ },
+ "one": {
+  "open": {
+   "SC-7781": 6400
+  },
+  "text": "[page 1]\n[heading]\nSolo Crane\nStatement of account\n\n[table]\nInvoice | Date | Due | Balance\nInvoice: SC-7781 | Date: 12/09/2026 | Due: 01/08/2027 | Balance: 6,400.00\nTotal due $6,400.00"
+ },
+ "textdates": {
+  "open": {
+   "PF-2201": 900,
+   "PF-2210": 410
+  },
+  "text": "[page 1]\n[heading]\nPenn Fence\nStatement\n\n[table]\nDate | Invoice | Original | Open\nDate: Dec 1, 2026 | Invoice: PF-2201 | Original: 1,900.00 | Open: 900.00\nDate: Dec 14, 2026 | Invoice: PF-2210 | Original: 410.00 | Open: 410.00\nTOTAL OPEN 1,310.00"
+ },
+ "yearnum": {
+  "open": {
+   "2026-0412": 3000,
+   "2026-0419": 4250
+  },
+  "text": "[page 1]\n[heading]\nCole HVAC\nStatement of Account\n\n[table]\nInvoice | Date | Job | Amount\nInvoice: 2026-0412 | Date: 12/01/2026 | Job: 24-118 | Amount: 3,000.00\nInvoice: 2026-0419 | Date: 12/11/2026 | Job: 24-131 | Amount: 4,250.00\nBalance Due: $7,250.00"
+ },
+ "lettersonly": {
+  "open": null,
+  "text": "[page 1]\n[heading]\nRidge Security\nMonthly statement\n\n[table]\nDate | Description | Amount\nDate: 12/01/2026 | Description: Monitoring December | Amount: 89.00\nDate: 12/01/2026 | Description: Panel lease | Amount: 45.00\nTotal due $134.00"
+ },
+ "bankstyle": {
+  "open": null,
+  "text": "[page 1]\n[heading]\nFuel Card Co\nStatement\n\n[table]\nDate | Card | Location | Amount\nDate: 12/01/2026 | Card: 4471 | Location: Kyle TX store 1188 | Amount: 62.10\nDate: 12/03/2026 | Card: 4471 | Location: Buda TX store 2201 | Amount: 71.15\nDate: 12/05/2026 | Card: 4482 | Location: Austin TX store 0911 | Amount: 55.00\nTotal due $188.25"
+ },
+ "negtrail": {
+  "open": {
+   "60012": 980,
+   "60020": 1520
+  },
+  "text": "[page 1]\n[heading]\nAlamo Block\nStatement\n\n[table]\nDate 12/03/2026 | Reference INV 60012 | Charges 980.00 | Payments | Balance Due\nDate 12/03/2026: 12/06/2026 | Reference INV 60012: INV 60020 | Charges 980.00: 1,520.00 | Payments: not listed | Balance Due: not listed\nDate 12/03/2026: 12/19/2026 | Reference INV 60012: Payment 9931 | Charges 980.00: not listed | Payments: 980.00 | Balance Due: not listed\nBalance Due $1,520.00"
+ },
+ "sagepaid": {
+  "open": {
+   "0077001": 3000,
+   "0077014": 1111
+  },
+  "text": "[page 1]\n[heading]\nIron City\nSTATEMENT\n\n[table]\nDate | Invoice | Type | Amount | Balance\nDate: 11/02/26 | Invoice: 0077001-IN | Type: IN | Amount: 5,000.00 | Balance: 5,000.00\nDate: 11/28/26 | Invoice: 0077001-IN | Type: PY | Amount: -2,000.00 | Balance: -2,000.00\nDate: 12/02/26 | Invoice: 0077014-IN | Type: IN | Amount: 1,111.00 | Balance: 1,111.00\nBALANCE DUE 4,111.00"
+ },
+ "fincharge": {
+  "open": {
+   "558101": 4410,
+   "558140": 2205
+  },
+  "text": "[page 1]\n[heading]\nBell Ready Mix\nStatement\n\n[table]\nDate | Ticket/Invoice | Description | Amount\nDate: 12/01/2026 | Ticket/Invoice: 558101 | Description: Concrete 4000 psi | Amount: 4,410.00\nDate: 12/08/2026 | Ticket/Invoice: 558140 | Description: Concrete 3000 psi | Amount: 2,205.00\nDate: 12/31/2026 | Ticket/Invoice: FC1231 | Description: Finance charge | Amount: 66.15\nTotal due $6,681.15"
+ },
+ "eur": {
+  "open": {
+   "RE-2201": 1250,
+   "RE-2218": 980.5
+  },
+  "text": "[page 1]\n[heading]\nWeber GmbH\nStatement of account\n\n[table]\nInvoice | Date | Open amount\nInvoice: RE-2201 | Date: 01.12.2026 | Open amount: 1.250,00 €\nInvoice: RE-2218 | Date: 09.12.2026 | Open amount: 980,50 €\nTotal due 2.230,50 €"
+ },
+ "dupno": {
+  "open": {
+   "1101": 310,
+   "1102": 295,
+   "1103": 410
+  },
+  "text": "[page 1]\n[heading]\nTrans Freight\nStatement\n\n[table]\nPro No | Invoice | Date | Balance\nPro No: 7718820 | Invoice: 1101 | Date: 12/01/2026 | Balance: 310.00\nPro No: 7718825 | Invoice: 1102 | Date: 12/02/2026 | Balance: 295.00\nPro No: 7718831 | Invoice: 1103 | Date: 12/09/2026 | Balance: 410.00\nTotal balance: $1,015.00"
+ },
+ "tcr": {
+  "open": {
+   "TC-9031": 1875,
+   "TC-9077": 2240.5,
+   "TC-9102": 960
+  },
+  "text": "Workbook with 1 sheet: \"Sheet\"\n\n[sheet \"Sheet\" A1:E9]\n(7 rows with data)\nA1: Tri-County Rentals\nA2: Statement of Account as of 9/21/2026\nA4: Invoice Date | B4: Invoice # | C4: Job | D4: Due Date | E4: Open Amount\nA5 (Invoice Date): 8/14/2026 | B5 (Invoice #): TC-9031 | C5 (Job): 24-118 | D5 (Due Date): 9/13/2026 | E5 (Open Amount): 1,875\nA6 (Invoice Date): 8/29/2026 | B6 (Invoice #): TC-9077 | C6 (Job): 24-131 | D6 (Due Date): 9/28/2026 | E6 (Open Amount): 2,240.5\nA7 (Invoice Date): 9/11/2026 | B7 (Invoice #): TC-9102 | C7 (Job): 24-118 | D7 (Due Date): 10/11/2026 | E7 (Open Amount): 960\nD9 (Due Date): Total | E9 (Open Amount): 5,075.5"
+ },
+ "nototalx": {
+  "open": null,
+  "text": "Workbook with 1 sheet: \"Sheet\"\n\n[sheet \"Sheet\" A1:C3]\n(3 rows with data)\nA1: Invoice | B1: Date | C1: Balance\nA2 (Invoice): 5001 | B2 (Date): 2026-12-01 | C2 (Balance): 400\nA3 (Invoice): 5002 | B3 (Date): 2026-12-02 | C3 (Balance): 700"
+ },
+ "typed": {
+  "open": {
+   "88121": 4000,
+   "88177": 1250.5
+  },
+  "text": "Our records show:\nInvoice 88121 dated 11/12/26 for $4,000.00\nInvoice 88177 dated 12/01/26 for $1,250.50\nThe total due is $5,250.50."
+ },
+ "typedpo": {
+  "open": {
+   "9031": 300,
+   "9044": 120
+  },
+  "text": "Open items:\n12/01/2026 PO 4477120 inv 9031 $300.00\n12/05/2026 PO 4477131 inv 9044 $120.00\nTotal $420.00"
+ },
+ "foundation": {
+  "open": {
+   "310044": 8120,
+   "310102": 5044.5,
+   "310177": 2200
+  },
+  "text": "[page 1]\n[heading]\nTex-Mix Concrete\nSTATEMENT\n\n[notes]\nCust # 55012 Stmt Date 12/31/26\n\n[table]\nInv Date | Inv # | Job # | Orig Amount | Pymts/Adj | Open Bal\nInv Date: 12/04/26 | Inv #: 310044 | Job #: 24118 | Orig Amount: 8,120.00 | Pymts/Adj: 0.00 | Open Bal: 8,120.00\nInv Date: 12/09/26 | Inv #: 310102 | Job #: 24118 | Orig Amount: 9,044.50 | Pymts/Adj: -4,000.00 | Open Bal: 5,044.50\nInv Date: 12/15/26 | Inv #: 310177 | Job #: 24131 | Orig Amount: 2,200.00 | Pymts/Adj: 0.00 | Open Bal: 2,200.00\nInv Date: Current | Inv #: Over 30 | Job #: not listed | Orig Amount: Over 60 | Pymts/Adj: Over 90 | Open Bal: Total Due\nInv Date: 15,364.50 | Inv #: .00 | Job #: not listed | Orig Amount: .00 | Pymts/Adj: .00 | Open Bal: 15,364.50"
+ },
+ "twosites": {
+  "open": {
+   "AU-101": 100,
+   "AU-102": 200,
+   "KY-201": 50,
+   "KY-202": 75
+  },
+  "text": "[page 1]\n[heading]\nUnion Rentals Local\nStatement of account\nAustin branch\n\n[table]\nInvoice | Date | Balance\nInvoice: AU-101 | Date: 12/01/2026 | Balance: 100.00\nInvoice: AU-102 | Date: 12/02/2026 | Balance: 200.00\nInvoice: Total Austin | Date: not listed | Balance: 300.00\nGroup: Kyle branch\nInvoice | Date | Balance\nInvoice: KY-201 | Date: 12/03/2026 | Balance: 50.00\nInvoice: KY-202 | Date: 12/05/2026 | Balance: 75.00\nInvoice: Total Kyle | Date: not listed | Balance: 125.00\nTotal due $425.00"
+ },
+ "twosites_partial": {
+  "open": null,
+  "text": "[page 1]\n[heading]\nUnion Rentals Local\nStatement of account\n\n[table]\nInvoice | Date | Balance\nInvoice: AU-101 | Date: 12/01/2026 | Balance: 100.00\nInvoice: AU-102 | Date: 12/02/2026 | Balance: 200.00\nInvoice: Total due Austin | Date: not listed | Balance: 300.00\n\n[table]\nContract | Date | Balance\nContract: Pump rental | Date: 12/03/2026 | Balance: 50.00"
+ },
+ "retains": {
+  "open": {
+   "SF-303": 36000,
+   "SF-304": 19800
+  },
+  "text": "[page 1]\n[heading]\nSummit Framing\nStatement\n\n[table]\nApp No | Invoice | Period To | Billed to date | Less Retainage 10% | Net Due\nApp No: 3 | Invoice: SF-303 10/31/2026 40,000.00 4,000.00 | Period To: not listed | Billed to date: not listed | Less Retainage 10%: not listed | Net Due: 36,000.00\nApp No: 4 | Invoice: SF-304 11/30/2026 22,000.00 2,200.00 | Period To: not listed | Billed to date: not listed | Less Retainage 10%: not listed | Net Due: 19,800.00\n\n[notes]\nTotal net due $55,800.00\nRetainage held $6,200.00\n\n[heading]\nApp No | Invoice | Period To | Billed to date | Less Retainage 10% | Net Due\n\n[table]\nApp No | Invoice | Period To | Billed to date | Less Retainage 10% | Net Due\nApp No: 3 | Invoice: SF-303 | Period To: 10/31/2026 | Billed to date: 40,000.00 | Less Retainage 10%: 4,000.00 | Net Due: 36,000.00\nApp No: 4 | Invoice: SF-304 | Period To: 11/30/2026 | Billed to date: 22,000.00 | Less Retainage 10%: 2,200.00 | Net Due: 19,800.00\nGroup: Total net due $55,800.00\nGroup: Retainage held $6,200.00"
+ },
+ "credits_col": {
+  "open": {
+   "S1009921": 450.1,
+   "S1010443": 1099
+  },
+  "text": "[page 1]\n[heading]\nMoore Supply\nStatement\n\n[table]\nDate 12/02/2026 12/06/2026 | Type Invoice Credit Memo | Number S1009921 S1009921C | Debit 450.10 | Credit 50.10 | Balance 450.10 400.00\nDate 12/02/2026 12/06/2026: 12/11/2026 | Type Invoice Credit Memo: Invoice | Number S1009921 S1009921C: S1010443 | Debit 450.10: 1,099.00 | Credit 50.10: not listed | Balance 450.10 400.00: 1,499.00\nBalance Due 1,499.00\n\n[heading]\nDate | Type | Number | Debit | Credit | Balance\n\n[table]\nDate | Type | Number | Debit | Credit | Balance\nDate: 12/02/2026 | Type: Invoice | Number: S1009921 | Debit: 450.10 | Credit: not listed | Balance: 450.10\nDate: 12/06/2026 | Type: Credit Memo | Number: S1009921C | Debit: not listed | Credit: 50.10 | Balance: 400.00\nDate: 12/11/2026 | Type: Invoice | Number: S1010443 | Debit: 1,099.00 | Credit: not listed | Balance: 1,499.00"
+ },
+ "longletter": {
+  "open": {
+   "20377": 9420,
+   "20418": 18640
+  },
+  "text": "[page 1]\n[notes]\nDear AP,\nAs of December 18, 2026 the following remain open on your account:\nInvoice 20377 (11/05/2026) - $9,420.00\nInvoice 20418 (12/08/2026) - $18,640.00\n\n[facts]\nTotal: $28,060.00\n\n[notes]\nIf you paid $9,420.00 already, send the check number."
+ },
+ "wireline": {
+  "open": {
+   "VL-31": 750,
+   "VL-32": 750
+  },
+  "text": "[page 1]\n[heading]\nVerdant Landscaping\nStatement\n\n[table]\nInvoice | Date | Amount\nInvoice: VL-31 | Date: 12/01/2026 | Amount: $750.00\nInvoice: VL-32 | Date: 12/15/2026 | Amount: $750.00\nAmount due: $1,500.00\n\n[notes]\nInvoices over 30 days bear interest of 1.50%\n\n[heading]\nInvoice | Date | Amount\n\n[table]\nInvoice | Date | Amount\nInvoice: VL-31 | Date: 12/01/2026 | Amount: $750.00\nInvoice: VL-32 | Date: 12/15/2026 | Amount: $750.00\nGroup: Amount due: $1,500.00\nGroup: Invoices over 30 days bear interest of 1.50%"
+ },
+ "paidlisted": {
+  "open": {
+   "DR-11": 6000
+  },
+  "text": "[page 1]\n[heading]\nDyer Roofing\nStatement\n\n[table]\nInvoice | Date | Amount | Status\nInvoice: DR-10 | Date: 11/01/2026 | Amount: 5,000.00 | Status: PAID\nInvoice: DR-11 | Date: 12/01/2026 | Amount: 6,000.00 | Status: Open\nAmount due $6,000.00"
+ },
+ "wholedollar": {
+  "open": {
+   "4410": 1200,
+   "4418": 800
+  },
+  "text": "[page 1]\n[heading]\nKemp Hauling\nStatement\n\n[table]\nInvoice | Date | Amount\nInvoice: 4410 | Date: 12/01/2026 | Amount: $1,200\nInvoice: 4418 | Date: 12/09/2026 | Amount: $800\nTotal due $2,000"
+ },
+ "disputed": {
+  "open": {
+   "FE-900": 2000,
+   "FE-955": 1000
+  },
+  "text": "[page 1]\n[heading]\nFox Elevator\nStatement\n\n[table]\nInvoice No | Inv Dt | Due Dt | Orig | Bal | Over 30 | Over 60\nInvoice No: FE-900 | Inv Dt: 10/01/2026 | Due Dt: 10/31/2026 | Orig: 2,000.00 | Bal: 2,000.00 | Over 30: not listed | Over 60: 2,000.00\nInvoice No: FE-955 | Inv Dt: 11/10/2026 | Due Dt: 12/10/2026 | Orig: 1,500.00 | Bal: 1,000.00 | Over 30: 1,000.00 | Over 60: not listed\nTotal 3,000.00"
+ },
+ "nohead": {
+  "open": {
+   "7001": 1850,
+   "7009": 920
+  },
+  "text": "[page 1]\n[heading]\nLee Survey\n\n[notes]\nSTATEMENT\n12/01/2026 Invoice 7001 Riverside topo $1,850.00\n12/12/2026 Invoice 7009 Oakhurst staking $920.00\nBALANCE $2,770.00"
+ },
+ "checksregister": {
+  "open": {
+   "118": 900,
+   "121": 650
+  },
+  "text": "[page 1]\n[heading]\nPace Tile\nStatement\n\n[table]\nDate | Reference | Amount | Balance\nDate: 12/01/2026 | Reference: Invoice 118 | Amount: 900.00 | Balance: 900.00\nDate: 12/05/2026 | Reference: Invoice 121 | Amount: 650.00 | Balance: 1,550.00\nDate: 12/20/2026 | Reference: Check 5510 | Amount: (900.00) | Balance: 650.00\nBalance due $650.00"
+ },
+ "tcc": {
+  "open": {
+   "TCC-20377": 9420,
+   "TCC-20418": 18640,
+   "TCC-20431": 6215.5
+  },
+  "text": "[page 1]\n[notes]\nTri-County Concrete\nSTATEMENT OF ACCOUNT\n\n[table]\nCustomer | Ridgeline Builders Inc\nCustomer: Statement Date | Ridgeline Builders Inc: 12/18/2026\nCustomer: Invoice | Ridgeline Builders Inc: Date | Due | Balance\nCustomer: TCC-20377 | Ridgeline Builders Inc: 11/05/2026 | 12/05/2026 | 9,420.00\nCustomer: TCC-20418 | Ridgeline Builders Inc: 12/08/2026 | 01/07/2027 | 18,640.00\nCustomer: TCC-20431 | Ridgeline Builders Inc: 12/14/2026 | 01/13/2027 | 6,215.50\nCustomer: Total Due | Ridgeline Builders Inc: not listed | $34,275.50"
+ },
+ "rc": {
+  "open": {
+   "RC-2201": 18400,
+   "RC-2207": 22950,
+   "RC-2212": 4310,
+   "RC-2219": 6120
+  },
+  "text": "[page 1]\n[notes]\nRidgeline Concrete LLC\nSTATEMENT OF ACCOUNT\n\n[table]\nStatement Date: 09/18/2026\nDate | Invoice | Amount | Balance\n08/05/2026 | RC-2201 | 18,400.00 | 18,400.00\n08/20/2026 | RC-2207 | 22,950.00 | 41,350.00\n08/28/2026 | RC-2212 | 4,310.00 | 45,660.00\n09/10/2026 | RC-2219 | 6,120.00 | 51,780.00\n09/12/2026 | Payment CK 10441 | -18,400.00 | 33,380.00\nCurrent | 1-30 days | 31-60 days | Over 60\n6,120.00 | 27,260.00 | 0.00 | 0.00\nBalance due | (empty) | (empty) | $33,380.00\n\n[heading]\nStatement Date: | 09/18/2026\nDate | Invoice | Amount | Balance\n\n[table]\nStatement Date: Date | 09/18/2026 Invoice | 09/18/2026 Amount | 09/18/2026 Balance\nStatement Date - Date: 08/05/2026 | 09/18/2026 Invoice: RC-2201 | 09/18/2026 Amount: 18,400.00 | 09/18/2026 Balance: 18,400.00\nStatement Date - Date: 08/20/2026 | 09/18/2026 Invoice: RC-2207 | 09/18/2026 Amount: 22,950.00 | 09/18/2026 Balance: 41,350.00\nStatement Date - Date: 08/28/2026 | 09/18/2026 Invoice: RC-2212 | 09/18/2026 Amount: 4,310.00 | 09/18/2026 Balance: 45,660.00\nStatement Date - Date: 09/10/2026 | 09/18/2026 Invoice: RC-2219 | 09/18/2026 Amount: 6,120.00 | 09/18/2026 Balance: 51,780.00\nStatement Date - Date: 09/12/2026 | 09/18/2026 Invoice: Payment CK 10441 | 09/18/2026 Amount: -18,400.00 | 09/18/2026 Balance: 33,380.00\nStatement Date - Date: Current | 09/18/2026 Invoice: 1-30 days | 09/18/2026 Amount: 31-60 days | 09/18/2026 Balance: Over 60\nStatement Date - Date: 6,120.00 | 09/18/2026 Invoice: 27,260.00 | 09/18/2026 Amount: 0.00 | 09/18/2026 Balance: 0.00\nStatement Date - Date: Balance due | 09/18/2026 Invoice: not listed | 09/18/2026 Amount: not listed | 09/18/2026 Balance: $33,380.00"
+ },
+ "granite": {
+  "open": null,
+  "text": "[page 1]\n[heading]\nGranite Industrial Supply — Statement of account\n\n[notes]\nCustomer: Taz Holdings LLC Account: 40-1188 Statement date: October 31, 2026\n\n[table]\nDate | Reference | Description | Charges | Credits | Balance\nDate: 10/01/2026 | Reference: not listed | Description: Balance | Charges: not listed | Credits: not listed | Balance: 18,204.55\nforward\nDate: 10/01/2026 | Reference: 88340 | Description: Anchor bolts | Charges: 2,699.47 | Credits: not listed | Balance: 20,904.02\nDate: 10/01/2026 | Reference: 88341 | Description: Safety gloves | Charges: 4,128.48 | Credits: not listed | Balance: 25,032.50\nDate: 10/02/2026 | Reference: 88342 | Description: Pallet wrap | Charges: 2,647.37 | Credits: not listed | Balance: 27,679.87\nDate: 10/02/2026 | Reference: 88343 | Description: Safety gloves | Charges: 4,096.98 | Credits: not listed | Balance: 31,776.85\nDate: 10/02/2026 | Reference: CM-2204 | Description: Return — | Charges: not listed | Credits: (1,719.74) | Balance: 30,057.11\ndamaged\npallets\nDate: 10/03/2026 | Reference: 88345 | Description: Pallet wrap | Charges: 2,158.56 | Credits: not listed | Balance: 32,215.67\nDate: 10/03/2026 | Reference: 88346 | Description: Anchor bolts | Charges: 1,835.33 | Credits: not listed | Balance: 34,051.00\nDate: 10/03/2026 | Reference: PMT-5107 | Description: Payment | Charges: not listed | Credits: (6,444.02) | Balance: 27,606.98\nreceived —\nthank you\nDate: 10/04/2026 | Reference: 88348 | Description: Steel | Charges: 1,803.52 | Credits: not listed | Balance: 29,410.50\nbrackets\nDate: 10/05/2026 | Reference: 88349 | Description: Anchor bolts | Charges: 3,515.38 | Credits: not listed | Balance: 32,925.88\nDate: 10/06/2026 | Reference: 88350 | Description: Steel | Charges: 269.13 | Credits: not listed | Balance: 33,195.01\nbrackets\nDate: 10/06/2026 | Reference: 88351 | Description: Grinding | Charges: 2,169.55 | Credits: not listed | Balance: 35,364.56\ndiscs\nDate: 10/06/2026 | Reference: 88352 | Description: Safety gloves | Charges: 3,236.45 | Credits: not listed | Balance: 38,601.01\nDate: 10/06/2026 | Reference: CM-2213 | Description: Short | Charges: not listed | Credits: (2,225.16) | Balance: 36,375.85\nshipment\ncredit\nDate: 10/06/2026 | Reference: 88354 | Description: Anchor bolts | Charges: 4,341.29 | Credits: not listed | Balance: 40,717.14\nDate: 10/06/2026 | Reference: 88355 | Description: Anchor bolts | Charges: 510.75 | Credits: not listed | Balance: 41,227.89\nDate: 10/06/2026 | Reference: 88356 | Description: Grinding | Charges: 1,039.08 | Credits: not listed | Balance: 42,266.97\ndiscs\nDate: 10/06/2026 | Reference: 88357 | Description: Welding wire | Charges: 3,523.06 | Credits: not listed | Balance: 45,790.03\nDate: 10/06/2026 | Reference: 88358 | Description: Safety gloves | Charges: 2,322.01 | Credits: not listed | Balance: 48,112.04\nDate: 10/07/2026 | Reference: 88359 | Description: Pallet wrap | Charges: 1,631.02 | Credits: not listed | Balance: 49,743.06\nDate: 10/07/2026 | Reference: PMT-5120 | Description: Payment | Charges: not listed | Credits: (6,089.76) | Balance: 43,653.30\nreceived —\nthank you\nDate: 10/07/2026 | Reference: 88361 | Description: Steel | Charges: 3,094.36 | Credits: not listed | Balance: 46,747.66\nbrackets\nDate: 10/07/2026 | Reference: CM-2222 | Description: Short | Charges: not listed | Credits: (2,974.32) | Balance: 43,773.34\nshipment\ncredit\nDate: 10/08/2026 | Reference: 88363 | Description: Welding wire | Charges: 800.90 | Credits: not listed | Balance: 44,574.24\nDate: 10/09/2026 | Reference: 88364 | Description: Pallet wrap | Charges: 4,078.76 | Credits: not listed | Balance: 48,653.00\nDate: 10/09/2026 | Reference: 88365 | Description: Anchor bolts | Charges: 3,235.07 | Credits: not listed | Balance: 51,888.07\n\n[page 2]\nDate | Reference | Description | Charges | Credits | Balance\nDate: 10/10/2026 | Reference: 88366 | Description: Pallet wrap | Charges: 3,755.71 | Credits: not listed | Balance: 55,643.78\nDate: 10/10/2026 | Reference: 88367 | Description: Steel | Charges: 1,339.51 | Credits: not listed | Balance: 56,983.29\nbrackets\nDate: 10/10/2026 | Reference: 88368 | Description: Safety gloves | Charges: 3,854.43 | Credits: not listed | Balance: 60,837.72\nDate: 10/10/2026 | Reference: 88369 | Description: Steel | Charges: 1,600.83 | Credits: not listed | Balance: 62,438.55\nbrackets\nDate: 10/10/2026 | Reference: 88370 | Description: Steel | Charges: 4,045.17 | Credits: not listed | Balance: 66,483.72\nbrackets\nDate: 10/10/2026 | Reference: CM-2231 | Description: Pricing | Charges: not listed | Credits: (1,367.35) | Balance: 65,116.37\nadjustment\nDate: 10/10/2026 | Reference: 88372 | Description: Pallet wrap | Charges: 275.32 | Credits: not listed | Balance: 65,391.69\nDate: 10/10/2026 | Reference: PMT-5133 | Description: Payment | Charges: not listed | Credits: (4,644.63) | Balance: 60,747.06\nreceived —\nthank you\nDate: 10/11/2026 | Reference: 88374 | Description: Welding wire | Charges: 1,542.82 | Credits: not listed | Balance: 62,289.88\nDate: 10/12/2026 | Reference: 88375 | Description: Steel | Charges: 1,122.91 | Credits: not listed | Balance: 63,412.79\nbrackets\nDate: 10/12/2026 | Reference: 88376 | Description: Steel | Charges: 111.97 | Credits: not listed | Balance: 63,524.76\nbrackets\nDate: 10/13/2026 | Reference: 88377 | Description: Anchor bolts | Charges: 2,447.26 | Credits: not listed | Balance: 65,972.02\nDate: 10/13/2026 | Reference: 88378 | Description: Welding wire | Charges: 1,368.93 | Credits: not listed | Balance: 67,340.95\nDate: 10/13/2026 | Reference: 88379 | Description: Welding wire | Charges: 3,128.62 | Credits: not listed | Balance: 70,469.57\nDate: 10/13/2026 | Reference: CM-2240 | Description: Return — | Charges: not listed | Credits: (1,176.56) | Balance: 69,293.01\ndamaged\npallets\nDate: 10/13/2026 | Reference: 88381 | Description: Pallet wrap | Charges: 1,745.24 | Credits: not listed | Balance: 71,038.25\nDate: 10/13/2026 | Reference: 88382 | Description: Pallet wrap | Charges: 2,925.99 | Credits: not listed | Balance: 73,964.24\nDate: 10/14/2026 | Reference: 88383 | Description: Pallet wrap | Charges: 2,551.93 | Credits: not listed | Balance: 76,516.17\nDate: 10/15/2026 | Reference: 88384 | Description: Grinding | Charges: 1,279.15 | Credits: not listed | Balance: 77,795.32\ndiscs\nDate: 10/16/2026 | Reference: 88385 | Description: Welding wire | Charges: 3,243.05 | Credits: not listed | Balance: 81,038.37\nDate: 10/16/2026 | Reference: PMT-5146 | Description: Payment | Charges: not listed | Credits: (8,844.58) | Balance: 72,193.79\nreceived —\nthank you\nDate: 10/17/2026 | Reference: 88387 | Description: Welding wire | Charges: 1,419.23 | Credits: not listed | Balance: 73,613.02\nDate: 10/17/2026 | Reference: 88388 | Description: Pallet wrap | Charges: 3,564.71 | Credits: not listed | Balance: 77,177.73\nDate: 10/17/2026 | Reference: CM-2249 | Description: Short | Charges: not listed | Credits: (207.15) | Balance: 76,970.58\nshipment\ncredit\nDate: 10/18/2026 | Reference: 88390 | Description: Steel | Charges: 2,874.24 | Credits: not listed | Balance: 79,844.82\nbrackets\nDate: 10/19/2026 | Reference: 88391 | Description: Safety gloves | Charges: 2,852.85 | Credits: not listed | Balance: 82,697.67\nDate: 10/19/2026 | Reference: 88392 | Description: Welding wire | Charges: 3,082.42 | Credits: not listed | Balance: 85,780.09\nDate: 10/20/2026 | Reference: 88393 | Description: Grinding | Charges: 3,204.72 | Credits: not listed | Balance: 88,984.81\ndiscs\nDate: 10/20/2026 | Reference: 88394 | Description: Steel | Charges: 178.05 | Credits: not listed | Balance: 89,162.86\nbrackets\nDate: 10/21/2026 | Reference: 88395 | Description: Welding wire | Charges: 173.94 | Credits: not listed | Balance: 89,336.80\n\n[page 3]\n[table]\nDate | Reference | Description | Charges | Credits | Balance\nDate: 10/21/2026 | Reference: 88396 | Description: Welding wire | Charges: 2,855.62 | Credits: not listed | Balance: 92,192.42\nDate: 10/22/2026 | Reference: 88397 | Description: Anchor bolts | Charges: 2,738.43 | Credits: not listed | Balance: 94,930.85\nDate: 10/22/2026 | Reference: CM-2258 | Description: Pricing | Charges: not listed | Credits: (677.95) | Balance: 94,252.90\nadjustment\nDate: 10/23/2026 | Reference: PMT-5159 | Description: Payment | Charges: not listed | Credits: (3,848.96) | Balance: 90,403.94\nreceived —\nthank you\nDate: 10/23/2026 | Reference: 88400 | Description: Steel | Charges: 543.53 | Credits: not listed | Balance: 90,947.47\nbrackets\nDate: 10/24/2026 | Reference: 88401 | Description: Anchor bolts | Charges: 3,102.10 | Credits: not listed | Balance: 94,049.57\nDate: 10/24/2026 | Reference: 88402 | Description: Grinding | Charges: 2,290.05 | Credits: not listed | Balance: 96,339.62\ndiscs\nDate: 10/24/2026 | Reference: 88403 | Description: Anchor bolts | Charges: 1,135.03 | Credits: not listed | Balance: 97,474.65\nDate: 10/25/2026 | Reference: 88404 | Description: Grinding | Charges: 2,003.74 | Credits: not listed | Balance: 99,478.39\ndiscs\nDate: 10/25/2026 | Reference: 88405 | Description: Welding wire | Charges: 530.14 | Credits: not listed | Balance: 100,008.53\nDate: 10/25/2026 | Reference: 88406 | Description: Anchor bolts | Charges: 3,063.18 | Credits: not listed | Balance: 103,071.71\nDate: 10/25/2026 | Reference: CM-2267 | Description: Return — | Charges: not listed | Credits: (2,457.83) | Balance: 100,613.88\ndamaged\npallets\nDate: 10/25/2026 | Reference: 88408 | Description: Grinding | Charges: 1,568.26 | Credits: not listed | Balance: 102,182.14\ndiscs\nDate: 10/25/2026 | Reference: 88409 | Description: Safety gloves | Charges: 3,991.25 | Credits: not listed | Balance: 106,173.39\nDate: 10/25/2026 | Reference: 88410 | Description: Steel | Charges: 1,074.62 | Credits: not listed | Balance: 107,248.01\nbrackets\nDate: 10/25/2026 | Reference: 88411 | Description: Anchor bolts | Charges: 2,420.95 | Credits: not listed | Balance: 109,668.96\nDate: 10/25/2026 | Reference: PMT-5172 | Description: Payment | Charges: not listed | Credits: (7,647.44) | Balance: 102,021.52\nreceived —\nthank you\nDate: 10/26/2026 | Reference: 88413 | Description: Welding wire | Charges: 891.45 | Credits: not listed | Balance: 102,912.97\nDate: 10/26/2026 | Reference: 88414 | Description: Grinding | Charges: 3,647.94 | Credits: not listed | Balance: 106,560.91\ndiscs\nDate: 10/26/2026 | Reference: 88415 | Description: Welding wire | Charges: 3,643.66 | Credits: not listed | Balance: 110,204.57\nDate: 10/27/2026 | Reference: CM-2276 | Description: Pricing | Charges: not listed | Credits: (519.61) | Balance: 109,684.96\nadjustment\nDate: 10/28/2026 | Reference: 88417 | Description: Welding wire | Charges: 3,588.87 | Credits: not listed | Balance: 113,273.83\n\n[facts]\nClosing balance: 113,273.83\n\n[notes]\nPlease remit within 30 days. Questions: ar@granite-industrial.example"
+ },
+ "netsuite": {
+  "open": {
+   "INV20118": 1870.44,
+   "INV20167": 1500
+  },
+  "text": "[page 1]\n[heading]\nBarr Fasteners\nStatement\n\n[notes]\nDate 12/31/2026\nAmount Due $2,870.44\n\n[table]\nDate | Description | Charge | Payment | Balance\nDate: not listed | Description: Balance Forward | Charge: not listed | Payment: not listed | Balance: $0.00\nDate: 12/03/2026 | Description: Invoice #INV20118 | Charge: $1,870.44 | Payment: not listed | Balance: $1,870.44\nDate: 12/14/2026 | Description: Invoice #INV20167 | Charge: $1,500.00 | Payment: not listed | Balance: $3,370.44\nDate: 12/20/2026 | Description: Payment #PYMT889 | Charge: not listed | Payment: $500.00 | Balance: $2,870.44"
+ },
+ "xero": {
+  "open": {
+   "INV-0142": 2000,
+   "INV-0147": 845
+  },
+  "text": "[page 1]\n[heading]\nBright Signs\nSTATEMENT\nOutstanding\n\n[table]\nDate 02 Dec | Activity Date Invoice # | Due Reference Date 24-118 | Due Reference Date 01 Jan | Invoice Payments Amount | Invoice Payments | Balance Payments USD\nDate 02 Dec: not listed | Activity Date Invoice #: not listed | Due Reference Date 24-118: not listed | Due Reference Date 01 Jan: not listed | Invoice Payments Amount: 2,300.00 | Invoice Payments: 300.00 | Balance Payments USD: 2,000.00\nDate 02 Dec: 2026 | Activity Date Invoice #: INV-0142 | Due Reference Date 24-118: lobby | Due Reference Date 01 Jan: 2027 | Invoice Payments Amount: not listed | Invoice Payments: not listed | Balance Payments USD: not listed\nDate 02 Dec: 11 Dec | Activity Date Invoice #: Invoice # | Due Reference Date 24-118: not listed | Due Reference Date 01 Jan: 10 Jan | Invoice Payments Amount: not listed | Invoice Payments: not listed | Balance Payments USD: not listed\nDate 02 Dec: not listed | Activity Date Invoice #: not listed | Due Reference Date 24-118: 24-131 | Due Reference Date 01 Jan: not listed | Invoice Payments Amount: 845.00 | Invoice Payments: 0.00 | Balance Payments USD: 845.00\nDate 02 Dec: 2026 | Activity Date Invoice #: INV-0147 | Due Reference Date 24-118: not listed | Due Reference Date 01 Jan: 2027 | Invoice Payments Amount: not listed | Invoice Payments: not listed | Balance Payments USD: not listed\n\n[heading]\nBALANCE DUE USD 2,845.00"
+ },
+ "freshbooks": {
+  "open": {
+   "0000212": 900,
+   "0000219": 450
+  },
+  "text": "[page 1]\n[heading]\nKay Design\nAccount Statement\n\n[table]\nInvoice Number | Issue Date | Due Date | Amount | Outstanding\nInvoice Number: 0000212 | Issue Date: 12/01/2026 | Due Date: 12/31/2026 | Amount: $900.00 | Outstanding: $900.00\nInvoice Number: 0000219 | Issue Date: 12/11/2026 | Due Date: 01/10/2027 | Amount: $450.00 | Outstanding: $450.00\n\n[notes]\nTotal Outstanding (USD) $1,350.00"
+ },
+ "supplyjob": {
+  "open": {
+   "301882 01": 1120.55,
+   "301990 01": 80
+  },
+  "text": "[page 1]\n[heading]\nWeir Supply\nSTATEMENT\n\n[table]\nDATE INVOICE | PO/JOB | CODE | AMOUNT | DISCOUNT BALANCE\nDATE INVOICE: 12/02 301882 01 | PO/JOB: 24-118/MIKE I | CODE: not listed | AMOUNT: 1,120.55 | DISCOUNT BALANCE: 22.41 1,120.55\nDATE INVOICE: 12/09 301990 01 | PO/JOB: 24-118/MIKE I | CODE: not listed | AMOUNT: 80.00 | DISCOUNT BALANCE: 1.60 80.00\nDATE INVOICE: 12/12 302004 01 | PO/JOB: SHOP | CODE: C | AMOUNT: -40.00 | DISCOUNT BALANCE: -40.00\nDATE INVOICE: CURRENT | PO/JOB: 31-60 | CODE: 61-90 | AMOUNT: OVER 90 | DISCOUNT BALANCE: TOTAL DUE\nDATE INVOICE: 1,160.55 | PO/JOB: .00 | CODE: .00 | AMOUNT: .00 | DISCOUNT BALANCE: 1,160.55"
+ },
+ "rental": {
+  "open": {
+   "155012-0001": 812,
+   "155377-0002": 1640
+  },
+  "text": "[page 1]\n[heading]\nSunfield\nStatement of Account\n\n[table]\n(empty) | Invoice | Contract | PO | Original | (empty) | (empty) | 31-\nInvoice # | (empty) | (empty) | (empty) | (empty) | Current | 1-30 | (empty) | 61+\n(empty) | Date | # | # | Amt | (empty) | (empty) | 60\n155012-\n(empty) | 11/15/2026 | 155012 | 2411 | 812.00 | (empty) | 812.00\n0001\n155377-\n(empty) | 12/08/2026 | 155377 | 2418 | 1,640.00 | 1,640.00\n0002\n\n[notes]\nAccount Total 2,452.00\n\n[heading]\nInvoice # | Current | 1-30 | 61+\nDate | # | # | Amt | 60\n\n[table]\nInvoice # Date | # | # (2) | Amt | Current | 1-30 | 60 | 61+\nInvoice # Date: 155012- | #: not listed | # (2): not listed | Amt: not listed | Current: not listed | 1-30: not listed | 60: not listed | 61+: not listed\nInvoice # Date: 11/15/2026 | #: 155012 | # (2): 2411 | Amt: 812.00 | Current: not listed | 1-30: 812.00 | 60: not listed | 61+: not listed\nInvoice # Date: 0001 | #: not listed | # (2): not listed | Amt: not listed | Current: not listed | 1-30: not listed | 60: not listed | 61+: not listed\nInvoice # Date: 155377- | #: not listed | # (2): not listed | Amt: not listed | Current: not listed | 1-30: not listed | 60: not listed | 61+: not listed\nInvoice # Date: 12/08/2026 | #: 155377 | # (2): 2418 | Amt: 1,640.00 | Current: 1,640.00 | 1-30: not listed | 60: not listed | 61+: not listed\nInvoice # Date: 0002 | #: not listed | # (2): not listed | Amt: not listed | Current: not listed | 1-30: not listed | 60: not listed | 61+: not listed"
+ },
+ "subjobs": {
+  "open": {
+   "RM-41": 12000,
+   "RM-42": 9000
+  },
+  "text": "[page 1]\n[heading]\nReyes Masonry\nStatement\n\n[table]\nJob | Invoice | Date | Contract | Billed | Received | Due\nJob: Riverside | Invoice: RM-41 | Date: 12/01/2026 | Contract: 88,000.00 | Billed: 22,000.00 | Received: 10,000.00 | Due: 12,000.00\nJob: Oakhurst | Invoice: RM-42 | Date: 12/15/2026 | Contract: 41,000.00 | Billed: 9,000.00 | Received: 0.00 | Due: 9,000.00\n\n[notes]\nTotal due 21,000.00"
+ },
+ "twopartial": {
+  "open": {
+   "HP-90": 3000,
+   "HP-94": 2500
+  },
+  "text": "[page 1]\n[heading]\nHart Paving\nStatement\n\n[table]\nDate | Invoice | Transaction | Amount\nDate: 11/03/2026 | Invoice: HP-90 | Transaction: Invoice | Amount: 4,000.00\nDate: 11/20/2026 | Invoice: HP-90 | Transaction: Payment | Amount: -1,000.00\nDate: 12/02/2026 | Invoice: HP-94 | Transaction: Invoice | Amount: 2,500.00\nAmount owed: $5,500.00"
+ },
+ "latefee": {
+  "open": {
+   "NG-7": 600
+  },
+  "text": "[page 1]\n[heading]\nNash Glass\nStatement\n\n[table]\nInvoice | Date | Balance\nInvoice: NG-7 | Date: 11/02/2026 | Balance: 600.00\nInvoice: Late fee | Date: 12/02/2026 | Balance: 25.00\nTotal due 625.00"
+ },
+ "remit": {
+  "open": {
+   "OC-551": 3100,
+   "OC-560": 2050
+  },
+  "text": "[page 1]\n[heading]\nOlson Crane\nStatement\n\n[notes]\nInvoices due as of 12/20/2026\n1. OC-551 Nov 12 $3,100.00\n2. OC-560 Dec 2 $2,050.00\nGrand total $5,150.00"
+ },
+ "noinvoicecol": {
+  "open": null,
+  "text": "[page 1]\n[heading]\nCity Water\nStatement\n\n[table]\nService | From | To | Amount\nService: Water | From: 11/01/2026 | To: 11/30/2026 | Amount: 120.00\nService: Sewer | From: 11/01/2026 | To: 11/30/2026 | Amount: 80.00\nTotal due 200.00"
+ }
+}

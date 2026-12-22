@@ -82,6 +82,9 @@ NOTICES = {
     "coding-revised": "Cost code changed and confirmed. The next invoice from this sender is suggested this code.",
     # A form sent with nothing picked, or from a page that was open while its email or task went: said on the page it
     # goes back to, which may be a list.
+    "statement-have": "Saved. The next statement from this vendor remembers it.",
+    "statement-have-not": "Put back: it isn't counted as one you have any more.",
+    "statement-refused": "Nothing was saved: that invoice isn't on this statement.",
     "coding-none": "Nothing was saved: no cost code was ticked. Tick one on the invoice, then press Save and confirm.",
     "coding-unlisted": "Nothing was saved: that code isn't in the cost code workbook any more. Choose another one on the invoice.",
     "coding-nothing": "Nothing was confirmed: that invoice has no cost code yet. Choose one on it first.",

@@ -520,7 +520,7 @@ def refile(store: Store, settings, email: EmailRecord, *, ctx=None, codes: bool 
     """Save the email with its fields as now taught, and file it again from them: due dates, tasks, priority and
     the AP cost code follow. Tasks already done stay done. ``ctx`` is the fraud check's trust context, when the
     caller files several emails; ``codes=False`` leaves the cost codes for the caller to refresh."""
-    from controller_inbox import cost_codes, fraud
+    from controller_inbox import cost_codes, fraud, statements
 
     before = list(email.actions)
     read = (email.folder, email.summary, email.model_status) if email.model_status != "script_draft" else None
@@ -530,6 +530,7 @@ def refile(store: Store, settings, email: EmailRecord, *, ctx=None, codes: bool 
         # The local model's reading (its folder, summary and tasks) stays: a field shown on the page doesn't undo it.
         email.folder, email.summary, email.model_status = read
     store.upsert_email(email)
+    statements.forget(store)
     if codes:
         cost_codes.refresh(store, settings, email_ids=[email.id])
     return store.get_email(email.id) or email
