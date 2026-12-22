@@ -27,5 +27,7 @@ htmlcov/
 .DS_Store
 AP cost codes/
 .previous/
+.previous-*/
 .update-*/
 .closedesk-updating
+.closedesk-setup.lock

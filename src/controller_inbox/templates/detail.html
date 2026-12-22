@@ -4,7 +4,8 @@
 {% set fraud_said = ["fraud-safe", "fraud-reported", "fraud-freemail", "fraud-invalid"] %}
 {% set files_said = ["indexed", "index-failed", "index-off"] %}
 {% set correct_said = ["correct-why"] %}
-{% set notices_in_place = coding_said + fraud_said + files_said + correct_said %}
+{% set statement_said = ["statement-have", "statement-have-not", "statement-refused"] if statement else [] %}
+{% set notices_in_place = coding_said + fraud_said + files_said + correct_said + statement_said %}
 {% macro say(keys) %}{% if notice and notice_key in keys %}<p class="notice">{{ notice }}</p>{% endif %}{% endmacro %}
 {% block title %}{{ email.subject }} · CloseDesk{% endblock %}
 {% block heading %}Message{% endblock %}
@@ -38,6 +39,7 @@
       {% endif %}
     </div>
   </header>
+  {% with known_class="panel" %}{% include "_known.html" %}{% endwith %}
   {% include "_mail_tools.html" %}
   {% with back="/inbox/" ~ email.id %}{% include "_done.html" %}{% endwith %}
 
@@ -93,6 +95,7 @@
     </section>
   </div>
 
+  {% if statement %}{% include "_statement.html" %}{% endif %}
   <section class="panel" id="files">
     <div class="files-head">
       <h3>Attachments{% if files %} <small>{{ files | length }} file{{ '' if files | length == 1 else 's' }}</small>{% endif %}</h3>
@@ -120,7 +123,7 @@
           {% if att.extracted_fields.primary_amount %}<span class="tag">{{ att.extracted_fields.primary_amount_text }}</span>{% endif %}
         </p>
         {% if card.locked %}
-        <p class="muted small">{{ 'Text not shown while the email is held.' if locked else 'From an email held as possible payment fraud: not shown, downloaded or read by Ask CloseDesk until that email is marked safe.' }}</p>
+        <p class="muted small">{{ 'Text not shown while the email is held.' if locked else 'From an email held as possible payment fraud: not shown, downloaded or read by Ask CloseDesk until you mark that email safe (or this one Not fraud, once that email is no longer in your mail).' }}</p>
         {% else %}
         <pre class="clip">{{ (att.extracted_text | opening(320)) if card.chars else card.no_text }}</pre>
         {% endif %}

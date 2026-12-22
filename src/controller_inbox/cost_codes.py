@@ -678,9 +678,9 @@ def refresh(store, settings, *, email_ids: list[str] | None = None, force: bool 
         # seen as it is by then.
         codings = store.cost_codings_for(batch)
         emails = store.get_emails(batch)
+        invoices = store.bringing_invoices(batch)
         past = _Past(store, settings)
         found = []
-        invoices = store.bringing_invoices(batch)
         for email_id in batch:
             current = codings.get(email_id)
             if current and current["status"] == "confirmed":

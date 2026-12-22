@@ -300,7 +300,7 @@ class Table(ReadOnly):
         row = self._rows[self._at]
         object.__setattr__(self, "_at", self._at + 1)
         assert list(self.Columns.names) == list(outlook_desktop._COLUMNS)
-        return Row(row)
+        return Row((*row, "")[: len(outlook_desktop._COLUMNS)])  # a row written without its subject has none
 
 
 class Item(ReadOnly):

@@ -185,6 +185,8 @@ class Column:
     newest_first: bool = False  # a running balance listed newest first (a bank export): each row adds to the row below's
     below: tuple[int, int] = (0, 0)  # figures: how many of its rows are below zero, of how many with a figure
     day_first: bool = False  # dates: written day first (31/10/2026)
+    currencies: list[str] = field(default_factory=list)  # figures: the currencies its cells are in, when more than one
+    by: str = ""  # with ``currencies``: the column that says which each row is in
 
 
 @dataclass
@@ -199,6 +201,7 @@ class Sheet:
     caution: str = ""  # its printed totals that don't match its rows as read
     left_out: int = 0  # rows of the sheet past the last one read: the table is not the whole sheet
     cut: bool = False  # the reading of a very long file stopped in it: how many rows follow isn't known
+    unseen: str = ""  # its rows hidden in the sheet, and whether they were left out ("leaving out 2 rows hidden in the sheet")
 
 
 @dataclass
@@ -311,7 +314,9 @@ class Tables:
                 # A column of months ("Jan-26", "Mar 2026") is stored as months, 2026-03, to filter and sort.
                 column.kind = "month"
         values: list[list] = []
-        for row in table.body:
+        # Rows a filter hides are not in the list the person sees.
+        body, _left_out, unseen = table_lookup._in_sight(table, table.body)
+        for row in body:
             cells = [row.group or None] if section else []
             # By position: a sheet can head two columns alike ("Date | Amount | Date | Amount").
             for column, (_label, raw) in zip(columns[1 if section else 0 :], row.cells):
@@ -326,7 +331,8 @@ class Tables:
                 cells.append(stored)
             values.append(cells)
         if section:
-            columns[0].samples = [row.group for row in table.body if row.group]
+            columns[0].samples = [row.group for row in body if row.group]
+        _currencies(table, columns[1 if section else 0 :], body, columns, values, taken)
         _formulas(columns, values)
         _running_balances(columns, values)
         for index, column in enumerate(columns):
@@ -349,7 +355,7 @@ class Tables:
             caution = "; ".join(
                 part for part in (caution, f"its formulas were saved without their results, so {', '.join(unworked)} holds no figures") if part
             )
-        self._register(Sheet(name, title, _notes(lines), columns, len(values), caution=caution, left_out=table.left_out, cut=table.cut))
+        self._register(Sheet(name, title, _notes(lines), columns, len(values), caution=caution, left_out=table.left_out, cut=table.cut, unseen=unseen.strip(", ")))
         family = _family(columns)
         if family:
             self._load_cells(self.sheets[-1], family, values, _over(headings, columns, family))
@@ -377,6 +383,9 @@ class Tables:
             axis.written = {month: columns[index].label for month, index in zip(months, family)}
         value = Column("Amount" if figures else "Value", _ident("amount" if figures else "value", taken), "figure" if figures else "text")
         value.samples = [sample for index in family for sample in columns[index].samples]
+        mixed = next((columns[index] for index in family if columns[index].currencies), None)
+        if mixed is not None:
+            value.currencies, value.by = mixed.currencies, mixed.by
         cells_columns = [
             Column(columns[index].label, columns[index].name, columns[index].kind, columns[index].samples, written=columns[index].written, same_as=sheet.name)
             for index in keys
@@ -446,6 +455,7 @@ class Tables:
             lines.append(f"  {column.name} {_sql_type(column.kind)}{comma}  -- {_describe(column, names)}")
         notes = [f"caution: {sheet.caution}, so its figures may be misread"] if sheet.caution else []
         notes += [f"note: it {_partial(sheet)}"] if (sheet.left_out or sheet.cut) and not sheet.of else []
+        notes += [f"note: {sheet.unseen}"] if sheet.unseen and not sheet.of else []
         notes += [f"note: {sheet.note}"] if sheet.note else []
         lines.append(");" + (f"  -- {'; '.join(notes)}" if notes else ""))
         return "\n".join(lines)
@@ -471,7 +481,13 @@ class Tables:
         ):
             # Every row of one table against every row of another: its sums are many times too large.
             raise ValueError("the tables are separate lists: query one at a time, or JOIN them ON a column they share")
-        for sheet, column in self._added_up_running(bare):
+        for sheet, column in self._added_up(bare, "currencies"):
+            if not re.search(rf"(?i)\b(?:where|on|group\s+by|partition\s+by|when)\b[^;]*\b{column.by}\b", bare):
+                raise ValueError(
+                    f"{column.name} in {sheet.name} is in more than one currency ({', '.join(column.currencies)}), which don't add up: "
+                    f"GROUP BY {column.by} and show it beside each total, or pick one with WHERE"
+                )
+        for sheet, column in self._added_up(bare, "running"):
             raise ValueError(
                 f"{column.name} in {sheet.name} is a running balance: each row's already includes every row above it, "
                 f"so adding it up means nothing. Take the {'first' if column.newest_first else 'last'} row's {column.name}, or add up the columns it moves by "
@@ -505,6 +521,8 @@ class Tables:
                 lines.append(f"Caution: {sheet.caution} ({sheet.title}); its figures may be misread, so say so if you use them.")
             if sheet.name in used and (sheet.left_out or sheet.cut) and not sheet.of:
                 lines.append(f"Caution: {sheet.name} {_partial(sheet)}; say so if you use them.")
+            if sheet.name in used and sheet.unseen and not sheet.of:
+                lines.append(f"Note: worked out {sheet.unseen}; say so.")
         lines.append(f"Result ({len(found.rows)} row{'s' if len(found.rows) != 1 else ''}{', more not shown' if found.more else ''}):")
         for row in found.rows:
             cells = [f"{self._heading(name)}: {self._shown(name, value)}" for name, value in zip(found.names, row)]
@@ -551,9 +569,10 @@ class Tables:
         samples = [s for sheet in self.sheets for c in sheet.columns if c.kind == "figure" for s in c.samples[:5]]
         return [s.replace("$", "") for s in samples if "%" not in s]
 
-    def _added_up_running(self, sql: str) -> list[tuple[Sheet, Column]]:
-        """The running balances the query adds up (SUM, TOTAL or AVG): by their table's name or alias, or unprefixed
-        in a query that reads their table. A column of the same name in another table is another column."""
+    def _added_up(self, sql: str, what: str) -> list[tuple[Sheet, Column]]:
+        """The columns that are ``what`` ("running" balances, or in several "currencies") that the query adds up (SUM,
+        TOTAL or AVG): by their table's name or alias, or unprefixed in a query that reads their table. A column of
+        the same name in another table is another column."""
         read = {name.lower() for name in re.findall(r"(?i)\b(?:from|join)\s+(\w+)", sql)}
         aliases: dict[str, str] = {}
         for table, alias in re.findall(r"(?i)\b(?:from|join)\s+(\w+)\s+(?:as\s+)?(\w+)", sql):
@@ -562,7 +581,7 @@ class Tables:
         found = []
         for sheet in self.sheets:
             for column in sheet.columns:
-                if not column.running:
+                if not getattr(column, what):
                     continue
                 for prefix in re.findall(rf'(?i)\b(?:sum|total|avg)\s*\(\s*(?:distinct\s+|all\s+)?(?:"?(\w+)"?\.)?"?{column.name}\b', sql):
                     owner = aliases.get(prefix.lower(), prefix.lower()) if prefix else ""
@@ -684,6 +703,31 @@ def parse(reply: str) -> tuple[str, str]:
 
 
 # Building the tables ----------------------------------------------------------------------------
+
+
+def _currencies(table: Table, own: list[Column], body: list, columns: list[Column], values: list[list], taken: set[str]) -> None:
+    """Marks the figure columns whose cells are in more than one currency. When no column of the sheet says which each
+    row is in (the cells do: "€1,200.00"), a "Currency" column is added that does."""
+    by = next((column for column in own if column.kind == "text" and table_lookup._CURRENCY_HEADING.fullmatch(column.label.strip())), None)
+    mixed = {}
+    for column in own:
+        if column.kind == "figure" and (by is not None or len(table_lookup._signs_in(column.samples)) > 1):
+            held = [(row, value) for row in body if (value := table_lookup._number(row.value(column.label))) is not None]
+            parts = table_lookup._by_currency(table, column.label, held)
+            if len(parts) > 1:
+                mixed[column.label] = {id(row): name for name, rows in parts for row, _value in rows}
+                column.currencies = list(dict.fromkeys(by.samples)) if by is not None else [name for name, _rows in parts]
+    if not mixed:
+        return
+    if by is None:
+        by = Column("Currency", _ident("currency", taken), "text")
+        columns.append(by)
+        for row, cells in zip(body, values):
+            name = next((names[id(row)] for names in mixed.values() if id(row) in names), None)
+            cells.append(name)
+            by.samples += [name] if name else []
+    for column in own:
+        column.by = by.name if column.currencies else ""
 
 
 def _names_a_column(table: Table, asked: list[str]) -> bool:
@@ -827,6 +871,8 @@ def _describe(column: Column, names: int = MAX_NAMES) -> str:
         note = f'"{column.label}" figure' + (f', under "{column.under}"' if column.under else "")
         if column.samples and all("%" in sample for sample in column.samples):
             note += ", a percent (6.3 means 6.3%)"
+        if column.currencies:
+            note += f", in more than one currency (see {column.by}): add it up only for each currency on its own"
         if column.running and column.newest_first:
             return (f"{note}, a running balance listed newest first: each row's is the row below's {column.running}; the first "
                     "row's is the latest balance, never add it up")

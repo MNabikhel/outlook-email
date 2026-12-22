@@ -14,6 +14,7 @@ import copy
 import csv
 import hashlib
 import io
+import itertools
 import math
 import re
 import threading
@@ -184,7 +185,11 @@ def _xlsx_streamed(data: bytes, max_rows: int, max_cols: int) -> list[dict]:
             vs = values[ws.title]
             out_rows: list[dict] = []
             last_col = 0
-            rows = zip(ws.iter_rows(min_row=1, max_col=max_cols), vs.iter_rows(min_row=1, max_col=max_cols))
+            # Report writers other than Excel often store too small a size for a sheet (<dimension ref="A1"/>), or none,
+            # and streaming stops there: it is forgotten, and the sheet's own rows say how many there are.
+            ws.reset_dimensions()
+            vs.reset_dimensions()
+            rows = zip(ws.iter_rows(min_row=1), vs.iter_rows(min_row=1))
             for r, (row, value_row) in enumerate(rows, start=1):
                 if len(out_rows) >= max_rows:
                     break
@@ -192,28 +197,27 @@ def _xlsx_streamed(data: bytes, max_rows: int, max_cols: int) -> list[dict]:
                 for cell, value_cell in zip(row, value_row):
                     if getattr(cell, "value", None) is None:
                         continue
-                    entry = _entry(cell, cell.value, value_cell.value)
+                    last_col = max(last_col, cell.column)
+                    if cell.column > max_cols:
+                        continue
+                    entry = _entry(cell, cell.value, value_cell)
                     entry["c"] = cell.column
                     entry.update(_style(cell))
                     cells.append(entry)
-                    last_col = max(last_col, cell.column)
                 # An empty row still takes its place in the grid, so row numbers read as in Excel.
                 out_rows.append({"n": r, "cells": cells})
+            more_rows = max(0, _last_row(ws) - out_rows[-1]["n"]) if len(out_rows) >= max_rows else 0
             while out_rows and not out_rows[-1]["cells"]:
                 out_rows.pop()
-            shown_last = out_rows[-1]["n"] if out_rows else 0
-            try:
-                max_row, max_col = int(ws.max_row or 0), int(ws.max_column or 0)
-            except (TypeError, ValueError):
-                max_row, max_col = shown_last, last_col
-            shown_cols = min(max(last_col, min(max_col, max_cols)), max_cols)
+            shown_cols = min(last_col, max_cols)
             sheets.append({
                 "name": ws.title,
                 "hidden": getattr(ws, "sheet_state", "visible") != "visible",
                 "cols": [{"n": c, "letter": get_column_letter(c), "w": _px(None), "hidden": False} for c in range(1, shown_cols + 1)],
                 "rows": out_rows,
-                "more_rows": max(0, max_row - shown_last),
-                "more_cols": max(0, max_col - shown_cols),
+                "more_rows": more_rows,
+                "more_cols": max(0, last_col - shown_cols),
+                "hidden_rows": 0,
                 "freeze": "",
                 "note": STREAMED_NOTE,
             })
@@ -223,9 +227,40 @@ def _xlsx_streamed(data: bytes, max_rows: int, max_cols: int) -> list[dict]:
     return sheets
 
 
-def _entry(cell, raw, value) -> dict:
+_ROW_TAG = re.compile(rb"<(?:\w+:)?row\b[^>]*>")
+_ROW_NUMBER = re.compile(rb'\br="(\d+)"')
+
+
+def _last_row(sheet) -> int:
+    """The number of the last row of a streamed sheet that holds a value, from the sheet's file: reading on to the end
+    of a long ledger cell by cell would take seconds."""
+    last = count = current = 0
+    try:
+        with sheet._get_source() as source:
+            tail = b""
+            while chunk := source.read(1 << 20):
+                text = tail + chunk
+                # Up to the last whole tag: a row's tag cut in two is read with the next piece.
+                end = text.rfind(b">") + 1
+                text, tail = text[:end], text[end:]
+                # Where the piece's last value is (<v>, or <is> for text kept in the cell), and the row it is in.
+                held, holds = max(text.rfind(b"v>"), text.rfind(b"is>")), current
+                for tag in _ROW_TAG.finditer(text):
+                    count += 1
+                    number = _ROW_NUMBER.search(tag.group(0))
+                    current = int(number.group(1)) if number else count
+                    holds = current if tag.start() < held else holds
+                last = holds if held >= 0 else last
+    except Exception:  # noqa: BLE001 - a sheet whose file can't be read again
+        return 0
+    return last
+
+
+def _entry(cell, raw, result) -> dict:
     """A cell as the grid shows it: its value as Excel shows it ("v"), its formula ("f"), and whether it's a
-    number or date ("num") or shown red ("red"). ``raw`` is what the cell holds, ``value`` its saved result."""
+    number or date ("num") or shown red ("red"). ``raw`` is what the cell holds, ``result`` the cell of its saved
+    result."""
+    value = getattr(result, "value", None)
     formula = raw if isinstance(raw, str) and raw.startswith("=") else ""
     if not formula and type(raw).__name__ == "ArrayFormula":
         formula = str(getattr(raw, "text", "") or "")
@@ -234,7 +269,8 @@ def _entry(cell, raw, value) -> dict:
     entry: dict = {"v": text[:MAX_CELL]}
     if formula:
         entry["f"] = formula[:500]
-        if shown_value is None:
+        # A formula that gave an empty text (=IF(B9="","",B9*C9)) shows an empty cell, as in Excel.
+        if shown_value is None and getattr(result, "data_type", "") != "str":
             # Saved without its result (a file written by a program, not Excel): the formula, marked as such.
             entry["v"], entry["nocalc"] = formula[:MAX_CELL], True
     if isinstance(shown_value, (int, float, Decimal, datetime, date, time, timedelta)) and not isinstance(shown_value, bool):
@@ -296,8 +332,7 @@ def _sheet(ws, vs, max_rows: int, max_cols: int) -> dict:
             cell = held.get(at) or (ws._cells.get(at) if span else None)
             if cell is None:
                 continue
-            value_cell = values.get(at)
-            entry = {"c": c, **_entry(cell, cell.value, value_cell.value if value_cell is not None else None)}
+            entry = {"c": c, **_entry(cell, cell.value, values.get(at))}
             if span:
                 # The grid leaves hidden rows and columns out, so a merge spans only the ones it shows.
                 entry["rs"] = _shown(r, span[0], hidden_rows, max_rows)
@@ -318,8 +353,10 @@ def _sheet(ws, vs, max_rows: int, max_cols: int) -> dict:
         "hidden": ws.sheet_state != "visible",
         "cols": widths,
         "rows": out_rows,
-        "more_rows": sum(1 for r in data_rows if r > shown_last),
+        "more_rows": sum(1 for r in data_rows if r > shown_last and r not in hidden_rows),
         "more_cols": max(0, last_col - shown_cols),
+        # Rows with something in them that a filter, or a person, has hidden in Excel.
+        "hidden_rows": sum(1 for r in data_rows if r in hidden_rows),
         "freeze": freeze,
     }
 
@@ -431,7 +468,15 @@ def _xls(data: bytes, max_rows: int, max_cols: int) -> list[dict]:
                 covered.update((r, c) for r in range(rlo, min(rhi, max_rows)) for c in range(clo, min(chi, shown_cols)))
             out_rows = []
             nrows = max([sheet.nrows, *(r + 1 for r, _c in covered)])
-            for r in range(min(nrows, max_rows)):
+            # Rows hidden in Excel, all but one a merged cell runs over: the merge would lose its place.
+            in_merge = {r for r, _c in covered}
+            hidden_rows = {r for r, info in (getattr(sheet, "rowinfo_map", None) or {}).items() if getattr(info, "hidden", 0) and r not in in_merge}
+            hidden_rows = {r for r in hidden_rows if r < sheet.nrows and any(value not in ("", None) for value in sheet.row_values(r))}
+            for r in range(nrows):
+                if len(out_rows) >= max_rows:
+                    break
+                if r in hidden_rows:
+                    continue
                 cells = []
                 for c in range(shown_cols):
                     if (r, c) in covered and (r, c) not in spans or r >= sheet.nrows:
@@ -461,9 +506,12 @@ def _xls(data: bytes, max_rows: int, max_cols: int) -> list[dict]:
                         entry["rs"], entry["cs"] = (max(1, n) for n in spans[(r, c)])
                     cells.append(entry)
                 out_rows.append({"n": r + 1, "cells": cells})
+            shown_last = out_rows[-1]["n"] if out_rows else 0
             while out_rows and not out_rows[-1]["cells"] and not any((out_rows[-1]["n"] - 1, c) in covered for c in range(shown_cols)):
                 out_rows.pop()
-            sheets.append(_plain(sheet.name, out_rows, shown_cols, max(0, sheet.nrows - max_rows), max(0, sheet.ncols - shown_cols), hidden=bool(getattr(sheet, "visibility", 0))))
+            more_rows = sum(1 for r in range(shown_last, sheet.nrows) if r not in hidden_rows)
+            drawn = _plain(sheet.name, out_rows, shown_cols, more_rows, max(0, sheet.ncols - shown_cols), hidden=bool(getattr(sheet, "visibility", 0)))
+            sheets.append({**drawn, "hidden_rows": len(hidden_rows)})
     finally:
         book.release_resources()
     return sheets
@@ -487,6 +535,7 @@ def _plain(name: str, rows: list[dict], ncols: int, more_rows: int, more_cols: i
         "rows": rows,
         "more_rows": more_rows,
         "more_cols": more_cols,
+        "hidden_rows": 0,
         "freeze": "",
     }
 
@@ -970,14 +1019,18 @@ def docx_blocks(data: bytes) -> list[dict]:
     """The document's headings, paragraphs, list items and tables in order: {"t": "h1".."h4" | "p" | "li" |
     "table", ...}. Tracked changes are shown accepted (inserted and moved-to text in, deleted and moved-from text
     out); text and table cells only, no pictures. A table cell is its text, or {"v": text, "cs": n} when it spans
-    n columns; a numbered list item says its number ("num": "1.")."""
+    n columns; a numbered list item says its number ("num": "1."). The page headers come first and the page footers
+    last, each once."""
     from docx import Document
     from docx.text.paragraph import Paragraph
+
+    from controller_inbox.documents import docx_margins
 
     document = Document(io.BytesIO(data))
     numbers = _Numbering(document)
     blocks: list[dict] = []
-    for child in _block_elements(document.element.body):
+    top, bottom = docx_margins(document)
+    for child in itertools.chain(top, _block_elements(document.element.body), bottom):
         if len(blocks) >= MAX_DOC_BLOCKS:
             blocks.append({"t": "p", "text": "[The rest of the document isn't shown here; it's in the Text tab.]"})
             break

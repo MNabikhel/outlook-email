@@ -1072,7 +1072,7 @@ def _kept_invitations(store, email, settings, now: datetime) -> list[Meeting] | 
     from controller_inbox import links
     from controller_inbox.agent import is_invitation
     from controller_inbox.fraud import held_files
-    from controller_inbox.folder_mail import _kept_file, safe_filename
+    from controller_inbox.folder_mail import _kept_file, kept_folder, safe_filename
 
     found: list[Meeting] = []
     read = False
@@ -1091,7 +1091,7 @@ def _kept_invitations(store, email, settings, now: datetime) -> list[Meeting] | 
         if _whole_calendar(text):
             data: bytes | str | None = text
         else:
-            data = _kept_file(settings.inbox_extracted / email.id / safe_filename(att.filename), att.sha256) if att.sha256 else None
+            data = _kept_file(kept_folder(settings, email.id) / safe_filename(att.filename), att.sha256) if att.sha256 else None
         if data is None:
             continue
         read = True
