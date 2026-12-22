@@ -107,6 +107,7 @@ _RECORD = (
     r"(?:invoice|bill|payment|check|cheque|charge|purchase|transaction|order|deposit|withdrawal|line|item|entrie|entry|expense|sale|receipt|"
     r"credit|refund|po)"
 )
+_RECORD_WORD = re.compile(_RECORD)
 # "The largest invoice", "the biggest single payment": one row's figure, not what a name's rows add up to.
 _ONE_RECORD = re.compile(
     r"\b(?:largest|biggest|highest|greatest|maximum|max|smallest|lowest|minimum|min)\s+(?:single\s+|individual\s+|one\s+|open\s+|unpaid\s+)*"
@@ -1123,12 +1124,24 @@ def _bare_number(text: str) -> bool:
 
 
 def _answer(table: Table, asked: Question, *, titled: bool = False) -> Answer | None:
+    ranges = {days for label in table.labels for days in _day_buckets(label)}
+    if ranges and (asked_days := _day_buckets(asked.text)) and not asked_days & ranges and not any(
+        re.search(r"(?i)\b(?:days|age)\b", label) and not _day_buckets(label) for label in table.labels
+    ):
+        return None  # "over 90 days" of an aging that stops at 90: no column of it says, and it is no amount over 90
     columns = _columns_named(table, asked)
     conditions = _placed(table, asked, columns)
     # The question's words that named a column ("review" for "Reviewer") don't also pick out rows.
     label_words = {word for word in asked.words for label in columns for own in _label_words(label) if _matches(own, [word])}
     held = {word for condition in conditions for word in _words(condition.phrase) + date_keys(condition.phrase)}
     words = [word for word in asked.words if word not in label_words and word not in held and word not in _ASKING]
+
+    if asked.op in {"sum", "average", "count", "max", "min"}:
+        # "The total of the invoices" on a statement whose lines say what each is ("Invoice", "Payment"): those lines,
+        # though a column is headed "Invoice #" too.
+        kinds = [word for word in asked.words if word in label_words and _RECORD_WORD.fullmatch(word) and _is_a_kind(table, word)]
+        words += kinds
+        columns = {label: hits for label, hits in columns.items() if table.kinds.get(label) == "figure" or not hits & set(kinds)}
 
     # A word found in a named column of text limits that column ("Priya Raman" on PTO: PTO in her column).
     by_column: dict[str, list[str]] = {}
@@ -1153,6 +1166,9 @@ def _answer(table: Table, asked: Question, *, titled: bool = False) -> Answer | 
         named = [row for row in named if scores[id(row)][0] >= top]
     limited = bool(conditions or by_column or budget or named)
     chosen = named or (rows if limited else [])
+    if not limited and all(word in _WHOLE for word in words) and len(table.body) == 1 and any(table.kinds.get(label) == "figure" for label in columns):
+        # "What is the 1-30 days amount?" on a statement's one-row aging: the row needs no naming.
+        chosen = table.body
     figures = [label for label in columns if table.kinds.get(label) == "figure"]
     op = asked.op
     if op == "change" and not _change_asked(table, asked, named):
@@ -1258,6 +1274,12 @@ def _answer(table: Table, asked: Question, *, titled: bool = False) -> Answer | 
             return done(_column_view(table, figures, asked))
         return None
     return done(_found(table, chosen, columns, scores, figures, reading, budget, asked.text, asked_amount=asked.op == "sum" or bool(_HOW_MUCH.search(asked.text))))
+
+
+def _is_a_kind(table: Table, word: str) -> bool:
+    """Whether some lines of the table, and not all, are said to be this kind of record in a cell of their own."""
+    lines = [any(_words(value) == [word] for label, value in row.cells if table.kinds.get(label) == "text") for row in table.body]
+    return any(lines) and not all(lines)
 
 
 def _in_sight(table: Table, rows: list[Row]) -> tuple[list[Row], list[Row], str]:
@@ -1431,7 +1453,10 @@ def _columns_named(table: Table, asked: Question) -> dict[str, set[str]]:
     Budget"). "Jul-26 through Sep-26" names the columns between them too."""
     found: dict[str, set[str]] = {}
     scores: dict[str, float] = {}
+    asked_days = _day_buckets(asked.text)
     for label in table.labels:
+        if asked_days and (days := _day_buckets(label)) and not days & asked_days:
+            continue  # "over 90 days" is not the 61-90 column
         own = _label_words(label)
         hits = {word for word in own if _matches(word, asked.words)}
         if not hits or (all(_numeric(word) for word in hits) and len(hits) < len(own)):
@@ -1441,7 +1466,6 @@ def _columns_named(table: Table, asked: Question) -> dict[str, set[str]]:
         score = len(hits) / max(1, len(named) + sum(1 for word in hits if _numeric(word)))
         if score >= 0.5:
             found[label], scores[label] = hits, score
-    asked_days = _day_buckets(asked.text)
     for label in table.labels:
         # "The 90+ bucket", "over 90 days", "31-60 days past due": the aging column of those days.
         if asked_days & _day_buckets(label) and table.kinds.get(label) == "figure":
@@ -1843,7 +1867,7 @@ def _averaged(result: Decimal, samples: list[str]) -> list[str]:
 
 def _all_ranged(figures: list[str], columns: dict[str, set[str]]) -> bool:
     """The figures came from a range of columns ("Jul-26 through Sep-26"): some were named by no word."""
-    return any(not columns.get(label) for label in figures)
+    return any(label in columns and not columns[label] for label in figures)
 
 
 def _per_group(table: Table, asked: Question, figures: list[str], rows: list[Row], op: str, reading: str) -> Answer | None:

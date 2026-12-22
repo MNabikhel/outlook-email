@@ -265,6 +265,15 @@ def test_detail_folded_away_under_its_total_is_counted_and_said():
     assert "425" in said and "with 2 rows hidden in the sheet" in said
 
 
+def test_the_total_of_the_invoices_on_a_statement_is_of_its_invoice_lines():
+    # Its lines say what each is; the column headed "Invoice #" doesn't make every one of them an invoice.
+    rows = [("Date", "Invoice #", "Description", "Amount"), ("8/12", "K-1", "Invoice", 640), ("8/20", "4471", "Payment", -1204.55),
+            ("9/1", "K-2", "Invoice", 2118.4), ("9/22", "C-93", "Credit memo", -100)]
+    text = _sheet(rows)
+    assert "2,758.4" in table_lookup.lookup(text, "What is the total of the invoices?")
+    assert "2 rows" in table_lookup.lookup(text, "How many invoices are there?")
+
+
 def test_a_word_the_table_does_not_have_is_said_beside_its_total():
     # The sheet has no payroll: its whole total is not "the total payroll".
     text = _sheet([("Vendor", "Current", "Over 30", "Total"), ("Acme", 100, 50, 150), ("Bolt", 200, 0, 200), ("Cara", 10, 5, 15)])
