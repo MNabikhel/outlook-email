@@ -104,7 +104,7 @@
     {% for row in payload.focus[:first_rows] %}
     {{ focus_item(row) }}
     {% else %}
-    <li class="focus-empty">{% if day.finished %}<span data-icon="check">{{ day.lead }}</span>{% elif payload.more.tasks or payload.more.emails %}Nothing new needs you.{% else %}Nothing needs you right now.{% endif %}</li>
+    <li class="focus-empty">{% if day.finished %}Nothing left on the list.{% elif payload.more.tasks or payload.more.emails %}Nothing new needs you.{% else %}Nothing needs you right now.{% endif %}</li>
     {% endfor %}
   </ol>
   {% if payload.focus | length > first_rows %}
