@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable
-from datetime import date
+from datetime import date, timedelta
 
 from controller_inbox import mail_words
 from controller_inbox.mail_words import sentences, unwrap
@@ -58,6 +58,32 @@ _BEFORE_THAT = re.compile(r"\b(?:before|by)\s+(?:then|that(?:\s+(?:date|day|time
 _BEFORE_IT_HAPPENS = re.compile(r"\bbefore\s+(?:they|he|she|it|we|you|the\s+\w+|that)\s+(start|arriv|com|open|clos|begin|leav|ship|expir)\w*\b", re.IGNORECASE)
 
 
+# "I need it by Thursday so I can file on Friday": the day is that of what was asked for before.
+_NEEDS_IT = re.compile(r"\W*(?:(?:and|but|so)\s+)?(?:i|we)(?:'ll|\s+will|'d)?\s+(?:(?:really|just|only|do)\s+)?(?:need|like)\s+(?:it|this|these|those|them|that|both|everything|all\s+of\s+(?:it|them|this))\b", re.IGNORECASE)
+# "Send me your piece the day before": the day before the one the email is about.
+_DAY_BEFORE = re.compile(r"\bthe\s+(?:day|afternoon|evening|night)\s+before\b(?=\W*$|[,;]|\s+(?:so|and|if|please|to|at|by|the\s+(?:meeting|call|visit|closing|count|kickoff|session|review)))", re.IGNORECASE)
+
+
+# "Renew at least 14 days before it expires", "we need them two days before that".
+_FEW = {"a": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "seven": 7, "ten": 10, "fifteen": 15, "thirty": 30, "sixty": 60, "ninety": 90}
+_DAYS_BEFORE = re.compile(
+    r"\b(?P<count>\d{1,2}|" + "|".join(_FEW) + r")\s+(?:\(\d{1,2}\)\s+)?(?P<kind>calendar\s+|business\s+|working\s+)?(?P<unit>day|week)s?\s+(?:before|prior\s+to|ahead\s+of)\s+"
+    r"(?:that|then|it\b|this|(?:the|your|its)\s+(?:\w+\s+)?(?:date|expiration|renewal|meeting|visit|closing|deadline|end|start))\b", re.IGNORECASE)
+_MUST = re.compile(r"^\W*(?:renew|file|send|submit|return|cancel|pay|call|apply|respond|complete|register|give|let|post|upload)\b", re.IGNORECASE)
+
+
+def _so_long_before(day: date, said: re.Match) -> date:
+    if "count" not in said.groupdict():
+        return day - timedelta(days=1)
+    count = int(said.group("count")) if said.group("count").isdigit() else _FEW[said.group("count").lower()]
+    if (said.group("kind") or "").strip().lower() in ("business", "working"):
+        while count:
+            day -= timedelta(days=1)
+            count -= day.weekday() < 5
+        return day
+    return day - timedelta(days=count * (7 if said.group("unit").lower() == "week" else 1))
+
+
 def last_of_two_days(sentence: str, *, as_of: date) -> str | None:
     """ "Today or tomorrow": tomorrow."""
     match = _EITHER_DAY.search(_straight(sentence))
@@ -68,10 +94,11 @@ def last_of_two_days(sentence: str, *, as_of: date) -> str | None:
 _FROM_TO = re.compile(r"(?:\b(?:jan|feb|mar|apr|may|june?|july?|aug|sept?|oct|nov|dec)[a-z]*\.?\s+\d{1,2}|\b(?:mon|tues|wednes|thurs|fri|satur|sun)day)\s*(?:-|to|through|thru)\s*(?:the\s+)?(?:\d|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|mon|tue|wed|thu|fri|sat|sun)[a-z]*\b)", re.IGNORECASE)
 
 
-def day_for_it(own: str, *, as_of: date, asked: Iterable[str] = ()) -> str | None:
+def day_for_it(own: str, *, as_of: date, asked: Iterable[str] = (), written: date | None = None) -> str | None:
     """The day what an email asks for is needed, when the asking sentence doesn't say it and another one does. None when
-    they give more than one. ``asked``: the sentences that ask for something, whose own days are their own."""
-    from controller_inbox.extract import asked_by
+    they give more than one. ``asked``: the sentences that ask for something, whose own days are their own. ``written``: the letter's
+    own date, where its days count from that."""
+    from controller_inbox.extract import asked_by, within_days
 
     parts = [_straight(part) for part in sentences(own)][:60]
     own_day = {" ".join(_straight(part).split()) for part in asked}
@@ -79,10 +106,16 @@ def day_for_it(own: str, *, as_of: date, asked: Iterable[str] = ()) -> str | Non
     for n, part in enumerate(parts):
         if len(part) > 400 or _FROM_TO.search(part):
             continue
-        if day := last_of_two_days(part, as_of=as_of):
+        if day := last_of_two_days(part, as_of=as_of) or within_days(part, as_of=as_of, written=written):
             found.append(day)
             continue
         happens = _BEFORE_IT_HAPPENS.search(part)
+        sooner = _DAY_BEFORE.search(part) or _DAYS_BEFORE.search(part)
+        if sooner and (_WANTED.search(part) or _MUST.search(part)):
+            earlier = next((match for before in (part[: sooner.start()], *reversed(parts[:n])) if (match := _DAY.search(before))), None)
+            if earlier and (day := _day(earlier.group(0), as_of)) and (day := _so_long_before(date.fromisoformat(day), sooner)) >= as_of:
+                found.append(day.isoformat())
+                continue
         then = _BEFORE_THAT.search(part) or happens
         if then:
             said = re.compile(rf"\b{happens.group(1)}\w*\b", re.IGNORECASE) if happens else None
@@ -90,7 +123,7 @@ def day_for_it(own: str, *, as_of: date, asked: Iterable[str] = ()) -> str | Non
             if earlier and (day := _day(earlier.group(0), as_of)):
                 found.append(day)
                 continue
-        if " ".join(part.split()) in own_day:
+        if " ".join(part.split()) in own_day and not _NEEDS_IT.match(part):
             continue
         if _WANTED.search(part) and _OF_IT.search(part) and (day := asked_by(part, as_of=as_of)):
             found.append(day)

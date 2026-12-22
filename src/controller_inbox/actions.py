@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 from controller_inbox import for_whom, mail_asks, mail_words, payapp, plain_bills, who_owes
 from controller_inbox.classify import POSITIVE_PAY_RE, own_words
 from controller_inbox.clock import aware_utc, day_words, parse_stamp
-from controller_inbox.extract import asked_by
+from controller_inbox.extract import asked_by, due_days_listed, within_days, written_on
 from controller_inbox.the_day import the_day
 from controller_inbox.models import (
     ASKED_FOR_BY,
@@ -211,9 +211,10 @@ def extract_actions(
     seen: set[str] = set()
 
     read_from = received_on or as_of
+    written = written_on(body, as_of=read_from)
 
     def day_asked(sentence: str) -> str | None:
-        return mail_asks.last_of_two_days(sentence, as_of=read_from) or asked_by(sentence, as_of=read_from)
+        return within_days(sentence, as_of=read_from, written=written) or mail_asks.last_of_two_days(sentence, as_of=read_from) or asked_by(sentence, as_of=read_from)
 
     def add(title: str, detail: str, due: str | None, priority: Importance, source: str, bill: str = "") -> None:
         key = title.strip().lower()
@@ -342,7 +343,7 @@ def extract_actions(
         category in {DocumentType.PAYROLL, DocumentType.NOTIFICATION, DocumentType.OTHER, DocumentType.INSURANCE, DocumentType.PURCHASE_ORDER, DocumentType.SPREADSHEET, DocumentType.IMAGE_SCAN}
         or (category == DocumentType.APPROVAL_REQUEST and "asks_you" not in flags and mail_words.duty(subject, ""))  # the subject says it all
     ):
-        day = mail_words.duty_day(waits_for, as_of=read_from) or the_day(own, as_of=read_from, subject=subject or "") or due or mail_words.duty_day(waits_for, as_of=read_from, of_a_period=True)
+        day = within_days(waits_for, as_of=read_from, written=written) or next((one for part in _sentences(own) if (one := within_days(part, as_of=read_from, written=written))), None) or mail_words.duty_day(waits_for, as_of=read_from) or the_day(own, as_of=read_from, subject=subject or "") or due or mail_words.duty_day(waits_for, as_of=read_from, of_a_period=True)
         add(mail_words.without_lead(subject) or _title_from_sentence(waits_for), waits_for, day, _due_priority(day, as_of, importance), "deadline")
     elif category == DocumentType.TAX_DOCUMENT and "vendor_form" in flags:
         if "asks_you" not in flags or _SET_UP_RE.search(own):
@@ -367,7 +368,7 @@ def extract_actions(
                 title = _named("Code and enter", "invoice", number, bill.file_name if bill and len(bills) > 1 else subject)
             if figure:
                 title += f" ({figure})"
-            said = f"Due {day_words(day)}{f' ({note})' if note else ''}." if day else "No due date on it."
+            said = f"Due {day_words(day)}{f' ({note})' if note else ''}." if day else f"{note}." if note else "No due date on it."
             what = "Pay application ready for AP" if app else f"It came with {bill.came_with}: its backup, or a bill of its own" if bill and bill.came_with else "Vendor invoice ready for AP"
             check = bill.reading_note if bill else fields.reading_note
             add(title, f"{what}. {said}{f' {check}.' if check else ''}", day or None, _due_priority(day, as_of, importance), "invoice", key)
@@ -445,7 +446,7 @@ def extract_actions(
         theirs = bool({"carries_held_mail", "quotes_held_mail"} & set(flags)) and _ANSWERS_RE.match(subject or "")
         open_kind = category in _OPEN_KINDS or ("asks_you" in flags and not any(item.source == "invoice" for item in items))
         asked = list(dict.fromkeys([*(mail_words.requests(own) if open_kind else []), *given]))
-        asked_day = mail_asks.day_for_it(own, as_of=read_from, asked=asked) if not told else None
+        asked_day = mail_asks.day_for_it(own, as_of=read_from, asked=asked, written=written) if not told else None
         if asked_day is None and not told and not theirs and not any(day_asked(part) for part in _sentences(own) if part in asked or ACTION_RE.search(part)):
             handed_on = len(own.split()) < 40 and _ANSWERS_RE.match(subject or "") and not mail_words.REPLY_SUBJECT.match(subject or "")
             asked_day = the_day(own, as_of=read_from, subject=subject or "") or (the_day(body, as_of=read_from) if handed_on else None)
@@ -536,6 +537,9 @@ def extract_actions(
             )
 
         papers_by = next((day for part in found if (said := _HAD_IT_BY.search(part)) or mail_words.sends_the_w9(part) if (day := day_asked(f"Please send {part[said.start():]}" if said else part))), None) or next(iter(sorted(days)), None) or asked_day if billing else None
+        if len(bills or ()) == 1 and not (told or waits or theirs) and any(item.source == "invoice" and (not item.due_date or item.due_date < read_from.isoformat()) for item in items):
+            # Late, or with no day of its own, and "service will be interrupted on September 30 if it remains unpaid".
+            _sooner(items, who_owes.wanted_by(own, as_of=read_from), as_of, importance, sent=read_from)
         if papers_by:
             # The day they ask for the papers by, not the day they rent the hall.
             items = [replace(item, due_date=papers_by) if item.source == "w9" else item for item in items]
@@ -551,6 +555,9 @@ def extract_actions(
         if due and due < read_from.isoformat() and category in _LOOSELY_DATED:
             due = None  # "it was due the 21st": no day to answer by
         due = due or (asked_day if category != DocumentType.MEETING else None)  # a meeting's day is when it is, not when to answer
+        if not billing and len(listed := {day for day in due_days_listed(own, as_of=read_from) if day}) > 1:
+            # A statement's list: the first of its bills to fall due.
+            items = [replace(item, due_date=min(listed)) if item.due_date is None and item.source == "invoice" else item for item in items]
         if asked_day:
             # On a bill with no number the day has to be one to pay by, not that of the work ("swapped it on Friday").
             pay_day = asked_day if invoice or category != DocumentType.AP_INVOICE or plain_bills.of_mail(subject, own) is None else plain_bills.day_to_pay(own, as_of=read_from)
@@ -668,13 +675,18 @@ def _subject_once(items: list[ActionItem], subject: list[str], own: str) -> None
         items.remove(said)
 
 
-def _sooner(items: list[ActionItem], day: str | None, as_of: date, importance: Importance) -> bool:
-    """ "Please pay by Friday" on an invoice due next month: its one task is for Friday. False when the day asked for is
-    on no task: with several invoices it doesn't say which, so the ask stays a task of its own."""
+def _sooner(items: list[ActionItem], day: str | None, as_of: date, importance: Importance, *, sent: date | None = None) -> bool:
+    """ "Please pay by Friday" on an invoice due next month: its one task is for Friday. So it is on one that was due before
+    it was ``sent``: it stays late, and Friday is what they still ask. False when the day asked for is on no task: with
+    several invoices it doesn't say which, so the ask stays a task of its own."""
     bills = [n for n, item in enumerate(items) if item.source == "invoice"]
-    if day and len(bills) == 1 and (not items[bills[0]].due_date or day < items[bills[0]].due_date):
-        detail = f"{items[bills[0]].detail.partition(ASKED_FOR_BY)[0]}{ASKED_FOR_BY}{day_words(day)}."
-        items[bills[0]] = replace(items[bills[0]], due_date=day, detail=detail, priority=_due_priority(day, as_of, importance))
+    if day and len(bills) == 1:
+        bill = items[bills[0]]
+        late = bool(sent and bill.due_date and bill.due_date < sent.isoformat() <= day)
+        if not bill.due_date or day < bill.due_date or late:
+            detail = f"{bill.detail.partition(ASKED_FOR_BY)[0]}{ASKED_FOR_BY}{day_words(day)}."
+            priority = _due_priority(day, as_of, importance)
+            items[bills[0]] = replace(bill, due_date=day, detail=detail, priority=max(priority, bill.priority, key=_RANK.index) if late else priority)
     return not day or len(bills) == 1 or all(items[n].due_date and items[n].due_date <= day for n in bills)
 
 

@@ -28,7 +28,8 @@ _LIMIT_BEFORE = re.compile(
 )
 _LIMIT_AFTER = re.compile(r"^[^.?!;\n]{0,25}\b(?:deadline|cut[\s-]?off|at\s+the\s+latest|latest|or\s+(?:sooner|earlier|before))\b", re.IGNORECASE)
 _HARD = re.compile(
-    r"\b(?:by|before|no\s+later\s+than|not\s+later\s+than|deadline|cut[\s-]?off|due|until|till|expir\w*|lapses?|locks?|latest)\W+(?:(?!to\b)\w+\W+){0,4}$", re.IGNORECASE
+    r"\b(?:by|before|no\s+later\s+than|not\s+later\s+than|deadline|cut[\s-]?off|due|until|till|expir\w*|lapses?|locks?|latest)\W+(?:(?!to\b)\w+\W+){0,4}$|"
+    r"\bbefore\s+(?:the|our|your|my)\s+(?:\w+\s+){1,4}on\s+$|(?:\b(?:not|never)|n't)\b[^.?!;\n]{0,40}\b(?:past|beyond|later\s+than)\s+(?:the\s+)?$", re.IGNORECASE
 )
 # What the day belongs to instead: a payment's own date, a period, something that was, a time off, something to come by itself.
 _ELSEWHERE = re.compile(
@@ -47,7 +48,7 @@ _CHOICE = re.compile(r"\b(?:or|either|instead|rather|works?|move|resched\w*|free
 _WAS = re.compile(r"\b(?:was|were|had\s+been)\s+due\W+(?:\w+\W+){0,3}$", re.IGNORECASE)
 # "The October 2 payment run", "the thurs slot": the day says which run it is.
 _NAMES_A_THING = re.compile(r"\b(?:the|our|your|my|their|this|a|an|that)\s+$", re.IGNORECASE)
-_THING = re.compile(r"^\s+(?!(?:at|by|or|and|so|if|to|for|because|when|please|before|after|since|noon|morning|afternoon|evening|the|end|is|because|as|but|we|i|you|he|she|they)\b)[a-z]{3,}", re.IGNORECASE)
+_THING = re.compile(r"^\s+(?!(?:at|by|or|and|so|if|to|for|because|when|please|before|after|since|noon|morning|afternoon|evening|the|end|is|because|as|but|we|i|you|he|she|they|would|will|works|with|without|unless)\b)[a-z]{3,}", re.IGNORECASE)
 # "My check Friday they took out too much", "Monday it was short": what happened that day comes right behind it.
 _THEN_IT_WAS = re.compile(
     r"^\s*,?\s*(?:(?:i|we|he|she|they|it|you|there|someone|the\s+\w+)\s+)?(?:took|was|were|had|came|got|did|didn't|did\s+not|went|showed|said|paid|left|sent|called|charged|changed|missed|forgot|ran|made|put|gave|told|dropped|billed|deducted)\b",
@@ -55,7 +56,7 @@ _THEN_IT_WAS = re.compile(
 )
 # "Came in the mail on Friday", "got this Saturday": a day of the week that has been.
 _HAS_BEEN = re.compile(
-    r"\b(?:last|came|got|went|was|were|sent|called|spoke|talked|met|finished|did|had|told|asked|said|dropped|saw|received|paid|did|left|since|been|submitted|approved|emailed|signed|posted|got)\b[^.?!;\n]{0,60}$", re.IGNORECASE
+    r"\b(?:last|came|got|went|was|were|sent|called|spoke|talked|met|finished|did|had|told|asked|said|dropped|saw|received|paid|did|left|since|been|submitted|approved|emailed|signed|posted|lost|bought|spent|forgot|missed|charged|took|ordered|broke)\b[^.?!;\n]{0,60}$", re.IGNORECASE
 )
 
 

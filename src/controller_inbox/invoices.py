@@ -24,7 +24,7 @@ from functools import lru_cache
 
 from controller_inbox import memo, plain_bills, who_owes
 from controller_inbox.clock import day_words
-from controller_inbox.extract import _ANY_DATE, _MONTH, _one_row_tables, extract_fields, parse_due_date, reads_day_first
+from controller_inbox.extract import _ANY_DATE, _MONTH, _one_row_tables, due_days_listed, extract_fields, parse_due_date, reads_day_first
 from controller_inbox.models import AttachmentRecord, DocumentType, EmailRecord, ExtractedFields
 from controller_inbox.store import invoice_key
 
@@ -202,6 +202,9 @@ def terms_due(text: str, received: date, number: str = "") -> tuple[date | None,
         start, since = worked, f"from {worked:%b} {worked.day}, when the work was done"
     days: dict[int, bool] = {}  # the terms it prints, and whether they count from the end of the month
     for match in _NET.finditer(text):
+        if _FROM_THE_WORK.match(text, match.end()) and (begun := _work_day(text, received)):
+            net = int(match.group(1) or match.group(2) or match.group(3))
+            return begun + timedelta(days=net), f"Net {net} from {begun:%b} {begun.day}, when the work was done"  # "Net 10 from completion"
         days.setdefault(int(match.group(1) or match.group(2) or match.group(3)), _MONTH_END.match(text, match.end()) is not None)
     for match in [] if days else _WITHIN.finditer(text):
         before = text[max(0, match.start() - 160) : match.start()]
@@ -212,7 +215,7 @@ def terms_due(text: str, received: date, number: str = "") -> tuple[date | None,
             if begun is None:
                 if dated is None:
                     continue  # "15 days from delivery": from a day it doesn't say
-            elif _PAYING.search(f"{clause}{match.group(0)}") and not _OTHER_DAYS.search(clause):
+            elif _PAYING.search(f"{clause}{match.group(0)}") and not _OTHER_DAYS.search(clause.rpartition("|")[2]):
                 return begun + timedelta(days=int(match.group(1))), f"{match.group(1)} days from {begun:%b} {begun.day}"
         clause = re.split(r"\band\s+(?=(?:our|the|your|my|its?|is)\b)", clause)[-1]  # "it was sent on August 10 and our terms are 30 days"
         said = f"{clause}{match.group(0)}"
@@ -254,7 +257,7 @@ def _gone_day(raw: str, received: date, day_first: bool = False) -> date | None:
 
 def _work_day(text: str, received: date) -> date | None:
     """The one day a bill says its goods or its work were delivered, for terms that count from it."""
-    days = {_gone_day(match.group("day"), received, reads_day_first(text)) for match in _WORK_DONE.finditer(text)}
+    days = {_gone_day(match.group("day"), received, reads_day_first(text)) for said in (_WORK_DONE, _FINISHED_THEN) for match in said.finditer(text)} - {None}
     return days.pop() if len(days) == 1 else None
 
 
@@ -324,7 +327,7 @@ def invoice_date(text: str, received: date, number: str = "") -> date | None:
     beside = re.compile(rf"(?<![\w-]){re.escape(number)}\s*(?:/|,?\s*(?:date[d:]?|of)(?![a-z]))\s*({_ANY_DATE})", re.I) if number else None
     first = re.compile(rf"^[ \t|]*({_ANY_DATE})[ \t|]+(?:(?:invoice|inv|bill)\b\.?[ \t|]*#?[ \t]*)?{re.escape(number)}(?![\w-])", re.I | re.M) if number else None
     # "Invoice TF-0912      12 Sept 2026": nothing else on the line, and no heading over it that calls it the due date.
-    ends = re.compile(rf"^[^\n]{{0,40}}(?<![\w-]){re.escape(number)}[ \t]*[,|\u2013-]?[ \t]*({_ANY_DATE})[ \t]*(?:(?:[ ]{{2}}|[|\t])[ |\t]*(?:terms:?[ \t]*)?net[ \t]*\d+(?:[ \t]+days)?[ \t]*)?$", re.I | re.M) if number else None
+    ends = re.compile(rf"^[^\n]{{0,40}}(?<![\w-]){re.escape(number)}[ \t]*[,|\u2013-]?[ \t]*({_ANY_DATE})(?:[ |\t]+(?:terms:?[ \t]*)?net[ \t]*\d+(?:[ \t]+days)?)?[ \t]*$", re.I | re.M) if number else None
 
     def at_the_end() -> Iterable[str]:
         # "Ridgeline Build                         9/21/26": beside who it is billed to, with nothing to say it is another day.
@@ -443,6 +446,10 @@ def _dated(invoice: Invoice, printed: list[str | None], texts: list[str], receiv
         day, note = terms_due(text, received, invoice.number)
         if day is not None:
             return replace(invoice, due=day.isoformat(), due_note=note)
+    listed = {day for text in texts[-1:] for day in due_days_listed(text, as_of=received) if day}
+    if len(listed) > 1:
+        # A statement: its sum isn't due on any one day, and the first of its days is still said.
+        return replace(invoice, due_note=f"It lists several bills, the first due {day_words(min(listed))}")
     return invoice
 
 

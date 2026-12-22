@@ -904,6 +904,10 @@ _HELD_ALREADY = re.compile(r"\b(?:i|we)(?:'ve|\s+have|\s+already)?\b[^.?!\n]{0,8
 _SHORT_NUMBER = re.compile(r"[A-Z]{2,8}-\d{3}")
 
 
+# "Anything not approved gets paid on the following check": how it goes with whatever is late, and no bill to hold.
+_WHAT_HAPPENS = re.compile(r"^\W*(?:any(?:thing|one|\s+\w+)|whatever|whoever|those|all\s+\w+)\s+(?:that\s+(?:is|are)\s+|who\s+(?:is|are)\s+)?(?:not|un)\s?\w+\s+(?:gets?|will|is|are|goes|go|rolls?|won't)\b", _I)
+
+
 def holds_asked(subject: str, body: str, numbers: list[str] = ()) -> list[tuple[str, str]]:
     """What an email asks to hold: each invoice's number ("" when it gives none) and the sentence. ``numbers`` are the
     invoice numbers read in it."""
@@ -911,6 +915,8 @@ def holds_asked(subject: str, body: str, numbers: list[str] = ()) -> list[tuple[
     paying = bool(_ABOUT_PAYING.search(f"{subject}\n{typed(body or '')[:MOST_TEXT]}"))
     for said in read(subject, body or ""):
         if said.kind != "hold" or _not_a_bills(said):
+            continue
+        if _WHAT_HAPPENS.search(said.words):
             continue
         if _HELD_ALREADY.search(said.words) and not re.search(r"\byou\b[^.?!\n]{0,30}\b(?:put|hold|keep)\b|\bplease\b", said.words, _I):
             continue

@@ -5,7 +5,7 @@ what they were billed, or when a statement ends at 0.00."""
 from __future__ import annotations
 
 import re
-from datetime import date
+from datetime import date, timedelta
 
 from controller_inbox.mail_words import _A_DAY, _DAY_SAID, _straight, asks_approval, leans_on_you, open_question, requests, sentences, states_a_bill, unwrap
 
@@ -251,6 +251,48 @@ def last_day_to_pay(own: str, *, as_of: date) -> str:
 
     days = {day for part in _parts("", own) if (match := _PAY_BY.search(part)) and (day := duty_day(f"by {match.group('day')}", as_of=as_of))}
     return days.pop() if len(days) == 1 else ""
+
+
+# The day a late or undated bill is wanted by: "if we do not receive $27,866.92 by October 6, we will record a lien", "service
+# will be disconnected on 09/24 unless it is paid", "send your payment within the next 8 days".
+_THE_MONEY = re.compile(
+    r"\b(?:pay(?:ing|ment|ments|able)?|paid|unpaid|remit\w*|settl\w+|money|funds|check|cheque|balance|past[\s-]due|overdue|due\s+amount)\b|(?<!\w)[$€£]\s?\d|"
+    r"\bget\s+(?:it|this|that|them)\s+(?:out|in\s+the\s+mail)\b|\b(?:bring|brought)\s+(?:the|your|this)\s+(?:\w+\s+)?(?:lease|loan|account|note)\s+current\b|\b(?:the\s+total|the\s+invoice|it)\s+(?:is|has)\s+not\s+(?:been\s+)?received\b",
+    re.IGNORECASE,
+)
+_ELSE = re.compile(
+    r"\b(?:interrupt\w*|disconnect\w*|shut[\s-]?off|suspen\w+|terminat\w+|cancel\w*|stop\w*|lien|collections?|refer(?:red)?|on\s+hold|penalty|late\s+(?:fee|charge))\b", re.IGNORECASE)
+_UNLESS_PAID = re.compile(r"\b(?:unless|if)\b" + _REST + r"{0,80}?\b(?:paid|unpaid|payment|received|outstanding|open|settled|don't\s+have\s+(?:it|the))\b", re.IGNORECASE)
+_SOME_DAYS = re.compile(r"\bwithin\s+(?:the\s+next\s+)?(?:(?P<word>[a-z]+)\s*\(?\s*)?(?P<days>\d{1,2})?\)?\s*(?:calendar\s+)?days?\b(?!\s+(?:past|late|after)\b)", re.IGNORECASE)
+_SMALL_NUMBERS = {"three": 3, "five": 5, "seven": 7, "eight": 8, "ten": 10, "fourteen": 14, "fifteen": 15, "twenty": 20, "thirty": 30}
+# A discount's last day, how long there is to object, when a payment shows, what the sender does by then, another month's bill.
+_NOT_TO_PAY_BY = re.compile(
+    r"\bdiscount|\bto\s+save\b|\bdisput\w*|\bin\s+error\b|\b(?:next|last|previous|prior|future)\s+(?:invoice|bill|statement|payment)s?\b|\bif\s+you(?:'ve|\s+have)\b|\b(?:invoices|accounts|balances|payments)\s+(?:not|that|over|more|received|made)\b|"
+    r"\b(?:we|i)(?:'ll|\s+will|\s+can)\s+(?:send|ship|deliver|be|have|pay|credit|start)\b|\bterms\b|\bnet\s+\d|\bof\s+(?:the\s+)?(?:invoice|delivery|receipt)\b",
+    re.IGNORECASE,
+)
+
+
+def wanted_by(own: str, *, as_of: date) -> str | None:
+    """The one day still to come that a bill's email wants its money by, said beside what it is for or what happens else;
+    None when it names none, or several."""
+    from controller_inbox import mail_asks
+    from controller_inbox.the_day import days_said
+
+    found: set[str] = set()
+    for part in _parts("", own):
+        if not (_THE_MONEY.search(part) or _UNLESS_PAID.search(part)) or _NOT_TO_PAY_BY.search(part):
+            continue
+        said = {one.day for one in days_said(part, as_of=as_of) if one.weight == 3}
+        if not said and _ELSE.search(part) and _UNLESS_PAID.search(part):
+            said = {_day_in(part, as_of)} if len(_A_DAY.findall(part)) == 1 else {one.day for one in days_said(part, as_of=as_of)}
+        if not said and (some := _SOME_DAYS.search(part)):
+            days = int(some.group("days") or _SMALL_NUMBERS.get((some.group("word") or "").lower(), 0))
+            said = {(as_of + timedelta(days=days)).isoformat()} if days else set()
+        if not said and re.search(r"\bpaid\s+before\s+(?:then|that)\b", part, re.IGNORECASE):
+            said = {mail_asks.day_for_it(part, as_of=as_of) or ""}
+        found |= {day for day in said if day >= as_of.isoformat()}
+    return found.pop() if len(found) == 1 else None
 
 
 _FALLS_DUE = re.compile(
