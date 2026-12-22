@@ -15,7 +15,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
-from controller_inbox import backups, calendar_events, cost_codes, link_judge, links, long_scans, model_choice, on_hold, statements, trouble
+from controller_inbox import backups, calendar_events, cost_codes, link_judge, links, long_scans, model_choice, month_end, on_hold, statements, trouble
 from controller_inbox.clock import parse_stamp
 from controller_inbox.config import Settings
 from controller_inbox.digest import build_digest, write_digest_files
@@ -302,6 +302,7 @@ def outlook_run(
         as_of = board_day(store, settings, now)
         statements.refresh(store, settings)
         on_hold.refresh(store, settings)
+        month_end.ready(store, settings, as_of)
         payload = build_digest(
             store,
             as_of=as_of,
@@ -515,6 +516,7 @@ def _run_overnight(
     as_of = board_day(store, settings, now)
     statements.refresh(store, settings)
     on_hold.refresh(store, settings)
+    month_end.ready(store, settings, as_of)
     payload = build_digest(
         store,
         as_of=as_of,

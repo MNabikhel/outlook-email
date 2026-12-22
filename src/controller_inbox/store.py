@@ -137,6 +137,20 @@ CREATE TABLE IF NOT EXISTS pay_marks (
 
 CREATE INDEX IF NOT EXISTS idx_pay_marks_email ON pay_marks(email_id);
 
+-- What you ticked and noted on the Month-end page (month_end.py), each for its own month. ``kind``: 'missing' or
+-- 'statement' (a vendor's that isn't here, by its last bill before), 'late' (came later, for the month) or 'open'; ``bill``
+-- is as in ``bill_marks``. ``said`` keeps the row as it was then (JSON), for when it goes off the page.
+CREATE TABLE IF NOT EXISTS month_marks (
+    month TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    email_id TEXT NOT NULL,
+    bill TEXT NOT NULL DEFAULT '',
+    ticked_at TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
+    said TEXT NOT NULL DEFAULT '{}',
+    PRIMARY KEY (month, kind, email_id, bill)
+);
+
 CREATE TABLE IF NOT EXISTS digests (
     period_date TEXT PRIMARY KEY,
     generated_at TEXT,
@@ -527,6 +541,7 @@ EMAIL_ROWS = (
     ("cost_codings", "email_id"),
     ("bill_marks", "email_id"),
     ("pay_marks", "email_id"),
+    ("month_marks", "email_id"),
     ("copy_answers", "email_id"),
     ("copy_answers", "other_id"),
     ("outlook_items", "email_id"),
@@ -536,8 +551,9 @@ EMAIL_ROWS = (
 )
 # Kept when an email is deleted in Outlook: what the user taught (corrections, and what they showed or put right on its
 # files' pages: page_fixes), the fraud log, and the meetings its invitation named (Outlook deletes a meeting request
-# once it is answered; the meeting is still on). A cost code they confirmed for it is kept too (``delete_emails``).
-HISTORY_TABLES = frozenset({"corrections", "page_fixes", "fraud_log", "meetings", "requests_gone"})
+# once it is answered; the meeting is still on), and the ticks and notes of a month's end (month_marks). A cost code they
+# confirmed for it is kept too (``delete_emails``).
+HISTORY_TABLES = frozenset({"corrections", "page_fixes", "fraud_log", "meetings", "requests_gone", "month_marks"})
 _CLOSED_COPY = "COALESCE(done_at, '') != '' AND id IN (SELECT email_id FROM copy_answers WHERE answer = 'same')"
 # The calendar's meetings for a window (meetings_between): those starting from ``LONGEST_MEETING`` before it, read by
 # their start; and the few begun before that which end in the window, read by their end.
@@ -620,6 +636,10 @@ class _Kept:
 
 # Of the work that runs now, in whichever thread it goes on.
 _KEPT: ContextVar[_Kept | None] = ContextVar("kept_open", default=None)
+
+
+# The kinds of file a bill is sent as.
+_MAY_BE_A_BILL = ("pdf", "tif", "tiff", "doc", "docx", "xls", "xlsx", "xlsm", "ods", "csv", "jpg", "jpeg", "png", "heic", "gif", "bmp", "webp", "zip", "rar", "7z")
 
 
 class Store:
@@ -722,6 +742,7 @@ class Store:
             conn.execute("DELETE FROM meetings")  # Outlook's calendar comes back on its next sync
             conn.execute("DELETE FROM held_gone")
             conn.execute("DELETE FROM requests_gone")
+            conn.execute("DELETE FROM month_marks")
             keep = ", ".join("?" for _ in SETTING_KEYS)
             conn.execute(f"DELETE FROM sync_state WHERE key NOT IN ({keep})", sorted(SETTING_KEYS))
         return removed
@@ -2359,6 +2380,52 @@ class Store:
             ).fetchall()
         return [row[0] for row in rows]
 
+    # The month's end (month_end.py) -----------------------------------------------------------------------------
+
+    def invoice_ids_between(self, first: str, last: str) -> list[str]:
+        """Emails to enter in AP (``_BRINGS_INVOICE``) that came from the day ``first`` to ``last``, marked done or not."""
+        with self.connect() as conn:
+            return [row[0] for row in conn.execute(f"SELECT id FROM emails WHERE received_at >= ? AND received_at < ? AND {_BRINGS_INVOICE} ORDER BY received_at, id", (first, last))]
+
+    def mail_between(self, first: str, last: str) -> list[sqlite3.Row]:
+        """The mail that came from the day ``first`` to ``last`` and isn't held: who sent it, the start of its text, whether it
+        is a statement, which of its files couldn't be read, and which was read but not as anything known."""
+        sent = " OR ".join(f"lower(a.filename) LIKE '%.{kind}'" for kind in _MAY_BE_A_BILL)
+        notes = ("extraction error:", "CloseDesk can''t read", "CloseDesk didn''t open", "This file is password", "This PDF is password", "This PDF looks scanned", "This PDF unpacks")
+        noted = " OR ".join(f"ltrim(a.extracted_text) LIKE '[{note}%'" for note in notes)
+        empty = f"(trim(COALESCE(a.extracted_text, '')) = '' OR {noted})"
+        with self.connect() as conn:
+            return conn.execute(
+                f"""SELECT id, subject, sender_name, sender_email, reply_to, received_at, threading, substr(body_text, 1, 4000) AS body,
+                    category = 'vendor_statement' OR EXISTS (SELECT 1 FROM attachments a WHERE a.email_id = emails.id AND a.document_type = 'vendor_statement') AS statement,
+                    (SELECT a.filename FROM attachments a WHERE a.email_id = emails.id AND {empty} AND ({sent}) LIMIT 1) AS unread,
+                    (SELECT a.filename FROM attachments a WHERE a.email_id = emails.id AND NOT {empty} AND a.document_type IN ('other', 'image_scan', 'spreadsheet', 'mixed') AND ({sent}) LIMIT 1) AS unknown
+                    FROM emails WHERE received_at >= ? AND received_at < ? AND NOT {_HELD_SQL} ORDER BY received_at, id""", (first, last)).fetchall()
+
+    def asked_between(self, first: str, last: str) -> list[ActionItem]:
+        """The tasks not done that say what an email asks of you (its own words, a reply, an approval), of the mail that came
+        from the day ``first`` to ``last``."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                """SELECT a.* FROM action_items a JOIN emails e ON e.id = a.email_id
+                   WHERE e.received_at >= ? AND e.received_at < ? AND a.status != 'done' AND a.source IN ('body', 'reply', 'approval') ORDER BY a.id""", (first, last))
+            return [_action_from_row(row) for row in rows]
+
+    def month_marks(self, month: str) -> list[dict[str, Any]]:
+        """What was ticked or noted for one month ("2026-11")."""
+        with self.connect() as conn:
+            rows = conn.execute("SELECT * FROM month_marks WHERE month = ? ORDER BY ticked_at, email_id, bill", (month,)).fetchall()
+        return [{**dict(row), "said": _loads(row["said"], {}) or {}} for row in rows]
+
+    def set_month_mark(self, month: str, kind: str, email_id: str, bill: str, *, ticked_at: str, note: str, said: dict[str, Any]) -> None:
+        """Keep a tick and a note; with neither, there is nothing to keep."""
+        with self.connect() as conn:
+            if ticked_at or note:
+                conn.execute("INSERT OR REPLACE INTO month_marks (month, kind, email_id, bill, ticked_at, note, said) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                             (month, kind, email_id, bill, ticked_at, note, _dumps(said)))
+            else:
+                conn.execute("DELETE FROM month_marks WHERE month = ? AND kind = ? AND email_id = ? AND bill = ?", (month, kind, email_id, bill))
+
     def done_bill_senders(self) -> list[tuple[str, str]]:
         """The emails to enter in AP that are marked done, and who each came from, newest first."""
         with self.connect() as conn:
@@ -2686,6 +2753,7 @@ class Store:
             if not removed:
                 return 0
             _delete_email_rows(conn, sample)
+            conn.execute("DELETE FROM month_marks WHERE email_id IN (SELECT id FROM emails WHERE source = 'demo')")
             conn.execute("DELETE FROM emails WHERE source = 'demo'")
             conn.execute("DELETE FROM meetings WHERE source = 'demo'")
             if not conn.execute("SELECT COUNT(*) AS n FROM emails").fetchone()["n"]:
@@ -4755,7 +4823,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
 # worked out once too often is only slow, and one kept for too long is wrong.
 _NOT_FOR_BILLS = frozenset({
     "bills_word", "digests", "embeddings", "file_summaries", "chats", "chat_turns", "chat_files", "findings", "ai_links", "ai_link_checks", "meetings",
-    "outlook_items", "outlook_dropped", "requests_gone",
+    "outlook_items", "outlook_dropped", "requests_gone", "month_marks",
 })
 # And of what is kept in sync_state: what pages and the background write for themselves while nothing changes.
 _NOT_FOR_BILLS_KEYS = ("bills_on_hold", "today", "statements_checked", "last_overnight_at", "last_folder_ingest")

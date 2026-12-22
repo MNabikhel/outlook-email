@@ -517,7 +517,7 @@ def _vendor(email: EmailRecord, invoice: invoices.Invoice, ours: Collection[str]
         if vendor := _passed_on_by_the_customer(email, invoice, ours):
             return vendor, f"from {email.sender_name or email.sender_email}", ""
         return email.sender_name or email.sender_email, "", ""
-    if dropped and email.sender_name != DROPPED:
+    if dropped and email.sender_name not in ("", DROPPED, "Unknown sender"):
         return email.sender_name or "(unknown sender)", "", ""
     # One who only may be a colleague: the name on the invoice says whose it is, theirs too, or that it can't be told.
     own = company.own_names(email, ours)

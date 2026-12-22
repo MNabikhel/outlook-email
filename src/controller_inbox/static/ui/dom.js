@@ -112,6 +112,7 @@ const PATHS = {
   info: `${ring(12, 12, 10)}M12 16v-4M12 8h.01`,
   later: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3 2",
   calendar: "M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM16 2v4M8 2v4M3 10h18",
+  month: "M9 3h6v4H9zM15 5h3a1 1 0 0 1 1 1v15H5V6a1 1 0 0 1 1-1h3M9 14l2 2 4-4",
   file: "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6",
   table: "M3 3h18v18H3zM3 9h18M3 15h18M9 3v18",
   text: "M17 10H3M21 6H3M21 14H3M17 18H3",

@@ -80,6 +80,11 @@ NOTICES = {
     "bill-day": "Nothing was saved: pick the day the OK was given, today or before.",
     "bill-asked": "Nothing was saved: that email isn't asked about any more. The bills are as they are now.",
     "bill-changed": "This email was read again since the page was opened. Its bills are as they are now: try again.",
+    "month-ticked": "Ticked. It is your own note: nothing else changed.",
+    "month-unticked": "The tick is off.",
+    "month-noted": "Note saved.",
+    "month-changed": "Nothing was saved: its amount changed since this page was drawn. The page is as it is now.",
+    "month-gone": "Nothing was saved: that row isn't on the page any more. The page is as it is now.",
     "bills-cleared": "Marked done: the bills due more than 30 days ago. They are in their folder under Done. Any you put away until later stay.",
     "corrected-safe": "Category corrected, and marked Not fraud: it is no longer held and its files open. If you haven't called the sender yet, do before you pay. "
     "To hold it again, choose This is fraud in its fraud check.",

@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+{% block title %}Month-end · CloseDesk{% endblock %}
+{% block heading %}Month-end: {{ found.label }}{% endblock %}
+{% macro month_rows(rows) %}
+  <ul class="stack month-rows">
+    {% for row in rows %}
+    <li id="{{ row.place }}"{% if row.ticked %} class="ticked"{% endif %}>
+      <form method="post" action="/month-end/mark" class="month-tick">
+        <input type="hidden" name="month" value="{{ found.month }}"/><input type="hidden" name="item" value="{{ row.item }}"/><input type="hidden" name="amount" value="{{ row.amount }}"/>
+        <button type="submit" name="tick" value="{{ '0' if row.ticked else '1' }}" class="tiny ghost" aria-label="{{ 'Untick' if row.ticked else 'Tick' }}: {{ row.said }}">{{ 'Untick' if row.ticked else 'Tick' }}</button>
+      </form>
+      <div class="month-words">
+        <b>{% if row.ticked %}<span class="month-check" aria-hidden="true">✓</span> {% endif %}{% if row.email_id %}<a href="/inbox/{{ row.email_id }}">{{ row.vendor }}</a>{% else %}{{ row.vendor }}{% endif %}</b>{% if row.amount %} <span class="month-amount">{{ row.amount }}</span>{% endif %}
+        {% if row.facts %}<small>{{ row.facts }}</small>{% endif %}
+        {% if row.why %}<small class="month-why">{{ row.why }}</small>{% endif %}
+        {% if row.earlier %}<small>{{ row.earlier_said }}: {% for one in row.earlier %}<a href="/inbox/{{ one.email_id }}" title="Came {{ one.day }}">{{ one.label }}</a>{% if one.label != one.day %} ({{ one.day }}){% endif %}{{ ', ' if not loop.last }}{% endfor %}</small>{% endif %}
+        {% if row.held_names %}<small class="month-why">{{ row.held_names }}. <a href="/fraud">Open Fraud check</a></small>{% endif %}
+        {% if row.changed %}<small class="month-changed">{{ row.changed }}</small>{% endif %}
+        {% if row.note %}<p class="month-note">{{ row.note }}</p>{% endif %}
+        <details class="month-noting">
+          <summary aria-label="{{ 'Change the note' if row.note else 'Add a note' }}: {{ row.said }}">{{ 'Change the note' if row.note else 'Add a note' }}</summary>
+          <form method="post" action="/month-end/mark">
+            <input type="hidden" name="month" value="{{ found.month }}"/><input type="hidden" name="item" value="{{ row.item }}"/>
+            <textarea name="note" rows="2" maxlength="1000" aria-label="Note: {{ row.said }}">{{ row.note }}</textarea>
+            <button type="submit">Save note</button>
+          </form>
+        </details>
+      </div>
+    </li>
+    {% endfor %}
+  </ul>
+{% endmacro %}
+{% block body %}
+<nav class="month-nav" aria-label="Another month">
+  <a href="/month-end?month={{ found.before }}">← {{ found.before_label }}</a>
+  {% if found.after %}<a href="/month-end?month={{ found.after }}">{{ found.after_label }} →</a>{% endif %}
+</nav>
+{% if found.empty %}
+<section class="panel"><h3>No mail read yet</h3><p>This page is made from the mail CloseDesk has read. <a href="/">Get started</a></p></section>
+{% else %}
+<p class="lede">From mail up to {{ found.read_to }}. CloseDesk sees your mail, not your books. A tick is your own note: it changes nothing in Bills to pay or Outlook.{% if found.count %} {{ found.ticked }} of {{ found.count }} ticked. <a href="/month-end.csv?month={{ found.month }}" download>Download as a spreadsheet (CSV)</a>{% endif %}</p>
+{% if found.held %}<p class="lede">{{ found.held }} email{{ ' is' if found.held == 1 else 's are' }} held as possible payment fraud and left out. <a href="/fraud">Open Fraud check</a></p>{% endif %}
+{% for note in found.notes %}<p class="lede">{{ note }}</p>{% endfor %}
+{% for section in found.sections %}
+<section class="panel month-section" id="month-{{ section.key }}">
+  <h3>{{ section.title }} <small>{{ section.count }}</small></h3>
+  {% if section.about %}<p class="muted">{{ section.about }}</p>{% endif %}
+  {% if section.rows %}{{ month_rows(section.rows) }}{% elif section.empty and not section.count %}<p>{{ section.empty }}</p>{% endif %}
+  {% if section.unread %}<p class="muted">One of these bills may be in a file CloseDesk couldn't read: {% for one in section.unread %}<a href="/inbox/{{ one.email_id }}">{{ one.label }}</a> ({{ one.day }}){{ ', ' if not loop.last }}{% endfor %}.</p>{% endif %}
+  {% for fold in section.folds %}
+  <details{{ ' open' if fold.open }}>
+    <summary>{{ fold.title }} ({{ fold.rows | length }})</summary>
+    {% if fold.about %}<p class="muted">{{ fold.about }}</p>{% endif %}
+    {{ month_rows(fold.rows) }}
+  </details>
+  {% endfor %}
+</section>
+{% endfor %}
+{% endif %}
+{% endblock %}

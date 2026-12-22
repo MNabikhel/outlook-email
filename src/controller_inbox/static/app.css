@@ -1026,3 +1026,20 @@ pre.body { max-height: none; }
 .file-look .grid .num { text-align: right; }
 .file-text > summary { margin: 12px 0; cursor: pointer; font-weight: 600; }
 @media print { .file-text:not([open]) { display: none; } .file-look .grid-wrap { overflow: visible; } }
+
+/* Month-end (month_end.html): a list to work down, a tick and a note on each row. */
+.month-nav { display: flex; gap: 16px; margin-bottom: 10px; }
+.month-section { margin-top: 16px; }
+.month-section details { margin-top: 10px; }
+.month-section details > summary { cursor: pointer; font-weight: 600; }
+.month-rows li.ticked .month-words > b { color: var(--muted); font-weight: 500; }
+.month-rows li { justify-content: flex-start; }
+.month-rows .month-tick { flex: none; }
+.month-rows .month-tick button { min-width: 62px; }
+.month-rows .month-words { flex: 1; min-width: 0; }
+.month-amount { font-variant-numeric: tabular-nums; font-weight: 600; margin-left: 8px; }
+.panel li small.month-changed { font-weight: 600; color: inherit; }
+.month-note { margin: 4px 0 0; padding-left: 8px; border-left: 2px solid var(--line); white-space: pre-wrap; }
+.month-section .month-noting { margin-top: 4px; }
+.month-section .month-noting > summary { font-weight: 400; font-size: calc(12.5px * var(--size)); color: var(--muted); }
+.month-noting textarea { width: 100%; box-sizing: border-box; font: inherit; margin: 6px 0; }

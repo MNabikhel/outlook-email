@@ -42,7 +42,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from controller_inbox import (
-    agent, answers, appearance, backups, bills, chats, company, cost_codes, documents, fraud, graph_sign_in, later, learn, links, local_llm, model_choice, model_fit, model_roles, ocr,
+    agent, answers, appearance, backups, bills, chats, company, cost_codes, documents, fraud, graph_sign_in, later, learn, links, local_llm, model_choice, model_fit, model_roles, month_end, ocr,
     on_hold, outlook_sync, pay_word, payapp, open_email, payment_questions, same_bill, semantic, services, sheet_preview, shortcut, sort_again, statements, table_finder, trouble, under_way, unread_files, updates, version, vision,
 )
 from controller_inbox import calendar_events
@@ -1480,6 +1480,29 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             headers={"Content-Disposition": "attachment; filename=closedesk-bills.csv"},
         )
 
+    @app.get("/month-end", response_class=HTMLResponse)
+    def month_end_page(request: Request, month: str = Query("")):
+        today = board_date()
+        return render(request, "month_end.html", page="month-end", found=month_end.view(month_end.board(store, settings, today, month_end.month_of(month, today))))
+
+    @app.post("/month-end/mark")
+    def mark_month_end(month: str = Form(""), item: str = Form(""), tick: str = Form(""), note: str = Form(""), amount: str = Form("")):
+        """Tick ("1") or untick ("0") a row, or keep a note on it."""
+        back = f"/month-end?{urlencode({'month': month})}"
+        with service_errors(invalid=400, back=lambda why: _with_notice(back, "/month-end", why)):
+            month_end.mark(store, settings, board_date(), month, item, ticked={"1": True, "0": False}.get(tick), note=None if tick else note, amount=amount)
+        return RedirectResponse(_with_notice(back, "/month-end", {"1": "month-ticked", "0": "month-unticked"}.get(tick, "month-noted"), month_end.place(item)), status_code=303)
+
+    @app.get("/month-end.csv")
+    def month_end_csv(month: str = Query("")):
+        today = board_date()
+        found = month_end.board(store, settings, today, month_end.month_of(month, today))
+        return Response(
+            content="\ufeff" + month_end.as_csv(found),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f"attachment; filename=closedesk-month-end-{found['month']}.csv"},
+        )
+
     @app.post("/coding/check")
     def coding_check():
         cost_codes.ensure_workbook(settings)
@@ -2093,6 +2116,8 @@ def _in_workspace(request: Request) -> str:
         return "/app/all" + (f"?{urlencode({'q': asked['q']})}" if asked.get("q") else "")
     if path.removeprefix("/folder/") in FOLDER_LABELS:
         return f"/app{path}" + ("?done=1" if asked.get("done") == "1" else "")
+    if path == "/month-end":
+        return "/app/month-end" + (f"?{urlencode({'month': asked['month']})}" if asked.get("month") else "")
     if path in ("/actions", "/coding"):
         return {"/actions": "/app/tasks", "/coding": "/app/coding"}[path] + (f"?{urlencode({'status': asked['status']})}" if asked.get("status") else "")
     return f"/app{path}" if path in ("/later", "/fraud", "/bills", "/digest", "/settings") else "/app"
