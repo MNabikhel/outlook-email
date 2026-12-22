@@ -406,3 +406,13 @@ def test_enter_that_searches_all_mail_leaves_the_keyboard_on_the_results(site, p
     page.wait_for_function("() => document.activeElement?.matches('.list-pane .items')")
     page.keyboard.press("Enter")
     page.wait_for_url("**/app/mail/**")
+
+
+def test_processing_new_mail_from_the_keys_gives_them_back_to_the_button(site, page):
+    """The button is off while it runs, which dropped the focus, and it never came back."""
+    _ready(page, f"{site}/app/all")
+    button = page.locator("#process-btn")
+    button.focus()
+    page.keyboard.press("Enter")
+    page.locator(".toast", has_text="Processing new mail").wait_for()
+    page.wait_for_function("() => !document.querySelector('#process-btn').disabled && document.activeElement?.id === 'process-btn'")

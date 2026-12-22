@@ -256,7 +256,13 @@ function renderTop() {
   const job = meta.job;
   const running = job.state === "running";
   const button = $("#process-btn");
+  // A button that is off drops the keys pressed on it: they are given back when it is on again, unless gone elsewhere.
+  if (running && document.activeElement === button) S.processHadKeys = true;
   button.disabled = running;
+  if (!running && S.processHadKeys) {
+    S.processHadKeys = false;
+    if (document.activeElement === document.body) button.focus({ preventScroll: true });
+  }
   nameProcess(running ? "Processing…" : "Process new mail");
   $("#top").toggleAttribute("data-busy", running);
   // How long the step has taken, once it is a minute: a file's summary can keep the same line up for many minutes.
