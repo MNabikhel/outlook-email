@@ -175,6 +175,10 @@ def page(store: Store, settings: Settings, key: str, today: date) -> dict[str, A
     earlier, more = _earlier(store, settings, known, key, heads, {bill["id"] for bill in rows}, today)
     days = _Days(settings, today)
     heard = _heard(known, key, heads, direct, days)
+    alerts = _alerts(store, known, key, names, rows, direct, days)
+    bank = _bank(store, direct, key, days)
+    if not bank["tone"] and any(alert["tone"] == "stop" for alert in alerts):
+        bank["text"] += " Held mail isn't compared."
     return {
         "key": key,
         "name": title or where,
@@ -183,7 +187,7 @@ def page(store: Store, settings: Settings, key: str, today: date) -> dict[str, A
         "where": where if not paper else "A colleague passed them on, so who sent them isn't known.",
         "signs_as": f"Signs as “{title}”. {_contested(others, key in known.lookalikes)}" if contested and title and not paper else "",
         "heard": heard,
-        "alerts": _alerts(store, known, key, names, rows, direct, days),
+        "alerts": alerts,
         "owed": _owed(rows, board["groups"]),
         "apart": [{name: other[name] for name in ("key", "name", "where", "text")} for other in others[:MOST_APART]],
         "apart_more": max(0, len(others) - MOST_APART),
@@ -196,7 +200,7 @@ def page(store: Store, settings: Settings, key: str, today: date) -> dict[str, A
         "statement": _statement(store, settings, known, key, heads, today, days),
         "writers": _writers(direct, days)[:MOST_WRITERS],
         "writers_more": max(0, len({head.sender_email.lower() for head in direct}) - MOST_WRITERS),
-        "bank": _bank(store, direct, key, days),
+        "bank": bank,
         "answers": _answers(known, direct, key, days),
         "service": "Anyone can open an account at a billing service under any name, so this doesn't show who they are." if _service(key) else "",
         **_open_matters(store, heads, today, days),
