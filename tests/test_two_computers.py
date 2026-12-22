@@ -320,6 +320,13 @@ def test_every_way_in_is_refused_while_another_computer_has_it_open(tmp_path):
     assert not (tmp_path / "data" / sf.MARK_NAME).exists()
 
 
+@pytest.mark.parametrize("module", ["app_window", "shared_folder", "shortcut", "cli", "doctor", "web"])
+def test_each_way_in_can_be_loaded_first(module):
+    env = {**os.environ, "PYTHONPATH": str(Path(sf.__file__).resolve().parents[1])}
+    done = subprocess.run([sys.executable, "-c", f"import controller_inbox.{module}"], env=env, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+
+
 def test_the_window_says_so_and_opens_nothing(monkeypatch, tmp_path):
     from argparse import Namespace
 

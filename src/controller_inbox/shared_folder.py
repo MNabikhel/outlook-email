@@ -28,8 +28,6 @@ import time
 import uuid
 from pathlib import Path
 
-from controller_inbox import shortcut
-
 MARK_NAME = "closedesk-open.json"
 BEAT = 5.0  # seconds between writes of the mark
 WATCH = 16.0  # how long another computer's mark is watched: three writes of it
@@ -51,6 +49,8 @@ def _short(name: str) -> str:
 def computer_id() -> str:
     """A number for this computer, kept in the person's own folder (not the shared one): a Mac's name can change with
     the network it is on. "" when it can't be kept."""
+    from controller_inbox import shortcut  # here: it loads the window, which loads this
+
     path = shortcut.user_dir() / "computer-id"
     try:
         found = path.read_text(encoding="utf-8").strip()
