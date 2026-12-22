@@ -390,7 +390,8 @@ def extract_actions(
             if any(item.source == "wire" for item in items) and PAYING_RE.search(sentence) and mail_words.only_about_the_bill(sentence):
                 continue
             if any(item.source == "invoice" for item in items) and mail_words.only_about_the_bill(sentence):
-                if _sooner(items, asked_by(sentence, as_of=received_on or as_of), as_of, importance):
+                # "Please enter it today" is the vendor's wish, not when the bill falls due; "please pay it today" is a day.
+                if _sooner(items, asked_by(sentence, as_of=received_on or as_of, alone=bool(PAYING_RE.search(sentence))), as_of, importance):
                     continue  # entering the invoice is the first step of paying it
             if mail_words.only_says_review(sentence) and (quote or category == DocumentType.NOTIFICATION or any(item.source == "invoice" for item in items)):
                 continue  # the task to enter the invoice, or to decide on the quote, says as much
