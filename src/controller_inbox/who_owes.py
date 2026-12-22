@@ -31,20 +31,24 @@ _TAKEN_BACK = re.compile(
     r"\b(?:never\s*mind|scratch\s+that|false\s+alarm)\b|\b(?:disregard|ignore)\s+(?:the|my|our|that|this|yesterday's|friday's|last|previous|it)\b|\b(?:sent|went\s+out)\s+(?:in|by)\s+(?:error|mistake)\b",
     re.IGNORECASE,
 )
-_ZERO = r"(?:[A-Z]{0,3}\s?[$€£]\s?)?0+[.,]00\b"
-_ENDS_AT_ZERO = re.compile(
-    r"(?<!previous )(?<!prior )(?<!opening )(?<!beginning )(?<!starting )\b(?:(?:total|amount|balance|account|statement|net|new|current|ending)\s+)?(?:balance(?:\s+(?:due|owed|owing|outstanding|now))?|(?:amount|total)\s+(?:now\s+)?(?:due|owed|owing|outstanding|payable))\b[\s:|=.-]*(?:is\s+|of\s+)?"
-    + _ZERO,
-    re.IGNORECASE,
-)
-_SUM_LEFT = re.compile(
-    r"(?<!previous )(?<!prior )(?<!opening )(?<!beginning )\b(?:total|amount|balance|payment)\s+(?:now\s+)?(?:due|owed|owing|outstanding|payable|past\s+due)\b[\s:|=.-]*(?:is\s+|of\s+)?(?:[A-Z]{0,3}\s?[$€£]\s?)?(?!0+[.,]00\b)\d", re.IGNORECASE
-)
+_WHAT_IS_OWED = re.compile(r"\b(?:balance(?:\s+(?:due|owed|owing|outstanding|now))?|(?:amount|total|payment)\s+(?:now\s+)?(?:due|owed|owing|outstanding|payable|past\s+due))\b", re.IGNORECASE)
+_NOT_THIS_ONE = re.compile(r"\b(?:previous|prior|opening|beginning|starting|last|remaining\s+credit)\s+(?:\w+\s+)?$|^\s+(?:brought\s+)?forward\b", re.IGNORECASE)
+_FIGURE = re.compile(r"(?<![\d/.,-])\d[\d,]{0,14}\.\d\d(?!\d)")
 
 
 def ends_at_zero(text: str) -> bool:
-    """Whether a bill or a statement comes to nothing: "BALANCE DUE $0.00", with no other sum due on it."""
-    return bool(_ENDS_AT_ZERO.search(text or "")) and not _SUM_LEFT.search(text or "")
+    """Whether a bill or a statement comes to nothing: "BALANCE DUE $0.00", with no other sum due on it. The figure is the
+    last one on the line, also where the page was read as a table ("BALANCE DUE | As of 09/20/2026: 0.00")."""
+    zero = False
+    for line in (text or "")[:60_000].split("\n"):
+        said = _WHAT_IS_OWED.search(line)
+        if not said or len(line) > 1000 or _NOT_THIS_ONE.search(line[: said.start()]) or _NOT_THIS_ONE.search(line[said.end() :]):
+            continue
+        figures = _FIGURE.findall(line, said.end())
+        if figures and float(figures[-1].replace(",", "")) != 0:
+            return False
+        zero = zero or bool(figures)
+    return zero
 
 
 def _parts(subject: str, own: str) -> list[str]:
@@ -93,3 +97,16 @@ def owed_to_you(subject: str, own: str, *, colleague: bool = False) -> bool:
     if _WE_BILLED.search(text) and not _THEIR_BILL.search(text):
         return True
     return not colleague and bool(_BILLED_BY_US.search(text) and _WONT_PAY_YET.search(text)) and not _THEIR_BILL.search(text)
+
+
+_NAMED = re.compile(r"\binv(?:oice)?s?\b\.?\s*(?:no\.?\s*|number\s*|#\s*)?[a-z]{0,4}-?\d[\w-]*|^\W*[a-z]{0,4}-?\d{3,}\b[^\n]{0,60}\$", re.IGNORECASE | re.MULTILINE)
+_SUM = re.compile(r"(?:[$€£]\s?|\bUSD\s?)\d|(?<![\d/.,-])\d[\d,]*\.\d\d(?!\d)")
+_LATE = re.compile(r"\b(?:past\s+due|overdue|unpaid|days\s+(?:late|past)|(?:still|remains?)\s+(?:open|outstanding|unpaid|due))\b", re.IGNORECASE)
+
+
+def demands_a_late_bill(subject: str, own: str) -> bool:
+    """Whether a vendor writes that a bill it names, with its sum, is late: "Invoice 7719 is 24 days past due, please remit
+    $386.00". When no other email brings that invoice, this one is all there is of it."""
+    text = f"{_straight(subject)}\n{_straight(unwrap(own))}"
+    late = any(_LATE.search(part) and not re.search(r"\b(?:nothing|no|not|none|if)\b", part[:200], re.IGNORECASE) for part in sentences(text)[:60])
+    return late and bool(_NAMED.search(text) and _SUM.search(text)) and not owed_to_you(subject, own) and not settled(subject, own)

@@ -1274,6 +1274,15 @@ _LEANS = re.compile(
     r"\b(?:deadline|due\s+back|asap|urgent)\b",
     re.IGNORECASE,
 )
+# Something is wrong, or can't go on: told to the reader, it is the reader's, unless the email says that it is over.
+_TROUBLE = re.compile(
+    r"\b(?:wrong(?!\s+(?:thread|person|button|window))|incorrect|missing|blank|unsigned|unpaid|overdue|rejected|declined|bounced|returned|paused|stopped|stuck|broken|disputed?|invalid|expired|short\s+(?:by|on|\$)|off\s+by|"
+    r"(?:isn't|aren't|wasn't|not|never)\s+(?:been\s+)?(?:signed|dated|filled|attached|included|approved|entered|posted|paid|recorded|coded|filed)|"
+    r"(?:won't|can't|cannot|can\s+not|couldn't|unable\s+to|not\s+able\s+to)\s+(?!wait\b|believe\b|thank\b|be\s+(?:in|there|reached)\b|make\s+it\b|come\b|say\b|stress\b)\w+|(?:didn't|did\s+not|don't|doesn't)\s+(?:make|order|match|recognize|tie|have\s+(?:a|the|your)|agree|show|see)|"
+    r"without\s+(?:a|the|your|it|one|them|that)|(?:has|have)\s+to\s+come\s+from\s+you|should\s+(?:(?:have\s+)?(?:been|go|gone)|be\s+(?!there\b|here\b|in\b|with\b|ready\b|able\b|good\b|fine\b|ok\b|back\b))|belongs?\s+(?:to|in|on)|"
+    r"you(?:'re|\s+are)\s+the\s+(?:one|person)|asking\s+for\s+you|waiting\s+(?:here|at|in|for\s+you)|(?:once|when|until|after)\s+(?:we|i)\s+(?:have|get|receive)\s+(?:it|them|this|that|the|your)|problem\s+with|(?:dismissed|dissolved|forfeited))\b",
+    re.IGNORECASE,
+)
 _NOT_WANTED = re.compile(
     r"\b(?:fyi|f\.y\.i|for\s+your\s+(?:records?|files?|information|reference)|just\s+(?:so|to\s+let)\s+you|no\s+(?:rush\s+and\s+no|need|worries|prep)|never\s*mind|all\s+(?:set|good|done|clear)|(?:don't|do\s+not|doesn't)\s+(?:need|have)\s+(?:to\s+)?(?:anything|do|you|reply)|"
     r"nothing\s+(?:\w+\s+){0,2}?(?:needed|required|to\s+do|else|outstanding|more|further|from\s+you)|(?:that's|thats|that\s+is)\s+(?:all|everything|exactly|perfect|what)|(?:we're|we\s+are)\s+good|(?:hi|hello|hey|dear|morning)\s+(?:all|everyone|everybody|team|folks)|"
@@ -1287,7 +1296,8 @@ def leans_on_you(subject: str, own: str) -> str:
     text = _straight(unwrap(own))
     if _NOT_WANTED.search(f"{_straight(subject)}\n{text}") or sells(own) or _SELLS.search(text) or only_thanks(subject, own):
         return ""
-    return next((part for part in sentences(text)[:40] if len(part) <= 400 and _LEANS.search(part) and not _ONLY_IF.search(part) and not _FOR_QUESTIONS.search(part)), "")
+    over = bool(re.search(r"\b(?:fixed|sorted|solved|resolved|corrected|found\s+(?:it|them|the|his|her)|scratch\s+that|took\s+care|taken\s+care|moved\s+(?:it|them)|by\s+mistake|back\s+(?:up|to\s+normal))\b", text, re.IGNORECASE))
+    return next((part for part in sentences(text)[:40] if len(part) <= 400 and (_LEANS.search(part) or (not over and _TROUBLE.search(part))) and not _ONLY_IF.search(part) and not _FOR_QUESTIONS.search(part)), "")
 
 
 # A notice from a system says how things stand: something still open ("pending", "not received", "expires", "rejected") is for
@@ -1303,6 +1313,26 @@ _IS_OVER = re.compile(
     r"(?:statement|report|document|invoice)s?\s+(?:is|are)\s+(?:now\s+)?(?:ready|available)|no\s+(?:reply|problems?|issues?|exceptions?|change))\b",
     re.IGNORECASE,
 )
+
+
+_PAY_LINE = re.compile(
+    r"\bpayments?\s+(?:is\s+|are\s+)?due\b|\bpay\s+(?:this\s+(?:bill|amount)\s+)?(?:by|before|on\s+or\s+before)\s+(?:the\s+)?" + _DAY_SAID + r"|(?:^|[.\d]\s+)due\s+(?:date\W{0,3})?(?:on\s+|by\s+)?" + _DAY_SAID
+    + r"|\bterms\s+(?:are|is|:)\s*net\b|\bcame\s+to\s+(?:\$\s?)?\d",
+    re.IGNORECASE | re.MULTILINE,
+)
+_HOW_TO_PAY = re.compile(
+    r"\blate\s+(?:fees?|charges?|payments?)\b|\bavoid\s+(?:\w+\s+){0,2}?(?:interest|penalt\w+|fees?|charges?)\b|\b(?:mail|send|drop\s+off|leave)\s+(?:me\s+|us\s+)?(?:a|the|your|it|my)\s*(?:check|payment)?\s+(?:to|with|at|payable)\b|\bchecks?\s+(?:payable\s+)?to\b|\bpayable\s+to\b|\bcoupon\b|\bremit\b|\bpay\s+(?:online|by\s+(?:phone|mail|check|card))\b",
+    re.IGNORECASE,
+)
+
+
+def charges_you(subject: str, own: str) -> bool:
+    """Whether somebody bills the reader without the word: a sum, when it is to be paid and how ("The assessment is $375.00.
+    Payment is due October 5. A late fee applies after")."""
+    text = _straight(unwrap(own))
+    if not (_PAY_LINE.search(_straight(own)) and _HOW_TO_PAY.search(text)) or pays_itself(own) or paid_already(subject, own) or pays_you(subject, own) or _SELLS.search(text) or _OPENS_AND_CLOSES.search(text):
+        return False
+    return bool(_A_SUM.search(text) or re.search(r"\bcame\s+to\s+\d", text, re.IGNORECASE)) and not re.search(r"\bwill\s+be\s+(?:drafted|debited|charged|withdrawn)\b", text, re.IGNORECASE)
 
 
 def leaves_open(subject: str, own: str) -> str:

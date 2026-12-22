@@ -1360,6 +1360,8 @@ _PAPERS = {DocumentType.PURCHASE_ORDER, DocumentType.CONTRACT, DocumentType.INSU
 _NO_KIND = {DocumentType.OTHER, DocumentType.SPREADSHEET, DocumentType.IMAGE_SCAN}
 _ASKS_FOR = {DocumentType.REPLY_NEEDED, DocumentType.APPROVAL_REQUEST}
 _SAY_NOTHING_OF_IT = _NO_KIND | {DocumentType.INTERNAL_FYI}
+# Kinds a person's email is filed under for the paper it is about, whoever has to act on it.
+_ABOUT_A_PAPER = {DocumentType.PURCHASE_ORDER, DocumentType.PACKING_SLIP, DocumentType.CONTRACT, DocumentType.INSURANCE, DocumentType.NOTIFICATION}
 # Papers an email may ask for or about ("did the payroll register go out?") without being one.
 _CLOSE_PAPERS = (DocumentType.WORKPAPER, DocumentType.BANK_RECONCILIATION, DocumentType.BANK_STATEMENT, DocumentType.PAYROLL)
 _OTHER_PAPERS = (DocumentType.PURCHASE_ORDER, DocumentType.PACKING_SLIP, DocumentType.CONTRACT, DocumentType.INSURANCE)
@@ -1388,6 +1390,9 @@ def _settle_mail(scores: dict, subject: str, own: str, attachments: list[Classif
         if AMOUNT_RE.search(own) or AMOUNT_AFTER_RE.search(own):
             scores[DocumentType.AP_INVOICE] = (87, ["A colleague wants to be paid back"], [])
         return
+    if not colleague and DocumentType.AP_INVOICE not in scores and mail_words.charges_you(subject, own):
+        scores[DocumentType.AP_INVOICE] = (78, ["It says what you owe, when and how to pay it"], [])
+        scores.pop(DocumentType.NEWSLETTER, None)
     if DocumentType.NEWSLETTER in scores and mail_words.owes_by_a_day(own):
         scores.pop(DocumentType.NEWSLETTER)  # "Amount due $2,745.03, due 10/08", over "unsubscribe from reminders"
     if not attachments and scores.keys() & (_NAMES_MONEY | {DocumentType.TAX_DOCUMENT}) and who_owes.settled(subject, own) and not (
@@ -1396,6 +1401,8 @@ def _settle_mail(scores: dict, subject: str, own: str, attachments: list[Classif
         return only(DocumentType.INTERNAL_FYI, "It is paid or settled: nothing is owed")
     if (scores.keys() & _NAMES_MONEY or not (scores or attachments)) and who_owes.owed_to_you(subject, own, colleague=colleague):
         return only(DocumentType.REPLY_NEEDED, "About money owed to you, not a bill to pay")
+    if not colleague and not invoice_known and scores.keys() & {DocumentType.AP_INVOICE, DocumentType.VENDOR_STATEMENT} and who_owes.demands_a_late_bill(subject, own):
+        return only(DocumentType.AP_INVOICE, "A bill that is late, and no other email brings it", 88)
     if not attachments and DocumentType.NEWSLETTER in scores and not mail_words.is_yours(subject, own):
         for kind in FOR_INFORMATION | {DocumentType.WORKPAPER, DocumentType.BANK_RECONCILIATION, DocumentType.CONTRACT, DocumentType.INSURANCE}:
             if kind in scores and "sender" not in scores[kind][1]:
@@ -1462,6 +1469,7 @@ def _settle_mail(scores: dict, subject: str, own: str, attachments: list[Classif
 FOR_INFORMATION = frozenset({
     DocumentType.PAYROLL, DocumentType.TAX_DOCUMENT, DocumentType.REMITTANCE_ADVICE, DocumentType.BANK_STATEMENT, DocumentType.EXPENSE_REPORT, DocumentType.AUDIT_REQUEST, DocumentType.AR_INVOICE,
 })
+_SYSTEM_NEWS = {DocumentType.PAYROLL, DocumentType.WORKPAPER, DocumentType.BANK_RECONCILIATION, DocumentType.EXPENSE_REPORT}
 _SALES_TALK = FOR_INFORMATION | {DocumentType.WORKPAPER, DocumentType.BANK_RECONCILIATION, DocumentType.CONTRACT, DocumentType.INSURANCE, DocumentType.NOTIFICATION}
 # How soon a date has to be for a notice about it to need the reader now.
 SOON = 14
@@ -1507,12 +1515,14 @@ def _who_acts(
         return DocumentType.MEETING, []
     if machine and not colleague and category in _SAY_NOTHING_OF_IT | {DocumentType.NOTIFICATION} and mail_words.leaves_open(subject, own):
         return DocumentType.NOTIFICATION, ["act_by"]
-    if category in _SAY_NOTHING_OF_IT and not (to_another or machine or bulk) and not who_owes.settled(subject, own) and mail_words.leans_on_you(subject, own):
-        return DocumentType.REPLY_NEEDED, ["asks_you"]
+    if category in _SAY_NOTHING_OF_IT | _ABOUT_A_PAPER and not (to_another or machine or bulk) and not who_owes.settled(subject, own) and mail_words.leans_on_you(subject, own):
+        return category if category in _ABOUT_A_PAPER else DocumentType.REPLY_NEEDED, ["asks_you"]
     if machine and category in {DocumentType.OTHER, DocumentType.INTERNAL_FYI}:
         category = DocumentType.NOTIFICATION
     if category == DocumentType.OTHER and colleague and not has_files:
         return DocumentType.INTERNAL_FYI, []  # a colleague's news, which asks nothing
+    if machine and not (colleague or has_files) and category in _SYSTEM_NEWS and not mail_words.leaves_open(subject, own):
+        return category, ["for_information"]  # a system that names nothing open tells how it went
     if category not in FOR_INFORMATION or (category == DocumentType.BANK_STATEMENT and has_files):
         return category, []
     told = category == DocumentType.AR_INVOICE or mail_words.tells_only(subject, own)
@@ -1720,7 +1730,7 @@ def classify_email(
             told = ["asks_you"]
             kind = DocumentType.REPLY_NEEDED if kind in _SAY_NOTHING_OF_IT else kind
         elif (
-            category in _SAY_NOTHING_OF_IT and not colleague and not invitation and len(own.split()) >= 25 and not mail_words.BULK_ADDRESS.search(sender)
+            kind in _SAY_NOTHING_OF_IT and not colleague and not invitation and len(own.split()) >= 25 and not mail_words.BULK_ADDRESS.search(sender)
             and not who_owes.settled(subject, own) and not mail_words.sells(own) and not mail_words.pitches(own) and not mail_words.says_nothing_is_wanted(subject, own) and not AUTO_REPLY_RE.search(subject)
         ):
             told = ["asks_you"]  # someone outside writes at length and nothing says it is only news: better read than missed
