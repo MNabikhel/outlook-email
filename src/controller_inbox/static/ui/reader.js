@@ -79,7 +79,7 @@ function toolbar(d, ctx) {
     btn("Draft reply", { class: "btn-quiet", onclick: (event) => draftReply(d, event.currentTarget.closest(".rd")) }, "pen"),
     // Held as possible fraud, or with a held email's files in it: it doesn't open in a mail app, where its links and
     // files would work.
-    d.original_locked ? null : btn("Open in Outlook", { class: "btn-quiet", title: d.has_original ? "Open the original file with your mail app" : "Opens a copy of this email in your mail app", onclick: () => openOriginal(d) }, "mail"),
+    d.original_locked ? null : btn("Open in Outlook", { class: "btn-quiet", title: d.has_original ? "Open the original file with your mail app" : "Opens a copy of this email in your mail app", "data-once": true, onclick: () => openOriginal(d) }, "mail"),
     d.original_locked || d.original_downloads === false ? null : h("a", { class: "btn btn-quiet", href: `${mailPath(d.id)}/original`, download: true, title: d.has_original ? "Download original" : "Download .eml" }, icon("download", 15), h("span", { class: "hide-narrow" }, "Download")),
     h("span", { class: "rd-bar-gap" }),
     place

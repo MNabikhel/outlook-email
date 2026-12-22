@@ -35,6 +35,18 @@ export function saveFrom(href) {
   link.remove();
 }
 
+/* The second click of a double-click: a download link, or a button that opens something on the computer (marked
+   data-once), would do it twice. A key press counts no clicks, so it is never held back. */
+globalThis.document?.addEventListener(
+  "click",
+  (event) => {
+    if (event.detail < 2 || !event.target.closest?.("a[download], [data-once]")) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  },
+  true
+);
+
 export function append(el, children) {
   for (const child of [children].flat(Infinity)) {
     if (child === null || child === undefined || child === false || child === "") continue;
