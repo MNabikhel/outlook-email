@@ -168,7 +168,7 @@ def test_later_in_the_browser_by_key_by_button_and_undone(site, page):
     page.keyboard.press("l")
     page.wait_for_selector(".toast:has-text('possible payment fraud')")
     assert page.locator(".later-panel").count() == 0
-    page.locator(".item:has-text('payroll') .item-main").click()
+    page.locator(".item:has-text('Lakeside Tooling') .item-main").click()
     page.click(".rd-bar button:has-text('Later')")
     page.wait_for_selector(".later-panel")
     page.keyboard.press("2")
@@ -176,17 +176,17 @@ def test_later_in_the_browser_by_key_by_button_and_undone(site, page):
     page.wait_for_function("() => document.querySelector('.rail-count[data-count=later]').textContent === '1'")
     page.click(".toast:has-text('Put away') .toast-action")
     page.wait_for_function("() => document.querySelector('.rail-count[data-count=later]').textContent === ''")
-    page.wait_for_selector(".item:has-text('payroll') .tag-due_today")  # as it was, not "Back today"
+    page.wait_for_selector(".item:has-text('Lakeside Tooling') .tag-due_today")  # as it was, not "Back today"
 
 
 def test_later_on_classic_today_opens_its_menu_and_not_the_email(site, page):
     page.goto(site + "/")
-    page.locator(".focus-item:has-text('payroll') details.later summary").click()
+    page.locator(".focus-item:has-text('Lakeside Tooling') details.later summary").click()
     assert page.locator(".later-pop:visible").count() == 1 and not page.locator("#drawer").is_visible()
     page.keyboard.press("Escape")
     assert page.locator(".later-pop:visible").count() == 0
-    page.locator(".focus-item:has-text('payroll') details.later summary").click()
+    page.locator(".focus-item:has-text('Lakeside Tooling') details.later summary").click()
     with page.expect_navigation():
         page.locator(".later-pop:visible button:has-text('Next week')").click()
     page.wait_for_selector(".notice:has-text('Put away')")
-    assert page.locator(".focus-item:has-text('payroll')").count() == 0
+    assert page.locator(".focus-item:has-text('Lakeside Tooling')").count() == 0
