@@ -548,18 +548,23 @@ def fraud_verdict(store: Store, settings: Settings, email_id: str, choice: str, 
     return ("fraud-safe" if verdict == "safe" else "fraud-reported") + going
 
 
-def correct_category(store: Store, settings: Settings, email_id: str, category: str, reason: str, *, now=None) -> str:
+def correct_category(store: Store, settings: Settings, email_id: str, category: str, reason: str, *, now=None, release: bool = False) -> str:
+    """``release``: the page's button said that saving this also marks a held email Not fraud. Without it, a correction
+    that would let one go is refused."""
     from controller_inbox.learn import record_correction
 
     before = store.get_email(email_id)
     held = before is not None and fraud.attachments_locked(before)
+    known = {kind.value for kind in DocumentType}
+    if held and not release and category in known - {DocumentType.PAYMENT_INSTRUCTION_CHANGE.value}:
+        raise Invalid(notice="correct-held")
     try:
         record_correction(store, settings, email_id=email_id, corrected_category=category, reason=reason, now=now)
     except KeyError:
         raise Missing(email_id) from None
     except ValueError as exc:
         # A category that isn't one is no slip of the person's: the pages offer the ones there are.
-        raise Invalid(str(exc), notice="correct-why" if category in {kind.value for kind in DocumentType} else "") from None
+        raise Invalid(str(exc), notice="correct-why" if category in known else "") from None
     refresh_digest(store, settings)
     after = store.get_email(email_id) if held else None
     return "corrected-safe" if after is not None and not fraud.attachments_locked(after) else "corrected"

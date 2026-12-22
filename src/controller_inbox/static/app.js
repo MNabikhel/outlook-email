@@ -371,6 +371,7 @@
     try {
       drawerBody.innerHTML = html;
       bringBackReplies(drawerBody);
+      sayRelease(drawerBody);
       drawerBody.scrollTop = 0;
       $(".drawer-close", drawer).focus({ preventScroll: true });
     } catch (error) {
@@ -467,6 +468,25 @@
   document.addEventListener("change", (event) => {
     const say = event.target.name === "codes" && $("[data-code-pick]", event.target.form);
     if (say) say.hidden = true;
+  });
+  /* "Wrong category?" on a held email: another category marks it Not fraud too, so the button says so, and it is asked
+     before anything is sent. The server releases nothing without that yes. */
+  const releases = (form) => form.elements.category.value !== "payment_instruction_change";
+  function sayRelease(root = document) {
+    $$("form[data-held]", root).forEach((form) => ($("button", form).textContent = releases(form) ? "Not fraud: save and learn" : "Save and learn"));
+  }
+  sayRelease();
+  window.addEventListener("pageshow", () => sayRelease()); // Back, with another category still chosen
+  document.addEventListener("change", (event) => event.target.closest("form[data-held]") && sayRelease());
+  document.addEventListener("submit", (event) => {
+    const form = event.target;
+    if (event.defaultPrevented || !form.hasAttribute("data-held")) return;
+    let yes = $("input[name='release']", form);
+    if (!yes) form.append((yes = Object.assign(document.createElement("input"), { type: "hidden", name: "release" })));
+    yes.value = "";
+    if (!releases(form)) return;
+    if (!window.confirm("Not fraud? This email will no longer be held, and its files will open. Press OK only if you have checked by phone, on a number you already had.")) return event.preventDefault();
+    yes.value = "1";
   });
   /* The same button pressed again while CloseDesk still works on the first press: sent once, so a verdict or a
      correction isn't learned from twice. With something else chosen meanwhile, it is sent. */

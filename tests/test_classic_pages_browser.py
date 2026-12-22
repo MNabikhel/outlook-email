@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import pytest
 from PIL import Image
 
-from controller_inbox import documents, fraud, web
+from controller_inbox import documents, fraud, services, web
 from controller_inbox.digest import build_digest
 from controller_inbox.folder_mail import write_extracted
 from controller_inbox.models import AttachmentRecord, DocumentType, RawAttachment, RawMessage
@@ -719,11 +719,65 @@ def _later(page):
     page.locator(".preview .later-menu button").first.click()
 
 
+def _held(desk):
+    return fraud.attachments_locked(desk.store.get_email("demo-bec-wire"))
+
+
+@pytest.mark.parametrize("where", ["page", "drawer"])
+def test_a_correction_that_releases_a_held_email_says_so_and_asks(desk, page, where):
+    if where == "page":
+        page.goto(desk.url + "/inbox/demo-bec-wire")
+        form = page.locator("#correct form")
+    else:
+        page.goto(desk.url + "/folder/important")
+        page.locator("tbody a.subj[href*='demo-bec-wire']").click()
+        page.locator(".preview summary:has-text('Wrong category?')").click()
+        form = page.locator(".preview .correct form")
+    button = form.locator("button")
+    form.locator("select").select_option("payment_instruction_change")
+    assert button.inner_text() == "Save and learn"
+    form.locator("select").select_option("vendor_statement")
+    assert button.inner_text() == "Not fraud: save and learn"
+    form.locator("textarea").fill("It is their statement.")
+    asked = []
+    page.once("dialog", lambda d: (asked.append(d.message), d.dismiss()))
+    button.click()
+    page.wait_for_timeout(500)
+    assert "Not fraud?" in asked[0] and "by phone" in asked[0] and _held(desk)
+    page.once("dialog", lambda d: d.accept())
+    with page.expect_navigation():
+        button.click()
+    assert not _held(desk)
+
+
+def test_a_page_loaded_before_the_email_was_held_releases_nothing(desk, page):
+    page.goto(desk.url + "/inbox/demo-fyi")
+    services.correct_category(desk.store, desk.settings, "demo-fyi", "payment_instruction_change", "It asks for new details")
+    page.select_option("#correct select", "vendor_statement")
+    page.fill("#correct textarea", "It is their statement.")
+    page.locator("#correct button:has-text('Save and learn')").click()
+    page.wait_for_url("**notice=correct-held**")
+    assert fraud.attachments_locked(desk.store.get_email("demo-fyi"))
+    assert "press Not fraud" in page.inner_text("#correct .notice")
+
+
+def test_a_correction_without_scripts_releases_nothing(desk, browser):
+    context = browser.new_context(java_script_enabled=False)
+    page = context.new_page()
+    page.goto(desk.url + "/inbox/demo-bec-wire")
+    page.select_option("#correct select", "vendor_statement")
+    page.fill("#correct textarea", "It is their statement.")
+    page.click("#correct button:has-text('Save and learn')")
+    page.wait_for_url("**notice=correct-held**")
+    assert _held(desk)
+    context.close()
+
+
 def _correct(page):
     page.click(".preview summary:has-text('Wrong category?')")
     page.select_option(".preview select[name=category]", "newsletter")
     page.fill(".preview textarea[name=reason]", "It is a newsletter.")
-    page.click(".preview button:has-text('Save correction')")
+    page.click(".preview button:has-text('Save and learn')")
 
 
 @pytest.mark.parametrize("width", [1280, 390])

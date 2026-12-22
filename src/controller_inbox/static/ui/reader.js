@@ -928,11 +928,12 @@ function correction(d, ctx) {
       return toast("Say briefly why the category was wrong.", { tone: "error" });
     }
     try {
-      toast((await postJSON(`/api/mail/${enc(d.id)}/category`, { category: select.value, reason: reason.value })).message, { tone: "ok", ms: 6000 });
+      toast((await postJSON(`/api/mail/${enc(d.id)}/category`, { category: select.value, reason: reason.value, release: clears() })).message, { tone: "ok", ms: 6000 });
       keep(d.id, "correction", null);
       ctx.reload(true);
     } catch (error) {
       toast(error.message, { tone: "error" });
+      ctx.reload(true); // held since this page was loaded: it is shown as it is now, and what was typed is kept
     }
   };
   const fold = h(
