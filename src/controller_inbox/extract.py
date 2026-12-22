@@ -317,6 +317,18 @@ _COLUMNS = (
     (r"(?:(?:total|invoice)\s+)?(?:amount|balance)(?:\s+due)?|(?:grand\s+)?total(?:\s+amount)?(?:\s+due)?", _FIGURE),
     (r"(?:payment\s+)?terms", r"net\s*-?\s*\d+(?:\s+days)?|due\s+(?:up)?on\s+receipt|\d+/\d+,?\s+net\s+\d+"),
 )
+_COLUMN_LABELS = tuple(re.compile(label, re.IGNORECASE) for label, _under in _COLUMNS)
+
+
+def _value_patterns(before: str) -> tuple[re.Pattern[str], ...]:
+    """A value of each column, after ``before``: made once, as every file and email is read with them."""
+    return tuple(re.compile(before + "(" + under + r")(?![\w/]|[.,]\d)", re.IGNORECASE) for _label, under in _COLUMNS)
+
+
+_VALUE_NEXT = _value_patterns(r"[\s|]*")
+_VALUE_IN_WORDS = _value_patterns(r"(?<![\w/.,-])")
+_VALUE_NEXT_ALONE = _value_patterns(r"[\s|]*(?<![\w/.,-])")
+_VALUE_FURTHER_ON = _value_patterns(r"[\s|]*[^\n]{0,40}?(?<![\w/.,-])")
 _HEADING = re.compile("|".join(f"(?P<c{n}>{label})" for n, (label, _under) in enumerate(_COLUMNS)), re.IGNORECASE)
 # Headings of a row of boxes that name a day or a figure, whichever stands under them: "PAYMENT DUE" over "January 5, 2027".
 _DUE_BOX = (r"(?:payment|net|now)\s+due|due(?:\s+(?:by|on))?|pay(?:able)?\s+by", _ANY_DATE)
@@ -1290,7 +1302,7 @@ def _spread_headings(text: str) -> str:
     """The same for a web page's table with headings that aren't known between those that are, as it reads once its tags
     are gone: "Invoice # Customer Due Date Amount 20551 Northfield 01/12/2027 $465.48". A value is taken only where it
     can be no other column's: right after the one before it, or the only one of its kind before the next."""
-    heads = [(m, next(n for n, (label, _under) in enumerate(_COLUMNS) if re.fullmatch(label, m.group(0), re.IGNORECASE))) for m in _ONE_HEADING.finditer(text)]
+    heads = [(m, next(n for n, label in enumerate(_COLUMN_LABELS) if label.fullmatch(m.group(0)))) for m in _ONE_HEADING.finditer(text)]
     pieces, done, n = [], 0, 0
     while n < len(heads):
         group = [heads[n]]
@@ -1309,7 +1321,7 @@ def _spread_headings(text: str) -> str:
 
 def _values_under(text: str, group: list[tuple[re.Match[str], int]], start: int = 0) -> tuple[int, list[str]] | None:
     """The values under a run of headings, as pairs, and where they end; None when they don't line up."""
-    first = re.compile((r"[\s|]*" if not start else r"[\s|]*[^\n]{0,40}?(?<![\w/.,-])") + "(" + _COLUMNS[group[0][1]][1] + r")(?![\w/]|[.,]\d)", re.IGNORECASE)
+    first = (_VALUE_FURTHER_ON if start else _VALUE_NEXT)[group[0][1]]
     at = start or group[-1][0].end()
     found = first.match(text, at)
     while found is None and not start:  # headings after the last known one
@@ -1323,16 +1335,15 @@ def _values_under(text: str, group: list[tuple[re.Match[str], int]], start: int 
     out, at = [f"{group[0][0].group(0)}: {found.group(1)}"], found.end()
     read = True  # whether the heading before was given its value
     for n, ((before, _kind), (head, kind)) in enumerate(zip(group, group[1:]), start=1):
-        under = re.compile(r"(?<![\w/.,-])(" + _COLUMNS[kind][1] + r")(?![\w/]|[.,]\d)", re.IGNORECASE)
         beside = read and re.fullmatch(r"[\s|]*", text[before.end() : head.start()]) is not None
         window = text[at : at + 80]
-        found = re.compile(r"[\s|]*" + under.pattern, re.IGNORECASE).match(window) if beside else under.search(window)
+        found = _VALUE_NEXT_ALONE[kind].match(window) if beside else _VALUE_IN_WORDS[kind].search(window)
         if found is None and beside and kind == 1:
             read = False  # a PO that wasn't given
             continue
         if found is None:
             return None
-        another = re.compile(r"[\s|]*" + under.pattern, re.IGNORECASE).match(window, found.end()) is not None
+        another = _VALUE_NEXT_ALONE[kind].match(window, found.end()) is not None
         theirs = n + 1 < len(group) and group[n + 1][1] == kind and not text[head.end() : group[n + 1][0].start()].strip(" \t\n|")
         if not beside and (kind not in (3, 4) or (another and not theirs)):
             read = False
@@ -1351,7 +1362,7 @@ def _one_row_tables(text: str) -> str:
         columns = [(m.group(0), next(n for n in range(len(_COLUMNS)) if m.group(f"c{n}"))) for m in _HEADING.finditer(run.group(0))]
         at, out = run.end(), []
         for label, n in columns:
-            under = re.compile(r"[\s|]*(" + _COLUMNS[n][1] + r")(?![\w/]|[.,]\d)", re.IGNORECASE).match(text, at)
+            under = _VALUE_NEXT[n].match(text, at)
             if under is None:
                 return None
             out.append(f"{label}: {under.group(1)}")

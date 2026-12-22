@@ -239,3 +239,18 @@ def test_a_repeat_is_found_as_when_every_number_is_read(loaded, asked):
     assert set(loaded.find_duplicate_invoices(asked, "")) == every
     if asked in ways:
         assert every
+
+
+def test_a_new_invoice_number_has_no_long_pattern_made_for_it(monkeypatch):
+    from datetime import date
+
+    from controller_inbox import invoices
+
+    made = []
+    compiled = invoices.re.compile
+    monkeypatch.setattr(invoices.re, "compile", lambda pattern, flags=0: made.append(pattern) or compiled(pattern, flags))
+    came = date(2026, 9, 20)
+    assert invoices.invoice_date("Net 30\nTF-0912 / 09/12/2026", came, "TF-0912") == date(2026, 9, 12)
+    assert invoices.invoice_date("Invoice TF-0913      12 Sept 2026\nNet 30", came, "TF-0913") == date(2026, 9, 12)
+    assert invoices.invoice_date("Payment due\nTF-0914   12 Sept 2026\nNet 30", came, "TF-0914") is None
+    assert [len(pattern) < 100 for pattern in made] == [True] * 3
