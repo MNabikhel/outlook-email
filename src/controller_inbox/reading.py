@@ -29,7 +29,6 @@ from controller_inbox.models import (
     MODEL_SAID,
     ActionItem,
     ActionStatus,
-    Changed,
     DocumentType,
     EmailRecord,
     Importance,
@@ -402,18 +401,14 @@ def overlay_reading(
 
 def apply_bionic_reading(store, email_id: str, parsed: dict, tz: tzinfo | None = None) -> EmailRecord:
     """Save a model reading. A message the user corrected is never overwritten (``ReadingRefused``)."""
-    while True:
-        email = store.get_email(email_id)
-        if email is None:
-            raise KeyError(email_id)
+    def read(email: EmailRecord) -> None:
         if is_corrected(email):
             raise ReadingRefused(f"Message {email_id} was corrected by you; the model reading was not saved.")
         overlay_reading(email, parsed, tz=tz)
-        try:
-            store.upsert_email(email, unless_changed=True)
-        except Changed:  # corrected or given a verdict this moment: on the email as it is now
-            continue
-        return store.get_email(email_id) or email
+
+    if (email := store.change_email(email_id, read)) is None:
+        raise KeyError(email_id)
+    return email
 
 
 def is_corrected(email: EmailRecord) -> bool:

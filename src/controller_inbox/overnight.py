@@ -200,7 +200,7 @@ def _read_waiting(
             continue
         overlay_reading(current, parsed, now=now, tz=settings.tz)
         try:
-            store.upsert_email(current, unless_changed=True)
+            store.upsert_email(current)
         except Changed:
             continue
         result["read_ids"].append(email.id)

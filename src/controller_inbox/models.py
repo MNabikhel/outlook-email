@@ -276,6 +276,8 @@ class AttachmentRecord:
     document_confidence: float
     extracted_fields: ExtractedFields = field(default_factory=ExtractedFields)
     classification_reasons: list[str] = field(default_factory=list)
+    # Its text as it was shown when it was loaded: handed back like that, it is no new reading of the file.
+    as_loaded: str | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass
@@ -351,7 +353,7 @@ class EmailRecord:
     # and the tasks that were done with it when it was marked done, not ticked one by one (``actions.tasks_before``).
     away: bool = field(default=False, compare=False, repr=False)
     done_with: tuple = field(default=(), compare=False, repr=False)
-    # A mark of how it was filed when it was loaded (``Store.upsert_email``, ``unless_changed``).
+    # A mark of how it was filed when it was loaded (``Store.upsert_email``); none on one that was just read.
     read_as: bytes = field(default=b"", compare=False, repr=False)
 
     @property
