@@ -157,6 +157,44 @@ def test_bills_to_pay_has_no_copy_of_it(copies, store, settings):
     assert not _leaks([bill for group in board["groups"] for bill in group["bills"] if bill["id"] in copies])
 
 
+def test_the_newer_readers_of_the_mail_keep_to_it_too(copies, store, settings, model):  # noqa: F811
+    """A vendor's statement checked against the mail, what colleagues wrote about a bill, what Today says, and sorting
+    the mail again."""
+    from controller_inbox import bills, digest, pay_word, sort_again, statements
+    from controller_inbox.models import DocumentType
+
+    lines = "Olsen Freight\nSTATEMENT OF ACCOUNT\nInvoice | Date | Balance\n%s | 09/22/2026 | $%s\nOF-9001 | 09/22/2026 | $310.00\nTotal Due | | $%s"
+    # The held invoice's number is on the statement itself, for its amount: only that much of it may be said.
+    _put(store, settings, "s1", sender=SENDER.replace("greta", "billing"), subject="Statement of account", body="Our statement of account is attached.",
+         files=[("Statement.txt", (lines % ("OF-7731", "27,615.30", "27,925.30")).encode())])
+    statement = store.get_email("s1")
+    assert any(att.document_type == DocumentType.VENDOR_STATEMENT for att in statement.attachments)
+    found = statements.check(store, settings, statement, NOW.date())
+    assert found and found["rows"], "the check has something to say"
+    own_words = ("QUOKKA", "Harborline", "0043")
+    said = json.dumps([found, statements.ask(store, settings, statement, NOW.date())], default=str)
+    assert not [word for word in own_words if word.lower() in said.lower()]
+    # "Is this one approved?", and an OK given while passing it on, count for no bill.
+    _put(store, settings, "ok", sender="marcus@taz.com", subject="RE: Freight for November", minutes=5, answers="h1",
+         body=f"Approved, OK to pay.\n\nFrom: Greta Olsen <{SENDER}>\nSent: Monday, September 21, 2026 7:00 AM\nTo: Pat\nSubject: Freight for November\n\n{BODY}")
+    assert all(note.doubted for note in pay_word.notes(store, settings, NOW.date()) if note.id in {*copies, "ok"})
+    board = bills.board(store, settings, NOW.date())
+    assert not _leaks([bill for group in board["groups"] for bill in group["bills"] if bill["id"] in {*copies, "ok"}])
+    more = digest.more_said(services.digest_now(store, settings, NOW.date()))
+    assert not _leaks([more, services.not_read(store, settings)])
+    _ask(store, settings, "What should I do first today?", more=more)
+    assert not any(_leaks(prompt.split("Question:")[0].replace("OF-7731", "").replace("27,615.30", "")) for prompt in model)
+
+    was = {email_id: set(store.get_email(email_id).flags) & {"carries_held_mail", "quotes_held_mail"} for email_id in copies}
+    with store.connect() as conn:
+        conn.execute("UPDATE emails SET read_version = 0")
+    sort_again.run(store, settings, now=NOW)
+    for email_id in copies:
+        email = store.get_email(email_id)
+        assert was[email_id] and was[email_id] <= set(email.flags), "still known as a copy"
+        assert not _leaks(vars(as_model_reads(store, email)))
+
+
 # --- A held email that is gone ------------------------------------------------------------------------------------
 
 def _gone(store, settings):
