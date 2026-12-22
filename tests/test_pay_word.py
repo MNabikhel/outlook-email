@@ -322,6 +322,8 @@ def test_what_is_not_asked(store, settings):
     _mail(store, settings, "row", "Harbor", "Still disputing 99888 with Janet.")
     _mail(store, settings, "meet", "Thursday", "Please hold this Thursday for the close meeting.")
     assert bills.board(store, settings, TODAY)["asks"] == []
+    _mail(store, settings, "check", "Tri-County", "We need to void check 10502 and stop payment on it.")
+    assert bills.board(store, settings, TODAY)["asks"] == []
     _mail(store, settings, "real", "Harbor", "Please hold Harbor invoice 99889.")
     assert [ask["id"] for ask in bills.board(store, settings, TODAY)["asks"]] == ["real"]
     assert services.mark_paying(store, settings, "real", "", "not", TODAY) == "bill-none"
@@ -491,6 +493,21 @@ def test_the_draft_has_what_is_known_and_no_bank_details(store, settings):
     assert draft.startswith("mailto:?subject=OK to pay? TCC-20418, Tri-County Concrete, $6,315.00&body=Hi,")
     assert "Due: Wed Dec 23" in draft and 'A reply with "OK to pay TCC-20418"' in draft and "PO:" not in draft
     assert "ok" in _kinds("OK to pay TCC-20418") and "hold" in _kinds("Hold TCC-20418, wrong job")
+
+
+def test_a_code_named_in_the_ok_is_offered_not_chosen(store, settings):
+    from controller_inbox import cost_codes
+
+    book = cost_codes.Codebook(codes=[cost_codes.CostCode("03-300", "Cast-in-place concrete"), cost_codes.CostCode("6410", "Trade shows"), cost_codes.CostCode("2418", "Not a code here")])
+    _bill(store, settings)
+    _mail(store, settings, "ok", "RE: Invoice TCC-20418", "OK to pay TCC-20418. Code it to 2418 03-300, not 09-900.", days=2)
+    paying = lambda: bills.paying(store, settings, store.get_email("bill-TCC-20418"), TODAY)  # noqa: E731
+    coding = {"status": "unmatched", "codes": [], "others": [{"code": "6410", "description": "Trade shows"}]}
+    assert not paying()[0]["ok"] and cost_codes.with_named(store, book, coding, paying()) == coding, "not, after all, a plain OK"
+    _mail(store, settings, "ok2", "RE: Invoice TCC-20418", "OK to pay TCC-20418. Code it to 2425 03-300.", days=1)
+    found = cost_codes.with_named(store, book, coding, paying())
+    assert [(item["code"], item.get("source")) for item in found["others"]] == [("03-300", "Mike Reyes named it, Dec 20"), ("6410", None)] and found["codes"] == []
+    assert cost_codes.with_named(store, book, {**coding, "status": "confirmed"}, paying())["others"] == coding["others"]
 
 
 # New mail --------------------------------------------------------------------------------------------------------

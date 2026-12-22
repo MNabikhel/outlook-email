@@ -297,8 +297,8 @@ def _one(store: Store, settings: Settings, email_id: str, judged: _Judged, done:
         fraud.save_check(store, email, check, now=now)
     if not changed:
         return
-    if cost_codes.is_ap_invoice(email) or cost_codes.is_ap_invoice(stored):
-        cost_codes.refresh(store, settings, email_ids=[email_id])
+    if store.bringing_invoices([email_id]) or store.cost_codings_for([email_id]):
+        cost_codes.refresh(store, settings, email_ids=[email_id])  # to enter in AP now, or no longer
     if fraud.attachments_locked(email) and not fraud.attachments_locked(stored):
         from controller_inbox import calendar_events
 
@@ -378,12 +378,14 @@ def _keep_model_reading(stored: EmailRecord, email: EmailRecord) -> None:
 
 def _write_digest(store: Store, settings: Settings, now: datetime | None) -> None:
     """The day's digest again, from the mail as it is filed now."""
+    from controller_inbox import statements
     from controller_inbox.digest import build_digest, write_digest_files
     from controller_inbox.profile import is_finance
     from controller_inbox.services import board_day
 
     now = now or datetime.now(timezone.utc)
     as_of = board_day(store, settings, now)
+    statements.refresh(store, settings)
     payload = build_digest(store, as_of=as_of, generated_at=now.astimezone(settings.tz), tz=settings.tz,
                            lookback_days=settings.digest_lookback_days, finance=is_finance(settings, store))
     write_digest_files(payload, settings.digest_dir, as_of.isoformat())

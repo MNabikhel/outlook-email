@@ -90,8 +90,10 @@ def process_message(
         body_preview=redact_financial_secrets(raw.body_preview or raw.body_text[:240]),
     )
     files = list(raw.attachments)
-    if mailbox is not None and not files and raw.has_attachments:
-        files = list(mailbox.get_attachments(raw.id))
+    if mailbox is not None and not files and (raw.has_attachments or raw.has_pictures):
+        from controller_inbox.folder_mail import without_quoted
+
+        files = without_quoted(store, raw.id, list(mailbox.get_attachments(raw.id)))
     if mailbox is not None and existing is None and files:
         # Mail read from a mailbox (Microsoft 365, the sample) keeps its files as they came, as the drop folder and
         # classic Outlook keep theirs: the Preview tab, Download and the page view open them.
@@ -130,6 +132,10 @@ def process_message(
 
     body_text = clean.body_text
     verdicts = [flag for flag in (existing.flags if existing else []) if flag in VERDICT_FLAGS]
+    # Deleted or reported as junk in Outlook while it was held, and back: what the user said of it still stands.
+    was_gone = store.held_gone([raw.id]).get(raw.id)
+    if was_gone and was_gone["marked"]:
+        verdicts = ["fraud_confirmed"]
     check = assess_email(
         store,
         trust_context(store, settings),
@@ -287,7 +293,7 @@ def process_message(
         cost_codes.refresh(store, settings, email_ids=[record.id])
         _settle_conversation(store, settings, record, conversation, now=now)
         stored = store.get_email(record.id) or record
-        if attachments_locked(stored) != (existing is not None and attachments_locked(existing)):
+        if was_gone or attachments_locked(stored) != (existing is not None and attachments_locked(existing)):
             recheck_passed_on(store, settings, [record.id], now=now)  # who passed it on, read before it
     except Exception:
         # The email is stored and on the board: a fraud check or cost code that couldn't be saved is logged, and the
@@ -335,10 +341,7 @@ def _read_as_taught(store: Store, sender: str, record: AttachmentRecord, anchor)
     learnt = teach.templates(store, sender, not_attachment=record.id)
     if not learnt:
         return
-    for field, got in teach.read_with(record.extracted_text or "", learnt, as_of=anchor).items():
-        if (record.extracted_fields.taught.get(field) or {}).get("by") == "you":
-            continue
-        record.extracted_fields = teach.with_taught(record.extracted_fields, field, got["value"], by="learnt", label=got["label"])
+    record.extracted_fields, _filled = teach.with_learnt(record.extracted_fields, record.extracted_text or "", learnt, as_of=anchor)
 
 
 def _as_stored(raw: RawMessage, stored: EmailRecord) -> RawMessage:
@@ -555,9 +558,8 @@ def ingest_mailbox(
         received = aware_utc(raw.received_at)
         if read_before and received < read_before and raw.id not in tries and store.has_email(raw.id):
             continue  # listed again only because the cursor waited for a message that failed
-        if not store.has_email(raw.id) and _moved_in_outlook(store, raw):
-            continue
-        if not store.has_email(raw.id) and _filed_from_a_file(store, raw):
+        filed = None if store.has_email(raw.id) else _moved_in_outlook(store, raw) or _filed_from_a_file(store, raw)
+        if filed is not None and not _another_scan(filed, raw):
             continue
         if not sample_checked:
             # The first real message from Outlook replaces the sample mailbox, as one from the drop folder does.
@@ -565,7 +567,9 @@ def ingest_mailbox(
             if not store.real_mail_count():
                 report["sample_cleared"] = store.clear_sample()
         try:
-            processed.append(process_message(raw, store, settings, mailbox, now=now))
+            record = process_message(raw, store, settings, mailbox, now=now) if filed is None else _add_new_files(store, settings, mailbox, raw, filed, now=now)
+            if record is not None:
+                processed.append(record)
         except Exception as exc:
             log.warning("Couldn't read message %s (%s)", raw.id, raw.subject, exc_info=True)
             report["failed"].append({"id": raw.id, "subject": redact_financial_secrets(raw.subject), "error": str(exc)[:300]})
@@ -588,23 +592,43 @@ def ingest_mailbox(
     return processed
 
 
-def _moved_in_outlook(store: Store, raw: RawMessage) -> bool:
-    """Whether this message was read already under another id: Outlook gives a message a new id when it is moved
-    to another folder. Only when a stored one with its Message-ID is this message (the same subject, sender and
+def _moved_in_outlook(store: Store, raw: RawMessage) -> EmailRecord | None:
+    """The stored email this message is, read already under another id: Outlook gives a message a new id when it is
+    moved to another folder. Only when a stored one with its Message-ID is this message (the same subject, sender and
     time): a copier gives every scan the same Message-ID, and a lookalike can copy the real vendor's."""
     from controller_inbox.mail_identity import another_message
 
     stored = store.get_emails(store.emails_with_message_id(raw.internet_message_id, raw.source))
-    return any(not another_message(email, raw) for email in stored.values())
+    return next((email for email in stored.values() if not another_message(email, raw)), None)
 
 
-def _filed_from_a_file(store: Store, raw: RawMessage) -> bool:
-    """Whether this message is already filed from the drop folder or classic Outlook (the same Message-ID, and
+def _filed_from_a_file(store: Store, raw: RawMessage) -> EmailRecord | None:
+    """The stored email this message is, filed from the drop folder or classic Outlook (the same Message-ID, and
     the same subject, sender and time, as the drop folder tells a reused Message-ID apart): it isn't filed twice,
     with a second set of tasks and its own invoice flagged as a duplicate of itself."""
     from controller_inbox.mail_identity import stored_from
 
-    return stored_from(store, raw, ("folder", "outlook")) is not None
+    return stored_from(store, raw, ("folder", "outlook"))
+
+
+def _another_scan(stored: EmailRecord, raw: RawMessage) -> bool:
+    """Whether a message taken for a stored email may be the next scan of a copier that gives every scan the same
+    Message-ID: it came at another moment, with files. The same message has the same time wherever it is."""
+    came = parse_stamp(stored.received_at)
+    return raw.has_attachments and came is not None and abs(aware_utc(raw.received_at) - came) > timedelta(seconds=10)
+
+
+def _add_new_files(store: Store, settings: Settings, mailbox: Mailbox, raw: RawMessage, stored: EmailRecord, *, now: datetime | None) -> EmailRecord | None:
+    """Add the files of another copy of a stored message that aren't stored with it yet, as the drop folder does.
+    None when it brings none."""
+    from controller_inbox.folder_mail import _new_files, without_quoted, write_extracted
+
+    copy = replace(raw, id=stored.id, source=stored.source, attachments=without_quoted(store, stored.id, list(mailbox.get_attachments(raw.id))))
+    copy.attachments = _new_files(settings, copy, stored)
+    if not copy.attachments:
+        return None
+    write_extracted(settings, copy)
+    return process_message(copy, store, settings, now=now)
 
 
 def invites(raw: RawMessage, email_id: str, now: datetime) -> list:
@@ -682,6 +706,11 @@ def _classify(
     own_file = any(c.document_type == DocumentType.AP_INVOICE for c in attachments)
     me = me or SimpleNamespace(id=email_id, subject=subject, sender_email=sender_email, threading={}, received_at="", flags=[], invoice_file=own_file)
     holders = _holders(store, fields.primary_invoice) if holders is None else holders
+    known = any(_brings_it(head) for head in store.email_heads([other for other in holders if other != email_id]))
+    if not known and not own_file and mail_words.asks_when_paid(subject, own_words(body)):
+        from controller_inbox.payment_questions import names_one_we_have
+
+        known = names_one_we_have(store, me, own_words(body))
     duplicate = bool(fields.primary_invoice and _repeats(store, me, holders if copies is None else copies, conversation or set(), own_file=own_file, fraud=fraud))
     classified = classify_email(
         subject=subject,
@@ -701,7 +730,7 @@ def _classify(
         colleague=_colleague(me),
         only_invitation=only_invitation,
         pay_hold=fraud not in {"caution", "high"} and _asks_to_hold(store, settings, me, subject, body, fields),
-        invoice_known=any(_brings_it(head) for head in store.email_heads([other for other in holders if other != email_id])),
+        invoice_known=known,
     )
     learned = match_correction(store, sender_email=sender_email, subject=subject, email_id=email_id, read_at=read_at)
     taught_change = bool(learned) and learned.get("corrected_category") == DocumentType.PAYMENT_INSTRUCTION_CHANGE.value

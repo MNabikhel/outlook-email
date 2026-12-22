@@ -282,10 +282,11 @@ def _stamp(text: str) -> datetime:
 # --- Which bill --------------------------------------------------------------------------------------------------
 
 _LABELLED = re.compile(
-    r"\b(?:job|project|phase|acct|account|p\.?o\.?|cod(?:e|ed|ing)(?:\s+(?:it|this))?(?:\s+(?:to|as|against))?)\s{0,3}(?:#|no\.?|number)?\s{0,3}[\w-]{0,20}\d[\w-]{0,20}(?:\s\d{2,3}-\d{2,6})?"
+    r"\b(?:job|project|check|cheque|ck|phase|acct|account|p\.?o\.?|cod(?:e|ed|ing)(?:\s+(?:it|this))?(?:\s+(?:to|as|against))?)\s{0,3}(?:#|no\.?|number)?\s{0,3}[\w-]{0,20}\d[\w-]{0,20}(?:\s\d{2,3}-\d{2,6})?"
     r"|(?<![\w-])\d{3,6}\s(?:job|account)\b",
     _I,
 )
+_WRITTEN_CHECK = re.compile(r"\bvoid\b|\b(?:check|cheque|ck)\s{0,3}(?:#|no\.?|number)?\s{0,3}\d{3,}", _I)
 _MONEY = re.compile(r"(?:US\$|CA\$|[$\u20ac\u00a3])\s?\d[\d,]*(?:\.\d+)?|(?<![\w-])\d{1,3}(?:,\d{3})+(?:\.\d+)?|(?<![\w.-])\d+\.\d{2}(?![\w.-])")
 _DAY = re.compile(
     r"\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]{0,6}\.?\s\d{1,2}(?:st|nd|rd|th)?(?:,?\s\d{4})?\b|(?<![\w/-])\d{1,2}/\d{1,2}(?:/\d{2,4})?(?![\w/-])|\b\d{1,2}(?:st|nd|rd|th)\b", _I
@@ -722,7 +723,7 @@ def _asked(store: Store, asks: list[tuple[Note, Said, list[dict[str, Any]]]], bi
     for note, said, about in reversed(asks):
         if note.done or (today - note.day).days > ASK_DAYS:
             continue
-        if _only_disputes(said):
+        if _not_a_bills(said):
             continue
         offered = about or [bill for bill in bills if _vendor_named(bill, note.text) or (bill["amount"] is not None and bill["amount"] in _fields(note.text, today).amounts)]
         numbers = set() if about else _unknown_number(said.words, today) or _another_invoice(note.text, [], today)
@@ -742,9 +743,10 @@ def _asked(store: Store, asks: list[tuple[Note, Said, list[dict[str, Any]]]], bi
     return out
 
 
-def _only_disputes(said: Said) -> bool:
-    """Whether its only word of a hold is that something is disputed."""
-    return {match.group(0).lower() for match in HOLD.finditer(normalize_text(said.words)[:1000])} <= {"dispute", "disputed", "disputing"}
+def _not_a_bills(said: Said) -> bool:
+    """Whether it asks for no bill to be held: its only word of a hold is that something is disputed, or it is about a
+    check that is written already ("void check 10502 and stop payment on it")."""
+    return bool(_WRITTEN_CHECK.search(said.words)) or {match.group(0).lower() for match in HOLD.finditer(normalize_text(said.words)[:1000])} <= {"dispute", "disputed", "disputing"}
 
 
 def holds_asked(subject: str, body: str, numbers: list[str] = ()) -> list[tuple[str, str]]:
@@ -752,7 +754,7 @@ def holds_asked(subject: str, body: str, numbers: list[str] = ()) -> list[tuple[
     invoice numbers read in it."""
     found: dict[str, tuple[str, str]] = {}
     for said in read(subject, body or ""):
-        if said.kind != "hold" or _only_disputes(said):
+        if said.kind != "hold" or _not_a_bills(said):
             continue
         written = links._numbers_written(_unlabelled(said.words))
         named = [number for number in numbers if links.number_key(number) in written] or [

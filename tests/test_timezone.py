@@ -209,3 +209,28 @@ def test_the_pop_out_chat_window_carries_the_setup_zone(settings, store):
     client = TestClient(create_app(settings, store))
     page = client.get("/chat/window").text
     assert 'data-tz="America/New_York"' in page
+
+
+def test_a_computer_that_changes_time_zone_is_followed_without_a_restart(monkeypatch, tmp_path):
+    """tzlocal remembers its first answer for as long as the program runs: after a flight, "today" and every meeting
+    stayed in the zone CloseDesk was opened in."""
+    import tzlocal
+
+    computer, remembered, asked = {"zone": "America/New_York"}, {}, []
+
+    def reload():
+        asked.append(1)
+        remembered["zone"] = computer["zone"]
+
+    monkeypatch.delenv("TZ", raising=False)
+    monkeypatch.setattr(tzlocal, "reload_localzone", reload)
+    monkeypatch.setattr(tzlocal, "get_localzone_name", lambda: remembered.setdefault("zone", computer["zone"]))
+    moment = {"now": 1000.0}
+    monkeypatch.setattr(clock.time, "monotonic", lambda: moment["now"])
+    monkeypatch.setattr(clock, "_zone_read_at", None, raising=False)
+    settings = Settings(data_dir=tmp_path / "data", inbox_dir=tmp_path / "inbox", timezone="auto", _env_file=None)
+    assert settings.tz.key == "America/New_York"
+    computer["zone"] = "America/Los_Angeles"
+    moment["now"] += 61
+    assert [settings.tz.key for _ in range(50)] == ["America/Los_Angeles"] * 50
+    assert len(asked) == 2, "asked at most once a minute: every page reads the zone many times"

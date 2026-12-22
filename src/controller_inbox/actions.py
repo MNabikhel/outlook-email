@@ -100,7 +100,7 @@ def held_words(flags: list[str]) -> HeldWords:
 CARRIED_TITLE = "Check the held email by phone before paying anything from this one"
 CARRIED_DETAIL = (
     "This passes on an email held as possible payment fraud. Call its sender on a number you already have, not one from the "
-    "email. The tasks to enter or pay come back when you mark the held email Not fraud."
+    "email. The tasks to enter or pay come back when you mark the held email Not fraud (or this one, once that email is no longer in your mail)."
 )
 CARRIED_SUMMARY = "Passes on an email held as possible payment fraud. Don't enter or pay anything from it until that is checked by phone."
 # What such an email asks for because of the one it passes on, not its sender's own question.
@@ -272,8 +272,7 @@ def extract_actions(
         )
     elif category == DocumentType.VENDOR_STATEMENT:
         add(
-            _named("Check", "vendor statement", None, subject),
-            "Compare it with AP: invoices that never arrived, amounts that differ, and what is past due.",
+            *statement_task(subject),
             None,
             importance if importance != Importance.LOW else Importance.MEDIUM,
             "vendor_statement",
@@ -394,6 +393,12 @@ def extract_actions(
         add(f"Accept or decline: {subject}", "Meeting invitation waiting on your answer.", due, Importance.MEDIUM, "meeting")
 
     return items
+
+
+def statement_task(subject: str) -> tuple[str, str]:
+    """The task of a vendor's statement, until it is checked against the mail (``statements.refresh``)."""
+    title = _named("Check", "vendor statement", None, subject)
+    return title, "Compare it with AP: invoices that never arrived, amounts that differ, and what is past due."
 
 
 def keep_task_status(fresh: list[ActionItem], stored: list[ActionItem]) -> list[ActionItem]:
