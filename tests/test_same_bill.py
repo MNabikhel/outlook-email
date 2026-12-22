@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
-from controller_inbox import bills, folder_mail, fraud, pipeline, same_bill
+from controller_inbox import bills, folder_mail, fraud, pipeline, same_bill, services
 from controller_inbox.web import create_app
 
 START = datetime(2026, 9, 21, 14, tzinfo=timezone.utc)
@@ -74,7 +74,8 @@ def test_who_counts_as_another_vendor(sender, another):
     assert not pipeline._another_vendors(mine, head("Billing", sender, None))
 
 
-def test_the_box_names_the_other_email_and_what_differs(store, settings, client):
+def test_the_box_names_the_other_email_and_what_differs(store, settings, client, monkeypatch):
+    monkeypatch.setattr(services, "board_day", lambda *_args, **_said: TODAY)  # from January on, the day says its year
     first = read(store, settings, "a")
     again = read(store, settings, "b", amount="1,650.00", hours=5)
     assert flagged(store, first)[0] is False and flagged(store, again) == (True, ["Review possible duplicate invoice CP-5521"])

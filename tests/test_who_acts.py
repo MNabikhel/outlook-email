@@ -129,7 +129,7 @@ def test_a_bill_to_pay_sooner_has_its_task_on_that_day(drop):  # noqa: F811
     assert due(email, "Code and enter") == "2026-12-22" and len(tasks(email)) == 1
 
 
-def test_a_bill_asked_for_early_says_so_and_is_overdue_only_after_its_own_day(drop, store, settings):  # noqa: F811
+def test_a_bill_asked_for_early_says_so_and_is_overdue_only_after_its_own_day(drop, store, settings, monkeypatch):  # noqa: F811
     """"Overdue 1 day" stood on the row that said it is due in two days."""
     email = drop("Invoice CG-901", "Please pay by December 22.", files=[file("CG-901.pdf", "CEDAR GLASS", "INVOICE CG-901", "Total due $6,200.00", "Due 12/24/2026")])
     (task,) = email.actions
@@ -143,6 +143,7 @@ def test_a_bill_asked_for_early_says_so_and_is_overdue_only_after_its_own_day(dr
     assert email.due_day == "2026-12-24"
     late = asked.due("overdue", date(2026, 12, 23))
     assert email.id not in {one.id for one in assistant.due_mail(store, late)}
+    monkeypatch.setattr(services, "board_day", lambda *_args, **_said: date(2026, 12, 23))
     assert "Asked for by Tue Dec 22" in TestClient(create_app(settings, store)).get("/actions").text
     assert shown(22) == ("Asked for today", False, 0, 0)
     assert shown(23) == ("Asked for by Tue Dec 22", False, 0, 0)
