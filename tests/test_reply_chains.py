@@ -204,9 +204,9 @@ def test_an_invoice_number_keeps_its_own_letters(text, number):
 
 
 def test_a_po_number_keeps_its_own_letters():
-    from controller_inbox.extract import PO_RE
+    from controller_inbox.extract import extract_fields
 
-    assert PO_RE.search("PO NX-4410 approved").group(1) == "NX-4410" and PO_RE.search("PO No. 4500123").group(1) == "4500123"
+    assert extract_fields("PO NX-4410 approved").po_numbers == ["NX-4410"] and extract_fields("PO No. 4500123").po_numbers == ["4500123"]
 
 
 # Guards against: once the separators before a number took no letters, a label word after a separator was no
