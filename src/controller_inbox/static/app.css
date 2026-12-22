@@ -697,6 +697,7 @@ details.correct summary { cursor: pointer; font-family: var(--serif); font-size:
 .statement-table .sum { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .statement-table .day { white-space: nowrap; }
 .statement-table tr.is-open td.said { font-weight: 600; }
+.statement-table .said a { text-decoration: underline; text-underline-offset: 2px; }
 .statement-table form { display: inline-block; margin: 0 0 0 8px; }
 @media screen and (max-width: 640px) {
   .statement-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }

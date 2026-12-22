@@ -418,3 +418,72 @@ def test_nothing_to_ask_for(store: Store, settings):
     _sent(store, settings, _statement(LINES[3:]))
     with pytest.raises(Invalid):
         statements.ask(store, settings, store.get_email("stmt"), TODAY)
+
+
+# On both views ----------------------------------------------------------------------------------------------------
+
+
+def fill(store: Store, settings) -> None:
+    """A mailbox with a statement of five invoices: one here, one for another amount, one named, one not here, one held;
+    and a bill to pay that isn't on it."""
+    _earlier(store, settings)
+    _mail(store, settings, "first", _invoice("RC-2201", "18,400.00"), subject="Invoice RC-2201", days=44)
+    _mail(store, settings, "second", _invoice("RC-2207", "22,750.00"), subject="Invoice RC-2207", days=30)
+    _mail(store, settings, "chase", subject="Past due", body="Hi, when will you pay our invoice RC-2212? Thanks, Sue", days=3)
+    _mail(store, settings, "left", _invoice("RC-2188", "1,960.00", day="12/01/2026"), subject="Invoice RC-2188", days=6)
+    _mail(store, settings, "bad", _invoice("RC-2225", "900.00"), subject="Invoice RC-2225", days=2)
+    _hold(store, "bad")
+    _sent(store, settings, _statement((*LINES, ("RC-2225", "12/14/2026", "900.00"))))
+
+
+@pytest.fixture
+def client(store, settings):
+    from fastapi.testclient import TestClient
+
+    from controller_inbox import web
+
+    fill(store, settings)
+    return TestClient(web.create_app(settings, store))
+
+
+def test_the_workspace_has_the_check_and_can_ask_and_keep(client):
+    from helpers import PAGE
+
+    found = client.get("/api/mail/stmt", headers=PAGE).json()
+    assert found["statement"]["badge"] == "2 not in your mail" and len(found["statement"]["rows"]) == 5
+    assert any("2 invoices not in your mail ($10,430.00)" in task["title"] for task in found["tasks"])  # the same page has the new title
+    assert client.get("/api/mail/first", headers=PAGE).json()["statement"] is None
+    assert client.get("/api/mail/bad", headers=PAGE).json()["statement"] is None
+
+    answer = client.post("/api/mail/stmt/statement", headers=PAGE, json={"number": "RC-2219", "have": True})
+    assert answer.status_code == 200 and "remembers" in answer.json()["message"]
+    assert client.get("/api/mail/stmt", headers=PAGE).json()["statement"]["badge"] == "1 not in your mail"
+    assert client.post("/api/mail/stmt/statement", headers=PAGE, json={"number": "RC-2219", "have": False}).status_code == 200
+    refused = client.post("/api/mail/stmt/statement", headers=PAGE, json={"number": "XX-1"})
+    assert refused.status_code in (400, 409, 422) and "isn't on this statement" in refused.json()["detail"]
+    assert client.post("/api/mail/stmt/statement", json={"number": "RC-2219"}).status_code == 403
+
+    asked = client.post("/inbox/stmt/draft", headers=PAGE, json={"about": "statement"})
+    assert asked.json()["mode"] == "statement" and "RC-2219" in asked.json()["text"] and "RC-2225" not in asked.json()["text"]
+    assert "don't have" not in client.post("/inbox/stmt/draft", headers=PAGE, json={}).json()["text"]  # a plain reply stays one
+    nothing = client.post("/inbox/first/draft", headers=PAGE, json={"about": "statement"})
+    assert nothing.status_code == 409 and "nothing to ask" in nothing.json()["detail"]
+
+
+def test_the_classic_page_says_the_same(client):
+    from html import unescape
+
+    from helpers import PAGE
+
+    text = unescape(client.get("/inbox/stmt").text)
+    found = client.get("/api/mail/stmt", headers=PAGE).json()["statement"]
+    for said in (found["head"], found["badge"], found["ask_label"], *(row["text"] for row in found["rows"]), "In Bills to pay but not on this statement", "RC-2188"):
+        assert said in text, said
+    assert 'id="statement"' not in client.get("/inbox/first").text
+    assert "/inbox/bad/files/" not in text  # the held email's file isn't opened from here
+
+    saved = client.post("/inbox/stmt/statement", data={"number": "RC-2219"}, headers={"Origin": "http://testserver"})
+    assert saved.status_code == 200 and "Saved. The next statement" in unescape(saved.text) and "You said you have it" in unescape(saved.text)
+    back = client.post("/inbox/stmt/statement", data={"number": "RC-2219", "undo": "1"}, headers={"Origin": "http://testserver"})
+    assert "You said you have it" not in unescape(back.text)
+    assert "2 invoices not in your mail" in unescape(client.get("/actions").text)
