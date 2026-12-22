@@ -246,6 +246,7 @@ def _focus(
     best: dict[str, dict[str, Any]] = {}
     task_counts: Counter[str] = Counter()
     late: set[str] = set()
+    now_due: set[str] = set()  # held mail with them, as Tasks and the figures beside the list count it
 
     for action, stub in open_actions:
         email = full(stub.id)
@@ -258,6 +259,8 @@ def _focus(
         due = action.due_date
         if due and due < today and not fraud:
             late.add(email.id)
+        if due == today:
+            now_due.add(email.id)
         if fraud:
             score, kind, label = 1000, "fraud", "Verify by phone"
         elif back.get(email.id, "") >= today:
@@ -314,6 +317,7 @@ def _focus(
         row["rank"] = index
         row["for_today"] = row["email_id"] in window_ids or row["kind"] not in ("due_soon", "due_week", "waiting")
         row["overdue"] = row["email_id"] in late
+        row["due_today"] = row["email_id"] in now_due
         row["more_tasks"] = max(0, task_counts.get(row["email_id"], 0) - (1 if row.get("action_id") else 0))
     return ranked
 

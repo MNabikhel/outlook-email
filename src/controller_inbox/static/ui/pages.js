@@ -133,6 +133,10 @@ function sortOffer(offer, actions) {
   );
 }
 
+/** The figures count tasks, the list's filters its emails: where the two differ (an email with two tasks, one put away),
+    the figure says what it counts, so the same words never stand by two numbers. */
+const tasksSaid = (words, tasks, emails) => (tasks === emails ? words : `Tasks ${words.toLowerCase()}`);
+
 export function todayView(data, meta, actions) {
   if (!meta.counts.emails && actions) return getStarted(meta, actions);
   const k = data.kpis;
@@ -150,8 +154,8 @@ export function todayView(data, meta, actions) {
         "div",
         { class: "kpis" },
         kpi("Open tasks", k.open_actions, "", "/app/tasks"),
-        kpi("Overdue", k.overdue_actions, k.overdue_actions ? "warn" : ""),
-        kpi("Due today", k.due_today),
+        kpi(tasksSaid("Overdue", k.overdue_actions, data.focus.filter((row) => row.overdue).length), k.overdue_actions, k.overdue_actions ? "warn" : ""),
+        kpi(tasksSaid("Due today", k.due_today, data.focus.filter((row) => row.due_today).length), k.due_today),
         kpi("Fraud flags", meta.counts.fraud_alerts, meta.counts.fraud_alerts ? "danger" : "", "/app/fraud"),
         meta.coding.review && !meta.coding.waiting ? kpi("AP to code", meta.coding.review, "", "/app/coding") : null
       ),
