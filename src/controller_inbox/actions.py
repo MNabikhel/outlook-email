@@ -263,8 +263,7 @@ def extract_actions(
         )
     elif category == DocumentType.VENDOR_STATEMENT:
         add(
-            _named("Check", "vendor statement", None, subject),
-            "Compare it with AP: invoices that never arrived, amounts that differ, and what is past due.",
+            *statement_task(subject),
             None,
             importance if importance != Importance.LOW else Importance.MEDIUM,
             "vendor_statement",
@@ -383,6 +382,12 @@ def extract_actions(
         add(f"Accept or decline: {subject}", "Meeting invitation waiting on your answer.", due, Importance.MEDIUM, "meeting")
 
     return items
+
+
+def statement_task(subject: str) -> tuple[str, str]:
+    """The task of a vendor's statement, until it is checked against the mail (``statements.refresh``)."""
+    title = _named("Check", "vendor statement", None, subject)
+    return title, "Compare it with AP: invoices that never arrived, amounts that differ, and what is past due."
 
 
 def keep_task_status(fresh: list[ActionItem], stored: list[ActionItem]) -> list[ActionItem]:

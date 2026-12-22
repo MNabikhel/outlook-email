@@ -170,7 +170,8 @@ function grid(sheet, formula) {
     { class: "xl-scroll" },
     sheet.note ? h("p", { class: "muted small xl-more" }, sheet.note) : null,
     h("table", { class: "xl-grid" }, colgroup, head, h("tbody", null, rows)),
-    more ? h("p", { class: "muted small xl-more" }, `${more} not shown here. Download the file, or ask CloseDesk about them.`) : null
+    more ? h("p", { class: "muted small xl-more" }, `${more} not shown here. Download the file, or ask CloseDesk about them.`) : null,
+    sheet.hidden_rows ? h("p", { class: "muted small xl-more" }, `${plural(sheet.hidden_rows, "row")} with data ${sheet.hidden_rows === 1 ? "is" : "are"} hidden in this sheet (by a filter, or by hand), so ${sheet.hidden_rows === 1 ? "it isn't" : "they aren't"} drawn here. The Text tab has ${sheet.hidden_rows === 1 ? "it" : "them"}.`) : null
   );
 }
 

@@ -34,10 +34,11 @@
     {% if email is defined and email %}
     <button type="button" class="ghost tiny" data-ask="Summarize this email and its attachments">Summarize this email</button>
     {% endif %}
-    <button type="button" class="ghost tiny" data-ask="What's urgent today?">What's urgent today?</button>
-    <button type="button" class="ghost tiny" data-ask="What needs a reply from me?">Needs a reply</button>
-    <button type="button" class="ghost tiny" data-ask="Anything waiting for my approval?">Approvals</button>
-    <button type="button" class="ghost tiny" data-ask="How do I set up CloseDesk?">Setup help</button>
+    {# These are about all mail, whatever email is open. #}
+    <button type="button" class="ghost tiny" data-ask-all data-ask="What's urgent today?">What's urgent today?</button>
+    <button type="button" class="ghost tiny" data-ask-all data-ask="What needs a reply from me?">Needs a reply</button>
+    <button type="button" class="ghost tiny" data-ask-all data-ask="Anything waiting for my approval?">Approvals</button>
+    <button type="button" class="ghost tiny" data-ask-all data-ask="How do I set up CloseDesk?">Setup help</button>
   </div>
   <div class="chat-files" hidden></div>
   <p class="chat-hint" role="status"></p>

@@ -2,7 +2,7 @@
 
 An update brings better rules, and mail already stored keeps what the old ones made of it: a payment you received is
 still a bill to pay, a thank-you still a task. When stored mail was read by an older version (``models.READING_VERSION``,
-kept with each email), Today asks once whether to sort it again, and Settings → Sync inbox has the same button.
+kept with each email), Today asks once whether to sort it again, and Settings has the same button.
 
 - Each email is read from what is stored: its text and the text of its files. No file is opened and no model asked.
 - What you did stays: done, Later, the categories you chose, your fraud verdicts, ticked tasks, bills marked done or not
@@ -39,7 +39,7 @@ log = logging.getLogger(__name__)
 
 ASKED_KEY = "sort_again_asked"  # the version Today asked about: not asked twice
 RUN_KEY = "sort_again_run"  # what a run that isn't through has done so far
-WHERE = "Settings → Sync inbox"
+WHERE = "Settings"
 # Left to the pages after each email, so they answer as quickly as before while this runs.
 REST_SHARE, REST_AT_MOST = 0.3, 0.05
 
@@ -64,12 +64,12 @@ def offer(store: Store) -> dict | None:
 
 
 def answered(store: Store) -> None:
-    """Asked once: Today doesn't ask again until a later version reads mail differently."""
+    """Not now, or it began: Today doesn't ask again until a later version reads mail differently."""
     store.set_state(ASKED_KEY, str(READING_VERSION))
 
 
 def describe(store: Store) -> dict:
-    """What Settings → Sync inbox says about it, in both interfaces."""
+    """What Settings says about it, in both interfaces."""
     left = waiting(store)
     done = _run_so_far(store).get("sorted", 0) if left else 0
     if not left:
@@ -210,6 +210,7 @@ def run(
                 raise RuntimeError(f"Your mail wasn't sorted again: a copy of it is made first, and that didn't work. {exc}") from exc
             so_far = {**so_far, "version": READING_VERSION, "copied": today}
             store.set_state(RUN_KEY, json.dumps(so_far))
+        answered(store)
         done = Changes()
         try:
             stopped = _sort(store, settings, done, progress, stop, now)
@@ -296,8 +297,8 @@ def _one(store: Store, settings: Settings, email_id: str, judged: _Judged, done:
         fraud.save_check(store, email, check, now=now)
     if not changed:
         return
-    if cost_codes.is_ap_invoice(email) or cost_codes.is_ap_invoice(stored):
-        cost_codes.refresh(store, settings, email_ids=[email_id])
+    if store.bringing_invoices([email_id]) or store.cost_codings_for([email_id]):
+        cost_codes.refresh(store, settings, email_ids=[email_id])  # to enter in AP now, or no longer
     if fraud.attachments_locked(email) and not fraud.attachments_locked(stored):
         from controller_inbox import calendar_events
 
@@ -377,12 +378,14 @@ def _keep_model_reading(stored: EmailRecord, email: EmailRecord) -> None:
 
 def _write_digest(store: Store, settings: Settings, now: datetime | None) -> None:
     """The day's digest again, from the mail as it is filed now."""
+    from controller_inbox import statements
     from controller_inbox.digest import build_digest, write_digest_files
     from controller_inbox.profile import is_finance
     from controller_inbox.services import board_day
 
     now = now or datetime.now(timezone.utc)
     as_of = board_day(store, settings, now)
+    statements.refresh(store, settings)
     payload = build_digest(store, as_of=as_of, generated_at=now.astimezone(settings.tz), tz=settings.tz,
                            lookback_days=settings.digest_lookback_days, finance=is_finance(settings, store))
     write_digest_files(payload, settings.digest_dir, as_of.isoformat())

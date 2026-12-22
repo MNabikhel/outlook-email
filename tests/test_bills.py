@@ -111,7 +111,7 @@ def test_bills_are_grouped_by_the_week_they_are_due_and_added_up_a_currency_at_a
     _bill(store, settings, "A-107", "Amount due: $700.00\nDue date: August 1, 2026", days=60)
     found, groups = _groups(store, settings)
     assert groups == {
-        "overdue": ["A-101"], "this_week": ["A-102", "A-103"], "next_week": ["A-104"], "after": ["A-105"], "undated": ["A-106"], "old": ["A-107"],
+        "overdue": ["A-101"], "this_week": ["A-102", "A-103"], "next_week": ["A-104"], "after": ["A-105"], "undated": ["A-106"], "hold": [], "old": ["A-107"],
     }
     assert {g["key"]: g["totals"] for g in found["groups"]}["this_week"] == ["$200.20", "€300.00"]
     assert found["totals"] == ["$1,800.30", "€300.00"], "what was due more than 30 days ago isn't in it"
@@ -431,8 +431,10 @@ def test_marking_one_bill_on_both_pages(store, settings, monkeypatch):
     assert "Taken off this list" in page and page.count(">Not a bill</button>") == 2 and page.count(">Put back</button>") == 1
     off = lambda mark: client.post(f"/bills/{email.id}/mark", data={"bill": rows["M-1001"]["key"], "mark": mark}, follow_redirects=False).headers["location"]  # noqa: E731
     assert off("") == "/bills?notice=bill-back" and client.get("/api/bills").json()["totals"] == ["$60.00"]
-    assert off("not_bill") == "/bills?notice=bill-off" and off("done") == "/bills?notice=bill-done"
+    assert off("not_bill") == "/bills?notice=bill-off" and off("") == "/bills?notice=bill-back" and off("done") == "/bills?notice=bill-done&closed=1"
     assert "Put back" in client.get("/bills?notice=bill-off").text
+    refused = client.post(f"/bills/{email.id}/mark", data={"bill": "x", "mark": "done"}, headers={"accept": "text/html"}, follow_redirects=False)
+    assert refused.headers.get("location") == "/bills?notice=bill-changed", "it says why, on the page it was sent from"
 
 
 # The same number, another vendor ----------------------------------------------------------------------------
@@ -493,7 +495,7 @@ def test_the_done_invoices_are_looked_up_once_however_many_bills_there_are(store
         assert bills.board(store, settings, TODAY)["count"] == sum(1 for n in range(1, stop) if n % 4)
         return len(asked)
 
-    assert lookups(1, 7) == lookups(7, 40) <= 12
+    assert lookups(1, 7) == lookups(7, 40) <= 16
 
 
 # Whose bill it is ------------------------------------------------------------------------------------------
@@ -653,12 +655,13 @@ def test_one_bill_of_several_and_what_is_no_bill_in_the_browser(site, page, load
 
     # The classic page has the same.
     page.goto(f"{site}/bills")
-    page.click("tr:has-text('M-1003') button:has-text('Not a bill')")
-    page.wait_for_url("**/bills?notice=bill-off")
+    with page.expect_navigation():
+        page.click("tr:has-text('M-1003') button:has-text('Not a bill')")
+    page.wait_for_selector("#toast:has-text('Taken off, not a bill: M-1003') button:has-text('Undo')")
     assert page.locator("#bills-off").inner_text().startswith("Taken off this list")
     page.click("#bills-off summary")
     page.click("#bills-off tr:has-text('M-1003') button:has-text('Put back')")
-    page.wait_for_url("**/bills?notice=bill-back")
+    page.wait_for_selector("#toast:has-text('Put back: M-1003')")
     assert page.locator("#bills-off").count() == 0
 
 

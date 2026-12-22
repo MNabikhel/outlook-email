@@ -156,3 +156,15 @@ def test_a_column_no_row_fills_keeps_its_own_heading():
     assert _empty_columns(327.8, 395.0, 340.9, check, 5.0) == []
     # A heading set left over figures set right, with no other heading beside it, names the figures.
     assert _empty_columns(250.0, 370.0, 260.0, [Word("Amount", 300.0, 336.0, True)], 5.0) == []
+
+
+def test_the_euro_sign_of_a_font_every_reader_has_built_in_is_read():
+    """pdfminer's list of those fonts is older than the sign: it was dropped, and the amount read as dollars."""
+    from datetime import date
+
+    from controller_inbox.extract import extract_fields
+
+    page = [Text(72, 700, "Invoice Number: KM-20931"), Text(360, 660, "Total due", bold=True), Text(540, 660, "€2,100.00", bold=True, right=True)]
+    text = pdf_text(build_pdf([page]))
+    assert "€2,100.00" in text, text
+    assert extract_fields(text, as_of=date(2026, 12, 21)).primary_amount_text == "€2,100.00"

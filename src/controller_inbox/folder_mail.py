@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import base64
+import io
 import logging
 import mimetypes
+import os
 import quopri
 import re
 import shutil
 import time
+import zipfile
 from collections.abc import Callable
 from datetime import datetime, timezone
 from email import policy
@@ -17,7 +20,8 @@ from email.parser import BytesParser
 from email.utils import parseaddr, parsedate_to_datetime
 from pathlib import Path
 
-from controller_inbox import links, tnef
+from controller_inbox import config, links, tnef
+from controller_inbox.body_pictures import BodyPictures, is_picture
 from controller_inbox.config import Settings
 from controller_inbox.documents import decode_text
 from controller_inbox.extract import _rtf_text, explode_archives, html_to_text, sha256_bytes
@@ -27,8 +31,9 @@ from controller_inbox.pipeline import attachment_text, process_message
 from controller_inbox.store import Store
 
 
-# extract-msg logs every Outlook property it doesn't know; the file still reads fine.
-logging.getLogger("extract_msg").setLevel(logging.ERROR)
+# extract-msg logs every Outlook property it doesn't know, and every attachment it can't make out (``_msg_attachments``
+# says which those are); the email still reads fine.
+logging.getLogger("extract_msg").setLevel(logging.CRITICAL)
 log = logging.getLogger(__name__)
 
 MESSAGE_SUFFIXES = {".msg", ".eml"}
@@ -75,6 +80,7 @@ def ingest_folder(
         try:
             raw = _read_batch(path, sidecars)
             existing = find_existing(store, raw)
+            raw.attachments = without_quoted(store, existing.id if existing is not None else raw.id, raw.attachments)
             if existing is not None:
                 # Another copy of a stored message: only files it doesn't hold yet are read and added.
                 raw.attachments = _new_files(settings, raw, existing)
@@ -381,12 +387,12 @@ def _eml_content(message, prefix: str = "", depth: int = 0) -> tuple[str, list[R
     html_fallback = ""
     calendar = b""
     ics_attached = False
-    # A picture is shown inside the body only when the HTML refers to its Content-ID, as the .msg reader checks.
     html = "\n".join(
         _decode_text_part(part, part.get_payload(decode=True) or b"")
         for part in _eml_leaves(message)
         if part.get_content_type() == "text/html" and not part.get_filename()
     )
+    pictures = BodyPictures(html, _split_address(_address_header(message, "from"))[0], bulk=_sent_to_a_list(message))
     for part in _eml_leaves(message):
         filename = part.get_filename()
         ctype = part.get_content_type()
@@ -398,10 +404,12 @@ def _eml_content(message, prefix: str = "", depth: int = 0) -> tuple[str, list[R
             continue
         disposition = (part.get_content_disposition() or "").lower()
         payload = part.get_payload(decode=True) or b""
-        cid = str(part.get("content-id") or "").strip().strip("<>")
-        if inline_picture(ctype, filename or "", len(payload), disposition != "attachment" and bool(cid and cid in html)):
+        cid = _header(part, "content-id").strip().strip("<>")
+        # A picture is shown inside the body only when the HTML refers to its Content-ID, as the .msg reader checks.
+        shown = disposition != "attachment" and is_picture(ctype, filename or "") and pictures.shows(cid)
+        if shown and not pictures.keeps(filename or "", payload, cid):
             continue
-        if filename or disposition == "attachment":
+        if filename or disposition == "attachment" or shown:
             mail = mail_file_attachments(filename or "", ctype, payload, prefix, depth)
             if mail is not None:
                 attachments.extend(mail)
@@ -413,6 +421,7 @@ def _eml_content(message, prefix: str = "", depth: int = 0) -> tuple[str, list[R
                     content_type=ctype,
                     size_bytes=len(payload),
                     content=payload,
+                    quoted=shown and pictures.quotes(cid),
                 )
             )
             ics_attached = ics_attached or (filename or "").lower().endswith(".ics")
@@ -509,13 +518,20 @@ def _forward_stem(filename: str, subject: str) -> str:
     return re.sub(r"[\\/]", "_", stem).strip()[:80] or "forwarded message"
 
 
-def parse_msg(path: Path) -> RawMessage:
+def open_msg(source: str | bytes):
+    """An Outlook .msg, by its path or its bytes. A part of it that extract-msg can't make out (a file shared as a link,
+    an embedded Excel object, a damaged entry) is then left for ``_msg_attachments`` to say, instead of failing the
+    whole email."""
     try:
         import extract_msg
+        from extract_msg.enums import ErrorBehavior
     except ImportError as exc:
         raise RuntimeError("Reading .msg files requires the extract-msg package.") from exc
+    return extract_msg.Message(source, errorBehavior=ErrorBehavior.SUPPRESS_ALL)
 
-    message = extract_msg.Message(str(path))
+
+def parse_msg(path: Path) -> RawMessage:
+    message = open_msg(str(path))
     try:
         subject = message.subject or ""
         sender_name, sender_email = _split_address(message.sender or "")
@@ -525,7 +541,10 @@ def parse_msg(path: Path) -> RawMessage:
         body = _msg_body(message)
         received = _coerce_date(getattr(message, "date", None))
         attachments = _msg_attachments(message)
-        header = getattr(message, "header", None)
+        header = _msg_property(message, "header")
+        # A message without the time it was sent (imported mail, one marked unsent) has the Date in its headers, or
+        # the time it was delivered.
+        received = received or _email_date(header.get("Date") if header is not None else None) or _coerce_date(_msg_property(message, "receivedTime"))
         reply_to = _reply_address(str(header.get("Reply-To") or "")) if header is not None else ""
         message_id = str(getattr(message, "messageId", None) or "").strip()
         threading = msg_threading(message)
@@ -648,35 +667,105 @@ def _decode_with(data: bytes, charset: str | None) -> str:
         return decode_text(data)
 
 
+def _sent_to_a_list(headers) -> bool:
+    """Whether an email's headers say it is a newsletter or another mailing. ``headers``: a MIME message, or a .msg's."""
+    try:
+        return bool(headers.get("List-Unsubscribe") or str(headers.get("Precedence") or "").strip().lower() in {"bulk", "list"})
+    except Exception:
+        return False
+
+
 def _msg_attachments(message, prefix: str = "", depth: int = 0) -> list[RawAttachment]:
-    """Files on a .msg, and the files inside any email attached to it (named "forwarded › file.pdf")."""
-    html = _msg_html(message)
+    """Files on a .msg, and the files inside any email attached to it (named "forwarded › file.pdf"). One that can't be
+    read is listed as a note that says so (``_not_read``): it never fails the email, and is never left out unsaid."""
+    files = _msg_files(message)
+    if not files:
+        return []
+    sender = _split_address(str(_msg_property(message, "sender") or ""))[0]
+    pictures = BodyPictures(_msg_html(message), sender, bulk=_sent_to_a_list(_msg_property(message, "header")))
     found: list[RawAttachment] = []
-    for att in getattr(message, "attachments", None) or []:
-        filename = att.longFilename or att.shortFilename or getattr(att, "displayName", None) or "attachment"
-        payload = att.data if att.data is not None else b""
-        if isinstance(payload, str):
-            payload = payload.encode("utf-8", errors="replace")
-        if isinstance(payload, (bytes, bytearray)):
-            content_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
-            mail = mail_file_attachments(filename, content_type, bytes(payload), prefix, depth)
-            if mail is not None:
-                found.extend(mail)
-                continue
-            cid = str(getattr(att, "cid", None) or getattr(att, "contentId", None) or "")
-            inline = bool(getattr(att, "hidden", False)) or bool(cid and cid.strip("<>") in html)
-            if inline_picture(content_type, filename, len(payload), inline):
-                continue
-            found.append(_attachment(prefix + filename, content_type, bytes(payload)))
-            continue
-        # A forwarded email attached as an item: keep its text, then the files it carried.
-        stem = _forward_stem(filename, "")
-        inner = getattr(payload, "attachments", None) or []
-        text = _embedded_message_text(payload, [a.longFilename or a.shortFilename or "" for a in inner])
-        found.append(_attachment(f"{prefix}{stem}.txt", "text/plain", text.encode("utf-8")))
-        if depth < MAX_NESTING:
-            found.extend(_msg_attachments(payload, f"{prefix}{stem} › ", depth + 1))
+    for att in files:
+        try:
+            found.extend(_msg_attachment(message, att, pictures, prefix, depth))
+        except Exception:
+            log.warning("Couldn't read an attachment of a .msg file", exc_info=True)
+            found.append(_not_read(att, prefix))
     return found
+
+
+def _msg_files(message) -> list:
+    """The attachments extract-msg lists for a .msg, [] when it can't list them (which is logged)."""
+    return list(_msg_property(message, "attachments") or [])
+
+
+def _msg_name(att) -> str:
+    return tidy(att.longFilename or att.shortFilename or getattr(att, "displayName", None))
+
+
+def _msg_attachment(message, att, pictures: BodyPictures, prefix: str, depth: int) -> list[RawAttachment]:
+    """One attachment of a .msg: the file, [] for a picture that is only decoration, or an attached email's text and
+    files."""
+    filename = _msg_name(att) or "attachment"
+    held = "__substg1.0_3701000D"  # where a .msg keeps an attached item or an embedded object
+    try:
+        payload = att.data
+    except NotImplementedError:  # a link shared from OneDrive or SharePoint
+        payload = None
+    if payload is None and att.exists(f"{held}/__properties_version1.0"):
+        payload = _attached_item(message, att, held)
+    if payload is None and att.exists(f"{held}/Package"):
+        payload = att.getStream(f"{held}/Package")  # an Excel sheet or Word page put in the email: its own file
+    if payload is None:
+        return [_not_read(att, prefix)]
+    if isinstance(payload, str):
+        payload = payload.encode("utf-8", errors="replace")
+    if isinstance(payload, (bytes, bytearray)):
+        payload = bytes(payload)
+        filename = typed_name(filename, "", payload)
+        content_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+        mail = mail_file_attachments(filename, content_type, payload, prefix, depth)
+        if mail is not None:
+            return mail
+        cid = str(getattr(att, "cid", None) or getattr(att, "contentId", None) or "")
+        file = _attachment(prefix + filename, content_type, payload)
+        if is_picture(content_type, filename) and (getattr(att, "hidden", False) or pictures.shows(cid)):
+            if not pictures.keeps(filename, payload, cid):
+                return []
+            file.quoted = pictures.quotes(cid)
+        return [file]
+    # A forwarded email attached as an item: keep its text, then the files it carried.
+    stem = _forward_stem(filename, "")
+    text = _embedded_message_text(payload, [_msg_name(inner) for inner in _msg_files(payload)])
+    found = [_attachment(f"{prefix}{stem}.txt", "text/plain", text.encode("utf-8"))]
+    if depth < MAX_NESTING:
+        found.extend(_msg_attachments(payload, f"{prefix}{stem} › ", depth + 1))
+    return found
+
+
+def _attached_item(message, att, held: str):
+    """An Outlook item attached to a .msg of a kind extract-msg has no reader for (a shared calendar, a posted file, a
+    recall), opened as the message it is."""
+    return type(message)(message.path, prefix=message.prefix / att.dir / held, parentMsg=message, treePath=att.treePath, **message.kwargs)
+
+
+def _not_read(att, prefix: str) -> RawAttachment:
+    where = tidy(_msg_property(att, "longPathname"))
+    return not_read_note(_msg_name(att), where, link=where.lower().startswith(("http://", "https://")), prefix=prefix)
+
+
+def not_read_note(name: str, where: str = "", *, link: bool = False, prefix: str = "") -> RawAttachment:
+    """A note in the place of an attachment CloseDesk couldn't read: its name, and where it is kept when the email says.
+    ``link``: the email only links to it (shared from OneDrive or SharePoint)."""
+    name = name or "attachment"
+    if link:
+        title = f"Link to {name}"
+        said = f"This email has a link to a file, not the file itself, so CloseDesk couldn't read it. Open it from the email in Outlook.\nFile: {name}"
+        said += f"\nLink: {where}" if where else ""
+    else:
+        title = f"{name} (not read)"
+        said = f"CloseDesk couldn't read this file: the email doesn't hold it, or holds it in a form only Outlook opens. Open the email in Outlook to see it.\nFile: {name}"
+        said += f"\nKept at: {where}" if where and where != name else ""
+    return _attachment(f"{prefix}{title}.txt", "text/plain", said.encode("utf-8"))
 
 
 _OLE_SIGNATURE = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
@@ -697,13 +786,10 @@ def mail_file_attachments(
         return None
     try:
         if (lower.endswith(".msg") or ctype == "application/vnd.ms-outlook") and data.startswith(_OLE_SIGNATURE):
-            import extract_msg
-
-            message = extract_msg.Message(data)
+            message = open_msg(data)
             try:
                 stem = _forward_stem(filename, tidy(_msg_property(message, "subject")))
-                inner = getattr(message, "attachments", None) or []
-                text = _embedded_message_text(message, [a.longFilename or a.shortFilename or "" for a in inner])
+                text = _embedded_message_text(message, [_msg_name(inner) for inner in _msg_files(message)])
                 found = [_attachment(f"{prefix}{stem}.txt", "text/plain", text.encode("utf-8"))]
                 found.extend(_msg_attachments(message, f"{prefix}{stem} › ", depth + 1))
                 return found
@@ -733,14 +819,57 @@ def mail_file_attachments(
     return None
 
 
+# The endings of the kinds of file mail carries. Not ``mimetypes.guess_extension`` alone: on Windows that reads the
+# computer's own list, where a program can have put anything.
+_ENDINGS = {
+    "application/pdf": ".pdf", "image/png": ".png", "image/jpeg": ".jpg", "image/jpg": ".jpg", "image/gif": ".gif", "image/tiff": ".tif",
+    "image/bmp": ".bmp", "image/webp": ".webp", "image/heic": ".heic", "text/plain": ".txt", "text/csv": ".csv", "text/html": ".html",
+    "text/calendar": ".ics", "application/zip": ".zip", "application/x-zip-compressed": ".zip", "application/rtf": ".rtf", "text/rtf": ".rtf",
+    "application/msword": ".doc", "application/vnd.ms-excel": ".xls", "application/vnd.ms-outlook": ".msg", "message/rfc822": ".eml",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ".xlsx",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation": ".pptx",
+    "application/xml": ".xml", "text/xml": ".xml", "application/json": ".json",
+}
+_FIRST_BYTES = {b"%PDF-": ".pdf", b"\x89PNG\r\n": ".png", b"\xff\xd8\xff": ".jpg", b"GIF8": ".gif", b"II*\x00": ".tif", b"MM\x00*": ".tif"}
+
+
+def typed_name(filename: str, content_type: str, data: bytes) -> str:
+    """A file's name with the ending of what it is ("Invoice" that is a PDF is "Invoice.pdf"), so it is read, shown and
+    opened as one. A name that ends as some kind of file already is left alone."""
+    if mimetypes.guess_type(filename)[0] or _split_suffix(filename)[1].lower() in {".msg", ".eml", ".dat", ".p7m", ".p7s", ".asc"}:
+        return filename
+    ending = next((suffix for first, suffix in _FIRST_BYTES.items() if data.startswith(first)), "")
+    if not ending and data.startswith(b"PK\x03\x04"):
+        ending = _office_ending(data)
+    return filename + (ending or ("" if _split_suffix(filename)[1] else _ENDINGS.get((content_type or "").lower(), "")))
+
+
+def _office_ending(data: bytes) -> str:
+    """What a file that is a zip inside is: a workbook, a document, slides, or a zip."""
+    try:
+        names = zipfile.ZipFile(io.BytesIO(data)).namelist()
+    except Exception:
+        return ""
+    kinds = {"xl/": ".xlsx", "word/": ".docx", "ppt/": ".pptx"}
+    return next((ending for folder, ending in kinds.items() if any(name.startswith(folder) for name in names)), ".zip")
+
+
 def _attachment(filename: str, content_type: str, payload: bytes) -> RawAttachment:
     return RawAttachment(id=filename, filename=filename, content_type=content_type, size_bytes=len(payload), content=payload)
 
 
-def inline_picture(content_type: str, filename: str, size: int, inline: bool) -> bool:
-    """Signature logos and pasted pictures shown inside the body, not files anyone sent."""
-    picture = content_type.startswith("image/") or filename.lower().endswith((".png", ".jpg", ".jpeg", ".gif", ".bmp"))
-    return picture and inline and size < 400_000
+def without_quoted(store: Store, email_id: str, files: list[RawAttachment]) -> list[RawAttachment]:
+    """An email's files without the pictures it only quotes from an earlier email that has them here: a reply to a photo
+    of an invoice brings no second one. One quoted from mail held as possible payment fraud stays, so what the email
+    passes on is checked."""
+    hashes = {sha256_bytes(att.content): att for att in files if att.quoted and att.content}
+    if not hashes:
+        return files
+    rows = [row for row in store.mail_with_files(hashes) if row["id"] != email_id]
+    held = {row["sha256"] for row in rows if row["held"]}
+    here = {row["sha256"] for row in rows} - held
+    return [att for att in files if not (att.quoted and att.content and sha256_bytes(att.content) in here)]
 
 
 def _msg_smtp_address(message) -> str:
@@ -929,17 +1058,22 @@ def _new_files(settings: Settings, raw: RawMessage, existing) -> list[RawAttachm
         att.id = att.filename
         fresh.append(att)
     taken = {safe_filename(name).casefold() for name in names}
-    folder = settings.inbox_extracted / raw.id
+    folder = kept_folder(settings, raw.id)
     if folder.is_dir():
         taken |= {path.name.casefold() for path in folder.iterdir()}
     return unique_attachments(fresh, taken=taken)
+
+
+def kept_folder(settings: Settings, email_id: str = "") -> Path:
+    """Where an email's files are kept as they came (inbox/extracted/<email id>), or the folder all of those are in."""
+    return config.long_path(settings.inbox_extracted / email_id)
 
 
 def write_extracted(settings: Settings, raw: RawMessage) -> None:
     """Keep a message's files under inbox/extracted/<email id>, by the names ``unique_attachments`` gave them."""
     if not raw.attachments:
         return
-    dest = settings.inbox_extracted / raw.id
+    dest = kept_folder(settings, raw.id)
     dest.mkdir(parents=True, exist_ok=True)
     for att in raw.attachments:
         (dest / safe_filename(att.filename)).write_bytes(att.content or b"")
@@ -965,10 +1099,11 @@ def reread_attachments(store: Store, settings: Settings, *, on_progress: Callabl
     for attachment_id, email_id, filename, sha, text in store.attachment_files():
         if Path(filename).suffix.lower() not in _REREAD or "read with OCR" in text[:400] or text.startswith("[This PDF looks scanned"):
             continue
-        if _reads_the_same(before, text):
+        if _reads_the_same(before, filename, text):
             continue
-        if sha and (settings.inbox_extracted / email_id).is_dir():
-            todo.append((attachment_id, settings.inbox_extracted / email_id, filename, sha, text))
+        folder = kept_folder(settings, email_id)
+        if sha and folder.is_dir():
+            todo.append((attachment_id, folder, filename, sha, text))
     changed = 0
     zipped: tuple[Path | None, dict[str, bytes]] = (None, {})
     for index, (attachment_id, folder, filename, sha, old) in enumerate(todo, start=1):
@@ -991,17 +1126,24 @@ def reread_attachments(store: Store, settings: Settings, *, on_progress: Callabl
         if new.strip() and new != old:
             store.set_attachment_text(attachment_id, new)
             changed += 1
+    if changed:
+        store.set_state("figures_read", "")  # the bills get their amounts from the better text (teach.bills_read_again)
     store.set_state(READER_KEY, READER_VERSION)
     return changed
 
 
-def _reads_the_same(before: str | None, text: str) -> bool:
-    """Whether a file read by version ``before`` of the reader reads the same now. Version 20 only cuts a very long
-    file elsewhere (sheet by sheet), so after 19 a file that wasn't cut isn't read again: reading every file can
-    take an hour. A later version that reads files differently must leave this out."""
+def _reads_the_same(before: str | None, filename: str, text: str) -> bool:
+    """Whether a file read by version ``before`` of the reader reads the same now, so it isn't read again: reading every
+    file can take an hour. Version 20 only cuts a very long file elsewhere (sheet by sheet); version 21 only reads the
+    euro sign that was lost from some PDFs, whose figures then had no sign at all. A later version that reads files
+    differently must leave this out."""
     from controller_inbox.documents import MAX_TEXT, READER_VERSION, STOPPED
 
-    return (before, READER_VERSION) == ("19", "20") and len(text) < 0.9 * MAX_TEXT and STOPPED not in text[-200:]
+    if READER_VERSION != "21" or before not in ("19", "20"):
+        return False
+    if before == "19" and (len(text) >= 0.9 * MAX_TEXT or STOPPED in text[-200:]):
+        return False
+    return not (filename.lower().endswith(".pdf") and not re.search(r"[$£€]", text) and re.search(r"\d[.,]\d\d(?!\d)", text))
 
 
 def _kept_file(path: Path, sha: str) -> bytes | None:
@@ -1025,6 +1167,10 @@ def _zipped_files(folder: Path) -> dict[str, bytes]:
 
 
 MAX_NAME_CHARS = 150
+# The longest path the other programs on Windows open; None: no limit.
+LONGEST_PATH = 259 if os.name == "nt" else None
+# Windows keeps these names for devices, with any ending: "AUX.pdf" can't be saved.
+_DEVICES = re.compile(r"(?i)(?:con|prn|aux|nul|com[1-9]|lpt[1-9])\s*(?:\.|$)")
 # Most file systems take 255 bytes in a file name; a Japanese or Cyrillic name reaches that well before 150 characters.
 MAX_NAME_BYTES = 255
 
@@ -1036,6 +1182,8 @@ def safe_filename(name: str) -> str:
     """
     base = re.split(r"[\\/]", name or "")[-1]
     cleaned = re.sub(r'[<>:"|?*\x00-\x1f]', "_", base).strip(" .")
+    if _DEVICES.match(cleaned):
+        cleaned = f"_{cleaned}"
     short = cleaned[:MAX_NAME_CHARS]
     if len(short.encode("utf-8")) > MAX_NAME_BYTES:
         stem, suffix = _split_suffix(cleaned)
@@ -1130,6 +1278,15 @@ def _archive(settings: Settings, paths: list[Path]) -> list[Path | None]:
     return _move_all(dest_root, paths)
 
 
+def _that_fits(folder: Path, stem: str, suffix: str) -> str:
+    """A file's name (without its ending), cut to what Windows opens in this folder, with room for the "-1a2b3c4d" of a
+    second file of that name and the ".why.txt" of one that couldn't be read."""
+    if LONGEST_PATH is None:
+        return stem
+    room = LONGEST_PATH - len(os.path.abspath(folder)) - len(suffix) - 1 - 17
+    return stem if len(stem) <= room else stem[: max(8, room)].rstrip(" .")
+
+
 def _move_all(dest_root: Path, paths: list[Path]) -> list[Path | None]:
     """Move files into ``dest_root``; returns where each one landed, in order (None when it could not move)."""
     moved: list[Path | None] = []
@@ -1137,10 +1294,11 @@ def _move_all(dest_root: Path, paths: list[Path]) -> list[Path | None]:
         if not path.exists():
             moved.append(None)
             continue
-        target = dest_root / path.name
+        stem, suffix = _that_fits(dest_root, path.stem, path.suffix), path.suffix
+        target = dest_root / f"{stem}{suffix}"
         try:
             if target.exists():
-                target = dest_root / f"{path.stem}-{sha256_bytes(path.read_bytes())[:8]}{path.suffix}"
+                target = dest_root / f"{stem}-{sha256_bytes(path.read_bytes())[:8]}{suffix}"
             shutil.move(str(path), str(target))
         except OSError:
             log.warning("Couldn't move %s to %s", path, dest_root, exc_info=True)

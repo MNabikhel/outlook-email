@@ -10,8 +10,9 @@ can be fixed there:
 
 Each fix is learnt for later files from the same sender (by their address):
 
-- a word or name read wrong the same way on their next file is put right there too, marked as learnt. A figure
-  never is: an amount or a date is different on every invoice, so one fixed figure says nothing about the next;
+- a word or name read wrong the same way on their next scan is put right on its page too, marked as learnt. A figure
+  never is, nor words with another number in them ("Net 30"): an amount or a date is different on every invoice, so
+  one fixed figure says nothing about the next;
 - a table drawn on one of their pages is looked for on their next page in the same place, measured from the first
   line printed in it (its headings), so a page that starts lower down still finds it;
 - an outline said not to be a table isn't shown on their later pages where the same first line is.
@@ -57,12 +58,31 @@ def _box(fix: dict) -> dict:
 
 def learnable(was: str, now: str) -> bool:
     """A fix worth carrying to the sender's next file: words, not figures (an amount, a date or a number is
-    different on every file)."""
+    different on every file), and with the same numbers in them: "Net 30" is right on the file that says it."""
     if not was.strip() or not now.strip() or vision.figures(was) or vision.figures(now):
         return False
     if re.search(r"\d", was + now) and not re.search(r"[A-Za-z]{3}", now):
         return False
+    if not _same_numbers(was, now):
+        return False
     return " ".join(was.split()) != " ".join(now.split())
+
+
+def _same_numbers(was: str, now: str) -> bool:
+    """Whether both have the same digits, but for letters read as digits inside a word ("Harb0r" for "Harbor")."""
+    before, after = re.sub(r"\D", "", was), re.sub(r"\D", "", now)
+    if before == after:
+        return True
+
+    def numbers(text: str) -> list[str]:
+        return [re.sub(r"\D", "", word) for word in text.split() if re.search(r"\d", word) and not re.search(r"[A-Za-z]", word)]
+
+    def letters(text: str) -> int:
+        return len(re.findall(r"[A-Za-z]", text))
+
+    left = iter(before)
+    fewer = len(before) > len(after) and all(digit in left for digit in after)
+    return fewer and numbers(was) == numbers(now) and letters(now) - letters(was) >= len(before) - len(after)
 
 
 # Boxes -------------------------------------------------------------------------------------------
@@ -181,28 +201,125 @@ def tables(found: list[dict], on_page: list[dict], own: list[dict], learnt: list
 # The file's text ---------------------------------------------------------------------------------
 
 def _loose(was: str) -> re.Pattern:
-    """The text as OCR may have it in the file's text: its words with any spacing between them."""
+    """The text as OCR may have it in the file's text: its words with any spacing between them, and not part of a
+    longer figure ("3" isn't the 3 of "3/8 in")."""
     words = [re.escape(word) for word in was.split()]
-    return re.compile(r"(?<![\w.,])" + r"\s*".join(words) + r"(?![\w])")
+    return re.compile(r"(?<![\w.,])(?<!\d[/:\-])" + r"\s*".join(words) + r"(?!\w)(?![/.,:\-]\d)")
+
+
+# How much of a line is looked at on each side of a place for the rest of its row.
+_AROUND = 2000
 
 
 def apply_to_text(text: str, fixes: list[dict]) -> str:
-    """The file's text with each box fixed by the user put right on its page: the first place on that page where
-    what was read there (OCR's reading, or the vision model's) is written."""
-    text = text or ""
+    """The file's text with each box fixed by the user put right on its page, where what was read there (OCR's
+    reading, or the vision model's) is written on the same row. A fix whose place can't be told is left out
+    (``not_placed``)."""
+    return _put_right(text, fixes)[0]
+
+
+def not_placed(text: str, fixes: list[dict]) -> set[str]:
+    """The ids of the fixes that ``apply_to_text`` finds no place for in this text."""
+    return _put_right(text, fixes)[1]
+
+
+def _put_right(text: str, fixes: list[dict]) -> tuple[str, set[str]]:
+    text, lost = text or "", set()
     for fix in fixes:
         if fix["kind"] != "text" or not fix["now"]:
             continue
-        olds = [fix["was"], *((fix.get("anchor") or {}).get("also") or [])]
-        start, end = _page_span(text, int(fix["page"]))
-        for old in olds:
-            if not old.strip():
-                continue
-            found = _loose(old).search(text, start, end)
-            if found:
-                text = text[: found.start()] + fix["now"] + text[found.end():]
-                break
-    return text
+        spots = _places(text, fix)
+        for start, end in reversed(spots):
+            text = text[:start] + fix["now"] + text[end:]
+        if not spots:
+            lost.add(str(fix.get("id") or ""))
+    return text, lost
+
+
+def _places(text: str, fix: dict) -> list[tuple[int, int]]:
+    """Where a fixed box is written in the file's text, in every copy of its row; [] when that can't be told."""
+    anchor = fix.get("anchor") or {}
+    start, end = _page_span(text, int(fix["page"]))
+    for old in [fix["was"], *(anchor.get("also") or [])]:
+        if not old.strip():
+            continue
+        spots = [found.span() for found in _loose(old).finditer(text, start, end)]
+        if len(spots) > 1:
+            # Fixes kept before a box's row was kept with it go where they always went: the first place.
+            spots = _on_its_row(text, spots, anchor) if anchor.get("row") else spots[:1]
+        if spots:
+            return spots
+    return []
+
+
+def _on_its_row(text: str, spots: list[tuple[int, int]], anchor: dict) -> list[tuple[int, int]]:
+    """Those of ``spots`` that are on the box's own row: the line that has what is printed beside the box, before it
+    and after it. A table written twice has the row twice. [] when no line, or more than one row, fits best."""
+    at = int(anchor.get("at") or 0)
+    row = [[_loose(way) for way in ways if way.strip()] for ways in anchor["row"]]
+    before, after = row[:at], row[at + 1 :]
+    places = []
+    for start, end in spots:
+        first = max(text.rfind("\n", 0, start) + 1, start - _AROUND)
+        last = text.find("\n", end)
+        last = min(len(text) if last < 0 else last, end + _AROUND)
+        lead, tail = text[first:start], text[end:last]
+        beside = (*_in_order(before, lead), *_in_order(after, tail))
+        # A cell of its own ("Qty: 3") over a part of one ("box of 3").
+        cell = bool(re.search(r"(?:^|\||: )\s*$", lead)) and bool(re.match(r"\s*(?:\||$)", tail))
+        places.append(((sum(beside), cell and (bool(row[1:]) or not (lead + tail).strip())), beside, lead + tail, (start, end)))
+    best = max(place[0] for place in places)
+    fit = [place for place in places if place[0] == best]
+    if len(fit) > 1:
+        if best[0] == 0 and not (best[1] and len(row) == 1):
+            return []  # nothing printed beside it is on any of the lines
+        if best[0] < len(row) - 1 and len({(place[1], _cells_only(place[2])) for place in fit}) > 1:
+            return []  # different rows that fit no better than each other
+    nth, of = int(anchor.get("nth") or 0), int(anchor.get("of") or 1)
+    if of > 1 and len(fit) % of == 0:
+        fit = fit[nth::of]
+    elif of > 1:
+        return []
+    return [place[3] for place in fit]
+
+
+def _in_order(cells: list[list[re.Pattern]], text: str) -> list[bool]:
+    """Which of a row's cells are in ``text``, each after the one before it."""
+    out, at = [], 0
+    for ways in cells:
+        found = next((hit for way in ways if (hit := way.search(text, at))), None)
+        out.append(found is not None)
+        at = found.end() if found else at
+    return out
+
+
+def _cells_only(line: str) -> str:
+    """A table row without its columns' names and its empty cells: the same row reads the same in every copy."""
+    cells = [cell.rpartition(": ")[2].strip() for cell in line.split(" | ")]
+    return "|".join(cell for cell in cells if cell and cell != "not listed")
+
+
+def _row_of(found: list[dict], region: dict) -> dict:
+    """What is printed on the box's line of the page, left to right (``row``: each box's text, and what was read there
+    when it was fixed), which of them the box is (``at``), and, when more lines read the same, which one it is on
+    (``nth`` of ``of``)."""
+    if region not in found:
+        return {}
+    index = found.index(region)
+
+    def ways(box: dict) -> list[str]:
+        fixed = box.get("fixed") or {}
+        return list(dict.fromkeys([fixed["was"]] if fixed.get("by") == "learnt" else [box["text"], *([fixed["was"]] if fixed else [])]))
+
+    on_page = _lines(found)
+    lines = [[ways(found[i]) for i in line] for line in on_page]
+    mine, line = next((n, line) for n, line in enumerate(on_page) if index in line)
+    row, at = lines[mine], line.index(index)
+    own = [_loose(way) for way in row[at] if way.strip()]
+    cells = [[_loose(way) for way in cell if way.strip()] for cell in row]
+    cells[at] = own
+    alike = [n for n, other in enumerate(lines) if n == mine or all(_in_order(cells, " | ".join(cell[0] for cell in other)))]
+    return {"row": [[way[:MAX_TEXT] for way in cell] for cell in row], "at": at, **({"nth": alike.index(mine), "of": len(alike)} if len(alike) > 1 else {})}
 
 
 def _page_span(text: str, page: int) -> tuple[int, int]:
@@ -220,9 +337,9 @@ def _page_span(text: str, page: int) -> tuple[int, int]:
 # Saving a fix ------------------------------------------------------------------------------------
 
 
-def text_fix(region: dict, now: str) -> dict:
+def text_fix(region: dict, now: str, found: list[dict] | None = None) -> dict:
     """A fix of one box: where it is, what was read there (OCR's and, where it read another figure, the vision
-    model's), and what the page says."""
+    model's), what the page says, and what is printed on the same line, of the page's boxes ``found``."""
     now = " ".join((now or "").split())[:MAX_TEXT]
     also = []
     model = region.get("model") or {}
@@ -236,7 +353,7 @@ def text_fix(region: dict, now: str) -> dict:
         "x": region["x"], "y": region["y"], "w": region["w"], "h": region["h"],
         "was": region.get("fixed", {}).get("was") or region["text"],
         "now": now,
-        "anchor": {"also": also} if also else {},
+        "anchor": {**({"also": also} if also else {}), **(_row_of(found, region) if found else {})},
     }
 
 
