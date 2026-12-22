@@ -156,7 +156,7 @@
       <div class="facts read-facts">
         <div><span>Folder</span><b>{{ email.folder|capitalize if email.folder else '—' }}</b></div>
         <div><span>Category</span><b>{{ email.category.value | label_doc }}</b> <a class="tiny-link" href="#correct">Wrong?</a></div>
-        {% if email.category.value == 'vendor_statement' %}{% if email.extracted.invoice_numbers %}<div><span>Invoices</span><b>{{ email.extracted.invoice_numbers | join(', ') }}</b></div>{% endif %}{% else %}<div><span>Invoice</span><b>{{ email.extracted.invoice_label or '—' }}</b></div>{% endif %}
+        {% if email.category.value == 'vendor_statement' %}{% if email.extracted.invoice_numbers %}<div><span>Invoices</span><b>{{ email.extracted.invoice_numbers | join(', ') }}</b></div>{% endif %}{% else %}<div><span>{{ 'Invoices' if email.asked_about else 'Invoice' }}</span><b>{{ email.invoice_shown or '—' }}</b></div>{% endif %}
         {% if email.extracted.po_numbers %}<div><span>PO</span><b>{{ email.extracted.po_numbers | join(', ') }}</b></div>{% endif %}
         <div><span>{{ 'To pay' if read.to_pay else 'Amount' }}</span><b>{{ read.amount or '—' }}</b>{% if read.also %}<details class="also"><summary>{{ read.also | length }} more on it</summary>{{ read.also | join(', ') }}</details>{% endif %}</div>
         <div><span>Due</span><b>{{ email.due_day | shortday or '—' }}</b>{% if read.due_note %} <small>{{ read.due_note }}</small>{% endif %}</div>

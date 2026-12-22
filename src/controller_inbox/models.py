@@ -415,6 +415,25 @@ class EmailRecord:
         return self.extracted.primary_due or (days[0] if days else "")
 
 
+    @property
+    def asked_about(self) -> list[str]:
+        """The invoices an email that is no bill itself names, when it names several ("when are 55120 and 55163 paid?").
+        One amount beside them reads as the first one's, and may be another's, so none is shown."""
+        numbers = self.extracted.invoice_numbers
+        no_bill = self.category not in (DocumentType.AP_INVOICE, DocumentType.CREDIT_MEMO, DocumentType.VENDOR_STATEMENT)
+        return numbers if no_bill and len(numbers) > 1 and not self.extracted.several and not self.extracted.taught else []
+
+    @property
+    def invoice_shown(self) -> str:
+        """The invoice, or invoices, shown for it on a list and on its page."""
+        asked = self.asked_about
+        return ", ".join(asked[:3]) + (f", +{len(asked) - 3}" if len(asked) > 3 else "") if asked else self.extracted.invoice_label
+
+    @property
+    def amount_shown(self) -> str:
+        return "" if self.asked_about else self.extracted.primary_amount_text
+
+
 EVERYDAY_CATEGORIES = frozenset(
     {
         DocumentType.REPLY_NEEDED,

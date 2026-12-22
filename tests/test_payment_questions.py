@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 
 from controller_inbox import asked_numbers, assistant, bills, mail_words, payment_questions, services
 from controller_inbox.assistant import draft_reply
+from controller_inbox.digest import build_digest
 from controller_inbox.folder_mail import ingest_folder
 from controller_inbox.models import DocumentType
 from helpers import PAGE
@@ -578,3 +579,19 @@ def test_a_chaser_that_asks_to_be_told_is_no_bill_of_its_own(store, settings, dr
     asked = drop("Payment", "We have not received payment for invoice # 55120 dated 11/06/2026. Please let us know when it was mailed.", sender=HARBOR)
     assert asked.category != DocumentType.AP_INVOICE and "duplicate_invoice" not in asked.flags
     assert not [task.title for task in asked.actions if "Code and enter" in task.title]
+
+
+def test_a_question_about_two_invoices_names_both_and_shows_neither_ones_amount(store, settings, drop, harbor):
+    """One amount beside two numbers was read as the first one's, and was the other's."""
+    from controller_inbox.web import create_app
+
+    asked = drop("Payment", "When can we expect payment on invoices 55120 and 55163 ($1,145.00)?", sender=HARBOR)
+    title = "Reply to Janet Cole: when will invoices 55120 and 55163 be paid"
+    assert [task.title for task in asked.actions] == [title]
+    client = TestClient(create_app(settings, store), headers=PAGE)
+    row = next(one for one in build_digest(store, as_of=TODAY, generated_at=NOW, whole=True)["focus"] if one["email_id"] == asked.id)
+    assert row["title"] == title and row["amount_label"] == "" and row["amount"] is None
+    card = client.get(f"/api/mail/{asked.id}").json()
+    assert (card["invoice"], card["amount_label"], card["fields"]["amount"], card["fields"]["also"]) == ("55120, 55163", "", "", ["$1,145.00"])
+    page = client.get(f"/inbox/{asked.id}").text
+    assert "<span>Invoices</span><b>55120, 55163</b>" in page and "<span>Amount</span><b>—</b>" in page
