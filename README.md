@@ -299,6 +299,15 @@ An email that passes on a held one (a forward, a reply that quotes it, or its fi
 
 Some scams change no bank details. An email gets the note and a call to make, and is never held for it, when it asks to be paid by Zelle, Venmo or Cash App, in crypto or by prepaid debit card, asks for a card number with its security code, says to pay on a new site through its link from now on, or wants you to sign in with your email password to see a file. A list of ways to pay ("check, ACH or Zelle") is none of these.
 
+Other tricks show by their shape, with no word of money. These get the note too, and a task that says what to do:
+
+- A short email from a free or outside address that wants something it doesn't name and says not to call (someone posing as a boss).
+- An address almost like your own company's, or like the one in the conversation it quotes (`acme-supply.com` for `acmesupply.com`). With bank details in the email or its files, it is **held**.
+- A request for a password together with a code or bank details, or else an account stops; or a link that starts with a company's whole domain and belongs to somebody else (`acme.com.sign-in.net`).
+- A fee from a private register, directory or records office you never heard from. Mail from a government site, and dues of an association, are none of these.
+
+A list that tells how fraud is done, in a bank's or a colleague's warning about it, asks for nothing and gets no note.
+
 The note, **Check before paying**, stands beside the email wherever it is offered as work: the lists, Today, the tasks, the digest (also printed), Bills to pay and the spreadsheets (the last column, `note`). Ask CloseDesk says it above an answer that rests on such an email, and tells the model which address it came from. **Draft reply** then says only that you have the email and will come back to them.
 
 Tell it when it is wrong: **Not fraud**, **Trust sender**, **Trust everyone at @domain**, **This is fraud**, **Report this sender**. Each answer is logged, and one email counts once, by your last answer on it. A report makes the signals that set that email apart count for more in all mail (not that it asks for a payment or gives an account, as ordinary invoices do). **Not fraud** is about that one email and the address its answers go to: no number of them makes the check quieter for anyone else's mail. The **Fraud check** page lists trusted and reported domains, what it has learned, the flagged mail, and the full log (CSV export). From a terminal: `python -m controller_inbox trust taz.com` and `python -m controller_inbox fraud-log`.
@@ -495,6 +504,8 @@ src/controller_inbox/
   fraud.py          Fraud score, trusted domains and senders, verdicts that teach, the fraud log
   held_text.py      Finds a held email's own sentences in another email that passes it on
   pay_scams.py      Common scams that change no bank details: Zelle or crypto, a card's security code, a new site to pay on
+  trick_shapes.py   Tricks known by their shape: a favour with no phone, an address almost like the real one, a sign-in
+                    page on somebody else's site, a fee nobody ordered; and lists of advice about fraud, which ask nothing
   pay_accounts.py   The account a sender is paid to, by its last four digits, and whether an email gives another
                     than before; a held email's account number is cut to those four in all the local model is given
   cost_codes.py     AP invoice cost coding against your own workbook of JDE codes

@@ -1,0 +1,340 @@
+"""Payment tricks known by their shape, where no word of money or bank details gives them away: a boss who writes from a
+free address and can't be rung, a thread that goes on from an address almost like the real one, a page to sign in on
+that is somebody else's, a fee from a register nobody ordered from.
+
+``found_in`` gives what an email shows of them, for ``fraud.assess``. Each is a caution, a call to make or a look to take.
+Only an address almost like the real one, with bank details beside it, is a request to pay a new account, and holds the
+email (``double_with_bank``).
+
+``without_advice`` is the other way round: a list of how fraud is done, in a warning about it, asks for nothing."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Collection, Iterator
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Said:
+    """What an email with this trick says about itself: its task, that task's detail, and its summary."""
+
+    title: str
+    detail: str
+    summary: str
+    alone: bool = False  # no other task beside it: to answer, or to sign in, is the trick itself
+
+
+# Each is a signal of the fraud check and the flag the email gets for it, in the order that decides which one is told.
+TRICKS = {
+    "look_alike_sender": Said(
+        "Call the sender on a number you already have: the address is not quite theirs",
+        "This came from an address almost the same as the one you know. Compare the two letter by letter, and don't use a number or an address from this email.",
+        "Comes from an address almost, but not quite, like the real one. Call them on a number you already have before you answer or pay.",
+    ),
+    "favour_asked": Said(
+        "Don't reply: check with the sender in person or on a number you already have",
+        "Asks for something without saying what, from an address outside your company, and says not to call. That is how someone posing as a boss begins.",
+        "Wants a favour without saying what, from an outside address, and can't be called. Check with the person on a number you already have before you reply.",
+        alone=True,
+    ),
+    "sign_in_asked": Said(
+        "Don't sign in from this email: open the site the way you always do",
+        "Its page asks for a password, a code or bank details, or stands on somebody else's site. If you are unsure, call the company on a number you already have.",
+        "Wants you to sign in or give details on a page that may not be the real one. Don't use its link; open the site the way you always do.",
+        alone=True,
+    ),
+    "unordered_fee": Said(
+        "Don't pay before you know who ordered this",
+        "A fee from a private register, directory or records office that looks official. Ask whether anybody at your company ordered it; a government office is on its own government site.",
+        "Looks like an official bill, but may be an offer nobody ordered. Ask who ordered it before anything is paid.",
+    ),
+}
+
+
+def words_for(flags: Collection[str]) -> Said | None:
+    return next((said for key, said in TRICKS.items() if key in flags), None)
+
+
+# ---- a favour, from outside, and no phone ----
+
+_NO_PHONE = re.compile(
+    r"\b(?:can'?t|cannot|can\s+not|unable\s+to|not\s+able\s+to|won'?t\s+be\s+able\s+to)\s+(?:(?:really|currently|make\s+or)\s+)?(?:talk|speak|answer|pick\s+up|call|phone|(?:take|receive|make|have)\s+(?:\w+\s+){0,2}calls?)\b"
+    r"|\b(?:don'?t|do\s+not|please\s+no|no)\s+(?:phone\s+)?(?:call(?:s|ing)?|ring|phone)\b|\bnot\s+(?:by\s+|on\s+)?(?:the\s+)?(?:\w+\s+)?(?:phone|text|calls?|line)\b"
+    r"|\b(?:reply|respond|answer|write|e-?mail|message)\s+(?:to\s+)?(?:me\s+)?(?:back\s+)?(?:only\s+)?(?:right\s+)?here\b|\b(?:just|through|only\s+(?:by|on|via|through))\s+(?:reply\s+)?(?:my\s+|this\s+)?e-?mail\b|\b(?:only\s+by|by)\s+e-?mail\s+only\b|\be-?mail\s+(?:only|is\s+(?:best|easiest|better))\b|\bonly\s+(?:by\s+|on\s+|via\s+)?e-?mail\b"
+    r"|\b(?:phone|cell|mobile)\s+(?:is\s+|has\s+|does\s?n[o']t\s+|does\s+not\s+|not\s+)?(?:dead|died|broken|off|bad|acting\s+up|work(?:ing)?)\b|\b(?:limited|no|poor)\s+(?:phone|cell)\s+(?:access|service|signal|reception)\b|\bunreachable\b"
+    r"|\btext\s+me\s+(?:on|at)\b"
+    r"|\b(?:your|ur|a)\s+(?:(?:direct|personal)\s+)?(?:cell|mobile|whats\s?app)\b|\bwith\s+(?:cell|mobile)\s+(?:phone\s+)?number\b", re.I)
+# Busy just now, which keeps the reader from ringing as well, though nobody says so.
+_BUSY = re.compile(r"\b(?:in|into|at|stuck\s+in|with)\s+(?:an?\s+|the\s+|back\s+to\s+back\s+)?(?:\w+\s+){0,2}(?:meetings?|conference|presentation|seminar)\b|\btied\s+up\b|\bpresenting\b|\bboarding\b", re.I)
+_KIND = r"(?:(?:quick|small|little|personal|urgent|discreet|private|confidential|important|simple|special)\s+){0,2}"
+_FAVOUR = re.compile(
+    r"\b(?:need|want|like|have|got|do|help|handle|assist|run|there(?:'s|\s+is))\b[^.?!\n]{0,50}?\b(?:something|some\s?thing|an?\s+" + _KIND + r"(?:task|favou?r|errand|assignment|request|thing|matter))\b"
+    r"|\b(?:quick|small|little|personal)\s+(?:task|favou?r|errand)\b"
+    r"|\bneed\s+(?:an?|the)\s+(?:\w+\s+){0,2}(?:payment|wire|transfer)\s+(?:\w+\s+){0,2}?(?:out|sent|made|done|today|processed)\b"
+    r"|\b(?:take\s+care\s+of|handle|make|process|complete|arrange)\s+a\s+(?:\w+\s+)?(?:payment|transfer|wire)\b", re.I)
+_WANTED = re.compile(r"\b(?:need|want|help|assist|favou?r|task|errand|assignment|payment|transfer|wire)\b", re.I)
+_OFFERED = re.compile(r"\b(?:show|tell|offer|share\s+with|give|introduce)\s+you\b|\bbooth\b|\bdemo\b", re.I)
+_THERE = re.compile(
+    r"\b(?:you|u)\s+(?:(?:still|currently|now)\s+)?(?:at\s+(?:your|the|ur)\s+(?:desk|office|computer)|in\s+the\s+office|around|free|available)\s*(?:$|[?.,!\n]|\b(?:right\s+now|now|at\s+the\s+moment|today|for\s+a\s+\w+)\b)", re.I)
+# What the favour is about: named, it is a request like any other.
+_NAMED = re.compile(
+    r"[$£€]\s?\d|\b(?:my|the|our|your|this|that)\s+(?:\w+\s+)?(?:w-?2|w-?9|i-?9|1099|pay\s?stubs?|stubs?|pay\s?check|check|cheque|time\s?sheets?|hours|invoices?|statements?|receipts?|lease|schedule|contract|forms?|reports?|orders?|"
+    r"appointment|keys?|quotes?|estimate|account|application|deposit|refund|samples?|delivery)\b|\battached\b|\b(?:invoice|order|unit|job|lot|ticket|account|claim|po)\s*(?:no\.?|number|#)?\s*#?\d{2,}", re.I)
+_CALL_ME = re.compile(
+    r"(?<!not )(?<!n't )(?<!never )(?<!no )\b(?:call|ring|phone)\s+(?:me|us|back|my\s+\w+)\b(?!\s+(?:can|not))|\bgive\s+(?:me|us)\s+a\s+(?:quick\s+)?(?:call|ring|shout|buzz)\b", re.I)
+
+
+def _favour(own: str) -> re.Match[str] | None:
+    """A short email that wants something it doesn't name, or only to know that the reader is there, from someone who
+    says they can't be rung."""
+    words = len(own.split())
+    if len(own) > 900 or words > 90 or _CALL_ME.search(own) or _NAMED.search(own):
+        return None
+    if not (no_phone := _NO_PHONE.search(own)) and not _BUSY.search(own):
+        return None
+    asked = _FAVOUR.search(own)
+    if asked and not no_phone and (not _WANTED.search(asked.group(0)) or _OFFERED.search(own)):
+        return None  # "at the trade conference next week, I have something to show you"
+    return asked or (_THERE.search(own) if no_phone and words <= 40 else None)
+
+
+# ---- an address almost like the real one ----
+
+# Each run of an address's characters is tried once, however long it is.
+_ADDRESS = re.compile(r"(?<![\w.+-])([\w.+-]{1,64})@([\w-]{1,63}(?:\.[\w-]{1,63}){1,6})")
+# "Paul Tessa <paul@...": the name before the address, on its line.
+_SHOWN_NAME = re.compile(r"([^\n:<>\";,]{3,60})\"?\s{0,3}[<\[(]\s{0,3}(?:mailto:)?$")
+_SHARED_BOX = re.compile(r"^(?:info|accounts?|accounting|ar|ap|billing|invoices?|office|sales|admin|contact|hello|mail|support|service|orders|payments?|no-?reply)$")
+_BANK = r"(?:banks?|banking|accounts?|acct|remittance|remit|iban|ach|wire|routing|receivables)"
+_NEW = r"(?:new|changed?|changing|moved?|moving|switch\w*|migrat\w*|updat\w*|clos(?:ed|ing)|old|former|current|different|no\s+longer|replac\w+|latest)"
+_NEW_BANK = re.compile(r"\b" + _BANK + r"\b[^.\n]{0,80}\b" + _NEW + r"\b|\b" + _NEW + r"\b[^.\n]{0,80}\b" + _BANK + r"\b", re.I)
+
+
+def _plain(name: str) -> str:
+    return re.sub(r"[-_.]", "", name)
+
+
+def alike(domain: str, other: str) -> str:
+    """How far one domain could be taken for another: "near" when they read almost the same (a hyphen, a letter or two),
+    "part" when one is a longer form of the other or has another ending, as a company's own second domain may be. ""
+    for two of one company's own names and for two that differ."""
+    from controller_inbox.fraud import FREEMAIL, _distance, _name_and_ending, canonical_domain, same_or_under
+
+    if not domain or not other or domain in FREEMAIL or other in FREEMAIL or same_or_under(domain, other) or same_or_under(other, domain):
+        return ""
+    (mine, my_ending), (theirs, their_ending) = _name_and_ending(domain), _name_and_ending(other)
+    a, b = _plain(mine), _plain(theirs)
+    if min(len(a), len(b)) < 4:
+        return ""
+    if a == b:
+        if my_ending != their_ending:
+            return "near" if mine != theirs else "part"
+        # "mail.taz.com" beside "books.taz.com" is one company; "taz-co.com" beside "tazco.com" is not, nor "acrne" beside "acme".
+        written = [canonical_domain(item)[: -len(ending)].rsplit(".", 1)[-1] for item, ending in ((domain, my_ending), (other, their_ending))]
+        return "near" if written[0] != written[1] else ""
+    limit = 2 if min(len(a), len(b)) >= 10 else 1 if min(len(a), len(b)) >= 6 else 0
+    if limit and _distance(a, b, limit) <= limit:
+        return "near"
+    short, long = sorted((a, b), key=len)
+    return "part" if len(short) >= 5 and short in long else ""
+
+
+def double(sender: str, name: str, quoted: str, *, ours: Collection[str] = ()) -> tuple[str, str]:
+    """The address the sender's passes for, and how near it is (``alike``): the user's own company's, or one in the
+    thread the email quotes. A longer form or another ending counts only when it is the same person's."""
+    from controller_inbox.fraud import domain_of, name_key
+
+    domain = domain_of(sender)
+    for item in ours:
+        if alike(domain, item) == "near":
+            return item, "near"
+    if "@" not in quoted:
+        return "", ""
+    box, who = sender.partition("@")[0], name_key(name)
+    found, seen = ("", ""), set()
+    for match in _ADDRESS.finditer(quoted[:60_000]):
+        address = match.group(0).lower().rstrip(".-")
+        if address in seen:
+            continue
+        seen.add(address)
+        how = alike(domain, domain_of(address))
+        if how == "near":
+            return address, how
+        if how and not found[0]:
+            shown = _SHOWN_NAME.search(quoted[max(0, match.start() - 70) : match.start()])
+            same_box = box == match.group(1).lower() and not _SHARED_BOX.match(box)
+            if same_box or (shown and " " in who and name_key(shown.group(1)) == who):
+                found = address, how
+    return found
+
+
+def double_with_bank(how: str, own: str, files: list[str]) -> re.Match[str] | None:
+    """Bank details beside an address almost like the real one, in the email or its files. A company's own second domain
+    puts its account on an invoice too, so there it has to be a new one."""
+    from controller_inbox.fraud import ACCOUNT_RE
+
+    for text in (own, *files):
+        found = _NEW_BANK.search(text) or (ACCOUNT_RE.search(text) if how == "near" else None)
+        if found:
+            return found
+    return None
+
+
+# ---- a page to sign in on ----
+
+_PASSWORD = r"(?:pass\s?words?|pass\s?codes?|user\s?names?|credentials|log-?\s?in)"
+_CODE = r"(?:(?:one[- ]time|verification|authentication|security|access)\s+(?:pass)?codes?|otp)"
+_BANK_DATA = r"(?:bank(?:ing)?\s+(?:\w+\s+){0,2}(?:details|information|info|accounts?|numbers?|data)|routing\s+(?:\w+\s+){0,3}numbers?|account\s+numbers?|iban|social\s+security\s+numbers?|ssn)"
+_PASSWORD_RE, _CODE_RE, _BANK_RE = (re.compile(rf"\b{item}\b", re.I) for item in (_PASSWORD, _CODE, _BANK_DATA))
+_GIVE = r"\b(?:confirm|verify|re-?validate|validate|enter|provide|submit|re-?enter)\s+(?:[\w'’-]+\s+){0,5}?"
+_GIVE_THEM = re.compile(_GIVE + rf"(?:{_PASSWORD}|{_CODE}|{_BANK_DATA})\b", re.I)
+_GIVE_PASSWORD = re.compile(
+    _GIVE + r"(?:pass\s?word|credentials)\b|\bkeep\s+(?:\w+\s+){1,3}?pass\s?word\b|\b(?:sign|log)\s?(?:in|on)\s+with\s+your\s+(?:\w+\s+)?(?:e-?mail|mailbox|webmail|outlook|office)\s+(?:\w+\s+){0,3}?pass\s?word\b", re.I)
+# A card is checked by nobody by email; one that is only to be put in anew pays for a plan.
+_VERIFY_CARD = re.compile(r"\b(?:confirm|verify|validate)\s+(?:[\w'’-]+\s+){0,5}?card\s+(?:number|details|information)\b", re.I)
+_OR_ELSE = re.compile(
+    r"\b(?:on\s+hold|held|paused|suspend\w*|locked|blocked|frozen|restricted|deactivat\w*|disabled|delet\w+|expired?|terminat\w+|cancell?ed|withheld|quarantin\w*)\b", re.I)
+_NOT_ASKED = re.compile(r"\b(?:never|nobody|no\s+one|will\s+not|won'?t|do\s+not|don'?t|did\s+not|didn'?t)\b", re.I)
+_MAILBOX = re.compile(r"\b(?:mail\s?box|messages?|e-?mail\s+(?:account|storage)|webmail|voice\s?mail)\b", re.I)
+_SENTENCE = re.compile(r"[^.!?\n]{1,400}")
+
+_LINK = re.compile(r"\bhttps?://([^\s/<>\"'?#)\]]{4,253})", re.I)
+# A whole name before the real one: "harbor.com.sign-in.net".
+_FRONT = re.compile(r"(?:^|\.)([a-z0-9-]{2,63}\.(?:com|net|org|gov|edu))\.((?:[a-z0-9-]{1,63}\.){1,5}[a-z]{2,24})$")
+# Security filters and hosts that put the real name in front of their own on purpose.
+_WRAPS = ("mcas.ms", "mcas-gov.us", "mcas-gov.ms", "translate.goog", "amazonaws.com", "cloudflare.net", "googleapis.com", "windows.net", "edgekey.net", "akamaized.net", "fastly.net", "wpengine.com")
+
+
+def _foreign_link(own: str, names: Collection[str]) -> str:
+    """The host of a link that begins with a company's whole domain and is somebody else's: the reader's own, or any."""
+    from controller_inbox.fraud import same_or_under
+
+    for host in dict.fromkeys(match.group(1).lower().rsplit("@", 1)[-1].partition(":")[0].strip(".") for match in _LINK.finditer(own)):
+        if any(same_or_under(host, item) for item in (*_WRAPS, *names)):
+            continue
+        if any(f".{item}." in f".{host}" for item in names):
+            return host
+        front = _FRONT.search(host)
+        # "ontario.gov.on.ca" is a place's own ending.
+        if front and not re.fullmatch(r"[a-z]{2,3}\.[a-z]{2}", front.group(2)):
+            return host
+    return ""
+
+
+def _sign_in(own: str) -> re.Match[str] | None:
+    """Asks to be given a password with a code or bank details, or the password of the mailbox, or else something stops."""
+    if not _PASSWORD_RE.search(own) or not _OR_ELSE.search(own):
+        return None
+    asked = [match for match in _SENTENCE.finditer(own) if not _NOT_ASKED.search(match.group(0))]
+    text = "\n".join(match.group(0) for match in asked)
+    if not _PASSWORD_RE.search(text):
+        return None
+    if (_CODE_RE.search(text) or _BANK_RE.search(text)) and (found := _GIVE_THEM.search(text)):
+        return found
+    if found := _VERIFY_CARD.search(text):
+        return found
+    return _GIVE_PASSWORD.search(text) if _MAILBOX.search(own) else None
+
+
+# ---- a fee nobody ordered ----
+
+_REGISTER = re.compile(
+    r"\b(?:records?|certificates?|registr(?:y|ies|ation)|registers?|compliance|filings?|trade\s?marks?|patents?|director(?:y|ies)|publications?|listings?|year\s?book|business\s+guide)\b", re.I)
+_PAPERS = re.compile(
+    r"\b(?:annual|corporate|corporation|business|company|entity|llc|compliance|labou?r\s+law|ownership)\s+(?:\w+\s+){0,2}?(?:records?|minutes|compliance|filings?|disclosure|posters?|certificate)\s+(?:\w+\s+){0,2}?"
+    r"(?:statements?|requirements?|forms?|notices?|filings?|certificates?|reports?|updates?|posters?|fees?)\b"
+    r"|\bcertificate\s+of\s+(?:good\s+standing|status|existence)\b|\bbeneficial\s+ownership\b", re.I)
+_A_MARK = re.compile(r"\btrade\s?marks?\b|\b(?:your|protected|the)\s+marks?\b|\bpatents?\b", re.I)
+_MARK_FEE = re.compile(r"\b(?:publication|publishing|registration|register|database|monitoring|renewal|entry)\b[^.\n]{0,60}(?:\bfees?\b|\d\.\d\d\b)", re.I)
+_LISTED = re.compile(r"\b(?:listing|entry|inclusion|profile|advert\w*)\b", re.I)
+_LISTED_IN = re.compile(r"\b(?:director(?:y|ies)|registers?|registry|(?:business|trade|city)\s+guide|year\s?book|(?:print|online)\s+edition|catalogue)\b", re.I)
+_FEE = re.compile(r"\bfees?\b|\b(?:total|balance|amount\s+due)\b[^\n]{0,60}\d\.\d\d\b", re.I)
+_BY_WHEN = re.compile(
+    r"\b(?:respond|reply|return|pay|payment|due|settled?|remit)\b(?:[^.\n]|\.(?=\d)){0,50}?\b(?:by|before|within)\b|\bno\s+later\s+than\b|\bwithin\s+(?:\w+\s+)?\(?\d{1,3}\)?\s+(?:business\s+)?(?:days|hours)\b", re.I)
+_THREAT = re.compile(
+    r"\b(?:final|last|second)\s+(?:notice|reminder|demand)\b|\bfailure\s+to\b|\brecovery\b|\bcollections?\s+(?:agency|department)\b|\b(?:further|additional|late)\s+(?:charges?|fees?|submissions?)\b|"
+    r"\bpenalt(?:y|ies)\b|\bavoid\s+\w+|\bmay\s+(?:affect|result\s+in|lose)\b|\bunless\s+cancell?ed\b|\blegal\s+action\b", re.I)
+_BELONGS = re.compile(r"\bdues\b|\bmembership\b|\bmember\s+(?:since|no|number|id)\b|\bchapter\b", re.I)
+_GOVERNMENT = re.compile(r"(?:^|\.)(?:gov|mil|edu|int|gov\.[a-z]{2}|gob\.[a-z]{2}|gouv\.[a-z]{2}|govt\.nz|gc\.ca|gov\.[a-z]{2}\.ca|state\.[a-z]{2}\.us|[a-z]{2}\.us|europa\.eu)$")
+
+
+def _fee(domain: str, name: str, subject: str, own: str, files: list[str]) -> re.Match[str] | None:
+    """A private register, directory or records office that charges for a statement, a mark or a listing, with a day to pay
+    by or a threat. A listing is ordered from honest directories too, so it takes a threat."""
+    if _GOVERNMENT.search(domain):
+        return None
+    heads = [text[:300] for text in files]
+    if not _REGISTER.search(f"{name}\n{re.sub(r'[.-]', ' ', domain)}\n" + "\n".join(heads)):
+        return None
+    text = "\n".join([subject, own[:20_000], *(text[:20_000] for text in files)])
+    if _BELONGS.search(text) or not _FEE.search(text):
+        return None
+    threat = _THREAT.search(text)
+    if not threat and not _BY_WHEN.search(text):
+        return None
+    if papers := _PAPERS.search(text):
+        return papers
+    if (mark := _A_MARK.search(text)) and _MARK_FEE.search(text):
+        return mark
+    return _LISTED.search(text) if threat and _LISTED_IN.search(text) else None
+
+
+# ---- all of them ----
+
+def found_in(
+    *, subject: str, own: str, files: list[str], domain: str, name: str, ours: Collection[str], outside: bool, stranger: bool, answers: bool,
+) -> Iterator[tuple[str, str, str]]:
+    """Each trick the email shows (all but an address almost like the real one, see ``double``), with what to show for it: a
+    text the sender wrote, or a note. ``outside``: from a free address or another company's, or answered there.
+    ``stranger``: nobody the user hears from. ``answers``: a reply to something they quote."""
+    if outside and (asked := _favour(own)):
+        yield "favour_asked", asked.group(0), ""
+    host = _foreign_link(own, ours) if "://" in own else ""
+    if host:
+        yield "sign_in_asked", "", f"its link goes to {host[:120]}, which belongs to whoever has the end of that name"
+    elif stranger and (asked := _sign_in(own)):
+        yield "sign_in_asked", asked.group(0), ""
+    if stranger and not answers and (asked := _fee(domain, name, subject, own, files)):
+        yield "unordered_fee", "", f"“{' '.join(asked.group(0).split())[:120]}”, from {name or domain}"
+
+
+# ---- advice about fraud ----
+
+_WARNED = re.compile(
+    r"\b(?:fraud\w*|criminals?|scam\w*|phish\w*|imperson\w*|imp[oe]stors?|spoof\w*|pretend\w*|fakes?|tricks?|red\s+flags?|warning\s+signs?|suspicious|claim(?:s|ing)?\s+to\s+be)\b", re.I)
+_ITEM = re.compile(r"[ \t]*(?:[*•·‣▪–-]|\d{1,2}[.)])[ \t]+\S")
+# What makes a line of such a list the sender's own request after all.
+_THEIRS = re.compile(r"\b(?:our|ours|my|we|us|i|me|attached|enclosed|below|following|https?)\b|\d{6}", re.I)
+_IN_QUOTES = re.compile(r"[\"“][^\"“”\n]{1,200}[\"”]")
+
+
+def without_advice(text: str) -> str:
+    """The text without the lists that tell how fraud is done: the lines under a paragraph that warns of it, which speak
+    of others ("* An email says the supplier's bank account has changed"). A line that speaks for the sender stays, and
+    all of them stay where the email gives an account to pay."""
+    from controller_inbox.fraud import ACCOUNT_RE
+
+    if not _WARNED.search(text):
+        return text
+    lines = text.split("\n")
+    kept: list[str] = []
+    warned = opened = begun = prose = False  # the paragraph before warns; it ends with ":"; its list has begun; still in it
+    at = 0
+    while at < len(lines):
+        line, end = lines[at], at + 1
+        if not line.strip():
+            opened, prose = opened and not begun, False
+            kept.append(line)
+        elif (marked := bool(_ITEM.match(line))) or opened:
+            while marked and end < len(lines) and lines[end].strip() and not _ITEM.match(lines[end]):
+                end += 1  # the item goes on in the next line
+            if not warned or _THEIRS.search(_IN_QUOTES.sub(" ", "\n".join(lines[at:end]))):
+                kept += lines[at:end]
+            begun, prose = True, False
+        else:
+            warned = bool(_WARNED.search(line)) or (warned and prose)
+            opened, begun, prose = line.rstrip().endswith(":"), False, True
+            kept.append(line)
+        at = end
+    return text if len(kept) == len(lines) or ACCOUNT_RE.search(text) else "\n".join(kept)

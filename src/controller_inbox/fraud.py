@@ -25,7 +25,7 @@ from functools import lru_cache
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
-from controller_inbox import company, pay_accounts, pay_scams
+from controller_inbox import company, pay_accounts, pay_scams, trick_shapes
 from controller_inbox.held_text import HeldText, begins, carried, held_texts, text_key
 from controller_inbox.classify import (
     AUTOMATED_SENDERS,
@@ -59,6 +59,10 @@ POINTS = {
     "card_details": 15,
     "new_portal": 15,
     "mail_password": 15,
+    "look_alike_sender": 40,
+    "favour_asked": 25,
+    "sign_in_asked": 25,
+    "unordered_fee": 20,
     "gift_cards": 35,
     "account_numbers": 12,
     "payment_request": 5,
@@ -89,6 +93,10 @@ LABELS = {
     "card_details": "Asks for a card number with its security code",
     "new_portal": "Says to pay on a new site from now on",
     "mail_password": "Asks you to sign in with the password of your email",
+    "look_alike_sender": "The sender's address is almost, but not quite, one you know",
+    "favour_asked": "From an outside address, wants something it doesn't name and says not to call",
+    "sign_in_asked": "Asks you to sign in or give details on a page that may not be the real one",
+    "unordered_fee": "Looks like an official fee, from a private office you never heard from: maybe nobody ordered it",
     "gift_cards": "Asks for gift cards",
     "account_numbers": "Gives account or routing numbers",
     "payment_request": "Asks for a payment or wire",
@@ -116,7 +124,7 @@ SOFT_BANK = {"bank_change_quoted", "bank_change_attachment", "model_said_bank_ch
 # Worth a phone call before paying, from anyone and whatever the score: never enough to hold an email.
 CALL_FIRST = {"bank_change_told", "payment_route"}
 # And so is one that shows a common scam, though it is about no bank details (pay_scams).
-SCAMS = {"odd_payment", "card_details", "new_portal", "mail_password"}
+SCAMS = {"odd_payment", "card_details", "new_portal", "mail_password", *trick_shapes.TRICKS}
 CONTEXT = CORE | SOFT_BANK | CALL_FIRST | SCAMS | {"account_numbers", "payment_request", "lookalike_domain", "display_name_spoof", "reported"}
 # What a caution about something else than bank details or gift cards is worth a phone call for.
 ASKS = SCAMS | {"account_numbers", "payment_request", "lookalike_domain"}
@@ -128,7 +136,7 @@ LEARNABLE = {
 }
 
 # What a check puts on an email besides the hold itself: all of it goes when the check comes out otherwise.
-CAUTION_FLAGS = {"payment_caution", "bank_change_caution", "call_first", "gift_card_request", "reported_sender", "carries_held_mail", "quotes_held_mail", "follows_held_mail"}
+CAUTION_FLAGS = {"payment_caution", "bank_change_caution", "call_first", "gift_card_request", "reported_sender", "carries_held_mail", "quotes_held_mail", "follows_held_mail", *trick_shapes.TRICKS}
 
 # Said beside every email with a caution, wherever it is offered as work: the lists, Today, the tasks, the digest, the
 # spreadsheets and the chat.
@@ -412,7 +420,7 @@ class FraudCheck:
             follows = any(item.key == "follows_held" for item in self.signals)
             passed_on += ["follows_held_mail"] if follows else []
             return ["payment_caution", *(["bank_change_caution"] if bank else []), *(["gift_card_request"] if gifts else []),
-                    *(["call_first"] if call else []), *passed_on]
+                    *(["call_first", *(key for key in trick_shapes.TRICKS if any(item.key == key for item in self.signals))] if call else []), *passed_on]
         return passed_on
 
     def signal_dicts(self) -> list[dict]:
@@ -671,7 +679,7 @@ def strip_notices(text: str, read: dict[str, bool] | None = None) -> str:
     ``read`` keeps what was found of each part, for a check that asks about the same words more than once.
     """
     read = {} if read is None else read
-    parts = re.split(r"(?<=[.!?])\s+|\n[ \t]*\n\s*|\n(?![ \t]*[a-z])", text or "")
+    parts = re.split(r"(?<=[.!?])\s+|\n[ \t]*\n\s*|\n(?![ \t]*[a-z])", trick_shapes.without_advice(text or ""))
     parts = [re.sub(r"(?<![ \t])[ \t]*\n[ \t]*", " ", part) for part in parts]
     for part in parts:
         if part not in read:
@@ -914,6 +922,30 @@ def assess(
         look = _lookalike(reply_domain, ctx)
         if look:
             add("lookalike_domain", f"{reply_domain} looks like {look}")
+    # Mail that shows one of the tricks known by their shape (trick_shapes), from nobody the user trusts.
+    free = domain in FREEMAIL
+    elsewhere = any(item.key == "reply_to_mismatch" for item in signals)  # then the sender's address proves nothing
+    if domain and (elsewhere or not (trusted_domain or colleague or ctx.senders.get(sender) == "safe")):
+        new = history == 0 and (free or domain_history == 0)
+        thread = QUOTE_START_RE.search(body or "")
+        quoted = body[thread.start() :] if thread else ""
+        passed_for, how = trick_shapes.double(sender, sender_name, quoted, ours=ctx.ours)
+        shown_as = sender
+        if not how and elsewhere:
+            passed_for, how = trick_shapes.double(reply_to.strip().lower(), sender_name, quoted, ours=ctx.ours)
+            shown_as = reply_to.strip().lower()
+        file_texts = [normalize_text((text or "")[:_LOOKED_AT]) for _name, text in attachments or []] if how or new else []
+        paid_there = trick_shapes.double_with_bank(how, own_full, file_texts) if how else None
+        # Mail from both domains is what a company with two of them sends, unless there is an account to pay in it.
+        if how and (domain_history == 0 or paid_there):
+            add("look_alike_sender", f"{shown_as} is not {passed_for}")
+            if paid_there and not {item.key for item in signals} & CORE:
+                add("bank_change", f"Bank details come with an address that is not {passed_for}")
+        for key, said, note in trick_shapes.found_in(
+            subject=subject or "", own=own_full if not is_reply else mine_full, files=file_texts, domain=domain, name=sender_name, ours=ctx.ours,
+            outside=history == 0 and (free or elsewhere) or new and bool(ctx.ours), stranger=new, answers=is_reply,
+        ):
+            add(key, f"“{evidence.words(said)}”" if said else note)
     spoof = _display_name_spoof(sender_name, sender, domain, trusted_domain, ctx, shown=shown_name)
     if spoof:
         add("display_name_spoof", spoof)
