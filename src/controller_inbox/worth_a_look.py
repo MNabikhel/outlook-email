@@ -31,7 +31,7 @@ BODY_CHARS, FILE_CHARS = 4000, 1500
 
 # "I can approve it myself", "leave it with me", "here is what we covered on the call".
 _THEIRS_TO_DO = re.compile(
-    r"\b(?:i|we)(?:'ll|\s+will|\s+can)\b(?:(?!\b(?:but|if|unless|until|once|you)\b)[^.?!\n]){0,120}\b(?:myself|ourselves)\b|\bleave\s+(?:it|this|that)\s+(?:with|to)\s+(?:me|us)\b|"
+    r"\b(?:i|we)(?:'ll|\s+will|\s+can)\b(?:(?!\b(?:but|if|unless|until|once|you)\b)(?:[^.?!\n]|\.(?=\d))){0,120}\b(?:myself|ourselves)\b|\bleave\s+(?:it|this|that)\s+(?:with|to)\s+(?:me|us)\b|"
     r"\bhere(?:'s|\s+is)\s+what\s+we\s+(?:covered|discussed|went\s+over|talked\s+about)\b", re.IGNORECASE)
 _WEB = re.compile(r"(?:https?://|www\.)\S{1,300}|\S{1,80}@\S{1,80}", re.IGNORECASE)
 _TOKEN = re.compile(r"\$\s?\d[\d,.]*|\d[\d,.:/-]*|[a-z]+(?:'[a-z]+)?|\?")

@@ -54,7 +54,7 @@ def test_mail_the_rules_bring_up_is_not_asked_about(drop, sure):  # noqa: F811
         ("RE: Compressor", "Thanks so much!"),
         ("Payroll", "Payroll for the week was processed this morning."),
         ("Receipt", "This invoice is paid in full. Thank you for your payment."),
-        ("Approvals", "I can approve the Granite invoice myself."),
+        ("Approvals", "I can approve the Granite invoice for $6,215.00 myself."),
         ("Notes", "Here\u2019s what we covered on the call:\n- The lease\n- The count"),
     ],
 )
