@@ -194,7 +194,7 @@ def _board(store: Store, settings: Settings, today: date, also: EmailRecord | No
     # What was marked done and is the same bill, or an older one of it: a hold on it is on this one too.
     gone = _marked_done(store, settings, [email_id for email_id in _same_app_done(store, bills, every) | done if email_id not in ids and (also is None or email_id != also.id)], today, near=near)
     _mark_done_copies(store, bills, [*dealt, *gone])
-    _keep_earlier_day(store, bills, [*dealt, *gone], every, today)
+    _keep_earlier_day(store, [*bills, *dealt, *extra], [*dealt, *gone], every, today)
     _leave_out_statements(bills)
     _say_copies(bills)
     _mark_kin(store, [*bills, *dealt, *extra, *gone], every)
@@ -447,6 +447,7 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
         "discount": None if locked or app or settled or credited or voided else _discount(invoice, email.body_text or "", received, today),
         "replaced": "",  # by which corrected invoice
         "_statement": not locked and invoice.file is None and not invoice.number and bool(_CALLS_ITSELF_STATEMENT.search(f"{email.subject}\n{own_words(email.body_text or '')}")),
+        "carried": False,  # its day is the one of the invoice or pay app it takes the place of (_keep_earlier_day)
         "_retainage": _holds_back(invoice.text),
         "_from": source or _place(email.sender_email),
         "_sha256": invoice.file.sha256 if invoice.file is not None else "",
@@ -1085,7 +1086,10 @@ def _leave_out_statements(bills: list[dict[str, Any]]) -> None:
 
 def _keep_earlier_day(store: Store, bills: list[dict[str, Any]], done: list[dict[str, Any]], every: list[payapp.PayApp], today: date) -> None:
     """A revised pay app or corrected invoice that gives no due date keeps the date of the one it replaces, and says
-    where the date is from. The last one sent that has a date of its own gives it, marked done or not."""
+    where the date is from. The last one sent that has a date of its own gives it, marked done or not.
+
+    This is the one place that says so: what is shown elsewhere goes by the bill's task, which is given this day
+    (``on_hold.refresh``)."""
     apps = {(one.email_id, one.key): one for one in every}
     dated = [(bill, bill["due"]) for bill in [*bills, *done] if bill["due"]]  # their own, not one taken from another here
     for bill in bills:
@@ -1115,6 +1119,7 @@ def _keep_earlier_day(store: Store, bills: list[dict[str, Any]], done: list[dict
         day, received, came = date.fromisoformat(due), date.fromisoformat(bill["received_on"]), date.fromisoformat(old["received_on"])
         which, how = (old["pay_app"].replace("Pay app", "pay app"), "replaces") if mine is not None else ("the invoice", "corrects")
         bill["due"], bill["due_label"], bill["due_in"] = due, day_label(day, today), _due_in(day, today)
+        bill["carried"] = True
         bill["due_note"] = f"The date on {which} of {came:%b} {came.day}, which this one {how}. This one gives none"
         # An old date puts nothing that has just come out of the total.
         bill["group"] = "overdue" if day < today and (today - received).days <= OLD_DAYS else _group(day, received, today)

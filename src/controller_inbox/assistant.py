@@ -2856,6 +2856,7 @@ def answer_stream(
     question = _with_due(question)
     question = _numbers_as_written(store, question)
     day = date.fromisoformat(today) if today else None
+    on_hold.refresh(store, settings, day)  # before mail is loaded: it gives a bill's task its day, as Bills to pay has it
     opened = store.get_email(email_id) if email_id else None
 
     def whole(text: str) -> str:

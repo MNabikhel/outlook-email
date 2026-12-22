@@ -2061,6 +2061,14 @@ class Store:
         with self.connect() as conn:
             return [_action_from_row(row) for row in conn.execute("SELECT * FROM action_items WHERE source = ? ORDER BY id", (source,))]
 
+    def tasks_by_id(self, action_ids: list[str]) -> dict[str, ActionItem]:
+        with self.connect() as conn:
+            return {row["id"]: _action_from_row(row) for row in _in_chunks(conn, "SELECT * FROM action_items WHERE id IN ({})", action_ids)}
+
+    def set_task_day(self, action_id: str, due: str | None, detail: str) -> None:
+        with self.connect() as conn:
+            conn.execute("UPDATE action_items SET due_date = ?, detail = ? WHERE id = ?", (due, detail, action_id))
+
     def holds_marker(self) -> str:
         """Changes when anything does that says which bills are on hold, or which task is for one (on_hold.py)."""
         with self.connect() as conn:
