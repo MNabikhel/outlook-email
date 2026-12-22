@@ -66,7 +66,7 @@ export function monthEndView(data, { save, say, notes, open }) {
       const ticked = box.checked;
       el.classList.toggle("ticked", ticked);
       before = before
-        .then(() => keep({ ticked }, ticked ? "Ticked." : "The tick is off."))
+        .then(() => keep({ ticked, amount: d.amount }, ticked ? "Ticked." : "The tick is off."))
         .catch((error) => {
           box.checked = d.ticked;
           show();

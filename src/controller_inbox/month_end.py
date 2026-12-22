@@ -446,7 +446,7 @@ def _with_marks(store: Store, page: dict[str, Any]) -> None:
     if held:
         near = bills.held_near(store)
         held |= {one.id for one in store.get_emails([mark["email_id"] for mark in marks]).values() if fraud.as_model_reads(store, one, near=near) is not one}
-        theirs = [monthly_bills._goes_by(one["sender_name"] or "", one["sender_email"] or "") for one in store.held_mail()]
+        theirs = [((one["received_at"] or "")[:10], monthly_bills._goes_by(one["sender_name"] or "", one["sender_email"] or "")) for one in store.held_mail()]
     for mark in marks:
         said = mark["said"]
         row = _find(mark, rows, mark["kind"])
@@ -460,15 +460,23 @@ def _with_marks(store: Store, page: dict[str, Any]) -> None:
                 else:
                     row["ticked"], row["ticked_at"] = True, mark["ticked_at"][:10]
         elif not held & {mark["email_id"], *said.get("refs", []), *said.get("told_by", [])} and not (
-            held and mark["kind"] in ("missing", "statement") and any(monthly_bills._same(one, said.get("names", [])) for one in theirs)
+            held and mark["kind"] in ("missing", "statement") and _may_be_held(said, theirs)
         ):
-            page["off"].append(_row(**{key: said.get(key, "") for key in ("vendor", "number", "amount_label", "currency", "why", "usual", "came", "day")}, kind=mark["kind"], email_id=mark["email_id"], bill=mark["bill"],
+            page["off"].append(_row(**{key: said.get(key, "") for key in ("vendor", "number", "amount_label", "currency", "why", "usual", "due", "came", "day")}, kind=mark["kind"], email_id=mark["email_id"], bill=mark["bill"],
                                     amount=said.get("amount"), earlier=said.get("earlier", []), refs=said.get("refs", []), ticked=bool(mark["ticked_at"]), ticked_at=mark["ticked_at"][:10], note=mark["note"],
                                     item="|".join((mark["kind"], mark["email_id"], mark["bill"]))))
     if page["off"]:
         _say_what_came(page, marks)
     every = [row for _section, row in rows_of(page)]
     page["count"], page["ticked"] = len(every), sum(1 for row in every if row["ticked"])
+
+
+def _may_be_held(said: dict[str, Any], theirs: list[tuple[str, frozenset[str]]]) -> bool:
+    """Whether a vendor's bill may be a held one: held mail of theirs since its last bill, as ``monthly_bills.expected``
+    goes by. One from before that says nothing of a row that was on the page."""
+    since = said.get("earlier", [{}])[-1].get("date", "") if said.get("earlier") else ""
+    until = (date.fromisoformat(said["due"]) + timedelta(days=monthly_bills.STILL_THIS)).isoformat() if said.get("due") else "9999"
+    return any(since <= came <= until and monthly_bills._same(names, said.get("names", [])) for came, names in theirs)
 
 
 def _say_what_came(page: dict[str, Any], marks: list[dict[str, Any]]) -> None:
@@ -480,28 +488,31 @@ def _say_what_came(page: dict[str, Any], marks: list[dict[str, Any]]) -> None:
         row["changed"] = f"Came {came['came']}: {came['amount_label'] or 'no amount read'}" if came else ""
 
 
-def mark(store: Store, settings: Settings, today: date, month: str, which: str, *, ticked: bool | None = None, note: str | None = None) -> dict[str, Any]:
-    """Tick or note a row of a month's page (None leaves that as it is). What the row has now, and how many are ticked."""
+def mark(store: Store, settings: Settings, today: date, month: str, which: str, *, ticked: bool | None = None, note: str | None = None, amount: str | None = None) -> dict[str, Any]:
+    """Tick or note a row of a month's page (None leaves that as it is). What the row has now, and how many are ticked.
+    ``amount`` is the one the page showed: a row that has another by now isn't ticked unseen."""
     with _MARKING:  # a tick and a note sent at once: each reads what the other saved
-        return _mark(store, settings, today, month, which, ticked=ticked, note=note)
+        return _mark(store, settings, today, month, which, ticked=ticked, note=note, amount=amount)
 
 
-def _mark(store: Store, settings: Settings, today: date, month: str, which: str, *, ticked: bool | None, note: str | None) -> dict[str, Any]:
+def _mark(store: Store, settings: Settings, today: date, month: str, which: str, *, ticked: bool | None, note: str | None, amount: str | None) -> dict[str, Any]:
     if _MONTH.fullmatch(month or "") is None:
         raise Invalid(notice="month-gone")
     page = board(store, settings, today, month_of(month, today))
     row = next((row for _section, row in rows_of(page) if row["item"] == which), None)
     if row is None or page["month"] != month:
         raise Invalid(notice="month-gone")
+    if ticked and amount is not None and amount != row["amount_label"]:
+        raise Invalid(notice="month-changed")
     note = row["note"] if note is None else " ".join(note.replace("\r", "").split(" ")).strip()[:MOST_NOTE]
     ticked = row["ticked"] if ticked is None else ticked
-    at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    at = datetime.now(timezone.utc).astimezone(settings.tz).isoformat(timespec="seconds")  # its day is the one here
     kind, email_id, bill = which.split("|", 2)
     old = next((one for one in store.month_marks(month) if (one["kind"], one["email_id"], one["bill"]) == (kind, email_id, bill)), None)
     off = row in page["off"]
     if old and old["ticked_at"] and ticked and row["ticked"]:
         at = old["ticked_at"]
-    said = old["said"] if old and off else {key: row[key] for key in ("vendor", "number", "amount", "amount_label", "currency", "why", "usual", "came", "day", "earlier", "refs", "names", "told_by")}
+    said = old["said"] if old and off else {key: row[key] for key in ("vendor", "number", "amount", "amount_label", "currency", "why", "usual", "due", "came", "day", "earlier", "refs", "names", "told_by")}
     if old and old["ticked_at"] and row["changed"] and not ticked and not off:
         at, ticked, said = old["ticked_at"], True, old["said"]  # a note on a changed row: what it was ticked at stays said
     store.set_month_mark(month, kind, email_id, bill, ticked_at=at if ticked else "", note=note, said=said)

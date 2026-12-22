@@ -6,7 +6,7 @@
     {% for row in rows %}
     <li id="{{ row.place }}"{% if row.ticked %} class="ticked"{% endif %}>
       <form method="post" action="/month-end/mark" class="month-tick">
-        <input type="hidden" name="month" value="{{ found.month }}"/><input type="hidden" name="item" value="{{ row.item }}"/>
+        <input type="hidden" name="month" value="{{ found.month }}"/><input type="hidden" name="item" value="{{ row.item }}"/><input type="hidden" name="amount" value="{{ row.amount }}"/>
         <button type="submit" name="tick" value="{{ '0' if row.ticked else '1' }}" class="tiny ghost" aria-label="{{ 'Untick' if row.ticked else 'Tick' }}: {{ row.said }}">{{ 'Untick' if row.ticked else 'Tick' }}</button>
       </form>
       <div class="month-words">

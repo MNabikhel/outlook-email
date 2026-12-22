@@ -1481,11 +1481,11 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         return render(request, "month_end.html", page="month-end", found=month_end.view(month_end.board(store, settings, today, month_end.month_of(month, today))))
 
     @app.post("/month-end/mark")
-    def mark_month_end(month: str = Form(""), item: str = Form(""), tick: str = Form(""), note: str | None = Form(None)):
+    def mark_month_end(month: str = Form(""), item: str = Form(""), tick: str = Form(""), note: str = Form(""), amount: str = Form("")):
         """Tick ("1") or untick ("0") a row, or keep a note on it."""
         back = f"/month-end?{urlencode({'month': month})}"
         with service_errors(invalid=400, back=lambda why: _with_notice(back, "/month-end", why)):
-            month_end.mark(store, settings, board_date(), month, item, ticked={"1": True, "0": False}.get(tick), note=note if not tick else None)
+            month_end.mark(store, settings, board_date(), month, item, ticked={"1": True, "0": False}.get(tick), note=None if tick else note, amount=amount)
         return RedirectResponse(_with_notice(back, "/month-end", {"1": "month-ticked", "0": "month-unticked"}.get(tick, "month-noted"), month_end.place(item)), status_code=303)
 
     @app.get("/month-end.csv")
