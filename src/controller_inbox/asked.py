@@ -680,6 +680,23 @@ def names_due(question: str) -> str:
     return "due" if match is not None or late is not None else ""
 
 
+def deadline(question: str) -> tuple[str, str]:
+    """The days a question names as when something is due, said or not ("due by Friday", "the January bills", "overdue"),
+    and the question less them; ("", the question) when it names none, or says more of them than that."""
+    text = re.sub(r"\b(week|month|quarter|year)['\u2019]?s\b", r"\1", _plain(question), flags=re.I)
+    match, late = _due_found(text)
+    if match is not None and late is not None:
+        return "", question
+    when = match.group("when") if match is not None else late.group("late") if late is not None else ""
+    if not when and (found := _NAMED_DAYS.search(text)):
+        when, text = found.group(0), _cut(text, [found.span()])
+    elif when:
+        text = without_due(text)
+    if re.match(r"over\s+\d+\s+days\b", when, re.I):
+        return f"{when} overdue", text  # "bills over 60 days"
+    return re.sub(r"^(?:for|on|in|of|over|during)\s+(?:the\s+(?=next|coming))?", "", when.strip(), flags=re.I), text if when else question
+
+
 def without_due(question: str) -> str:
     """The question less the days its deadline names, and the "due", "overdue" or "deadline" they go with."""
     text = _plain(question)
@@ -827,6 +844,11 @@ def _shown(value: float, currency: str | None) -> str:
     return fmt_money(value, symbol=symbol_for(currency or "")).removesuffix(".00")
 
 
+def limits_typed(question: str) -> str:
+    """The limits a question puts on an amount, as it has them: "over 10000"."""
+    return " and ".join(match.group(0) for _kind, match, _figures in sorted(_limits(question), key=lambda limit: limit[1].start()))
+
+
 def without_amount(question: str) -> str:
     """The question less the limits it puts on an amount."""
     return _cut(question or "", [match.span() for _kind, match, _figures in _limits(question)])
@@ -834,7 +856,7 @@ def without_amount(question: str) -> str:
 
 # The largest and the smallest -----------------------------------------------------------------------------------
 
-_HOW_FEW = r"(?:\d{1,2}|two|three|four|five|six|seven|eight|nine|ten)"
+_HOW_FEW = r"(?:\d{1,2}|two|three|four|five|six|seven|eight|nine|ten|second|2nd|third|3rd)"  # "the second biggest": the two biggest, in order
 _ORDER = (
     ("smallest", re.compile(rf"\b(?:(?P<few>{_HOW_FEW})\s+)?(?:smallest|lowest|cheapest|littlest|least\s+expensive)\b(?:\s+(?P<few2>{_HOW_FEW})\b)?", re.I)),
     ("largest", re.compile(
@@ -850,7 +872,7 @@ def order(question: str) -> tuple[str, int]:
     for which, pattern in _ORDER:
         if match := pattern.search(question or ""):
             few = next((value for key, value in match.groupdict().items() if value), "").lower()
-            return which, int(few) if few.isdigit() else _COUNTS.get(few, 0)
+            return which, int(few) if few.isdigit() else {"second": 2, "2nd": 2, "third": 3, "3rd": 3}.get(few) or _COUNTS.get(few, 0)
     return "", 0
 
 
@@ -1057,16 +1079,16 @@ def goes_on(last: str, question: str, *, listing: bool = False) -> str:
     limits = [match for _kind, match, _figures in _limits(f"{text} amount")]  # "and under 5000?": of an amount, too
     amounts = " and ".join(match.group(0) for match in sorted(limits, key=re.Match.start))
     rest = _cut(text, [match.span() for match in limits])
-    wanted, _few = order(rest)
+    wanted, few = order(rest)
     rest = without_order(rest) if wanted else rest
     when = _LATE.search(rest) or _GONE_BY.search(rest) or _NAMED_DAYS.search(rest)
     rest = _cut(rest, [when.span()]) if when else rest
     if not (amounts or wanted or when) or not _GOING_ON.fullmatch(rest):
         return ""
-    before = " and ".join(match.group(0) for _kind, match, _figures in sorted(_limits(last), key=lambda limit: limit[1].start()))
+    before = limits_typed(last)
     if not (listing or before or names_due(last) or order(last)[0]):
         return ""
-    whole = re.sub(r"\s*,\s*the\s+(?:largest|smallest)\s+first\b", "", _plain(last), flags=re.I) if wanted else _plain(last)
+    whole = re.sub(r"\s*,\s*the\s+(?:\d+\s+)?(?:largest|smallest)\s+first\b", "", _plain(last), flags=re.I) if wanted else _plain(last)
     if when is not None:
         named, late = _due_found(whole)
         day = when.group(0).strip()
@@ -1082,5 +1104,5 @@ def goes_on(last: str, question: str, *, listing: bool = False) -> str:
         else:
             whole = f"{whole[:days_of.start()]}{day}{whole[days_of.end():]}"
     if wanted:
-        whole = f"{without_order(whole)}, the {wanted} first"
+        whole = f"{without_order(whole)}, the {f'{few} ' if few else ''}{wanted} first"
     return " ".join(f"{whole} {amounts or before}".split()).replace(" ,", ",") + "?"
