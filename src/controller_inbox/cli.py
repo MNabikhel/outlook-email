@@ -732,6 +732,8 @@ def _print_overnight(result: dict) -> None:
             **result["folders"]
         )
     )
+    if result.get("sample_note"):
+        print(result["sample_note"])
     for row in result.get("failed_files", []):
         print(f"Could not read {row['file']}: {row['error']} (moved to inbox/failed)")
     if result.get("files_left"):
