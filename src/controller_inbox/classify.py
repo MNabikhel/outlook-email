@@ -1230,11 +1230,17 @@ _OPENS_WITH = re.compile(r"\b(?:beginning|opening)\s+balance\b", re.IGNORECASE)
 _CLOSES_WITH = re.compile(r"\b(?:ending|closing)\s+balance\b", re.IGNORECASE)
 
 
+# A vendor's opens and closes with a balance too, but a bank never asks for its own.
+_WANTS_IT_PAID = re.compile(r"\b(?:please|kindly)\s+(?:remit|pay)\b|\bremit(?:tance)?\s+(?:to|by|payment)\b", re.IGNORECASE)
+_A_BANK_ACCOUNT = re.compile(r"\b(?:checking|savings|loan|mortgage)\b|\b(?:card|account)\s+ending\b|\bcard\s+statement\b|\bbank\s+(?:account\s+)?statements?\b|\bdeposits\s+and\s+(?:withdrawals|credits)\b", re.IGNORECASE)
+
+
 def _settle_statements(scores: dict, *, subject: str, own: str, name: str, text: str, sender: str) -> None:
     """A statement is the bank's or a vendor's, or a report that is only called one ("Income_Statement_Nov.xlsx")."""
     named = re.sub(r"[_\-.]+", " ", name)
     head = f"{subject}\n{named}\n{(text or '')[:300]}"
     everything = f"{own}\n{named}\n{text}"
+    banks_own = bool(_BANKS_OWN.search(everything)) and not (_ACCOUNT_STATEMENT.search(everything) and _WANTS_IT_PAID.search(everything) and not _A_BANK_ACCOUNT.search(everything))
     if DocumentType.BANK_STATEMENT in scores and not _STATEMENT.search(head) and not (
         _STATEMENT_HERE.search(everything) or (_OPENS_WITH.search(everything) and _CLOSES_WITH.search(everything))
     ):
@@ -1246,7 +1252,7 @@ def _settle_statements(scores: dict, *, subject: str, own: str, name: str, text:
             scores.setdefault(DocumentType.NOTIFICATION, (36, ["A notice from the bank"], []))
     if not _STATEMENT.search(head) and not _ACCOUNT_STATEMENT.search(own):
         return
-    if DocumentType.BANK_STATEMENT in scores and mail_words.owes_by_a_day(text or own) and not _BANKS_OWN.search(everything) and not (
+    if DocumentType.BANK_STATEMENT in scores and mail_words.owes_by_a_day(text or own) and not banks_own and not (
         (_ACCOUNT_STATEMENT.search(everything) and _LISTS_BILLS.search(everything)) or re.search(r"\b(?:open|outstanding|unpaid)\s+invoices?\b", everything, re.IGNORECASE)
     ):
         # A card's, a tax office's or a store's: what is owed, and by when. There is nothing to reconcile it with. One that
@@ -1258,7 +1264,7 @@ def _settle_statements(scores: dict, *, subject: str, own: str, name: str, text:
     if DocumentType.BANK_STATEMENT in scores and _REPORT_STATEMENT.search(head) and not _BANKS_OWN.search(f"{own}\n{text}"):
         scores.pop(DocumentType.BANK_STATEMENT)
         return
-    if _BANKS_OWN.search(everything):
+    if banks_own:
         return
     from controller_inbox.extract import INVOICE_RE
 
@@ -1807,8 +1813,9 @@ def classify_email(
         category = email_type
         confidence = min(0.9, 0.3 + weight / 180) if weight else 0.25
 
+    to_act = ours if _asks_in(ours) else mail_words.NOT_BEGUN.sub("", own) if for_whom.is_anothers(own, readers) else own
     kind, told = _who_acts(
-        category, email_type, normalize_text(subject), ours if _asks_in(ours) else own, sender=sender, colleague=colleague, has_files=bool(attachments), as_of=as_of, to_another=to_another
+        category, email_type, normalize_text(subject), to_act, sender=sender, colleague=colleague, has_files=bool(attachments), as_of=as_of, to_another=to_another
     )
     if given and not told and not to_another:
         told = ["asks_you"]
