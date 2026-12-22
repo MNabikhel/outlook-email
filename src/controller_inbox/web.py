@@ -127,8 +127,9 @@ def _task_day(context, action, plain: str = "") -> str:
     """The day of a task: "Mon Dec 28", or "Asked for by Tue Dec 22" for a bill its sender asks for before it falls due."""
     today = context.get("today")
     if today and action.status == ActionStatus.OPEN and (day := action.asked_for(today)):
-        said = f"{'asked' if plain else 'Asked'} for by {_shortday(context, day)}"
-        return f"{'overdue' if plain else 'Overdue'} · {said.lower()}" if action.late(today) else said
+        late = action.late(today)
+        said = f"{'asked' if plain or late else 'Asked'} for by {_shortday(context, day)}"
+        return f"{'overdue' if plain else 'Overdue'} · {said}" if late else said
     return f"{plain}{_shortday(context, action.due_on(today) if today else action.due_date) or ('unspecified' if plain else '—')}"
 
 

@@ -535,3 +535,12 @@ def test_a_done_bill_asked_for_sooner_has_one_day_in_both_views_and_the_spreadsh
     assert "Wed Dec 30" in client.get("/actions?status=done").text
     (line,) = csv.DictReader(io.StringIO(client.get("/export/actions.csv").content.decode("utf-8-sig")))
     assert line["due_date"] == "2026-12-30"
+
+
+def test_the_classic_pages_write_the_day_of_a_late_bill_with_its_capitals():
+    from controller_inbox import web
+    from controller_inbox.models import ASKED_FOR_BY, ActionItem, Importance
+
+    late = ActionItem("a", "e", "Pay the water bill", f"Due Dec 1, 2026.{ASKED_FOR_BY}Dec 28, 2026.", "2026-12-28", Importance.MEDIUM)
+    assert web._task_day({"today": "2026-12-22"}, late) == "Overdue · asked for by Mon Dec 28"
+    assert web._task_day({"today": "2026-12-22"}, late, "due ") == "overdue · asked for by Mon Dec 28"
