@@ -674,3 +674,50 @@ def test_a_deposit_to_a_new_account_is_held(store, settings):
     subject, body, _amount = MORE_BILLS[-2]
     (email,) = drop(store, settings, eml(subject, body + "\n\nPlease note our bank account has changed. Wire the deposit to the new account: routing 021000021, account 99120331."))
     assert "fraud_risk" in email.flags and rows(store, settings) == []
+
+
+# Ordinary bills that a word at their foot had put aside, and money that the reader doesn't have to send.
+FOOT_OF_A_BILL = [
+    ("Power, Basin Rd", "Energy charge       $310.00\nFacilities charge    $25.00\nCurrent charges     $335.00\n\nCurrent charges are due 10/12/26. Payments received after that date are subject to a $10.00 late fee.", 335.0),
+    ("Seats for next year", "You pay by check, so nothing will be charged to a card.\n\nPlan: 6 seats\nAmount: $1,260.00\nDue: October 20, 2026\n\nAfter the due date the plan becomes view-only.", 1260.0),
+    ("Fence at the Orrin place", "We finished the fence on Monday. Here is what is owed:\n\nPosts and rails     2,150\nTwo gates             480 (Joe approved by phone)\n                    2,630\n\nTwo weeks is our usual, so October 6.\n\nLou", 2630.0),
+]
+
+
+@pytest.mark.parametrize("subject, body, amount", FOOT_OF_A_BILL, ids=[one[0] for one in FOOT_OF_A_BILL])
+def test_the_foot_of_a_bill_does_not_undo_it(store, settings, subject, body, amount):
+    drop(store, settings, eml(subject, body))
+    assert [bill["amount"] for bill in rows(store, settings)] == [amount]
+
+
+US_TOO = "Joe Marsh <joe@quarrybend.example>"
+NOT_TO_SEND = {
+    "autopay on": ("Statement ready: company card", "Statement balance: $2,310.18\nPayment due date: 10/14/2026\nAutoPay: ON. The full balance will be paid from checking ending 8810.", "Tamsin Bank <alerts@tamsinbank.example>", ()),
+    "card charged": ("Invoice 40018 from Orrin Cloud", "Your monthly invoice is attached. The card ending 8810 will be charged $45.00 on September 28, 2026.", "Orrin Cloud <billing@orrincloud.example>", [("inv-40018.pdf", "ORRIN CLOUD\nInvoice 40018\nTotal  $45.00\nPayment: automatic, card ending 8810")]),
+    "ours was viewed": ("Invoice 3017 was viewed", "Bea Coto viewed your invoice 3017.\n\nInvoice total: $1,900.00\nDue: October 20, 2026\nStatus: Viewed, not yet paid", "Billsend <activity@billsend.example>", ()),
+    "customer pays": ("Payment on invoice 3018", "Pat,\n\nWe're paying 3018 on Friday. Billed was $12,000 and your contract has 5% retainage, so the check will be $11,400.\n\nInes, Accounts Payable", "Ines Coto <ap@cotoclinic.example>", ()),
+    "due to us": ("cc: Draw 3, Orrin house", "Bea,\n\nDraw 3 is attached: $18,400 for framing. Payment is due to us by October 7.\n\nPat is copied so it gets logged.\n\nJoe", US_TOO, [("Draw 3.pdf", "QUARRY BEND LLC\nDRAW REQUEST NO. 3\nFraming   18,400.00\nTotal this draw   18,400.00\nDue October 7, 2026")]),
+}
+
+
+@pytest.mark.parametrize("name", NOT_TO_SEND)
+def test_money_that_goes_by_itself_or_comes_in_is_no_bill(store, settings, name):
+    subject, body, sender, files = NOT_TO_SEND[name]
+    drop(store, settings, eml(subject, body, sender=sender, files=files))
+    assert rows(store, settings) == []
+
+
+# The same words in a bill that does want paying.
+STILL_BILLS = {
+    "card to be charged if": ("Invoice 40019 from Orrin Cloud", "Invoice 40019, total due $45.00 by October 10. Your card will be charged only if you add one in Settings.", "Orrin Cloud <billing@orrincloud.example>"),
+    "autopay off": ("Invoice 40020 from Orrin Cloud", "Invoice 40020. Amount due: $45.00\nDue date: October 10, 2026\nAutoPay: OFF", "Orrin Cloud <billing@orrincloud.example>"),
+    "due to us, a vendor's": ("Invoice 5520", "Invoice 5520 for the four stumps, $640.00, is due to us by October 1.", "Lou Varga <lou@vargatrades.example>"),
+    "not viewed yet": ("Reminder: invoice 5521", "You have not viewed invoice 5521 yet. Amount due: $640.00 by October 1, 2026.", "Lou Varga <lou@vargatrades.example>"),
+}
+
+
+@pytest.mark.parametrize("name", STILL_BILLS)
+def test_the_same_words_in_a_bill_to_pay_leave_it_one(store, settings, name):
+    subject, body, sender = STILL_BILLS[name]
+    drop(store, settings, eml(subject, body, sender=sender))
+    assert len(rows(store, settings)) == 1

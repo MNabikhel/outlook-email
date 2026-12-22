@@ -46,7 +46,7 @@ _OWED_AFTER = re.compile(
     re.IGNORECASE,
 )
 _TOTAL = re.compile(
-    r"(?<![\w-])(?<!sub )(?<!sub-)(?:(?:grand\s+|your\s+)?totals?(?:\s+(?:amount|charges?|cost|bill|this\s+\w+|for\s+(?!\d)[^:$\n]{1,30}?|charged\s+to\s+(?:your\s+)?account))?|(?:comes?|came)\s+(?:out\s+)?(?:to|at)|adds?\s+up\s+to|altogether|"
+    r"(?<![\w-])(?<!sub )(?<!sub-)(?:(?:current|new)\s+charges|(?:grand\s+|your\s+)?totals?(?:\s+(?:amount|charges?|cost|bill|this\s+\w+|for\s+(?!\d)[^:$\n]{1,30}?|charged\s+to\s+(?:your\s+)?account))?|(?:comes?|came)\s+(?:out\s+)?(?:to|at)|adds?\s+up\s+to|altogether|"
     r"all\s+together|that's|that\s+(?:is|makes|comes\s+to)|this\s+version|net\s+this\s+(?:application|period|draw)|(?:all\s+)?in\s+all|all\s+told|so\s+just|you(?:'re|\s+are)\s+at)\b" + _THEN + _ANY_SUM,
     re.IGNORECASE,
 )
@@ -64,7 +64,8 @@ _NAMED = re.compile(
     re.IGNORECASE,
 )
 _EVERY_SUM = re.compile(r"(?<![\w.,/-])" + _SUM, re.IGNORECASE)
-_LAST_ON_LINE = re.compile(r"(?:^|[ \t.:=|])(?:" + _MARK + r")?(?P<sum>" + _NUMBER + r")[ \t|]*$")
+# "480 (Joe approved by phone)": a word about it may follow the sum.
+_LAST_ON_LINE = re.compile(r"(?:^|[ \t.:=|])(?:" + _MARK + r")?(?P<sum>" + _NUMBER + r")(?:[ \t]*\([^()\n]{1,60}\))?[ \t|]*$")
 # A price for one of something, a rate, a sum off or paid, a fee for being late: none is what is owed.
 _RATE_BEFORE = re.compile(
     r"(?:@|\bat|\bx|\bless|\bminus|\bper\s+\w+|\b(?:instead\s+of|rather\s+than)(?:\s+the)?)\s*$|\bcontract(?:\s+(?:price|sum|amount))?\b[^.,$\n]{0,24}$|-\s*$|\b(?:deposit|payments?|paid|received|credits?|discount|sub-?total|retainage\s+held|late\s+(?:fee|charge)|service\s+charge|limit|previous\s+balance|prior\s+balance|opening\s+balance|"
@@ -204,7 +205,7 @@ _PAY_ME = re.compile(
     r"\b(?:have|had|need|want|like|get|see|expect|appreciate)\s+(?:it|this|that|payment|the\s+(?:check|money|balance|rest)|checks?|a\s+check)\b" + r"[^.?!\n]{0,40}?\b(?:by|before|this|next|when|on(?!\s+(?:my|our|your|it|this|file)\b))\b|"
     r"\bappreciate\s+(?:prompt\s+|your\s+)?payment\b|\b(?:check|cash|card|venmo|zelle)(?:\s*,\s*\w+)?\s*,?\s+or\s+(?:check|cash|card|venmo|zelle)\b|\bmail\s+(?:a\s+)?check\b|\badd\s+it\s+to\s+your\s+next\s+(?:payment|check)\b|"
     r"\b(?:include|put)\s+(?:it|this|that)\s+(?:with|in|on)\s+(?:the|your)\s+next\s+(?:check|payment|pay)\b|\b(?:billed|charged|put\s+it|put)\s+(?:it\s+)?(?:to|on)\s+(?:the|your|an?)\s+(?:\w+\s+){0,2}account\b|"
-    r"\bget\s+(?:that|this|it|me)\s+(?:out|paid|to\s+me|taken\s+care\s+of)\b|\bsquare\s+(?:up|with)\b|\bwe're\s+square\b|\bsettle\s+up\b|\b(?:no\s+rush|no\s+hurry|whenever\s+you)\b[^.\n]{0,40}|\btime\s+to\s+bill\b|"
+    r"\b(?:here(?:'s|\s+is)|this\s+is)\s+what(?:'s|\s+is)\s+(?:owed|due)\b|\bget\s+(?:that|this|it|me)\s+(?:out|paid|to\s+me|taken\s+care\s+of)\b|\bsquare\s+(?:up|with)\b|\bwe're\s+square\b|\bsettle\s+up\b|\b(?:no\s+rush|no\s+hurry|whenever\s+you)\b[^.\n]{0,40}|\btime\s+to\s+bill\b|"
     r"\b(?:put|drop|get|pick\s+up|(?:swing|come|stop)\s+by\s+for)\s+(?:(?:me|us)\s+)?(?:a|the|your|my|our)\s+(?:check|cheque|payment)\b|\bdrop\s+(?:it|that)\s+off\b|\bmake\s+(?:it|that|them)\s+out\s+to\b|\bmake\s+(?:(?:a|the|your|all)\s+)?(?:checks?|cheques?)\s+(?:out|payable|to)\b|\d\s+(?:total,?\s+)?please\b|\blast\s+day\s+to\s+pay\b|"
     r"\b(?:mail|send|drop)\s+(?:that|it)\s+(?:to\s+(?:me|us)|over|along)\b|\b(?:get(?:ting)?|be)\s+paid\s+(?:by|before|this|next|on)\b|\b(?:bring|get)\s+(?:your|the|this)\s+(?:\w+\s+)?(?:account|membership|balance)\s+(?:current|up\s+to\s+date)\b|"
     r"\b(?:the\s+)?(?:usual|same|normal|regular)\s+terms\b|\bpayment\s+(?:to|via|through)\s+(?:my|our)\b|\boutstanding\s+since\b|\bdue\s+(?:me|us)\b|\b(?:not|n't)\s+(?:yet\s+)?(?:reached\s+us|arrived|come\s+in|been\s+received)\b|\bcheck\s+run\b|\bnow\s+payable\b|"
@@ -264,7 +265,7 @@ _NOT_YOURS = re.compile(
     r"\b(?:i|we|he|she|they|my\s+\w+|our\s+\w+)(?:'ll|\s+will|'re\s+going\s+to|\s+is\s+going\s+to)\s+(?:drop|bring|mail|send|put|leave|run|hand)\b" + _REST + r"{0,25}\b(?:check|cheque|payment)\b|\b(?:i|we)\s+(?:will|can|could|would)(?:\s+not|n't)?\s+(?:be\s+)?(?:send(?:ing)?|pay(?:ing)?)\s+(?:you|a\s+check|half|it)\b|\b(?:could|can|may)\s+(?:we|i)\s+(?:pay|send)\b|"
     r"\b(?:for\s+sale|first\s+come|come\s+(?:and\s+)?see|happy\s+to\s+show|asking\s+(?:price\b|\$)|if\s+you're\s+interested|rsvp|register\s+(?:by|now|today|online|at|early)|registration\s+(?:is\s+(?:now\s+)?open|open|opens)|early\s+registration|pre-?approved|tickets\s+(?:are|cost)|"
     r"join\s+(?:us\b|the\b|our\b|now|today)|when\s+you\s+(?:join|sign\s+up|register|enroll|book|order|apply|check\s+out)|(?:to|we(?:'ll|\s+will))\s+(?:reserve|hold|save|book)\s+(?:your|a|the|you)\b" + _REST + r"{0,20}\b(?:seats?|spots?|places?|dates?|tables?|slots?))\b|"
-    r"\b(?<!came )(?<!now )(?:due|payable|payments?)\b" + _REST + r"{0,50}\b(?:once|when|only|(?:if|unless)\s+(?:approved|awarded|accepted|it\s+passes)|after\s+(?!which\b|payment\b(?!\s+(?:of|from|by)\b)|(?:the\s+)?\d|the\s+(?:due|grace))|(?:at|upon|on)\s+(?:closing|signing|binding|renewal|award|acceptance|booking))\b(?!\s+(?:possible|convenient|you\s+(?:can|get|have|run|do)|ready))|"
+    r"\b(?<!came )(?<!now )(?:due(?!\s+date\b)|payable|payments?(?!\s+(?:received|made|postmarked|arriving)\s+after\b))\b" + _REST + r"{0,50}\b(?:once|when|(?<!-)only|(?:if|unless)\s+(?:approved|awarded|accepted|it\s+passes)|after\s+(?!which\b|payment\b(?!\s+(?:of|from|by)\b)|(?:the\s+)?\d|the\s+(?:due|grace))|(?:at|upon|on)\s+(?:closing|signing|binding|renewal|award|acceptance|booking))\b(?!\s+(?:possible|convenient|you\s+(?:can|get|have|run|do)|ready))|"
     r"\bloan\b" + _REST + r"{0,30}\b(?:approved|offer|closing)\b|\b(?:sign|reply|click)\s+to\s+accept\b",
     re.IGNORECASE,
 )
@@ -279,6 +280,7 @@ _FINE = re.compile(
     r"\b(?:not|never|n't)\s+(?:yet\s+)?(?:been\s+|be\s+)?paid\b|\b(?:if|when|once|until|unless|must|should|can|to)\s+(?:\w+\s+){0,2}?(?:be\s+)?paid\b|\bsee\s+(?:that\s+)?it's\s+been\s+paid\b|"
     r"\b(?:need|require|want|ask\s+for)\s+(?:a\s+|your\s+)?(?:credit\s+)?card\s+on\s+file\b|\b(?:don't|do\s+not|no\s+longer)\s+have\s+(?:a\s+|your\s+)?(?:valid\s+)?(?:credit\s+)?card\s+on\s+file\b|\bno\s+card\s+on\s+file\b|"
     r"\b(?:auto-?\s?pay|automatic\s+payments?)\s*(?:is\s+|:\s*)?(?:currently\s+)?(?:turned\s+|switched\s+)?off\b(?!\s+(?:for|on)\b)[^.\n]{0,40}|\bpaid\s*:\s*\$?\s?0(?:\.00)?(?![\d.,])|"
+    r"\bnothing\s+(?:will|is|was|has)\s+(?:be(?:en)?\s+)?(?:charged|billed)\b[^.\n]{0,40}|"
     # The receipt for a cost it passes on, hours told by their job, how the hours come to the sum, and its own waiver.
     r"\(\s*(?:\w+\s+)?receipt\s+(?:is\s+)?attached\s*\)|(?<![\d.,$])\d{1,2}(?:\.\d\d?)?\s*(?:hrs?\s*|hours?\s*)?\((?!\s*(?:estimate|quote|bid|proposal|our|my))(?![^()\n]{0,80}\b(?:paid|receipt|card|credit\w*|refund\w*))[^()\n]{1,80}\)|\bfor\s+your\s+records,?\s+(?=that's\s+(?:\w+\s+){0,2}hours?\b)|"
     r"\b(?:attaching|attached|enclosed|enclosing|sending)\s+(?:is\s+)?(?:our|my)\s+(?:\w+\s+){0,3}?waiver\b[^.\n]{0,60}|"

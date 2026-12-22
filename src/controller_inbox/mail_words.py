@@ -543,7 +543,9 @@ _AUTO_PAY = r"auto(?:matic)?[\s-]?(?:pay(?:ments?)?|debit|draft)"
 _PAYS_ITSELF = re.compile(
     r"\benrolled\s+in\s+(?:our\s+|the\s+)?" + _AUTO_PAY + r"\b|\b" + _AUTO_PAY + r"\s*:?\s+(?:date|amount|is\s+(?:on|active|set|scheduled)|scheduled|will)\b|"
     r"\bautomatically\s+(?:be\s+)?(?:deducted|debited|withdrawn|drafted|paid)\b|\b(?:deducted|debited|withdrawn|drafted|paid)\s+automatically\b|"
-    r"\b(?:scheduled|set\s+up)\s+(?:for|on)\s+" + _AUTO_PAY + r"\b|\bpaid\s+(?:by|through|via|with)\s+" + _AUTO_PAY + r"\b",
+    r"\b(?:scheduled|set\s+up)\s+(?:for|on)\s+" + _AUTO_PAY + r"\b|\bpaid\s+(?:by|through|via|with)\s+" + _AUTO_PAY + r"\b|\b" + _AUTO_PAY + r"\s*(?::|is)\s*(?:on|enabled|active)\b|"
+    # "The card ending 4406 will be charged $89.00 on September 25."
+    r"\b(?:card|visa|mastercard|amex)\s+(?:on\s+file|(?:ending\s+)?(?:in\s+|with\s+)?[*x.]*\d{4})\s+will\s+be\s+(?:charged|billed)\b(?!\s+(?:only|if|unless)\b)",
     re.IGNORECASE,
 )
 _NOT_ENROLLED = re.compile(r"\bnot\s+(?:\w+\s+)?enrolled\b|\bto\s+(?:be\s+)?enroll|\benroll\s+(?:in|now|today)\b|\bsign\s+up\b|\bset\s+up\b|\bsave\b|\bavoid\b|\bswitch\b|\b(?:cancel\w*|ends|ended|failed|declined|starts?|begins?)\b|\bnext\s+(?:bill|statement)\b", re.IGNORECASE)
@@ -709,6 +711,10 @@ _PAID_TWICE = re.compile(
 )
 
 
+# "Everett viewed your invoice 2026-092": what a billing service tells who sent it.
+_OURS_WAS_SEEN = re.compile(r"(?<!you )(?<!you've )(?<!you have )\b(?:viewed|opened)\s+your\s+invoice\b", re.IGNORECASE)
+
+
 def about_our_invoice(subject: str, own: str) -> bool:
     """Whether the email writes about an invoice there is nothing to pay on: a customer about one of ours (they pay it,
     dispute it, want a copy or our bank details), or a vendor who was paid twice. A vendor's "your invoice is
@@ -716,7 +722,7 @@ def about_our_invoice(subject: str, own: str) -> bool:
     text = _straight(unwrap(own))
     if not re.search(r"\binvoices?\b", f"{subject}\n{text}", re.IGNORECASE) and not _CUSTOMER_DISPUTES.search(text):
         return False
-    patterns = ((_CUSTOMER_PAYS,) if not states_a_bill(text) else ()) + (_CUSTOMER_DISPUTES, _CUSTOMER_WANTS_IT, _PAID_TWICE)
+    patterns = ((_CUSTOMER_PAYS,) if not states_a_bill(text) else ()) + (_CUSTOMER_DISPUTES, _CUSTOMER_WANTS_IT, _PAID_TWICE, _OURS_WAS_SEEN)
     return any(
         pattern.search(part) and not re.search(r"\b(?:if|unless|when)\s+you\b", part, re.IGNORECASE)
         for part in sentences(f"{_straight(subject)}\n{text}")

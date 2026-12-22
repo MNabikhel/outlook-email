@@ -96,6 +96,9 @@ _WONT_PAY_YET = re.compile(
     re.IGNORECASE,
 )
 _WE_BILLED = re.compile(r"\binvoice\s+(?:went|was\s+sent|has\s+gone)\s+out\b|\b(?:has|have|did|hasn't|haven't)\s+(?:[A-Z][\w&'-]*\s+){1,4}(?:paid|pay)\b|\bour\s+(?:customer|client)\b" + _REST + r"{0,60}\b(?:owes?|paid|pay)\b")
+# "Payment is due to us by October 7", said by a colleague; "we're paying 2026-081 on Friday", by a customer.
+_DUE_TO_US = re.compile(r"\b(?:due|owed|payable)\s+to\s+us\b", re.IGNORECASE)
+_PAYS_OURS = re.compile(r"\bwe(?:'re|\s+are)\s+paying\s+(?:your\s+)?(?:(?:invoice|inv|bill)\b\.?\s*)?(?:no\.?\s*|\#\s*)?[a-z]{0,4}-?\d[\d-]{2,}\b", re.IGNORECASE)
 _THEIR_BILL = re.compile(r"\b(?:our|my|this)\s+(?:[\w#.-]+\s+){0,2}?invoices?\b|\binvoices?\s+(?:\S+\s+)?(?:is\s+|are\s+)?(?:attached|enclosed)\b|\bplease\s+(?:pay|remit)\b|\bremit\s+(?:to|payment)\b|\bwe\s+(?:billed|invoiced)\b|\bterms\b", re.IGNORECASE)
 
 
@@ -110,6 +113,11 @@ _OFFER = re.compile(
 _STATES_A_SUM = re.compile(r"^[^\S\n]*(?:total\s+)?(?:amount|balance|total)\s+(?:now\s+)?due\b[^\S\n]*[:$|]", re.IGNORECASE | re.MULTILINE)
 
 
+def due_to_us(own: str) -> bool:
+    """Whether the writer's company is owed the money, in its own words."""
+    return bool(_DUE_TO_US.search(_straight(own)))
+
+
 def owed_to_you(subject: str, own: str, *, colleague: bool = False) -> bool:
     """Whether the money is owed to the reader's company: a customer who holds back a payment, questions what they were billed
     or wants the invoice corrected, or a colleague after a customer's payment."""
@@ -117,6 +125,8 @@ def owed_to_you(subject: str, own: str, *, colleague: bool = False) -> bool:
         return False
     text = "\n".join(part for part in sentences(f"{_straight(subject)}\n{_straight(unwrap(own))}") if not _OFFER.search(part[:500]))
     if _WE_BILLED.search(text) and not _THEIR_BILL.search(text):
+        return True
+    if (_DUE_TO_US if colleague else _PAYS_OURS).search(text):
         return True
     return not colleague and bool(_BILLED_BY_US.search(text) and _WONT_PAY_YET.search(text)) and not _THEIR_BILL.search(text)
 
