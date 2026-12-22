@@ -4,6 +4,7 @@ import calendar
 import hashlib
 import io
 import re
+import zipfile
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from html import unescape
@@ -16,7 +17,7 @@ from controller_inbox.classify import reads_as_credit, strip_html_comments
 from controller_inbox import bill_lines, file_kinds, long_scans, ocr, tables
 from controller_inbox.documents import TRACKED, cap, decode_text, extract_document, markup_table_text, without_deletions
 from controller_inbox.models import ExtractedFields
-from controller_inbox.ocr import image_text
+from controller_inbox.ocr import MAX_PIXELS, image_text
 from controller_inbox.patterns import when_used
 from controller_inbox.totals import is_total_label, is_total_word
 
@@ -679,8 +680,12 @@ def extract_text_from_bytes(filename: str, content_type: str, data: bytes) -> st
             if ocr.engine_name() and not file_kinds.is_heif(data) and long_scans.over(0):  # an email of many: read later
                 return long_scans.all_waiting(ocr.picture_pages(data))
             # An iPhone photo can't be opened here, whatever its name.
-            return image_text(data) or (file_kinds.cant_read(".heic") if file_kinds.is_heif(data) else "")
+            if file_kinds.is_heif(data):
+                return image_text(data) or file_kinds.cant_read(".heic")
+            return image_text(data) or _no_picture_text(name, data)
         if name.endswith(".zip") or "zip" in ctype:
+            if name.endswith(".zip") and not zipfile.is_zipfile(io.BytesIO(data)):
+                raise ValueError("not a whole zip file")
             return zip_text(data)
         if note := file_kinds.cant_read(file_kinds.ending(name)):
             return note
@@ -700,6 +705,27 @@ def extract_text_from_bytes(filename: str, content_type: str, data: bytes) -> st
                 return cap(decode_text(data))
         except UnicodeDecodeError:
             return ""
+    return ""
+
+
+_PICTURES = (".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp", ".jfif", ".gif")
+TOO_LARGE = "[CloseDesk didn't open this file: the picture is too large to read. Open it to see what it says.]"
+
+
+def _no_picture_text(name: str, data: bytes) -> str:
+    """For a picture that gave no text: "" when it is sound and has none, a note when it is too large to open. A damaged
+    one raises."""
+    if not name.endswith(_PICTURES):
+        return ""
+    from PIL import Image
+
+    try:
+        with Image.open(io.BytesIO(data)) as image:
+            if image.width * image.height > MAX_PIXELS:
+                return TOO_LARGE
+            image.load()
+    except Image.DecompressionBombError:
+        return TOO_LARGE
     return ""
 
 
