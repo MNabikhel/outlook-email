@@ -189,6 +189,7 @@ def _board(store: Store, settings: Settings, today: date, also: EmailRecord | No
     # What was marked done and is the same bill, or an older one of it: a hold on it is on this one too.
     gone = _marked_done(store, settings, [email_id for email_id in _same_app_done(store, bills, every) | done if email_id not in ids and (also is None or email_id != also.id)], today, near=near)
     _mark_done_copies(store, bills, [*dealt, *gone])
+    _keep_earlier_day(store, bills, [*dealt, *gone], every, today)
     _say_copies(bills)
     _mark_kin(store, [*bills, *dealt, *extra, *gone], every)
     _mark_asked_of_held(bills, [*warnings, *put_aside, *locked])
@@ -1033,6 +1034,43 @@ def _mark_pay_apps(bills: list[dict[str, Any]], every: list[payapp.PayApp], *, d
         if any(other.n == one.n and other.email_id in done and other.email_id != one.email_id and one.n and payapp.same_contract(one, other) for other in every):
             bill["note"] = ". ".join(part for part in (bill["note"], f"You marked {payapp.label(one.app)} done already: check it isn't paid") if part)
         kept.append((bill, one))
+
+
+def _keep_earlier_day(store: Store, bills: list[dict[str, Any]], done: list[dict[str, Any]], every: list[payapp.PayApp], today: date) -> None:
+    """A revised pay app or corrected invoice that gives no due date keeps the date of the one it replaces, and says
+    where the date is from. The last one sent that has a date of its own gives it, marked done or not."""
+    apps = {(one.email_id, one.key): one for one in every}
+    dated = [(bill, bill["due"]) for bill in [*bills, *done] if bill["due"]]  # their own, not one taken from another here
+    for bill in bills:
+        if bill["due"] or not bill["counted"]:
+            continue
+        apart = store.different_bills(bill["id"])
+        mine = apps.get((bill["id"], bill["key"])) if bill["pay_app"] else None
+        number = invoice_key(bill["invoice"])
+        plain = _WITH_ENDING.fullmatch(number)
+
+        def replaces(old: dict[str, Any]) -> bool:
+            if old["id"] in apart or old["received_at"] >= bill["received_at"]:
+                return False
+            if mine is not None:
+                theirs = apps.get((old["id"], old["key"]))
+                return bool(theirs and mine.n and theirs.n == mine.n and payapp.same_contract(mine, theirs))
+            if not bill["_corrects"] or old["pay_app"] or not number:
+                return False
+            if invoice_key(old["invoice"]) == number:
+                return _takes_the_place(bill, old, apart)
+            return bool(plain and invoice_key(old["invoice"]) == plain.group(1) and _replaces(bill, old, apart))
+
+        earlier = [pair for pair in dated if replaces(pair[0])]
+        if not earlier:
+            continue
+        old, due = max(earlier, key=lambda pair: pair[0]["received_at"])
+        day, received, came = date.fromisoformat(due), date.fromisoformat(bill["received_on"]), date.fromisoformat(old["received_on"])
+        which, how = (old["pay_app"].replace("Pay app", "pay app"), "replaces") if mine is not None else ("the invoice", "corrects")
+        bill["due"], bill["due_label"], bill["due_in"] = due, day_label(day, today), _due_in(day, today)
+        bill["due_note"] = f"The date on {which} of {came:%b} {came.day}, which this one {how}. This one gives none"
+        # An old date puts nothing that has just come out of the total.
+        bill["group"] = "overdue" if day < today and (today - received).days <= OLD_DAYS else _group(day, received, today)
 
 
 def is_owed(bill: dict[str, Any]) -> bool:

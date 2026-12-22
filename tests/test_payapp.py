@@ -595,3 +595,34 @@ def test_the_checks_run_again_when_the_files_are_read_again(store, settings):
     before = copy.deepcopy(email.actions)
     payapp.settle(store, settings, store.get_email("p4"), now=NOW)
     assert [item.title for item in store.get_email("p4").actions] == [item.title for item in before]
+
+
+LOWER = {"done": 270000, "retainage": 27000, "earned": 243000, "due": 40500}
+
+
+@pytest.mark.parametrize("marked", ["", "done"])
+def test_a_revised_pay_app_without_a_due_date_keeps_the_earlier_one(store, settings, marked):
+    day = (TODAY - timedelta(days=3)).isoformat()
+    send(store, settings, pdf([*form(), f"Payment due date: {day}"]), id="a", days=8, body="Attached.")
+    if marked:
+        services.mark_done(store, "a", True)
+    send(store, settings, pdf(form(**LOWER)), id="c", days=2, body="Revised. Attached.")
+    (bill,) = [one for one in rows_of(store, settings) if one["id"] == "c"]
+    assert bill["counted"] and bill["due"] == day and bill["group"] == "overdue", bill
+    assert bill["due_note"] == "The date on pay app 4 of " + bill["due_note"].split(" of ", 1)[1] and "replaces" in bill["due_note"]
+
+
+def test_a_revised_pay_app_keeps_its_own_due_date_and_another_contract_gives_none(store, settings):
+    send(store, settings, pdf([*form(), f"Payment due date: {TODAY + timedelta(days=3)}"]), id="a", days=8, body="Attached.")
+    send(store, settings, pdf([*form(**LOWER), f"Payment due date: {TODAY + timedelta(days=9)}"]), id="c", days=2, body="Attached.")
+    send(store, settings, pdf(form(n=5, job="31-002 Oak School", original=90000, contract=90000, changes=0)), id="d", days=1, body="Attached.")
+    found = {bill["id"]: bill for bill in rows_of(store, settings)}
+    assert found["c"]["due"] == (TODAY + timedelta(days=9)).isoformat() and not found["c"]["due_note"].startswith("The date on")
+    assert found["d"]["due"] == ""
+
+
+def test_an_old_date_from_the_earlier_pay_app_does_not_put_the_new_one_out_of_the_total(store, settings):
+    send(store, settings, pdf([*form(), f"Payment due date: {TODAY - timedelta(days=50)}"]), id="a", days=55, body="Attached.")
+    send(store, settings, pdf(form(**LOWER)), id="c", days=2, body="Revised. Attached.")
+    (bill,) = [one for one in rows_of(store, settings) if one["id"] == "c"]
+    assert bill["group"] == "overdue" and bill["counted"]

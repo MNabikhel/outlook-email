@@ -8,7 +8,7 @@ from urllib.parse import unquote
 
 import pytest
 
-from controller_inbox import cli, fraud, services, statements, teach
+from controller_inbox import bills, cli, fraud, services, statements, teach
 from controller_inbox.demo import make_pdf
 from controller_inbox.models import DocumentType, RawAttachment, RawMessage
 from controller_inbox.pipeline import process_message
@@ -563,3 +563,12 @@ def test_another_day_the_statement_prints_hides_no_bill_left_off_it(store: Store
                                  *[list(line) for line in LINES[2:]], ["Total Due", "", f"${sum(float(line[2].replace(',', '')) for line in LINES[2:]):,.2f}"]])
     _sent(store, settings, pdf)
     assert [bill["number"] for bill in _check(store, settings)["not_on_it"]] == ["RC-2188"]
+
+
+def test_a_corrected_invoice_without_a_due_date_keeps_the_earlier_one(store: Store, settings):
+    first = _pdf("Invoice RC-2201.pdf", ["Ridge Concrete LLC", "INVOICE", "Invoice Number: RC-2201", "Invoice Date: 11/05/2026", "Total Due: $18,400.00", "Due Date: 01/08/2027"])
+    _mail(store, settings, "first", first, days=20)
+    corrected = _pdf("Invoice RC-2201 corrected.pdf", ["Ridge Concrete LLC", "CORRECTED INVOICE", "Invoice Number: RC-2201", "Invoice Date: 11/05/2026", "Total Due: $17,000.00"])
+    _mail(store, settings, "second", corrected, subject="Corrected invoice RC-2201", days=10)
+    found = {bill["id"]: bill for group in bills.board(store, settings, TODAY)["groups"] for bill in group["bills"]}
+    assert found["second"]["due"] == "2027-01-08" and "which this one corrects" in found["second"]["due_note"], found["second"]
