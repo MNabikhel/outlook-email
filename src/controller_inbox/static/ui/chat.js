@@ -663,11 +663,14 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
     while (!loaded) await (loading || load(chatId));
   }
 
-  function newChat() {
-    stop();
-    // Asked in this tab before its page was loaded again: ended too, or the new question would wait behind it.
-    if (chatId && asked.get() === chatId && turns.some((turn) => turn.elsewhere)) stopWriting({ chatId });
-    asked.set(null);
+  /** An empty conversation. The answer being written ends, unless ``keepAnswer``. */
+  function newChat({ keepAnswer = false } = {}) {
+    if (!keepAnswer) {
+      stop();
+      // Asked in this tab before its page was loaded again: ended too, or the new question would wait behind it.
+      if (chatId && asked.get() === chatId && turns.some((turn) => turn.elsewhere)) stopWriting({ chatId });
+      asked.set(null);
+    }
     remember(null);
     closeHistory();
     load(null);
@@ -918,8 +921,10 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
     } catch (error) {
       return toast("That conversation couldn't be deleted.", { tone: "error" });
     }
-    if (live && live.id === id) stop();
-    if (id === chatId) newChat();
+    // An answer being written in another conversation goes on.
+    const other = Boolean(live && live.id !== id);
+    if (live && !other) stop();
+    if (id === chatId) newChat({ keepAnswer: other });
     showHistory();
   }
 

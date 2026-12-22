@@ -93,6 +93,10 @@ const fileUrl = (id, n, tab, key = currentKey()) => `/app/mail/${enc(id)}/file/$
 
 function navigate(url, { replace: swap = false } = {}) {
   const here = location.pathname + location.search;
+  // A section of Settings ("/app/settings#set-about"), with Settings open: shown there, and what is typed there stays.
+  const [page, section = ""] = url.split("#");
+  if (section && page === here && S.route && S.route.view === "settings" && settings.goTo(section)) return;
+  if (!section && page === here && location.hash) history.replaceState(history.state, "", url);
   // Each address keeps the one it was opened from: closing an email opened from the calendar goes back there.
   if (url !== here) history[swap ? "replaceState" : "pushState"](swap ? history.state || {} : { from: here }, "", url);
   sync();
@@ -1100,6 +1104,9 @@ async function rebuildDigest(button) {
   }
 }
 
+// What a run started in Settings is called until the next look at it.
+const STARTED = { index: "Indexing for search", outlook: "Copying mail from Outlook", sort: "Sorting your mail again" };
+
 const settings = createSettings({
   appearance: () => ({
     theme: theme(),
@@ -1126,7 +1133,7 @@ const settings = createSettings({
     if (reply.tz) document.body.dataset.tz = reply.tz;
     if (reply.job && S.meta) {
       S.jobSeq += 1;
-      S.meta.job = { ...reply.job, stage_label: reply.job.state !== "running" ? "" : reply.job.about && reply.job.about.kind === "sort" ? "Sorting your mail again" : "Indexing for search" };
+      S.meta.job = { ...reply.job, stage_label: reply.job.state === "running" ? STARTED[(reply.job.about || {}).kind] || "Starting" : "" };
       renderTop();
     }
     S.cache.clear();
@@ -2060,7 +2067,7 @@ document.addEventListener("click", (event) => {
     const id = decodeURIComponent(mail[1]);
     S.focus = { emailId: id, at: anchor.dataset.focus || (S.route && S.route.view === "trace" && S.route.traceId === id ? "matter" : "heading") };
   }
-  navigate(url.pathname + url.search, { replace: "replace" in anchor.dataset });
+  navigate(url.pathname + url.search + url.hash, { replace: "replace" in anchor.dataset });
 });
 
 let goPending = 0;
