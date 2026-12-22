@@ -21,6 +21,7 @@ from collections import defaultdict
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field
 from datetime import date, timedelta
+from functools import lru_cache
 
 from controller_inbox import bills, billing_period, company, fraud, invoices, memo, senders
 from controller_inbox.actions import received_day
@@ -320,6 +321,7 @@ def _slot(year: int, month: int, day: int) -> date:
     return date(year, month, min(day, billing_period.month_last(date(year, month, 1)).day))
 
 
+@lru_cache(maxsize=40_000)  # the same days are weighed for every vendor
 def _nearest(came: date, day: int) -> tuple[date, tuple[int, int]]:
     """The usual ``day`` nearest to one a bill came on, and its month."""
     near = [_add_months(came.year, came.month, n) for n in (-1, 0, 1)]
