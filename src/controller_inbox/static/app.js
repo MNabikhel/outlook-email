@@ -429,7 +429,8 @@
      press goes on once it has answered. While it doesn't, the page stays and says why. A press that waits longer than
      usual is told it is still at it. */
   const SLOW = 3000;
-  const server = { gone: false, at: 0, asked: null };
+  // A page just loaded came from it a moment ago; one that Back brought may be the browser's own copy.
+  const server = { gone: false, at: performance.getEntriesByType("navigation")[0]?.type === "back_forward" ? 0 : Date.now(), asked: null };
   const settled = new WeakSet(); // the forms let through after the wait
 
   function askAnswering(now = false) {
