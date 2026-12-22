@@ -1569,6 +1569,19 @@ def held_among(store: "Store", email_ids: "Iterable[str]") -> set[str]:
     return found
 
 
+def held_file_marks(store: "Store") -> tuple[set[str], set[str]]:
+    """What the files of held mail are known by (the SHA-256 of each, and of its text), so that a copy of one is known
+    wherever it turns up."""
+    ids = store.held_ids()
+    gone = store.held_gone(ids)
+    digests = {digest for held in gone.values() for digest in held["files"]}
+    said = {key for held in gone.values() for key in held["texts"]}
+    for email in store.get_emails([one for one in ids if one not in gone]).values():
+        digests |= {att.sha256 for att in email.attachments if att.sha256}
+        said |= {key for att in email.attachments if (key := text_key(att.extracted_text))}
+    return digests, said
+
+
 def _held_file_name(filename: str, number: int) -> str:
     """What a held email's file is called to the model: its own name can give an amount, a supplier or a bank."""
     suffix = re.search(r"\.[A-Za-z0-9]{1,5}$", filename or "")

@@ -107,6 +107,8 @@ def add_file(
     text = attachment_text(name, content_type, data)
     if extraction_failed(text):
         raise ValueError(f"{name}: {DAMAGED[0].lower() + DAMAGED[1:]}")
+    if _of_held_mail(store, [{"sha256": sha256, "text": text}]):
+        raise ValueError(f"{name} is a file of an email held as possible payment fraud, so it can't be added. Check that email by phone first.")
     folder = files_dir(settings, chat_id)
     folder.mkdir(parents=True, exist_ok=True)
     (folder / name).write_bytes(data)
@@ -138,9 +140,25 @@ def delete(store: Store, settings: Settings, chat_id: str) -> None:
         shutil.rmtree(folder, ignore_errors=True)
 
 
+def _of_held_mail(store: Store, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Of these files, the ones that are a held email's (the same file, or one that says the same)."""
+    from controller_inbox.fraud import held_file_marks
+    from controller_inbox.held_text import text_key
+
+    digests, said = held_file_marks(store)
+    return [row for row in rows if row.get("sha256") in digests or (said and text_key(row.get("text")) in said)]
+
+
+def _files(store: Store, chat_id: str) -> list[dict[str, Any]]:
+    """The conversation's files, without any that has turned out to be a held email's since it was added."""
+    rows = store.chat_files(chat_id)
+    held = _of_held_mail(store, rows) if rows else []
+    return [row for row in rows if row not in held]
+
+
 def chat_mail(store: Store, chat_id: str) -> EmailRecord | None:
     """The conversation's files as a stand-in email, so the assistant reads them like any attachment."""
-    rows = store.chat_files(chat_id)
+    rows = _files(store, chat_id)
     if not rows:
         return None
     email_id = f"{PREFIX}{chat_id}"
@@ -215,7 +233,7 @@ def file_cards(store: Store, chat_id: str) -> list[dict[str, Any]]:
             "text": bool((row["text"] or "").strip()) and not extraction_failed(row["text"]),
             "href": f"/inbox/{PREFIX}{chat_id}/files/{n}",
         }
-        for n, row in enumerate(store.chat_files(chat_id), start=1)
+        for n, row in enumerate(_files(store, chat_id), start=1)
     ]
 
 
