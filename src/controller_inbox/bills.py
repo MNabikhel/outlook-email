@@ -24,11 +24,12 @@ import csv
 import io
 import re
 from collections import defaultdict
+from collections.abc import Collection
 from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
 
-from controller_inbox import fraud, invoices, links, pay_word, payapp
+from controller_inbox import company, fraud, invoices, links, pay_word, payapp
 from controller_inbox.config import Settings
 from controller_inbox.later import day_label
 from controller_inbox.models import DocumentType, EmailRecord
@@ -94,10 +95,11 @@ def board(store: Store, settings: Settings, today: date, *, also: EmailRecord | 
     bare = [email.id for email in emails.values() if not any(att.document_type == DocumentType.AP_INVOICE for att in email.attachments)]
     heads = {head.id: head for head in store.email_heads(bare)}
     extra: list[dict[str, Any]] = []  # of an email marked done
+    ours = company.ours(store, settings)
     if also is not None and also.id not in emails and not fraud.attachments_locked(also):
         received = received_day(also.received_at, settings.tz, fallback=today)
         own, found = _brought(store, also, received, near=near)
-        extra = [_bill(own, invoice, received, today, settings) for invoice in found]
+        extra = [_bill(own, invoice, received, today, settings, ours) for invoice in found]
     for email in emails.values():
         received = received_day(email.received_at, settings.tz, fallback=today)
         if fraud.attachments_locked(email):
@@ -108,7 +110,7 @@ def board(store: Store, settings: Settings, today: date, *, also: EmailRecord | 
         own, found = _brought(store, email, received, near=near)
         marked = marks.get(email.id, {})
         for invoice in found:
-            bill = _bill(own, invoice, received, today, settings)
+            bill = _bill(own, invoice, received, today, settings, ours)
             if len(found) == 1:
                 bill["file"] = ""  # its email's subject says it; of several, the file does
             if email.id in heads and only_asks_when_paid(email):
@@ -188,9 +190,9 @@ def of_one(store: Store, settings: Settings, email: EmailRecord, today: date, *,
     received = received_day(email.received_at, settings.tz, fallback=today)
     own, found = _brought(store, email, received, near=near)
     marked, done = store.bill_marks([email.id]).get(email.id, {}), store.done_day(email.id)
-    rows = []
+    rows, ours = [], company.ours(store, settings) if found else ()
     for invoice in found:
-        bill = _bill(own, invoice, received, today, settings)
+        bill = _bill(own, invoice, received, today, settings, ours)
         mark = marked.get(invoice.key) or marked.get(invoices.WHOLE_EMAIL) or ({"mark": "done", "at": done} if done else {})
         bill["mark"], bill["marked_at"] = mark.get("mark", ""), mark.get("at", "")
         rows.append(bill)
@@ -210,7 +212,7 @@ def _held_bill(email: EmailRecord, received: date, today: date, settings: Settin
     return bill
 
 
-def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: date, settings: Settings) -> dict[str, Any]:
+def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: date, settings: Settings, ours: Collection[str] = ()) -> dict[str, Any]:
     try:
         day = date.fromisoformat(invoice.due)
     except ValueError:
@@ -220,7 +222,7 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
     settled = invoice.amount is not None and invoice.amount <= 0 if app else _nothing_due(invoice.text)
     locked = fraud.attachments_locked(email)
     sender = email.sender_name or email.sender_email or "(unknown sender)"
-    vendor, via, source = (sender, "", "") if locked else _vendor(email, invoice, settings)
+    vendor, via, source = (sender, "", "") if locked else _vendor(email, invoice, ours)
     # The company as the invoice prints it stands first when it goes with who sent it; else the sender does, and the
     # invoice's name is only quoted: anyone can print a vendor's name.
     printed = "" if locked or via or not email.sender_email else _printed_name(email, invoice, settings)
@@ -353,11 +355,11 @@ def _printed_name(email: EmailRecord, invoice: invoices.Invoice, settings: Setti
     return "" if not name or invoices.same_name(name, email.sender_name) else name
 
 
-def read_facts(email: EmailRecord, paying: list[dict[str, Any]]) -> dict[str, Any]:
+def read_facts(email: EmailRecord, paying: list[dict[str, Any]], ours: Collection[str] = ()) -> dict[str, Any]:
     """What an open email shows of its figures, day and vendor, in both views. ``paying`` is ``paying`` of it. A bill's
     amount to pay comes first and is called so; the other figures are only also on it. The vendor is the one you
-    showed, the one read from its files, or the sender of a bill, never whoever writes about something else."""
-    from controller_inbox.pipeline import _colleague
+    showed, the one read from its files, or the sender of a bill, never whoever writes about something else, nor one who may be a colleague. ``ours``: the user's own company's
+    domains (company.py)."""
 
     fields = email.extracted
     locked = fraud.attachments_locked(email)
@@ -368,7 +370,7 @@ def read_facts(email: EmailRecord, paying: list[dict[str, Any]]) -> dict[str, An
         vendors = [bill["vendor"] for bill in paying if not bill["vendor"].startswith("Vendor not read")]
     else:
         vendors = [name for att in email.attachments for name in att.extracted_fields.vendor_candidates if name != email.sender_name]
-        if not vendors and email.category in _FROM_A_VENDOR and not _colleague(email):
+        if not vendors and email.category in _FROM_A_VENDOR and company.colleague(email, ours) is False:
             vendors = [email.sender_name or email.sender_email]
     if taught := (fields.taught.get("vendor") or {}).get("value"):
         vendors = [taught, *vendors]
@@ -381,21 +383,19 @@ def read_facts(email: EmailRecord, paying: list[dict[str, Any]]) -> dict[str, An
     }
 
 
-def _vendor(email: EmailRecord, invoice: invoices.Invoice, settings: Settings) -> tuple[str, str, str]:
+def _vendor(email: EmailRecord, invoice: invoices.Invoice, ours: Collection[str]) -> tuple[str, str, str]:
     """The vendor's name, who passed the invoice on, and where the vendor's mail is from: the sender, unless a
     colleague forwarded it or it was dropped in the folder on its own. Then it is the name on the invoice, or the
     sender of the email that was forwarded, and "Vendor not read" when neither can be told."""
-    from controller_inbox.pipeline import _colleague
-
     dropped = not email.sender_email
-    mailbox = settings.mailbox.rpartition("@")[2].strip().lower()
-    domain = links.sender_domain(email)
-    if not dropped and not _colleague(email) and not (domain and domain == mailbox and domain not in fraud.FREEMAIL):
+    colleague = company.colleague(email, ours)
+    if not dropped and colleague is False:
         return email.sender_name or email.sender_email, "", ""
     if dropped and email.sender_name != DROPPED:
         return email.sender_name or "(unknown sender)", "", ""
-    own = {domain, mailbox, *((address or "").rpartition("@")[2].lower() for address in (email.threading or {}).get("to") or [])} - {""} - set(fraud.FREEMAIL)
-    sent_by, address = invoices.forwarded_from(email.body_text or "", own)
+    # One who only may be a colleague: the name on the invoice says whose it is, theirs too, or that it can't be told.
+    own = company.own_names(email, ours)
+    sent_by, address = invoices.forwarded_from(email.body_text or "", own | {fraud.domain_of(email.sender_email)})
     # Its own pages, of a file that holds several.
     paper = invoice.text if "#" in invoice.key else invoice.file.extracted_text or "" if invoice.file is not None else ""
     printed = invoice.pay_app.get("by") or invoices.vendor_name(paper, own, hint=address)

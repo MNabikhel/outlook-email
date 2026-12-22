@@ -25,7 +25,7 @@ from functools import lru_cache
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
-from controller_inbox import pay_accounts
+from controller_inbox import company, pay_accounts
 from controller_inbox.held_text import HeldText, begins, carried, held_texts, text_key
 from controller_inbox.classify import (
     AUTOMATED_SENDERS,
@@ -398,6 +398,7 @@ class TrustContext:
     fraud_domains: set[str] = field(default_factory=set)
     known: dict[str, int] = field(default_factory=dict)
     names: dict[str, str] = field(default_factory=dict)
+    ours: frozenset[str] = frozenset()  # the user's own company's domains (company.py)
     weights: dict[str, float] = field(default_factory=dict)
     mark: str = ""  # what the user had said when this was read (``Store.said_by_user``)
     # (sender, Reply-To) of the emails you marked Not fraud: that sender's answers do go there.
@@ -471,7 +472,7 @@ def domain_matches(domain: str, trusted: set[str] | list[str]) -> str:
 
 def trust_context(store: "Store", settings: "Settings") -> TrustContext:
     # Not a free-mail domain, though: a mailbox at gmail.com does not make every gmail.com sender a colleague.
-    ctx = TrustContext(domains={domain for domain in settings.trusted_domain_list if domain not in FREEMAIL}, mark=store.said_by_user())
+    ctx = TrustContext(domains={domain for domain in settings.trusted_domain_list if domain not in FREEMAIL}, mark=store.said_by_user(), ours=company.ours(store, settings))
     for row in store.trust_entries():
         if row["kind"] == "domain":
             (ctx.domains if row["verdict"] == "safe" else ctx.fraud_domains).add(row["value"])
@@ -1044,7 +1045,7 @@ def assess_email(store: "Store", ctx: TrustContext, email: "EmailRecord", *, als
             check.level = "caution"
     if check.verdict != "safe":
         # Not one the wording gives away: a vendor's invoice that looks as it always did, with another account on it.
-        another = pay_accounts.changed(store, email, leave_out=carried.files,
+        another = pay_accounts.changed(store, email, ours=ctx.ours, leave_out=carried.files,
                                        own=dropped_file_body(email.id, email.sender_email, own_words(carried.own(email.body_text)), files))
         if another:
             check.signals.append(Signal("account_changed", POINTS["account_changed"], another))
@@ -1205,7 +1206,8 @@ def _carried(store: "Store", email: "EmailRecord", near: HeldNear | None = None)
     body = (email.body_text or "").replace("\r\n", "\n")
     quote = QUOTE_START_RE.search(body)
     sent = email.received_at or ""
-    colleague = _colleague(email)
+    # A vendor who copies their boss counts as one here too: a held email's file found once too often is only asked about.
+    colleague = company.may_be_colleague(email)
     passed = {text.id for text in carried(body, held, sender_email=email.sender_email, received_at=sent, colleague=colleague)}
     starts = [at for text in held if text.id in passed and (at := begins(body, text)) is not None]
     quoted = set(passed)
@@ -1257,12 +1259,6 @@ def _carried(store: "Store", email: "EmailRecord", near: HeldNear | None = None)
                 numbers = {number_key(number) for number in att.extracted_fields.invoice_numbers} - {""}
                 out.own_invoice |= bool(numbers) and not numbers & out.numbers
     return out
-
-
-def _colleague(email: "EmailRecord") -> bool:
-    from controller_inbox.pipeline import _colleague as at_the_same_company
-
-    return at_the_same_company(email)
 
 
 # A signature's logo is on everyone's mail.

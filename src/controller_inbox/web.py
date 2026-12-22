@@ -41,7 +41,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from controller_inbox import (
-    agent, answers, appearance, backups, bills, chats, cost_codes, documents, fraud, later, learn, links, local_llm, model_choice, model_fit, model_roles, ocr,
+    agent, answers, appearance, backups, bills, chats, company, cost_codes, documents, fraud, later, learn, links, local_llm, model_choice, model_fit, model_roles, ocr,
     on_hold, outlook_sync, pay_word, payapp, open_email, payment_questions, same_bill, semantic, services, shortcut, sort_again, statements, table_finder, trouble, under_way, unread_files, updates, version, vision,
 )
 from controller_inbox import calendar_events
@@ -744,7 +744,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             findings=services.findings(store, email),
             tasks=on_hold.titled(store, email.actions),
             paying=paying,
-            read=bills.read_facts(email, paying),
+            read=bills.read_facts(email, paying, company.ours(store, settings)),
             said=pay_word.said_in(store, settings, email),
             today=board_date().isoformat(),
             statement=statements.check(store, settings, email, board_date()),

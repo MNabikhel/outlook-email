@@ -22,7 +22,7 @@ from functools import cached_property
 from typing import Any
 from urllib.parse import quote
 
-from controller_inbox import bills, fraud, invoices, links, on_hold, payapp, statement_lines
+from controller_inbox import bills, company, fraud, invoices, links, on_hold, payapp, statement_lines
 from controller_inbox.actions import received_day, statement_task
 from controller_inbox.config import Settings
 from controller_inbox.extract import currencies_in, extraction_failed
@@ -169,14 +169,14 @@ def listed(email: EmailRecord) -> int:
 def _vendor(mail: _Mail, email: EmailRecord) -> _Vendor:
     """Who the statement is from: its sender, or, when a colleague passed it on or it was dropped in the folder, the
     one who sent it to them, or the name printed on it."""
-    from controller_inbox.pipeline import _colleague
-
     store, address, name = mail.store, (email.sender_email or "").strip().lower(), email.sender_name or ""
-    mailbox = fraud.domain_of(mail.settings.mailbox)
     domain = fraud.domain_of(address)
-    if not address or _colleague(email) or (domain == mailbox and domain not in fraud.FREEMAIL):
-        own = {domain, mailbox, *(fraud.domain_of(to) for to in (email.threading or {}).get("to") or [])} - {""} - set(fraud.FREEMAIL)
-        name, address = invoices.forwarded_from(email.body_text or "", own)
+    ours = company.ours(store, mail.settings)
+    colleague, own = company.colleague(email, ours), company.own_names(email, ours)
+    passed_on = invoices.forwarded_from(email.body_text or "", own | {domain})
+    # When it can't be told whether they are a colleague, it is their own statement unless an email from elsewhere is under it.
+    if not address or colleague or (colleague is None and passed_on[1]):
+        name, address = passed_on
         text = next((att.extracted_text or "" for att in email.attachments if att.document_type == _STATEMENT), "")
         name = invoices.vendor_name(text, own, hint=address) or name
         domain = fraud.domain_of(address)

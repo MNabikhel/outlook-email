@@ -7,9 +7,11 @@ others, unless both are surely the same vendor's.
 from __future__ import annotations
 
 import re
+from collections.abc import Collection
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from controller_inbox import company
 from controller_inbox.models import DocumentType
 
 if TYPE_CHECKING:
@@ -31,19 +33,19 @@ class Vendor:
     stem: str = ""  # the name in the address's domain ("staples"), when the vendor sent it
 
 
-def vendor_of(email: EmailRecord, mailbox: str = "") -> Vendor:
+def vendor_of(email: EmailRecord, ours: Collection[str] = ()) -> Vendor:
     """Whose invoice an email brings, as far as it can be told. A colleague's, a scanner's or a dropped file's sender is
-    not the vendor, and neither is a billing service. ``mailbox``: the domain of the mailbox read, when it is known."""
+    not the vendor, and neither is a billing service. ``ours``: the user's own company's domains (company.py), when they are known."""
     from controller_inbox import invoices
     from controller_inbox.fraud import FREEMAIL
 
     address = (email.sender_email or "").lower()
     domain = address.rpartition("@")[2]
-    own = {domain, mailbox, *(to.rpartition("@")[2].lower() for to in (email.threading or {}).get("to") or [])} - {""} - set(FREEMAIL)
+    own = company.own_names(email, ours)
     files = [att.extracted_text for att in email.attachments if att.document_type == DocumentType.AP_INVOICE and att.extracted_text]
     paper = files[0][:20_000] if files else ""  # an email's own words ("FYI", "Good morning") name nobody
-    if many_senders(email, mailbox) in ("nobody", "colleague"):
-        name, sent_from = invoices.forwarded_from(email.body_text or "", own)
+    if many_senders(email, ours) in ("nobody", "colleague"):
+        name, sent_from = invoices.forwarded_from(email.body_text or "", own | {domain})
         place = sent_from if sent_from.rpartition("@")[2] in FREEMAIL else sent_from.rpartition("@")[2]
         return Vendor(invoices.vendor_name(paper, own, hint=sent_from), name, "" if billing_service(place) else place)
     service = billing_service(domain)
@@ -80,19 +82,19 @@ def same_vendor(one: Vendor, other: Vendor) -> bool:
 _SCANNER = re.compile(r"(?:^|[._-])(?:scan(?:ner|s)?|scantomail|scan-?to-?e?mail|copier|printer|mfp|xerox|ricoh|konica|canon|kyocera)\d*(?=$|[._-])")
 
 
-def many_senders(email: EmailRecord, mailbox: str = "") -> str:
+def many_senders(email: EmailRecord, ours: Collection[str] = ()) -> str:
     """Why this email's address stands for no one company: "nobody" (a file dropped in on its own), "colleague" (someone
-    at the company the email was sent to, or its scanner) or "service" (a billing service, or mail whose answers go to
-    another company than sent it). "" for an address of one sender. ``mailbox``: the domain of the mailbox read, when it
-    is known."""
+    at the user's own company, or its scanner) or "service" (a billing service, or mail whose answers go to
+    another company than sent it). "" for an address of one sender. ``ours``: the user's own company's domains
+    (company.py). When they aren't known, one who may be a colleague counts as one: what was learnt from an email of theirs
+    then holds only for the same vendor's."""
     from controller_inbox.fraud import FREEMAIL, _name_and_ending, domain_of
-    from controller_inbox.pipeline import _colleague
 
     address = (email.sender_email or "").strip().lower()
     local, _, domain = address.rpartition("@")
     if not domain:
         return "nobody"
-    if _colleague(email) or (domain == mailbox and domain not in FREEMAIL) or _SCANNER.search(local):
+    if company.colleague(email, ours) is not False or _SCANNER.search(local):
         return "colleague"
     if billing_service(domain):
         return "service"
@@ -101,11 +103,11 @@ def many_senders(email: EmailRecord, mailbox: str = "") -> str:
     return "service" if answers and domain not in FREEMAIL and _name_and_ending(answers) != _name_and_ending(domain) else ""
 
 
-def from_one_vendor(email: EmailRecord, other: EmailRecord, mailbox: str = "") -> bool:
+def from_one_vendor(email: EmailRecord, other: EmailRecord, ours: Collection[str] = ()) -> bool:
     """Whether what was learnt from ``other``, an email from the same address, holds for ``email`` too."""
-    if not many_senders(email, mailbox) and not many_senders(other, mailbox):
+    if not many_senders(email, ours) and not many_senders(other, ours):
         return True
-    return same_vendor(vendor_of(email, mailbox), vendor_of(other, mailbox))
+    return same_vendor(vendor_of(email, ours), vendor_of(other, ours))
 
 
 def fixes_for(store: Store, email: EmailRecord, *, not_attachment: str = "") -> list[dict]:

@@ -3,6 +3,7 @@ is in a mail, say what a button did in sight and once, and come back to the same
 
 from __future__ import annotations
 
+import unicodedata
 import threading
 from contextlib import contextmanager
 from dataclasses import replace
@@ -447,13 +448,14 @@ def _twice(page, x, y, gap, again=2):
     page.mouse.down(click_count=again)
     page.mouse.up(click_count=again)
     page.wait_for_timeout(900)
+    page.wait_for_load_state("load")  # a busy computer takes longer
 
 
 # The second click of a double-click, or (a slow one) a click of its own where the first one's row was.
 @pytest.mark.parametrize("gap, again", [(0, 2), (120, 2), (250, 2), (250, 1), (450, 1)])
 @pytest.mark.parametrize("path, count", [("/folder/important", "important"), ("/actions", "open_actions")])
 def test_a_double_click_on_done_marks_one_row(desk, page, path, count, gap, again):
-    page.set_viewport_size({"width": 1280, "height": 1000})
+    page.set_viewport_size({"width": 1280, "height": 1400})
     page.goto(desk.url + path)
     page.wait_for_timeout(600)
     for_one = desk.store.counts()[count]
@@ -908,8 +910,8 @@ def test_a_list_printed_sideways_has_every_row(desk, page):
     sheets = PdfReader(io.BytesIO(page.pdf(format="Letter", landscape=True))).pages
     assert len(sheets) > 1, "the list runs over the first sheet"
 
-    def letters(text):  # the PDF's text leaves out some dashes and brackets
-        return "".join(filter(str.isalnum, text))
+    def letters(text):  # the PDF's text leaves out some dashes and brackets, and writes some fonts' "ff" as one letter
+        return "".join(filter(str.isalnum, unicodedata.normalize("NFKC", text)))
 
     text = letters("".join(sheet.extract_text() for sheet in sheets))
     assert [row for row in rows if text.count(letters(row)) < rows.count(row)] == []

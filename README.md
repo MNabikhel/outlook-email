@@ -476,6 +476,7 @@ src/controller_inbox/
   mail_words.py     What an email's own words say it is for: a question, a request, a thank-you, a receipt, a quote
   actions.py        Action-item extraction
   learn.py          Corrections that teach the classifier
+  company.py        Which company is your own, and who is a colleague: the one rule, used everywhere
   senders.py        Whose mail an address sends: one vendor's, or many (a billing service, a scanner, a colleague)
   reading.py        Script drafts, model packets, and the guard rails on a model reading
   fraud.py          Fraud score, trusted domains and senders, verdicts that teach, the fraud log
