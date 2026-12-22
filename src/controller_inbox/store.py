@@ -428,6 +428,13 @@ CREATE TABLE IF NOT EXISTS outlook_items (
     owned INTEGER NOT NULL DEFAULT 1
 );
 CREATE INDEX IF NOT EXISTS idx_outlook_email ON outlook_items(email_id);
+-- One row: another random word whenever anything that Bills to pay goes by changes, and another ``mail`` when that is
+-- more than a mark you made (``_watch_bills``).
+CREATE TABLE IF NOT EXISTS bills_word (
+    one INTEGER PRIMARY KEY CHECK (one = 1),
+    word TEXT NOT NULL,
+    mail TEXT NOT NULL
+);
 CREATE INDEX IF NOT EXISTS idx_emails_received ON emails(received_at);
 CREATE INDEX IF NOT EXISTS idx_emails_importance ON emails(importance);
 CREATE INDEX IF NOT EXISTS idx_emails_category ON emails(category);
@@ -595,6 +602,7 @@ class Store:
                 pass  # a filesystem without shared memory keeps the default journal
             conn.executescript(SCHEMA)
             _migrate(conn)
+            _watch_bills(conn)
 
     @contextmanager
     def connect(self) -> Iterator[sqlite3.Connection]:
@@ -1946,6 +1954,19 @@ class Store:
                 "SELECT COUNT(*), total(rowid), MAX(done_at) FROM emails WHERE COALESCE(done_at, '') != ''",
                 "SELECT COUNT(*), total(rowid), total(rowid * length(title)) FROM action_items WHERE status != 'done' AND source IN ('invoice', 'bionic', 'pay_hold')",
             )])
+
+    def bills_word(self) -> tuple[str, str]:
+        """Two words: another first one whenever anything that Bills to pay goes by has changed, and another second one when
+        that is more than a mark (``_watch_bills``). Empty when it can't be told."""
+        with self.connect() as conn:
+            row = conn.execute("SELECT word, mail FROM bills_word").fetchone()
+        return (row["word"], row["mail"]) if row else ("", "")
+
+    def alone(self, email_ids: list[str]) -> set[str]:
+        """Those of these emails that share no conversation, reply or Message-ID with another: each is its conversation."""
+        with self.connect() as conn:
+            return {row["email_id"] for row in _in_chunks(conn, """SELECT k.email_id FROM email_keys k WHERE k.email_id IN ({}) GROUP BY k.email_id HAVING NOT MAX(
+                k.kind IN ('thread', 'msg') AND EXISTS (SELECT 1 FROM email_keys o WHERE o.kind IN ('thread', 'msg') AND o.value = k.value AND o.email_id != k.email_id))""", email_ids)}
 
     def done_in(self, conversations: set[str]) -> set[str]:
         """The emails of these conversations that are marked done."""
@@ -4513,6 +4534,54 @@ def _migrate(conn: sqlite3.Connection) -> None:
         "CREATE INDEX IF NOT EXISTS idx_embeddings_email ON embeddings(model, email_id)",
     ):
         conn.execute(sql)
+
+
+# What Bills to pay doesn't go by, however it changes. Any table that isn't named here counts, one added later too: a page
+# worked out once too often is only slow, and one kept for too long is wrong.
+_NOT_FOR_BILLS = frozenset({
+    "bills_word", "digests", "embeddings", "file_summaries", "chats", "chat_turns", "chat_files", "findings", "ai_links", "ai_link_checks", "meetings",
+    "outlook_items", "outlook_dropped", "requests_gone",
+})
+# And of what is kept in sync_state: what pages and the background write for themselves while nothing changes.
+_NOT_FOR_BILLS_KEYS = ("bills_on_hold", "today", "statements_checked", "last_overnight_at", "last_folder_ingest")
+
+# What changes with a mark (done, on hold, put away, a cost code) and leaves the mail as it was read: these tables, and
+# these columns of ``emails``.
+_MARKS_ONLY = frozenset({"action_items", "bill_marks", "pay_marks", "copy_answers", "cost_codings", "statement_have", "sync_state"})
+_MARK_COLUMNS = frozenset({"is_read", "done_at", "done_tasks", "later_until", "later_back", "done_later", "later_was", "asked_on"})
+
+
+def _watch_bills(conn: sqlite3.Connection) -> None:
+    """Have the database itself give ``bills_word`` another word with every change to what Bills to pay goes by, whoever
+    makes it, so the page can be kept until then (``bills.board``). Saving a row as it was is no change."""
+    conn.execute("INSERT OR IGNORE INTO bills_word (one, word, mail) VALUES (1, lower(hex(randomblob(16))), lower(hex(randomblob(16))))")
+    there = {row[0]: row[1] for row in conn.execute("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'bills_word_%'")}
+    tables = [row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'") if row[0] not in _NOT_FOR_BILLS]
+    wanted = {}
+    for table in tables:
+        columns = [row[1] for row in conn.execute(f"PRAGMA table_info({table})")]
+        for event, now in (("INSERT", "NEW"), ("DELETE", "OLD"), ("UPDATE", "NEW")):
+            when = [f"({_differs(columns)})"] if event == "UPDATE" else []
+            mail = "" if table in _MARKS_ONLY else ", mail = lower(hex(randomblob(16)))"
+            if table == "emails" and event == "UPDATE":
+                mail = f", mail = CASE WHEN {_differs([one for one in columns if one not in _MARK_COLUMNS])} THEN lower(hex(randomblob(16))) ELSE mail END"
+            if table == "sync_state":
+                when.append(f"{now}.key NOT IN ({', '.join(repr(key) for key in _NOT_FOR_BILLS_KEYS)})")
+            name = f"bills_word_{table}_{event.lower()}"
+            wanted[name] = (
+                f"CREATE TRIGGER {name} AFTER {event} ON {table}{' WHEN ' + ' AND '.join(when) if when else ''}"
+                f" BEGIN UPDATE bills_word SET word = lower(hex(randomblob(16))){mail}; END"
+            )
+    for name in there.keys() - wanted.keys():
+        conn.execute(f"DROP TRIGGER IF EXISTS {name}")
+    for name, sql in wanted.items():
+        if there.get(name) != sql:
+            conn.execute(f"DROP TRIGGER IF EXISTS {name}")
+            conn.execute(sql.replace("CREATE TRIGGER", "CREATE TRIGGER IF NOT EXISTS", 1))
+
+
+def _differs(columns: list[str]) -> str:
+    return " OR ".join(f'OLD."{one}" IS NOT NEW."{one}"' for one in columns)
 
 
 def _drop_file_notes(conn, chat_id: str, filename: str) -> None:

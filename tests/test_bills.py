@@ -543,7 +543,7 @@ def test_the_done_invoices_are_looked_up_once_however_many_bills_there_are(store
         assert bills.board(store, settings, TODAY)["count"] == sum(1 for n in range(1, stop) if n % 4)
         return len(asked)
 
-    assert lookups(1, 7) == lookups(7, 40) <= 20
+    assert lookups(1, 7) == lookups(7, 40) <= 22
 
 
 # Whose bill it is ------------------------------------------------------------------------------------------

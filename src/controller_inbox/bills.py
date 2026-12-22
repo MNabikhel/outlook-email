@@ -22,14 +22,16 @@ from __future__ import annotations
 
 import csv
 import io
+import pickle
 import re
+import threading
 from collections import defaultdict
 from collections.abc import Collection
 from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
 
-from controller_inbox import company, fraud, invoices, links, pay_sentences, pay_word, payapp
+from controller_inbox import company, fraud, invoices, links, memo, pay_sentences, pay_word, payapp
 from controller_inbox.config import Settings
 from controller_inbox.later import day_label
 from controller_inbox.models import DocumentType, EmailRecord
@@ -80,68 +82,89 @@ MOST_SET_ASIDE = 50  # how many of those taken off are listed
 _NOTHING_DUE = re.compile(r"\b(?:amount|balance|total)\s+(?:now\s+)?due\s*[:|\-]?\s*(?:US\$|CA\$|[$€£]|USD|CAD|EUR|GBP)?\s*0[.,]00\b(?!\d)", re.I)
 
 
+# The page as it was worked out last (and for one email that is done), and what each email brought to it, each under the
+# word the database had then (``Store.bills_word``): any change to the mail, a mark or a setting makes the page another's,
+# and one to the mail or a setting also what it was made from.
+_BOARDS = memo.LRU(12)
+_SHARED = memo.LRU(2)
+_NEAR = memo.LRU(2)
+_WORKING = threading.RLock()
+
+
 def board(store: Store, settings: Settings, today: date, *, also: EmailRecord | None = None, only: set[str] | None = None) -> dict[str, Any]:
+    """``_board``, which says what is in it, kept until something it goes by changes: the mail, what you marked, the
+    settings or the day. The caller's own to change."""
+    found = _kept(store, settings, today, also, only)
+    del found["apart"], found["from"]
+    return found
+
+
+def _kept(store: Store, settings: Settings, today: date, also: EmailRecord | None = None, only: set[str] | None = None) -> dict[str, Any]:
+    word, mail = store.bills_word()  # before it is worked out: what changes meanwhile is for the next one
+    ours = company.ours(store, settings)
+    now = (str(store.path), today, ours, str(settings.tz), settings.model_dump_json())
+    key = (word, now, also.id if also is not None else None, frozenset(only) if only is not None else None)
+    kept = _BOARDS.get(key) if word else None
+    if kept is None:
+        with _WORKING:  # two pages asking at once wait for one answer
+            kept = _BOARDS.get(key) if word else None
+            if kept is None:
+                shared = _SHARED.get_or((mail, now), dict) if word else {}
+                kept = pickle.dumps(_board(store, settings, today, also, only, ours, shared), pickle.HIGHEST_PROTOCOL)
+                if word:
+                    _BOARDS.put(key, kept)
+    return pickle.loads(kept)
+
+
+def _board(store: Store, settings: Settings, today: date, also: EmailRecord | None, only: set[str] | None, ours: Collection[str], shared: dict[str, Any]) -> dict[str, Any]:
     """The page: its groups (each with its bills, first due first, and what they add up to), the bills held as
     possible fraud, the total owed (what is long past due isn't in it), and what was taken off. ``also``: an
     email whose bills are wanted as well when it is done (``paying``), listed apart. ``only``: from these emails
-    alone."""
+    alone. ``shared``: what is the same for every ``also``, kept for as long as the mail stays as it is."""
     from controller_inbox.actions import received_day
-    from controller_inbox.pipeline import entered_elsewhere, only_asks_when_paid
 
-    emails = store.get_emails([email_id for email_id in store.unpaid_invoice_ids() if only is None or email_id in only])
+    ids = dict.fromkeys(email_id for email_id in store.unpaid_invoice_ids() if only is None or email_id in only)
     # Held mail that names an invoice is shown too, whatever it is filed as: "our bank details changed" about a bill
     # here is the reason not to pay it as that email says.
-    warnings = [email for email in store.list_emails(held=True, done=False, limit=-1, brief=True) if email.extracted.primary_invoice and email.id not in emails]
+    warnings = [email for email in store.list_emails(held=True, done=False, limit=-1, brief=True) if email.extracted.primary_invoice and email.id not in ids]
     # Marking a held email done doesn't make it safe: what it says of a bill here is still not to be followed.
     put_aside = [email for email in store.list_emails(held=True, done=True, limit=-1, brief=True) if email.extracted.primary_invoice]
     away = store.later_days()
-    coded = store.cost_codings_for(list(emails))
-    marks = store.bill_marks(list(emails))
+    coded = store.cost_codings_for(list(ids))
+    marks = store.bill_marks(list(ids))
     bills: list[dict[str, Any]] = []
     dealt: list[dict[str, Any]] = []  # marked done one by one, of emails that bring another
     aside: list[dict[str, Any]] = []
     held = [_held_bill(email, received_day(email.received_at, settings.tz, fallback=today), today, settings) for email in warnings]
-    near = fraud.held_neighbours(store)
-    # The ones that bring no invoice file: a reply about an invoice that has its own email is no bill.
-    bare = [email.id for email in emails.values() if not any(att.document_type == DocumentType.AP_INVOICE for att in email.attachments)]
-    heads = {head.id: head for head in store.email_heads(bare)}
+    near = held_near(store)
     extra: list[dict[str, Any]] = []  # of an email marked done
-    ours = company.ours(store, settings)
-    if also is not None and also.id not in emails and not fraud.attachments_locked(also):
+    if also is not None and also.id not in ids and not fraud.attachments_locked(also):
         received = received_day(also.received_at, settings.tz, fallback=today)
         own, found = _brought(store, also, received, near=near)
         extra = [_bill(own, invoice, received, today, settings, ours) for invoice in found]
-    for email in emails.values():
-        received = received_day(email.received_at, settings.tz, fallback=today)
-        if fraud.attachments_locked(email):
-            held.append(_held_bill(email, received, today, settings))
-            continue
-        if email.id in heads and entered_elsewhere(store, email, head=heads[email.id]):
-            continue
-        own, found = _brought(store, email, received, near=near)
-        marked = marks.get(email.id, {})
-        for invoice in found:
-            bill = _bill(own, invoice, received, today, settings, ours)
-            if len(found) == 1:
-                bill["file"] = ""  # its email's subject says it; of several, the file does
-            if email.id in heads and only_asks_when_paid(email):
-                bill["note"] = ". ".join(part for part in (bill["note"], ONLY_ASKED) if part)
-                bill["_asks"] = True
-            bill["later"] = day_label(date.fromisoformat(away[email.id]), today) if email.id in away else ""
-            bill["codes"] = [item.get("code", "") for item in coded.get(email.id, {}).get("codes", [])]
-            bill["codes_status"] = coded[email.id].get("status", "") if bill["codes"] else ""
-            mark = marked.get(invoice.key) or marked.get(invoices.WHOLE_EMAIL) or {}
+    brought = shared.setdefault("brought", {})
+    brought.update(_bring(store, settings, [email_id for email_id in ids if email_id not in brought], today, near, ours))
+    locked = [email for email_id in ids if (email := brought.get(email_id, (None, ()))[0]) is not None]
+    held += [_held_bill(email, received_day(email.received_at, settings.tz, fallback=today), today, settings) for email in locked]
+    for email_id in ids:
+        marked = marks.get(email_id, {})
+        for kept in brought.get(email_id, (None, ()))[1]:
+            bill = dict(kept)  # what is made of it below is this page's
+            bill["later"] = day_label(date.fromisoformat(away[email_id]), today) if email_id in away else ""
+            bill["codes"] = [item.get("code", "") for item in coded.get(email_id, {}).get("codes", [])]
+            bill["codes_status"] = coded[email_id].get("status", "") if bill["codes"] else ""
+            mark = marked.get(bill["key"]) or marked.get(invoices.WHOLE_EMAIL) or {}
             bill["mark"], bill["marked_at"] = mark.get("mark", ""), mark.get("at", "")
             {"done": dealt, "not_bill": aside}.get(mark.get("mark"), bills).append(bill)
     every = payapp.known(store, settings, near=near)
     done = _mark_copies(store, bills, dealt)
     _mark_pay_apps(bills, every, done={one.email_id for one in every if store.is_done(one.email_id)} | {bill["id"] for bill in dealt})
     # What was marked done and is the same bill, or an older one of it: a hold on it is on this one too.
-    gone = _marked_done(store, settings, [email_id for email_id in _same_app_done(store, bills, every) | done if email_id not in emails and (also is None or email_id != also.id)], today, near=near)
+    gone = _marked_done(store, settings, [email_id for email_id in _same_app_done(store, bills, every) | done if email_id not in ids and (also is None or email_id != also.id)], today, near=near)
     _mark_done_copies(store, bills, [*dealt, *gone])
     _mark_kin(store, [*bills, *dealt, *extra, *gone], every)
-    _mark_asked_of_held(bills, [*warnings, *put_aside, *(email for email in emails.values() if fraud.attachments_locked(email))])
-    said = pay_word.attach(store, settings, bills, today, dealt=[*dealt, *aside, *extra], gone=gone, near=near)
+    _mark_asked_of_held(bills, [*warnings, *put_aside, *locked])
+    said = pay_word.attach(store, settings, bills, today, dealt=[*dealt, *aside, *extra], gone=gone, near=near, talks=shared.setdefault("talks", {}))
     for bill in bills:
         if bill["_beside"] is not None and bill["_beside"]["hold"] and not bill["hold"]:
             bill["note"] += ". That one is on hold"
@@ -151,7 +174,7 @@ def board(store: Store, settings: Settings, today: date, *, also: EmailRecord | 
     for bill in [*bills, *dealt, *aside, *held, *extra]:
         for name in [name for name in bill if name.startswith("_")]:
             bill.pop(name)  # only to tell copies by, and what is written about it
-    scams = [*warnings, *put_aside, *(email for email in emails.values() if fraud.attachments_locked(email))]
+    scams = [*warnings, *put_aside, *locked]
     doubted = {invoice_key(number) for email in scams for number in ([email.extracted.primary_invoice] + (email.extracted.invoice_numbers if email.extracted.several else [])) if number}
     for bill in bills:
         bill["warned"] = bool(bill["invoice"]) and invoice_key(bill["invoice"]) in doubted
@@ -170,6 +193,9 @@ def board(store: Store, settings: Settings, today: date, *, also: EmailRecord | 
         "on_hold": {"count": on_hold["owed"], "totals": on_hold["totals"]},
         # What a colleague asked to hold without it being clear which bill is meant.
         "asks": said["asks"],
+        # What is marked off on its own, of every email here: ``paying`` finds its bills there.
+        "apart": [*dealt, *aside],
+        "from": sorted(ids),
         "extra": [*extra, *(bill for bill in (*dealt, *aside) if also is not None and bill["id"] == also.id)],
         "totals": totals(owed),
         "count": len(owed),
@@ -180,6 +206,37 @@ def board(store: Store, settings: Settings, today: date, *, also: EmailRecord | 
         "uncounted_said": UNCOUNTED_WITH_PAY_APPS if any(bill["pay_app"] for bill in owed) else UNCOUNTED_WITH_REPLACED if any(bill["replaced"] for bill in owed) else UNCOUNTED,
         "no_amount": sum(1 for bill in owed if bill["counted"] and bill["amount"] is None),
     }
+
+
+def _bring(store: Store, settings: Settings, ids: list[str], today: date, near: Any, ours: Collection[str]) -> dict[str, tuple[EmailRecord | None, list[dict[str, Any]]]]:
+    """What each of these emails brings to the page, before any mark: the email when it is held as possible payment fraud,
+    and its bills else (none, when it only writes about an invoice that has its own email)."""
+    from controller_inbox.actions import received_day
+    from controller_inbox.pipeline import entered_elsewhere, only_asks_when_paid
+
+    emails = store.get_emails(ids)
+    # The ones that bring no invoice file: a reply about an invoice that has its own email is no bill.
+    bare = [email.id for email in emails.values() if not any(att.document_type == DocumentType.AP_INVOICE for att in email.attachments)]
+    heads = {head.id: head for head in store.email_heads(bare)}
+    out: dict[str, tuple[EmailRecord | None, list[dict[str, Any]]]] = {}
+    for email in emails.values():
+        if fraud.attachments_locked(email):
+            out[email.id] = email, []
+            continue
+        rows = out.setdefault(email.id, (None, []))[1]
+        if email.id in heads and entered_elsewhere(store, email, head=heads[email.id]):
+            continue
+        received = received_day(email.received_at, settings.tz, fallback=today)
+        own, found = _brought(store, email, received, near=near)
+        for invoice in found:
+            bill = _bill(own, invoice, received, today, settings, ours)
+            if len(found) == 1:
+                bill["file"] = ""  # its email's subject says it; of several, the file does
+            if email.id in heads and only_asks_when_paid(email):
+                bill["note"] = ". ".join(part for part in (bill["note"], ONLY_ASKED) if part)
+                bill["_asks"] = True
+            rows.append(bill)
+    return out
 
 
 def _mark_asked_of_held(bills: list[dict[str, Any]], held: list[EmailRecord]) -> None:
@@ -199,11 +256,17 @@ def _brought(store: Store, email: EmailRecord, received: date, *, near=None) -> 
     return own, [one for one in invoices.of_email(own, received) if own is email or one.amount is not None]
 
 
+def held_near(store: Store) -> fraud.HeldNear:
+    """``fraud.held_neighbours``, kept for as long as the mail stays as it is."""
+    mail = store.bills_word()[1]
+    return _NEAR.get_or((str(store.path), mail), lambda: fraud.held_neighbours(store)) if mail else fraud.held_neighbours(store)
+
+
 def of_email(store: Store, settings: Settings, email: EmailRecord, today: date) -> list[invoices.Invoice]:
     """The invoices an email brings to pay, marked or not (``services.mark_bill``)."""
     from controller_inbox.actions import received_day
 
-    return _brought(store, email, received_day(email.received_at, settings.tz, fallback=today))[1]
+    return _brought(store, email, received_day(email.received_at, settings.tz, fallback=today), near=held_near(store))[1]
 
 
 def of_one(store: Store, settings: Settings, email: EmailRecord, today: date, *, near=None) -> list[dict[str, Any]]:
@@ -640,7 +703,11 @@ def paying(store: Store, settings: Settings, email: EmailRecord, today: date) ->
     marked done, whose OK may be looked up later. None for mail held as possible payment fraud."""
     if fraud.attachments_locked(email) or not store.bringing_invoices([email.id]):
         return []
-    found = board(store, settings, today, also=email)
+    found = None if store.is_done(email.id) else _kept(store, settings, today)
+    if found is not None and email.id in found["from"]:
+        found["extra"] = found["apart"]
+    else:  # done: its bills are on no list
+        found = _kept(store, settings, today, also=email)
     rows = [bill for group in found["groups"] for bill in group["bills"]] + found["extra"]
     order = {one.key: n for n, one in enumerate(of_email(store, settings, email, today))}
     return sorted(({**bill, "ask": pay_word.ask_draft(bill)} for bill in rows if bill["id"] == email.id), key=lambda bill: order.get(bill["key"], 99))

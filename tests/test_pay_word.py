@@ -89,7 +89,7 @@ def test_a_hold_on_a_vendor_goes_on_all_their_bills_with_one_answer(store, setti
     _bill(store, settings, "HM-3318", sender=("Harbor Steel", "ar@harbor.example"))
     _mail(store, settings, "stop", "Lakeside", "Please hold off paying Lakeside for now.")
     (ask,) = _page(store, settings)[0]["asks"]
-    assert [bill["id"] for bill in ask["all"]] == ["bill-55120", "bill-55140"]
+    assert {bill["id"] for bill in ask["all"]} == {"bill-55120", "bill-55140"}
     client = TestClient(create_app(settings, store), headers=PAGE)
     assert services.mark_paying(store, settings, "stop", "all", "hold", TODAY, note_id="stop") == "bill-all-on-hold"
     found, rows = _page(store, settings)

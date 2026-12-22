@@ -11,6 +11,7 @@ from controller_inbox.digest import FOCUS_LIMIT, build_digest
 from controller_inbox.models import RawMessage
 from controller_inbox.pipeline import process_message
 from controller_inbox.store import Store
+from helpers import unwatched
 
 DAY = date(2026, 9, 22)  # the sample's day, a Tuesday
 FILED = {"parking", "newsletter", "password"}
@@ -303,6 +304,7 @@ def test_needs_me_keeps_an_email_on_today_until_it_is_dealt_with(stand, loaded, 
 
 def test_a_database_from_before_gains_what_needs_me_keeps(store, settings):
     with store.connect() as conn:
+        unwatched(conn)
         conn.execute("ALTER TABLE emails DROP COLUMN asked_on")
     assert Store(settings.db_path).asked_ids() == set()
 

@@ -14,7 +14,7 @@ from controller_inbox.demo import make_pdf
 from controller_inbox.fraud import attachments_locked
 from controller_inbox.models import RawAttachment
 from controller_inbox.store import Store
-from helpers import PAGE
+from helpers import PAGE, unwatched
 from test_click_during_a_run import _codes
 from test_undo_as_it_was import BILL, NOW, _mail
 
@@ -54,6 +54,7 @@ def test_codes_confirmed_before_this_version_are_kept_by_sender_too(store, setti
     _steel(store, settings, 1, "1,234.00")
     cost_codes.revise(store, settings, "m1", ["5010.100"])
     with store.connect() as conn:
+        unwatched(conn)
         conn.execute("DROP INDEX IF EXISTS idx_cost_codings_sender")
         conn.execute("ALTER TABLE cost_codings DROP COLUMN sender_email")
         conn.execute("ALTER TABLE cost_codings DROP COLUMN vendor")
