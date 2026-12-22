@@ -959,6 +959,9 @@ def assess(
             subject=subject or "", own=own_full if not is_reply else mine_full, files=file_texts, domain=domain, name=sender_name, ours=ctx.ours,
             outside=history == 0 and (free or elsewhere) or new and bool(ctx.ours), stranger=new, answers=is_reply,
         ):
+            # Asked for the mailbox or bank sign-in already (pay_scams): that says it, with the call to make.
+            if key == "sign_in_asked" and said and {item.key for item in signals} & {"mail_password", "bank_login"}:
+                continue
             add(key, f"“{evidence.words(said)}”" if said else note)
     spoof = _display_name_spoof(sender_name, sender, domain, trusted_domain, ctx, shown=shown_name, money=history == 0 and bool(_BILLS_RE.search(own)))
     if spoof:
