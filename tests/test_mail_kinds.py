@@ -1195,3 +1195,16 @@ def test_a_mileage_form_to_approve_is_one_task(drop):
     email = drop("Mileage for December", "Dana, my December mileage form is attached, $94.30 total. Could you approve it when you get a minute?",
                  sender="Mara Jensen <mara@harborpointgroup.com>", files=[("Mileage.txt", b"Mileage Reimbursement\nEmployee: Mara Jensen\nTotal: $94.30\n")])
     assert len(tasks(email)) == 1, (email.category, tasks(email))
+
+
+@pytest.mark.parametrize(
+    "footer",
+    [
+        "Once you are on autopay you will never miss a due date.",
+        "When your account is on autopay, payments post on the 1st.",
+        "Please confirm whether your account is on autopay.",
+    ],
+)
+def test_talk_of_autopay_does_not_hide_a_bill(drop, bills, footer):
+    email = drop("Your December statement is ready", f"Amount due: $642.18. Due date: January 5, 2027. {footer}", sender="Cedar Water <ebill@cedarwater.example>")
+    assert email.id in bills()
