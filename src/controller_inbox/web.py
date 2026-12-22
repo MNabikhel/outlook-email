@@ -1920,7 +1920,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         model = check_model(settings)
         try:
             emails = store.counts()["emails"]
-        except sqlite3.OperationalError:  # the disk is full, say: CloseDesk is open all the same, and says it is this one
+        except sqlite3.Error:  # the disk is full, or the database damaged: CloseDesk is open all the same, and says it is this one
             emails = None
         return {
             "ok": True,

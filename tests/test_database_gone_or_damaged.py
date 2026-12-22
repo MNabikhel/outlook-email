@@ -79,6 +79,8 @@ def test_a_damaged_database_is_said_on_the_pages_and_the_next_start_offers_the_c
     page = client.get("/inbox", headers={"accept": "text/html"})
     assert page.status_code == 503 and "is damaged" in page.text and "Internal Server Error" not in page.text
     assert noted(desk)
+    # Else a start beside it took it for another program, and put the copy back under it.
+    assert client.get("/health").json()["app"] == "closedesk"
     with pytest.raises(sqlite3.DatabaseError):
         cli._open_database(look=True)
     assert doctor._database(desk).copy == copy
