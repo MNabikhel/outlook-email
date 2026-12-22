@@ -92,6 +92,8 @@ def script_folder(category: DocumentType, importance: Importance, flags: list[st
         return "important"  # there is a call to make before any money goes
     if category != DocumentType.NEWSLETTER and {"asks_you", "act_by", "answers_you"} & set(flags):
         return "important"  # whatever it is about, someone waits for the reader
+    if "worth_a_look" in flags:
+        return "important"  # the rules saw nothing to do, and its words read otherwise (worth_a_look.py)
     if "for_information" in flags and category in ACTION_CATEGORIES:
         return "informational"
     if "vendor_form" in flags and category == DocumentType.TAX_DOCUMENT:

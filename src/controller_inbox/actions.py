@@ -505,6 +505,10 @@ def extract_actions(
     ):
         add(f"Accept or decline: {subject}", "Meeting invitation waiting on your answer.", due, Importance.MEDIUM, "meeting")
 
+    if "worth_a_look" in flags and not items and not held and not waits:
+        add(f"Look at: {mail_words.without_lead(subject) or subject or f'the email from {who}'}", "It reads like mail that needs you, though it asks nothing plainly.",
+            due, _due_priority(due, as_of, Importance.MEDIUM), "look")
+
     return items
 
 
