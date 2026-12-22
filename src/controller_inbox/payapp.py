@@ -690,21 +690,31 @@ def settle(store: Store, settings: Settings, email: EmailRecord, *, now: datetim
         if any(item.source == SOURCE and item.status == ActionStatus.OPEN for item in email.actions):
             store.drop_open_tasks(email.id, source=SOURCE)
         return
-    every = known(store, settings)
-    # Those with the next pay app, and another copy of this one: what it was compared with, or what replaces it, is here now.
-    after = {one.email_id for one in every if one.n and any(own.n in (one.n - 1, one.n) and same_contract(own, one) for own in mine if own.n)}
     now = now or datetime.now(timezone.utc)
-    for email_id in {email.id, *after}:
-        done = store.bill_marks([email_id]).get(email_id, {})
-        wanted = [(one.key, *task) for one in every if one.email_id == email_id and one.key not in done and (task := _wrong(one, every))]
-        _set_tasks(store, email_id, wanted, now, now.astimezone(settings.tz).date())
+    while True:
+        said = store.said_by_user()
+        every = known(store, settings)
+        # Those with the next pay app, and another copy of this one: what it was compared with, or what replaces it, is here now.
+        after = {one.email_id for one in every if one.n and any(own.n in (one.n - 1, one.n) and same_contract(own, one) for own in mine if own.n)}
+        for email_id in {email.id, *after}:
+            wanted = [(one.key, *task) for one in every if one.email_id == email_id and (task := _wrong(one, every))]
+            if not _set_tasks(store, email_id, wanted, now, now.astimezone(settings.tz).date(), said):
+                break
+        else:
+            return
 
 
-def _set_tasks(store: Store, email_id: str, wanted: list[tuple[str, str, str]], now: datetime, today: date) -> None:
+def _set_tasks(store: Store, email_id: str, wanted: list[tuple[str, str, str]], now: datetime, today: date, said: str) -> bool:
+    """False, with nothing changed, when the user reported, trusted or corrected something since ``said``: what is wanted
+    was worked out before that, and an email held meanwhile must get no task to pay by."""
     with store.transaction() as conn:
+        if store.said_by_user(conn=conn) != said:
+            return False
         email = store.get_email(email_id, conn=conn)
         if email is None:
-            return
+            return True
+        done = store.bill_marks([email_id]).get(email_id, {})
+        wanted = [one for one in wanted if one[0] not in done]
         had = [item for item in email.actions if item.source == SOURCE]
         titles = {title.lower() for _key, title, _why in wanted}
         kept = [item for item in had if item.status != ActionStatus.OPEN or item.title.lower() in titles]
@@ -719,9 +729,10 @@ def _set_tasks(store: Store, email_id: str, wanted: list[tuple[str, str, str]], 
             if title.lower() not in there
         ]
         if len(kept) == len(had) and not new:
-            return
+            return True
         email.actions = [*kept, *new, *(item for item in email.actions if item.source != SOURCE)]
         store.upsert_email(email, conn=conn)
+        return True
 
 
 # --- Retainage held ----------------------------------------------------------------------------------------------
