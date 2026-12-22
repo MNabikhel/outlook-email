@@ -1621,6 +1621,8 @@ def _with_due(question: str) -> str:
     miss?" with its day (``asked.missed``), shorthand written out (``asked.spelled_out``), and "how much cash do I need by
     Friday?" as what is to be paid by then."""
     question = asked.missed(asked.spelled_out(question))
+    if re.search(r"\b(?:owe[ds]?|outstanding)\b", question, re.I):  # "what do we owe them as of today?": now, not what falls due today
+        question = re.sub(r"\s*\bas\s+(?:of|at)\s+(?:today|now|this\s+(?:morning|afternoon|evening))\b", "", question, flags=re.I)
     question = re.sub(r"\bcan\s+wait\s+(?=(?:until|till?|before)\b)", "is not due ", question, flags=re.I)
     question = re.sub(r"\bcan(?:['’]?t|\s*not)\s+wait\s+(?:until|till?|before)\b", "is due before", question, flags=re.I)
     question = _PAYING_OUT.sub("how much do we have to pay", question)

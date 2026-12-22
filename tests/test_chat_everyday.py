@@ -795,3 +795,14 @@ def test_the_plain_question_is_read_as_before(talk, question, ids):
 def test_what_we_owe_and_whether_it_is_late_is_still_answered_with_what_we_owe(talk, question):
     said = talk(question)
     assert "$101,200.00 on 2 bills" in said and "overdue" in said, said
+
+
+# "As of today" is now, not a due date --------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("question", [
+    "what do we owe Harbor Steel as of today?", "What do we owe Lakeside Tooling as of now?", "what do we still owe Pinnacle as of this morning?",
+])
+def test_what_we_owe_as_of_today_is_not_only_what_is_due_today(talk, question):
+    said = talk(question)
+    assert "due today" not in said and ("12,640.00" in said or "2,310.00" in said or "27,980.50" in said), said
