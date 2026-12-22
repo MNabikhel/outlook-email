@@ -38,7 +38,7 @@ from controller_inbox.classify import DATA_FILE_EXTENSIONS, own_words
 from controller_inbox.clock import day_words, parse_stamp
 from controller_inbox.config import Settings
 from controller_inbox.extract import extraction_failed
-from controller_inbox.fraud import as_model_reads, attachments_locked, caution_for_model, doubted, held_among, left_out_held, rows_as_model_reads
+from controller_inbox.fraud import as_model_reads, attachments_locked, caution_for_model, doubted, held_among, held_subject, left_out_held, rows_as_model_reads
 from controller_inbox.local_llm import (
     AskedAgain,
     ContextOverflow,
@@ -952,6 +952,22 @@ def locked_files_answer(email: EmailRecord) -> str:
     )
 
 
+def _unworded(email: EmailRecord) -> EmailRecord:
+    """A held email as the chat may name it (``held_subject``)."""
+    return replace(email, subject=held_subject(email.subject)) if attachments_locked(email) else email
+
+
+def _unworded_rows(store: Store, rows: list[dict]) -> list[dict]:
+    """The focus list's rows the same way."""
+    out = []
+    for row in rows:
+        email = store.get_email(str(row.get("email_id") or row.get("id") or ""))
+        if email is not None and attachments_locked(email):
+            row = row | {key: held_subject(email.subject) for key in ("subject", "title") if row.get(key) and (key == "subject" or row[key] == email.subject)}
+        out.append(row)
+    return out
+
+
 def held_answer(store: Store, email: EmailRecord) -> str:
     """The answer about an email held as possible payment fraud, whatever was asked: why it is held (the check's own
     reasons, nothing the email says) and what to do. Neither the email nor its files are read to answer it."""
@@ -1486,7 +1502,7 @@ def source_cards(sources: list[EmailRecord], settings: Settings | None = None, s
             "n": index,
             "id": email.id,
             **({"vendor": {"key": key, "where": vendors.where(key)}} if (key := page_of(email.id)) and not attachments_locked(email) else {}),
-            "subject": email.subject,
+            "subject": _unworded(email).subject,
             "sender": email.sender_name or email.sender_email,
             "fraud": is_fraud(email),
             "caution": doubted(email),
@@ -1695,7 +1711,8 @@ def _due_dates(email: EmailRecord, window: asked.Due | None = None) -> list[date
     asks for sooner goes by its own day."""
     late = window is not None and window.said.endswith("overdue")
     found = []
-    for value in [email.due_day, *((late and a.own_day) or a.due_date for a in email.actions if a.status in _TO_DO)]:
+    # A held email's printed day is its sender's word, not a day anything is due: only its tasks' days count.
+    for value in [None if attachments_locked(email) else email.due_day, *((late and a.own_day) or a.due_date for a in email.actions if a.status in _TO_DO)]:
         try:
             found.append(date.fromisoformat(str(value)[:10]))
         except ValueError:
@@ -3014,6 +3031,7 @@ def answer_stream(
     elif asked_whole != question:
         question = asked_whole
         yield {"type": "step", "text": f"Read as: {question}"}
+    focus = _unworded_rows(store, focus or [])
     if day and uploads is None and (sent := bills_asked.did_they_send(store, settings, question, day)) is not None:
         # "Did Cobalt send their invoice?": their invoices alone, whatever was asked before.
         brought = store.get_emails(sent[1])
@@ -3021,7 +3039,6 @@ def answer_stream(
         yield {"type": "delta", "text": sent[0]}
         yield {"type": "done"}
         return
-    focus = focus or []
     searched: dict[str, Any] = {}
     asked_about = email_id  # as the page sent it: the offer of more time asks again about the same email
     meeting = asked_meeting(store, settings, question, today, email_id)
@@ -3119,7 +3136,9 @@ def answer_stream(
             found = found | {uploads.id}
     # A task to enter a bill says it is on hold, or replaced by a corrected one, here as on Today and in Tasks.
     on_hold.refresh(store, settings, day)
-    sources = [replace(email, actions=on_hold.titled(store, email.actions)) if email.actions else email for email in sources]
+    sources = [_unworded(replace(email, actions=on_hold.titled(store, email.actions)) if email.actions else email) for email in sources]
+    if came is not None:
+        came.emails = [_unworded(email) for email in came.emails]
     # Mail held as possible payment fraud: its text and files never reach the model. Asked about while it is open,
     # the answer is a fixed one (why it is held, and what to do); among other mail, the model is told only that it
     # is there (who sent it, when, its subject) and that it is held (``_source_block``).
