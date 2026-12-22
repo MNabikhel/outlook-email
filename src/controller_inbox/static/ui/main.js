@@ -1770,7 +1770,7 @@ const filedDone = (ids, button) =>
 
 const cameOpen = (open) => (open === undefined ? S.cameOpen : (S.cameOpen = open));
 
-const todayActions = { processMail, loadSample, loadModel, keepModel, sortAgain, needsMe, filedDone, cameOpen };
+const todayActions = { processMail, loadSample, loadModel, keepModel, sortAgain, needsMe, filedDone, cameOpen, openFailed, okFailed };
 
 /* ---------- Bills to pay ---------- */
 
@@ -2213,9 +2213,8 @@ function finished(job) {
   const failed = (result.failed_files || []).length;
   const wrong = Boolean((load && load.failed) || stopped || cloud);
   if (!failed) return toast(`${processed}${synced}${cloud}${loaded}${stopped}`, { tone: wrong ? "error" : "ok", ms: load || wrong || left ? 12000 : 6000 });
-  // A file that can't be read is moved aside, not retried: say so, and where it went.
-  const where = (S.meta && S.meta.failed_folder) || "inbox/failed";
-  toast(`${processed}${synced}${cloud}${loaded}${stopped} ${failed === 1 ? "1 file couldn't be read and was" : `${failed} files couldn't be read and were`} moved to ${where}.`, { tone: "error", ms: 12000 });
+  // A file that can't be read is moved aside, not retried: which, and Today says why and what to do.
+  toast(`${processed}${synced}${cloud}${loaded}${stopped} ${failed === 1 ? `${result.failed_files[0].file} couldn't be read` : `${failed} files couldn't be read`}: Today says what to do.`, { tone: "error", ms: 12000 });
 }
 
 async function syncOutlook() {
@@ -2264,6 +2263,26 @@ async function modelTipAction(path, body, button, busyText) {
   }
   // The state's version changes with the suggestion: Today (and a phone's list) is drawn again without it.
   await poll();
+}
+
+/** The folder with the files that couldn't be read, opened on this computer. */
+async function openFailed() {
+  try {
+    const reply = await postJSON("/files-not-read/open");
+    toast(reply.message, { tone: reply.ok ? "ok" : "error", ms: reply.ok ? 4000 : 12000 });
+  } catch (error) {
+    toast(error.message, { tone: "error" });
+  }
+}
+
+/** The files that couldn't be read have been seen: off Today. */
+async function okFailed(to) {
+  try {
+    await postJSON("/api/files-not-read/ok", { to });
+    await poll(); // draws Today again without them
+  } catch (error) {
+    toast(error.message, { tone: "error" });
+  }
 }
 
 function loadModel(tip, button) {

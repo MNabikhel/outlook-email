@@ -96,8 +96,10 @@ function header(d) {
       h("b", null, d.sender_name || (d.sender_email || "").toLowerCase()),
       // In lower case, as addresses are compared: a capital I in "acmesteeI-billing.com" looks like an l.
       d.sender_name && d.sender_email ? h("span", { class: "muted" }, ` <${d.sender_email.toLowerCase()}>`) : null,
-      h("span", { class: "muted" }, ` · ${d.when_full}`)
+      h("span", { class: "muted" }, ` · ${d.when_full}`),
+      d.to.length ? h("span", { class: "muted", title: d.to.join("\n") }, ` · to ${d.to[0]}${d.to.length > 1 ? `, +${d.to.length - 1}` : ""}`) : null
     ),
+    d.in_short ? h("p", { class: "rd-short" }, d.in_short) : null,
     differentReply ? h("p", { class: "rd-replyto" }, icon("alert", 13), " Replies go to ", h("b", null, d.reply_to)) : null
   );
 }
@@ -379,6 +381,41 @@ function statementCheck(d, ctx) {
 const PICTURED = /^(pdf|picture|heic|heif|webp)$/i;
 const SEARCH_STATE = { indexed: "Indexed for search", waiting: "Not indexed yet", changed: "Changed since indexed" };
 
+/** What can be done with a file: to look at it and to download it in sight, the rest under More. */
+function fileActions(d, file, base, ctx) {
+  const link = (words, sign, attrs) => h("a", { class: "btn btn-sm", ...attrs }, icon(sign, 14), words);
+  const looks = [
+    file.show ? link("Preview", "eye", { href: ctx.fileUrl(file.n, "preview"), dataset: { nav: "" }, title: "The file as it came" }) : null,
+    file.tables ? link("Tables", "table", { href: ctx.fileUrl(file.n, "tables"), dataset: { nav: "" } }) : null,
+    file.preview ? link("Page", "pen", { href: ctx.fileUrl(file.n, "page"), dataset: { nav: "" }, title: "The page with where each piece of text was read: fix a reading or teach a field here" }) : null,
+    file.has_text ? link("Text", "text", { href: ctx.fileUrl(file.n, "text"), dataset: { nav: "" } }) : null,
+  ].filter(Boolean);
+  if (looks.length) looks[0].classList.add("btn-primary");
+  const more = [
+    ...looks.slice(1),
+    file.view ? link("Open", "external", { href: `${base}/view`, target: "_blank", rel: "noopener" }) : null,
+    file.has_text
+      ? h("button", { type: "button", class: "btn btn-sm", onclick: () => ctx.ask(`Summarize the attachment "${file.name}": what it is, the key figures, and anything I need to act on.`, d.id) }, "Summarize")
+      : null,
+  ].filter(Boolean);
+  const name = `more-${file.n}`;
+  return h(
+    "div",
+    { class: "file-actions" },
+    looks[0],
+    file.download ? link("Download", "download", { href: `${base}/download`, download: true }) : null,
+    file.blocked_type ? h("span", { class: "muted small", title: file.why_blocked }, "Opens from Outlook") : null,
+    more.length
+      ? h(
+          "details",
+          { class: "file-more", open: kept(d.id, name) ? true : null, ontoggle: (event) => keep(d.id, name, event.currentTarget.open || null) },
+          h("summary", { class: "btn btn-sm", "aria-label": `More for ${file.name}` }, "More"),
+          h("div", { class: "file-more-list" }, more)
+        )
+      : null
+  );
+}
+
 function attachments(d, ctx) {
   if (!d.attachments.length) {
     return (d.flags || []).includes("missing_attachment")
@@ -415,22 +452,7 @@ function attachments(d, ctx) {
           ? h("p", { class: "file-clip" }, file.clip)
           : h("p", { class: "file-clip muted" }, PICTURED.test(file.kind) ? "No readable text (a scan or a picture)." : "No readable text."),
       file.left_out ? h("p", { class: "small" }, file.left_out) : null,
-      locked
-        ? null
-        : h(
-            "div",
-            { class: "file-actions" },
-            file.show ? h("a", { class: "btn btn-sm btn-primary", href: ctx.fileUrl(file.n, "preview"), dataset: { nav: "" }, title: "The file as it came" }, icon("eye", 14), "Preview") : null,
-            file.preview ? h("a", { class: "btn btn-sm", href: ctx.fileUrl(file.n, "page"), dataset: { nav: "" }, title: "The page with where each piece of text was read: fix a reading or teach a field here" }, icon("pen", 14), "Page") : null,
-            tables ? h("a", { class: `btn btn-sm${file.show ? "" : " btn-primary"}`, href: ctx.fileUrl(file.n, "tables"), dataset: { nav: "" } }, icon("table", 14), "Tables") : null,
-            file.has_text ? h("a", { class: "btn btn-sm", href: ctx.fileUrl(file.n, "text"), dataset: { nav: "" } }, icon("text", 14), "Text") : null,
-            file.view ? h("a", { class: "btn btn-sm", href: `${base}/view`, target: "_blank", rel: "noopener" }, icon("external", 14), "Open") : null,
-            file.download ? h("a", { class: "btn btn-sm", href: `${base}/download`, download: true }, icon("download", 14), "Download") : null,
-            file.blocked_type ? h("span", { class: "muted small", title: file.why_blocked }, "Opens from Outlook") : null,
-            file.has_text
-              ? h("button", { type: "button", class: "btn btn-sm", onclick: () => ctx.ask(`Summarize the attachment "${file.name}": what it is, the key figures, and anything I need to act on.`, d.id) }, "Summarize")
-              : null
-          )
+      locked ? null : fileActions(d, file, base, ctx)
     );
   });
   return section("Attachments", { aside: h("span", { class: "rd-h-aside" }, plural(d.attachments.length, "file")) }, h("div", { class: "files" }, cards));
@@ -672,6 +694,22 @@ function withSaid(body, said) {
     at = start + words.length;
   }
   return [...out, body.slice(at)];
+}
+
+/** The message: of a long one the first lines, until Show all. One that says OK or hold shows whole, to see where. */
+function message(d) {
+  const body = d.body.trim();
+  const box = h("div", { class: "rd-body" }, body ? withSaid(body, d.said) : "(no text)");
+  const short = d.long && !d.said.length;
+  const button = short ? h("button", { type: "button", class: "btn btn-sm rd-body-more", onclick: () => set(box.classList.contains("cut")) }) : null;
+  const set = (all) => {
+    keep(d.id, "message", all || null);
+    box.classList.toggle("cut", !all);
+    button.textContent = all ? "Show less" : "Show all";
+    button.setAttribute("aria-expanded", all ? "true" : "false");
+  };
+  if (short) set(Boolean(kept(d.id, "message")));
+  return section("Message", { class: "rd-body-sec" }, box, button);
 }
 
 /* ---------- Fraud check ---------- */
@@ -1119,7 +1157,7 @@ function payApp(d, ctx) {
 /* ---------- The email ---------- */
 
 export function emailView(d, ctx) {
-  const body = d.body.trim();
+  const wrote = d.paying.some((bill) => bill.said.length || bill.hold || bill.ok || bill.wrote || bill.credit);
   return h(
     "article",
     { class: "rd", dataset: { email: d.id } },
@@ -1137,14 +1175,15 @@ export function emailView(d, ctx) {
         d.summary ? h("p", { class: "rd-summary" }, d.summary) : null,
         payApp(d, ctx),
         knownBox(d),
-        payingCard(d, ctx),
-        facts(d, ctx),
+        // A hold, an OK or a credit is seen before the bill is worked on; with none, the card only offers to add one.
+        wrote ? payingCard(d, ctx) : null,
         tasks(d, ctx),
+        message(d),
         statementCheck(d, ctx),
         attachments(d, ctx),
         coding(d, ctx),
-        // Before the rest of its conversation, which can be long.
-        section("Message", { class: "rd-body-sec" }, h("div", { class: "rd-body" }, body ? withSaid(body, d.said) : "(no text)")),
+        wrote ? null : payingCard(d, ctx),
+        facts(d, ctx),
         related(d, ctx),
         fraudPanel(d, ctx),
         findings(d, ctx),
