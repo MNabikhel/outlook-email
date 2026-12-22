@@ -1912,10 +1912,13 @@ def offline_answer(
         if narrowed:
             # "Due this week" keeps the matches that fall due then; one with no due date isn't. "Over $5,000", the ones
             # whose amount is; held mail's is not looked at.
+            matched = [email for email in sources if email.id in found]
             found = {email.id for email in sources if email.id in found and (window is None or ((due := _due_on(email)) and window.holds(due)))
                      and (limit is None or (not attachments_locked(email) and _amount_fits(email, limit)))}
+            in_files = _rows_with_dues(matched, question, numbers, tz) if window is not None else []
             if not found:
-                return f"{note} None of the emails that match is {_said(window, limit)}."
+                none = f"{note} None of the emails that match is {_said(window, limit)}"
+                return "\n".join([f"{none}, but a file names what you asked about, with its own columns or dates for it:", *in_files]) if in_files else f"{none}."
         lines = [f"{note} These emails match and are {_said(window, limit)}:" if narrowed else f"{note} These emails match:"]
         if count is not None and count.asked and count.said:
             lines[0] = f"{note} {count.said}:" if not count.partly else f"{note} {count.said}. These emails match:"
@@ -1937,6 +1940,8 @@ def offline_answer(
         if current is not None and current.id not in found and not narrowed and _ON_SCREEN.search(question):
             # "Did Purchasing issue a PO for this?": asked of the open email too, which isn't one of the matches.
             lines.append(f"The email on screen is **{current.subject}** · {_who(current)} [{numbers[current.id]}]")
+        if narrowed and in_files:
+            lines += ["A file names what you asked about too, with its own columns or dates for it:", *in_files]
         if count is not None and not narrowed:
             lines += count.lines()
         return "\n".join(lines)
@@ -1961,6 +1966,22 @@ def _due_lines(att: AttachmentRecord) -> list[str]:
     if len(hits) == 1:
         hits = [index for index in range(hits[0], len(lines)) if index == hits[0] or re.search(r"\d", lines[index])]
     return [_CELL_REF.sub(r"\1: ", lines[index]).replace(" | ", " · ") for index in hits]
+
+
+def _rows_with_dues(emails: list[EmailRecord], question: str, numbers: dict, tz) -> list[str]:
+    """The lines of these emails' files that name who the question asks about, in files that say what is due or how late
+    it is: "Bayview" in an aging. An email with no due date of its own says nothing of them. None from held mail."""
+    names = _names_mail(question)
+    lines = []
+    for email in emails if names else []:
+        if attachments_locked(email):
+            continue
+        for att in email.attachments:
+            text = att.extracted_text or ""
+            if _DUE_LINE.search(text) and all(_has_term(_spaced(text), name) for name in names):
+                said = agent.file_matches(replace(email, attachments=[att]), " ".join(names), limit=1, outline=False, tz=tz)[:1]
+                lines += [f"- **{email.subject}** · {_who(email)}: {line} [{numbers[email.id]}]" for line in said]
+    return lines
 
 
 def _added_answer(note: str, question: str, files: EmailRecord, numbers: dict, today: str, tz) -> str:

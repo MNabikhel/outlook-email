@@ -1649,6 +1649,7 @@ class Store:
         words = [(re.compile(_whole_word(term)), _CODE_WEIGHT if _is_code(term) else 1) for term in terms]
         scored = []
         found = self.get_emails([email_id for email_id, _hits in rows])
+        in_files = self._words_in_files(list(found), [term for term in terms if not _is_code(term)])
         for position, (email_id, hits) in enumerate(rows):
             email = found.get(email_id)
             if email is None:
@@ -1656,6 +1657,8 @@ class Store:
             head = _fold(f"{email.subject}\n{email.sender_name}\n{email.sender_email}")
             rest = _fold(f"{email.summary}\n{email.body_text}")
             whole = sum(weight * (4 if rx.search(head) else 1 if rx.search(rest) else 0) for rx, weight in words)
+            # A workbook's row for the customer asked about counts as the text of an email that names them does.
+            whole += sum(1 for term in in_files.get(email_id, ()) if not re.search(_whole_word(term), f"{head}\n{rest}"))
             if hits >= _CODE_WEIGHT > whole:  # a code in one of its files, or inside a longer one
                 whole += _CODE_WEIGHT // 2
             scored.append((whole, hits, -position, email))
@@ -1663,6 +1666,22 @@ class Store:
             scored = [item for item in scored if item[0]]
         scored.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
         return [item[3] for item in scored[:limit]]
+
+    def _words_in_files(self, email_ids: list[str], terms: list[str]) -> dict[str, set[str]]:
+        """Which of the folded ``terms`` the files of these emails have as a word, in their name, their text or what the
+        page reader read; none for files the search leaves out."""
+        found: dict[str, set[str]] = {}
+        if not email_ids:
+            return found
+        sql = (
+            f"SELECT DISTINCT a.email_id FROM attachments a JOIN emails ON emails.id = a.email_id WHERE a.email_id IN ({', '.join('?' * len(email_ids))})"
+            f" AND {_FILES_SEARCHED} AND {_FILE_SEARCHED} AND (has_word(a.filename, ?) OR has_word(a.extracted_text, ?) OR {_PAGE_HAS_WORD})"
+        )
+        with self.connect() as conn:
+            for term in terms:
+                for row in conn.execute(sql, [*email_ids, term, term, term]):
+                    found.setdefault(row[0], set()).add(term)
+        return found
 
     def list_actions(
         self,
@@ -4272,6 +4291,7 @@ _PAGE_SAYS = (
     "EXISTS (SELECT 1 FROM page_readings p WHERE p.attachment_id = a.id AND (p.sha256 = '' OR COALESCE(a.sha256, '') IN ('', p.sha256))"
     f" AND fold(p.model_text) {_LIKE})"
 )
+_PAGE_HAS_WORD = _PAGE_SAYS.replace(f"fold(p.model_text) {_LIKE}", "has_word(p.model_text, ?)")
 
 # Whether a word of the subject, the sender's name or address starts as typed: after a space, an address's @, a bracket,
 # a quotation mark or a hyphen.

@@ -1103,8 +1103,11 @@ def _snippet(text: str, words: list[str], width: int = 180) -> str:
     """The lines of ``text`` with the question's words (or its first lines), up to ``width`` characters: text to
     read, not the page's layout labels ("[notes]")."""
     rows = [" ".join(line.split()) for line in text.splitlines() if line.strip() and not documents.LAYOUT_MARK_RE.match(line)]
-    hits = [row for row in rows if any(word in row.lower() for word in words)]
-    picked = hits or rows
+    hits = [(sum(word in row.lower() for word in words), row) for row in rows]
+    # "Bayview over 90 days": the row that names Bayview, not the headings that only say "Over 90".
+    most = max((count for count, _row in hits), default=0)
+    first = next((count for count, _row in hits if count), 0)
+    picked = [row for count, row in hits if count and (first == most or count == most)] or rows
     if not picked:
         return ""
     if len(picked[0]) > width:

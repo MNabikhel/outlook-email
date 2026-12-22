@@ -172,3 +172,27 @@ def test_a_word_no_email_has_is_said_to_be_in_none(talk):
     said = talk("invoices about the zeppelin")
     assert "No email has “zeppelin”. These are only of the kind you asked for:" in said and "8 emails are labelled" in said, said
     assert "No email has" not in talk("invoices from Glacier")
+
+
+# A name in a file beside a name in an email ------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("question", [
+    "How much does Bayview owe?", "how much does Bayview School District owe?", "what does Bayview owe us?", "Bayview over 90 days", "what's the total for Bayview?",
+    "What is past due for Bayview?", "is Bayview past due?", "how late is Bayview School District?",
+])
+def test_the_workbook_that_has_the_customer_is_found_beside_an_email_that_names_them(talk, question):
+    said = talk(question)
+    assert "AGING" in talk.ids and "Bayview School District | B3 (Current): 0 | C3 (1-30): 22,150" in said, said
+
+
+def test_a_file_of_a_held_email_is_not_what_a_name_finds(filled, tmp_path):
+    from shutil import copy
+
+    settings, store = filled
+    copy(settings.db_path, tmp_path / settings.db_path.name)
+    copied = Store(tmp_path / settings.db_path.name)
+    assert [email.id for email in copied.search_ranked(["bayview"])] == ["VISIT", "AGING"]
+    with copied.connect() as conn:
+        conn.execute("UPDATE emails SET flags = '[\"fraud_risk\"]', category = 'payment_instruction_change' WHERE id = 'AGING'")
+    assert [email.id for email in copied.search_ranked(["bayview"])] == ["VISIT"]
