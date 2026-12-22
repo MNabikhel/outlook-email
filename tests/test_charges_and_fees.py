@@ -6,10 +6,11 @@ from __future__ import annotations
 import pytest
 from fastapi.testclient import TestClient
 
+from controller_inbox import bills
 from controller_inbox.assistant import draft_reply
 from controller_inbox.fraud import TrustContext, assess
 from controller_inbox.web import create_app
-from test_fraud import _mail
+from test_fraud import NOW, _mail
 
 US = "larchmontglass.example"
 
@@ -97,3 +98,15 @@ def test_nothing_asks_you_to_answer_or_do_what_the_trick_asks(store, settings, s
     page = TestClient(create_app(settings, store)).get("/inbox/t1").text + TestClient(create_app(settings, store)).get("/inbox").text
     for chip in (">call this number<", ">release fee<", ">own reply outside<", ">Call first<"):
         assert chip not in page
+
+
+def test_a_charge_to_ring_about_is_no_bill_to_add_up(store, settings):
+    body = ("Invoice SW-881. Total due: $512.00. Payment received: your plan has been charged. If you did not authorise this, "
+            "call our cancellation desk on +1 (888) 555-0142.")
+    email = _mail(store, settings, "c9", subject="Invoice SW-881", sender="billing@secureware.example", body=body,
+                  attachments=[("SW-881.txt", b"SecureWare\nINVOICE SW-881\nTotal due: $512.00")])
+    assert "call_this_number" in email.flags
+    found = bills.board(store, settings, NOW.date())
+    rows = [bill for group in found["groups"] for bill in group["bills"]]
+    assert rows and not any(bill["counted"] for bill in rows) and not found["totals"]
+    assert "Don't pay" in rows[0]["note"]
