@@ -1997,3 +1997,8 @@ dialog.update-ask progress { width: 100%; }
 /* A sender's whole address is on the button that trusts it: it breaks over lines rather than leave a phone's screen. */
 .verdict .row-actions .btn { max-width: 100%; height: auto; min-height: calc(30px * var(--size)); padding-block: 3px; white-space: normal; overflow-wrap: anywhere; text-align: left; }
 .verdict .row-actions .btn > span { min-width: 0; }
+
+/* The question before a held email is let go. */
+dialog.sure { max-width: min(420px, 92vw); margin: auto; padding: 18px 20px; border-radius: 12px; background: var(--surface); color: var(--text); border: 1px solid var(--border-strong); }
+dialog.sure::backdrop { background: rgba(10, 16, 28, 0.55); }
+dialog.sure p { margin: 0 0 14px; overflow-wrap: anywhere; }

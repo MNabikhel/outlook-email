@@ -262,3 +262,29 @@ export function skeletonReader() {
     ...Array.from({ length: 6 }, (_, i) => h("span", { class: "sk sk-line sk-faint", style: { width: `${60 + ((i * 13) % 35)}%` } }))
   );
 }
+
+/* A question before something that can't be taken back with one press, with the safe answer where the keys are. A held
+   or repeated Enter, or the second click of a double-click, never says yes. */
+export function askFirst(words) {
+  if (document.querySelector("dialog.sure")) return Promise.resolve(false);
+  const from = document.activeElement;
+  const no = h("button", { type: "button", class: "btn", onclick: () => box.close() }, "Cancel");
+  const yes = h("button", { type: "button", class: "btn btn-danger", onclick: (event) => event.detail < 2 && box.close("yes") }, "OK");
+  const box = h("dialog", { class: "sure", role: "alertdialog", "aria-labelledby": "sure-words" }, h("p", { id: "sure-words" }, words), h("div", { class: "row-actions" }, no, yes));
+  // A click beside the buttons (the second of a double-click) leaves the keys on Cancel.
+  box.addEventListener("mousedown", (event) => event.target.closest("button") || (event.preventDefault(), no.focus()));
+  box.addEventListener("keydown", (event) => {
+    event.stopPropagation(); // the page behind doesn't take these keys
+    if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
+  });
+  return new Promise((resolve) => {
+    box.addEventListener("close", () => {
+      box.remove();
+      if (from && from.isConnected) from.focus({ preventScroll: true });
+      resolve(box.returnValue === "yes");
+    });
+    document.body.append(box);
+    box.showModal();
+    no.focus();
+  });
+}

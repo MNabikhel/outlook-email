@@ -478,6 +478,63 @@
     const say = event.target.name === "codes" && $("[data-code-pick]", event.target.form);
     if (say) say.hidden = true;
   });
+  /* An answer that can let a held email go (``data-asks``) is asked first, with Cancel where the keys are. A held or
+     repeated Enter, or the second click of a double-click, never says yes. */
+  function sure(words, from) {
+    const button = (text, style) => Object.assign(document.createElement("button"), { type: "button", textContent: text, className: style });
+    const box = Object.assign(document.createElement("dialog"), { className: "sure" });
+    box.setAttribute("role", "alertdialog");
+    box.setAttribute("aria-labelledby", "sure-words");
+    const said = Object.assign(document.createElement("p"), { id: "sure-words", textContent: words });
+    const no = button("Cancel", "ghost");
+    const yes = button("OK", "danger");
+    no.addEventListener("click", () => box.close());
+    yes.addEventListener("click", (event) => event.detail < 2 && box.close("yes"));
+    // A click beside the buttons (the second of a double-click) leaves the keys on Cancel.
+    box.addEventListener("mousedown", (event) => event.target.closest("button") || (event.preventDefault(), no.focus()));
+    box.addEventListener("keydown", (event) => {
+      event.stopPropagation();
+      if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
+    });
+    box.append(said, no, " ", yes);
+    return new Promise((resolve) => {
+      box.addEventListener("close", () => {
+        box.remove();
+        if (from && from.isConnected) from.focus({ preventScroll: true });
+        resolve(box.returnValue === "yes");
+      });
+      document.body.append(box);
+      box.showModal();
+      no.focus();
+    });
+  }
+  window.addEventListener(
+    "submit",
+    (event) => {
+      const form = event.target;
+      const by = event.submitter;
+      let asks = by && by.dataset.asks;
+      let lets = "This email will no longer be held, and its files will open.";
+      // On Fraud check, trusting a domain that held mail is from.
+      if (by && form.dataset.heldDomains) {
+        const domain = form.elements.domain.value.trim().toLowerCase().replace(/^.*@/, "");
+        if (form.dataset.heldDomains.split(" ").includes(domain)) [asks, lets] = [`Trust everyone at @${domain}?`, "Held mail from there may be let go, and its files will open."];
+      }
+      if (!asks || form.dataset.sure) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if ($("dialog.sure")) return;
+      sure(`${asks} ${lets} Press OK only if you have checked by phone, on a number you already had.`, by).then((yes) => {
+        if (!yes) return;
+        form.dataset.sure = "1";
+        form.requestSubmit(by);
+      });
+    },
+    true
+  );
+  // The yes counts until the press has gone past everything that holds one back to send it again.
+  document.addEventListener("submit", (event) => delete event.target.dataset.sure);
+
   /* "Wrong category?" on a held email: another category marks it Not fraud too, so the button says so, and it is asked
      before anything is sent. The server releases nothing without that yes. */
   const releases = (form) => form.elements.category.value !== "payment_instruction_change";
