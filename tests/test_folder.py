@@ -166,12 +166,14 @@ def test_only_files_that_were_cut_short_are_read_again_after_version_19(store, s
     budget = mail["Q4 budget draft"]
     sheet = next(att for att in budget.attachments if att.filename == "Q4 budget.xlsx")
     seen = []
-    # Version 20 cuts a very long file elsewhere: the rest of the mail isn't read again for that.
+    # Version 20 cuts a very long file elsewhere: the rest of the mail isn't read again for that. Version 22 reads Word
+    # files differently, so the one here is read again.
     store.set_state(READER_KEY, "19")
-    assert reread_attachments(store, settings, on_progress=lambda i, n, name: seen.append(name)) == 0 and not seen
+    assert reread_attachments(store, settings, on_progress=lambda i, n, name: seen.append(name)) == 0 and seen == ["Offsite memo.docx"]
+    seen.clear()
     store.set_attachment_text(sheet.id, f'[sheet "Budget" A1:E4]\nA2: Ads | B2: 1,000\n{documents.STOPPED}')
     store.set_state(READER_KEY, "19")
-    assert reread_attachments(store, settings, on_progress=lambda i, n, name: seen.append(name)) == 1 and seen == ["Q4 budget.xlsx"]
+    assert reread_attachments(store, settings, on_progress=lambda i, n, name: seen.append(name)) == 1 and "Q4 budget.xlsx" in seen
     again = next(att for att in store.get_email(budget.id).attachments if att.filename == "Q4 budget.xlsx")
     assert "A2 (Line): Ads" in again.extracted_text
 

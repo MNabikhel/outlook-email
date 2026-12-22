@@ -145,7 +145,9 @@ CREATE TABLE IF NOT EXISTS corrections (
     reason TEXT,
     sender_email TEXT,
     subject TEXT,
-    created_at TEXT
+    created_at TEXT,
+    -- When you said it is for its own email only, and no longer files the sender's other mail (learn.forget).
+    forgotten_at TEXT DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS fraud_trust (
@@ -1423,7 +1425,8 @@ class Store:
         """List messages.
 
         ``order`` is ``newest`` (default), ``oldest``, ``score`` (most important
-        first), or ``queue`` (the order the local model should read: Important
+        first), ``starts`` (with ``q``: those whose subject or sender has a word that starts as each word typed first,
+        so "ridge" gives Ridgeline before Stonebridge), or ``queue`` (the order the local model should read: Important
         first, then by score, oldest first within a tie). ``offset`` skips that
         many for the next page; ``count_emails`` gives the total. ``held=False`` leaves out mail held as possible
         payment fraud (``held=True`` gives only that). ``only`` keeps one quick filter's mail (``QUICK_FILTERS``).
@@ -1440,6 +1443,10 @@ class Store:
             "queue": "CASE folder WHEN 'important' THEN 0 WHEN 'informational' THEN 1 ELSE 2 END, "
             "importance_score DESC, received_at ASC",
         }.get(order, "received_at DESC")
+        words = search_words(q or "")[:8] if order == "starts" else []
+        if words:
+            order_sql = f"({' AND '.join([_STARTS_WORD] * len(words))}) DESC, {order_sql}"
+            params.extend(pattern + _like_escape(word) + "%" for word in words for pattern in _BEFORE_A_WORD)
         sql = f"SELECT * FROM emails WHERE {' AND '.join(clauses)} ORDER BY {order_sql} LIMIT ? OFFSET ?"
         params.extend([limit, max(0, offset)])
         with self.connect() as conn:
@@ -1762,7 +1769,7 @@ class Store:
         with self._use(conn) as conn:
             return repr([tuple(conn.execute(sql).fetchone()) for sql in (
                 "SELECT group_concat(kind || ' ' || value || ' ' || verdict || ' ' || created_at) FROM (SELECT * FROM fraud_trust ORDER BY kind, value)",
-                "SELECT COUNT(*), MAX(created_at) FROM corrections",
+                "SELECT COUNT(*), MAX(created_at), MAX(forgotten_at), SUM(COALESCE(forgotten_at, '') != '') FROM corrections",
                 "SELECT COUNT(*) FROM fraud_log WHERE event IN ('marked_safe', 'marked_fraud', 'trusted', 'reported', 'untrusted')",
                 "SELECT COUNT(*), MAX(created_at) FROM page_fixes",
             )])
@@ -2095,6 +2102,16 @@ class Store:
                 SELECT id FROM emails WHERE COALESCE(done_at, '') = '' AND {_BRINGS_INVOICE}
                 ORDER BY received_at DESC LIMIT ?
                 """,
+                (limit,),
+            ).fetchall()
+        return [row[0] for row in rows]
+
+    def pay_app_emails(self, *, limit: int = 2000) -> list[str]:
+        """The emails with a file read as a pay application (payapp.py), newest first."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT DISTINCT emails.id, emails.received_at FROM attachments a JOIN emails ON emails.id = a.email_id "
+                """WHERE a.document_type = 'ap_invoice' AND a.extracted_fields LIKE '%"pay_app": {"%' ORDER BY emails.received_at DESC LIMIT ?""",
                 (limit,),
             ).fetchall()
         return [row[0] for row in rows]
@@ -2702,41 +2719,42 @@ class Store:
                     row["created_at"],
                 ),
             )
+            # What you said of this email before no longer teaches anything: your latest word on it does.
+            conn.execute(
+                "UPDATE corrections SET forgotten_at = ? WHERE email_id = ? AND id != ? AND COALESCE(forgotten_at, '') = ''",
+                (row["created_at"], row["email_id"], row["id"]),
+            )
 
     def list_corrections(self) -> list[dict[str, Any]]:
-        """What you taught by correcting a category, newest first; not a payment-instruction change you took back since
-        (``_TAKEN_BACK``)."""
+        """What your corrections teach about other mail, newest first: not those you took back (``forget_correction``), nor
+        a payment-instruction change you said since is not fraud (``_TAKEN_BACK``)."""
         with self.connect() as conn:
             rows = conn.execute(
-                f"SELECT * FROM corrections WHERE NOT {_TAKEN_BACK} ORDER BY created_at DESC, rowid DESC"
+                f"SELECT * FROM corrections WHERE COALESCE(forgotten_at, '') = '' AND NOT {_TAKEN_BACK} ORDER BY created_at DESC, rowid DESC"
             ).fetchall()
         return [dict(row) for row in rows]
 
-    def email_correction(self, email_id: str) -> dict[str, Any] | None:
-        """The latest correction saved for this email: the first of ``list_corrections`` with its id."""
+    def correction(self, correction_id: str) -> dict[str, Any] | None:
         with self.connect() as conn:
-            row = conn.execute(
-                f"SELECT * FROM corrections WHERE email_id = ? AND NOT {_TAKEN_BACK} ORDER BY created_at DESC, rowid DESC LIMIT 1",
-                (email_id,),
-            ).fetchone()
+            row = conn.execute("SELECT * FROM corrections WHERE id = ?", (correction_id,)).fetchone()
         return dict(row) if row else None
 
-    def latest_correction(self, *, sender_email: str) -> dict[str, Any] | None:
+    def forget_correction(self, correction_id: str, *, at: str) -> None:
+        """The email you corrected stays as you filed it; its sender's other mail no longer follows it."""
+        with self.connect() as conn:
+            conn.execute("UPDATE corrections SET forgotten_at = ? WHERE id = ?", (at, correction_id))
+
+    def email_correction(self, email_id: str) -> dict[str, Any] | None:
+        """The latest correction saved for this email, one you took back for other mail too."""
         with self.connect() as conn:
             row = conn.execute(
-                f"""
-                SELECT * FROM corrections
-                WHERE lower(sender_email) = ? AND NOT {_TAKEN_BACK}
-                ORDER BY created_at DESC, rowid DESC
-                LIMIT 1
-                """,
-                (sender_email.lower(),),
+                f"SELECT * FROM corrections WHERE email_id = ? AND NOT {_TAKEN_BACK} ORDER BY created_at DESC, rowid DESC LIMIT 1", (email_id,)
             ).fetchone()
         return dict(row) if row else None
 
     def correction_count(self) -> int:
         with self.connect() as conn:
-            return conn.execute("SELECT COUNT(*) AS n FROM corrections").fetchone()["n"]
+            return conn.execute(f"SELECT COUNT(*) AS n FROM corrections WHERE COALESCE(forgotten_at, '') = '' AND NOT {_TAKEN_BACK}").fetchone()["n"]
 
     # Notes the chat kept while reading an email's files -------------------------------------
 
@@ -3435,17 +3453,29 @@ class Store:
                 return []
         return [row["id"] for row in rows]
 
-    def sender_domains(self, *, limit: int = 12) -> list[tuple[str, int]]:
+    def sender_domains(self, *, limit: int = 12, cleared: bool = False) -> list[tuple[str, int]]:
+        """The domains mail comes from, the most frequent first; ``limit`` -1 for all of them. ``cleared``: counting only
+        mail the fraud check let through or that you said wasn't fraud."""
         with self.connect() as conn:
             rows = conn.execute(
-                """
+                f"""
                 SELECT lower(substr(sender_email, instr(sender_email, '@') + 1)) AS domain, COUNT(*) AS n
-                FROM emails WHERE instr(sender_email, '@') > 0 AND COALESCE(source, '') != 'demo'
-                GROUP BY domain ORDER BY n DESC LIMIT ?
+                FROM emails WHERE instr(sender_email, '@') > 0 AND COALESCE(source, '') != 'demo'{f" AND {_NOT_FLAGGED}" if cleared else ""}
+                GROUP BY domain ORDER BY n DESC, domain LIMIT ?
                 """,
-                (limit,),
+                (*(_NOT_FLAGGED_ARGS if cleared else ()), limit),
             ).fetchall()
         return [(row["domain"], row["n"]) for row in rows]
+
+    def filed_by_lessons(self, domain: str) -> list[str]:
+        """The emails from a domain that a correction of another email filed (or that were corrected themselves)."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                """SELECT id FROM emails WHERE lower(substr(sender_email, instr(sender_email, '@') + 1)) = ?
+                   AND (flags LIKE '%"user_trained"%' OR model_status = 'corrected') ORDER BY received_at DESC""",
+                (domain.lower(),),
+            ).fetchall()
+        return [row["id"] for row in rows]
 
     def names_at_domains(self, domains: set[str]) -> dict[str, str]:
         """Display names seen from trusted domains, so a stranger borrowing one stands out."""
@@ -4070,6 +4100,12 @@ _FILE_SEARCHED = (
     f" AND (a.sha256 IN ({_HELD_FILES}) OR a.filename LIKE '% › %' OR a.extracted_text LIKE 'Forwarded message%'))"
 )
 
+# Whether a word of the subject, the sender's name or address starts as typed: after a space, an address's @, a bracket,
+# a quotation mark or a hyphen.
+_BEFORE_A_WORD = ("% ", "%@", "%(", '%"', "%-", "%/")
+_STARTS_WORD = (
+    "(" + " OR ".join([f"fold(' ' || COALESCE(subject, '') || ' ' || COALESCE(sender_name, '') || ' ' || COALESCE(sender_email, '')) {_LIKE}"] * len(_BEFORE_A_WORD)) + ")"
+)
 _MATCH_ANY = (
     f"(fold(subject) {_LIKE} OR fold(sender_email) {_LIKE} OR fold(sender_name) {_LIKE} OR fold(summary) {_LIKE}"
     f" OR fold(body_text) {_LIKE}"
@@ -4244,6 +4280,13 @@ def _migrate(conn: sqlite3.Connection) -> None:
         _add_column(conn, "ALTER TABLE findings ADD COLUMN drew_on TEXT")
     if "bill" not in {row[1] for row in conn.execute("PRAGMA table_info(action_items)")}:
         _add_column(conn, "ALTER TABLE action_items ADD COLUMN bill TEXT DEFAULT ''")
+    if "forgotten_at" not in {row[1] for row in conn.execute("PRAGMA table_info(corrections)")}:
+        if _add_column(conn, "ALTER TABLE corrections ADD COLUMN forgotten_at TEXT DEFAULT ''"):
+            # Of an email corrected more than once, only the last word teaches (add_correction).
+            conn.execute(
+                """UPDATE corrections SET forgotten_at = created_at WHERE EXISTS (
+                   SELECT 1 FROM corrections later WHERE later.email_id = corrections.email_id AND later.rowid > corrections.rowid)"""
+            )
     # Every column of the meetings table the schema has and an older database doesn't (a calendar build kept fewer).
     meeting_cols = {row[1] for row in conn.execute("PRAGMA table_info(meetings)")}
     for name, definition in _schema_columns("meetings"):

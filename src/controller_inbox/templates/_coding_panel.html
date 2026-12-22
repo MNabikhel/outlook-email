@@ -31,7 +31,7 @@
   {% endif %}
   {% if coding.others and coding.status != 'confirmed' %}
   <p class="coding-also">Also possible:
-    {% for item in coding.others %}<code class="cost-code">{{ item.code }}</code> {{ item.description }}{{ ', ' if not loop.last else '' }}{% endfor %}
+    {% for item in coding.others %}<code class="cost-code">{{ item.code }}</code> {{ item.description }}{% if item.named %} <small>({{ item.source }})</small>{% endif %}{{ ', ' if not loop.last else '' }}{% endfor %}
   </p>
   {% endif %}
   {% if coding.unlisted %}

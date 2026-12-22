@@ -6,7 +6,7 @@
   {% if not original_locked and original_downloads %}
   <a class="ghost" href="/inbox/{{ email.id }}/original" download>{{ 'Download original' if has_original else 'Download .eml' }}</a>
   {% endif %}
-  <button type="button" data-action="draft" data-id="{{ email.id }}">Draft a reply</button>
+  <button type="button"{% if locked %} class="ghost"{% endif %} data-action="draft" data-id="{{ email.id }}">Draft a reply</button>
   <button type="button" class="ghost" data-action="ask" data-id="{{ email.id }}">Ask about this email</button>
 </div>
 <div class="draft-box" data-draft-for="{{ email.id }}"{% if locked %} data-held="1"{% endif %} hidden>

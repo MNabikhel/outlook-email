@@ -33,8 +33,8 @@ MAX_UNZIPPED = 150_000_000  # nor one that unzips to more than this: openpyxl wo
 TOO_BIG = "This file is too big to show here. Download it to open it."
 
 SHEET_SUFFIXES = {".xlsx", ".xlsm", ".xltx", ".xltm", ".xls", ".csv", ".tsv"}
-DOC_SUFFIXES = {".docx"}
-SLIDE_SUFFIXES = {".pptx", ".ppsx", ".potx"}
+DOC_SUFFIXES = {".docx", ".docm", ".dotx", ".dotm", ".doc", ".dot"}
+SLIDE_SUFFIXES = {".pptx", ".pptm", ".ppsx", ".ppsm", ".potx", ".potm"}
 TEXT_SUFFIXES = {".txt", ".md", ".log", ".json", ".xml", ".rtf", ".html", ".htm", ".ics"}
 ZIP_SUFFIXES = {".zip"}
 MAX_TEXT = 400_000  # characters of a text file shown
@@ -73,7 +73,7 @@ def preview(data: bytes, filename: str, *, rows: int = MAX_ROWS, cols: int = MAX
         if key in _cache:
             _cache.move_to_end(key)
             return copy.deepcopy(_cache[key])
-    got = _preview(data, filename, rows=rows, cols=cols)
+    got = _worded(_preview(data, filename, rows=rows, cols=cols), filename)
     with _cache_lock:
         _cache[key] = copy.deepcopy(got)
         while len(_cache) > CACHED:
@@ -81,8 +81,28 @@ def preview(data: bytes, filename: str, *, rows: int = MAX_ROWS, cols: int = MAX
     return got
 
 
+_DOWNLOAD_IT = re.compile(r"Download it to (?:open it|see all of it|try it on this computer)")
+
+
+def _worded(got: dict, filename: str) -> dict:
+    """The preview with "Download it to …" said only of a file that downloads: a web page, a zip or a file with macros
+    has no Download, so it says to open the original."""
+    from controller_inbox.web_common import DOWNLOADABLE
+
+    if Path(filename or "").suffix.lower() in DOWNLOADABLE:
+        return got
+    for part in (got, *got.get("sheets", [])):
+        if part.get("note"):
+            part["note"] = _DOWNLOAD_IT.sub("Open the original", part["note"])
+    return got
+
+
 def _preview(data: bytes, filename: str, *, rows: int, cols: int) -> dict:
+    from controller_inbox import file_kinds
+
     which = kind(filename)
+    if which and file_kinds.protected(data):
+        return {"kind": which, "note": file_kinds.PROTECTED.strip("[]")}
     if which in ("slides", "text", "zip"):
         if len(data) > MAX_BYTES or (which == "slides" and _unzipped_size(data) > MAX_UNZIPPED):
             return {"kind": which, "note": TOO_BIG}
@@ -105,7 +125,7 @@ def _preview(data: bytes, filename: str, *, rows: int, cols: int) -> dict:
     if which == "doc":
         if data[:2] == b"PK" and _unzipped_size(data) > MAX_UNZIPPED:
             return {"kind": "doc", "blocks": [], "note": TOO_BIG}
-        return {"kind": "doc", "blocks": docx_blocks(data)}
+        return _word_preview(data, filename)
     if which != "sheet":
         raise ValueError("This kind of file has no preview.")
     rows, cols = max(1, min(rows, MAX_ROWS)), max(1, min(cols, MAX_COLS))
@@ -115,14 +135,42 @@ def _preview(data: bytes, filename: str, *, rows: int, cols: int) -> dict:
     if data[:2] == b"PK":
         sheets = _xlsx(data, rows, cols)
     elif data[:8] == b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1":
-        sheets = _xls(data, rows, cols)
-    elif suffix == ".xls" and _MARKUP.match(data[:512]):
+        import xlrd
+
+        try:
+            sheets = _xls(data, rows, cols)
+        except xlrd.XLRDError as exc:
+            if "encrypted" in str(exc):
+                return {"kind": "sheet", "sheets": [], "note": file_kinds.PROTECTED.strip("[]")}
+            raise
+    elif suffix == ".xls" and (_MARKUP.match(data[:512]) or file_kinds.saved_page(data)):
         # Many reporting tools save a web page or an XML spreadsheet and call it .xls; Excel opens it, this doesn't.
         note = "This .xls file is really a web page or XML file saved by another program, so it isn't drawn here. Download it to open it in Excel, or see its Text tab."
         return {"kind": "sheet", "sheets": [], "note": note}
     else:
         sheets = [_csv(data, filename, rows, cols, tab=suffix == ".tsv")]
     return {"kind": "sheet", "sheets": sheets}
+
+
+def _word_preview(data: bytes, filename: str) -> dict:
+    """A file called a Word document as what it is (documents.word_file_kind): many programs save RTF or a web page as
+    .doc. A real Word 97-2003 one can't be read here, and the preview says so."""
+    from controller_inbox import file_kinds
+    from controller_inbox.documents import decode_text, word_file_kind
+    from controller_inbox.extract import _rtf_text
+
+    really = word_file_kind(data)
+    if really == "rtf":
+        return {"kind": "text", "text": _cut_text(_rtf_text(data, accepted=True))}
+    if really in ("page", "saved page"):
+        return {"kind": "doc", "blocks": html_blocks(decode_text(data) if really == "page" else file_kinds.saved_page(data))}
+    if really in ("xml", "text"):
+        text = decode_text(data)
+        return {"kind": "text", "text": _cut_text(file_kinds.word_xml_text(text) if really == "xml" else text.replace("\r\n", "\n"))}
+    suffix = Path(filename).suffix.lower()
+    if suffix in (".doc", ".dot") and really != "docx":
+        return {"kind": "doc", "blocks": [], "note": file_kinds.cant_read(suffix).strip("[]")}
+    return {"kind": "doc", "blocks": docx_blocks(data)}
 
 
 _MARKUP = re.compile(rb"^(?:\xef\xbb\xbf|\xff\xfe|\xfe\xff)?[\s\x00]*<")
@@ -1020,13 +1068,12 @@ def docx_blocks(data: bytes) -> list[dict]:
     "table", ...}. Tracked changes are shown accepted (inserted and moved-to text in, deleted and moved-from text
     out); text and table cells only, no pictures. A table cell is its text, or {"v": text, "cs": n} when it spans
     n columns; a numbered list item says its number ("num": "1."). The page headers come first and the page footers
-    last, each once."""
-    from docx import Document
+    last, each once; the footnotes and endnotes are under them all."""
     from docx.text.paragraph import Paragraph
 
-    from controller_inbox.documents import docx_margins
+    from controller_inbox.documents import docx_margins, docx_notes, open_docx
 
-    document = Document(io.BytesIO(data))
+    document = open_docx(data)
     numbers = _Numbering(document)
     blocks: list[dict] = []
     top, bottom = docx_margins(document)
@@ -1056,6 +1103,9 @@ def docx_blocks(data: bytes) -> list[dict]:
             grid = _table_rows(child)
             if grid:
                 blocks.append({"t": "table", "rows": grid})
+    for title, notes in docx_notes(document):
+        blocks.append({"t": "h4", "text": title})
+        blocks += [{"t": "li", "text": text, "num": f"{number}."} for number, note in notes[:MAX_DOC_BLOCKS] if (text := _cell_text(note))]
     return blocks
 
 
@@ -1140,15 +1190,22 @@ def _paragraph_text(p) -> str:
                 continue
             if tag == "t":
                 parts.append(child.text or "")
-            elif tag == "tab":
+            elif tag in ("tab", "ptab"):
                 parts.append("\t")
+            elif tag == "noBreakHyphen":
+                parts.append("-")
             elif tag in ("br", "cr"):
                 parts.append("\n")
+            elif tag == "p":  # a paragraph of a text box, on a line of its own
+                parts.append("\x00")
+                walk(child)
+                parts.append("\x00")
             else:
                 walk(child)
 
     walk(p)
-    return "".join(parts)
+    text = "".join(parts)
+    return re.sub(r"\s*\x00[\x00\s]*", "\n", text).strip("\n") if "\x00" in text else text
 
 
 _ROMAN = ((1000, "m"), (900, "cm"), (500, "d"), (400, "cd"), (100, "c"), (90, "xc"), (50, "l"), (40, "xl"), (10, "x"), (9, "ix"), (5, "v"), (4, "iv"), (1, "i"))
@@ -1232,10 +1289,11 @@ def pptx_slides(data: bytes) -> list[dict]:
     """Each slide's title, then its text boxes (top to bottom, left to right) as paragraphs and bullet points with
     their level, its tables, how many pictures and charts it has, and its speaker notes: {"n", "title", "blocks",
     "pictures", "notes", "hidden"}."""
-    from pptx import Presentation
     from pptx.util import Emu
 
-    deck = Presentation(io.BytesIO(data))
+    from controller_inbox.documents import open_pptx
+
+    deck = open_pptx(data)
     slides = []
     for number, slide in enumerate(deck.slides, start=1):
         if number > MAX_SLIDES:
@@ -1294,19 +1352,22 @@ def file_text(data: bytes, filename: str) -> str:
 
     suffix = Path(filename or "").suffix.lower()
     if suffix == ".rtf":
-        text = _rtf_text(data)
+        text = _rtf_text(data, accepted=True)
     elif suffix in (".html", ".htm"):
         text = html_to_text(decode_text(data))
     else:
         text = decode_text(data)
-    text = text.replace("\r\n", "\n").replace("\x00", "")
-    if len(text) > MAX_TEXT:
-        text = text[:MAX_TEXT].rsplit("\n", 1)[0] + "\n\n[The rest of the file isn't shown here. Download it to see all of it.]"
-    return text
+    return _cut_text(text.replace("\r\n", "\n").replace("\x00", ""))
+
+
+def _cut_text(text: str) -> str:
+    if len(text) <= MAX_TEXT:
+        return text
+    return text[:MAX_TEXT].rsplit("\n", 1)[0] + "\n\n[The rest of the file isn't shown here. Open the original to see all of it.]"
 
 
 _HIDDEN_STYLE = re.compile(r"display\s*:\s*none|visibility\s*:\s*hidden|mso-hide\s*:\s*all|font-size\s*:\s*0(?![.\d]*[1-9])", re.I)
-_SKIPPED_TAGS = {"script", "style", "head", "title", "template", "noscript", "svg", "object", "iframe"}
+_SKIPPED_TAGS = {"script", "style", "title", "template", "noscript", "svg", "object", "iframe"}
 _VOID_TAGS = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
 _BLOCK_TAGS = {"p", "div", "section", "article", "header", "footer", "blockquote", "pre", "address", "dd", "dt", "body"}
 
@@ -1346,6 +1407,7 @@ def html_blocks(html: str) -> list[dict]:
             if self.tables:
                 table = self.tables[-1]
                 if tag == "tr":
+                    self._table_words()
                     table["rows"].append([])
                 elif tag in ("td", "th"):
                     if not table["rows"]:
@@ -1356,6 +1418,8 @@ def html_blocks(html: str) -> list[dict]:
                     self.tables.append({"rows": [], "cell": None})
                 elif tag == "br" and table["cell"] is not None:
                     table["cell"]["words"].append(" ")
+                elif table["cell"] is None and (tag == "br" or tag in _BLOCK_TAGS):
+                    self._table_words()
                 return
             if tag == "table":
                 self.flush()
@@ -1381,9 +1445,12 @@ def html_blocks(html: str) -> list[dict]:
                 table = self.tables[-1]
                 if tag in ("td", "th") and table["cell"] is not None:
                     self._close_cell(table)
+                elif tag == "caption" or (table["cell"] is None and tag in _BLOCK_TAGS):
+                    self._table_words()
                 elif tag == "table":
                     if table["cell"] is not None:
                         self._close_cell(table)
+                    self._table_words()
                     self.tables.pop()
                     rows = [row for row in table["rows"] if any((c["v"] if isinstance(c, dict) else c) for c in row)]
                     if self.tables:
@@ -1398,6 +1465,18 @@ def html_blocks(html: str) -> list[dict]:
             if tag in ("h1", "h2", "h3", "h4", "h5", "h6", "li") or tag in _BLOCK_TAGS:
                 self.flush()
 
+        def _table_words(self) -> None:
+            """What a table says outside its cells (its caption) is a paragraph over it, as a browser shows it."""
+            text = re.sub(r"\s+", " ", "".join(self.words)).strip()
+            self.words = []
+            if not text:
+                return
+            outer = next((table["cell"] for table in reversed(self.tables[:-1]) if table["cell"] is not None), None)
+            if outer is not None:
+                outer["words"].append(f" {text} ")
+            elif len(blocks) < MAX_DOC_BLOCKS:
+                blocks.append({"t": "p", "text": text[:MAX_CELL * 2]})
+
         def _close_cell(self, table) -> None:
             cell = table["cell"]
             text = re.sub(r"\s+", " ", "".join(cell["words"])).strip()[:MAX_CELL]
@@ -1411,7 +1490,7 @@ def html_blocks(html: str) -> list[dict]:
                 cell = self.tables[-1]["cell"]
                 if cell is not None:
                     cell["words"].append(data)
-                return
+                    return
             self.words.append(data)
 
     reader = Reader()
@@ -1423,6 +1502,12 @@ def html_blocks(html: str) -> list[dict]:
     return blocks
 
 
+# A calendar line: its name, its parameters, and its value after the first colon that isn't in quotes, as a time zone
+# called "(UTC-05:00) Eastern Time (US & Canada)" has one.
+_ICS_LINE = re.compile(r"\s*([\w-]+)((?:;[^:;\"]*(?:\"[^\"]*\"[^:;\"]*)*)*):(.*)")
+_ICS_PARAM = re.compile(r";([\w-]+)=((?:\"[^\"]*\"|[^;\"])*)")
+
+
 def ics_blocks(text: str) -> list[dict]:
     """A calendar file as each event's summary, when it starts and ends, where, and who organizes it (the preview
     keeps the file as written under them). Nothing when it holds no event: then it is shown as written."""
@@ -1430,24 +1515,32 @@ def ics_blocks(text: str) -> list[dict]:
     lines = re.sub(r"\r?\n[ \t]", "", text.replace("\r\n", "\n")).split("\n")
     events: list[dict[str, tuple[dict, str]]] = []
     current: dict | None = None
+    inside = 0  # what is open inside the event: an alarm has a description of its own
+    called_off = False  # the whole file cancels its events
     for line in lines:
-        name, sep, value = line.partition(":")
-        if not sep:
+        read = _ICS_LINE.match(line)
+        if read is None:
             continue
-        key, *params = name.split(";")
-        key = key.strip().upper()
+        key, value = read.group(1).upper(), read.group(3)
+        params = _ICS_PARAM.findall(read.group(2))
         if key == "BEGIN" and value.strip().upper() == "VEVENT":
-            current = {}
+            current, inside = {}, 0
         elif key == "END" and value.strip().upper() == "VEVENT":
             if current is not None:
                 events.append(current)
             current = None
-        elif current is not None and key not in current:
-            current[key] = (dict(p.split("=", 1) for p in params if "=" in p), value.strip())
+        elif key in ("BEGIN", "END") and current is not None:
+            inside = max(0, inside + (1 if key == "BEGIN" else -1))
+        elif key == "METHOD" and current is None:
+            called_off = value.strip().upper() == "CANCEL"
+        elif current is not None and not inside and key not in current:
+            current[key] = ({name.upper(): said for name, said in params}, value.strip())
     blocks: list[dict] = []
     for event in events[:50]:
         title = _ics_text(event.get("SUMMARY", ({}, ""))[1]) or "Untitled event"
         blocks.append({"t": "h2", "text": title})
+        if called_off or event.get("STATUS", ({}, ""))[1].upper() == "CANCELLED":
+            blocks.append({"t": "p", "text": "Cancelled: this event isn't taking place.", "b": True})
         rows = []
         for key, label in (("DTSTART", "Starts"), ("DTEND", "Ends"), ("LOCATION", "Where"), ("ORGANIZER", "Organizer")):
             if key not in event:
