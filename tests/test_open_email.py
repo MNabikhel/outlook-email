@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 
 from controller_inbox import open_email
 from controller_inbox.cli import load_sample
+from controller_inbox.models import DocumentType
 from controller_inbox.web import create_app
 
 
@@ -31,7 +32,9 @@ def test_the_line_under_the_sender(store, client):
 
 def test_an_amount_of_one_of_several_invoices_isnt_put_beside_another(client, store):
     email = store.get_email("demo-inv-10482")
-    email.extracted.invoice_numbers, email.extracted.primary_amount = ["55120", "55163"], 1145.0
+    email.extracted.invoice_numbers = ["INV-10482", "55163"]
+    assert open_email.in_short(email, date(2026, 9, 22)).startswith("INV-10482 · $12,850.00"), "a bill's own amount"
+    email.category, email.extracted.invoice_numbers = DocumentType.REPLY_NEEDED, ["55120", "55163"]
     assert open_email.in_short(email, date(2026, 9, 22)).startswith("55120, 55163") and "$" not in open_email.in_short(email, date(2026, 9, 22))
     email.extracted.invoice_numbers = ["1", "2", "3", "4", "5"]
     assert "1, 2, 3, +2" in open_email.in_short(email, date(2026, 9, 22))
