@@ -1942,6 +1942,18 @@
 
   /* ---------- One click handler for the whole page ---------- */
 
+  /* The second click of a double-click: it would open the program or folder again, or save a second copy. */
+  const ONCE = "a[download], [data-action^='open-']";
+  window.addEventListener(
+    "click",
+    (event) => {
+      if (event.detail < 2 || !event.target.closest?.(ONCE)) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    },
+    true
+  );
+
   document.addEventListener("click", (event) => {
     if (event.defaultPrevented || event.button !== 0) return;
     const target = event.target;

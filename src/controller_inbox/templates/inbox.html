@@ -6,7 +6,7 @@
 {% if blurb %}<p class="lede">{{ blurb }}</p>{% endif %}
 <section class="toolbar">
   <form class="filters" method="get" action="/inbox">
-    <input type="search" name="q" value="{{ query }}" placeholder="Search mail and files"/>
+    <input type="search" name="q" value="{{ query }}" placeholder="Search mail and files" aria-label="Search mail and files"/>
     <select name="importance" aria-label="Importance">
       <option value="">All importance</option>
       {% for key in ['critical','high','medium','low'] %}
@@ -32,7 +32,7 @@
   <table class="mail">
     <thead>
       <tr>
-        {% if folder_name is defined %}<th></th>{% endif %}
+        {% if folder_name is defined %}<th aria-label="Done"></th>{% endif %}
         <th>Importance</th>
         <th>Received</th>
         <th>From</th>
