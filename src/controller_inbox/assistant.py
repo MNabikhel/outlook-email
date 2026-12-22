@@ -2248,6 +2248,24 @@ def _added_answer(note: str, question: str, files: EmailRecord, numbers: dict, t
     return "\n".join(lines)
 
 
+# "Which of those are from Summit?", "are any of them invoices?": some of the last answer's emails, not all of them.
+_SOME_OF = re.compile(r"\b(?:which|what|who|any|how\s+many|one|some)\s+(?:ones?\s+)?of\s+(?:them|these|those|the\s+(?:bills|invoices|e-?mails|messages))\b", re.I)
+
+
+def _some_of(question: str, emails: list[EmailRecord]) -> list[EmailRecord]:
+    """The ones of the last answer's emails that are from whom, of the kind or about what a question asks of them; all of
+    them when it doesn't ask for some, or when that can't be told."""
+    some = _SOME_OF.search(question)
+    if some is None or re.search(r"\b(?:not|except|without|no)\b|n['’]t\b", question, re.I):
+        return emails
+    rest = f"{question[: some.start()]} {question[some.end():]}"
+    kinds = {kind for pattern, categories in _INTENTS if pattern.search(rest) for kind in categories}
+    terms = _names_mail(rest)
+    those = [email for email in emails if not kinds or email.category in kinds]
+    theirs = [email for email in those if terms and all(_has_term(_spaced(f"{email.sender_name} {email.sender_email}"), term) for term in terms)]
+    return (theirs if theirs and _FROM_SOMEONE.search(rest) else [email for email in those if _is_about(email, terms)]) or emails
+
+
 def _follow_up_answer(note: str, question: str, emails: list[EmailRecord], numbers: dict, today: str, tz) -> str:
     """The answer to a follow-up with no model: who sent each of the last answer's emails, when it came, when it falls
     due and what it is about, then its own words on the question. The rest of a held one isn't shown."""
@@ -2258,7 +2276,10 @@ def _follow_up_answer(note: str, question: str, emails: list[EmailRecord], numbe
         if not emails:
             return f"{note} None of the last answer's emails is {_said(window, limit)}."
     of = f" that {'is' if len(emails) == 1 else 'are'} {_said(window, limit)}" if window is not None or limit is not None else ""
+    every, emails = len(emails), _some_of(question, emails)
     lines = [f"{note} The {'email' if len(emails) == 1 else 'emails'} of the last answer{of}:"]
+    if len(emails) < every:
+        lines = [f"{note} Of the {every} emails in the last answer{of}, {'this one fits' if len(emails) == 1 else f'these {len(emails)} fit'}:"]
     for email in emails:
         head = f"- **{email.subject}** · from {_who(email)} · came {_when(email, tz)}"
         if attachments_locked(email):

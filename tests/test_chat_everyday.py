@@ -479,3 +479,53 @@ def test_the_model_is_given_the_mail_that_came_in_and_nothing_a_held_email_says(
     assert "8 emails arrived last week:" in seen["past"] and "held as possible payment fraud" in seen["past"]
     sent = str(assistant.build_messages("what came in last week?", seen["emails"], notes=seen["past"], budget=60_000))
     assert "Updated bank details" in sent and "****0021" not in sent and "keep this confidential" not in sent
+
+
+@pytest.mark.parametrize("question", [
+    "did we get the November AR aging?", "email from Owen about the November AR aging", "who sent the November aging?", "did anyone send the October statement?",
+    "have we received the pay app for November from Summit?", "did we get the invoice dated December 13?", "did Harbor send the December 13 invoice?", "did Priya send the Monday report?",
+    "did we get the Q3 report?", "emails from April Jones",
+])
+def test_a_month_that_names_a_paper_or_a_person_is_not_when_mail_came(question):
+    assert asked.came(question, TODAY) is None
+
+
+@pytest.mark.parametrize("question, said", [
+    ("what invoices came in in November?", "in November"), ("invoices received in November from Harbor", "in November"), ("emails from March", "in March"),
+    ("Monday's emails", "on Monday December 21"), ("what came in Friday morning?", "on Friday December 18"), ("did we get the November aging yesterday?", "yesterday"),
+    ("emails dated December 14", "on Monday December 14"),
+])
+def test_the_days_mail_came_are_still_read(question, said):
+    assert asked.came(question, TODAY).said == said
+
+
+def test_the_november_aging_that_came_in_december_is_found(talk):
+    assert "No email" not in talk("did we get the November AR aging?") and "AGING" in talk.ids
+
+
+def test_which_of_those_are_from_someone_lists_only_theirs(talk):
+    talk("bills over $5,000")
+    assert "Of the 5 emails in the last answer, these 2 fit:" in talk("which of those are from Summit?") and set(talk.ids) == {"APP3", "APP4"}
+    talk("what came in on Sunday?")
+    talk("which of those are bills?")
+    assert talk.ids == ["APP4"]
+    talk("bills over $5,000")
+    talk("which of those are not from Summit?")
+    assert len(talk.ids) == 5
+
+
+def test_the_order_asked_for_last_is_the_one_read(talk):
+    assert asked.goes_on("which bills are overdue, the largest first?", "and the smallest?", listing=True) == "which bills are overdue, the smallest first?"
+    assert asked.goes_on("bills due by Monday, the largest first?", "and over $2,000?", listing=True) == "bills due by Monday, the largest first over $2,000?"
+
+
+@pytest.mark.parametrize("today, question, said", [
+    (TODAY, "what came in over the weekend?", "from Saturday December 19 to Sunday December 20"), (TODAY, "emails from last weekend", "from Saturday December 19 to Sunday December 20"),
+    (date(2026, 12, 20), "what came in this weekend?", "from Saturday December 19 to Sunday December 20"),
+    (date(2026, 12, 19), "what bills came in last weekend?", "from Saturday December 12 to Sunday December 13"),
+    (date(2023, 1, 2), "what came in over the weekend?", "from Saturday December 31 to Sunday January 1"),
+    (TODAY, "what bills came in December 1 to December 10?", "from Tuesday December 1 to Thursday December 10"),
+])
+def test_a_weekend_and_a_run_of_days(today, question, said):
+    came = asked.came(question, today)
+    assert came.said == said and (came.spans[0][1] - came.spans[0][0]).days in (1, 9)
