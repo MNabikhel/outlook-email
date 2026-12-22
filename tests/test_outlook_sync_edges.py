@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from datetime import timedelta
 
 import pytest
 
@@ -10,7 +11,7 @@ from controller_inbox import outlook_desktop, outlook_sync, web, web_api
 from controller_inbox.folder_mail import ingest_folder
 from controller_inbox.outlook_desktop import FolderInfo, OutlookSession
 from test_outlook_desktop import Collection, ComError, Folder, Namespace, Store as FakeStore
-from test_outlook_sync import STORE, FakeOutlook, emails, sync
+from test_outlook_sync import NOW, STORE, FakeOutlook, emails, sync
 
 
 @pytest.fixture(autouse=True)
@@ -204,3 +205,19 @@ def test_automatic_sync_runs_on_start_soon_after_the_computer_boots(store, setti
     with pytest.raises(_Stop):
         targets[0]()
     assert started, "no sync on start"
+
+
+def test_what_was_deleted_or_read_in_outlook_during_a_holiday_follows(store, settings, outlook):
+    """Back after three weeks, mail that was two weeks old when CloseDesk was closed is older than the 30 days a sync
+    looks back: deleted on the phone meanwhile, it stayed on the board for good."""
+    day = 24 * 60
+    outlook.add("e1", "Pay invoice 101", minutes=14 * day)
+    outlook.add("e2", "Pay invoice 102", minutes=14 * day)
+    outlook.add("e3", "Pay invoice 103", minutes=14 * day, folder="Inbox/Vendors")
+    sync(store, settings, outlook)
+    outlook.messages["e1"]["folder"] = "Deleted Items"
+    del outlook.messages["e2"]
+    outlook.messages["e3"]["unread"] = False
+    report = sync(store, settings, outlook, now=NOW + timedelta(days=21))
+    assert report["removed"] == 2 and set(emails(store)) == {"Pay invoice 103"}
+    assert emails(store)["Pay invoice 103"].is_read

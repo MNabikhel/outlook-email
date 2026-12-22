@@ -346,13 +346,14 @@ def sync(store: Store, settings: Settings, session, *, now: datetime | None = No
     seen: list[Seen] = []
     read: set[str] = set()
     read_to = _read_to(store)
+    # Closed for a while (a holiday, a night), a folder is read from as far back as the last sync looked: what came
+    # meanwhile, however long ago, and what was in it then and was deleted, moved or read since.
+    back_to = {path: min(since, at - timedelta(days=cfg["days"])) for path, at in read_to.items()}
     for path in paths:
         if not _connected(store):
             return report  # Disconnected while the folders were read: no more is read from Outlook
         try:
-            # Closed for longer than the look-back, what came meanwhile is copied too; a day more, for mail that reached
-            # Outlook late.
-            seen.extend(session.scan(path, min(since, read_to[path] - timedelta(days=1)) if path in read_to else since))
+            seen.extend(session.scan(path, back_to.get(path, since)))
             read.add(path)
         except OutlookError as exc:
             report["failed"].append({"folder": path, "error": str(exc)[:300]})
@@ -440,8 +441,8 @@ def sync(store: Store, settings: Settings, session, *, now: datetime | None = No
             # out of the synced folders before): left as it is. A folder that is gone from Outlook (deleted, so now
             # inside Deleted Items, or renamed) is looked into below.
             continue
-        if _before(row["received_at"], since):
-            continue  # older than the sync looks back: no longer followed
+        if _before(row["received_at"], back_to.get(row["folder"], since)):
+            continue  # older than the last sync looked back: no longer followed
         if not _connected(store):
             return report
         try:
