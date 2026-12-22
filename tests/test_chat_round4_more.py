@@ -139,3 +139,8 @@ def test_a_put_away_bill_says_so_in_every_bill_list(put_away, question):
     listed = [line for line in said.splitlines() if "HS-7731" in line]
     assert all("put away until Mon Dec 28" in line for line in listed), said
     assert not any("put away" in line for line in said.splitlines() if "Summit" in line), said
+
+
+def test_and_the_next_vendor_is_asked_the_same(talk):
+    talk("did cobalt send their invoice")
+    assert talk("and harbor?").startswith("Yes")

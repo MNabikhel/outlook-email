@@ -667,6 +667,8 @@ def owes_one(question: str) -> bool:
 
 def and_them(last: str, question: str, store: Store, settings: Settings, today: date) -> str:
     """"And Harbor?" after "how much do we owe Summit?": the same of Harbor, when it has a bill in Bills to pay. "" otherwise."""
+    if (sent := _SENT_ASKED.match(last)) and (other := _AND_WHO.match(question)) and not _A_TIME.search(other["who"]):
+        return last[: sent.start("who")] + other["who"] + last[sent.end("who") :]  # "and Harbor?": did theirs come?
     without = re.match(r"\W*(?:and\W+|but\W+)?(?:except|excluding|besides|other\s+than|apart\s+from|not\s+counting|not\s+including|leaving\s+out|without)\b(?!\s+(?:an?|the|due)\b)", question, _I)
     owes = owes_one(last) or asks_what_is_owed(last)
     if len(question) > 80 or not (owes or without and asked.names_due(last) and re.search(rf"\b{_BILLS}\b", last, _I)):
@@ -1004,6 +1006,9 @@ _SENT_ASKED = when_used(
     r"(?:\s+(?:(?P<which>this|last)\s+month(?:['’]?s)?|(?P<named>january|february|march|april|may|june|july|august|september|october|november|december)(?:['’]s)?))?"
     r"(?P<thing>\s+(?:invoices?|bills?))?"
     r"(?:\s+(?:yet|already|(?:in|for)\s+(?P<month>january|february|march|april|may|june|july|august|september|october|november|december)|(?P<when>this|last)\s+month|to\s+us|to\s+me))*\W*$", _I)
+
+
+_AND_WHO = when_used(r"^\W*(?:and|what\s+about|how\s+about)\s+(?P<who>[\w'’& .]{2,40}?)\W*$", _I)
 
 
 def did_they_send(store: Store, settings: Settings, question: str, today: date) -> tuple[str, list[str]] | None:
