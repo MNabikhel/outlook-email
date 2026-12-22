@@ -362,7 +362,8 @@ _OWED_SAYS = set("""owe owed owing pay paid payable payment money cash dollar am
     each every per least still currently open unpaid outstanding due breakdown break list show rank have
     first most anyone anybody anything everything else together altogether overall figure number sum add added everyone all current currently account subs""".split())
 # "Did we pay Lakeside?", "is TC-20418 paid?", not "what is there to be paid?" nor "what do we have to pay?".
-_PAID = re.compile(r"\bdid\b[^?.!\n]{0,60}\bpay\b|\b(?:ha(?:ve|s|d)|is|was|were|are|got|get|when)\b(?![^?.!\n]{0,60}\b(?:to\s+)?be\s+paid\b)[^?.!\n]{0,60}\bpaid\b", _I)
+_PAID = re.compile(r"\bdid\b[^?.!\n]{0,60}\bpay\b|\b(?:ha(?:ve|s|d)|is|was|were|are|got|get|when)\b(?![^?.!\n]{0,60}\b(?:to\s+)?be\s+paid\b)[^?.!\n]{0,60}\bpaid\b"
+                   r"|\b(?:did|has|have)\b[^?.!\n]{0,60}\b(?:payment|check|cheque|wire)\b[^?.!\n]{0,40}\b(?:go(?:ne)?\s+(?:out|through)|clear(?:ed)?)\b", _I)
 
 
 # What goes out: "pay run for Friday", "cash needed next 2 weeks".

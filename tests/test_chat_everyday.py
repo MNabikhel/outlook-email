@@ -806,3 +806,9 @@ def test_what_we_owe_and_whether_it_is_late_is_still_answered_with_what_we_owe(t
 def test_what_we_owe_as_of_today_is_not_only_what_is_due_today(talk, question):
     said = talk(question)
     assert "due today" not in said and ("12,640.00" in said or "2,310.00" in said or "27,980.50" in said), said
+
+
+@pytest.mark.parametrize("question", ["did the Harbor Steel payment go out?", "Has the check to Lakeside Tooling gone out?"])
+def test_asked_whether_a_payment_went_out_it_says_it_cant_see_that(talk, question):
+    said = talk(question)
+    assert "can't see from the mail what has been paid" in said, said
