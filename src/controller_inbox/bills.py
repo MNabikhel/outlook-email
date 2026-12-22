@@ -63,6 +63,8 @@ ONLY_ASKED = "They ask when it is paid, and this email doesn't bring the invoice
 DIFFERENT_AMOUNT = "Same invoice number as another bill, with a different amount"
 ONE_COUNTED = "Another copy, counted once"
 COPY_OF_DONE = "Another copy of one you marked done: not added up"
+# In every note that says a bill may be paid already: nothing is to hurry it.
+CHECK_PAID = "check it isn't paid already"
 # Of one that came after you marked the other done: it is added up, as it may ask for the money again.
 CAME_AFTER_DONE = "You marked an email with this invoice number done: check it isn't paid already"
 MARKS = ("done", "not_bill")
@@ -484,8 +486,8 @@ def _discount(invoice: invoices.Invoice, body: str, received: date, today: date)
 # What an email says of an invoice that is no longer to pay. "If already paid, disregard" says nothing of it.
 _SAID_PAID = when_used(
     r"\b(?:(?:has|have|had|was|were|been|is|we|i|already|it['’]s)\s+(?:\w+\s+)?paid|paid\s+in\s+full|voided|is\s+void|cancell?ed|disregard|"
-    r"received\s+(?:your\s+)?payment|payment\s+(?:has\s+been\s+|was\s+)?received|credit\s+(?:memo|note))\b", re.I)
-_NOT_PAID = when_used(r"(?i)(?:\bnot|n['’]t|\bnever)\s+(?:\w+\s+){0,2}?paid\b")
+    r"received\s+(?:(?:your|a|the)\s+)?(?:(?:partial|part)\s+)?payment|payment\s+(?:has\s+been\s+|was\s+)?received|credit\s+(?:memo|note))\b", re.I)
+_NOT_PAID = when_used(r"(?i)(?:\bnot|n['’]t|\bnever)\s+(?:\w+\s+){0,2}?(?:paid|received)\b")
 
 
 def _no_hurry(store: Store, bills: list[dict[str, Any]], held: list[EmailRecord]) -> None:
@@ -496,19 +498,22 @@ def _no_hurry(store: Store, bills: list[dict[str, Any]], held: list[EmailRecord]
         sender = bill["vendor_email"].lower()
         if bill["discount"] and (
             bill["hold"] or bill["locked"] or bill["warned"] or bill["caution"] or not bill["counted"] or bill["group"] == "old" or bill["mark"]
-            or bill["wrote"] or bill["credit"] or sender in addresses or (sender and fraud.domain_of(sender) in domains)
+            or bill["wrote"] or bill["credit"] or CHECK_PAID in bill["note"] or sender in addresses or (sender and fraud.domain_of(sender) in domains)
         ):
             bill["discount"] = None
-    wanted = {invoice_key(bill["invoice"]): bill for bill in bills if bill["discount"] and len(bill["invoice"]) >= 3}
+    wanted: dict[str, list[dict[str, Any]]] = defaultdict(list)  # every bill with the number: which is meant can't be told
+    for bill in bills:
+        if bill["discount"] and len(bill["invoice"]) >= 3:
+            wanted[invoice_key(bill["invoice"])].append(bill)
     if not wanted:
         return
     for email_id, text in store.emails_speaking_of(("paid", "void", "cancel", "disregard", "received", "credit")):
         for sentence in re.split(r"(?<=[.!?])\s+|\n", own_words(text)):
             if _SAID_PAID.search(_NOT_PAID.sub("", sentence)) and not re.search(r"(?i)\bif\b", sentence):
                 for word in re.findall(r"[\w/-]*\d[\w/-]*", sentence) or re.findall(r"[\w/-]*\d[\w/-]*", text):
-                    bill = wanted.get(invoice_key(word))
-                    if bill is not None and bill["id"] != email_id:
-                        bill["discount"] = None
+                    for bill in wanted.get(invoice_key(word), ()):
+                        if bill["id"] != email_id:
+                            bill["discount"] = None
 
 
 def _open_discounts(bills: list[dict[str, Any]]) -> dict[str, Any]:
@@ -755,14 +760,20 @@ def _mark_copies(store: Store, bills: list[dict[str, Any]], dealt: list[dict[str
 
 def _say_copies(bills: list[dict[str, Any]]) -> None:
     """What each copy's task says, and which email it is a copy of, from what was found above. A copy of a copy of one
-    marked done is a copy of that one too. Nothing of one from another sending place, whatever it is counted as."""
+    marked done is a copy of that one too, and a copy of one that a corrected invoice replaced is replaced with it: neither
+    is said to be counted. Nothing of one from another sending place, whatever it is counted as."""
     known = {(bill["id"], bill["key"]): bill for bill in bills}
     for bill in bills:
         first = known.get(bill["_copy_of"])
         if first and not _same_source(bill, first):
             continue
+        if first and first["note"] == COPY_OF_DONE:
+            bill["note"] = COPY_OF_DONE
         if done := bill["_done_copy"] or (first and first["_done_copy"]):
             other, words = done
+        elif first and first["replaced"]:
+            bill["replaced"], bill["note"] = first["replaced"], first["note"]
+            other, words = first["id"], "Another copy of a bill that a corrected invoice replaced: not added up"
         elif first:
             who = first["sender"] if first["vendor"].startswith("Vendor not read") else first["vendor"]
             other, words = first["id"], f"Another copy of the bill from {who}: counted once"
