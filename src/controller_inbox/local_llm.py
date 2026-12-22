@@ -37,6 +37,7 @@ import httpx
 from controller_inbox import pay_accounts
 from controller_inbox.config import Settings
 from controller_inbox.models import FOLDERS, DocumentType, ExtractedFields, Importance
+from controller_inbox.patterns import when_used
 
 if TYPE_CHECKING:
     from controller_inbox.store import Store
@@ -910,7 +911,7 @@ def _timeout(settings: Settings, budget: int) -> float:
 
 # What a server says when its model crashed, was unloaded or is loading (LM Studio answers 400 to that too): no word on
 # what the request asked for.
-_TROUBLE_RE = re.compile(r"crash|\bunload|\breload|\bno models? (?:is |are )?loaded|\bstill loading|\bexit code\b", re.I)
+_TROUBLE_RE = when_used(r"crash|\bunload|\breload|\bno models? (?:is |are )?loaded|\bstill loading|\bexit code\b", re.I)
 
 
 def request_refused(response: httpx.Response) -> bool:
@@ -1353,7 +1354,7 @@ def _first_choice(data) -> dict:
 
 
 _THINK_OPEN, _THINK_CLOSE = "<think>", "</think>"
-_THINK_RE = re.compile(r"<think>.*?(?:</think>|\Z)", re.S)
+_THINK_RE = when_used(r"<think>.*?(?:</think>|\Z)", re.S)
 
 
 def strip_thinking(text: str) -> str:
@@ -1889,7 +1890,7 @@ class ToolsUnsupported(RuntimeError):
     """This server or model refused the ``tools`` parameter."""
 
 
-_OVERFLOW_RE = re.compile(
+_OVERFLOW_RE = when_used(
     r"context (?:length|window|size|overflow)|n_ctx|too many tokens|prompt is too long|"
     r"exceeds? (?:the )?(?:model'?s? )?(?:maximum |max )?(?:context|token)",
     re.I,
@@ -2725,8 +2726,8 @@ def chat_with_tools(
     raise _empty_reply(settings, model, sent, Reply(reply.content, reply.reasoning, reply.finish))
 
 
-_TEXT_CALL_RE = re.compile(r"<tool_call>\s*(\{.*?\})\s*(?:</tool_call>|\Z)", re.S)
-_CALL_TAG_RE = re.compile(r"<(/?)tool_call>", re.I)
+_TEXT_CALL_RE = when_used(r"<tool_call>\s*(\{.*?\})\s*(?:</tool_call>|\Z)", re.S)
+_CALL_TAG_RE = when_used(r"<(/?)tool_call>", re.I)
 
 
 def _arguments(text: str) -> dict:
@@ -2923,7 +2924,7 @@ def _short_error(exc: Exception) -> str:
 # large model: llama.cpp's "llama_decode returned -3" (the answer couldn't be worked out in the memory there was),
 # Vulkan's "ErrorOutOfDeviceMemory", MLX's "greater than the maximum allowed buffer size", C++'s "bad_alloc", and
 # LM Studio's "has crashed" or an exit code near 2^64 (a Windows crash code, most often memory running out).
-_MEMORY_RE = re.compile(
+_MEMORY_RE = when_used(
     r"compute\W*error|out\W*of\W*(?:device\W*|gpu\W*|host\W*)?memory|insufficient (?:system |gpu )?memory|"
     r"not enough (?:system |gpu )?memory|failed to allocate|unable to allocate|cannot allocate|alloc(?:ation)? failed|"
     r"memory (?:is )?exhausted|kiogpucommandbuffercallbackerror|insufficient system resources|"

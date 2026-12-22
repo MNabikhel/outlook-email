@@ -25,6 +25,7 @@ from pathlib import Path
 
 from controller_inbox import company
 from controller_inbox.models import EmailRecord
+from controller_inbox.patterns import when_used
 from controller_inbox.senders import Vendor, same_vendor, vendor_of
 
 WORKBOOK = "AP cost codes.xlsx"
@@ -46,7 +47,7 @@ _BEFORE = r"(?<![\w.,$€£])"
 _AFTER = r"(?![\w]|[.,]\w)"
 # Any code-shaped number when the workbook gives no shapes to go by: a business unit, an
 # object of four to six digits, and an optional subsidiary.
-_GENERIC_SHAPE = re.compile(_BEFORE + r"\d{2,12}\.\d{4,6}(?:\.[0-9A-Z]{1,8})?" + _AFTER)
+_GENERIC_SHAPE = when_used(_BEFORE + r"\d{2,12}\.\d{4,6}(?:\.[0-9A-Z]{1,8})?" + _AFTER)
 _STOP = frozenset(
     "the and for with from per inc ltd llc corp company co all any other misc general various".split()
 )
@@ -132,7 +133,7 @@ def _unit(code: str) -> str:
 
 
 # "Job 24-118", "Project no. 24118", "PROJECT: 24-118 Riverside".
-_JOB = re.compile(r"\b(?:job\s?site|job|project)\s{0,8}(?:(?:no|number|num|id)\b\.?\s{0,8})?(?:[:#|-]\s{0,8})?(\d{2,8}(?:-\d{2,6}){0,2})(?![\w.,/-]?\d)", re.IGNORECASE)
+_JOB = when_used(r"\b(?:job\s?site|job|project)\s{0,8}(?:(?:no|number|num|id)\b\.?\s{0,8})?(?:[:#|-]\s{0,8})?(\d{2,8}(?:-\d{2,6}){0,2})(?![\w.,/-]?\d)", re.IGNORECASE)
 
 
 def jobs_on(email: EmailRecord) -> set[str]:
@@ -450,24 +451,24 @@ _CHARGE_WORD = (
     r"(?:(?:sales|use|value[- ]added|excise|state|local|county|city|import|general consumption)\s+)?tax(?:es)?|v\.?a\.?t\.?|[ghpq]st|gct"
     r"|freight|shipping|handling|s\s?&\s?h|postage|delivery|courier|fuel surcharge"
 )
-_CHARGE = re.compile(
+_CHARGE = when_used(
     rf"\W*(?:(?:estimated|plus|add|less|total)\s+)?(?:{_CHARGE_WORD})(?:\s*(?:&|and|/|\+)\s*(?:{_CHARGE_WORD}))*"
     r"(?:\s+(?:charges?|fees?|costs?|amount|rate|total|surcharge|prepaid|collect|included|exempt))*"
     r"(?:[^A-Za-z]|\b(?:on|of|at|USD|CAD|EUR|GBP|JMD|AUD|NZD)\b){0,120}",
     re.I,
 )
 # "Freight terms: Prepaid", "Ship via: UPS Freight", "Tax ID: 12-3456789": nothing on the bill at all.
-_TERMS = re.compile(
+_TERMS = when_used(
     r"\W*(?:(?:freight|shipping|delivery|tax|vat|gst)\s+(?:terms?|method|via|id|no|number|reg\w*|date|instructions?)|(?:ship(?:ped)?|deliver(?:ed)?)\s+(?:via|by|method|date))\b",
     re.I,
 )
 # A cell as the reader writes it: "A5 (Item): Freight", "Item: Freight".
-_CELL_REF = re.compile(r"\s*[A-Z]{1,3}\d{1,7}(?:\s?\([^)]{0,80}\))?:\s*")
-_CELL_NAME = re.compile(r"\s*[A-Za-z][^:|]{0,40}:\s*(?=\S)")
+_CELL_REF = when_used(r"\s*[A-Z]{1,3}\d{1,7}(?:\s?\([^)]{0,80}\))?:\s*")
+_CELL_NAME = when_used(r"\s*[A-Za-z][^:|]{0,40}:\s*(?=\S)")
 # A row's cells, and the parts of a sentence ("..., freight $9.00, sales tax $17.33."); not the comma of 1,250.00.
-_PARTS = re.compile(r"\||;|[,.]\s")
-_FIGURE = re.compile(r"(?<![\d.,])\d[\d,]*(?:\.\d+)?(?![\d%])")
-_CENTS = re.compile(r"(?<![\d.,])\d[\d,]*\.\d{2}(?!\d)")
+_PARTS = when_used(r"\||;|[,.]\s")
+_FIGURE = when_used(r"(?<![\d.,])\d[\d,]*(?:\.\d+)?(?![\d%])")
+_CENTS = when_used(r"(?<![\d.,])\d[\d,]*\.\d{2}(?!\d)")
 
 
 def _figures(pattern: re.Pattern, text: str) -> list[float]:

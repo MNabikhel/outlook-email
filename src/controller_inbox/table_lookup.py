@@ -26,6 +26,7 @@ from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 from controller_inbox import memo, tables, totals
 from controller_inbox.documents import HIDDEN_ROW, MARKER_RE
+from controller_inbox.patterns import when_used
 
 MAX_ROWS = 6
 MAX_LISTED = 25
@@ -86,52 +87,52 @@ _DAYS = (31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
 
 # What the question wants, tried in this order ("how many ... in total" is a count).
 _OPS = [
-    ("count", re.compile(r"\bhow many\b|\bnumber of\b|\bcount\b", re.I)),
-    ("average", re.compile(r"\baverage\b|\bmean\b", re.I)),
-    ("difference", re.compile(r"\bdifference\b|\bhow much (?:more|less|higher|lower|bigger|smaller)\b|\bvs\.?\b|\bversus\b|\bcompared? (?:to|with)\b", re.I)),
-    ("max", re.compile(r"\b(?:largest|biggest|highest|most|greatest|maximum|max)\b", re.I)),
-    ("min", re.compile(r"\b(?:smallest|lowest|least|fewest|minimum|min)\b", re.I)),
-    ("first", re.compile(r"\b(?:first|earliest)\b", re.I)),
-    ("last", re.compile(r"\b(?:last|latest|final)\b", re.I)),
+    ("count", when_used(r"\bhow many\b|\bnumber of\b|\bcount\b", re.I)),
+    ("average", when_used(r"\baverage\b|\bmean\b", re.I)),
+    ("difference", when_used(r"\bdifference\b|\bhow much (?:more|less|higher|lower|bigger|smaller)\b|\bvs\.?\b|\bversus\b|\bcompared? (?:to|with)\b", re.I)),
+    ("max", when_used(r"\b(?:largest|biggest|highest|most|greatest|maximum|max)\b", re.I)),
+    ("min", when_used(r"\b(?:smallest|lowest|least|fewest|minimum|min)\b", re.I)),
+    ("first", when_used(r"\b(?:first|earliest)\b", re.I)),
+    ("last", when_used(r"\b(?:last|latest|final)\b", re.I)),
     # "How did it change from FY2024 to FY2025": the later figure less the earlier one.
-    ("change", re.compile(r"\b(?:chang\w*|increas\w*|decreas\w*|grow\w*|grew|growth|declin\w*|drop(?:s|ped)?|went (?:up|down))\b", re.I)),
-    ("sum", re.compile(r"\b(?:total|sum|add(?:ed)? up|combined|altogether|in all)\b", re.I)),
-    ("list", re.compile(r"\b(?:which|who|whose|list|what are|show)\b", re.I)),
+    ("change", when_used(r"\b(?:chang\w*|increas\w*|decreas\w*|grow\w*|grew|growth|declin\w*|drop(?:s|ped)?|went (?:up|down))\b", re.I)),
+    ("sum", when_used(r"\b(?:total|sum|add(?:ed)? up|combined|altogether|in all)\b", re.I)),
+    ("list", when_used(r"\b(?:which|who|whose|list|what are|show)\b", re.I)),
 ]
-_HOW_MUCH = re.compile(r"\bhow much\b|\bwhat (?:do|did|does) (?:we|i|they|you|he|she) (?:still )?owe\b", re.I)
-_TOTAL_ASKED = re.compile(r"\b(?:sub-?)?totals?\b", re.I)
+_HOW_MUCH = when_used(r"\bhow much\b|\bwhat (?:do|did|does) (?:we|i|they|you|he|she) (?:still )?owe\b", re.I)
+_TOTAL_ASKED = when_used(r"\b(?:sub-?)?totals?\b", re.I)
 # "Which vendor", "what customer": the word names the column whose names are ranked.
-_WHICH = re.compile(r"\b(?:which|what|whose)\s+([a-z]+)", re.I)
-_WHO = re.compile(r"\bwho(?:m)?\b", re.I)
+_WHICH = when_used(r"\b(?:which|what|whose)\s+([a-z]+)", re.I)
+_WHO = when_used(r"\bwho(?:m)?\b", re.I)
 # A company or a person, however the column that names them is headed.
 _PARTY = frozenset("vendor supplier customer client payee payer company party tenant contractor employee person name merchant carrier".split())
 _RECORD = (
     r"(?:invoice|bill|payment|check|cheque|charge|purchase|transaction|order|deposit|withdrawal|line|item|entrie|entry|expense|sale|receipt|"
     r"credit|refund|po)"
 )
-_RECORD_WORD = re.compile(_RECORD)
+_RECORD_WORD = when_used(_RECORD)
 # "The largest invoice", "the biggest single payment": one row's figure, not what a name's rows add up to.
-_ONE_RECORD = re.compile(
+_ONE_RECORD = when_used(
     r"\b(?:largest|biggest|highest|greatest|maximum|max|smallest|lowest|minimum|min)\s+(?:single\s+|individual\s+|one\s+|open\s+|unpaid\s+)*"
     + _RECORD + r"s?\b|\bsingle\b", re.I)
 # "The most invoices", "the fewest payments": how many rows a name has.
-_MOST_ROWS = re.compile(r"\b(?:most|fewest|least)\s+(?:open\s+|unpaid\s+|overdue\s+|past[- ]due\s+|late\s+)*(" + _RECORD + r")s\b", re.I)
+_MOST_ROWS = when_used(r"\b(?:most|fewest|least)\s+(?:open\s+|unpaid\s+|overdue\s+|past[- ]due\s+|late\s+)*(" + _RECORD + r")s\b", re.I)
 # A change is between two periods ("from FY2024 to FY2025", "Q4 over Q3"): without them "change" or "increase"
 # is a column's or a row's name ("Increase %", "Net change in cash"), or a total of one ("the total change").
-_PERIOD = re.compile(r"\b(?:fy\s?)?(?:19|20)\d{2}\b|\bfy\s?\d{2}\b|\b[qh][1-4]\b", re.I)
-_FROM_TO = re.compile(r"\bfrom\b.+\bto\b", re.I)
+_PERIOD = when_used(r"\b(?:fy\s?)?(?:19|20)\d{2}\b|\bfy\s?\d{2}\b|\b[qh][1-4]\b", re.I)
+_FROM_TO = when_used(r"\bfrom\b.+\bto\b", re.I)
 # Two periods named in words: "between prior year and current year", "year over year", "YoY", "this month vs last".
-_COMPARED = re.compile(
+_COMPARED = when_used(
     r"\bbetween\b.+\band\b|\b(?:year|month|quarter|week|period)\s+(?:over|on|to)\s+(?:year|month|quarter|week|period)\b|"
     r"\b(?:yoy|mom|qoq)\b|\b(?:prior|previous|last)\b.*\b(?:current|this)\b|\b(?:current|this)\b.*\b(?:prior|previous|last)\b",
     re.I,
 )
 # A heading for the earlier or the later of two periods ("Prior Year", "Current Month", "Opening Balance").
-_EARLIER = re.compile(r"\b(?:prior|previous|last|old|opening|beginning)\b", re.I)
-_LATER = re.compile(r"\b(?:current|this|new|closing|ending)\b", re.I)
-_LATER_FIRST = re.compile(r"\b(?:over|than|vs\.?|versus|compared)\b", re.I)
-_EVERY = re.compile(r"\b(?:each|every|all|break(?:s|ing)? (?:it |them )?down|breakdown|itemi[sz]e)\b", re.I)
-_NUM_COND = re.compile(
+_EARLIER = when_used(r"\b(?:prior|previous|last|old|opening|beginning)\b", re.I)
+_LATER = when_used(r"\b(?:current|this|new|closing|ending)\b", re.I)
+_LATER_FIRST = when_used(r"\b(?:over|than|vs\.?|versus|compared)\b", re.I)
+_EVERY = when_used(r"\b(?:each|every|all|break(?:s|ing)? (?:it |them )?down|breakdown|itemi[sz]e)\b", re.I)
+_NUM_COND = when_used(
     r"(?:\b(more than|greater than|higher than|larger than|bigger than|over|above|exceed(?:s|ing)?|at least|no less than|"
     r"less than|lower than|smaller than|fewer than|under|below|at most|no more than|up to|equal to|exactly)|(>=|<=|>|<))"
     r"\s*(?:\$\s*)?(-?\d[\d,]*(?:\.\d+)?)(?:\s*(%)|\s*(k|m|mm|thousand|million)\b)?(?![\w/.-]*\d)",
@@ -157,48 +158,48 @@ _DATE_TEXT = (
     rf"\d{{1,2}}(?:st|nd|rd|th)?\s+(?:{_MONTH_NAMES})(?:,?\s+\d{{4}})?|"
     rf"(?:{_MONTH_NAMES})\.?(?:\s+\d{{4}})?|(?:19|20)\d{{2}})"
 )
-_DATE_COND = re.compile(
+_DATE_COND = when_used(
     rf"\b(?:(between)\s+({_DATE_TEXT})\s+(?:and|to)\s+({_DATE_TEXT})"
     rf"|(on or after|on or before|after|since|from|starting|before|until|till|through|by|prior to|in|during|within)"
     rf"\s+(?:the\s+(?:month|year)\s+of\s+)?({_DATE_TEXT}))\b(?![-/]\d)",
     re.I,
 )
-_BUDGET = re.compile(r"\b(over|under|below|above|missed|beat|exceeded|within)\s+(?:\w+\s+){0,2}?budget\b", re.I)
+_BUDGET = when_used(r"\b(over|under|below|above|missed|beat|exceeded|within)\s+(?:\w+\s+){0,2}?budget\b", re.I)
 # "Over their credit limit", "under its minimum balance": a row's amount against another of its columns.
-_LIMIT = re.compile(r"\b(over|above|under|below|exceed(?:s|ed|ing)?)\s+(?:their|its|his|her|the)\s+([a-z][a-z ]{2,30}?)(?=[?.,;]|\s+(?:so far|now|this|in|on|for|at)\b|$)", re.I)
-_GROUP = re.compile(r"\b(?:by|per|for each|for every|each)\s+([a-z][a-z#&-]*)", re.I)
-_RANGE = re.compile(r"^\s*(?:through|thru|to|until|-|–)\s*$", re.I)
-_DATE = re.compile(r"(?<![\d/])(\d{1,2})/(\d{1,2})(?:/(\d{2,4}))?(?![\d/])")
-_ISO = re.compile(r"\b(\d{4})-(\d{1,2})-(\d{1,2})(?:\b|(?=T\d))")
+_LIMIT = when_used(r"\b(over|above|under|below|exceed(?:s|ed|ing)?)\s+(?:their|its|his|her|the)\s+([a-z][a-z ]{2,30}?)(?=[?.,;]|\s+(?:so far|now|this|in|on|for|at)\b|$)", re.I)
+_GROUP = when_used(r"\b(?:by|per|for each|for every|each)\s+([a-z][a-z#&-]*)", re.I)
+_RANGE = when_used(r"^\s*(?:through|thru|to|until|-|–)\s*$", re.I)
+_DATE = when_used(r"(?<![\d/])(\d{1,2})/(\d{1,2})(?:/(\d{2,4}))?(?![\d/])")
+_ISO = when_used(r"\b(\d{4})-(\d{1,2})-(\d{1,2})(?:\b|(?=T\d))")
 # A date written day first with dots (01.10.2026), as in Germany and much of Europe.
-_DOTTED = re.compile(r"(?<![\d.])(\d{1,2})\.(\d{1,2})\.(\d{4}|\d{2})(?![\d.])")
+_DOTTED = when_used(r"(?<![\d.])(\d{1,2})\.(\d{1,2})\.(\d{4}|\d{2})(?![\d.])")
 # A time after a date ("10/31/2026 04:05 PM", "2026-10-01T00:00:00.000").
-_TIME = re.compile(r"(?:T|\s+)\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:\s*[ap]\.?m\.?)?(?:\s*(?:Z|[+-]\d{2}:?\d{2}))?", re.I)
-_MONTH_DAY = re.compile(
+_TIME = when_used(r"(?:T|\s+)\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:\s*[ap]\.?m\.?)?(?:\s*(?:Z|[+-]\d{2}:?\d{2}))?", re.I)
+_MONTH_DAY = when_used(
     rf"\b({_MONTH_NAMES})\.?\s+(\d{{1,2}})(?:st|nd|rd|th)?(?:\s*(?:-|–|to|and|&)\s*(\d{{1,2}})(?:st|nd|rd|th)?)?(?:,?\s+(\d{{4}}))?\b",
     re.I,
 )
-_DAY_MONTH = re.compile(rf"\b(\d{{1,2}})(?:st|nd|rd|th)?\s+({_MONTH_NAMES})\b(?:,?\s+(\d{{4}}))?", re.I)
-_WEEKDAY = re.compile(r"^(?:mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)[a-z]*\.?,?$", re.I)
-_TOKEN = re.compile(r"[a-z0-9][a-z0-9&]*|#|%")
-_CELL_REF = re.compile(r"^([A-Z]{1,3}\d{1,7})(?: \((.+)\))?$")
+_DAY_MONTH = when_used(rf"\b(\d{{1,2}})(?:st|nd|rd|th)?\s+({_MONTH_NAMES})\b(?:,?\s+(\d{{4}}))?", re.I)
+_WEEKDAY = when_used(r"^(?:mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)[a-z]*\.?,?$", re.I)
+_TOKEN = when_used(r"[a-z0-9][a-z0-9&]*|#|%")
+_CELL_REF = when_used(r"^([A-Z]{1,3}\d{1,7})(?: \((.+)\))?$")
 _DASHES = frozenset({"-", "–", "—", "$ -", "$-"})
 # Commas group the thousands ("1,250.00"); in European style dots or spaces do and a comma marks the decimals
 # ("1.234,56", "1 234,56", "1234,56", "447,15").
-_EUROPEAN = re.compile(r"\d{1,3}(?:\.\d{3})+,\d+|\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?:,\d+)?|\d+,\d{1,2}(?![\d,])")
+_EUROPEAN = when_used(r"\d{1,3}(?:\.\d{3})+,\d+|\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?:,\d+)?|\d+,\d{1,2}(?![\d,])")
 # A currency's code before or after the figure ("EUR 1.234,56", "1,234.56 USD"), or its sign after it ("1.250,00 €").
 _CURRENCY_CODE = tables.CURRENCY_CODES
-_CURRENCY_AFTER = re.compile(r"[$€£¥]|" + _CURRENCY_CODE, re.I)
-_LEADING_FIGURE = re.compile(
+_CURRENCY_AFTER = when_used(r"[$€£¥]|" + _CURRENCY_CODE, re.I)
+_LEADING_FIGURE = when_used(
     r"\s*(?:\+\s*)?([(\-−–])?\s*(?:" + _CURRENCY_CODE + r"\s*)?([$€£¥])?\s*([(\-−–])?\s*"
     r"(\d{1,3}(?:\.\d{3})+,\d+|\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?:,\d+)?(?![\d.])"
     r"|\d+,\d{1,2}(?![\d,])|\d+(?:\.\d+)?|\.\d+)"
 )
 # The line a sheet too long to read whole ends with ("[501 more rows not shown; ask for a range ...]").
-_LEFT_OUT = re.compile(r"^\[(\d+) more rows not shown\b")
+_LEFT_OUT = when_used(r"^\[(\d+) more rows not shown\b")
 # The line where the reading of a file that is very long stopped (``documents.cap``, and a PDF's pages).
-_STOPPED = re.compile(r"^\[CloseDesk (?:stopped reading here\b|read the first \d+ of \d+ pages\b)")
-_CREDIT_DEBIT = re.compile(r"(CR|DR)\.?", re.I)
+_STOPPED = when_used(r"^\[CloseDesk (?:stopped reading here\b|read the first \d+ of \d+ pages\b)")
+_CREDIT_DEBIT = when_used(r"(CR|DR)\.?", re.I)
 
 When = tuple  # (year or None, month, day)
 
@@ -373,7 +374,7 @@ def answer(text: str, question: str) -> Answer | None:
 
 
 # A sheet named for what the others add up to.
-_ALL_SHEETS = re.compile(r"\b(?:all|totals?|summary|consolidated|consolidation|combined|ytd|year\s*to\s*date|overview|rollup)\b", re.I)
+_ALL_SHEETS = when_used(r"\b(?:all|totals?|summary|consolidated|consolidation|combined|ytd|year\s*to\s*date|overview|rollup)\b", re.I)
 
 
 def sheet_name(table: Table) -> str:
@@ -876,7 +877,7 @@ class _Running:
 # as well, as it is never a record to add up. A cell that is only the word for a total ("Total", or an invoice's
 # "Amount Due" under its lines) makes its row a total whatever its figures (``totals.is_total_word``).
 # "Total Revenue": a total of what follows, when that is the column's name or another row's value in it.
-_TOTAL_OF = re.compile(r"^(?:grand\s+|sub-?)?totals?\s+(.+)$", re.I)
+_TOTAL_OF = when_used(r"^(?:grand\s+|sub-?)?totals?\s+(.+)$", re.I)
 
 
 def _figures_of(row: Row, figures: list[str]) -> dict[str, Decimal]:
@@ -1547,7 +1548,7 @@ def _adds_to(rows: list[Row], label: str, total: Row) -> bool:
 
 
 # A line of a statement that is worked out from the lines above it, though it isn't called a total.
-_RESULT = re.compile(
+_RESULT = when_used(
     r"(?:gross|net|operating|pre-?\s?tax)\s+(?:operating\s+|ordinary\s+|other\s+)?(?:profit|income|loss|margin|earnings|sales|revenue|assets|worth|cash|change|"
     r"increase|decrease)\b.*|ebitd?a?\b.*|(?:income|profit|loss|earnings)\s+(?:\(loss\)\s+)?(?:before|from\s+(?:continuing\s+)?operations|after)\b.*",
     re.I,
@@ -1843,7 +1844,7 @@ def _default_column(table: Table) -> str:
 
 
 # The columns of a bank statement or a ledger that hold its amounts, money in and money out apart.
-_IN_OR_OUT = re.compile(
+_IN_OR_OUT = when_used(
     r"\b(?:debits?|credits?|withdrawals?|deposits?|charges?|payments?|paid\s+(?:in|out)|money\s+(?:in|out)|received|receipts?|disbursements?)\b", re.I)
 
 
@@ -2000,11 +2001,11 @@ def _worked(
 
 
 # The sign or code an amount is written with, and the sign that stands for a code.
-_SIGN = re.compile(r"[$€£¥]|\b" + tables.CURRENCY_CODES + r"\b")
+_SIGN = when_used(r"[$€£¥]|\b" + tables.CURRENCY_CODES + r"\b")
 _SIGNS = {"USD": "$", "EUR": "€", "GBP": "£", "JPY": "¥"}
-_CURRENCY_HEADING = re.compile(r"(?:\w+\s+)?(?:currency|curr|cur|ccy)\.?(?:\s+code)?", re.I)
+_CURRENCY_HEADING = when_used(r"(?:\w+\s+)?(?:currency|curr|cur|ccy)\.?(?:\s+code)?", re.I)
 # A column that says it is in one currency, whatever the row's own is: "Amount (USD)", "Base amount", "Home equivalent".
-_ONE_CURRENCY = re.compile(r"[$€£¥]|\b(?:" + tables.CURRENCY_CODES + r"|base|home|reporting|functional|converted|equiv(?:alent)?|rate)\b", re.I)
+_ONE_CURRENCY = when_used(r"[$€£¥]|\b(?:" + tables.CURRENCY_CODES + r"|base|home|reporting|functional|converted|equiv(?:alent)?|rate)\b", re.I)
 
 
 def _signs_in(cells: list[str]) -> set[str]:
@@ -2138,7 +2139,7 @@ def _per_name(table: Table, label: str, figures: list[str], rows: list[Row], op:
 
 
 # A column whose cells say nothing added up: a rate, a price, a number of days late.
-_NOT_ADDED = re.compile(r"%|\b(?:rate|price|percent|pct|days?|age|terms?|margin|average|avg)\b", re.I)
+_NOT_ADDED = when_used(r"%|\b(?:rate|price|percent|pct|days?|age|terms?|margin|average|avg)\b", re.I)
 
 
 def _by_name(
@@ -2540,23 +2541,23 @@ def _stem(word: str) -> str:
     return re.sub(r"(?:ings?|ed|es|s)$", "", word)
 
 
-_ID_LABEL = re.compile(r"#|\b(?:id|no\.?|number|code|acct|account)\s*$", re.I)
+_ID_LABEL = when_used(r"#|\b(?:id|no\.?|number|code|acct|account)\s*$", re.I)
 
 # Headings of a column that names its rows by a number (a department, an account, a store), rather than counting.
-_CODE_HEADING = re.compile(
+_CODE_HEADING = when_used(
     r"\b(dept|department|div|division|code|id|no|nbr|num|number|entity|co|company|acct|account|gl|cost cent(er|re)|"
     r"cc|store|branch|location|loc|site|region|units?|bu|class|fund|project|job|vendor|customer|emp|employee|check|"
     r"cheque|po|ref|invoice)\b\.?|#",
     re.I,
 )
 # Headings that say outright they hold codes, whatever else they say ("Cost center", "Budget code", "Sales region").
-_CODE_PHRASE = re.compile(
+_CODE_PHRASE = when_used(
     r"\b(cost cent(er|re)s?|codes?|id|ids|region|regions|business units?|dept|department|division|entity|gl|"
     r"(acct|account)\s*(no|nbr|num|number|#))\b|#",
     re.I,
 )
 # Headings of a quantity, however they start ("Employee count", "Customer balance", "No. of invoices"): figures.
-_QUANTITY_HEADING = re.compile(
+_QUANTITY_HEADING = when_used(
     r"\b(count|counts|balance|total|amount|amt|cost|costs|sales|qty|quantity|units|hours|hrs|days|price|rate|revenue|"
     r"spend|budget|actual|value|paid|due|owed|headcount|fte|items|invoices|orders|salary|salaries|wages?|pay|gross|"
     r"fees?|rent|bonus|bonuses|expenses?|charges?|deposits?|income|payments?|cash|profit|margin|tax)\b"
@@ -2564,7 +2565,7 @@ _QUANTITY_HEADING = re.compile(
     re.I,
 )
 # Headings of an identifier, unique on each row: an invoice, vendor or check number, a GL account.
-_ID_HEADING = re.compile(r"\b(no|nbr|num|number|id|code|acct|account|ref)\b\.?|#", re.I)
+_ID_HEADING = when_used(r"\b(no|nbr|num|number|id|code|acct|account|ref)\b\.?|#", re.I)
 
 
 def codes(label: str, cells: list[str]) -> bool:

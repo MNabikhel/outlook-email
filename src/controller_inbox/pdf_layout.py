@@ -38,8 +38,9 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 
 from controller_inbox import tables, totals
+from controller_inbox.patterns import when_used
 
-_CID = re.compile(r"\(cid:\d+\)")
+_CID = when_used(r"\(cid:\d+\)")
 
 
 @dataclass
@@ -572,7 +573,7 @@ def _word(glyphs: list[Glyph]) -> Word:
 # A spreadsheet's accounting format draws the currency sign at the cell's left edge and the figure at
 # its right, with a dash for zero: "$       1,845.20" and "$      -".
 _CURRENCY = {"$", "US$", "C$", "A$", "€", "£", "¥"}
-_FIGURE = re.compile(r"^\(?-?[\d.,]*\d[\d.,]*-?\)?%?$|^[-–—]$")
+_FIGURE = when_used(r"^\(?-?[\d.,]*\d[\d.,]*-?\)?%?$|^[-–—]$")
 # A zero in the accounting format, alone or with its currency sign (see ``_with_currency``).
 _ZERO_DASHES = {"-", "–", "—", *(f"{sign}0" for sign in _CURRENCY)}
 
@@ -598,7 +599,7 @@ def _with_currency(words: list[Word]) -> list[Word]:
 # Column edges ----------------------------------------------------------------------------------
 
 
-_PROSE_WORD = re.compile(r"^[a-z][a-z'’-]*[,.;:!?]?$")
+_PROSE_WORD = when_used(r"^[a-z][a-z'’-]*[,.;:!?]?$")
 
 
 def _row_like(line: Line) -> bool:
@@ -1402,7 +1403,7 @@ def _columns(block: list[Line]) -> list[tuple[float, float]]:
 
 # "Amount Due" or "Total" under the figures: a label written across the narrow columns beside the amount it names.
 # A bare "Amount" or "Balance" is one here too, which a row's label isn't (``totals.is_total_label``).
-_SUMMARY = re.compile(r"^(?:(?:grand\s+|sub-?)?total|amount|balance)(?:\s+(?:due|owing|payable))?:?$", re.I)
+_SUMMARY = when_used(r"^(?:(?:grand\s+|sub-?)?total|amount|balance)(?:\s+(?:due|owing|payable))?:?$", re.I)
 
 
 def _summary_label(segment: list[Word]) -> bool:
@@ -1475,9 +1476,9 @@ def _place(segment: list[Word], columns: list[tuple[float, float]]) -> int:
     return min(range(len(columns)), key=lambda i: min(abs(centre - columns[i][0]), abs(centre - columns[i][1])))
 
 
-_YEAR = re.compile(r"^(?:19|20)\d{2}$")
-_DATE_CELL = re.compile(r"\d{1,4}[-/.]\d{1,2}(?:[-/.]\d{1,4})?")
-_MONTH_WORD = re.compile(r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*", re.I)
+_YEAR = when_used(r"^(?:19|20)\d{2}$")
+_DATE_CELL = when_used(r"\d{1,4}[-/.]\d{1,2}(?:[-/.]\d{1,4})?")
+_MONTH_WORD = when_used(r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*", re.I)
 
 
 def _amount_cell(cell: str) -> bool:
@@ -1512,7 +1513,7 @@ def _label_row(row: list[str]) -> bool:
 
 
 # A bucket of days on an aging ("1-30", "31 - 60", "91+", "> 90").
-_DAY_RANGE = re.compile(r"\d{1,3}\s*[-–]\s*\d{1,3}|\d{1,3}\s*\+|[<>]\s*\d{1,3}")
+_DAY_RANGE = when_used(r"\d{1,3}\s*[-–]\s*\d{1,3}|\d{1,3}\s*\+|[<>]\s*\d{1,3}")
 
 
 def _span_labels(header_rows: list[list[tuple[float, float, str]]], columns: list[tuple[float, float]]) -> list[str]:
@@ -2029,7 +2030,7 @@ def _absorbed(rows: list[list[str]], index: int) -> bool:
     return False
 
 
-_SAYS_ONE_THING = re.compile(r"[A-Za-z][^:|]{0,40}:\s*\S.*")
+_SAYS_ONE_THING = when_used(r"[A-Za-z][^:|]{0,40}:\s*\S.*")
 
 
 def _segment_text(segment) -> str:
@@ -2468,7 +2469,7 @@ def _side_by_side(grid: list[list[str]]) -> bool:
 _PAPER = r"(?:invoice|inv\.?|bill|statement|credit(?:\s+(?:memo|note))?|document|doc\.?|(?:sales\s+|purchase\s+|work\s+)?order|quote|estimate|contract|receipt)"
 _PARTY = r"(?:account|acct\.?|customer|cust\.?|client|vendor|supplier|job|project|reference|ref\.?|(?:customer\s+)?p\.?\s?o\.?|tax|tracking)"
 _NUMBER = r"(?:no\.?|num\.?|number|nbr\.?|#|id|code|ref\.?|reference)"
-_DETAIL = re.compile(
+_DETAIL = when_used(
     rf"(?i)(?:{_PAPER}\s*{_NUMBER}|{_PARTY}(?:\s*{_NUMBER})?"
     rf"|(?:(?:{_PAPER}|billing|issued?|due|payment(?:\s+due)?|ship(?:ping|ment|ped)?|delivery|service|posting|closing)\s+)?date(?:\s+(?:due|issued|of\s+(?:issue|invoice)))?"
     r"|due(?:\s+(?:on|by))?|payment\s+due|pay\s+(?:by|before)|issued(?:\s+on)?|(?:payment\s+)?terms|ship\s+via|sales\s*(?:rep\.?|person)|(?:billing\s+|service\s+)?period"
@@ -2559,10 +2560,10 @@ def _fact_lines(lines: list[str]) -> bool:
     return len(hits) >= 0.7 * len(lines)
 
 
-_FACT = re.compile(r"^[A-Za-z][^:]{0,40}: \S")
-_PAGE_MARK = re.compile(r"^page\s+\d{1,4}(?:\s+of\s+\d{1,4})?$", re.I)
+_FACT = when_used(r"^[A-Za-z][^:]{0,40}: \S")
+_PAGE_MARK = when_used(r"^page\s+\d{1,4}(?:\s+of\s+\d{1,4})?$", re.I)
 # "2/14" alone on a line is a page count; in a row it is a date ("10/1").
-_PAGE_COUNT = re.compile(r"^\d{1,4}\s*/\s*\d{1,4}$")
+_PAGE_COUNT = when_used(r"^\d{1,4}\s*/\s*\d{1,4}$")
 
 
 def _prose_chunks(lines: list[Line]) -> list[tuple[str, list[str]]]:

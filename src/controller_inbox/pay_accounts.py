@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from controller_inbox import company, memo
+from controller_inbox.patterns import when_used
 
 if TYPE_CHECKING:
     from controller_inbox.config import Settings
@@ -20,23 +21,23 @@ if TYPE_CHECKING:
     from controller_inbox.store import Store
 
 # "account ****4417", "IBAN ****4417", "Acct. no. xxxx4417", "account ending in 4417": all as stored.
-_ENDING = re.compile(
+_ENDING = when_used(
     r"\b(?:(?P<iban>iban)|account|acct|a/c)\b[^\n\d*]{0,30}?(?:[*xX•]{2,12}[ -]?|\bending(?:[ ]+(?:in|with))?[ ]*[:#*]*[ ]*)(?P<last4>\d{4})(?!\d)",
     re.IGNORECASE,
 )
-_ROUTING = re.compile(r"\b(?:routing|aba|sort\s+code|swift|bic|iban)\b", re.IGNORECASE)
-_BANK = re.compile(
+_ROUTING = when_used(r"\b(?:routing|aba|sort\s+code|swift|bic|iban)\b", re.IGNORECASE)
+_BANK = when_used(
     r"\b(?:routing|aba|sort\s+code|swift|bic|iban|ach|eft|wir(?:e|es|ing)|bank(?:ing)?|beneficiary|remit(?:tance)?|electronic\s+(?:payments?|transfers?))\b",
     re.IGNORECASE,
 )
 # Another account than the sender's: the customer's own with the vendor, the one money came from, or one of the books.
-_THEIRS = re.compile(
+_THEIRS = when_used(
     r"\b(?:your|customer|client|member|policy|tenant|subscriber|utility|service|loan|from|debit(?:ed)?|payer(?:'s)?|our\s+customer|g/?l|ledger|expense|cod(?:e|ed|ing)(?:\s+(?:it|this))?\s+to)"
     r"(?:\s+(?!bank\b)[\w&'.-]+){0,2}\s*$",
     re.IGNORECASE,
 )
 # Money that moved already is a bank's or a customer's news, no request to pay an account.
-_MOVED = re.compile(
+_MOVED = when_used(
     r"\b(?:(?:was|were|has\s+been|have\s+been|is\s+being)\s+(?:sent|debited|credited|deposited|withdrawn|transferred|posted|paid|initiated|processed|received)|"
     r"we\s+(?:have\s+)?(?:sent|paid|deposited|transferred)|withdrawal|deposited\s+(?:in)?to|transfer(?:red)?\s+from|(?:payment|remittance)\s+advice)\b",
     re.IGNORECASE,
@@ -134,12 +135,12 @@ def changed(store: Store, email: EmailRecord, *, ours: Collection[str] = (), lea
 
 # A long number beside a word about sending money is an account too, though nobody wrote "account" before it ("switch
 # the remit-to to 1212009944"). Not an amount, a date, a phone number, or an invoice's own number.
-_LONG = re.compile(r"(?<![\w.,$€£/#*-])\d{8,17}(?![\w/-]|[.,]\d)")
-_SENDING = re.compile(r"\b(?:pay(?:ment|ing)?|wir(?:e|es|ing)|money|funds|bank(?:ing)?|acct|accounts?|remit(?:tance|-to)?|routing|deposit|ach|switch(?:ed)?)\b", re.IGNORECASE)
-_NOT_AN_ACCOUNT = re.compile(
+_LONG = when_used(r"(?<![\w.,$€£/#*-])\d{8,17}(?![\w/-]|[.,]\d)")
+_SENDING = when_used(r"\b(?:pay(?:ment|ing)?|wir(?:e|es|ing)|money|funds|bank(?:ing)?|acct|accounts?|remit(?:tance|-to)?|routing|deposit|ach|switch(?:ed)?)\b", re.IGNORECASE)
+_NOT_AN_ACCOUNT = when_used(
     r"\b(?:invoices?|inv|bill|p\.?o\.?|orders?|job|ticket|tracking|check|cheque|ref(?:erence)?|confirmation|case|tel|phone|call|cell|mobile|fax|text|office|desk|direct\s+(?:line|dial)|routing|aba)"
     r"(?:\s+(?:number|no\.?|at|on|me))*\s*[:#.]?\s*$", re.IGNORECASE)
-_ROUTED = re.compile(r"\brouting\s+\*{4}(\d{4})\b", re.IGNORECASE)
+_ROUTED = when_used(r"\brouting\s+\*{4}(\d{4})\b", re.IGNORECASE)
 
 
 def named(text: str) -> dict[str, str]:
@@ -205,23 +206,23 @@ def of_held(store: Store, email: EmailRecord, own: str, *, colleague: bool) -> s
 
 # A number as long as an account's, whole or in groups ("5580 216 640", "5580.216.640"), or an IBAN; not part of a word, a
 # code or an amount. After a comma, seven digits or more are no part of an amount ("061000104,5580216640").
-_TYPED = re.compile(
+_TYPED = when_used(
     r"(?<![A-Za-z0-9$\u20ac\u00a3+])(?<![$\u20ac\u00a3] )(?<!\d\.)(?:(?P<iban>[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]{4}){2,7}(?:[ ]?[A-Z0-9]{1,3})?)|\d{7,17}|(?<!\d,)(?:\d{2,6}(?:[ \u00a0\u2010-\u2014-]\d{2,6}){1,7}|\d{2,6}(?:\.\d{2,6}){2,7}))(?![A-Za-z0-9]|\.\d|,\d(?!\d{6})|-(?!\d{9}(?![\d-]))\d)"
 )
-_CODE_BEFORE = re.compile(r"(?:\b(?!(?:ACH|ACCT|BANK|WIRE|ABA|RTN)\b)[A-Z]{1,5}|\w*\d\w*)[-_/]$")  # "INV-5512346640"; not "routing 061000104/5580216640"
-_ROUTING_BEFORE = re.compile(r"(?<!\d)\d{9}[/-]$")
+_CODE_BEFORE = when_used(r"(?:\b(?!(?:ACH|ACCT|BANK|WIRE|ABA|RTN)\b)[A-Z]{1,5}|\w*\d\w*)[-_/]$")  # "INV-5512346640"; not "routing 061000104/5580216640"
+_ROUTING_BEFORE = when_used(r"(?<!\d)\d{9}[/-]$")
 # "12-22-2026", "2026.12.22", "1.556.640": a day, or an amount as written abroad.
-_DAY_OR_AMOUNT = re.compile(r"(?:\d{1,2}([-. ])\d{1,2}\1(?:19|20)\d\d|(?:19|20)\d\d([-. ])\d{1,2}\2\d{1,2}|\d{1,3}(?:\.\d{3})+)$")
+_DAY_OR_AMOUNT = when_used(r"(?:\d{1,2}([-. ])\d{1,2}\1(?:19|20)\d\d|(?:19|20)\d\d([-. ])\d{1,2}\2\d{1,2}|\d{1,3}(?:\.\d{3})+)$")
 # What a number is when it is no account. "invoice_numbers: 5512346640" is how CloseDesk itself writes it.
-_LABEL = re.compile(
+_LABEL = when_used(
     r"(?:\b(?:invoices?|inv|bill|p\.?o\.?|purchase\s+orders?|orders?|job|ticket|tracking|ref(?:erences?)?|confirmation|case|permit|policy|g/?l|ledger|tel|phone|mobile|cell|fax)(?:[\s_-]*(?:numbers?|nos?|id|is|at|on)\b)*"
     r"|\b(?:check|cheque)[\s_-]*(?:#|numbers?\b|no\b)"
     r"|\b(?:call|text|phone|reach)\s+(?:(?:me|us|him|her|them|\w+)\s+)?(?:at|on)"
     r"|(?:^|[\n|,;]\s*|\s)[tcmpofwd][:.])[\s:#.=\"'\[(-]*$",
     re.IGNORECASE,
 )
-_EARLIER_IN_LIST = re.compile(r"(\d{7,17})(?:\s*[,;&]\s*(?:and\s+)?|\s+and\s+)$")
-_ABROAD = re.compile(r"\+\d[\d\s()-]{0,14}$")
+_EARLIER_IN_LIST = when_used(r"(\d{7,17})(?:\s*[,;&]\s*(?:and\s+)?|\s+and\s+)$")
+_ABROAD = when_used(r"\+\d[\d\s()-]{0,14}$")
 _PHONE_GROUPS = {(3, 3, 4), (3, 4), (5, 4)}  # and a ZIP+4
 _MOST_IN_LIST = 400  # characters
 _STORES = memo.LRU(4)

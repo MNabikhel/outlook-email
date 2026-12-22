@@ -38,6 +38,7 @@ from controller_inbox.classify import (
     pays_there,
 )
 from controller_inbox.models import Changed
+from controller_inbox.patterns import when_used
 
 if TYPE_CHECKING:
     import sqlite3
@@ -144,7 +145,7 @@ _FREEMAIL_PROVIDERS = {
     "gmx", "yandex",
 }
 # What follows the provider's name: a country code ("fr"), or "com", "net", "org" or "co", maybe with one ("co.uk").
-_FREEMAIL_TAIL_RE = re.compile(r"(?:(?:com|net|org|co)(?:\.[a-z]{2})?|[a-z]{2})")
+_FREEMAIL_TAIL_RE = when_used(r"(?:(?:com|net|org|co)(?:\.[a-z]{2})?|[a-z]{2})")
 
 
 class _FreeMail(frozenset):
@@ -183,7 +184,7 @@ _NOBODY = (
     r"(?:nobody|no[- ]?one|none\s+of\s+(?:us|(?:our|the|your)\s+\w+)|"
     r"no\s+(?:manager|executive|director|officer|employee|colleague|partner|leader|supervisor|member\s+of\s+\w+))"
 )
-STRONG_NOTICE_RE = re.compile(
+STRONG_NOTICE_RE = when_used(
     r"(\bnever\s+" + _NEVER_DO + r"\b|\b(?:will\s+not|won'?t)\s+" + _NEVER_DO + r"\b|"
     r"\b" + _NOBODY + r"\b[^.,;:!?\n]{0,50}?\b(?:will|would|should|may)\s+(?:ever\s+)?(?:" + _NEVER_DO + r"|text|message|call|need)\b|"
     # Not "if you get a chance, buy gift cards": that is a request, said politely.
@@ -193,15 +194,15 @@ STRONG_NOTICE_RE = re.compile(
     re.I,
 )
 # A warning word that can just as well introduce a real request ("please be aware our bank details have changed").
-WEAK_NOTICE_RE = re.compile(r"(\bbeware\b|\bbe\s+(?:aware|alert|vigilant)\b|\balways\s+(?:call|verify|confirm)\b)", re.I)
+WEAK_NOTICE_RE = when_used(r"(\bbeware\b|\bbe\s+(?:aware|alert|vigilant)\b|\balways\s+(?:call|verify|confirm)\b)", re.I)
 # Where one part of a sentence ends and the next begins ("…, but our bank details have changed"). A "please"
 # starts a new part even without a comma: "if you receive our next invoice please pay it to our new account"
 # asks for the change itself. Not "asked to please update", which still reports the hypothetical message.
-CLAUSE_RE = re.compile(
+CLAUSE_RE = when_used(
     r"[,;:]|\s[-–—]+\s|\s(?=(?:but|however|although|though|yet|whereas|so(?!\s+that\b))\b)|(?<!\bto)\s(?=(?:please|kindly)\b)", re.I
 )
 # Words that report what a hypothetical message says ("…, claiming to be us, saying our bank details have changed").
-REPORTING_RE = re.compile(
+REPORTING_RE = when_used(
     r"\b(?:say(?:s|ing)?|said|claim(?:s|ed|ing)?|stat(?:es|ed|ing)|advis(?:es|ed|ing)|notif(?:y|ies|ied|ying)|"
     r"inform(?:s|ed|ing)?|tell(?:s|ing)?|told|ask(?:s|ed|ing)?|request(?:s|ed|ing)?|purport(?:s|ed|ing)?|"
     r"suggest(?:s|ed|ing)?|indicat(?:es|ed|ing)|alert(?:s|ed|ing)?)\b",
@@ -209,7 +210,7 @@ REPORTING_RE = re.compile(
 )
 # A part of the sentence that turns away from the warning: what to do about it ("…, please call us") or a
 # contrast ("…, but our bank details have changed"). A warning's reach ends there.
-TURN_RE = re.compile(
+TURN_RE = when_used(
     r"\s*(?:(?:and|so|then)\s+)?(?:but|however|although|though|yet|whereas|(?:please\s+|kindly\s+)?(?:call|phone|telephone|"
     r"ring|contact|verify|confirm|check|ignore|delete|report|forward|speak|talk|do\s+not|don'?t|let\s+us\s+know))\b",
     re.I,
@@ -217,7 +218,7 @@ TURN_RE = re.compile(
 # What someone else's message claims, told as a warning: "emails claiming", "fraudsters may … claim",
 # "criminals are sending emails purporting to come from us stating". It must lead straight to the change, and
 # not be the sender's own message ("as our letter said our bank details have changed" is the sender's claim).
-HEARSAY_RE = re.compile(
+HEARSAY_RE = when_used(
     r"(?<!\bour )(?<!\bmy )\b(?:e-?mails?|messages?|letters?|calls?|texts?|requests?|notifications?|anyone|anybody|someone|somebody|"
     r"fraudsters?|criminals?|scammers?|imp[oe]stors?)\b[^.,;:!?\n]{0,60}?"
     r"\b(?:claim(?:s|ed|ing)?|say(?:s|ing)?|said|stat(?:es|ed|ing)|purport(?:s|ed|ing)?|tell(?:s|ing)?|told|"
@@ -227,7 +228,7 @@ HEARSAY_RE = re.compile(
 )
 # "Emails claiming our vendors have new bank details and asking you to pay into a different account": nobody says of
 # their own message that it claims or pretends something, so these need no word of fraud beside them.
-CLAIMED_RE = re.compile(
+CLAIMED_RE = when_used(
     r"(?<!\bour )(?<!\bmy )\b(?:e-?mails?|messages?|letters?|calls?|callers?|texts?|requests?)\b[^.,;:!?\n]{0,60}?"
     r"\b(?:claim(?:s|ed|ing)?|pretend(?:s|ed|ing)?|purport(?:s|ed|ing)?)\b[^.,;:!?\n]{0,100}$",
     re.I,
@@ -236,22 +237,22 @@ CLAIMED_RE = re.compile(
 # details, who does the call back?", "a policy for vendors who want to update their bank details". The change is theirs,
 # never "ours" (``_WRITERS_CHANGE_RE``).
 _PAYEE = r"(?:vendors?|suppliers?|customers?|clients?|payees?|contractors?|employees?|staff|people|anyone|someone|somebody|anybody)"
-ANY_PAYEE_RE = re.compile(
+ANY_PAYEE_RE = when_used(
     r"\b(?:when|whenever|if|where|before|after|once|every\s+time|any\s+time|how|what|process|policy|procedure|rules?|steps?)\b[^.,;:!?\n]{0,60}?"
     r"(?<!\byour )(?<!\bthis )(?<!\bthat )\b" + _PAYEE + r"\b[^.,;:!?\n]{0,50}$|"
     r"(?<!\byour )\b" + _PAYEE + r"\s+(?:who|that|asking|wanting|requesting|wishing|trying)\b[^.,;:!?\n]{0,40}$",
     re.I,
 )
-_WRITERS_CHANGE_RE = re.compile(r"(?:[\w-]+\s+){0,3}?(?:our|my)\b", re.I)
+_WRITERS_CHANGE_RE = when_used(r"(?:[\w-]+\s+){0,3}?(?:our|my)\b", re.I)
 # A colleague tells that the vendor was called and its new details checked: the call this app asks for, made already.
-CALLED_BACK_RE = re.compile(
+CALLED_BACK_RE = when_used(
     r"\b(?:called|phoned|telephoned|rang|(?:spoke|talked|checked)\s+(?:to|with))\b[^.;:!?\n]{0,80}?"
     r"\b(?:confirm(?:ed)?|verif(?:y|ied)|check(?:ed)?)\b[^.;:!?\n]{0,40}$",
     re.I,
 )
 # From checks to a wire or an ACH, or onto a new payment system: as often a vendor's ordinary wish as the start of a
 # diverted payment, so it gets a phone call and no hold. The bank it goes to must be theirs: a form, a number or details.
-ROUTE_RE = re.compile(
+ROUTE_RE = when_used(
     r"\b(?:no\s+longer|not|stopped|cannot|can'?t|don'?t|unable\s+to)\s+(?:be\s+)?(?:accept(?:ing)?|tak(?:e|ing)|process(?:ing)?|receiv(?:e|ing))\s+"
     r"(?:(?:any|paper|physical|more)\s+){0,2}(?:checks?|cheques?)\b(?=[\s\S]{0,300}?\b(?:our\s+(?:ach|bank|wire)|"
     r"(?:ach|wire|bank)\s+(?:form|details|information|info|instructions)|routing|account\s+below|sort\s+code|iban)\b)|"
@@ -262,15 +263,15 @@ ROUTE_RE = re.compile(
     re.I,
 )
 # Words that make a sentence a warning about fraud, so reported claims in it are not the sender's own.
-FRAUD_WORD_RE = re.compile(r"\b(?:fraud\w*|criminals?|scam\w*|phish\w*|imperson\w*|imp[oe]stors?|spoof\w*)\b", re.I)
+FRAUD_WORD_RE = when_used(r"\b(?:fraud\w*|criminals?|scam\w*|phish\w*|imperson\w*|imp[oe]stors?|spoof\w*)\b", re.I)
 # A change spoken of in general: "any notification of a change of bank details", "all requests to update".
-ANY_CHANGE_RE = re.compile(
+ANY_CHANGE_RE = when_used(
     r"\b(?:any|all|every)\s+(?:notifications?|notices?|requests?|e-?mails?|messages?|letters?|calls?|instructions?)\s+"
     r"(?:of|about|regarding|for|to|asking\s+(?:you\s+)?to)\s+(?:a\s+)?$",
     re.I,
 )
 # A colleague saying the quoted request was fake (not "this is not phishing", which vouches for it).
-DISAVOW_RE = re.compile(
+DISAVOW_RE = when_used(
     r"\b(?:(?:was|is|it'?s)\s+not\s+(?:them|legit\w*|genuine|real)|(?:wasn'?t|isn'?t)\s+(?:them|legit\w*|genuine|real)|"
     r"(?:is|was|looks\s+like|seems\s+like)\s+(?:a\s+)?(?:scam|phish\w*|fake|spoof\w*)|"
     r"(?<!not )(?<!n't )(?<!not a )(?<!no )phishing|"
@@ -278,23 +279,23 @@ DISAVOW_RE = re.compile(
     re.I,
 )
 # "eGift cards" and "e-gift cards" are gift cards too.
-GIFT_RE = re.compile(
+GIFT_RE = when_used(
     r"(?:\b(?:(?:itunes|apple|google\s+play|steam|amazon|visa|target|walmart|ebay|best\s*buy)\s+)?(?:e-?)?gift\s*-?\s*cards?\b|"
     r"\b(?:itunes|google\s+play|steam)\s+cards?\b)",
     re.I,
 )
 # "Our gift card program", "the gift card policy", "your gift card balance": not an ask by themselves.
-GIFT_PROGRAM_RE = re.compile(r"[^.\n]{0,40}\b(?:program|policy|balance)\b", re.I)
+GIFT_PROGRAM_RE = when_used(r"[^.\n]{0,40}\b(?:program|policy|balance)\b", re.I)
 # ...unless it is asked to buy those cards: the buying word comes just before the mention, in the same part of
 # the sentence, and is not "do not purchase" or a "purchase order" ("buy 10 Amazon gift cards for our program")...
-GIFT_BUY_BEFORE_RE = re.compile(
+GIFT_BUY_BEFORE_RE = when_used(
     r"(?<!not )(?<!n't )(?<!never )\b(?:buy|purchase(?!\s+orders?\b)|pick\s+up|grab)\b[^.?!;:\n]{0,40}$", re.I
 )
 # ...or the sentence asks for their codes.
-GIFT_SEND_CODES_RE = re.compile(r"(?<!not )(?<!n't )(?<!never )\bsend\b[^.\n]{0,40}\b(?:codes?|card\s+numbers|pins?)\b", re.I)
+GIFT_SEND_CODES_RE = when_used(r"(?<!not )(?<!n't )(?<!never )\bsend\b[^.\n]{0,40}\b(?:codes?|card\s+numbers|pins?)\b", re.I)
 # Gift cards only count when someone is asked to get them or hand over their codes. Not "employees may not
 # purchase gift cards" or "never buy gift cards for anyone who emails you".
-GIFT_ASK_RE = re.compile(
+GIFT_ASK_RE = when_used(
     r"(?<!not )(?<!n't )(?<!never )"
     r"\b(?:buy|purchase|pick\s+up|get\s+(?:me|us|some|them|a\s+few)|grab|send\s+(?:me|us)|need|scratch|codes?|card\s+numbers|pins?)\b",
     re.I,
@@ -306,34 +307,34 @@ _CARD_BRAND = (
     r"(?:itunes|apple|google\s+play|steam|amazon|visa|vanilla|mastercard|amex|american\s+express|target|walmart|ebay|best\s*buy|sephora|"
     r"razer(?:\s+gold)?|xbox|playstation)"
 )
-CARD_RE = re.compile(
+CARD_RE = when_used(
     r"\b(?:" + _CARD_BRAND + r"\s+){1,3}(?:pre-?paid\s+)?(?:cards?|(?:e-?)?(?:gift\s+)?(?:codes?|vouchers?))\b|"
     r"\bpre-?paid\s+(?:debit\s+)?(?:" + _CARD_BRAND + r"\s+)?cards?\b|\be-?gift\s+(?:codes?|vouchers?)\b",
     re.I,
 )
-CARD_BUY_RE = re.compile(r"(?<!not )(?<!n't )(?<!never )\b(?:buy|purchase|grab|get\s+(?:me|us)|pick\s+up|need\s+\d+)\b", re.I)
-CARD_CODES_RE = re.compile(
+CARD_BUY_RE = when_used(r"(?<!not )(?<!n't )(?<!never )\b(?:buy|purchase|grab|get\s+(?:me|us)|pick\s+up|need\s+\d+)\b", re.I)
+CARD_CODES_RE = when_used(
     r"\bscratch\b|\b(?:send|text|e-?mail|give|read)\b[^.\n]{0,60}?\b(?:codes?|pins?|card\s+numbers?|pictures?|photos?)\b", re.I
 )
-CARD_PRICE_RE = re.compile(r"[$£€]\s?\d[\d,.]*\s+each\b|\bat\s+[$£€]\s?\d", re.I)
+CARD_PRICE_RE = when_used(r"[$£€]\s?\d[\d,.]*\s+each\b|\bat\s+[$£€]\s?\d", re.I)
 # "Pay within 24 hours by wire or by prepaid gift cards": no tax office or vendor is paid in gift cards. Not a shop's
 # "customers who pay with gift cards", or staff given them.
-CARD_PAYS_RE = re.compile(r"\b(?:pay|paid|payments?|payable|settle[ds]?)\b", re.I)
-CARD_BY_RE = re.compile(r"\b(?:by|with|via|in|using|through)\s+(?:\w+\s+){0,3}$", re.I)
-CARD_TAKEN_RE = re.compile(
+CARD_PAYS_RE = when_used(r"\b(?:pay|paid|payments?|payable|settle[ds]?)\b", re.I)
+CARD_BY_RE = when_used(r"\b(?:by|with|via|in|using|through)\s+(?:\w+\s+){0,3}$", re.I)
+CARD_TAKEN_RE = when_used(
     r"\b(?:customers?|guests?|shoppers?|clients?|members?|employees?|staff|bonus(?:es)?|awards?|incentives?|accept\w*|redeem\w*|"
     r"liabilit\w*|polic(?:y|ies)|never|not|nobody|no\s+one)\b|n't\b",
     re.I,
 )
 # "I want to surprise the team with e-gift cards. Can you help me order them": the ask is in the next sentence.
-GIFT_THEN_BUY_RE = re.compile(r"(?<!not )(?<!n't )(?<!never )\b(?:buy|purchase|order)\s+(?:them|some)\b", re.I)
-ACCOUNT_RE = re.compile(
+GIFT_THEN_BUY_RE = when_used(r"(?<!not )(?<!n't )(?<!never )\b(?:buy|purchase|order)\s+(?:them|some)\b", re.I)
+ACCOUNT_RE = when_used(
     r"(\b(?:routing|aba|account|acct|iban|swift|bic|sort\s+code)\b[\s#:.no]{0,12}(?:\*{2,}|[x•]{2,})?[\dA-Z][\d\- ]{5,}|"
     r"\b(?:routing|account|iban)\s+\*{4}\d{4}\b|\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b)",
     re.I,
 )
 # Up to an amount's figures too ("release the $96,200.00 ACH batch"): a point between digits ends no sentence.
-PAYMENT_ASK_RE = re.compile(
+PAYMENT_ASK_RE = when_used(
     r"\b(?:process|send|release|make|initiate|pay|wire|transfer|remit|expedite)\b(?:[^.\n]|\.(?=\d)){0,60}"
     r"(?:\b(?:wire|payment|invoice|funds|transfer|ach|balance)|[$£€]\s?\d)|"
     r"\b(?:wire|transfer)\s+(?:it|this|that)\b[^.\n]{0,40}?(?:(?<!\d)\d{7}|\*{4}\d{4})",  # "wire it today to 5566778812"
@@ -341,7 +342,7 @@ PAYMENT_ASK_RE = re.compile(
 )
 # A wire, an ACH or a sum to send is itself what is asked for: "process a wire of $61,200.00", "release the ACH
 # batch". Not "please make payment by ACH or wire transfer", which is how an ordinary invoice says to pay it.
-WIRE_ASK_RE = re.compile(
+WIRE_ASK_RE = when_used(
     r"\b(?:process|send|release|make|initiate|expedite)\s+(?:(?:an?|the|this|that|our|my|attached|following|outgoing|urgent|quick|"
     r"immediate|confidential|same[- ]day|bank|[$£€]?\d[\d,.]*)\s+){0,4}(?:wire|ach|transfer)\b"
     r"(?!\s+(?:confirmations?|details|instructions|information|info|forms?|receipts?|advice|reports?|numbers?|fees?)\b)|"
@@ -350,20 +351,20 @@ WIRE_ASK_RE = re.compile(
 )
 # "Keep this between us", not "the contract between us and Acme".
 _BETWEEN_US = r"keep\s+(?:this|it)\s+quiet|(?:keep\s+(?:this|it)|stays?|remains?|just|strictly)\s+(?:just\s+|strictly\s+)?between\s+us"
-PRESSURE_RE = re.compile(
+PRESSURE_RE = when_used(
     r"\b(?:urgent(?:ly)?|asap|immediately|right\s+away|today|within\s+the\s+hour|before\s+(?:noon|eod|cob)|"
     r"confidential|" + _BETWEEN_US + r"|don'?t\s+call|(?:don'?t|do\s+not)\s+(?:tell|mention|discuss)|"
     r"in\s+(?:a\s+)?meetings?|can'?t\s+(?:talk|take\s+calls?)|quick\s+favou?r)\b",
     re.I,
 )
 # Of those, the ones that keep the reader from checking: a secret, or a sender who can't be reached.
-SECRECY_RE = re.compile(
+SECRECY_RE = when_used(
     r"\b(?:confidential|" + _BETWEEN_US + r"|don'?t\s+call|(?:don'?t|do\s+not)\s+(?:tell|mention|discuss)|"
     r"in\s+(?:a\s+)?meetings?|can'?t\s+(?:talk|take\s+calls?))\b",
     re.I,
 )
-REPLY_PREFIX_RE = re.compile(r"^\s*(?:(?:re|fw|fwd|aw|wg|tr)\s*:\s*)+", re.I)
-EMBEDDED_ADDRESS_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+REPLY_PREFIX_RE = when_used(r"^\s*(?:(?:re|fw|fwd|aw|wg|tr)\s*:\s*)+", re.I)
+EMBEDDED_ADDRESS_RE = when_used(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 _HOMOGLYPHS = (("rn", "m"), ("vv", "w"), ("cl", "d"), ("0", "o"), ("1", "l"), ("5", "s"))
 
 
@@ -1227,8 +1228,8 @@ def _follows_held(store: "Store", email: "EmailRecord") -> HeldText | None:
     return None
 
 
-_QUOTED_SUBJECT_RE = re.compile(r"^[ \t>*]*subject[ \t]*:[ \t*]*(\S.*)$", re.I | re.M)
-_SUBJECT_TAG_RE = re.compile(r"^\s*\[[^\]\n]{1,20}\]\s*")
+_QUOTED_SUBJECT_RE = when_used(r"^[ \t>*]*subject[ \t]*:[ \t*]*(\S.*)$", re.I | re.M)
+_SUBJECT_TAG_RE = when_used(r"^\s*\[[^\]\n]{1,20}\]\s*")
 
 
 @lru_cache(maxsize=4096)
@@ -2068,7 +2069,7 @@ def _cell(value) -> str:
 
 
 # The ending of a domain: "com", or two parts such as "co.uk" and "com.co".
-_ENDING_RE = re.compile(r"\.(?:(?:com|co|net|org|gov|gob|ac|edu|ltd|plc|or|ne)\.[a-z]{2}|[^.]+)$")
+_ENDING_RE = when_used(r"\.(?:(?:com|co|net|org|gov|gob|ac|edu|ltd|plc|or|ne)\.[a-z]{2}|[^.]+)$")
 
 
 def _name_and_ending(domain: str) -> tuple[str, str]:

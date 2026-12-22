@@ -30,6 +30,7 @@ from controller_inbox.file_kinds import not_read
 from controller_inbox.later import day_label
 from controller_inbox.models import AttachmentRecord, DocumentType, EmailRecord
 from controller_inbox.money import fmt_money, symbol_for
+from controller_inbox.patterns import when_used
 from controller_inbox.senders import billing_service
 from controller_inbox.services import Invalid, board_day
 from controller_inbox.statement_lines import Line, key_of
@@ -52,7 +53,7 @@ _FIRST = (MISSING, NAMED, OTHER, LOOK, HELD)
 _CAN_HAVE = {MISSING, NAMED, LOOK, BEFORE}
 # A file that wasn't told to be anything in particular may be the invoice; an order, a remittance or a credit never is.
 _MAY_BE = {DocumentType.OTHER, DocumentType.IMAGE_SCAN}
-_READABLE = re.compile(r"\.(?:pdf|tiff?|docx?)$", re.I)
+_READABLE = when_used(r"\.(?:pdf|tiff?|docx?)$", re.I)
 
 
 @dataclass

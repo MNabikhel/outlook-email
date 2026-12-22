@@ -17,49 +17,50 @@ from controller_inbox import asked, bills, payapp
 from controller_inbox.config import Settings
 from controller_inbox.clock import parse_stamp
 from controller_inbox.models import DocumentType, EmailRecord
+from controller_inbox.patterns import when_used
 from controller_inbox.store import Store, invoice_key
 
 _I = re.IGNORECASE
 _A_BILL = r"(?:bills?|invoices?|payments?|pay(?:ment)? app(?:lication)?s?)"
-_RETAINAGE = re.compile(r"\bretainage\b", _I)
+_RETAINAGE = when_used(r"\bretainage\b", _I)
 # Asked of all pay apps, not of what the open email says: "how much retainage are we holding?".
-_OF_ALL = re.compile(r"\b(?:we|we['’]re|us|our|all|total|every|each|subs?|subcontractors?|vendors?|held|holding|withheld|withholding)\b", _I)
-_HOLD = re.compile(
+_OF_ALL = when_used(r"\b(?:we|we['’]re|us|our|all|total|every|each|subs?|subcontractors?|vendors?|held|holding|withheld|withholding)\b", _I)
+_HOLD = when_used(
     rf"\bon[- ]hold\b|\b(?:any|which|what|open|all|the|our|payment)\s+holds\b|\b{_A_BILL}\b[^?.!\n]{{0,60}}\bheld\b(?!\s+back)|"
     rf"\bheld\s+{_A_BILL}\b|\bwho\b[^?.!\n]{{0,40}}\b(?:hold|held)\b|\bholding\s+(?:up\s+)?(?:any\s+|the\s+|which\s+)?{_A_BILL}\b|"
     r"\bwhy\b[^?.!\n]{0,60}\bheld\b(?!\s+back)",
     _I,
 )
 # "Which bills are not on hold?", "bills without a hold", "all but those on hold". Not "I'm not sure which are on hold".
-_NOT_HOLD = re.compile(
+_NOT_HOLD = when_used(
     r"(?:\bnot|\bno\s+longer|n['’]t|\b(?:is|are|was|were)nt)\s+(?:(?:currently|being|yet|now|still|already|actually|put|placed|all|the|ones|those)\s+){0,3}(?:on[- ]hold\b|held\b(?!\s+back))|"
     r"\b(?:no|without(?:\s+(?:an?|any))?)\s+(?:payment\s+)?holds?\b(?!\s+back)|"
     r"\b(?:except|excluding|besides|other\s+than|apart\s+from|but\s+not|but|minus|leaving\s+out|not\s+counting)\s+(?:(?:for|the|those|these|ones|bills|invoices|that|which|are|is|any|what|what['’]s)\s+){0,5}(?:on[- ]hold\b|held\b(?!\s+back))",
     _I,
 )
-_NO_OK = re.compile(
+_NO_OK = when_used(
     rf"\b(?:no|without(?: an?)?|needs? an|need an|missing an?|waiting (?:for|on) an)\s+ok(?:ay)?\b(?!\s+to\s+(?!pay))|\b{_A_BILL}\b[^?.!\n]{{0,40}}(?:\bnot\b|n['’]t\b)[^?.!\n]{{0,20}}\b(?:approved|ok(?:ay)?(?:['’]?e?d)?)\b|"
     rf"\bunapproved\s+{_A_BILL}\b|^\W*(?:and\s+)?(?:what|which|anything|everything|all)\b[^?.!\n]{{0,40}}(?:\bnot\b|n['’]t\b)[^?.!\n]{{0,20}}\b(?:approved|ok(?:ay)?['’]?e?d)\b",
     _I,
 )
 # "Which bills are not from Summit?", "all bills except Summit and Harbor's": whose are left out.
-_BUT_FROM = re.compile(
+_BUT_FROM = when_used(
     rf"\b(?:{_A_BILL}|owe|owed|payables?|AP)\b[^?.!\n]{{0,60}}?(?P<out>(?:\bnot|n['’]t)\s+(?:from|sent\s+by)\s+|\b(?:except|excluding|besides|other\s+than|apart\s+from|but\s+not|leaving\s+out|not\s+counting|not\s+including|without\s+counting|aside\s+from)\s+(?:(?:for|from|the|those|ones|bills|invoices|what\s+we\s+owe)\s+){{0,4}})"
     r"(?P<who>[^?!\n]{2,80})",
     _I,
 )
-_OK = re.compile(
+_OK = when_used(
     r"\b(?:ok(?:ay)?|good|cleared|approved|fine|safe)\s+to\s+(?:be\s+)?pa(?:y|id)\b|\b(?:ok(?:ay)?['’]?e?d)\b|\b(?:an?|any|whose|the)\s+ok(?:ay)?\b|\bapproved\s+(?:bills|invoices)\b|\b(?:said|gave|says)\s+(?:it['’]?s\s+)?(?:the\s+)?ok(?:ay)?\b|"
     r"\b(?:who|has|have|did|was|were|is|are|which|what)\b[^?.!\n]{0,80}\bapproved?\b|(?<!what\s)(?<!\bbills\s)\bcan\s+(?:i|we)\s+pay\b",
     _I,
 )
-_APPROVE_NEXT = re.compile(r"\b(?:need|needs|waiting|have|has|want|wants|should|must|can|to)\s+(?:(?:i|we|you|to|for|be|my|your|me)\s+)*approved?\b", _I)  # "what do I have to approve?"
-_DONT_MATCH = re.compile(
+_APPROVE_NEXT = when_used(r"\b(?:need|needs|waiting|have|has|want|wants|should|must|can|to)\s+(?:(?:i|we|you|to|for|be|my|your|me)\s+)*approved?\b", _I)  # "what do I have to approve?"
+_DONT_MATCH = when_used(
     r"\bmismatch\w*|\b(?:match|matches|matched|add(?:s|ed)? up|agree|agrees|tie|ties|tie out|wrong|right|correct|incorrect|errors?|mistakes?|problems?|off)\b", _I
 )
-_PAY_APP = re.compile(r"\b(?:pay(?:ment)?\s+app(?:lication)?s?)\b\.?\s*(?:(?:no\.?|number|#)\s*)?(\d{1,3})?(?![\d-])", _I)
-_NOT = re.compile(r"\b\w+n['’]t\b", _I)  # "haven't", "don't"
-_POINTS = re.compile(r"\b(?:this|it|that)\b", _I)
+_PAY_APP = when_used(r"\b(?:pay(?:ment)?\s+app(?:lication)?s?)\b\.?\s*(?:(?:no\.?|number|#)\s*)?(\d{1,3})?(?![\d-])", _I)
+_NOT = when_used(r"\b\w+n['’]t\b", _I)  # "haven't", "don't"
+_POINTS = when_used(r"\b(?:this|it|that)\b", _I)
 # What is left of such a question once these are out is whose bill it asks about.
 _SAID = set(
     """hold holds holding held ok okay okayed ok'd ok’d oked okd okays approve approves approved approval unapproved good cleared clear fine safe pay pays paid paying payment
@@ -103,7 +104,7 @@ class Stands:
 
 # "Any duplicate invoices?", "did we get any bill twice?"
 # Not "did we pay any invoice twice?": what was paid isn't known.
-_COPIES = re.compile(rf"^(?![^?.!\n]*\b(?:pay|paid|payments?)\b(?!\s+app))[^?.!\n]*?(?:\b(?:duplicates?|duplicated|double[- ]billed|billed\s+twice)\b(?=[^?.!\n]*\b{_A_BILL}\b)|\b{_A_BILL}\b[^?.!\n]{{0,40}}\b(?:duplicates?|duplicated|twice)\b)|^\W*(?:any|are\s+there\s+any|show(?:\s+me)?(?:\s+the)?|find)?\s*duplicates\W*$", _I)
+_COPIES = when_used(rf"^(?![^?.!\n]*\b(?:pay|paid|payments?)\b(?!\s+app))[^?.!\n]*?(?:\b(?:duplicates?|duplicated|double[- ]billed|billed\s+twice)\b(?=[^?.!\n]*\b{_A_BILL}\b)|\b{_A_BILL}\b[^?.!\n]{{0,40}}\b(?:duplicates?|duplicated|twice)\b)|^\W*(?:any|are\s+there\s+any|show(?:\s+me)?(?:\s+the)?|find)?\s*duplicates\W*$", _I)
 
 
 def kind_of(question: str) -> str:
@@ -154,7 +155,7 @@ def _named(store: Store, rows: list[dict[str, Any]], question: str) -> tuple[lis
     return rows, bool(terms or app)
 
 
-_PAY_APP_NAMED = re.compile(r"\bpay(?:ment)?\s+app(?:lication)?\.?\s*(?:(?:no\.?|number|#)\s*)?\d{1,3}\b", _I)
+_PAY_APP_NAMED = when_used(r"\bpay(?:ment)?\s+app(?:lication)?\.?\s*(?:(?:no\.?|number|#)\s*)?\d{1,3}\b", _I)
 
 
 def _is_left_out(row: dict[str, Any], terms: list[str]) -> bool:
@@ -186,7 +187,7 @@ def _left_out(question: str) -> tuple[str, list[list[str]], str]:
     return rest, [terms for _name, terms in names], f"not {said}" if bills_alone else f"not from {said}"
 
 
-_DID_THEY_OK = re.compile(
+_DID_THEY_OK = when_used(
     r"\W*(?:did|has|have)\s+(?!(?:i|we|you|they|he|she|it)\b)\w[\w.'-]*(?:\s+\w[\w.'-]*)?\s+(?:approved?|ok(?:'?e?d|ay(?:ed)?)?|sign(?:ed)?(?:\s+off)?(?:\s+on)?)\s+(?:the\s+)?(?P<what>[^?.!]{2,60})", _I)
 
 
@@ -342,23 +343,23 @@ def _retainage(note: str, stands: Stands, numbers: dict[str, int]) -> str:
 
 # "Who do we owe the most?", "which vendors do we owe?", "how much do we owe each vendor?", "who is owed the least?". Not "who owes us?".
 _VENDORS = r"(?:vendors?|suppliers?|subs?|subcontractors?|creditors?|compan(?:y|ies)|businesses|people)"
-_WHO_IS_OWED = re.compile(
+_WHO_IS_OWED = when_used(
     rf"\b(?:who(?:m|se|['’]s)?|{_VENDORS})\b[^?.!\n]{{0,60}}?\b(?:(?:we|i)(?:['’]re)?\s+(?:(?:still|currently|now)\s+)?(?:owe|owing|(?:have|need)\s+to\s+pay)|(?:are|am)\s+(?:we|i)\s+(?:still\s+)?owing|(?:(?:is|are|gets?)\s+(?:still\s+)?)?owed)\b|"
     rf"\b(?:we|i)\s+(?:still\s+)?owe\b[^?.!\n]{{0,40}}?\b(?:each|every|per|by|which|what|all\s+(?:of\s+)?(?:the|our))\s+{_VENDORS}\b|"
     r"\b(?:we|i)\s+(?:still\s+)?owe\s+(?:(?:any\s+)?money\s+to\s+)?any(?:one|body)\b", _I)
-_MONEY_TO = re.compile(r"\b(owe)(?:\s+the\s+(?:most|least))?(?:\s+any(?:one|body)\b)?(?:\s+(?:any\s+)?money)?(?:\s+to\b(?:\s+any(?:one|body)\b)?)?", _I)  # "who do we owe the most money to by Friday?": the day belongs to "owe"
-_A_MESSAGE = re.compile(r"\b(?:thanks|e-?mails?|mail|messages?|orders?|statements?|reports?)\b", _I)  # "who do I owe an email?"
-_LEAST = re.compile(r"\bthe\s+least\b", _I)
+_MONEY_TO = when_used(r"\b(owe)(?:\s+the\s+(?:most|least))?(?:\s+any(?:one|body)\b)?(?:\s+(?:any\s+)?money)?(?:\s+to\b(?:\s+any(?:one|body)\b)?)?", _I)  # "who do we owe the most money to by Friday?": the day belongs to "owe"
+_A_MESSAGE = when_used(r"\b(?:thanks|e-?mails?|mail|messages?|orders?|statements?|reports?)\b", _I)  # "who do I owe an email?"
+_LEAST = when_used(r"\bthe\s+least\b", _I)
 _OWED_SAYS = set("""owe owed owing pay paid payable payment money cash dollar amount total balance bill invoice vendor supplier sub subcontractor creditor company business people
     each every per least still currently open unpaid outstanding due breakdown break list show rank have
     first most anyone anybody anything everything else together altogether overall figure number sum add added everyone all current currently account subs""".split())
 # "Did we pay Lakeside?", "is TC-20418 paid?", not "what is there to be paid?" nor "what do we have to pay?".
-_PAID = re.compile(r"\bdid\b[^?.!\n]{0,60}\bpay\b|\b(?:ha(?:ve|s|d)|is|was|were|are|got|get|when)\b(?![^?.!\n]{0,60}\b(?:to\s+)?be\s+paid\b)[^?.!\n]{0,60}\bpaid\b", _I)
+_PAID = when_used(r"\bdid\b[^?.!\n]{0,60}\bpay\b|\b(?:ha(?:ve|s|d)|is|was|were|are|got|get|when)\b(?![^?.!\n]{0,60}\b(?:to\s+)?be\s+paid\b)[^?.!\n]{0,60}\bpaid\b", _I)
 
 
 # "How much do we owe?", "what's our total AP?", "the total of all open bills": what is owed in all.
 _BILLS = r"(?:bills|invoices)"
-_IN_ALL = re.compile(
+_IN_ALL = when_used(
     rf"\bhow\s+much\b[^?.!\n]{{0,30}}?\b(?:we|i)\s+(?:(?:still|currently|now)\s+)?owe\b|\bwhat(?:['’]?s|\s+is|\s+do)?\b[^?.!\n]{{0,20}}?\b(?:we|i)\s+(?:still\s+)?owe\s+(?:in\s+(?:all|total)|altogether|overall|right\s+now)\b|"
     rf"\b(?:totals?|sum|add\s+up|how\s+much)\b[^?.!\n]{{0,40}}\b(?:(?:open|unpaid|outstanding|our|all|the)\s+{_BILLS}|payables?)\b|"
     rf"\bhow\s+much\s+(?:is|do\s+(?:we|i)\s+have)\s+(?:there\s+)?(?:(?:in|on)\s+(?:the\s+)?)?bills\s+to\s+pay\W*$|\b(?:total|open|outstanding)\s+(?:AP|A/P|ap)\b|\b(?:AP|A/P)\s+(?:total|balance)\b|\b(?:total\s+)?(?:accounts\s+)?payables?\s+(?:total|balance)\b",
@@ -517,15 +518,15 @@ def _many(rows: list[dict[str, Any]]) -> str:
 
 
 # "How much do we owe Summit?", "our balance with Harbor", "Summit's open invoices", "add up the Summit bills": what one vendor is owed.
-_OWES_THEM = re.compile(
+_OWES_THEM = when_used(
     r"\bhow\s+much\s+(?:do|will|must|should)\s+(?:we|i)\s+(?:still\s+)?(?:(?:have|need)\s+to\s+)?pay\b|"
     rf"\b(?:we|i)\s+(?:(?:still|currently|now)\s+)?owe\b|\b(?:owed|owing|payable|outstanding|unpaid|open)\s+(?:to|with|for|from)\b|\bbalances?\s+(?:is\s+)?(?:with|for|at|to|owed\s+to|due\s+to)\b|"
     rf"\b(?:open|unpaid|outstanding)\s+(?:balances?|{_BILLS})\b|\b{_BILLS}\b[^?.!\n]{{0,60}}\b(?:open|unpaid|outstanding)\b|\b(?:sum|totals?|add\s+up|how\s+much)\b[^?.!\n]{{0,60}}\b{_BILLS}\b|\b{_BILLS}\b[^?.!\n]{{0,40}}\b(?:total|sum)\b",
     _I,
 )
-_WE_OWE = re.compile(r"\b(?:we|i)\s+(?:(?:still|currently|now)\s+)?owe\b|\bow(?:ed|ing)\s+to\b|\bbalances?\s+with\b", _I)
-_NOT_THEIRS = re.compile(rf"{_A_MESSAGE.pattern}|\b(?:owe[sd]?|due)\s+(?:to\s+)?us\b|\bhow\s+many\b|\b(?:receivables?|customers?|aging|expenses?|remittances?)\b", _I)
-_AND_THEM = re.compile(r"\W*(?:(?:and|or|so|ok|okay|now)\W+)*(?:(?:what|how)\s+about\s+|and\s+)?(?:(?:for|with|to|from)\s+)?(?P<who>[^?!.,;]{2,60}?)\W*", _I)
+_WE_OWE = when_used(r"\b(?:we|i)\s+(?:(?:still|currently|now)\s+)?owe\b|\bow(?:ed|ing)\s+to\b|\bbalances?\s+with\b", _I)
+_NOT_THEIRS = when_used(rf"{_A_MESSAGE.pattern}|\b(?:owe[sd]?|due)\s+(?:to\s+)?us\b|\bhow\s+many\b|\b(?:receivables?|customers?|aging|expenses?|remittances?)\b", _I)
+_AND_THEM = when_used(r"\W*(?:(?:and|or|so|ok|okay|now)\W+)*(?:(?:what|how)\s+about\s+|and\s+)?(?:(?:for|with|to|from)\s+)?(?P<who>[^?!.,;]{2,60}?)\W*", _I)
 
 
 def of_vendor(rows: list[dict[str, Any]], terms: list[str]) -> list[dict[str, Any]]:
@@ -559,7 +560,7 @@ def _each_named(question: str) -> list[tuple[str, list[str]]]:
 
 
 _FIRM = {"inc", "llc", "ltd", "corp", "llp", "plc", "gmbh", "incorporated", "corporation", "limited"}
-_IN_ALL_WORDS = re.compile(r"\b(?:altogether|overall|in\s+(?:all|total)|(?:right\s+)?now|as\s+of\s+today|today)\b", _I)
+_IN_ALL_WORDS = when_used(r"\b(?:altogether|overall|in\s+(?:all|total)|(?:right\s+)?now|as\s+of\s+today|today)\b", _I)
 
 
 def owes_one(question: str) -> bool:
@@ -586,7 +587,7 @@ def _every_bill(store: Store, settings: Settings, today: date) -> list[dict[str,
     return [bill for group in bills.board(store, settings, today)["groups"] for bill in group["bills"]]
 
 
-_OF_THE_SENDER = re.compile(r"\bowe\s+(?:to\s+)?(?:them|him|her|these\s+(?:guys|people|folks)|th(?:is|ese|at)\s+(?:vendor|supplier|company|sub(?:contractor)?|contractor|sender)s?)\b", _I)
+_OF_THE_SENDER = when_used(r"\bowe\s+(?:to\s+)?(?:them|him|her|these\s+(?:guys|people|folks)|th(?:is|ese|at)\s+(?:vendor|supplier|company|sub(?:contractor)?|contractor|sender)s?)\b", _I)
 
 
 def of_the_sender(store: Store, settings: Settings, question: str, opened: EmailRecord, today: date) -> str:
@@ -656,7 +657,7 @@ def asks_if_paid(question: str) -> bool:
     return bool(_PAID.search(question)) and not asked.on_a_document(question)
 
 
-_A_TIME = re.compile(r"day|week|month|quarter|year|20\d\d|january|february|march|april|may|june|july|august|september|october|november|december|yesterday", _I)
+_A_TIME = when_used(r"day|week|month|quarter|year|20\d\d|january|february|march|april|may|june|july|august|september|october|november|december|yesterday", _I)
 
 
 def none_of_theirs(store: Store, settings: Settings, question: str, today: date) -> str:

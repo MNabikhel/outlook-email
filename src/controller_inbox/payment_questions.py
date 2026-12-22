@@ -25,6 +25,7 @@ from controller_inbox.config import Settings
 from controller_inbox.later import day_label
 from controller_inbox.models import DocumentType, EmailRecord
 from controller_inbox.money import fmt_money
+from controller_inbox.patterns import when_used
 from controller_inbox.store import Store
 
 MOST_LINES = 6
@@ -36,7 +37,7 @@ UNREAD_DAYS = 180  # a file of theirs that couldn't be read counts for this long
 # What an email that asks can be filed as. One you filed as something else yourself is what you say it is.
 _ASKING_KINDS = {DocumentType.REPLY_NEEDED, DocumentType.AP_INVOICE, DocumentType.VENDOR_STATEMENT, DocumentType.OTHER, DocumentType.IMAGE_SCAN}
 
-_REMINDS = re.compile(r"\b(?:past\s+due|overdue|reminder|(?:second|third|final|2nd|3rd)\s+notice)\b", re.IGNORECASE)
+_REMINDS = when_used(r"\b(?:past\s+due|overdue|reminder|(?:second|third|final|2nd|3rd)\s+notice)\b", re.IGNORECASE)
 
 
 # Which emails ask, and about what ------------------------------------------------------------------------------------
@@ -515,7 +516,7 @@ def draft(box: dict[str, Any], hello: str) -> tuple[str, str]:
 
 
 # What a reply may say of paying, of what is here, and of when, only when you typed it: each word by how it starts.
-_CLAIMS = re.compile(
+_CLAIMS = when_used(
     r"\b(approv|authori[sz]|sign(?=ed|ing\s+off)|ok(?:ay)?(?=ed\b|\s+to\b)|accept|agree|confirm|paid|pay|remit|remittance|settl|check(?!ing\b)|cheque|wire|ach\b|transfer|deposit|fund|money|cash|refund|credit|"
     r"mail(?=ed|ing)|in\s+the\s+mail|post(?=ed)|sent|send|went\s+out|gone\s+out|go(?:es|ing)?\s+out|on\s+(?:its|the)\s+way|en\s+route|cut\b|print|issu|process|schedul|releas|queue|clear(?=ed|s|ing)|run\b|batch|"
     r"hold|held|disput|reject|declin|short|wrong|incorrect|invoice|bill|owe|owing|balance|amount|due|overdue|late(?=\s+fee)|receiv|record|system|complet|done|finali|"
@@ -523,7 +524,7 @@ _CLAIMS = re.compile(
     r"jan(?:uary)?\b|feb(?:ruary)?\b|mar(?:ch)?\b|apr(?:il)?\b|may(?=\s+\d)|june?\b|july?\b|aug(?:ust)?\b|sept?(?:ember)?\b|oct(?:ober)?\b|nov(?:ember)?\b|dec(?:ember)?\b)",
     re.IGNORECASE,
 )
-_NOT = re.compile(r"\b(?:not|no|never|nor|without|cannot|unable|nothing|until|unless|if|whether|before)\b|n't\b", re.IGNORECASE)
+_NOT = when_used(r"\b(?:not|no|never|nor|without|cannot|unable|nothing|until|unless|if|whether|before)\b|n't\b", re.IGNORECASE)
 
 
 def _claims(text: str) -> set[tuple[str, bool]]:

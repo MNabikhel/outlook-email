@@ -38,6 +38,7 @@ from controller_inbox.fraud import (
     save_check,
     trust_context,
 )
+from controller_inbox.patterns import when_used
 from controller_inbox.profile import is_finance
 from controller_inbox.store import Store, invoice_key
 
@@ -896,7 +897,7 @@ def _weighed(classified: Classification, me, record, *, subject: str, body: str,
 # "RE:" or "FW:" in any of the languages Outlook writes it (AW, WG, TR, SV, VS, RES, RV, ENC, ANTW, ODP, R, I), and
 # an out-of-office's "Automatic reply:", maybe after a tag a mail server puts in front of outside mail ("[EXTERNAL]",
 # "EXT:"). Microsoft 365 gives no reply headers, so for its mail the subject is all there is to go by.
-_REPLY_SUBJECT = re.compile(
+_REPLY_SUBJECT = when_used(
     r"^\s*(?:(?:\[[^\]\n]{1,30}\]|[a-z]{2,12}\s*:)\s*){0,3}?"
     r"(?:re|fw|fwd|aw|wg|tr|sv|vs|res|rv|enc|antw|odp|r|i|automatic reply|auto[- ]?reply)\s*:",
     re.I,

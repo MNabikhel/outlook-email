@@ -8,6 +8,7 @@ from collections.abc import Iterable
 from functools import lru_cache
 
 from controller_inbox.mail_words import sentences
+from controller_inbox.patterns import when_used
 
 # Words that open a sentence as a name does ("Thanks, ...", "Also, can you ...").
 _NO_NAME = frozenset(
@@ -18,12 +19,12 @@ _NO_NAME = frozenset(
     "company hours balance employees january february march april may june july august september october november december sir madam sirs all ladies gentlemen accounting accounts payable ap ar billing finance office controller "
     "mr mrs ms dr mail phone cell fax tel sent greetings afternoon".split()
 )
-_VOCATIVE = re.compile(
+_VOCATIVE = when_used(
     r"^[\s>*\"'\d.)-]{0,6}(?:(?:and|also|hi|hey|hello|dear)\s+)?(?P<names>[A-Z][a-z]{1,20}(?:(?:\s*,\s*|\s*/\s*|\s+and\s+|\s*&\s*)[A-Z][a-z]{1,20}){0,3})"
     r"(?:\s*[,:]|\s+-+\s|\s*\u2013\s|\s+(?=(?:I|i|we)\s+need\b|(?:can|could|would|will)\s+you\b|(?:please|pls|plz|kindly)\b|you(?:'re|\s+are|\s+can|\s+need)\b|to\s+(?:have|send|get|do|finish|call|review)\b))"
 )
-_HEADER = re.compile(r"(?im)^[ \t>*]*(?P<head>to|cc)\s*:\s*(?P<who>[^\n]{1,300})$")
-_PLACES = re.compile(r"[A-Z][a-z]+")
+_HEADER = when_used(r"(?im)^[ \t>*]*(?P<head>to|cc)\s*:\s*(?P<who>[^\n]{1,300})$")
+_PLACES = when_used(r"[A-Z][a-z]+")
 
 
 def reader_names(readers: Iterable[str]) -> set[str]:

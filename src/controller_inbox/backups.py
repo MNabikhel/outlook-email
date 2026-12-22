@@ -33,6 +33,7 @@ from typing import Callable
 
 from controller_inbox.clock import format_when
 from controller_inbox.config import Settings
+from controller_inbox.patterns import when_used
 from controller_inbox.store import Store
 
 log = logging.getLogger(__name__)
@@ -45,9 +46,9 @@ SPARE = 200 * 1024 * 1024
 TRY_AGAIN_AFTER = 60 * 60
 
 # Only files named exactly so are ever listed, replaced or removed: they are this module's own.
-_DAILY = re.compile(r"closedesk-(\d{4}-\d{2}-\d{2})\.db")
-_ZIP = re.compile(r"closedesk-backup-\d{4}-\d{2}-\d{2}-\d{6}\.zip")
-_PART = re.compile(r"closedesk-[0-9-]+\.db\.[0-9a-f]{8}\.part|closedesk-backup-[0-9-]+\.zip\.[0-9a-f]{8}\.part")
+_DAILY = when_used(r"closedesk-(\d{4}-\d{2}-\d{2})\.db")
+_ZIP = when_used(r"closedesk-backup-\d{4}-\d{2}-\d{2}-\d{6}\.zip")
+_PART = when_used(r"closedesk-[0-9-]+\.db\.[0-9a-f]{8}\.part|closedesk-backup-[0-9-]+\.zip\.[0-9a-f]{8}\.part")
 
 # Left in the folder when a copy finds the database damaged while CloseDesk still runs: the next start looks at the
 # whole database (which takes too long to do at every start) and asks.

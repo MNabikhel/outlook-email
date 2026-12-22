@@ -30,6 +30,7 @@ from controller_inbox.actions import tasks_before
 from controller_inbox.extract import parse_due_date
 from controller_inbox.money import fmt_money, parse_amount
 from controller_inbox.models import TAUGHT_LISTS, ActionItem, ActionStatus, DocumentType, ExtractedFields
+from controller_inbox.patterns import when_used
 
 if TYPE_CHECKING:
     from controller_inbox.models import AttachmentRecord, EmailRecord
@@ -50,26 +51,26 @@ SAME_LINE = 0.6
 ABOVE = 0.06
 
 # An id as printed: a few letters, then a figure and what follows it ("KP-55120", "INV-7", "7741").
-_ID = re.compile(r"(?<![\w-])([A-Za-z]{0,6}[#\-/]?\d[\w\-/.]{0,28})(?![\w-])")
+_ID = when_used(r"(?<![\w-])([A-Za-z]{0,6}[#\-/]?\d[\w\-/.]{0,28})(?![\w-])")
 # Words a label for each field usually has: a label with one of them beats a nearer one without.
 _HINTS = {
-    "invoice_number": re.compile(r"(?i)\b(invoice|inv|ref|reference|number|no|doc|document|bill)\b|#|№"),
-    "po_number": re.compile(r"(?i)\b(p\.?o|purchase|order)\b"),
-    "total": re.compile(r"(?i)\b(total|amount|balance|due|payable|pay)\b"),
-    "due_date": re.compile(r"(?i)\b(due|pay|payable|by)\b"),
-    "invoice_date": re.compile(r"(?i)\b(date|dated|issued)\b"),
-    "vendor": re.compile(r"(?i)\b(vendor|supplier|from|remit|company|payee)\b"),
+    "invoice_number": when_used(r"(?i)\b(invoice|inv|ref|reference|number|no|doc|document|bill)\b|#|№"),
+    "po_number": when_used(r"(?i)\b(p\.?o|purchase|order)\b"),
+    "total": when_used(r"(?i)\b(total|amount|balance|due|payable|pay)\b"),
+    "due_date": when_used(r"(?i)\b(due|pay|payable|by)\b"),
+    "invoice_date": when_used(r"(?i)\b(date|dated|issued)\b"),
+    "vendor": when_used(r"(?i)\b(vendor|supplier|from|remit|company|payee)\b"),
 }
 # An amount, written 1,234.56 or 1.234,56 (group 4 is the thousands mark), with its currency when printed. Not a
 # figure that is part of a longer one, a date ("11/30/2026") or a percentage ("20%").
 _CURRENCY = r"(?:[$€£]|\b(?:USD|CAD|EUR|GBP)\b)"
-_MONEY = re.compile(
+_MONEY = when_used(
     r"(?<![\w.,/-])\(?-?\s*(" + _CURRENCY + r"\s*)?-?\s*"
     r"(\d{1,3}(?:([.,])\d{3})+(?:(?!\3)[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?)"
     r"\)?(?![\w/-]|\s*%|[.,]\d)"
 )
 _MONTH = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?"
-_DATE = re.compile(
+_DATE = when_used(
     r"(?i)\b(\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}|"
     r"" + _MONTH + r"\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4}|"
     r"\d{1,2}(?:st|nd|rd|th)?[\s-]+" + _MONTH + r",?[\s-]+\d{4})\b"
@@ -81,8 +82,8 @@ _VALUE_AT = {
     "total": _MONEY,
     "due_date": _DATE,
     "invoice_date": _DATE,
-    "invoice_number": re.compile(r"[#№]?\s*[A-Za-z]{0,6}[#\-/]?\d"),
-    "po_number": re.compile(r"[#№]?\s*[A-Za-z]{0,6}[#\-/]?\d"),
+    "invoice_number": when_used(r"[#№]?\s*[A-Za-z]{0,6}[#\-/]?\d"),
+    "po_number": when_used(r"[#№]?\s*[A-Za-z]{0,6}[#\-/]?\d"),
 }
 
 
@@ -306,7 +307,7 @@ _NO_NAME = frozenset(
     document ref reference scanned with the and a for from id january february march april may june july august september
     october november december""".split()
 )
-_ADDRESSED = re.compile(r"(?i)\W*(?:bill|sold|ship|invoice|deliver)(?:ed)?\s*to\b|\W*(?:to|attn|attention|customer|client)\s*:")
+_ADDRESSED = when_used(r"(?i)\W*(?:bill|sold|ship|invoice|deliver)(?:ed)?\s*to\b|\W*(?:to|attn|attention|customer|client)\s*:")
 
 
 def letterhead(text: str) -> str:
@@ -333,10 +334,10 @@ _PICKS = {
 }
 _STANDS = {"own": {"own"}, "any": {"own", "column"}, "loose": {"own", "loose"}}
 # A word that makes a longer label of the one after it: "Sub Total", "Order Date".
-_LONGER = re.compile(
+_LONGER = when_used(
     r"(?i)\b(?:sub|order(?:ed)?|ship(?:ping|ped)?|delivery|due|invoice|statement|purchase|p\.?o\.?|customer|account|tax|vat|net|gross|prior|previous|project|job)[\s.-]*$"
 )
-_CELL_END = re.compile(r" \| |\s{2,}|: ")
+_CELL_END = when_used(r" \| |\s{2,}|: ")
 
 
 def _found(lines: list[str], template: dict, *, as_of: date) -> list[tuple[str, str]]:

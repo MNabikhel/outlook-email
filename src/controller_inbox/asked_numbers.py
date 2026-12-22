@@ -14,44 +14,45 @@ from datetime import date
 
 from controller_inbox import links
 from controller_inbox.extract import _MONTH, _NO_ID, extract_fields
+from controller_inbox.patterns import when_used
 from controller_inbox.store import invoice_key
 
-_PLAIN_PREFIX = re.compile(r"^(?:invoice|inv|in|bill|no|nr)(?=\d)")
-_INVOICES_WORD = re.compile(r"(?<![^\W_])(?:invoices?|invs?\.?|bills?)(?![^\W_])", re.IGNORECASE)
+_PLAIN_PREFIX = when_used(r"^(?:invoice|inv|in|bill|no|nr)(?=\d)")
+_INVOICES_WORD = when_used(r"(?<![^\W_])(?:invoices?|invs?\.?|bills?)(?![^\W_])", re.IGNORECASE)
 # Between two numbers of a list, and before its first: "invoices nos. 55120 ($2,310.00), 55163 and 55170". "The invoice
 # for 1420 Riverside" goes on to a place: after "for" comes only an amount.
-_BETWEEN = re.compile(r"(?:\s{1,9}|\([^()\n]{0,60}\)|[$€£]\s?\d[\d,]*(?:\.\d\d)?|\d[\d,]*\.\d\d(?![\d.])|[,;&+#:]|(?:and|or|nos?|numbers?)\b\.?|for(?=\s{1,3}(?:[$€£]|\d[\d,]*\.\d\d(?!\d))))", re.IGNORECASE)
-_NUMBER = re.compile(r"(?:[A-Z]{1,6}[-_/]?)?\d[A-Z0-9]*(?:[-_/][A-Z0-9]*\d[A-Z0-9]*)*(?![\w%]|[.,/]\d)", re.IGNORECASE)
-_COUNTED = re.compile(r"\s{0,9}(?:(?:calendar\s+|business\s+)?days?|weeks?|months?|hours?|hrs|units?|pcs|pieces|pages?|copies|cy|sf|lf|lbs?|tons?|am|pm|x)\b", re.IGNORECASE)
+_BETWEEN = when_used(r"(?:\s{1,9}|\([^()\n]{0,60}\)|[$€£]\s?\d[\d,]*(?:\.\d\d)?|\d[\d,]*\.\d\d(?![\d.])|[,;&+#:]|(?:and|or|nos?|numbers?)\b\.?|for(?=\s{1,3}(?:[$€£]|\d[\d,]*\.\d\d(?!\d))))", re.IGNORECASE)
+_NUMBER = when_used(r"(?:[A-Z]{1,6}[-_/]?)?\d[A-Z0-9]*(?:[-_/][A-Z0-9]*\d[A-Z0-9]*)*(?![\w%]|[.,/]\d)", re.IGNORECASE)
+_COUNTED = when_used(r"\s{0,9}(?:(?:calendar\s+|business\s+)?days?|weeks?|months?|hours?|hrs|units?|pcs|pieces|pages?|copies|cy|sf|lf|lbs?|tons?|am|pm|x)\b", re.IGNORECASE)
 # A number that starts an address: "1420 Riverside Drive", "500 Oak St".
-_STREET = re.compile(
+_STREET = when_used(
     r"\d{1,6}[ \t]+(?:[A-Z0-9][\w.'\u2019-]{0,30}[ \t]+){1,4}?(?i:boulevard|blvd|street|st|avenue|ave|road|rd|drive|dr|lane|ln|parkway|pkwy|highway|hwy|court|ct|circle|loop|plaza|place|way|terrace|trail)\b(?!-)"
 )
-_YEAR_OR_DAY = re.compile(r"(?:19|20)\d\d(?:[-/]\d\d?(?:[-/]\d\d?)?)?")
-_PHONE = re.compile(r"(?:1[-.])?(?:\d{3}[-.])?\d{3}[-.]\d{4}")
-_MONTH_BEFORE = re.compile(r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s*$", re.IGNORECASE)
-_ANOTHERS = re.compile(r"\b(?:po|p\.o\.|job|project|account|acct|order|contract|ext|phone|fax|check|ck|co)\b[\s.#:]{0,4}(?:no\.?|number)?[\s#:]{0,3}$", re.IGNORECASE)
+_YEAR_OR_DAY = when_used(r"(?:19|20)\d\d(?:[-/]\d\d?(?:[-/]\d\d?)?)?")
+_PHONE = when_used(r"(?:1[-.])?(?:\d{3}[-.])?\d{3}[-.]\d{4}")
+_MONTH_BEFORE = when_used(r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s*$", re.IGNORECASE)
+_ANOTHERS = when_used(r"\b(?:po|p\.o\.|job|project|account|acct|order|contract|ext|phone|fax|check|ck|co)\b[\s.#:]{0,4}(?:no\.?|number)?[\s#:]{0,3}$", re.IGNORECASE)
 # A number with no "invoice" before it: "Following up on RC-2212", "Harbor 55120".
-_LOOSE = re.compile(r"(?<![\w$€£.,/-])(?:[A-Za-z]{1,6}[-#]?\d{2,10}(?:-\d+)*|\d{4,12}(?:-\d+)*)(?![\w%]|[.,/]\d)")
+_LOOSE = when_used(r"(?<![\w$€£.,/-])(?:[A-Za-z]{1,6}[-#]?\d{2,10}(?:-\d+)*|\d{4,12}(?:-\d+)*)(?![\w%]|[.,/]\d)")
 # A line of a list: a bullet or a day first, maybe, then the number.
 _DAY = r"(?:\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}|\d{4}-\d\d-\d\d|" + _MONTH + r"\.?\s{1,3}\d{1,2}(?:,?\s{1,3}\d{4})?(?!\d))"
-_LINE_START = re.compile(r"[\s>*•·–|-]{0,9}(?:\(?\d{1,2}[.)]\s{1,5})?(?:" + _DAY + r"[\s|,;:–-]{1,9})?(?:#\s?)?", re.IGNORECASE)
-_MONEY = re.compile(r"[$€£]\s?\d[\d,]*(?:\.\d\d)?|(?<![\d.,])\d[\d,]*\.\d\d(?![\d.])")
-_DAY_ON_IT = re.compile(_DAY, re.IGNORECASE)
+_LINE_START = when_used(r"[\s>*•·–|-]{0,9}(?:\(?\d{1,2}[.)]\s{1,5})?(?:" + _DAY + r"[\s|,;:–-]{1,9})?(?:#\s?)?", re.IGNORECASE)
+_MONEY = when_used(r"[$€£]\s?\d[\d,]*(?:\.\d\d)?|(?<![\d.,])\d[\d,]*\.\d\d(?![\d.])")
+_DAY_ON_IT = when_used(_DAY, re.IGNORECASE)
 # What may stand between a number and its amount ("55120 of 11/06/2026 for $2,310.00"), and what after an amount says
 # that it is another's: a fee, a part of it, or a second figure.
-_SAYS = re.compile(
+_SAYS = when_used(
     r"[\s,:;(|=–-]{0,9}(?:(?:dated|due|from|of|on)?\s{0,3}" + _DAY + r"[\s,:;|–-]{0,9}){0,2}"
     r"(?:(?:for|is|was|at|of|in\s+the\s+amount\s+of|(?:the\s+)?(?:amount|total)(?:\s+(?:due|of|is))?|total(?:l?ing|s))[\s:]{1,4}){0,2}([$€£])\s?(\d[\d,]*(?:\.\d\d)?)(?![\d.,]*\d)",
     re.IGNORECASE,
 )
-_NOT_ITS_SUM = re.compile(
+_NOT_ITS_SUM = when_used(
     r"[\s)]{0,3}(?:(?:in|of|as|for)\s+)?(?:an?\s+|the\s+)?(?:late\s+(?:fee|charge|payment)|fees?|interest|penalt|finance|service\s+charge|short|credit|discount|retain|deposit|less|off\b|each|per\b|combined|altogether|together|/)|[ \t|,;/+–-]{1,9}(?:[$€£]\s?)?\d[\d,]*\.\d\d(?!\d)|[ \t|/+–-]{1,9}[$€£]",
     re.IGNORECASE,
 )
 # Another number right before it in the same list, with no amount of its own.
-_ONE_BEFORE = re.compile(r"(?<![\w.,/$€£-])[A-Z]{0,6}[-_]?(?!(?:19|20)\d\d\b)\d{3,}[A-Z]{0,3}\s{0,3}(?:[,&/–-]|and\b|or\b|to\b|through\b|plus\b)\s{0,3}(?:and\s{1,3})?#?$", re.IGNORECASE)
-_APPS = re.compile(r"\b(?:pay(?:ment)?[ -]?app(?:lication)?s?|draws?(?:\s+requests?)?)\s{0,3}(?:numbers?|nos?\.?|#)?\s{0,3}#?(\d{1,3}(?:\s{0,3}(?:,|&|and|,\s?and)\s{0,3}#?\d{1,3}){0,5})(?![\w%]|[-./]\d)", re.IGNORECASE)
+_ONE_BEFORE = when_used(r"(?<![\w.,/$€£-])[A-Z]{0,6}[-_]?(?!(?:19|20)\d\d\b)\d{3,}[A-Z]{0,3}\s{0,3}(?:[,&/–-]|and\b|or\b|to\b|through\b|plus\b)\s{0,3}(?:and\s{1,3})?#?$", re.IGNORECASE)
+_APPS = when_used(r"\b(?:pay(?:ment)?[ -]?app(?:lication)?s?|draws?(?:\s+requests?)?)\s{0,3}(?:numbers?|nos?\.?|#)?\s{0,3}#?(\d{1,3}(?:\s{0,3}(?:,|&|and|,\s?and)\s{0,3}#?\d{1,3}){0,5})(?![\w%]|[-./]\d)", re.IGNORECASE)
 _RANGE_FILLED = 6  # of a range, this many between its ends are looked for
 
 

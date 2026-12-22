@@ -28,6 +28,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
 from controller_inbox import file_kinds, long_scans, ocr, pdf_layout, tables
+from controller_inbox.patterns import when_used
 
 # pypdf and pdfminer warn on the small defects many real PDFs have ("EOF marker not found") and
 # still read them; with no logging set up, those warnings land in the user's terminal.
@@ -47,9 +48,9 @@ SPREADSHEET_SUFFIXES = (".xlsx", ".xlsm", ".xltx", ".xltm")
 WORD_SUFFIXES = (".docx", ".docm", ".dotx", ".dotm", ".doc", ".dot")
 SLIDE_SUFFIXES = (".pptx", ".pptm", ".ppsx", ".ppsm", ".potx", ".potm")
 # The line that starts each page, sheet, slide or part of a file's text ("[page 3]", "[sheet "AP" (A1:F40)]").
-MARKER_RE = re.compile(r"^\[(page \d+|sheet \"[^\"\n]*\"[^\]\n]*|slide \d+|part \d+)\]\s*$", re.M)
+MARKER_RE = when_used(r"^\[(page \d+|sheet \"[^\"\n]*\"[^\]\n]*|slide \d+|part \d+)\]\s*$", re.M)
 # A page's own marker, with its number.
-PAGE_MARKER_RE = re.compile(r"^\[page (\d+)\]\s*$", re.M)
+PAGE_MARKER_RE = when_used(r"^\[page (\d+)\]\s*$", re.M)
 
 
 @dataclass
@@ -83,7 +84,7 @@ def extract_document(filename: str, content_type: str, data: bytes) -> str:
 # The last line of a file's text that is longer than is kept.
 STOPPED = "[CloseDesk stopped reading here: the file is very long.]"
 # The line after a sheet's last row that says how many more it has.
-_ROWS_LEFT = re.compile(r"\[(\d+) more rows not shown(; ask for a range such as rows )?.*\]")
+_ROWS_LEFT = when_used(r"\[(\d+) more rows not shown(; ask for a range such as rows )?.*\]")
 # Room kept in a sheet cut short for the lines that say what was left out.
 _NOTES_ROOM = 250
 
@@ -257,9 +258,9 @@ def pdf_text(data: bytes) -> str:
 
 
 # A figure on a page: an amount with a thousands comma or decimals, or a number of three digits or more.
-_FIGURES = re.compile(r"\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+\.\d+|\d{3,}")
+_FIGURES = when_used(r"\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+\.\d+|\d{3,}")
 # A line ending in a number, as a table of contents' lines end in their page numbers.
-_LINE_ENDS_IN_NUMBER = re.compile(r"(?m)\b[A-Z]?-?\d{1,4}\s*$")
+_LINE_ENDS_IN_NUMBER = when_used(r"(?m)\b[A-Z]?-?\d{1,4}\s*$")
 
 
 def _page_list(numbers: list[int], more: int = 0) -> str:
@@ -647,7 +648,7 @@ def _docx_lines(blocks) -> list[str]:
 
 
 # A line of a page header or footer that is only the page's number: "Page 1 of 3", "- 2 -".
-_PAGE_NUMBER = re.compile(r"(?i)\W*(?:page\b\s*)?\d{0,4}\s*(?:(?:of|/)\s*\d{0,4})?\W*")
+_PAGE_NUMBER = when_used(r"(?i)\W*(?:page\b\s*)?\d{0,4}\s*(?:(?:of|/)\s*\d{0,4})?\W*")
 
 
 def docx_margins(document) -> tuple[list, list]:
@@ -698,7 +699,7 @@ def docx_notes(document) -> list[tuple[str, list[tuple[int, Any]]]]:
     return found
 
 
-_DELETED = re.compile(r"\[deleted: [^\]\n]*\]")
+_DELETED = when_used(r"\[deleted: [^\]\n]*\]")
 
 
 def without_deletions(text: str) -> str:
@@ -898,11 +899,11 @@ _HEADER_SEARCH = 50
 # How far under a two-cell title the wider heading row it stands over is looked for.
 _TITLE_SEARCH = 10
 # Headings of a column of numbers that name something rather than count it: an invoice or account number, a year.
-_ID_COLUMN = re.compile(
+_ID_COLUMN = when_used(
     r"(?i)(?:\b(?:no|nos|nbr|num|number|id|code|ref|reference|acct|account|gl|year|fy|period|dept|department|store|"
     r"branch|site|entity|cost cent(?:er|re)|cc|po|check|cheque|invoice|zip|postal code)\.?|#)\s*$"
 )
-_GROUPED_WHOLE = re.compile(r"\d{1,3}(?:,\d{3})+")
+_GROUPED_WHOLE = when_used(r"\d{1,3}(?:,\d{3})+")
 
 
 def _label(heading) -> str:
@@ -1155,7 +1156,7 @@ def _shaped_like(under: SheetRow, later: list[SheetRow]) -> bool:
     )
 
 
-_MONTH_HEADING = re.compile(r"(?i)(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?(\s*[-' ]?\s*\d{2,4})?|q[1-4](\s*\d{2,4})?|(19|20)\d\d")
+_MONTH_HEADING = when_used(r"(?i)(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?(\s*[-' ]?\s*\d{2,4})?|q[1-4](\s*\d{2,4})?|(19|20)\d\d")
 
 
 def _two_row_labels(top: dict[int, str], under: dict[int, object]) -> dict[int, str]:
@@ -1315,7 +1316,7 @@ def _is_zero(value) -> bool:
     return _is_figure(value) and value == 0
 
 
-_DIFFERENCE = re.compile(r"=\+?\$?([A-Z]{1,3})\$?(\d+)-\$?([A-Z]{1,3})\$?(\d+)")
+_DIFFERENCE = when_used(r"=\+?\$?([A-Z]{1,3})\$?(\d+)-\$?([A-Z]{1,3})\$?(\d+)")
 
 
 def _borne_out(formula: str, row: int, values) -> bool:
@@ -1374,12 +1375,12 @@ def _columns_left_out(first: int, last: int, *, workbook: bool = True) -> str:
     return f"[Columns {left}–{right} not shown; ask read_cells for them, such as {left}1:{right}40.]"
 
 
-_MERGE_CELL = re.compile(rb'<(?:\w+:)?mergeCell\b[^>]*?\bref="([A-Z]{1,3})(\d+):([A-Z]{1,3})(\d+)"')
+_MERGE_CELL = when_used(rb'<(?:\w+:)?mergeCell\b[^>]*?\bref="([A-Z]{1,3})(\d+):([A-Z]{1,3})(\d+)"')
 
 
-_ROW_TAG = re.compile(rb'<(?:\w+:)?row\b[^>]*>')
-_ROW_NUMBER = re.compile(rb'\br="(\d+)"')
-_HIDDEN = re.compile(rb'\bhidden="(?:1|true)"')
+_ROW_TAG = when_used(rb'<(?:\w+:)?row\b[^>]*>')
+_ROW_NUMBER = when_used(rb'\br="(\d+)"')
+_HIDDEN = when_used(rb'\bhidden="(?:1|true)"')
 
 
 def _sheet_marks(sheet) -> tuple[list[tuple[int, int, int, int]], set[int]]:
@@ -1827,7 +1828,7 @@ def decode_text(data: bytes) -> str:
 
 
 _MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December")
-_DATE_PART = re.compile(r'(?i)"([^"]*)"|\\(.)|mmmm|mmm|mm|m|yyyy|yy|[^a-z]')
+_DATE_PART = when_used(r'(?i)"([^"]*)"|\\(.)|mmmm|mmm|mm|m|yyyy|yy|[^a-z]')
 
 
 # The signs a currency format can show, as they are written here: the four a figure is read with anywhere, else the
@@ -1838,9 +1839,9 @@ _CURRENCY_SIGNS = {
     "฿": "THB ", "₱": "PHP ", "₫": "VND ", "zł": "PLN ", "Kč": "CZK ", "Ft": "HUF ",
 }
 _KRONER = {"41d": "SEK ", "414": "NOK ", "406": "DKK "}
-_BRACKET_CURRENCY = re.compile(r"\[\$([^\]\-]*)(?:-([0-9A-Fa-f]*)[^\]]*)?\]")
-_LITERAL = re.compile(r'"([^"]*)"|\\(.)|([$€£¥])')
-_SCALED = re.compile(r"[0#?](,+)(?![0#?,])")
+_BRACKET_CURRENCY = when_used(r"\[\$([^\]\-]*)(?:-([0-9A-Fa-f]*)[^\]]*)?\]")
+_LITERAL = when_used(r'"([^"]*)"|\\(.)|([$€£¥])')
+_SCALED = when_used(r"[0#?](,+)(?![0#?,])")
 
 
 def _currency(section: str) -> tuple[str, str]:
@@ -2100,7 +2101,7 @@ def _sub_label(label: str, piece: str, n: int) -> str:
 
 # A page's layout label on a line of its own ("[notes]", "[facts]", "[table]"): where a part of the page starts, with
 # nothing in it to read.
-LAYOUT_MARK_RE = re.compile(r"^\s*\[(?:heading|facts|table|notes|columns)(?: [^\]\n]{0,40})?\]\s*$", re.I)
+LAYOUT_MARK_RE = when_used(r"^\s*\[(?:heading|facts|table|notes|columns)(?: [^\]\n]{0,40})?\]\s*$", re.I)
 
 
 def opening(text: str, limit: int) -> str:
@@ -2127,9 +2128,9 @@ def outline(text: str, *, limit: int = 40) -> list[str]:
 
 # A word as the questions, the mail search, the passage search and past answers all read it: letters and figures,
 # with the marks inside a name, a code, an address or a figure ("F-150", "ap@vendor.com", "12.5%", "AT&T", "5,000").
-_TERM = re.compile(r"\d{1,3}(?:,\d{3})+(?:\.\d+)?(?![\d%A-Za-z]|,\d)|[A-Za-z0-9][A-Za-z0-9.@$%&'-]*[A-Za-z0-9%]|[A-Za-z0-9]")
+_TERM = when_used(r"\d{1,3}(?:,\d{3})+(?:\.\d+)?(?![\d%A-Za-z]|,\d)|[A-Za-z0-9][A-Za-z0-9.@$%&'-]*[A-Za-z0-9%]|[A-Za-z0-9]")
 # A possessive or a contraction's ending: "Reyes's" is "reyes", "don't" is "don".
-_ENDING = re.compile(r"'(?:s|t|ll|re|ve|d|m)$")
+_ENDING = when_used(r"'(?:s|t|ll|re|ve|d|m)$")
 # The words every question has that say nothing about what it is after; each caller adds its own.
 STOP_WORDS = frozenset(
     """
@@ -2180,12 +2181,12 @@ def search_parts(text: str, query: str, *, limit: int | None = 3, stop: set[str]
     return [item[2] for item in scored[:limit]]
 
 
-_TYPED_AMOUNT = re.compile(r"[-(]?(?:US\$|[$€£])?(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?\)?", re.I)
+_TYPED_AMOUNT = when_used(r"[-(]?(?:US\$|[$€£])?(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?\)?", re.I)
 # Letters whose mark isn't a separate accent, and the quotation marks and dashes Word types by itself.
 _LETTER_TYPED_AS = dict(zip("łŁøØđĐħĦı’‘ʼ“”–—‑", "lLoOdDhHi'''\"\"---"))
-_NOT_ASCII = re.compile(r"[^\x00-\x7f]")
+_NOT_ASCII = when_used(r"[^\x00-\x7f]")
 # The lines a file's text has where part of the file was not read.
-_LEFT_OUT = re.compile(
+_LEFT_OUT = when_used(
     r"^\[(?:CloseDesk stopped reading here|CloseDesk (?:hasn't|didn't) read scanned|CloseDesk read the first \d|\d+ more rows not shown|More slides not shown"
     r"|The workbook has \d+ sheets; CloseDesk read|Columns [A-Z]+–[A-Z]+ not shown)", re.M
 )
@@ -2399,11 +2400,11 @@ def read_part(text: str, label: str) -> Part | None:
 
 # Not part of a longer name (LOG10, ATAN2, 1.5E10) or of a link to another workbook ([1]Sheet1!B2),
 # and not a function's name (LOG10( ).
-_FORMULA_REF = re.compile(
+_FORMULA_REF = when_used(
     r"(?<![\w.\]!$'])(?:'((?:[^']|'')+)'!|([A-Za-z0-9_.]+)!)?\$?([A-Z]{1,3})\$?(\d+)(?::\$?([A-Z]{1,3})\$?(\d+))?(?![\w(!])"
 )
-_FORMULA_TEXT = re.compile(r'"(?:[^"]|"")*"')
-_FORMULA_LINK = re.compile(r"'?\[[^\[\]]+\][^\[\]!(),;+\-*/^&=<>]*!\$?[A-Za-z_]*\$?\d*(?::\$?[A-Z]{1,3}\$?\d+)?")
+_FORMULA_TEXT = when_used(r'"(?:[^"]|"")*"')
+_FORMULA_LINK = when_used(r"'?\[[^\[\]]+\][^\[\]!(),;+\-*/^&=<>]*!\$?[A-Za-z_]*\$?\d*(?::\$?[A-Z]{1,3}\$?\d+)?")
 
 
 class Books:

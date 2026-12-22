@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, Any
 from controller_inbox import company
 from controller_inbox.models import ActionItem, ActionStatus, DocumentType, EmailRecord, ExtractedFields, Importance
 from controller_inbox.money import fmt_money, symbol_for
+from controller_inbox.patterns import when_used
 
 if TYPE_CHECKING:
     from controller_inbox.config import Settings
@@ -54,45 +55,45 @@ LINES = (
      r"currentpaymentdue|currentamountdue|(?:total|amount|payment)due(?:for)?this(?:application|period|billing)|this(?:billing|payment)(?!period|application)"),
     ("balance", "9", "Balance to finish", r"balancetofinish(?:,?including)?(?:ret(?:ainage|ention))?"),
 )
-WORDS = tuple((key, number, label, re.compile(words)) for key, number, label, words in LINES)
+WORDS = tuple((key, number, label, when_used(words)) for key, number, label, words in LINES)
 LABELS = {key: (number, label) for key, number, label, _words in LINES}
 _SUMS = ("done", "retainage", "earned", "previous", "due")
 _OF_THE_CONTRACT = ("original", "changes", "contract")
 # "This billing" can be before the retainage: taken for the payment due only when the sums say so.
-_DUE_ITSELF = re.compile(r"currentpaymentdue|currentamountdue|due(?:for)?this")
+_DUE_ITSELF = when_used(r"currentpaymentdue|currentamountdue|due(?:for)?this")
 # The words of the form itself. A form of the sub's own may mean another thing by "previously billed" (with the
 # retainage, say): one of those is never said not to add up.
 _FORM_WORDS = {
-    "done": re.compile(r"totalcompleted"), "retainage": re.compile(r"ret(?:ainage|ention)"), "earned": re.compile(r"earnedlessret(?:ainage|ention)|totalearnedlesstotal"),
-    "previous": re.compile(r"(?:previous|prior)certificate"), "due": re.compile(r"currentpaymentdue"),
-    "original": re.compile(r"originalcontractsum"), "changes": re.compile(r"netchange"), "contract": re.compile(r"contractsumtodate"),
+    "done": when_used(r"totalcompleted"), "retainage": when_used(r"ret(?:ainage|ention)"), "earned": when_used(r"earnedlessret(?:ainage|ention)|totalearnedlesstotal"),
+    "previous": when_used(r"(?:previous|prior)certificate"), "due": when_used(r"currentpaymentdue"),
+    "original": when_used(r"originalcontractsum"), "changes": when_used(r"netchange"), "contract": when_used(r"contractsumtodate"),
 }
 # What the words beside a retainage say it is of: this bill alone, or all the work so far.
-_THIS_BILLS = re.compile(r"this|current")
-_ALL_HELD = re.compile(r"todate|held")
-_RATE = re.compile(r"(?<![\d.])(\d{1,2}(?:\.\d{1,3})?) ?%")
+_THIS_BILLS = when_used(r"this|current")
+_ALL_HELD = when_used(r"todate|held")
+_RATE = when_used(r"(?<![\d.])(\d{1,2}(?:\.\d{1,3})?) ?%")
 # A workbook's text has the value behind the cell, 26800.055 where the sheet shows 26,800.06.
-_PAST_CENTS = re.compile(r"(?<![\w.,/-])\d{1,3}(?:,\d{3})+\.\d{3,}(?![\d%]| ?%)|(?<![\w.,/-])\d{1,12}\.\d{3,}(?![\d%]| ?%)")
-_WORKBOOK = re.compile(r"^\[sheet \"", re.M)
+_PAST_CENTS = when_used(r"(?<![\w.,/-])\d{1,3}(?:,\d{3})+\.\d{3,}(?![\d%]| ?%)|(?<![\w.,/-])\d{1,12}\.\d{3,}(?![\d%]| ?%)")
+_WORKBOOK = when_used(r"^\[sheet \"", re.M)
 
-_NAMED = re.compile(
+_NAMED = when_used(
     r"applicationforpayment|certificateforpayment|applicationandcertificate|(?:pay|payment)application|payapp(?![a-z])|g702|"
     r"progressbilling|currentpaymentdue|contractsumtodate|subcontractorinvoice"
 )
-_WAIVER = re.compile(r"conditionalwaiver|waiverandrelease|waiveroflien|releaseoflien|releaseorwaiver")
-_CONTINUED = re.compile(r"\n[^\n]{0,30}continuation[ \t]{0,3}sheet[^\n]{0,80}\n", re.I)
-_PAGE = re.compile(r"^\[(?:page (\d{1,5})|sheet \"[^\"\n]*\"[^\]\n]*)\][ \t]*$", re.M)
+_WAIVER = when_used(r"conditionalwaiver|waiverandrelease|waiveroflien|releaseoflien|releaseorwaiver")
+_CONTINUED = when_used(r"\n[^\n]{0,30}continuation[ \t]{0,3}sheet[^\n]{0,80}\n", re.I)
+_PAGE = when_used(r"^\[(?:page (\d{1,5})|sheet \"[^\"\n]*\"[^\]\n]*)\][ \t]*$", re.M)
 _AS_SCAN = "read with OCR"  # how ``ocr`` heads the text of a scan
 _PAGE_CHARS = 20_000  # the summary is one page; a page longer than this is something else, and only its start is looked at
 
-_FIGURE = re.compile(
+_FIGURE = when_used(
     r"(?<![\w.,/-])(?P<sign>\(? ?[-\u2212]? ?\$? ?[-(\u2212]? ?)(?P<n>\d{1,3}(?:,\d{3})+(?:\.\d\d)?|\d{1,12}\.\d\d|0)(?![\w%/-]| ?%|[.,]\d)"
     r"|(?<=\|) ?\$? ?(?P<none>[-\u2013\u2014]) ?(?=\||\n|$)|(?P<nil>\$ ?[-\u2013\u2014](?=[ \n|]|$))"
 )
 # A whole number alone in its cell, as a workbook without cents has it.
-_WHOLE = re.compile(r"(?<=[|$])(?P<sign> ?\$? ?[-(\u2212]? ?)(?P<n>\d{1,9}) ?\)? ?(?=\||\n|$)")
-_CELL = re.compile(r"(?m)(^| \| )[A-Z]{1,3}\d{1,7}: ")
-_PART_OF_RETAINAGE = re.compile(r"\bstored\b|\bcompleted\b|^\W*[ab][.)]", re.I)
+_WHOLE = when_used(r"(?<=[|$])(?P<sign> ?\$? ?[-(\u2212]? ?)(?P<n>\d{1,9}) ?\)? ?(?=\||\n|$)")
+_CELL = when_used(r"(?m)(^| \| )[A-Z]{1,3}\d{1,7}: ")
+_PART_OF_RETAINAGE = when_used(r"\bstored\b|\bcompleted\b|^\W*[ab][.)]", re.I)
 
 ZERO, CENT, ROUNDING = Decimal(0), Decimal("0.01"), Decimal(1)
 # How far figures that were each rounded to the cent can be from each other's sums.
@@ -340,21 +341,21 @@ def _exact(value: Any) -> Decimal:
 # --- What it says of itself --------------------------------------------------------------------------------------
 
 _NUMBER_END = r"(?!\d|[/.,-]\d| ?%| days?\b)"
-_NUMBER = re.compile(
+_NUMBER = when_used(
     r"(?<!this )\b(?:application|app\.?|billing|draw|requisition|subcontractor ?invoice)(?: ?for ?payment)? ?(?:number|num|no\.?|#)?[ :#|]{0,6}(?:no\.? ?)?0{0,3}(\d{1,3})" + _NUMBER_END,
     re.I,
 )
 # In a file's name or a subject: "Summit_PayApp-04.pdf", "Pay App #4", "PA2". Not a date ("Pay App 11-30-26").
-_IN_NAME = re.compile(
+_IN_NAME = when_used(
     r"(?<![a-z])(?:pay(?:ment)?[ _-]?app(?:lication)?s?|progress[ _-]?billing|pa)[ _-]{0,3}(?:number|num|no\.?|#)?[ _#-]{0,3}0{0,3}(\d{1,3})(?!\d|[-_./]\d|[ _]20\d\d)", re.I
 )
-_CONTRACT_NO = re.compile(
+_CONTRACT_NO = when_used(
     r"\b(?:(?:sub)?contract ?(?:number|no\.?|#)|(?:subcontract|commitment)(?: ?(?:number|no\.?|#))?)[ :#|]{1,6}(?=[\w.-]{0,20}\d)([A-Z0-9][\w.-]{2,20})(?![/\w,])", re.I
 )
-_JOB_NO = re.compile(r"\b(?:project|job) ?(?:numbers?|nos?\.?|#)?[ :#|]{1,6}(\d{2,6}(?:-\d{2,5})?)(?![\d,./-])", re.I)
-_BY = re.compile(r"\b(?:from(?: ?\(? ?(?:sub)?contractor ?\)?)?|(?:sub)?contractor) ?[:|][ :|]{0,4}([A-Z][^|\n:]{2,60})", re.I)
-_BY_ENDS = re.compile(r"\b(?:via\b|application|project|period|architect|by\b)", re.I)
-_PERIOD = re.compile(
+_JOB_NO = when_used(r"\b(?:project|job) ?(?:numbers?|nos?\.?|#)?[ :#|]{1,6}(\d{2,6}(?:-\d{2,5})?)(?![\d,./-])", re.I)
+_BY = when_used(r"\b(?:from(?: ?\(? ?(?:sub)?contractor ?\)?)?|(?:sub)?contractor) ?[:|][ :|]{0,4}([A-Z][^|\n:]{2,60})", re.I)
+_BY_ENDS = when_used(r"\b(?:via\b|application|project|period|architect|by\b)", re.I)
+_PERIOD = when_used(
     r"\bperiod ?(?:to|ending|end|thru|through)[ :|]{0,6}(?:(\d{1,2})/(\d{1,2})/(\d{4}|\d{2})(?!\d)|(\d{4})-(\d{2})-(\d{2})|([A-Z][a-z]{2,8})\.? (\d{1,2}),? (\d{4}))", re.I
 )
 _MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
@@ -429,7 +430,7 @@ def read(text: str) -> dict[str, Any] | None:
     return copy.deepcopy(found) if found else None
 
 
-_ONLY_WHICH = re.compile(r"(?:pay|app(?:lication)?|pa|no|[-_#. ])*0{0,6}(\d{1,3})", re.I)
+_ONLY_WHICH = when_used(r"(?:pay|app(?:lication)?|pa|no|[-_#. ])*0{0,6}(\d{1,3})", re.I)
 
 
 def with_pay_app(fields: ExtractedFields, filename: str, text: str) -> ExtractedFields:
@@ -540,7 +541,7 @@ class PayApp:
 
 
 # Services that send many subcontractors' pay apps from one address.
-_SENT_FOR_OTHERS = re.compile(r"(?:^|[@.])(?:procore|procoretech|texturacorp|textura|gcpay|docusign|buildertrend|bill|sitecapture|dropbox|adobesign|echosign)\.(?:com|net)$")
+_SENT_FOR_OTHERS = when_used(r"(?:^|[@.])(?:procore|procoretech|texturacorp|textura|gcpay|docusign|buildertrend|bill|sitecapture|dropbox|adobesign|echosign)\.(?:com|net)$")
 
 
 def of(email: EmailRecord, settings: Settings, *, ours: Collection[str], hidden: Iterable[str] = ()) -> list[PayApp]:
@@ -828,8 +829,8 @@ def settle(store: Store, settings: Settings, email: EmailRecord, *, now: datetim
             return
 
 
-_NOT_THIS = re.compile(r"Don't enter (.*): replaced by the one of [A-Z][a-z]{2} \d{1,2}")
-_WHICH_NEWER = re.compile(r"^Replaced by [^\n]{1,80}? for [^\n]{1,40}? \(it came [A-Z][a-z]{2} \d{1,2}\)\. ")
+_NOT_THIS = when_used(r"Don't enter (.*): replaced by the one of [A-Z][a-z]{2} \d{1,2}")
+_WHICH_NEWER = when_used(r"^Replaced by [^\n]{1,80}? for [^\n]{1,40}? \(it came [A-Z][a-z]{2} \d{1,2}\)\. ")
 
 
 def _entered(item: ActionItem, newer: PayApp | None) -> tuple[str, str]:

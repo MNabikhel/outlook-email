@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING
 from urllib.parse import urlparse
 
 from controller_inbox.local_llm import THIS_COMPUTER, ModelStatus, check_model, token_context
+from controller_inbox.patterns import when_used
 
 if TYPE_CHECKING:
     from controller_inbox.config import Settings
@@ -141,9 +142,9 @@ SMALLEST_CARD = 4 * GB
 # is named by its model: "AMD Radeon RX 7800 XT", "AMD Radeon PRO W7600", "Intel(R) Arc(TM) A770 Graphics". The
 # graphics built into Ryzen 2000 and 3000 processors carry RX too ("AMD Radeon(TM) RX Vega 10 Graphics"), so a Vega
 # with a number and then "Graphics" is built in, where a Vega card is named "Radeon RX Vega 64".
-_BUILT_IN = re.compile(r"graphics", re.IGNORECASE)
-_BUILT_IN_VEGA = re.compile(r"\bVega\s*\d+\s+Graphics", re.IGNORECASE)
-_A_CARD = re.compile(r"\bRX\b|\bPRO\b|\bArc(\(TM\))?\s+[AB]\d|NVIDIA|GeForce|Quadro", re.IGNORECASE)
+_BUILT_IN = when_used(r"graphics", re.IGNORECASE)
+_BUILT_IN_VEGA = when_used(r"\bVega\s*\d+\s+Graphics", re.IGNORECASE)
+_A_CARD = when_used(r"\bRX\b|\bPRO\b|\bArc(\(TM\))?\s+[AB]\d|NVIDIA|GeForce|Quadro", re.IGNORECASE)
 DRM_CARDS = Path("/sys/class/drm")
 PROBE_SECONDS = 2
 

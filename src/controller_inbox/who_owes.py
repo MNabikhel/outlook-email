@@ -8,19 +8,20 @@ import re
 from datetime import date, timedelta
 
 from controller_inbox.mail_words import _A_DAY, _DAY_SAID, _straight, asks_approval, leans_on_you, open_question, requests, sentences, states_a_bill, unwrap
+from controller_inbox.patterns import when_used
 
 _REST = r"(?:[^.?!\n]|\.(?=\d))"
 _PAY = r"(?:payments?|check|cheque|ach|wire|eft|transfer|deposit|remittance)"
 _BILL = r"(?:invoices?|inv\b\.?|bill|account|balance|it|they|these|those|both|that|this|everything|all)"
-_IF = re.compile(r"\b(?:if|once|until|unless|when|whether|as\s+soon\s+as|should\s+you|please\s+(?:pay|remit))\b|\?", re.IGNORECASE)
-_NOT_YET = re.compile(r"\b(?:not|haven't|hasn't|isn't|wasn't|didn't|don't|never\s+(?!mind)|yet|still|unable|can't|cannot|couldn't|must|(?:has|have|needs?)\s+to|partial\w*|prior|previous|last\s+(?:month|invoice)|deposit\s+was)\b", re.IGNORECASE)
-_NOTHING_OWED = re.compile(
+_IF = when_used(r"\b(?:if|once|until|unless|when|whether|as\s+soon\s+as|should\s+you|please\s+(?:pay|remit))\b|\?", re.IGNORECASE)
+_NOT_YET = when_used(r"\b(?:not|haven't|hasn't|isn't|wasn't|didn't|don't|never\s+(?!mind)|yet|still|unable|can't|cannot|couldn't|must|(?:has|have|needs?)\s+to|partial\w*|prior|previous|last\s+(?:month|invoice)|deposit\s+was)\b", re.IGNORECASE)
+_NOTHING_OWED = when_used(
     r"\bnothing\b" + _REST + r"{0,25}?\b(?:past\s+due|due|owed|owing|outstanding|open)\b|\bno\s+(?:balance|payment|amount|money)\s+(?:is\s+)?(?:now\s+)?(?:due|owed|owing|needed|required|outstanding|necessary)\b|"
     r"\b(?:account|balance|invoice|statement|it)\s+(?:(?:is|shows?|now|stands|sits|comes?|has|a|currently|at|to|up|you|are|all)\s+){1,5}(?:current|zero|\$?0\.00|paid\s+up|clear|square|caught\s+up)\b|"
     r"\b(?:a|your)\s+(?:zero|\$?0\.00)\s+balance\b|\bzero\s+balance\b|\b(?:marked|stamped)\s+(?:as\s+)?paid\b|\bpaid\s+in\s+full\b",
     re.IGNORECASE,
 )
-_WAS_PAID = re.compile(
+_WAS_PAID = when_used(
     r"\b" + _PAY + r"\b" + _REST + r"{0,70}?\b(?:(?:was|were|has\s+been|have\s+been|is|been|just|finally)\s+(?:\w+\s+)?)?(?:posted|received|cleared|arrived|applied|credited|came\s+(?:in|through)|landed|hit)\b|"
     r"\b(?:received|got|found|have|see|located)\s+(?:your|the|that|both)\s+(?:\w+\s+){0,2}?" + _PAY + r"\b(?!\s+(?:request|link|form|terms))|"
     r"\b" + _BILL + r"\s*(?:[\w-]*\d[\w-]*(?:\s*(?:,|and|&)\s*[\w-]*\d[\w-]*)*\s+)?(?:is|are|was|were|has\s+been|have\s+been|shows?(?:\s+as)?)\s+(?:(?:now|both|all|already|been|fully)\s+){0,3}(?:paid|cleared|closed(?:\s+out)?|settled|zeroed)\b(?!\s+(?:by|on|with)\s+the\s+\d)|"
@@ -28,13 +29,13 @@ _WAS_PAID = re.compile(
     r"\b(?:i|we|he|she|they)(?:'ve|\s+have|\s+had)?\s+(?:already\s+)?(?:put|paid|charged)\s+(?:for\s+)?(?:this|it|that|them|these)\b",
     re.IGNORECASE,
 )
-_TAKEN_BACK = re.compile(
+_TAKEN_BACK = when_used(
     r"\b(?:never\s*mind|scratch\s+that|false\s+alarm)\b|\b(?:disregard|ignore)\s+(?:the|my|our|that|this|yesterday's|friday's|last|previous|it)\b|\b(?:sent|went\s+out)\s+(?:in|by)\s+(?:error|mistake)\b",
     re.IGNORECASE,
 )
-_WHAT_IS_OWED = re.compile(r"\b(?:balance(?:\s+(?:due|owed|owing|outstanding|now))?|(?:amount|total|payment)\s+(?:now\s+)?(?:due|owed|owing|outstanding|payable|past\s+due))\b", re.IGNORECASE)
-_NOT_THIS_ONE = re.compile(r"\b(?:previous|prior|opening|beginning|starting|last|remaining\s+credit|trust|escrow|retainer|iolta)\s+(?:\w+\s+)?$|^\s+(?:brought\s+)?forward\b", re.IGNORECASE)
-_FIGURE = re.compile(r"(?<![\d/.,-])\d[\d,]{0,14}\.\d\d(?!\d)")
+_WHAT_IS_OWED = when_used(r"\b(?:balance(?:\s+(?:due|owed|owing|outstanding|now))?|(?:amount|total|payment)\s+(?:now\s+)?(?:due|owed|owing|outstanding|payable|past\s+due))\b", re.IGNORECASE)
+_NOT_THIS_ONE = when_used(r"\b(?:previous|prior|opening|beginning|starting|last|remaining\s+credit|trust|escrow|retainer|iolta)\s+(?:\w+\s+)?$|^\s+(?:brought\s+)?forward\b", re.IGNORECASE)
+_FIGURE = when_used(r"(?<![\d/.,-])\d[\d,]{0,14}\.\d\d(?!\d)")
 
 
 def ends_at_zero(text: str) -> bool:
@@ -58,13 +59,13 @@ def _parts(subject: str, own: str) -> list[str]:
 
 # Another payment than this bill's: "we received your last payment", "payments received after the 25th will appear on your
 # next invoice", "no payment is due on the credit portion".
-_ANOTHER_PAYMENT = re.compile(
+_ANOTHER_PAYMENT = when_used(
     r"\b(?:last|previous|prior|earlier|august|july|june|may|april|march|february|january|september|october|november|december)\s+(?:month's\s+)?" + _PAY + r"\b|"
     r"\breceived\s+(?:after|before|by|since)\b|\b(?:next|last|previous|prior)\s+(?:invoice|bill|statement|month|cycle)\b|\bportion\b",
     re.IGNORECASE,
 )
 # What still asks for the money, once "nothing past due" is out of the way.
-_DEMANDS = re.compile(
+_DEMANDS = when_used(
     r"\b(?:please|kindly)\s+(?:pay|remit|send|mail|submit)\b|\b(?:past\s+due|overdue)\b|\b(?:amount|balance|total|payment|fee)\s+(?:now\s+)?(?:is\s+)?due\b|\b(?:is|are)\s+(?:now\s+)?due\b(?!\s+(?:to|for)\b)|\bremaining\s+balance\b|\bbalance\s+of\b|\bdue\s+(?:date|by|on|upon|in)\b|\bpay\s+(?:by|online|now|this)\b|\bremit\s+to\b|\bnet\s+\d\d\b|"
     r"\b(?:still|remains?)\s+(?:open|unpaid|outstanding|owed?|due)\b",
     re.IGNORECASE,
@@ -82,35 +83,35 @@ def settled(subject: str, own: str) -> bool:
     return not any(_DEMANDS.search(_NOTHING_OWED.sub(" ", part)) and part not in said and not _IF.search(part.replace("please pay", "").replace("please remit", "")) for part in parts)
 
 
-_BILLED_BY_US = re.compile(
+_BILLED_BY_US = when_used(
     r"\byour\s+(?:pay(?:ment)?\s+app\w*|application\s+for\s+payment|draw(?:\s+request)?|requisition)\b|"
     r"\b(?:we|i|my\s+(?:wife|husband|office|boss))(?:'ve|\s+have)?\s+(?:just\s+|only\s+)?(?:got|received|have|opened)\s+(?:(?:the|your|a|this|an?)\s+)(?:[\w#.-]+\s+){0,2}?(?:bill|invoice)\b" + _REST + r"{0,80}|"
     r"\byou\s+(?:have\s+|had\s+|'ve\s+)?(?:billed|charged|invoiced)\s+(?:us|me|for)\b|\b(?:revised|corrected|amended|updated|new)\s+(?:invoice|bill|one)\b|"
     r"\b(?:on|from|with|against)\s+your\s+(?:[\w#.-]+\s+){0,2}?invoices?\b|\byour\s+(?:[\w#.-]+\s+){0,2}?invoices?\b",
     re.IGNORECASE,
 )
-_WONT_PAY_YET = re.compile(
+_WONT_PAY_YET = when_used(
     r"\b(?:can't|cannot|can\s+not|unable\s+to|won't|not\s+able\s+to|haven't)\s+(?:be\s+able\s+to\s+)?(?:release|pay|process|approve|issue|get\s+(?:it|this)\s+through|code|match)\b|\bbefore\s+(?:i|we)\s+(?:do|pay|can\s+pay|approve|release|process|send\s+payment)\b|"
     r"\b(?:happy|glad|(?<!invoice\sis\s)(?<!bill\sis\s)ready)\s+to\s+pay\b|\bdoes(?:n't|\s+not)\s+(?:match|agree|tie)\b|\b(?:more|higher|less|lower|different)\s+than\b|\bour\s+agreement\b|\bwe\s+(?:have\s+(?:it|this)|show|agreed|only\s+(?:got|received|ordered))\b|"
     r"\b(?:send|get|need|issue|have)\s+(?:(?:me|us)\s+)?(?:a|the)\s+(?:revised|corrected|new|updated|amended)\s+(?:one|invoice|bill|copy)\b|\bdispute\b|\boverc?harged?\b|\bquestions?\s+(?:on|about)\b|\bwhat\s+(?:is|was)\s+(?:the|this)\b",
     re.IGNORECASE,
 )
-_WE_BILLED = re.compile(r"\binvoice\s+(?:went|was\s+sent|has\s+gone)\s+out\b|\b(?:has|have|did|hasn't|haven't)\s+(?:[A-Z][\w&'-]*\s+){1,4}(?:paid|pay)\b|\bour\s+(?:customer|client)\b" + _REST + r"{0,60}\b(?:owes?|paid|pay)\b")
+_WE_BILLED = when_used(r"\binvoice\s+(?:went|was\s+sent|has\s+gone)\s+out\b|\b(?:has|have|did|hasn't|haven't)\s+(?:[A-Z][\w&'-]*\s+){1,4}(?:paid|pay)\b|\bour\s+(?:customer|client)\b" + _REST + r"{0,60}\b(?:owes?|paid|pay)\b")
 # "Payment is due to us by October 7", said by a colleague; "we're paying 2026-081 on Friday", by a customer.
-_DUE_TO_US = re.compile(r"\b(?:due|owed|payable)\s+to\s+us\b", re.IGNORECASE)
-_PAYS_OURS = re.compile(r"\bwe(?:'re|\s+are)\s+paying\s+(?:your\s+)?(?:(?:invoice|inv|bill)\b\.?\s*)?(?:no\.?\s*|\#\s*)?[a-z]{0,4}-?\d[\d-]{2,}\b", re.IGNORECASE)
-_THEIR_BILL = re.compile(r"\b(?:our|my|this)\s+(?:[\w#.-]+\s+){0,2}?invoices?\b|\binvoices?\s+(?:\S+\s+)?(?:is\s+|are\s+)?(?:attached|enclosed)\b|\bplease\s+(?:pay|remit)\b|\bremit\s+(?:to|payment)\b|\bwe\s+(?:billed|invoiced)\b|\bterms\b", re.IGNORECASE)
+_DUE_TO_US = when_used(r"\b(?:due|owed|payable)\s+to\s+us\b", re.IGNORECASE)
+_PAYS_OURS = when_used(r"\bwe(?:'re|\s+are)\s+paying\s+(?:your\s+)?(?:(?:invoice|inv|bill)\b\.?\s*)?(?:no\.?\s*|\#\s*)?[a-z]{0,4}-?\d[\d-]{2,}\b", re.IGNORECASE)
+_THEIR_BILL = when_used(r"\b(?:our|my|this)\s+(?:[\w#.-]+\s+){0,2}?invoices?\b|\binvoices?\s+(?:\S+\s+)?(?:is\s+|are\s+)?(?:attached|enclosed)\b|\bplease\s+(?:pay|remit)\b|\bremit\s+(?:to|payment)\b|\bwe\s+(?:billed|invoiced)\b|\bterms\b", re.IGNORECASE)
 
 
 # What a vendor offers at the foot of its own bill: "if you need a corrected invoice, call us", "questions about your invoice?".
-_OFFER = re.compile(
+_OFFER = when_used(
     r"\b(?:if|should|when|in\s+case)\s+(?:you\s+(?:have|had|need|want|wish|require|believe|feel|think|see|find|notice|are|do|don't|did|didn't|would\s+like|received?|got)|your|there|this|any(?:thing)?)\b|"
     r"^\W*(?:(?:for|with)\s+)?(?:any\s+|other\s+|billing\s+)*(?:questions?|concerns?|inquir(?:y|ies)|help|disputes?)\b|"
     r"\b(?:feel\s+free|happy|glad|contact|call|email|e-mail|reach|write|reply|here)\b" + _REST + r"{0,60}?\b(?:any|with|answer|for|have)\s+(?:\w+\s+){0,2}?(?:questions?|concerns?)\b",
     re.IGNORECASE,
 )
 # "Amount due: $945.00" on a line of its own is a bill's.
-_STATES_A_SUM = re.compile(r"^[^\S\n]*(?:total\s+)?(?:amount|balance|total)\s+(?:now\s+)?due\b[^\S\n]*[:$|]", re.IGNORECASE | re.MULTILINE)
+_STATES_A_SUM = when_used(r"^[^\S\n]*(?:total\s+)?(?:amount|balance|total)\s+(?:now\s+)?due\b[^\S\n]*[:$|]", re.IGNORECASE | re.MULTILINE)
 
 
 def due_to_us(own: str) -> bool:
@@ -131,9 +132,9 @@ def owed_to_you(subject: str, own: str, *, colleague: bool = False) -> bool:
     return not colleague and bool(_BILLED_BY_US.search(text) and _WONT_PAY_YET.search(text)) and not _THEIR_BILL.search(text)
 
 
-_NAMED = re.compile(r"\binv(?:oice)?s?\b\.?\s*(?:no\.?\s*|number\s*|#\s*)?[a-z]{0,4}-?\d[\w-]*|^\W*[a-z]{0,4}-?\d{3,}\b[^\n]{0,60}\$", re.IGNORECASE | re.MULTILINE)
-_SUM = re.compile(r"(?:[$€£]\s?|\bUSD\s?)\d|(?<![\d/.,-])\d[\d,]*\.\d\d(?!\d)")
-_LATE = re.compile(r"\b(?:past\s+due|overdue|unpaid|days\s+(?:late|past)|(?:still|remains?)\s+(?:open|outstanding|unpaid|due))\b", re.IGNORECASE)
+_NAMED = when_used(r"\binv(?:oice)?s?\b\.?\s*(?:no\.?\s*|number\s*|#\s*)?[a-z]{0,4}-?\d[\w-]*|^\W*[a-z]{0,4}-?\d{3,}\b[^\n]{0,60}\$", re.IGNORECASE | re.MULTILINE)
+_SUM = when_used(r"(?:[$€£]\s?|\bUSD\s?)\d|(?<![\d/.,-])\d[\d,]*\.\d\d(?!\d)")
+_LATE = when_used(r"\b(?:past\s+due|overdue|unpaid|days\s+(?:late|past)|(?:still|remains?)\s+(?:open|outstanding|unpaid|due))\b", re.IGNORECASE)
 
 
 def demands_a_late_bill(subject: str, own: str) -> bool:
@@ -150,16 +151,16 @@ def demands_a_late_bill(subject: str, own: str) -> bool:
 
 _PAYMENT = r"(?:payment|check|cheque|ach|wire|eft|transfer|remittance|payout)"
 _WENT_OUT = r"(?:mailed|sent|issued|released|initiated|transmitted|remitted|disbursed|wired|overnighted|in\s+the\s+mail|on\s+(?:its|the)\s+way|out\b(?!\s+of))"
-_IT_WENT_OUT = re.compile(
+_IT_WENT_OUT = when_used(
     r"\b" + _PAYMENT + r"\b(?:\s+(?:no\.?\s*|number\s+|#\s*)?[a-z]{0,3}\d[\w-]{0,15})?" + _REST + r"{0,40}?\b(?:went|was|were|is|has\s+been|have\s+been|got)\s+(?:(?:just|now|already|finally)\s+)?" + _WENT_OUT + r"|"
     r"\bpayout\s+(?:sent|issued|on\s+(?:its|the)\s+way)\b",
     re.IGNORECASE,
 )
 # "Paid this morning, should be with you tomorrow."
-_I_PAID = re.compile(r"(?:^\W*(?:[a-z]+,\s*)?(?:all\s+|just\s+)?|\b(?:i|we)(?:'ve|\s+have)?\s+(?:just\s+)?)paid\b", re.IGNORECASE)
-_WILL_ARRIVE = re.compile(r"\b(?:should|will|'ll)\s+(?:be\s+with|reach|arrive|land|hit|see\s+(?:it|the)|have\s+(?:it|the)|get\s+(?:it|the))\b", re.IGNORECASE)
-_ITS_ADVICE = re.compile(r"\b(?:payment|remittance|eft|ach)\s+(?:remittance\s+)?advice\b", re.IGNORECASE)
-_NOT_SENT = re.compile(r"\b(?:no|not|never|if|unless|once|until|when|whether|wrong|returned|bounced|came\s+back|haven't|hasn't|wasn't|you\s+(?:said|told|wrote|mentioned)|partial|your\s+(?:(?:outgoing|recent|last|online|bill)\s+)?(?:check|cheque|payment|ach|wire|eft|transfer)|from\s+your|(?:to|with)\s+our)\b|n't\b|\?", re.IGNORECASE)
+_I_PAID = when_used(r"(?:^\W*(?:[a-z]+,\s*)?(?:all\s+|just\s+)?|\b(?:i|we)(?:'ve|\s+have)?\s+(?:just\s+)?)paid\b", re.IGNORECASE)
+_WILL_ARRIVE = when_used(r"\b(?:should|will|'ll)\s+(?:be\s+with|reach|arrive|land|hit|see\s+(?:it|the)|have\s+(?:it|the)|get\s+(?:it|the))\b", re.IGNORECASE)
+_ITS_ADVICE = when_used(r"\b(?:payment|remittance|eft|ach)\s+(?:remittance\s+)?advice\b", re.IGNORECASE)
+_NOT_SENT = when_used(r"\b(?:no|not|never|if|unless|once|until|when|whether|wrong|returned|bounced|came\s+back|haven't|hasn't|wasn't|you\s+(?:said|told|wrote|mentioned)|partial|your\s+(?:(?:outgoing|recent|last|online|bill)\s+)?(?:check|cheque|payment|ach|wire|eft|transfer)|from\s+your|(?:to|with)\s+our)\b|n't\b|\?", re.IGNORECASE)
 
 
 def sends_you_money(subject: str, own: str) -> bool:
@@ -175,7 +176,7 @@ def sends_you_money(subject: str, own: str) -> bool:
 
 
 # Not "payment date", which is the day they paid.
-_ARRIVES = re.compile(r"\b(?:settlement|value|deposit|effective|expected|arrival)\s+date\b[\s:|]*(?P<day>[^\n]{6,20})", re.IGNORECASE)
+_ARRIVES = when_used(r"\b(?:settlement|value|deposit|effective|expected|arrival)\s+date\b[\s:|]*(?P<day>[^\n]{6,20})", re.IGNORECASE)
 
 
 def arrives_later(own: str, *, as_of: date) -> bool:
@@ -196,7 +197,7 @@ def _day_in(words: str, as_of: date) -> str:
 # An invoice they want from the reader ------------------------------------------------------------------------------------------
 
 _AN_INVOICE = r"(?:an|one|your)\s+(?:[\w-]+\s+){0,2}?invoice\b(?!\s+(?:number|copy|no\b|date))"
-_WANTS_INVOICE = re.compile(
+_WANTS_INVOICE = when_used(
     r"\b(?:needs?|requires?|wants?|must\s+have|has\s+to\s+have|have\s+to\s+have|asks?\s+for|is\s+asking\s+for)\s+(?:to\s+(?:have|see|get)\s+)?" + _AN_INVOICE + r"|"
     r"\b(?:(?:can|could|would|will)\s+you|please|kindly)\s+(?:(?:please|also|just)\s+)?(?:send|e-?mail|issue|write|make|get|give|prepare|raise|create|provide)\b" + _REST + r"{0,30}?\b" + _AN_INVOICE + r"|"
     r"\b(?:(?:can|could|would|will)\s+you|please|kindly)\s+(?:(?:please|also|just)\s+)?(?:invoice|bill)\s+(?:us|me|our)\b|"
@@ -204,12 +205,12 @@ _WANTS_INVOICE = re.compile(
     re.IGNORECASE,
 )
 # A lender's list: "September's request should include the G702, invoices over $5,000 and lien waivers".
-_WANTS_PAPERS = re.compile(r"\b(?:requests?|packages?|packets?|submissions?|applications?)\s+(?:should|must|needs?\s+to|has\s+to|have\s+to)\s+(?:include|have|contain|come\s+with)\b" + _REST + r"{0,80}?\binvoices\b", re.IGNORECASE)
-_YOU_WANT_IT = re.compile(r"\byou(?:'ll|'d|\s+will|\s+would|\s+may|\s+do)?\s+(?:also\s+)?(?:need|want|require|like|wish|have)\b|\bif\s+(?!you\s+(?:can|could|would)\b)", re.IGNORECASE)
+_WANTS_PAPERS = when_used(r"\b(?:requests?|packages?|packets?|submissions?|applications?)\s+(?:should|must|needs?\s+to|has\s+to|have\s+to)\s+(?:include|have|contain|come\s+with)\b" + _REST + r"{0,80}?\binvoices\b", re.IGNORECASE)
+_YOU_WANT_IT = when_used(r"\byou(?:'ll|'d|\s+will|\s+would|\s+may|\s+do)?\s+(?:also\s+)?(?:need|want|require|like|wish|have)\b|\bif\s+(?!you\s+(?:can|could|would)\b)", re.IGNORECASE)
 
 
 # "Please send them by Monday": the papers, where "please send a check" is a bill.
-_SEND_PAPERS = re.compile(r"\b(?:please|kindly)\s+(?:send|mail|submit)\s+(?:(?:me|us)\s+)?(?:them|both|it|those|these|(?:an?|your|the)\s+(?:[\w-]+\s+){0,2}?(?:invoice|w-?9))\b", re.IGNORECASE)
+_SEND_PAPERS = when_used(r"\b(?:please|kindly)\s+(?:send|mail|submit)\s+(?:(?:me|us)\s+)?(?:them|both|it|those|these|(?:an?|your|the)\s+(?:[\w-]+\s+){0,2}?(?:invoice|w-?9))\b", re.IGNORECASE)
 
 
 def lists_papers(subject: str, own: str) -> bool:
@@ -229,12 +230,12 @@ def wants_your_invoice(subject: str, own: str) -> bool:
 
 # What is owed, and the last day for it -------------------------------------------------------------------------------------------
 
-_PAY_BY = re.compile(
+_PAY_BY = when_used(
     r"\b(?:payments?|contributions?|premiums?|balance|amount|funds|remittance|dues|it|this|they|these)\b" + _REST + r"{0,40}?\b(?:must|should|has\s+to|have\s+to|needs?\s+to)\s+(?:be\s+)?"
     r"(?:received|paid|made|postmarked|reach|arrive|clear)\b" + _REST + r"{0,40}?\b(?:by|before|no\s+later\s+than|not\s+later\s+than|on\s+or\s+before)\s+(?P<day>(?:the\s+)?(?:on\s+)?" + _DAY_SAID + r"[^.\n]{0,12})",
     re.IGNORECASE,
 )
-_OWED_THINGS = re.compile(r"\b(?:contributions?|premiums?|assessments?|dues|fees?|balance|tax(?:es)?|instal+ments?|rent|payments?|charges)\b", re.IGNORECASE)
+_OWED_THINGS = when_used(r"\b(?:contributions?|premiums?|assessments?|dues|fees?|balance|tax(?:es)?|instal+ments?|rent|payments?|charges)\b", re.IGNORECASE)
 
 
 def owed_by_the_last_day(subject: str, own: str) -> bool:
@@ -255,21 +256,21 @@ def last_day_to_pay(own: str, *, as_of: date) -> str:
 
 # The day a late or undated bill is wanted by: "if we do not receive $27,866.92 by October 6, we will record a lien", "service
 # will be disconnected on 09/24 unless it is paid", "send your payment within the next 8 days".
-_THE_MONEY = re.compile(
+_THE_MONEY = when_used(
     r"\b(?:pay(?:ing|ment|ments|able)?|paid|unpaid|remit\w*|settl\w+|money|funds|check|cheque|balance|past[\s-]due|overdue|due\s+amount)\b|(?<!\w)[$€£]\s?\d|"
     r"\bget\s+(?:it|this|that|them)\s+(?:out|in\s+the\s+mail)\b|\b(?:bring|brought)\s+(?:the|your|this)\s+(?:\w+\s+)?(?:lease|loan|account|note)\s+current\b|\b(?:the\s+total|the\s+invoice|it)\s+(?:is|has)\s+not\s+(?:been\s+)?received\b",
     re.IGNORECASE,
 )
-_ELSE = re.compile(
+_ELSE = when_used(
     r"\b(?:interrupt\w*|disconnect\w*|shut[\s-]?off|suspen\w+|terminat\w+|cancel\w*|stop\w*|lien|collections?|refer(?:red)?|on\s+hold|penalty|late\s+(?:fee|charge))\b", re.IGNORECASE)
-_UNLESS_PAID = re.compile(r"\b(?:unless|if)\b" + _REST + r"{0,80}?\b(?:paid|unpaid|payment|received|outstanding|open|settled|don't\s+have\s+(?:it|the))\b", re.IGNORECASE)
+_UNLESS_PAID = when_used(r"\b(?:unless|if)\b" + _REST + r"{0,80}?\b(?:paid|unpaid|payment|received|outstanding|open|settled|don't\s+have\s+(?:it|the))\b", re.IGNORECASE)
 # Only days counted from this email: "within 30 days" alone is the bill's own terms, which are over.
-_SOME_DAYS = re.compile(
+_SOME_DAYS = when_used(
     r"\bwithin\s+(?P<next>the\s+next\s+)?(?:(?P<word>[a-z]+)\s*\(?\s*)?(?P<days>\d{1,2})?\)?\s*(?:calendar\s+)?days?\b"
     r"(?(next)(?!\s+(?:past|late|after)\b)|\s+(?:of|from|after|following)\s+(?:(?:the\s+)?(?:date|receipt)\s+of\s+)?(?:this|the)\s+(?:date\s+of\s+this\s+)?(?:letter|notice|e-?mail|message|reminder)\b)", re.IGNORECASE)
 _SMALL_NUMBERS = {"three": 3, "five": 5, "seven": 7, "eight": 8, "ten": 10, "fourteen": 14, "fifteen": 15, "twenty": 20, "thirty": 30}
 # A discount's last day, how long there is to object, when a payment shows, what the sender does by then, another month's bill.
-_NOT_TO_PAY_BY = re.compile(
+_NOT_TO_PAY_BY = when_used(
     r"\bdiscount|\bto\s+save\b|\bdisput\w*|\bin\s+error\b|\b(?:next|last|previous|prior|future)\s+(?:invoice|bill|statement|payment)s?\b|\bif\s+you(?:'ve|\s+have)\b|\b(?:invoices|accounts|balances|payments)\s+(?:not|that|over|more|received|made)\b|"
     r"\b(?:we|i)(?:'ll|\s+will|\s+can)\s+(?:send|ship|deliver|be|have|pay|credit|start|call|phone|e-?mail|write|visit|check|follow|come|get|reach|stop\s+by)\b|\bterms\b|\b(?:new|future)\s+orders?\b|\borders?\s+(?:over|placed)\b|\breturn(?:ed)?\b|\btax(?:es)?\s+returns?\b|\bnet\s+\d|\bof\s+(?:the\s+)?(?:invoice|delivery|receipt)\b",
     re.IGNORECASE,
@@ -298,11 +299,11 @@ def wanted_by(own: str, *, as_of: date) -> str | None:
     return found.pop() if len(found) == 1 else None
 
 
-_FALLS_DUE = re.compile(
+_FALLS_DUE = when_used(
     r"\b(?:rent|cam|dues|premium|instal+ment|assessment|tuition|(?:lease|loan)\s+payment|contributions?)\b" + _REST + r"{0,40}?\b(?:(?:is|are)\s+(?:now\s+)?due|(?:falls?|comes?)\s+due)\s+(?:on\s+|by\s+)?(?:the\s+)?" + _DAY_SAID,
     re.IGNORECASE,
 )
-_PAYER_WRITES = re.compile(r"\b(?:my|our)\s+(?:\w+\s+)?(?:rent|dues|premium)\b|\b(?:we|i)(?:'ll|\s+will|'re|\s+are|\s+can|\s+plan)\b" + _REST + r"{0,30}?\bpay\b", re.IGNORECASE)
+_PAYER_WRITES = when_used(r"\b(?:my|our)\s+(?:\w+\s+)?(?:rent|dues|premium)\b|\b(?:we|i)(?:'ll|\s+will|'re|\s+are|\s+can|\s+plan)\b" + _REST + r"{0,30}?\bpay\b", re.IGNORECASE)
 
 
 def falls_due(own: str) -> bool:
@@ -316,11 +317,11 @@ def falls_due(own: str) -> bool:
 
 # News about invoices -------------------------------------------------------------------------------------------------------------
 
-_HOW_THEY_COME = re.compile(
+_HOW_THEY_COME = when_used(
     r"\binvoices?\b" + _REST + r"{0,60}?\b(?:electronic(?:ally)?|online|by\s+e-?mail|via\s+e-?mail|paperless|digital(?:ly)?|portal)\b|\b(?:electronic|online|paperless|digital|e-?)\s*(?:invoices|invoicing|billing)\b", re.IGNORECASE
 )
-_FROM_THEN = re.compile(r"\b(?:will|'ll|going|starting|beginning|from|moving|moved|switch\w*|instead|rather\s+than|no\s+longer|now)\b", re.IGNORECASE)
-_NUMBERS_ONE = re.compile(r"\binv(?:oice)?\b\.?\s*(?:no\.?\s*|number\s*|#\s*)?[a-z]{0,4}-?\d", re.IGNORECASE)
+_FROM_THEN = when_used(r"\b(?:will|'ll|going|starting|beginning|from|moving|moved|switch\w*|instead|rather\s+than|no\s+longer|now)\b", re.IGNORECASE)
+_NUMBERS_ONE = when_used(r"\binv(?:oice)?\b\.?\s*(?:no\.?\s*|number\s*|#\s*)?[a-z]{0,4}-?\d", re.IGNORECASE)
 
 
 def tells_how_invoices_come(own: str) -> bool:
@@ -336,17 +337,17 @@ def tells_how_invoices_come(own: str) -> bool:
 
 # Taken back, or finished -----------------------------------------------------------------------------------------------------------
 
-_FINISHED = re.compile(
+_FINISHED = when_used(
     r"\b(?:we|i)(?:'re|'m|\s+are|\s+am)\s+(?:all\s+|now\s+)?(?:finished|done|through|complete)\s+(?:with|on|for)\b|\b(?:the|our|my)\s+last\s+(?:open\s+|outstanding\s+|remaining\s+)?(?:item|question|thing|one|piece)\b|"
     r"\b(?:we|i)(?:'ve|\s+now)?\s+have\s+everything\b(?:\s+(?:we|i)\s+need(?:ed)?\b)?|\bnothing\s+(?:else|further|more)\s+(?:is\s+)?(?:open|needed|outstanding)\b|\bno\s+(?:change|changes|adjustment|entry|correction)s?\s+(?:is\s+|are\s+)?(?:needed|required|necessary)\b",
     re.IGNORECASE,
 )
-_NOT_FINISHED = re.compile(r"\b(?:not|once|when|until|unless|if|before|after(?!\s+all\b)|almost|nearly|except|but|still|needs?|missing)\b|n't\b", re.IGNORECASE)
-_TELLS_TO = re.compile(r"^\W*(?:(?:just|instead|then|and|please|so|now)\s+)*(?:book|post|pay|void|reverse|send|accrue|correct|fix|record|enter|reclass\w*|update|check|use|move|change|cancel|hold|call|ask|file|adjust|finish|review|approve)\b", re.IGNORECASE)
+_NOT_FINISHED = when_used(r"\b(?:not|once|when|until|unless|if|before|after(?!\s+all\b)|almost|nearly|except|but|still|needs?|missing)\b|n't\b", re.IGNORECASE)
+_TELLS_TO = when_used(r"^\W*(?:(?:just|instead|then|and|please|so|now)\s+)*(?:book|post|pay|void|reverse|send|accrue|correct|fix|record|enter|reclass\w*|update|check|use|move|change|cancel|hold|call|ask|file|adjust|finish|review|approve)\b", re.IGNORECASE)
 
 
 # "The report should go to Marcus next week": what comes of it, and nothing for the reader to do.
-_COMES_OF_IT = re.compile(r"\bshould\s+(?:go|be|come|arrive|land|reach|follow)\b", re.IGNORECASE)
+_COMES_OF_IT = when_used(r"\bshould\s+(?:go|be|come|arrive|land|reach|follow)\b", re.IGNORECASE)
 
 
 def is_over(subject: str, own: str) -> bool:

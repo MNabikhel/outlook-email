@@ -30,6 +30,7 @@ from controller_inbox.models import (
     plain_reasons,
     plain_summary,
 )
+from controller_inbox.patterns import when_used
 
 # Python 3.12 deprecated sqlite3's built-in datetime adapter; this is the same format it wrote.
 sqlite3.register_adapter(datetime, lambda value: value.isoformat(" "))
@@ -4462,7 +4463,7 @@ def _email_from_rows(
 
 
 # How a failure kept by an older version begins when it was the model's server that failed.
-_SERVER_FAILED = re.compile(r"Server error|\[Errno|\[WinError|Server disconnected|All connection attempts failed|peer closed", re.I)
+_SERVER_FAILED = when_used(r"Server error|\[Errno|\[WinError|Server disconnected|All connection attempts failed|peer closed", re.I)
 _LIKE = "LIKE ? ESCAPE '\\'"
 # Mail the fraud check let through, or that the user said wasn't fraud (for sender and domain history).
 _NOT_FLAGGED = (
@@ -4508,7 +4509,7 @@ _MATCH_ANY = (
 # Letters whose mark isn't a separate accent, and the quotation marks and dashes Outlook types by itself.
 _TYPED_AS = str.maketrans({"ł": "l", "ø": "o", "đ": "d", "ħ": "h", "ı": "i", "æ": "ae", "œ": "oe", "ß": "ss",
                            "’": "'", "‘": "'", "ʼ": "'", "“": '"', "”": '"', "–": "-", "—": "-", "‑": "-", "⁄": "/"})
-_NOT_ASCII = re.compile(r"[^\x00-\x7f]")
+_NOT_ASCII = when_used(r"[^\x00-\x7f]")
 
 
 @lru_cache(maxsize=4096)
@@ -4557,7 +4558,7 @@ def _has_word(text: str | None, term: str) -> bool:
     return term in folded and re.search(_whole_word(term), folded) is not None
 
 
-_AMOUNT_TYPED = re.compile(r"[$€£]?([1-9]\d{0,2}(?:,\d{3})+|[1-9]\d{3,11})(\.\d{1,2})?")
+_AMOUNT_TYPED = when_used(r"[$€£]?([1-9]\d{0,2}(?:,\d{3})+|[1-9]\d{3,11})(\.\d{1,2})?")
 
 
 def amount_spellings(word: str) -> list[str]:

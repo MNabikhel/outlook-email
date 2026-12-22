@@ -36,6 +36,7 @@ from controller_inbox.models import (
     Importance,
     plain_reasons,
 )
+from controller_inbox.patterns import when_used
 
 # Per attachment in the overnight packet: the section list, the opening, and what matches the email.
 PACKET_FILE_CHARS = 1500
@@ -172,26 +173,26 @@ def script_summary(email: EmailRecord, said: str | None = None) -> str:
     return line
 
 
-_GREETING = re.compile(
+_GREETING = when_used(
     r"^(?:(?:hi|hello|hey|dear|good\s+(?:morning|afternoon|evening))\b[^.!?,\n]{0,40}[,!:.]?|"
     r"(?:team|all|folks|everyone|everybody)\s*[,!:.]?)\s*$",
     re.I,
 )
 # Several people greeted at once: "Hi Maya, Tom and Priya," and, on a line of its own, "Maya / Tom,".
 _A_NAME = r"[A-Z][\w.'’-]{1,20}"
-_NAMES_LINE = re.compile(
+_NAMES_LINE = when_used(
     r"^(?:(?i:hi|hello|hey|dear|good\s+(?:morning|afternoon|evening))\s+)?" + _A_NAME + r"(?:\s*(?:,\s*and|,|/|&|\sand)\s*" + _A_NAME + r"){1,8}\s*[,:!\u2014\u2013-]\s*$"
 )
-_NAMES_FIRST = re.compile(
+_NAMES_FIRST = when_used(
     r"^(?i:hi|hello|hey|dear|good\s+(?:morning|afternoon|evening))\s+" + _A_NAME + r"(?:\s*[,/]\s*" + _A_NAME + r"){0,8}\s*(?:,\s*and|/|&|\sand)\s*" + _A_NAME + r"\s*[,:!\u2014\u2013-]+\s*"
 )
 # A few words that are the whole answer, though they are short.
-_ANSWER = re.compile(
+_ANSWER = when_used(
     r"^(?:approved|declined|denied|rejected|yes|no|not\s+yet|not\s+approved|(?:ok(?:ay)?|fine|good)\s+to\s+pay|do\s+not\s+pay|don['’]t\s+pay|agreed|confirmed|correct|done|paid|on\s+hold)[.!]?$", re.I
 )
-_THANKS = re.compile(r"^(?:many\s+)?thank(?:s|\s+you)\b(?!.*\b(?:but|however|please|still|need|can|could|would|once|if|when|will|until|except)\b)[^?]*$", re.I)
-_SIGNS_OFF = re.compile(r"^(?:best|kind|warm|regards|sincerely|cheers|thank|thanks|sent\s+from|get\s+outlook)\b", re.I)
-_FILLER = re.compile(
+_THANKS = when_used(r"^(?:many\s+)?thank(?:s|\s+you)\b(?!.*\b(?:but|however|please|still|need|can|could|would|once|if|when|will|until|except)\b)[^?]*$", re.I)
+_SIGNS_OFF = when_used(r"^(?:best|kind|warm|regards|sincerely|cheers|thank|thanks|sent\s+from|get\s+outlook)\b", re.I)
+_FILLER = when_used(
     r"^(?:please\s+(?:find|see)\s+(?:the\s+)?attached|(?:see|find)\s+attached|"
     r"(?:i\s+)?hope\s+(?:you|this|all)|thanks?(?:\s+you)?(?:\s+(?:so\s+much|again))?[,.!]|"
     r"thank\s+you\s+for\s+your\s+(?:email|message|note)|happy\s+(?:monday|friday))",
@@ -505,7 +506,7 @@ def _score(importance: Importance, fraud: bool) -> int:
 
 _DATE_NOTE = "Model suggested due"
 # A piece of the reply format sent back as it was given ("<one sentence>"), not filled in.
-_NOT_FILLED_IN = re.compile(r"\s*<[^<>]{1,40}>?\s*")
+_NOT_FILLED_IN = when_used(r"\s*<[^<>]{1,40}>?\s*")
 
 
 def _said(value) -> str:
@@ -522,8 +523,8 @@ def _clean_sentence(value, *, limit: int = 240) -> str:
     return text
 
 
-_WARN_PHONE = re.compile(r"\b(?:phone|call|known\s+number|number\s+on\s+file)\b", re.I)
-_WARN_HOLD = re.compile(
+_WARN_PHONE = when_used(r"\b(?:phone|call|known\s+number|number\s+on\s+file)\b", re.I)
+_WARN_HOLD = when_used(
     r"\b(?:do\s+not|don'?t|never)\s+(?:pay|change|update|release|send|wire|act)\b|\bbefore\s+(?:any|paying|a)\s+payment\b",
     re.I,
 )
@@ -536,14 +537,14 @@ def _warns(summary: str) -> bool:
 
 
 _CODES = r"USD|EUR|GBP|CAD|CDN|MXN|AUD|NZD|CHF|JPY"
-_CODE_THEN_FIGURE = re.compile(rf"\b({_CODES})(?=\d)", re.I)
-_MONEY_BEFORE = re.compile(rf"(?:\b(?:{_CODES})|(?:\b(?:US|CA?|MX|AU?|NZ))?[$€£¥])\s?$", re.I)
-_MONEY_AFTER = re.compile(rf"\s?(?:(?:{_CODES}|dollars?|euros?|pounds?)\b|[€£¥])", re.I)
+_CODE_THEN_FIGURE = when_used(rf"\b({_CODES})(?=\d)", re.I)
+_MONEY_BEFORE = when_used(rf"(?:\b(?:{_CODES})|(?:\b(?:US|CA?|MX|AU?|NZ))?[$€£¥])\s?$", re.I)
+_MONEY_AFTER = when_used(rf"\s?(?:(?:{_CODES}|dollars?|euros?|pounds?)\b|[€£¥])", re.I)
 _WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
-_NAMES_A_DAY = re.compile(r"\b(mon|tue|wed|thu|fri|sat|sun)(?:s|nes|rs|ur|urs)?(?:day)?s?\b", re.I)
-_DAYS_ON = re.compile(r"\b(\d{1,3})[ -](?:\w{1,12} )?(day|week)s?\b", re.I)  # "within 10 business days", "2 weeks"
-_MONTH_ENDS = re.compile(r"\bend of\b|\b(?:month|year|quarter)[ -]?end\b|\bEO[MY]\b", re.I)
-_THE_NTH = re.compile(r"\b(\d{1,2})(?:st|nd|rd|th)\b", re.I)
+_NAMES_A_DAY = when_used(r"\b(mon|tue|wed|thu|fri|sat|sun)(?:s|nes|rs|ur|urs)?(?:day)?s?\b", re.I)
+_DAYS_ON = when_used(r"\b(\d{1,3})[ -](?:\w{1,12} )?(day|week)s?\b", re.I)  # "within 10 business days", "2 weeks"
+_MONTH_ENDS = when_used(r"\bend of\b|\b(?:month|year|quarter)[ -]?end\b|\bEO[MY]\b", re.I)
+_THE_NTH = when_used(r"\b(\d{1,2})(?:st|nd|rd|th)\b", re.I)
 
 
 class _Message:
@@ -711,7 +712,7 @@ def _is_deadline(item: ActionItem) -> bool:
 
 
 # "No action required", "None", "N/A", "Nothing to do": the model saying there is no task, in a task's place.
-_NO_TASK = re.compile(
+_NO_TASK = when_used(
     r"\W*(?:n/?a|null|(?:there\s+(?:is|are)\s+)?(?:none|nothing|no(?:\s+(?:further|immediate|specific|other|manager))?\s+"
     r"(?:actions?|tasks?|reply|response|follow[- ]?up)(?:\s+items?)?)"
     r"(?:\s+(?:(?:is|are)\s+)?(?:required|needed|necessary|requested|identified|to\s+do))?(?:\s+(?:at\s+this\s+time|for\s+now|from\s+you))?)\W*",

@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 
 from controller_inbox import table_lookup, tables
+from controller_inbox.patterns import when_used
 from controller_inbox.query_checks import Checked, Checks, in_question, is_percent
 from controller_inbox.sql_reading import Unreadable
 from controller_inbox.table_lookup import Table
@@ -144,8 +145,8 @@ _FUNCTIONS = frozenset(
 )
 # The longest text kept in one cell: anything longer is not a cell a question is about.
 MAX_CELL_CHARS = 10_000
-_RESULT_WORDS = re.compile(r"\b(?:total|net|ending|end|closing|variance|change|difference|balance)\b", re.I)
-_CANNOT = re.compile(
+_RESULT_WORDS = when_used(r"\b(?:total|net|ending|end|closing|variance|change|difference|balance)\b", re.I)
+_CANNOT = when_used(
     r"\bnot\s+(?:in|on|shown\s+in|listed\s+in|available\s+in|part\s+of)\s+the\s+(?:tables?|sheets?|schema|data)\b|"
     r"\b(?:tables?|sheets?|schema)\s+(?:does|do)\s*n[o']?t\s+(?:have|show|hold|include|contain|list)\b|"
     r"\bno\s+columns?\s+(?:for|holds?|has|have|shows?|gives?)\b|"
@@ -153,20 +154,20 @@ _CANNOT = re.compile(
     re.I,
 )
 # "The sheet doesn't have a Q4 column, so Q4 is Oct-26 + Nov-26 + Dec-26": what is asked, worked out from columns it has.
-_WORKED_FROM = re.compile(r"^\s*(?:so|but|instead)\b.*(?:\+|\bsum\s+of\b|\badd(?:ing|ed)?\b)", re.I)
+_WORKED_FROM = when_used(r"^\s*(?:so|but|instead)\b.*(?:\+|\bsum\s+of\b|\badd(?:ing|ed)?\b)", re.I)
 # "Totals are not in the table, so SUM them" is about the left-out total rows, not the question.
-_TOTAL_ROWS = re.compile(r"\b(?:sub)?total(?:s|\s+rows?)\b", re.I)
-_LITERAL = re.compile(r"'((?:[^']|'')*)'")
-_CROSS = re.compile(r"(?i)\bFROM\s+(?:\([^()]*\)|\w+)(?:\s+(?:AS\s+)?\w+)?\s*,")
-_JOIN = re.compile(r"(?i)\bJOIN\s+(?:\([^()]*\)|\w+)((?:\s+\w+){0,4})")
-_QUOTED = re.compile(r'"([^"]+)"')
-_ALIAS = re.compile(r'(?i)\bAS\s+"([^"]+)"')
+_TOTAL_ROWS = when_used(r"\b(?:sub)?total(?:s|\s+rows?)\b", re.I)
+_LITERAL = when_used(r"'((?:[^']|'')*)'")
+_CROSS = when_used(r"(?i)\bFROM\s+(?:\([^()]*\)|\w+)(?:\s+(?:AS\s+)?\w+)?\s*,")
+_JOIN = when_used(r"(?i)\bJOIN\s+(?:\([^()]*\)|\w+)((?:\s+\w+){0,4})")
+_QUOTED = when_used(r'"([^"]+)"')
+_ALIAS = when_used(r'(?i)\bAS\s+"([^"]+)"')
 # "SQL:", "**SQL**:" or "**SQL:**".
-_SQL_LINE = re.compile(r"(?is)\bSQL\**:\**\s*(.*)")
+_SQL_LINE = when_used(r"(?is)\bSQL\**:\**\s*(.*)")
 # The reasoning lines before the query (and "Plan:", which the model sometimes writes instead).
-_REASONING = re.compile(r"(?im)^\s*\**(Plan|Table|Rows|Value)\**:\**\s*(.+?)\s*$")
+_REASONING = when_used(r"(?im)^\s*\**(Plan|Table|Rows|Value)\**:\**\s*(.+?)\s*$")
 # A fence tagged any way ("```sql", "```SQL", "```sqlite") or not at all, or on one line ("```sql SELECT …```").
-_FENCE = re.compile(r"```(?:(?!(?i:select|with)\b)[\w+-]*[ \t]*\n|(?i:sql(?:ite)?|postgres(?:ql)?|mysql|duckdb)[ \t]+)?\s*(.*?)```", re.S)
+_FENCE = when_used(r"```(?:(?!(?i:select|with)\b)[\w+-]*[ \t]*\n|(?i:sql(?:ite)?|postgres(?:ql)?|mysql|duckdb)[ \t]+)?\s*(.*?)```", re.S)
 
 
 @dataclass
@@ -911,9 +912,9 @@ def _sql_type(kind: str) -> str:
     return "REAL" if kind == "figure" else "TEXT COLLATE NOCASE"
 
 
-_HAS_TIME = re.compile(r"\d:\d\d")
+_HAS_TIME = when_used(r"\d:\d\d")
 # A cell that is a month and nothing else ("Jan-26", "March 2026").
-_MONTH_CELL = re.compile(r"\s*[A-Za-z]{3,9}\.?[\s\-'/]*\d{2,4}\s*")
+_MONTH_CELL = when_used(r"\s*[A-Za-z]{3,9}\.?[\s\-'/]*\d{2,4}\s*")
 
 
 def _stored(raw: str, kind: str, *, day_first: bool = False):
@@ -1164,7 +1165,7 @@ def _overlap(a: Column, b: Column) -> float:
     return len(first & second) / max(1, len(first | second))
 
 
-_MONTH_LABEL = re.compile(r"(?:^|\s)([a-z]{3,9})\.?([\s\-'/]*)(\d{2}|\d{4})$", re.I)
+_MONTH_LABEL = when_used(r"(?:^|\s)([a-z]{3,9})\.?([\s\-'/]*)(\d{2}|\d{4})$", re.I)
 
 
 def _month(label: str) -> str:
@@ -1191,11 +1192,11 @@ def _over(headings: list[str], columns: list[Column], family: list[int]) -> str:
     return last
 
 
-_FACT = re.compile(r"^([A-Z][\w .&/()#'-]{1,40}?):\s+(\S.{0,100})$")
+_FACT = when_used(r"^([A-Z][\w .&/()#'-]{1,40}?):\s+(\S.{0,100})$")
 # A workbook cell as documents.py writes it: "B3: text", or "B3 (heading): text" under a heading.
-_CELL = re.compile(r"^([A-Z]{1,3}\d+)( \([^)]*\))?: ?(.*)$")
+_CELL = when_used(r"^([A-Z]{1,3}\d+)( \([^)]*\))?: ?(.*)$")
 # A cell that labels the one beside it: words, not a figure or a date.
-_LABEL = re.compile(r"^[A-Za-z][\w .&/()#'-]{1,40}:?$")
+_LABEL = when_used(r"^[A-Za-z][\w .&/()#'-]{1,40}:?$")
 
 
 def _header_line(lines: list[str], table: Table) -> int | None:

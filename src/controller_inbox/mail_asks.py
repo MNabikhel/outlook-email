@@ -10,13 +10,14 @@ from datetime import date, timedelta
 
 from controller_inbox import mail_words
 from controller_inbox.mail_words import sentences, unwrap
+from controller_inbox.patterns import when_used
 
 _WEEKDAY = r"(?:mon|tues|wednes|thurs|fri|satur|sun)day"
 _ANY_DAY = (
     r"(?:today|tomorrow|(?:(?:mon|tues?|wed(?:nes)?|thu(?:rs)?|fri|sat(?:ur)?|sun)(?:day)?\.?,?\s+)?(?:the\s+\d{1,2}(?:st|nd|rd|th)\b|(?:jan|feb|mar|apr|may|june?|july?|aug|sept?|oct|nov|dec)[a-z]*\.?\s+\d{1,2}\b(?:,?\s+\d{4})?|"
     r"\d{1,2}/\d{1,2}(?:/\d{2,4})?)|" + _WEEKDAY + r")"
 )
-_DAY = re.compile(r"\b" + _ANY_DAY, re.IGNORECASE)
+_DAY = when_used(r"\b" + _ANY_DAY, re.IGNORECASE)
 _REST = r"(?:[^.?!\n]|\.(?=\d))"
 
 
@@ -35,41 +36,41 @@ def _day(words: str, as_of: date) -> str | None:
 # The day an ask is for -------------------------------------------------------------------------------------------------
 
 # "Get it over to me today or tomorrow": the later one is the last day.
-_EITHER_DAY = re.compile(r"\b(" + _ANY_DAY + r")\s+or\s+(?:at\s+the\s+latest\s+)?(" + _ANY_DAY + ")", re.IGNORECASE)
+_EITHER_DAY = when_used(r"\b(" + _ANY_DAY + r")\s+or\s+(?:at\s+the\s+latest\s+)?(" + _ANY_DAY + ")", re.IGNORECASE)
 # What the asker needs the answer for, and when: "I'm trying to finish the card recon today", "we want to pay him Friday",
 # "before I see them Thursday", "he is holding it for me until Saturday".
-_THEIR_PLAN = re.compile(
+_THEIR_PLAN = when_used(
     r"\b(?:i|we)(?:'m|'re|'d|\s+am|\s+are|\s+would)?\s+(?:(?:really|just|also)\s+)?(?:trying|hoping|want|like|need|have|hope|supposed)\s+to\s+(?!(?:know|see|let|say|thank|be|hear|talk|start|meet|move|come|visit|join|remind|catch)\b)" + _REST + r"{0,80}?\b(?P<plan>" + _ANY_DAY + r")|"
     r"\bbefore\s+(?!(?:mon|tues|wednes|thurs|fri|satur|sun)day\b|noon\b|\d)[a-z]" + _REST + r"{0,60}?\b(?P<before>" + _ANY_DAY + r")|"
     r"\b(?:hold\w*|open|good|valid)\b" + _REST + r"{0,40}?\b(?:until|till|til)\s+(?P<until>" + _ANY_DAY + ")",
     re.IGNORECASE,
 )
 # A question about a time has to be answered before it: "Do you have 20 minutes Thursday?"
-_FREE_THEN = re.compile(
+_FREE_THEN = when_used(
     r"\b(?:do\s+you\s+have\s+(?:(?:a|any|some)\s+)?(?:\w+\s+)?(?:time|min(?:ute)?s?\b|moment|hour)|are\s+you\s+(?:free|around|available|in)|(?:does|would|will)\b" + _REST + r"{0,40}?\bwork|"
     r"can\s+(?:we|you)\s+(?:meet|talk|chat|call|get\s+together|do))\b" + _REST + r"{0,60}?\b(?P<free>" + _ANY_DAY + ")",
     re.IGNORECASE,
 )
 # "Would like these by Monday", "we do need it in hand before October 5": what was asked for in the sentence before.
-_OF_IT = re.compile(r"\b(?:it|this|these|those|them|that|both|all\s+(?:of\s+(?:it|them|these)|two|three|four|five|six)|answer|response|records?|documents?|items?)\b", re.IGNORECASE)
-_WANTED = re.compile(r"\b(?:need\w*|want|like|have|get|send|back|receiv\w*|in\s+hand|please|due|must)\b", re.IGNORECASE)
+_OF_IT = when_used(r"\b(?:it|this|these|those|them|that|both|all\s+(?:of\s+(?:it|them|these)|two|three|four|five|six)|answer|response|records?|documents?|items?)\b", re.IGNORECASE)
+_WANTED = when_used(r"\b(?:need\w*|want|like|have|get|send|back|receiv\w*|in\s+hand|please|due|must)\b", re.IGNORECASE)
 # "Before that date", "before they start": the day stands in an earlier sentence.
-_BEFORE_THAT = re.compile(r"\b(?:before|by)\s+(?:then|that(?:\s+(?:date|day|time))?)\b(?!\s+\w+\s+(?:is|was|will)\b)", re.IGNORECASE)
-_BEFORE_IT_HAPPENS = re.compile(r"\bbefore\s+(?:they|he|she|it|we|you|the\s+\w+|that)\s+(start|arriv|com|open|clos|begin|leav|ship|expir)\w*\b", re.IGNORECASE)
+_BEFORE_THAT = when_used(r"\b(?:before|by)\s+(?:then|that(?:\s+(?:date|day|time))?)\b(?!\s+\w+\s+(?:is|was|will)\b)", re.IGNORECASE)
+_BEFORE_IT_HAPPENS = when_used(r"\bbefore\s+(?:they|he|she|it|we|you|the\s+\w+|that)\s+(start|arriv|com|open|clos|begin|leav|ship|expir)\w*\b", re.IGNORECASE)
 
 
 # "I need it by Thursday so I can file on Friday": the day is that of what was asked for before.
-_NEEDS_IT = re.compile(r"\W*(?:(?:and|but|so)\s+)?(?:i|we)(?:'ll|\s+will|'d)?\s+(?:(?:really|just|only|do)\s+)?(?:need|like)\s+(?:it|this|these|those|them|that|both|everything|all\s+of\s+(?:it|them|this))\b", re.IGNORECASE)
+_NEEDS_IT = when_used(r"\W*(?:(?:and|but|so)\s+)?(?:i|we)(?:'ll|\s+will|'d)?\s+(?:(?:really|just|only|do)\s+)?(?:need|like)\s+(?:it|this|these|those|them|that|both|everything|all\s+of\s+(?:it|them|this))\b", re.IGNORECASE)
 # "Send me your piece the day before": the day before the one the email is about.
-_DAY_BEFORE = re.compile(r"\bthe\s+(?:day|afternoon|evening|night)\s+before\b(?=\W*$|[,;]|\s+(?:so|and|if|please|to|at|by|the\s+(?:meeting|call|visit|closing|count|kickoff|session|review)))", re.IGNORECASE)
+_DAY_BEFORE = when_used(r"\bthe\s+(?:day|afternoon|evening|night)\s+before\b(?=\W*$|[,;]|\s+(?:so|and|if|please|to|at|by|the\s+(?:meeting|call|visit|closing|count|kickoff|session|review)))", re.IGNORECASE)
 
 
 # "Renew at least 14 days before it expires", "we need them two days before that".
 _FEW = {"a": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "seven": 7, "ten": 10, "fifteen": 15, "thirty": 30, "sixty": 60, "ninety": 90}
-_DAYS_BEFORE = re.compile(
+_DAYS_BEFORE = when_used(
     r"\b(?P<count>\d{1,2}|" + "|".join(_FEW) + r")\s+(?:\(\d{1,2}\)\s+)?(?P<kind>calendar\s+|business\s+|working\s+)?(?P<unit>day|week)s?\s+(?:before|prior\s+to|ahead\s+of)\s+"
     r"(?:that|then|it\b|this|(?:the|your|its)\s+(?:\w+\s+)?(?:date|expiration|renewal|meeting|visit|closing|deadline|end|start))\b", re.IGNORECASE)
-_MUST = re.compile(r"^\W*(?:renew|file|send|submit|return|cancel|pay|call|apply|respond|complete|register|give|let|post|upload)\b", re.IGNORECASE)
+_MUST = when_used(r"^\W*(?:renew|file|send|submit|return|cancel|pay|call|apply|respond|complete|register|give|let|post|upload)\b", re.IGNORECASE)
 
 
 def _so_long_before(day: date, said: re.Match) -> date:
@@ -91,7 +92,7 @@ def last_of_two_days(sentence: str, *, as_of: date) -> str | None:
 
 
 # "October 19 to 23", "from Monday to Friday": what an email is about, not when it is wanted.
-_FROM_TO = re.compile(r"(?:\b(?:jan|feb|mar|apr|may|june?|july?|aug|sept?|oct|nov|dec)[a-z]*\.?\s+\d{1,2}|\b(?:mon|tues|wednes|thurs|fri|satur|sun)day)\s*(?:-|to|through|thru)\s*(?:the\s+)?(?:\d|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|mon|tue|wed|thu|fri|sat|sun)[a-z]*\b)", re.IGNORECASE)
+_FROM_TO = when_used(r"(?:\b(?:jan|feb|mar|apr|may|june?|july?|aug|sept?|oct|nov|dec)[a-z]*\.?\s+\d{1,2}|\b(?:mon|tues|wednes|thurs|fri|satur|sun)day)\s*(?:-|to|through|thru)\s*(?:the\s+)?(?:\d|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|mon|tue|wed|thu|fri|sat|sun)[a-z]*\b)", re.IGNORECASE)
 
 
 def day_for_it(own: str, *, as_of: date, asked: Iterable[str] = (), written: date | None = None) -> str | None:
@@ -135,7 +136,7 @@ def day_for_it(own: str, *, as_of: date, asked: Iterable[str] = (), written: dat
 
 # The answer the reader waited for ---------------------------------------------------------------------------------------
 
-_WAITS = re.compile(
+_WAITS = when_used(
     r"\b(?:need|waiting\s+(?:for|on))\b" + _REST + r"{0,160}?\bbefore\s+(?:i|we)\s+(?:can|could|will|am\s+able|are\s+able)\b|"
     r"\b(?:once|as\s+soon\s+as|when)\s+(?:(?:i|we)\s+(?:hear|have|get|receive)|you\s+(?:confirm|approve|send|reply|answer|sign|tell))\b" + _REST + r"{0,120}?\b(?:i|we)(?:'ll|\s+will|\s+can)\b|"
     r"\b(?:i|we)(?:'ll|\s+will|\s+can)\b" + _REST + r"{0,120}?\b(?:once|as\s+soon\s+as|when)\s+(?:(?:i|we)\s+(?:hear|have|get|receive)|you\s+(?:confirm|approve|send|reply|answer|sign|tell))\b|"
@@ -143,7 +144,7 @@ _WAITS = re.compile(
     re.IGNORECASE,
 )
 # An answer that isn't one yet, or only says that some work was done: "I'll look tomorrow", "Done, posted this morning".
-_NO_ANSWER_YET = re.compile(
+_NO_ANSWER_YET = when_used(
     r"^\W*(?:(?:thanks|thank\s+you|thx)\W*$|(?:got\s+it|noted|will\s+do|received|sounds\s+good|(?:all\s+)?done|posted|booked|entered|finished|completed?|working\s+on|on\s+it)\b)|"
     r"\b(?:i|we)(?:'ll|\s+will)\s+(?:look|check|get\s+back|let\s+you|send|review|try|ask|find|see|have|do|be)\b|\b(?:tomorrow|later|next\s+week|not\s+yet|still\s+(?:waiting|working|looking))\b",
     re.IGNORECASE,
@@ -179,7 +180,7 @@ def answers_what_waits(body: str, own: str, readers: Iterable[str]) -> str:
 
 # Whom it speaks to --------------------------------------------------------------------------------------------------------
 
-_GREETS = re.compile(r"\A\W*(?:(?:hi|hello|hey|dear|good\s+(?:morning|afternoon))\s+)?([A-Z][a-z]{1,20})\b\s*(?:[,:\u2013\u2014-]|\n)")
+_GREETS = when_used(r"\A\W*(?:(?:hi|hello|hey|dear|good\s+(?:morning|afternoon))\s+)?([A-Z][a-z]{1,20})\b\s*(?:[,:\u2013\u2014-]|\n)")
 _COPIES = r"\b(?:cop(?:ying|ied)|cc'?(?:ing|d|ed)?|adding|keeping)\s+(?:in\s+)?(?:{names})\b(?!\s*(?:,\s*)?(?:who|can|could|please|for|to\s+(?:approve|pay|process|help|handle|set))\b)"
 
 
@@ -196,13 +197,13 @@ def speaks_to_another(own: str, readers: Iterable[str]) -> bool:
 
 # Passed on ----------------------------------------------------------------------------------------------------------------
 
-_FORWARD = re.compile(r"^\s*(?:(?:\[[^\]\n]{1,30}\]|ext(?:ernal)?\s*:)\s*){0,2}(?:fw|fwd|wg|tr|rv|enc)\s*:", re.IGNORECASE)
-_HAND_ON = re.compile(
+_FORWARD = when_used(r"^\s*(?:(?:\[[^\]\n]{1,30}\]|ext(?:ernal)?\s*:)\s*){0,2}(?:fw|fwd|wg|tr|rv|enc)\s*:", re.IGNORECASE)
+_HAND_ON = when_used(
     r"\b(?:put\s+(?:this|it|that)(?:\s+one)?\s+through|(?:pay|handle|process|enter|code|take\s+care\s+of|deal\s+with|cover|set\s+up\s+(?:the\s+)?payment|schedule)\b)|\b(?:needs?|has)\s+to\s+(?:be\s+paid|get\s+paid|go\s+out)\b|"
     r"\b(?:good|ok(?:ay)?)\s+to\s+pay\b|\bget\s+(?:it|this|that|them|him|her)\s+paid\b",
     re.IGNORECASE,
 )
-_NOT_TO_PAY = re.compile(r"\b(?:don't|do\s+not|dont|already|not|never|was|paid|hold)\b", re.IGNORECASE)
+_NOT_TO_PAY = when_used(r"\b(?:don't|do\s+not|dont|already|not|never|was|paid|hold)\b", re.IGNORECASE)
 
 
 def handed_on(subject: str, body: str) -> str:
@@ -245,9 +246,9 @@ def passes_on_a_bill(subject: str, body: str, own: str) -> bool:
     return bool(asked) and not any(_NOT_TO_PAY.search(part) for part in asked) and mail_words.owes_by_a_day(under) and not mail_words.pays_itself(under)
 
 
-_RECEIPTS = re.compile(r"\breceipts\b|\b(?:my|the|a|this|their|his|her)\s+(?:[\w-]+\s+){0,2}?receipt\b(?!\s+of\b)", re.IGNORECASE)
-_HERE_THEY_ARE = re.compile(r"\b(?:here(?:'?s|\s+(?:is|are|you\s+go))|attached|attaching|enclosed|these\s+are|this\s+is|sending|for\s+you)\b", re.IGNORECASE)
-_THEIRS = re.compile(r"\b(?:your|payment|sales|order)\s+receipts?\b|\b(?:received|thank\s+you\s+for)\s+your\s+(?:\w+\s+)?payment\b|\bdelivery\b", re.IGNORECASE)
+_RECEIPTS = when_used(r"\breceipts\b|\b(?:my|the|a|this|their|his|her)\s+(?:[\w-]+\s+){0,2}?receipt\b(?!\s+of\b)", re.IGNORECASE)
+_HERE_THEY_ARE = when_used(r"\b(?:here(?:'?s|\s+(?:is|are|you\s+go))|attached|attaching|enclosed|these\s+are|this\s+is|sending|for\s+you)\b", re.IGNORECASE)
+_THEIRS = when_used(r"\b(?:your|payment|sales|order)\s+receipts?\b|\b(?:received|thank\s+you\s+for)\s+your\s+(?:\w+\s+)?payment\b|\bdelivery\b", re.IGNORECASE)
 
 
 def hands_over_receipts(subject: str, own: str, names: Iterable[str]) -> bool:
@@ -261,7 +262,7 @@ def hands_over_receipts(subject: str, own: str, names: Iterable[str]) -> bool:
 
 # The reader's file, not one that is missing ---------------------------------------------------------------------------------
 
-_TO_BE_ATTACHED = re.compile(
+_TO_BE_ATTACHED = when_used(
     r"\b(?:reply|respond|return|send|e-?mail|submit|answer|write)\b[^.\n]{0,60}\bwith\b[^.\n]{0,50}\b(?:attached|enclosed)\b|\bif\b[^.\n]{0,40}\b(?:attached|enclosed)\b", re.IGNORECASE
 )
 

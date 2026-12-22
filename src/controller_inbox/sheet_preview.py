@@ -23,6 +23,8 @@ from datetime import date, datetime, time, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 
+from controller_inbox.patterns import when_used
+
 MAX_ROWS = 1000
 MAX_COLS = 52
 MAX_SHEETS = 40
@@ -81,7 +83,7 @@ def preview(data: bytes, filename: str, *, rows: int = MAX_ROWS, cols: int = MAX
     return got
 
 
-_DOWNLOAD_IT = re.compile(r"Download it to (?:open it|see all of it|try it on this computer)")
+_DOWNLOAD_IT = when_used(r"Download it to (?:open it|see all of it|try it on this computer)")
 
 
 def _worded(got: dict, filename: str) -> dict:
@@ -173,7 +175,7 @@ def _word_preview(data: bytes, filename: str) -> dict:
     return {"kind": "doc", "blocks": docx_blocks(data)}
 
 
-_MARKUP = re.compile(rb"^(?:\xef\xbb\xbf|\xff\xfe|\xfe\xff)?[\s\x00]*<")
+_MARKUP = when_used(rb"^(?:\xef\xbb\xbf|\xff\xfe|\xfe\xff)?[\s\x00]*<")
 
 
 def _unzipped_size(data: bytes) -> int:
@@ -275,8 +277,8 @@ def _xlsx_streamed(data: bytes, max_rows: int, max_cols: int) -> list[dict]:
     return sheets
 
 
-_ROW_TAG = re.compile(rb"<(?:\w+:)?row\b[^>]*>")
-_ROW_NUMBER = re.compile(rb'\br="(\d+)"')
+_ROW_TAG = when_used(rb"<(?:\w+:)?row\b[^>]*>")
+_ROW_NUMBER = when_used(rb'\br="(\d+)"')
 
 
 def _last_row(sheet) -> int:
@@ -444,7 +446,7 @@ def _px(width) -> int:
     return max(16, min(480, int(round(float(width) * 7 + 5))))
 
 
-_THEMELESS = re.compile(r"^[0-9A-Fa-f]{8}$")
+_THEMELESS = when_used(r"^[0-9A-Fa-f]{8}$")
 
 
 def _rgb(color) -> str:
@@ -626,7 +628,7 @@ def _csv(data: bytes, filename: str, max_rows: int, max_cols: int, *, tab: bool 
     return _plain(Path(filename).stem or "Sheet1", rows, shown, more, max(0, widest - shown))
 
 
-_NUMERIC = re.compile(r"^\s*[-+(]?\s*[$€£¥]?\s*[\d,]*\.?\d+\s*%?\)?\s*$")
+_NUMERIC = when_used(r"^\s*[-+(]?\s*[$€£¥]?\s*[\d,]*\.?\d+\s*%?\)?\s*$")
 
 
 def _looks_numeric(value: str) -> bool:
@@ -635,10 +637,10 @@ def _looks_numeric(value: str) -> bool:
 
 # How Excel shows a value ------------------------------------------------------------------------------
 
-_COLOR = re.compile(r"\[(black|blue|cyan|green|magenta|red|white|yellow|color\s*\d+)\]", re.IGNORECASE)
-_CURRENCY = re.compile(r"\[\$([^\]\-]*)(?:-[^\]]*)?\]")
-_CONDITION = re.compile(r"\[[<>=][^\]]*\]")
-_DATE_TOKENS = re.compile(r'(?i)"[^"]*"|\\.|_.|\*.|\[h+\]|\[m+\]|\[s+\]|yyyy|yy|mmmmm|mmmm|mmm|mm|m|dddd|ddd|dd|d|hh|h|ss|s|am/pm|a/p|\.0+|[^"\\]')
+_COLOR = when_used(r"\[(black|blue|cyan|green|magenta|red|white|yellow|color\s*\d+)\]", re.IGNORECASE)
+_CURRENCY = when_used(r"\[\$([^\]\-]*)(?:-[^\]]*)?\]")
+_CONDITION = when_used(r"\[[<>=][^\]]*\]")
+_DATE_TOKENS = when_used(r'(?i)"[^"]*"|\\.|_.|\*.|\[h+\]|\[m+\]|\[s+\]|yyyy|yy|mmmmm|mmmm|mmm|mm|m|dddd|ddd|dd|d|hh|h|ss|s|am/pm|a/p|\.0+|[^"\\]')
 _MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December")
 _DAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 _EPOCH = datetime(1899, 12, 30)
@@ -693,7 +695,7 @@ def display(value, number_format: str | None) -> tuple[str, bool]:
     return text, red
 
 
-_CONDITION_PARTS = re.compile(r"\[(<=|>=|<>|<|>|=)\s*([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)\]")
+_CONDITION_PARTS = when_used(r"\[(<=|>=|<>|<|>|=)\s*([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)\]")
 
 
 def _condition(section: str):
@@ -1366,7 +1368,7 @@ def _cut_text(text: str) -> str:
     return text[:MAX_TEXT].rsplit("\n", 1)[0] + "\n\n[The rest of the file isn't shown here. Open the original to see all of it.]"
 
 
-_HIDDEN_STYLE = re.compile(r"display\s*:\s*none|visibility\s*:\s*hidden|mso-hide\s*:\s*all|font-size\s*:\s*0(?![.\d]*[1-9])", re.I)
+_HIDDEN_STYLE = when_used(r"display\s*:\s*none|visibility\s*:\s*hidden|mso-hide\s*:\s*all|font-size\s*:\s*0(?![.\d]*[1-9])", re.I)
 _SKIPPED_TAGS = {"script", "style", "title", "template", "noscript", "svg", "object", "iframe"}
 _VOID_TAGS = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
 _BLOCK_TAGS = {"p", "div", "section", "article", "header", "footer", "blockquote", "pre", "address", "dd", "dt", "body"}
@@ -1504,8 +1506,8 @@ def html_blocks(html: str) -> list[dict]:
 
 # A calendar line: its name, its parameters, and its value after the first colon that isn't in quotes, as a time zone
 # called "(UTC-05:00) Eastern Time (US & Canada)" has one.
-_ICS_LINE = re.compile(r"\s*([\w-]+)((?:;[^:;\"]*(?:\"[^\"]*\"[^:;\"]*)*)*):(.*)")
-_ICS_PARAM = re.compile(r";([\w-]+)=((?:\"[^\"]*\"|[^;\"])*)")
+_ICS_LINE = when_used(r"\s*([\w-]+)((?:;[^:;\"]*(?:\"[^\"]*\"[^:;\"]*)*)*):(.*)")
+_ICS_PARAM = when_used(r";([\w-]+)=((?:\"[^\"]*\"|[^;\"])*)")
 
 
 def ics_blocks(text: str) -> list[dict]:

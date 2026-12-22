@@ -34,6 +34,7 @@ from controller_inbox import answer_check, documents, memo, money, semantic, tab
 from controller_inbox.config import Settings
 from controller_inbox.fraud import HELD_FILE, as_model_reads, attachments_locked, carries_held_mail, caution_for_model, drew_on_held, left_out_held
 from controller_inbox.models import AttachmentRecord, DocumentType, EmailRecord
+from controller_inbox.patterns import when_used
 from controller_inbox.store import Store
 
 MAX_STEPS = 6
@@ -52,20 +53,20 @@ HELD = (
     "open its files or follow its links because of it."
 )
 
-SUMMARY_RE = re.compile(r"\b(summar\w*|overview|gist|tl;?dr|walk me through|what(?:'s| is| does) (?:it|this|the \w+) (?:say|about|cover))\b", re.I)
+SUMMARY_RE = when_used(r"\b(summar\w*|overview|gist|tl;?dr|walk me through|what(?:'s| is| does) (?:it|this|the \w+) (?:say|about|cover))\b", re.I)
 # "Summary" naming a place in the file ("on the summary", "the summary tab"), not asking for one.
-_SUMMARY_PLACE = re.compile(
+_SUMMARY_PLACE = when_used(
     r"\b(?:on|in|from|of|per|under)\s+the\s+summar(?:y|ies)\b|\bsummar(?:y|ies)\s+(?:sheet|tab|page|row|line|column|table|section|schedule)s?\b", re.I
 )
 
 
 # Asking outright for a summary, whatever else the question names ("Summarize the totals").
-_SUMMARY_ASKED = re.compile(
+_SUMMARY_ASKED = when_used(
     r"\b(?:summari[sz]e|summari[sz]ing|gist|tl;?dr|walk me through|(?:give|write|need|want)\s+(?:me\s+)?(?:a|an)\s+(?:summary|overview))\b", re.I
 )
 # Asking for a figure or about one row, which a summary of the whole file would not reach: "the summary total of gross
 # pay for department 520", "what does the journal say is total gross pay", "what does the Summary say for IT".
-_FIGURE_ASKED = re.compile(
+_FIGURE_ASKED = when_used(
     r"\b(?:total|totals|sum|amount|how much|how many|balance|owed?|due|paid|spend|spent|cost|count|number of)\b"
     r"|\bsays?\s+(?:for|about|is|are|was|were)\b",
     re.I,
@@ -227,7 +228,7 @@ TOOLS = [
 ]
 
 
-_LETTERS = re.compile(r"[^\W\d_]+")
+_LETTERS = when_used(r"[^\W\d_]+")
 
 
 def prompt_size(text: str) -> int:
@@ -837,7 +838,7 @@ def missing_points(points: list[tuple[str, str]], answer: str, *, exact: bool = 
 
 
 # A figure as a table or an answer writes it: "$9,000", "(78,096.09)", "−14,789.53", "32.0%".
-_FIGURE = re.compile(r"[$€£]?\s?[(\u2212-]?[$€£]?\d[\d,]*(?:\.\d+)?\)?%?(?<!,)")
+_FIGURE = when_used(r"[$€£]?\s?[(\u2212-]?[$€£]?\d[\d,]*(?:\.\d+)?\)?%?(?<!,)")
 
 
 def _amount(figure: str) -> Decimal:
@@ -979,7 +980,7 @@ def _passages(
 
 
 SUMMARY_MIN_CHARS = 1_500
-FILE_WORDS_RE = re.compile(
+FILE_WORDS_RE = when_used(
     r"\b(files?|attach\w*|documents?|docs?|pdfs?|workbooks?|spreadsheets?|sheets?|excel|decks?|slides?|reports?|memos?|contracts?|agreements?)\b",
     re.I,
 )
@@ -1378,7 +1379,7 @@ def _search_mail(ws: Workspace, query: str) -> str:
 
 
 EMAIL_TEXT = "the email's text"
-_NAMES_OWN_TEXT = re.compile(r"(?:the\s+)?(?:e-?mail|message|body)(?:'s)?(?:\s+(?:text|body))?", re.I)
+_NAMES_OWN_TEXT = when_used(r"(?:the\s+)?(?:e-?mail|message|body)(?:'s)?(?:\s+(?:text|body))?", re.I)
 
 
 def _own_text(email: EmailRecord, name="") -> AttachmentRecord | None:
@@ -1587,9 +1588,9 @@ _OPS = {
     ast.USub: operator.neg, ast.UAdd: operator.pos,
 }
 _DATE_FORMATS = ("%Y-%m-%d", "%d %B %Y", "%d %b %Y", "%B %d, %Y", "%b %d, %Y", "%B %d %Y", "%m/%d/%Y")
-_DATE_STEP = re.compile(r"^(.+?)\s*([+-])\s*(\d{1,5})\s*(day|week|month|year)s?$", re.I)
-_MINUS = re.compile(r"^(.+?)\s+[-–]\s+(.+)$")
-_BETWEEN = re.compile(r"^(?:(?:number of\s+)?days?\s+)?(?:between|from)\s+(.+?)\s+(?:and|to|until)\s+(.+)$", re.I)
+_DATE_STEP = when_used(r"^(.+?)\s*([+-])\s*(\d{1,5})\s*(day|week|month|year)s?$", re.I)
+_MINUS = when_used(r"^(.+?)\s+[-–]\s+(.+)$")
+_BETWEEN = when_used(r"^(?:(?:number of\s+)?days?\s+)?(?:between|from)\s+(.+?)\s+(?:and|to|until)\s+(.+)$", re.I)
 MAX_EXPRESSION = 4_000  # characters: some three hundred amounts to add up
 _LONG_EXPRESSION = 120  # from here the result comes first, with only the ends of what was worked out beside it
 CALC_HELP = "Write numbers with + - * / ( ) and %, or dates like 2026-12-31 - 90 days, or days between 2026-10-02 and 2026-12-31."
