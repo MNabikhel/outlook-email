@@ -740,7 +740,7 @@ _WHEN_PAID = re.compile(
     r"\b(?:has|have|was|did)\b" + _REST + r"{0,40}?\b(?:invoices?|payment)\b" + _REST + r"{0,40}?\b(?:been\s+)?(?:paid|sent|gone?\s+out|issued|processed|approved)\b" + _REST + r"{0,30}?\?",
     re.IGNORECASE,
 )
-_ABOUT_PAYING = re.compile(r"\b(?:invoices?|payments?|paid|pay|money|bills?|balance|past\s+due|overdue|outstanding)\b", re.IGNORECASE)
+_ABOUT_PAYING = re.compile(r"\b(?:invoices?|payments?|(?:un)?paid|pay|money|bills?|balance|past\s+due|overdue|outstanding)\b", re.IGNORECASE)
 # "Where is our payment?", "wondering where our money is". Not where one is to be sent.
 _WHERE_IS_IT = re.compile(
     r"\bwhere(?:'s|\s+is|\s+are|\s+was)?\s+(?:the|our|my|this|that)\s+(?:[\w-]+\s+)?(?:payments?|money|checks?|cheque|remittance|funds)\b(?!\s+(?:supposed|address|portal|link|details|form|stub|page|to\b|should|goes|sent\s+to))",
@@ -760,9 +760,37 @@ _WHEN_IF_ASKED = re.compile(
     r"^\W*(?:the\s+)?(?:payment\s+)?status\s+(?:of|on|for)\s+(?:the\s+|this\s+|our\s+|my\s+)?(?:payments?|invoices?|bill)\b",
     re.IGNORECASE,
 )
+# An invoice named by its number alone: "VP-2051", "#20418", "55120". Not "unit 204", "12 days", nor a year.
+_ITS_NUMBER = r"(?:\#\s?\d{2,}[\w-]*|(?!(?:19|20)\d\d\b)(?:[a-z]{1,6}[-/]?\d{2,}|\d{4,})[\w-]*)"
+_KNOW_IF = r"\b(?:know|tell\s+(?:me|us)|confirm|check|see|find\s+out|wondering|advise)\s+(?:if|whether|when)"  # not "if VP-2051 is paid by Friday"
+_NOT_AN_ORDER = r"(?!(?:po|so|wo|rfi|rfq|co|ro)[-\s]?\d)"
+# The question asked of such a number, and of "the check": "Has VP-2051 been paid yet?", "When can we expect the check?".
+_ASKED_OF_A_NUMBER = re.compile(
+    r"(?:" + _KNOW_IF + r"|(?<!\bwe\s)(?<!\bi\s)(?<!\byou\s)\b(?:has|have|was|were|did|is|are|will|when\s+(?:will|is|can|are)))\s+" + _REST + r"{0,30}?\b" + _ITS_NUMBER + _REST
+    + r"{0,40}?\b(?:paid|settled|(?:scheduled|set|approved|slated|queued|lined\s+up)\s+for\s+payment)\b|"
+    r"(?:" + _KNOW_IF + r"|\b(?:has|have|was|were|did|is|when\s+(?:will|is|was)))\s+(?:the|a|our|that|any)\s+checks?\b(?=" + _REST + r"{0,80}?\b" + _ITS_NUMBER + r")" + _REST
+    + r"{0,60}?\b(?:cut|mailed|sent|issued|printed|go(?:ne|ing)?\s+out|went\s+out|ready)\b|"
+    r"\bwhat(?:'s|\s+is)\s+(?:the\s+)?(?:hold[\s-]?up|delay)\b" + _REST + r"{0,30}?\b(?:" + _ITS_NUMBER + r"|invoices?|payment)\b|"
+    r"\b(?:updates?|status|news|word)\s+(?:on|of|for|about)\s+" + _NOT_AN_ORDER + _ITS_NUMBER + r"\b",
+    re.IGNORECASE,
+)
+_WHERE_WE_ARE = re.compile(
+    r"\b(?:where|how)\s+(?:are|do|does|is)\s+(?:we|you|things|it|this|that)\s+(?:(?:stand|standing|at|looking|now|currently)\s+){0,2}(?:on|with|regarding|about|for)\s+(?:(?:the|our|your|my|this|these)\s+)?"
+    r"(?:payments?|paying)\b(?!\s+(?:terms|methods?|portal|apps?|plans?|system))|"
+    r"\bwhen\s+(?:can|could|should|might|may|will|would|do)\s+(?:we|i)\s+(?:expect|see|get|receive|have)\s+(?:to\s+(?:see|get|receive|have)\s+)?(?:the|a|our|that|your|my)\s+checks?\b(?![\s-]*(?:in|up|list|lists|to\s+be\s+(?:done|run))\b)|"
+    r"\bis\s+there\s+(?:a|an|any)\s+(?:\w+\s+)?payment\s+(?:date|status|eta|update)\b",
+    re.IGNORECASE,
+)
+_A_CHECK_FOR_ONE = re.compile(r"\bchecks?\b", re.IGNORECASE), re.compile(r"\b" + _ITS_NUMBER, re.IGNORECASE)
 _ASKING = re.compile(r"\?|\b(?:please|kindly|(?:let\s+(?:me|us)|to|don't|do\s+not)\s+know|tell\s+(?:me|us)|advise|confirm|wondering|idea|any\s+word)\b", re.IGNORECASE)
 _NOT_COME = re.compile(
     r"\b(?:we|i)\s+(?:still\s+)?(?:have\s+not|haven't|have\s+yet\s+to|never|did\s+not|didn't)\s+(?:yet\s+|still\s+)?(?:receiv\w*|got(?:ten)?|get|seen?)\s+(?:the\s+|your\s+|any\s+|a\s+)?(?:payment|remittance|check)\b",
+    re.IGNORECASE,
+)
+# "Please let us know when it was mailed", "Please advise.": asked without a question mark. Not "let us know if you have questions".
+_LET_US_KNOW = re.compile(
+    r"\b(?:let\s+(?:us|me)\s+know|tell\s+(?:us|me)|(?:please|kindly)\s+(?:confirm|check))\s+(?:when|if|whether|what|where|how|why|the\s+(?:status|date)|on\s+(?:this|it))\b(?!\s+(?:you|there)\s+(?:have|has|need|are|is)\s+(?:any\s+)?(?:questions?|concerns?|anything|further|additional|a\b|copies|copy))"
+    r"|\b(?:please|kindly)\s+(?:advise|update\s+(?:us|me))\b",
     re.IGNORECASE,
 )
 _ASKS_IN_SUBJECT = re.compile(r"\s*(?:(?:re|fwd?)\s*:\s*)*payment\s+(?:status|inquiry|enquiry|query|date)\b(?!\s*:?\s*(?:paid|sent|complete|processed|scheduled|approved|received)\b)", re.IGNORECASE)
@@ -783,14 +811,15 @@ def _asks_when(part: str) -> bool:
         return False  # "When this invoice is paid we will release the lien."
     if re.search(r"\bplease\s+(?:contact|call|visit)\b|\bif\s+(?:payment|you)\s+(?:has|have)\b", part, re.IGNORECASE):
         return False
-    return bool(_WHEN_PAID.search(part) or _WHERE_IS_IT.search(part) or _WHEN_WE.search(part) or (_WHEN_IF_ASKED.search(part) and _ASKING.search(part)))
+    return bool(_WHEN_PAID.search(part) or _WHERE_IS_IT.search(part) or _WHEN_WE.search(part) or _WHERE_WE_ARE.search(part) or (_ASKING.search(part) and _WHEN_IF_ASKED.search(part))
+                or ("?" in part or re.search(_KNOW_IF, part, re.IGNORECASE)) and _ASKED_OF_A_NUMBER.search(part))
 
 
 def asks_when_paid(subject: str, own: str) -> bool:
     """Whether the email asks when an invoice will be paid, or if it has been: "When can we expect payment?", "Could you
     let me know the status of payment?", "any news on this one?" under "Invoice 2231"."""
     text = _straight(unwrap(own))
-    if _SELLS.search(text) or not _ABOUT_PAYING.search(f"{subject}\n{text}"):
+    if _SELLS.search(text) or not (_ABOUT_PAYING.search(f"{subject}\n{text}") or all(one.search(f"{subject}\n{text}") for one in _A_CHECK_FOR_ONE)):
         return False
     if states_a_bill(text) and not _LATE.search(text):
         return False  # "Invoice 5550 for $900.00 is due January 9. Let us know when the payment is sent."
@@ -798,7 +827,7 @@ def asks_when_paid(subject: str, own: str) -> bool:
     if any(_asks_when(part) for part in parts) or _WHERE_IS_IT.search(_straight(subject)):
         return True
     asks = any(_ASKS.search(part) for part in parts)
-    return bool(asks and _NOT_COME.search(text)) or bool(_ASKS_IN_SUBJECT.match(_straight(subject)) and (asks or requests(own)))
+    return bool((asks or _LET_US_KNOW.search(text)) and _NOT_COME.search(text)) or bool(_ASKS_IN_SUBJECT.match(_straight(subject)) and (asks or requests(own)))
 
 
 # Parcels, taxes, renewals -----------------------------------------------------------------------------------------------

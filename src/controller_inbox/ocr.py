@@ -78,13 +78,21 @@ def picture_page(data: bytes, page: int) -> bytes:
 def image_text(data: bytes) -> str:
     """The text in a picture, top to bottom, or "" when it has none or no OCR engine is installed. A TIFF of
     several pages is read page by page, each under its ``[page N]`` mark, as a PDF's pages are."""
+    from controller_inbox import long_scans  # here: it imports this module
+
     pages = picture_pages(data) if engine_name() else 1
     if pages > 1:
+        read, waiting = [], []
         try:
-            read = [_page_text(picture_page(data, page)) for page in range(1, pages + 1)]
+            for page in range(1, pages + 1):
+                if page > 1 and (waiting or long_scans.over(page - 1)):  # other mail is waiting
+                    waiting.append(page)
+                    read.append(long_scans.NOT_YET)
+                else:
+                    read.append(_page_text(picture_page(data, page)))
         except Exception:
             return ""
-        return "\n\n".join(f"[page {page}]\n{text or '(no text on this page)'}" for page, text in enumerate(read, start=1))
+        return "\n\n".join([*long_scans.notes(waiting, []), *(f"[page {page}]\n{text or '(no text on this page)'}" for page, text in enumerate(read, start=1))])
     return _page_text(data)
 
 

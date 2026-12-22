@@ -116,7 +116,7 @@ def test_other_mail_over_an_amount_leaves_the_held_email_out_and_says_so(loaded,
 def test_a_vendor_and_an_amount(loaded, settings):
     assert _listed(_events(loaded, settings, "Northwind invoices over $10,000"))[0] == NORTHWIND
     none = _said(_events(loaded, settings, "Harbor invoices over $10,000"))
-    assert "None of the emails that match is over $10,000" in none, none
+    assert "No Harbor bill is over $10,000" in none, none
     assert _listed(_events(loaded, settings, "expenses over $500")) == ["demo-expense"]
 
 

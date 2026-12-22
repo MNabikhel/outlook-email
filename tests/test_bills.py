@@ -157,21 +157,53 @@ def test_a_bill_with_no_day_says_so(store, settings):
     assert next(task for task in email.actions if task.source == "invoice").detail == "Vendor invoice ready for AP. No due date on it."
 
 
+def test_a_reminder_of_an_invoice_you_reported_as_fraud_is_not_counted(store, settings):
+    def mail(name, subject, body, *, address="ar@tricounty.example", hours=0):
+        raw = RawMessage(
+            id=name, subject=subject, sender_name="Tricounty Electrical", sender_email=address, received_at=NOW - timedelta(days=2) + timedelta(hours=hours),
+            body_text=body, body_preview="", has_attachments=False, attachments=[],
+        )
+        return process_message(raw, store, settings, now=NOW)
+
+    mail("bill", "Invoice TR-1740", "Invoice number: TR-1740\nAmount due: $33,695.41\nDue date: January 9, 2027")
+    mail("late", "Past due: TR-1740", "Invoice TR-1740 for $33,695.41 is past due. When can we expect payment?", hours=3)
+    today = NOW.date()
+    assert bills.board(store, settings, today)["totals"] == ["$33,695.41"]
+    services.fraud_verdict(store, settings, "bill", "fraud", now=NOW)
+    found = bills.board(store, settings, today)
+    assert found["totals"] == [] and [bill["invoice"] for bill in found["held"]] == ["TR-1740"]
+    (late,) = [bill for group in found["groups"] for bill in group["bills"]]
+    assert late["note"] == "The invoice it asks about is held as possible fraud: not added up"
+
+
 def test_another_copy_is_counted_once_and_a_different_amount_or_a_paid_one_is_pointed_out(store, settings):
     first = _bill(store, settings, "D-100", "Amount due: $100.00\nDue date: September 25, 2026", days=5)
     _bill(store, settings, "D-100", "Amount due: $100.00\nDue date: September 25, 2026", days=1, subject="Second notice: invoice D-100")
     _bill(store, settings, "D-200", "Amount due: $50.00\nDue date: September 25, 2026", days=3)
     _bill(store, settings, "D-200", "Amount due: $55.00\nDue date: September 25, 2026", days=2, subject="Corrected invoice D-200")
     found = bills.board(store, settings, TODAY)
-    assert found["totals"] == ["$205.00"] and found["uncounted"] == 1
+    assert found["totals"] == ["$155.00"] and found["uncounted"] == 2
     notes = {(b["invoice"], b["subject"]): (b["counted"], b["note"]) for g in found["groups"] for b in g["bills"]}
     assert notes[("D-100", "Invoice D-100")] == (True, "")
     assert notes[("D-100", "Second notice: invoice D-100")] == (False, "Another copy, counted once")
-    assert notes[("D-200", "Corrected invoice D-200")] == (True, "Same invoice number as another bill, with a different amount")
-    # The first is paid and marked done: the reminder is what is left, and says so.
+    assert notes[("D-200", "Corrected invoice D-200")] == (True, "")
+    assert notes[("D-200", "Invoice D-200")] == (False, "Replaced by the corrected one of Sep 20: not added up")
+    # The first is paid and marked done: its copy, which was here then, is no more to pay than it was.
     store.set_done(first.id, True)
-    left = [b for g in bills.board(store, settings, TODAY)["groups"] for b in g["bills"] if b["invoice"] == "D-100"]
-    assert [(b["counted"], "marked an email with this invoice number done" in b["note"]) for b in left] == [(True, True)]
+
+    def left():
+        return [(b["counted"], b["note"]) for g in bills.board(store, settings, TODAY)["groups"] for b in g["bills"] if b["invoice"] == "D-100"]
+
+    assert left() == [(False, "Another copy of one you marked done: not added up")]
+    # One that comes after that may ask for the money again, and so may one with another amount.
+    marked = "You marked an email with this invoice number done: check it isn't paid already"
+    with store.connect() as conn:
+        conn.execute("UPDATE emails SET done_at = ? WHERE id = ?", ((NOW - timedelta(days=3)).isoformat(), first.id))
+    assert left() == [(True, marked)]
+    with store.connect() as conn:
+        conn.execute("UPDATE emails SET done_at = ? WHERE id = ?", (NOW.isoformat(), first.id))
+    _bill(store, settings, "D-100", "Amount due: $103.00\nDue date: September 25, 2026", days=2, subject="Invoice D-100 with late fee")
+    assert (True, marked) in left()
 
 
 def test_an_email_with_several_invoices_is_a_bill_for_each(store, settings):
@@ -495,7 +527,7 @@ def test_another_vendors_done_invoice_says_nothing_about_this_one(store, setting
     _bill(store, settings, "1001", due, sender="billing@wren.example", name="Wren Glass", days=0)
     assert _to_pay(store, settings)["1001"]["note"] == ""
     _bill(store, settings, "1001", due, sender="billing@vale.example", name="Vale Security", days=2)
-    assert [bill["note"][:28] for bill in _notes(bills.board(store, settings, TODAY))] == ["You marked an email with thi", "Another sender has a bill wi"]
+    assert [bill["note"][:28] for bill in _notes(bills.board(store, settings, TODAY))] == ["Another copy of one you mark", "Another sender has a bill wi"]
 
 
 def test_the_done_invoices_are_looked_up_once_however_many_bills_there_are(store, settings, monkeypatch):
@@ -511,7 +543,7 @@ def test_the_done_invoices_are_looked_up_once_however_many_bills_there_are(store
         assert bills.board(store, settings, TODAY)["count"] == sum(1 for n in range(1, stop) if n % 4)
         return len(asked)
 
-    assert lookups(1, 7) == lookups(7, 40) <= 20
+    assert lookups(1, 7) == lookups(7, 40) <= 22
 
 
 # Whose bill it is ------------------------------------------------------------------------------------------

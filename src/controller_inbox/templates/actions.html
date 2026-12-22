@@ -41,9 +41,10 @@
           {% endif %}
         </td>
         <td><span class="pill {{ action.priority.value }}">{{ action.priority.value | label_imp }}</span></td>
-        <td class="nowrap">{{ action.due_date | shortday or '—' }}</td>
+        <td class="nowrap">{{ action | task_day }}</td>
         <td class="words long">
           <strong>{{ action.title }}</strong>
+          {% if email is doubted %}<span class="tag caution">Check before paying</span>{% endif %}
           <small class="why">{{ action.detail }}</small>
         </td>
         <td class="words"><a href="/inbox/{{ email.id }}">{{ email.titled }}</a><br/><small>{{ email.sender_name }}</small></td>

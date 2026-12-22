@@ -25,7 +25,7 @@
       <li class="{{ 'is-done' if action.status.value == 'done' else '' }}">
         <div>
           <strong>{{ action.title }}</strong>
-          <small>{{ action.priority.value | label_imp }}{% if action.due_date %} · due {{ action.due_date | shortday }}{% endif %} · {{ action.status.value }}</small>
+          <small>{{ action.priority.value | label_imp }}{% if action.due_date %} · {{ action | task_day('due ') }}{% endif %} · {{ action.status.value }}</small>
         </div>
         {% if action.status.value != 'done' %}
         <form method="post" action="/actions/{{ action.id }}/complete?next={{ back | urlencode }}">
@@ -73,6 +73,9 @@
   {% endif %}
   <details class="preview-part correct">
     <summary>Wrong category? <small class="muted">({{ email.category.value | label_doc }})</small></summary>
+    {% if locked %}
+    <p class="note">This email is held as possible payment fraud. Saving another category also marks it Not fraud: it is no longer held, and its files open. Verify it by phone first.</p>
+    {% endif %}
     <form method="post" action="/inbox/{{ email.id }}/correct">
       <input type="hidden" name="next" value="{{ back }}"/>
       <label>Correct category

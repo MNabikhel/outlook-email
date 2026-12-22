@@ -49,6 +49,56 @@ def _states(store, settings):
     return {number: next((kind for kind in ("hold", "ok", "wrote") if bill[kind]), "") for number, bill in _page(store, settings)[1].items()}
 
 
+def test_a_copy_of_a_bill_marked_done_stays_out_of_the_total(store, settings):
+    _bill(store, settings)
+    _bill(store, settings, days=1, name="copy")
+    assert _page(store, settings)[0]["totals"] == ["$6,315.00"]
+    services.mark_done(store, "bill-TCC-20418", True)
+    found, rows = _page(store, settings)
+    assert found["totals"] == [] and rows["TCC-20418"]["note"] == "Another copy of one you marked done: not added up"
+
+
+@pytest.mark.parametrize("number", ["NO-1604", "IN-1604", "NO-77045", "TAX-3310", "PART-3310", "VOID-3310"])
+def test_a_number_whose_letters_read_as_a_word_is_found(store, settings, number):
+    _bill(store, settings, number)
+    _mail(store, settings, "ok", "Payment run", f"OK to pay {number}.", days=3)
+    assert _states(store, settings) == {number: "ok"}
+    _mail(store, settings, "stop", "Payment", f"Please hold payment on {number} until they fix the delivery.", days=2)
+    found, rows = _page(store, settings)
+    assert rows[number]["hold"] and found["totals"] == [] and found["asks"] == []
+    _mail(store, settings, "over", "Payment", f"The hold on {number} is over.", days=1)
+    assert not _page(store, settings)[1][number]["hold"]
+
+
+def test_such_a_number_of_two_vendors_is_asked_about(store, settings):
+    _bill(store, settings, "NO-1604")
+    _bill(store, settings, "NO-1604", "90.00", sender=("Nordic Tile", "ar@nordictile.example"), name="nordic")
+    _mail(store, settings, "stop", "Payment", "Please hold payment on NO-1604.", days=2)
+    found, _rows_ = _page(store, settings)
+    assert len(found["asks"]) == 1 and found["on_hold"]["count"] == 0
+
+
+def test_a_hold_on_a_vendor_goes_on_all_their_bills_with_one_answer(store, settings):
+    from fastapi.testclient import TestClient
+
+    from controller_inbox.web import create_app
+
+    lakeside = ("Lakeside Tooling", "billing@lakeside.example")
+    for number in ("55120", "55140"):
+        _bill(store, settings, number, sender=lakeside)
+    _bill(store, settings, "HM-3318", sender=("Harbor Steel", "ar@harbor.example"))
+    _mail(store, settings, "stop", "Lakeside", "Please hold off paying Lakeside for now.")
+    (ask,) = _page(store, settings)[0]["asks"]
+    assert {bill["id"] for bill in ask["all"]} == {"bill-55120", "bill-55140"}
+    client = TestClient(create_app(settings, store), headers=PAGE)
+    assert services.mark_paying(store, settings, "stop", "all", "hold", TODAY, note_id="stop") == "bill-all-on-hold"
+    found, rows = _page(store, settings)
+    assert found["asks"] == [] and {number for number, bill in rows.items() if bill["hold"]} == {"55120", "55140"}
+    assert "Mike Reyes" in rows["55120"]["hold"]["line"] and found["on_hold"]["count"] == 2
+    refused = client.post("/api/bills/pay", json={"id": "stop", "bill": "all", "state": "hold", "note": "stop"})
+    assert refused.status_code == 400
+
+
 # Reading one email -----------------------------------------------------------------------------------------------
 
 NOT_AN_OK = [
@@ -458,6 +508,43 @@ def test_a_credit_is_shown_and_not_taken_off(store, settings):
     assert found["on_hold"]["totals"] == ["$22,750.00"]
     _credit(store, settings, "CM-0431", "59.09")
     assert "Credits CM-0418 and CM-0431, $1,300.00 together" in _page(store, settings)[1]["RC-2207"]["credit"]["line"]
+
+
+# A number written like "DS-CM9" isn't read, and isn't made up.
+@pytest.mark.parametrize("number, line, task, card", [
+    ("CM-0901", "Credit CM-0901", "Enter credit memo CM-0901 ($450.00)", "Credit memo CM-0901"),
+    ("DS-CM9", "Credit", "Enter credit memo for invoice DS-300 ($450.00)", "Credit for invoice DS-300"),
+])
+def test_a_credit_memo_beside_its_invoice_is_shown_and_has_a_task(store, settings, number, line, task, card):
+    from fastapi.testclient import TestClient
+
+    from controller_inbox.web import create_app
+
+    def file(name, text):
+        return RawAttachment(id=name, filename=name, content_type="text/plain", size_bytes=len(text), content=text.encode())
+
+    delta = ("Delta Supply", "ar@delta-supply.example")
+    files = [
+        file("Invoice DS-300.txt", "Delta Supply\nINVOICE\nInvoice number: DS-300\nAmount due: $6,000.00\nDue date: December 24, 2026\n"),
+        file("Credit.txt", f"Delta Supply\nCREDIT MEMO\nCredit memo number: {number}\nApplies to Invoice: DS-300\nCredit amount: $450.00\n"),
+    ]
+    email = _mail(store, settings, "both", "Invoice DS-300 and credit", "Hi,\n\nOur invoice and a credit memo are attached.\n\nDelta", sender=delta, files=files)
+    assert email.category == DocumentType.AP_INVOICE and {att.document_type for att in email.attachments} == {DocumentType.AP_INVOICE, DocumentType.CREDIT_MEMO}
+    bill = _page(store, settings)[1]["DS-300"]
+    assert bill["credit"]["line"] == f"{line}, $450.00, arrived Dec 20: $5,550.00 would be left"
+    assert _page(store, settings)[0]["totals"] == ["$6,000.00"]
+    assert [task.title for task in email.actions] == ["Code and enter invoice DS-300 ($6,000.00)", task]
+    client = TestClient(create_app(settings, store), headers=PAGE)
+    assert {card["invoice"] for card in client.get("/api/mail/both").json()["attachments"]} == {"DS-300", card}
+    page = client.get("/inbox/both").text
+    assert f"{card}</span>" in page and "Invoice Credit" not in page
+
+
+def test_a_credit_beside_an_invoice_it_does_not_name_is_not_its_credit(store, settings):
+    text = "Delta Supply\nCREDIT MEMO\nCredit memo number: DS-CM9\nApplies to Invoice: DS-211\nCredit amount: $450.00\n"
+    credit = RawAttachment(id="c", filename="Credit DS-CM9.txt", content_type="text/plain", size_bytes=90, content=text.encode())
+    _mail(store, settings, "both", "Invoice DS-300", "Invoice attached.", sender=("Delta", "ar@delta.example"), files=[_file("DS-300", "6,000.00"), credit])
+    assert _page(store, settings)[1]["DS-300"]["credit"] is None
 
 
 @pytest.mark.parametrize("more", [{"amount": "99,000.00"}, {"mark": "\u20ac"}])
@@ -953,3 +1040,24 @@ def test_a_hold_is_not_on_what_you_said_is_a_different_bill(store, settings):
     assert _rows(store, settings)["old"]["hold"]
     assert same_bill.answer(store, settings, "new", "different") == "copy-different"
     assert _rows(store, settings)["old"]["hold"] is None and _rows(store, settings)["new"]["hold"]
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize("path", ["/app/bills", "/bills"])
+def test_both_of_these_puts_both_on_hold_in_the_browser(store, settings, page, path):
+    from controller_inbox import web
+    from liveserver import serving
+
+    lakeside, now = ("Lakeside Tooling", "billing@lakeside.example"), datetime.now(timezone.utc)
+    due = f"{now + timedelta(days=9):%B %d, %Y}"
+    for number in ("55120", "55140"):
+        _bill(store, settings, number, sender=lakeside, due=due)
+    _mail(store, settings, "stop", "Lakeside", "Please hold off paying Lakeside for now.")
+    with store.connect() as conn:
+        conn.execute("UPDATE emails SET received_at = ? WHERE id = 'stop'", ((now - timedelta(hours=1)).isoformat(),))
+        conn.execute("UPDATE emails SET received_at = ? WHERE id != 'stop'", ((now - timedelta(days=2)).isoformat(),))
+    with serving(web.create_app(settings, store)) as base:
+        page.goto(base + path)
+        page.get_by_role("button", name="Both of these").click()
+        page.get_by_text("On hold, each of them").first.wait_for()
+    assert bills.board(store, settings, now.date())["on_hold"]["count"] == 2

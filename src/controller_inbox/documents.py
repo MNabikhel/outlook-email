@@ -27,7 +27,7 @@ from datetime import date, datetime, time, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
-from controller_inbox import file_kinds, ocr, pdf_layout, tables
+from controller_inbox import file_kinds, long_scans, ocr, pdf_layout, tables
 
 # pypdf and pdfminer warn on the small defects many real PDFs have ("EOF marker not found") and
 # still read them; with no logging set up, those warnings land in the user's terminal.
@@ -189,6 +189,8 @@ def pdf_text(data: bytes) -> str:
     words = 0
     scanned = []
     tried = 0
+    waiting: list[int] = []  # the pictures left until the other mail is in (long_scans.py), and those not read at all
+    left: list[int] = []
     previous: list[pdf_layout.Table] = []
     laid_pages: dict[int, str] = {}  # the pages read from their own text, by number
     scans: set[int] | None = None  # the pages that are scans with a few words typed on them, once asked for
@@ -203,10 +205,17 @@ def pdf_text(data: bytes) -> str:
         if not text.strip() and page is not None:
             text = _pdf_page(page)
         typed = text.strip()
-        if page is not None and tried < MAX_OCR_PAGES and len(typed.split()) < vision.TYPED_WORDS and _has_images(page):
+        if page is not None and len(typed.split()) < vision.TYPED_WORDS and _has_images(page):
             if typed and scans is None:
                 scans = set(vision.scanned_pages(data))
-            if not typed or number in scans:
+            if (not typed or number in scans) and (tried >= MAX_OCR_PAGES or long_scans.over(tried)):
+                # Other mail is waiting, or it is far longer than a document to read whole: it says so.
+                if ocr.engine_name():
+                    later, mark = (left, long_scans.LEFT) if tried >= MAX_OCR_PAGES else (waiting, long_scans.NOT_YET)
+                    later.append(number)
+                    text = f"{mark}\n{typed}"
+                    laid_pages.pop(number, None)
+            elif not typed or number in scans:
                 tried += 1
                 read = _ocr_page(data, number, page)
                 if read.strip() or (ocr.engine_name() and not typed):
@@ -238,10 +247,12 @@ def pdf_text(data: bytes) -> str:
         pages.append(f"[CloseDesk read the first {MAX_PDF_PAGES} of {total} pages.]")
     if heavy:
         pages.insert(0, _HEAVY_NOTE)
+    elif waiting or left:
+        pages[:0] = [*long_scans.notes(waiting, left), *([long_scans.read_with_ocr(scanned)] if scanned else [])]
     elif total and words < 5 * len(pairs):
         pages.insert(0, _SCANNED_NOTE if ocr.engine_name() else f"{_SCANNED_NOTE} [{ocr.missing_note(why_only=True)}]")
     elif scanned:
-        pages.insert(0, f"[Scanned {'page' if len(scanned) == 1 else 'pages'} {_page_list(scanned)} read with OCR: check figures against the file.]")
+        pages.insert(0, long_scans.read_with_ocr(scanned))
     return "\n\n".join(pages)
 
 
@@ -251,8 +262,9 @@ _FIGURES = re.compile(r"\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+\.\d+|\d{3,}")
 _LINE_ENDS_IN_NUMBER = re.compile(r"(?m)\b[A-Z]?-?\d{1,4}\s*$")
 
 
-def _page_list(numbers: list[int]) -> str:
-    return ", ".join(map(str, numbers[:8])) + (f" and {len(numbers) - 8} more" if len(numbers) > 8 else "")
+def _page_list(numbers: list[int], more: int = 0) -> str:
+    more += max(0, len(numbers) - 8)
+    return ", ".join(map(str, numbers[:8])) + (f" and {more} more" if more else "")
 
 
 _SCANNED_NOTE = (
@@ -325,7 +337,9 @@ class _Miner:
             from pdfminer.pdfpage import PDFPage
             from pdfminer.pdfparser import PDFParser
 
-            document = PDFDocument(PDFParser(io.BytesIO(data)))
+            # In a damaged file it looks for the end again and again: longer than anyone waits, in a large one.
+            held = long_scans.Timed(data, long_scans.OPEN_SECONDS)
+            document = PDFDocument(PDFParser(held))
         except Exception:
             return None
         pages: list = []
@@ -336,6 +350,7 @@ class _Miner:
                     break
         except Exception:
             pass
+        held.until = None
         return cls(document, pages)
 
     def page_for(self, page, index: int):
@@ -1895,8 +1910,12 @@ def _formatted(value, number_format) -> str:
             figure = f"{rounded:,.{places}f}" if "," in bare else f"{rounded:.{places}f}"
         else:
             figure = _fmt(abs(value), grouped="," in bare)
-            if sign and places:
-                # An amount of money has its cents: $1,234.50, not $1,234.5.
+            if places == 2 and isinstance(value, float) and abs(value) >= 100 and ("," in bare or sign):
+                # A total its formula works out to 1,336.4112 (a tax on it) is $1,336.41, as Excel shows it. A price of
+                # $0.0375 keeps its digits.
+                figure = f"{abs(Decimal(repr(value)).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)):{',' if ',' in bare else ''}.2f}"
+            if places and (sign or places == 2):
+                # As Excel shows it: $1,234.50, not $1,234.5, and 1,500.50 where the format has two decimals and no $.
                 whole, _point, cents = figure.partition(".")
                 figure = f"{whole}.{cents.ljust(places, '0')}"
         return f"{'-' if value < 0 else ''}{sign}{figure}"
@@ -2167,7 +2186,7 @@ _LETTER_TYPED_AS = dict(zip("łŁøØđĐħĦı’‘ʼ“”–—‑", "lLoOdD
 _NOT_ASCII = re.compile(r"[^\x00-\x7f]")
 # The lines a file's text has where part of the file was not read.
 _LEFT_OUT = re.compile(
-    r"^\[(?:CloseDesk stopped reading here|CloseDesk read the first \d|\d+ more rows not shown|More slides not shown"
+    r"^\[(?:CloseDesk stopped reading here|CloseDesk (?:hasn't|didn't) read scanned|CloseDesk read the first \d|\d+ more rows not shown|More slides not shown"
     r"|The workbook has \d+ sheets; CloseDesk read|Columns [A-Z]+–[A-Z]+ not shown)", re.M
 )
 

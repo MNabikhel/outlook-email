@@ -58,7 +58,7 @@ More detail: [how it works, in slides](docs/CloseDesk-how-it-works.pptx) and the
    - **Do not process — verify by phone** when someone asks to change payment details;
    - **Your focus today** — a ranked list (fraud, overdue, due today, due soon, new decisions, and requests still waiting for an answer), one row per email, with **Done** buttons (the first seven, and the rest under *and 6 more after these*), and under it how many more tasks and emails wait, with a link to them. Ticking an email's last task marks the email done too, unless it is held or brings a bill still to pay;
    - one closed line that accounts for every email that came in (*18 came in since Mon Sep 21: 13 need you, 5 filed*). Opened, it lists the filed ones: **Needs me** puts one on Today until you mark it done, and those with nothing left to do can be marked done together;
-   - **Coming up** in the next 7 days.
+   - **Also coming up** in the next 7 days: what the list doesn't say already.
 4. **Past digests** keeps every day (also written to `data/digests/YYYY-MM-DD.{md,html,json}`).
 
 The same thing from a terminal:
@@ -73,7 +73,7 @@ The digest covers mail since the start of the previous working day (Friday, on a
 
 ## The workspace (/app)
 
-A second view of the same mailbox that works like a mail app: nothing reloads as you move around. Open it at `http://127.0.0.1:8765/app` (use your dashboard's address and port), or click **Open the new workspace →** in the classic side bar. **Classic view** at the bottom of the workspace's side bar goes back. Both views read and change the same data.
+A second view of the same mailbox that works like a mail app: nothing reloads as you move around. Open it at `http://127.0.0.1:8765/app` (use your dashboard's address and port), or click **Open the new workspace →** in the classic side bar. **Classic view** at the bottom of the workspace's side bar goes back. Each opens the same email or page in the other view, or Today when only one view has it. Both views read and change the same data.
 
 - **Side bar:** Today (the ranked focus list), Tasks, Later, the calendar, the Important / Informational / Reference folders and All mail with their counts, Fraud check, AP coding, Bills to pay, the daily digest and Settings.
 - **List and reading pane:** pick an email to read it beside the list: why it was flagged, what was read from it (amounts, vendor, dates), its tasks (tick them off), its attachments, the fraud check and category correction. An email held as possible payment fraud never shows its files, and doesn't open in your mail app.
@@ -109,6 +109,8 @@ Every address is a link you can keep, such as `/app/mail/<id>` for an email or `
 4. Click **Process new mail** on the dashboard, or run `python -m controller_inbox run` (or `ingest` for the scripts only).
 
 Originals move to `inbox/processed/`, by day; the files that came beside a message go in a folder with its name, so the day's folder can be dropped in again as it is. Unpacked copies are written to `inbox/extracted/`. A file that cannot be read moves to `inbox/failed/` with a `.why.txt` note instead of being retried forever. When the disk is full, another program holds the database or the database is damaged, the files stay in the drop folder and are read on the next run.
+
+A long scan doesn't hold up the mail behind it. While mail comes in, the scanned pages of one file are read for a minute, and those of one email for three; the file then says at its top which pages aren't read yet, and they are read once the other mail is in (**Reading the rest of long scans**), before the local model starts. The fraud check sees each page, and the email is filed again from the whole file. At most 40 scanned pages of a PDF are read; one with more says which it didn't. **Stop** in the bar at the top ends reading after the page or email being read: the mail that is left stays in the drop folder, and pages that are left wait for the next run. A file over 20 MB is read after the others, a damaged PDF is given up on after a minute, and a file CloseDesk was closed on three times moves to `inbox/failed/`.
 
 Mail is identified by its `Message-ID`, so the same email saved twice — or once as `.msg` and once as `.eml` — is one record. A message the model already read, or that you corrected, is never reset by dropping it again.
 
@@ -162,9 +164,11 @@ Attachments become text the model can find its way around: PDF pages (with a not
 
 PDFs are read from where each character sits on the page, not as a text stream, so letter-spaced or kerned text comes out as words (`Jonathan Alvarez`, not `J o n a t h a n`) and a spreadsheet saved as PDF keeps its columns: a blank cell no longer shifts the values after it into the wrong column. Every table (PDF, Word, PowerPoint, workbook, CSV) with a header row is written so each row names its columns and says which are empty, `Employee: Jonathan Alvarez | Department: not listed | Manager: Priya Raman` (in a sheet, `C5 (Department): Finance`), so a question about one person or account needs only that line. A wide sheet printed across two pages has its second-page columns tied back to the right row; a cell wrapped onto two lines stays in its row; merged Word cells are handled. A schedule saved from Excel as PDF is read by its columns, not by the gaps on each line, so cells printed closer together than a word space stay apart: the accounting format's `$` stays with its figure (`$ -` reads as 0), a right-aligned date doesn't run into the task beside it, a heading wrapped onto two lines or merged across columns (`Q3 2026` over *Actual* and *Budget*) names the right columns, names turned on their side head their columns, and a category merged down the rows is repeated on each of them (not on the subtotal). Accounts side by side in the accounting format (a bank reconciliation) keep a column each, row labels without a heading (*Adjusted bank balance*) name their rows, a wide sheet that repeats its row names on the next page is read as one table, and subtotals written last (*Finance Subtotal*) are kept out of totals. Files already in the inbox are read again this way once, on the next **Process new mail** or overnight run (scanned PDFs keep their OCR text).
 
+Bills are listed as Bills to pay has them: by a day (*due by Friday*), an amount (*over $5,000*), the largest first (*what's our biggest bill this month?*) or how they stand (*not on hold*), and an answer about one vendor says so. *What came in yesterday?* and *what bills came in last week?* list the mail of those days, the newest twelve and how many there are. *Which of those are overdue?* keeps to the bills just listed. A question of only a day or an amount (*and Friday?*, *what about under $1,000?*) asks the last one again with it, and a line above the answer says how it was read.
+
 A list of emails holds the six that fit best. When more match, the answer says how many there are (*25 emails are from “Maya”*): CloseDesk counts them itself, and gives the count to the model. A question can hold 4,000 characters, a pasted email or list included; the box says when it is longer, and doesn't send it cut.
 
-Files added to the chat are read for each question about them; other questions are about your mail as before. Two files with the same name added together are both kept (*invoice.pdf*, *invoice (2).pdf*). A file added later under a name the chat already has replaces that one, and the chat says so.
+Files added to the chat are read for each question about them; other questions are about your mail as before. Two files with the same name added together are both kept (*invoice.pdf*, *invoice (2).pdf*). A file added later under a name the chat already has replaces that one, and the chat says so. *This file*, *the workbook* or its name means the added file, also after an answer that listed an email. A damaged file, or one locked with a password, is not added, and the chat says so.
 
 In the chat, a reference such as [1] opens the file it is about: the file named in the same sentence, or the email's only file when the sentence cites a page, sheet or cell. A PDF opens in a new tab at the cited page; other files open in the text view at the cited page, slide or sheet, with the cited cell's row marked. File names in an answer are links too.
 
@@ -291,7 +295,11 @@ A bank-detail change or a request to buy gift cards **in the sender's own words*
 
 It also remembers the account a sender is paid to, by its last four digits (the full number is never kept). When an invoice or email gives another account than the last two or more from that sender did, it gets the *double-check before paying* note and a phone-call task, however ordinary it looks: "Asks for payment to an account ending 7788. The last 3 from this sender gave 4417." Only a number beside bank words (routing, ACH, wire, IBAN) counts, not a customer number or a card, and mail that was held or cautioned teaches it nothing until you mark it **Not fraud**.
 
-An email that passes on a held one (a forward, a reply that quotes it, or its file sent on) waits with it: its one task is to check the held email by phone, and its own tasks are back when you mark the held email **Not fraud**. Deleting the held email in Outlook, or reporting it there as junk, doesn't open its copies: mark the email that passes it on **Not fraud** once you have checked.
+An email that passes on a held one (a forward, a reply that quotes it, or its file sent on) waits with it: its one task is to check the held email by phone, and its own tasks are back when you mark the held email **Not fraud**. Deleting the held email in Outlook, or reporting it there as junk, doesn't open its copies: mark the email that passes it on **Not fraud** once you have checked. A follow-up from the held email's sender in the same conversation ("did you get to the update?") gets the note and one task, to check the held email first, and so does another email that gives a held email's account number again, retyped or not.
+
+Some scams change no bank details. An email gets the note and a call to make, and is never held for it, when it asks to be paid by Zelle, Venmo or Cash App, in crypto or by prepaid debit card, asks for a card number with its security code, says to pay on a new site through its link from now on, or wants you to sign in with your email password to see a file. A list of ways to pay ("check, ACH or Zelle") is none of these.
+
+The note, **Check before paying**, stands beside the email wherever it is offered as work: the lists, Today, the tasks, the digest (also printed), Bills to pay and the spreadsheets (the last column, `note`). Ask CloseDesk says it above an answer that rests on such an email, and tells the model which address it came from. **Draft reply** then says only that you have the email and will come back to them.
 
 Tell it when it is wrong: **Not fraud**, **Trust sender**, **Trust everyone at @domain**, **This is fraud**, **Report this sender**. Each answer is logged, and one email counts once, by your last answer on it. A report makes the signals that set that email apart count for more in all mail (not that it asks for a payment or gives an account, as ordinary invoices do). **Not fraud** is about that one email and the address its answers go to: no number of them makes the check quieter for anyone else's mail. The **Fraud check** page lists trusted and reported domains, what it has learned, the flagged mail, and the full log (CSV export). From a terminal: `python -m controller_inbox trust taz.com` and `python -m controller_inbox fraud-log`.
 
@@ -359,7 +367,7 @@ For any inbox:
 For invoices, banking, payroll, and close (the finance profile adds the month-end view; the fraud and invoice checks run in every profile):
 
 - **Payment-instruction / BEC trap.** “Our bank details have changed, please wire today” is treated as critical. The only task is *verify by phone*; any other task the model suggests is removed, and the summary says to phone and not to pay.
-- **Duplicate invoice detection** on invoice number (the classic double-entry from a resent PDF). The email says which other one has the number and what differs, with **Same bill: close this copy** and **Different bills**, which is remembered.
+- **Duplicate invoice detection** on invoice number (the classic double-entry from a resent PDF). The email says which other one has the number and what differs, with **Same bill: close this copy** and **Different bills**, which is remembered. When the amounts differ it asks which of the two holds. A plain number ("1001") that two companies use for two different amounts is no duplicate.
 - **Missing attachment** when the body says “please see attached” and nothing arrived.
 - **Month-end countdown** and extra weight on recs, payroll, and workpapers in the last week of the month. A bank statement or workpaper that comes in the first ten days of a month is due five working days later: it belongs to the month being closed.
 - **Cash application** vs **AP invoice** vs **outgoing wire**, so remittances and bills are not one pile.
@@ -430,7 +438,7 @@ The digest is the thing to read with coffee. It opens with one sentence — for 
 - **Do not process — verify by phone** for payment-instruction changes (carried over until the verify task is done)
 - **Your focus today**: up to seven items, ranked — fraud, overdue, due today, due in the next few days, new decisions, requests still waiting for an answer — one row per email with its one-line summary, and how many more open tasks and emails to look at there are
 - **What came in** since the previous working day (after days away, since the first mail that came in while CloseDesk was closed), grouped into *Needs you*, *Worth knowing*, and *Filed for reference*
-- **Coming up** in the next 7 days
+- **Also coming up** in the next 7 days, besides what is in the list
 - **Invoices & payments** when there are any: invoices to enter and cash to apply (the finance profile adds a month-end countdown and close / bank-rec items)
 
 The printable page has each email once, one line each: a heading says how many it has and how many of them are above. A normal day fits one sheet.
@@ -483,12 +491,13 @@ src/controller_inbox/
   reading.py        Script drafts, model packets, and the guard rails on a model reading
   fraud.py          Fraud score, trusted domains and senders, verdicts that teach, the fraud log
   held_text.py      Finds a held email's own sentences in another email that passes it on
+  pay_scams.py      Common scams that change no bank details: Zelle or crypto, a card's security code, a new site to pay on
   pay_accounts.py   The account a sender is paid to, by its last four digits, and whether an email gives another
   cost_codes.py     AP invoice cost coding against your own workbook of JDE codes
   invoices.py       The invoices an email brings: each one's number, amount, day due by its terms, and vendor
   payapp.py         A subcontractor's pay application: its lines read and added up again, compared with the one before
                     it, the task to check one that doesn't match, and the retainage held
-  bills.py          Bills to pay: the invoices not marked done, by when they are due, added up a week at a time
+  bills.py          Bills to pay: the invoices not marked done, by when they are due, added up a week at a time; kept until the mail, a mark, a setting or the day changes (the database says so: store.py, `_watch_bills`)
   pay_word.py       What colleagues wrote about paying a bill, and the holds and OKs set by hand
   open_email.py     What stands under an open email's subject, and how much of a long message shows at first
   unread_files.py   Dropped files that couldn't be read, on Today until OK, and Outlook archives, which aren't read
@@ -511,6 +520,7 @@ src/controller_inbox/
   file_kinds.py     What a file really is by its first bytes, XML as lines, and the note on a kind that isn't read
   sheet_preview.py  A file as it looks, for the Preview tab: sheets, Word, slides, text, zips
   ocr.py            Scanned pages and pictures to text (RapidOCR, else Tesseract)
+  long_scans.py     A long scan read a minute's worth while mail comes in, and the rest after it
   vision.py         Scanned pages read again by a model that can see, compared with OCR figure by figure
   page_view.py      A page as a picture with a box over each piece of text read there, and how sure each reading is
   page_details.py   The tables and key details on a page, tied to the boxes they were read from
@@ -523,7 +533,7 @@ src/controller_inbox/
   model_fit.py      The context CloseDesk asks for each chat model and how long it waits for it, from its size and measured speed
   agent.py          Ask CloseDesk's read-only tools, notepad, and context budget
   assistant.py      Ask CloseDesk chat and reply drafts (local model, or lookups without one)
-  asked.py          The days and amounts a question names: "by Friday", "over $5,000", "in the next 7 days"
+  asked.py          The days and amounts a question names: "by Friday", "over $5,000", "in the next 7 days", the days mail came, and "and Friday?" after another question
   bills_asked.py    What is on hold, who said OK, the retainage and the pay apps that don't match, asked of Ask CloseDesk: as Bills to pay has it
   answers.py        An answer being written: it goes on when its page is left, and Stop ends it
   answer_check.py   Checks a finished answer's figures and citations against what was read

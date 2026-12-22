@@ -13,7 +13,7 @@ from dateutil import parser as date_parser
 
 from controller_inbox import money
 from controller_inbox.classify import reads_as_credit, strip_html_comments
-from controller_inbox import file_kinds, tables
+from controller_inbox import file_kinds, long_scans, ocr, tables
 from controller_inbox.documents import TRACKED, cap, decode_text, extract_document, markup_table_text, without_deletions
 from controller_inbox.models import ExtractedFields
 from controller_inbox.ocr import image_text
@@ -628,6 +628,8 @@ def extract_text_from_bytes(filename: str, content_type: str, data: bytes) -> st
         if name.endswith((".json", ".log")):
             return cap(decode_text(data))
         if ctype.startswith("image/") or name.endswith((".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp", ".jfif", ".heic", ".heif")):
+            if ocr.engine_name() and not file_kinds.is_heif(data) and long_scans.over(0):  # an email of many: read later
+                return long_scans.all_waiting(ocr.picture_pages(data))
             # An iPhone photo can't be opened here, whatever its name.
             return image_text(data) or (file_kinds.cant_read(".heic") if file_kinds.is_heif(data) else "")
         if name.endswith(".zip") or "zip" in ctype:

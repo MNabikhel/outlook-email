@@ -138,7 +138,7 @@ function copyBox(d, ctx) {
   const say = async (answer, button) => {
     button.disabled = true;
     try {
-      const result = await postJSON(`${mailPath(d.id)}/copy`, { answer });
+      const result = await postJSON(`/api/mail/${enc(d.id)}/copy`, { answer });
       toast(result.message, { tone: "ok", ms: 7000 });
       ctx.reload(true);
     } catch (error) {
@@ -171,7 +171,12 @@ function copyBox(d, ctx) {
             { class: "row-actions" },
             c.bills > 1
               ? h("a", { class: "btn btn-sm", href: "/app/bills", dataset: { nav: "" } }, "Mark it in Bills to pay")
-              : btn("Same bill: close this copy", { class: "btn-sm btn-primary", onclick: (event) => say("same", event.currentTarget) }),
+              : c.which
+                ? null
+                : btn("Same bill: close this copy", { class: "btn-sm btn-primary", onclick: (event) => say("same", event.currentTarget) }),
+            // With another amount, which of the two is to be paid is for the user to say.
+            c.which ? btn("Same bill: this one holds", { class: "btn-sm btn-primary", onclick: (event) => say("this", event.currentTarget) }) : null,
+            c.which && c.bills <= 1 ? btn("Same bill: the other one holds", { class: "btn-sm", onclick: (event) => say("other", event.currentTarget) }) : null,
             btn("Different bills", { class: "btn-sm", onclick: (event) => say("different", event.currentTarget) })
           )
     )
@@ -250,7 +255,7 @@ function facts(d, ctx) {
     ? h("ul", { class: "rd-why" }, d.reasons.map((reason) => h("li", null, reason)))
     : h("p", { class: "muted" }, "No particular reason: filed by its category.");
   const lesson = d.lesson ? h("div", { class: "rd-lesson" }, h("p", { class: "muted small" }, d.lesson.said), btn("Stop filing mail this way", { class: "btn-sm btn-quiet", onclick: () => forgetLesson(d, ctx) })) : null;
-  const flags = (d.flags || []).filter((flag) => !["needs_model", "asks_you", "act_by", "for_information", "pay_hold", "answers_you", "receipts"].includes(flag));
+  const flags = (d.flags || []).filter((flag) => !["needs_model", "asks_you", "act_by", "for_information", "pay_hold", "answers_you", "receipts", "call_first", "user_trained"].includes(flag));
   return h(
     "div",
     { class: "rd-grid2" },
@@ -903,6 +908,14 @@ function correction(d, ctx) {
     const category = select.value === d.category ? "" : select.value;
     keep(d.id, "correction", fold.open || category || reason.value ? { open: fold.open, category, reason: reason.value } : null);
   };
+  // On a held email another category is a "Not fraud" too, so the form says so, and the button as well.
+  const clears = () => Boolean(d.locked) && select.value !== "payment_instruction_change";
+  const button = btn("Save and learn", { class: "btn-sm btn-primary", onclick: once(() => save()) });
+  const saying = () => {
+    button.lastChild.textContent = clears() ? "Not fraud: save and learn" : "Save and learn";
+  };
+  select.addEventListener("change", saying);
+  saying();
   const save = async () => {
     if (reason.value.trim().length < 3) {
       reason.focus();
@@ -921,7 +934,10 @@ function correction(d, ctx) {
     { class: "rd-sec rd-fold", open: left.open ? true : null, ontoggle: note, oninput: note },
     h("summary", { class: "rd-h" }, "Wrong category?", h("span", { class: "rd-h-aside" }, d.category_label)),
     h("p", { class: "muted small" }, "Say what this actually is, and why. Mail like it from this sender follows the correction, and the example is saved for the local model."),
-    h("div", { class: "correct-form" }, select, reason, btn("Save and learn", { class: "btn-sm btn-primary", onclick: once(save) }))
+    d.locked
+      ? h("p", { class: "note" }, "This email is held as possible payment fraud. Saving another category also marks it Not fraud: it is no longer held, and its files open. Verify it by phone first.")
+      : null,
+    h("div", { class: "correct-form" }, select, reason, button)
   );
   return fold;
 }

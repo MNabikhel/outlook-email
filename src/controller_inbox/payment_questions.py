@@ -240,12 +240,15 @@ def _lines(asked: _Asked, numbers: list[Named], on_bills: set[str]) -> list[dict
     def line(one: Named) -> dict[str, Any]:
         return _line(asked, one.number, one.says, [i for i in ids.get(same_number(one.number), []) if i != asked.email.id], on_bills)
 
+    # "Following up on VP-2051 and VP-2052": beside one that is here, a number written the same way is an invoice's too.
+    wholes = {one.number: line(one) for one in numbers if not one.app}
+    here_as = {asked_numbers.shape(one.number) for one in numbers if not one.app and not one.pieces and wholes[one.number]["state"] in _HERE}
     found = []
     for one in numbers:
         if one.app:
             found.append(_app_line(asked, one, on_bills))
             continue
-        whole = line(one)
+        whole = wholes[one.number]
         here = whole["state"] in _HERE
         apart = [line(asked_numbers.alone(one, number)) for number in one.pieces] if one.pieces and not here else []
         some = any(part["state"] in _HERE for part in apart)
@@ -258,7 +261,7 @@ def _lines(asked: _Asked, numbers: list[Named], on_bills: set[str]) -> list[dict
                 if part["state"] not in _HERE:
                     part.update(state="look", text=f"{part['text']}. They wrote {one.number}: check whether they mean it too")
             found += [*apart[:1], *between, *apart[1:]]
-        elif one.sure or here:
+        elif one.sure or here or not one.pieces and asked_numbers.shape(one.number) in here_as:
             found.append(whole)
         else:
             found += [part for part in apart if part["state"] in _HERE]

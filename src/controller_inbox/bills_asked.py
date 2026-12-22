@@ -27,6 +27,13 @@ _HOLD = re.compile(
     r"\bwhy\b[^?.!\n]{0,60}\bheld\b(?!\s+back)",
     _I,
 )
+# "Which bills are not on hold?", "bills without a hold", "all but those on hold". Not "I'm not sure which are on hold".
+_NOT_HOLD = re.compile(
+    r"(?:\bnot|\bno\s+longer|n['’]t|\b(?:is|are|was|were)nt)\s+(?:(?:currently|being|yet|now|still|already|actually|put|placed|all|the|ones|those)\s+){0,3}(?:on[- ]hold\b|held\b(?!\s+back))|"
+    r"\b(?:no|without(?:\s+(?:an?|any))?)\s+(?:payment\s+)?holds?\b(?!\s+back)|"
+    r"\b(?:except|excluding|besides|other\s+than|apart\s+from|but\s+not|but|minus|leaving\s+out|not\s+counting)\s+(?:(?:for|the|those|these|ones|bills|invoices|that|which|are|is|any|what|what['’]s)\s+){0,5}(?:on[- ]hold\b|held\b(?!\s+back))",
+    _I,
+)
 _NO_OK = re.compile(
     rf"\b(?:no|without(?: an?)?|needs? an|need an|missing an?|waiting (?:for|on) an)\s+ok(?:ay)?\b(?!\s+to\s+(?!pay))|\b{_A_BILL}\b[^?.!\n]{{0,40}}(?:\bnot\b|n['’]t\b)[^?.!\n]{{0,20}}\b(?:approved|ok(?:ay)?(?:['’]?e?d)?)\b|"
     rf"\bunapproved\s+{_A_BILL}\b",
@@ -49,7 +56,7 @@ _SAID = set(
     """hold holds holding held ok okay okayed ok'd ok’d oked okd okays approve approves approved approval unapproved good cleared clear fine safe pay pays paid paying payment
     retainage withheld withholding subcontractor subcontractors sub subs match matche matches matched mismatch mismatche mismatches add adds agree tie wrong right correct incorrect
     error mistake problem off figure number total put say said gave give why reason currently still already yet everyone anybody somebody someone nobody colleague any
-    contract job jobs across newest each every line back owe keep keeping kept waiting without missing""".split()
+    contract job jobs across newest each every line back owe keep keeping kept waiting without missing except excluding besides other apart longer placed""".split()
 )
 MOST = 12  # bills an answer lists
 
@@ -64,7 +71,7 @@ class Stands:
     """What Bills to pay says of the bills a question asks about: ``rows``, the page's own, or for retainage its rows by
     contract. ``named``: it asks about these bills alone, however they stand."""
 
-    kind: str  # "hold", "ok", "no_ok", "check" or "retainage"
+    kind: str  # "hold", "not_hold", "ok", "no_ok", "check" or "retainage"
     rows: list[dict[str, Any]]
     named: bool
     board: dict[str, Any]
@@ -88,6 +95,9 @@ def kind_of(question: str) -> str:
     """What a question asks of Bills to pay; "" when it asks nothing of the kind."""
     if _RETAINAGE.search(question):
         return "retainage"
+    if _NOT_HOLD.search(question):
+        rest = _NOT_HOLD.sub(" ", question)  # "approved but not on hold": what is approved
+        return "no_ok" if _NO_OK.search(rest) else "ok" if (_OK.search(rest) or re.search(r"\bapproved\b", rest, _I)) and not _APPROVE_NEXT.search(rest) else "not_hold"
     if _HOLD.search(question):
         return "hold"
     if _PAY_APP.search(question) and _DONT_MATCH.search(question):
@@ -172,9 +182,9 @@ def look(store: Store, settings: Settings, question: str, today: date, *, about:
             return None
     fits = {
         "hold": lambda row: bool(row["hold"]), "ok": lambda row: bool(row["ok"]), "check": lambda row: bool(row["check"]),
-        "no_ok": lambda row: bills.is_owed(row) and not row["ok"] and not row["hold"],
+        "no_ok": lambda row: bills.is_owed(row) and not row["ok"] and not row["hold"], "not_hold": lambda row: bills.is_owed(row) and not row["hold"],
     }[kind]
-    wanted = [row for row in rows if fits(row)]
+    wanted = [row for row in rows if fits(row) and not (kind == "ok" and row["hold"] and _NOT_HOLD.search(question))]
     if asks_which and (wanted or not named):
         rows, named = wanted, False
     out = Stands(kind, sorted(rows, key=lambda row: row["due"] or "9999"), named, board)
@@ -214,7 +224,7 @@ def answer(note: str, stands: Stands, numbers: dict[str, int], *, for_model: boo
             rest = [row for row in shown if not row["hold"] and not row["ok"]]
             word = lambda some: f"{'This bill is' if len(some) == 1 else 'These bills are'}"  # noqa: E731
             listed(f"{note} {word(held)} on hold:", held)
-            if stands.kind == "hold":
+            if stands.kind in ("hold", "not_hold"):
                 listed(f"{note if not lines else ''} {word(fine + rest)} not on hold:".strip(), fine + rest)
             else:
                 listed(f"{note if not lines else ''} {'This bill has' if len(fine) == 1 else 'These bills have'} an OK:".strip(), fine)
@@ -222,6 +232,7 @@ def answer(note: str, stands: Stands, numbers: dict[str, int], *, for_model: boo
     else:
         some, none = {
             "hold": (f"{those} {'is' if one else 'are'} on hold{fell}:", f"No bill is on hold{fell}."),
+            "not_hold": (f"{those} {'is' if one else 'are'} not on hold{fell}:", f"No bill to pay was found that is not on hold{fell}."),
             "ok": (f"{those} {'has' if one else 'have'} an OK{fell}:", f"No bill has an OK{fell}, in your mail or noted by you."),
             "no_ok": (f"{those} {'has' if one else 'have'} no OK yet{fell}:", f"No bill is still without an OK{fell}."),
             "check": (f"{'This pay app has' if one else f'These {len(rows)} pay apps have'} figures that don't match{fell}:", f"No pay app has figures known not to match{fell}."),

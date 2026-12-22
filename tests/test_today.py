@@ -11,6 +11,7 @@ from controller_inbox.digest import FOCUS_LIMIT, build_digest
 from controller_inbox.models import RawMessage
 from controller_inbox.pipeline import process_message
 from controller_inbox.store import Store
+from helpers import unwatched
 
 DAY = date(2026, 9, 22)  # the sample's day, a Tuesday
 FILED = {"parking", "newsletter", "password"}
@@ -126,6 +127,33 @@ def test_the_last_tick_leaves_held_and_snoozed_mail_open(loaded, settings, tick)
     loaded.upsert_email(email)
     loaded.set_action_status("quiet", "snoozed")
     assert not tick(email.actions[0].id)["closed"]
+
+
+@pytest.mark.parametrize("how", ["done", "tick"])
+def test_an_email_you_said_is_fraud_leaves_today_with_done(loaded, settings, tick, how):
+    """It said "Marked done" and stayed the first row, with a Review warning that had been answered."""
+    services.fraud_verdict(loaded, settings, "demo-bec-wire", "fraud")
+    row = rows(loaded, settings)["demo-bec-wire"]
+    assert row["locked"] and row["said_fraud"]
+    if how == "done":
+        services.mark_done(loaded, "demo-bec-wire", True)
+    else:
+        assert tick(row["action_id"])["closed"]
+    assert "demo-bec-wire" not in rows(loaded, settings) and not _open(loaded, "demo-bec-wire") and loaded.is_done("demo-bec-wire")
+    assert fraud.attachments_locked(loaded.get_email("demo-bec-wire")), "still held"
+    now = services.digest_now(loaded, settings, DAY, whole=True)
+    assert "demo-bec-wire" not in {item["id"] for item in now["critical_alerts"]}, "nor under Do not process"
+    assert now["kpis"]["fraud_alerts"] == loaded.counts()["fraud_alerts"] == 1
+    services.mark_done(loaded, "demo-bec-wire", False)
+    assert "demo-bec-wire" in rows(loaded, settings)
+
+
+def test_the_classic_row_you_said_is_fraud_has_done(client, loaded, settings):
+    assert 'href="/inbox/demo-bec-wire#fraud" class="review-warning"' in client.get("/").text
+    services.fraud_verdict(loaded, settings, "demo-bec-wire", "fraud")
+    task = _open(loaded, "demo-bec-wire")[0].id
+    page = client.get("/").text
+    assert 'href="/inbox/demo-bec-wire#fraud" class="review-warning"' not in page and f'action="/actions/{task}/complete?next=/"' in page
 
 
 def test_ticking_the_tasks_of_a_bill_leaves_it_on_bills_to_pay(loaded, settings, tick):
@@ -303,6 +331,7 @@ def test_needs_me_keeps_an_email_on_today_until_it_is_dealt_with(stand, loaded, 
 
 def test_a_database_from_before_gains_what_needs_me_keeps(store, settings):
     with store.connect() as conn:
+        unwatched(conn)
         conn.execute("ALTER TABLE emails DROP COLUMN asked_on")
     assert Store(settings.db_path).asked_ids() == set()
 

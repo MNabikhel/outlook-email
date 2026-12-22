@@ -35,7 +35,7 @@ from controller_inbox import (
     same_bill, semantic, senders, services, shortcut, sort_again, statements, table_finder, table_lookup, unread_files, updates, version, vision,
 )
 from controller_inbox.local_llm import check_model
-from controller_inbox.models import DOCUMENT_LABELS, FOLDER_LABELS, IMPORTANCE_LABELS, ActionStatus, EmailRecord
+from controller_inbox.models import DOCUMENT_LABELS, FOLDER_LABELS, IMPORTANCE_LABELS, ActionItem, ActionStatus, EmailRecord
 from controller_inbox.overnight import GRAPH_NOTE_KEY
 from controller_inbox.profile import active_profile, set_profile
 from controller_inbox.clock import clock_time, day_words, effective_timezone, format_when, now_words, offset_label, on_daylight_time, set_timezone, zone_name
@@ -77,6 +77,7 @@ STAGES = {
     "model": "Loading a model in LM Studio",
     "outlook": "Copying mail from Outlook",
     "importing": "Reading files",
+    "scans": "Reading the rest of long scans",
     "rereading": "Re-reading attachments",
     "reading": "Local model reading",
     "summarizing": "Summarizing attachments",
@@ -146,6 +147,16 @@ def written_at(value: str, tz) -> str:
     return f"Written{day} at {clock_time(local)}"
 
 
+def task_day(action: ActionItem, today: date) -> tuple[str, str, bool]:
+    """A task's day, how it is said, and whether it is overdue. A bill its sender asks for sooner says so until its own
+    day, and is overdue only after that."""
+    due, open_ = action.due_on(today.isoformat()) or "", action.status == ActionStatus.OPEN
+    if open_ and (asked := action.asked_for(today.isoformat())):
+        said = "Asked for today" if asked == today.isoformat() else f"Asked for by {day_words(asked, today)}"
+        return due, said, False
+    return due, due_label(due, today, done=not open_ and action.status == ActionStatus.DONE), bool(due and due < today.isoformat() and open_)
+
+
 def due_label(due: str, today: date, *, done: bool = False) -> str:
     """``Due today``, ``Due tomorrow``, ``Due Fri Sep 25``, ``Overdue · Mon Sep 21``; ``Was due Mon Sep 21`` for a
     task that is done, which nothing is late for any more."""
@@ -198,14 +209,14 @@ def mail_card(email: EmailRecord, tz, today: date, *, done: bool | None = None, 
         "flags": email.flags,
         "summary": email.summary,
         "why": next((reason for reason in email.importance_reasons if reason), ""),
-        "amount": email.extracted.primary_amount,
-        "amount_label": email.extracted.primary_amount_text,
-        "invoice": email.extracted.invoice_label,
+        "amount": None if email.amount_unclear else email.extracted.primary_amount,
+        "amount_label": email.amount_shown,
+        "invoice": email.invoice_shown,
         "due": email.due_day,
         "due_label": day_words(email.due_day, today),
         "files": len(email.attachments),
         "open_tasks": sum(1 for action in email.actions if action.status == ActionStatus.OPEN),
-        "caution": "payment_caution" in email.flags,
+        "caution": fraud.doubted(email),
         "model_status": email.model_status,
         "done": done,
         # Put away until a day (later.py): the day it comes back, as it is said.
@@ -525,7 +536,7 @@ def register_workspace(
                 **file_type(att),
                 # A held email's file: on it, or passed on by this one, whose other files are shown as usual.
                 "locked": card["locked"],
-                "invoice": "" if att.document_type.value == "vendor_statement" else att.extracted_fields.invoice_label,
+                "invoice": att.number_label,
                 "amount_label": att.extracted_fields.primary_amount_text,
                 "has_text": bool(card["chars"]) and not broken,
                 "sections": 0 if broken else card["sections"],
@@ -597,9 +608,7 @@ def register_workspace(
                     "id": action.id,
                     "title": action.title,
                     "detail": action.detail,
-                    "due": action.due_date or "",
-                    "due_label": due_label(action.due_date or "", today, done=action.status == ActionStatus.DONE),
-                    "overdue": bool(action.due_date and action.due_date < today.isoformat() and action.status == ActionStatus.OPEN),
+                    **dict(zip(("due", "due_label", "overdue"), task_day(action, today))),
                     "priority": action.priority.value,
                     "priority_label": IMPORTANCE_LABELS.get(action.priority, action.priority.value),
                     "status": action.status.value,
@@ -1066,14 +1075,13 @@ def register_workspace(
                     "email_id": email.id,
                     "title": action.title,
                     "detail": action.detail,
-                    "due": action.due_date or "",
-                    "due_label": due_label(action.due_date or "", today, done=action.status == ActionStatus.DONE),
-                    "overdue": bool(action.due_date and action.due_date < today.isoformat() and action.status == ActionStatus.OPEN),
+                    **dict(zip(("due", "due_label", "overdue"), task_day(action, today))),
                     "priority": action.priority.value,
                     "priority_label": IMPORTANCE_LABELS.get(action.priority, action.priority.value),
                     "status": action.status.value,
                     "subject": email.titled,
                     "sender": email.sender_name or email.sender_email,
+                    "caution": fraud.doubted(email),
                     **_category(email.category),
                 }
             )
@@ -1191,7 +1199,8 @@ def register_workspace(
     @api.post("/bills/pay")
     async def pay_mark(request: Request):
         """What you say about paying one bill (``services.mark_paying``): ``{"id": its email, "bill": its key, "state":
-        "hold"|"ok"|"lifted"|"not"|"undo", "who", "day", "reason", "note": the colleague's email a hold is taken from}``."""
+        "hold"|"ok"|"lifted"|"not"|"undo", "who", "day", "reason", "note": the colleague's email a hold is taken from}``.
+        With a note, "bill" can be "all": every bill the note may be about."""
         data = await json_body(request)
         text = {name: str(data.get(name) or "") for name in ("id", "bill", "state", "who", "day", "reason", "note")}
         with service_errors():
@@ -1234,10 +1243,11 @@ def register_workspace(
     def mail_done(email_id: str, data: dict = Depends(json_body)):
         done = bool(data.get("done", True))
         with service_errors():
+            bills_off = services.bills_leaving(store, settings, email_id, board_date()) if done else 0
             tasks = services.mark_done(store, email_id, done)
         # Put away until later before it was done: away again, until that day.
         until = "" if done else later.shown(store, email_id, board_date())
-        return {"ok": True, "done": done, "tasks": tasks, "counts": store.counts(), **({"message": f"Put away until {until} again."} if until else {})}
+        return {"ok": True, "done": done, "tasks": tasks, "bills": bills_off, "counts": store.counts(), **({"message": f"Put away until {until} again."} if until else {})}
 
     @api.post("/tasks/{action_id}")
     def task_status(action_id: str, data: dict = Depends(json_body)):
@@ -1752,7 +1762,7 @@ def register_workspace(
         from controller_inbox.overnight import RunBusy, outlook_run
 
         try:
-            return outlook_run(store, settings, on_progress=progress, auto=auto)
+            return outlook_run(store, settings, on_progress=progress, auto=auto, should_stop=lambda: job.stopping)
         except RunBusy:
             message = "Another run was processing mail, so Outlook wasn't synced. It syncs next time."
             return {"kind": "outlook", "message": message, "outlook": {}, "quiet": auto}

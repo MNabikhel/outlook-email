@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% from "_later.html" import later_menu %}
-{% from "_level.html" import level, focus_edge, edge_class %}
+{% from "_level.html" import level, focus_edge, edge_class, check_first %}
 {% macro focus_item(row) %}
 <li class="focus-item {{ row.kind }}{{ focus_edge(row) }}" data-email="{{ row.email_id }}">
   <span class="rank">{{ row.rank }}</span>
@@ -8,6 +8,7 @@
     <div class="focus-top">
       <span class="tag {{ row.kind }}">{{ row.label }}</span>
       {{ level(row) }}
+      {{ check_first(row) }}
       <a href="/inbox/{{ row.email_id }}">{{ row.title }}</a>
     </div>
     <p>{{ row.summary or row.subject }}</p>
@@ -19,7 +20,7 @@
   </div>
   <div class="focus-action">
     {% if row.amount is not none %}<strong>{{ row.amount_label or (row.amount | money) }}</strong>{% endif %}
-    {% if row.locked or row.kind == 'fraud' %}
+    {% if (row.locked or row.kind == 'fraud') and not row.said_fraud %}
     <a data-full href="/inbox/{{ row.email_id }}#fraud" class="review-warning">Review warning</a>
     {% elif row.action_id %}
     <form method="post" action="/actions/{{ row.action_id }}/complete?next=/">
@@ -157,7 +158,7 @@
 <section class="split">
   {% if payload.coming_up %}
   <article class="panel">
-    <h3>Coming up in the next 7 days</h3>
+    <h3>Also coming up in the next 7 days</h3>
     {% include "_coming_up.html" %}
   </article>
   {% endif %}

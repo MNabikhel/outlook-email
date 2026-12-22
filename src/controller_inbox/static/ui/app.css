@@ -1192,7 +1192,7 @@ a.kpi:hover { border-color: var(--border-strong); text-decoration: none; }
 .card > .rd-h:not(:first-child) { margin-top: 16px; }
 .rd-h + .day-h { margin-top: 0; }
 .plain-list small { color: var(--muted); font-size: calc(12.5px * var(--size)); }
-.plain-list .tag { align-self: flex-start; }
+.plain-list .tag, .plain-list .chip { align-self: flex-start; }
 .plain-list.ranked li { display: block; }
 .plain-list.ranked small { display: block; }
 /* An email in the daily digest, or in Today's box of emails to verify by phone, has the edge it has in the lists: a
@@ -1892,6 +1892,7 @@ dialog.update-ask progress { width: 100%; }
 
 /* ---------- Bills to pay ---------- */
 .item-amount.uncounted { text-decoration: line-through; color: var(--muted); font-weight: 500; }
+.kind-bill .item-row1 { flex-wrap: wrap; row-gap: 3px; }
 .kind-bill .item-row1 .item-when + .item-amount { margin-left: 8px; }
 .kind-bill .chip { height: auto; min-height: calc(20px * var(--size)); white-space: normal; }
 .bill-weeks { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 8px; margin: 14px 0; }
@@ -1927,7 +1928,7 @@ dialog.update-ask progress { width: 100%; }
 .pay-bill summary { cursor: pointer; }
 .rd-body mark { background: var(--warn-soft); color: inherit; border-radius: 3px; padding: 1px 2px; scroll-margin: 80px; }
 /* Above the list, in a window too narrow for the overview beside it. */
-.list-brief .bill-weeks { grid-template-columns: repeat(auto-fit, minmax(138px, 1fr)); margin: 0; }
+.list-brief .bill-weeks { grid-template-columns: repeat(auto-fit, minmax(calc(138px * var(--size)), 1fr)); margin: 0; }
 .list-brief .bill-week { padding: 8px 10px; }
 .bills-total { margin: 0; font-size: calc(16px * var(--size)); font-weight: 650; }
 .list-brief > :is(p.small, h2.card-h) { margin: 0; }

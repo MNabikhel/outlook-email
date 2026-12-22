@@ -76,16 +76,19 @@
 
   /* What an action did ("Category corrected…") is said once: the notice's name goes from the address, so a reload, Back
      or the next action doesn't say it again. */
-  const noticed = new URLSearchParams(location.search).get("notice");
-  const closed = Number(new URLSearchParams(location.search).get("closed")) || 0; // tasks done with their email
+  const SAID = ["notice", "closed", "bills", "last"];
+  const address = new URLSearchParams(location.search);
+  const noticed = address.get("notice");
+  const closed = Number(address.get("closed")) || 0; // tasks done with their email
+  const billsOff = Number(address.get("bills")) || 0; // and its bills, off Bills to pay
   // What ticking a task did when it was its email's last (static/ui/main.js says the same).
   const LAST = {
     email: ". It was the last task, so the email is done too",
     bill: ". Its bill stays in Bills to pay until you mark it done there",
     held: ". The email is still held as possible payment fraud",
-  }[new URLSearchParams(location.search).get("last")] || "";
-  if (noticed || closed || LAST) {
-    const query = location.search.slice(1).split("&").filter((part) => !["notice", "closed", "last"].includes(part.split("=")[0])).join("&");
+  }[address.get("last")] || "";
+  if (SAID.some((name) => address.has(name))) {
+    const query = location.search.slice(1).split("&").filter((part) => !SAID.includes(part.split("=")[0])).join("&");
     history.replaceState(history.state, "", location.pathname + (query ? `?${query}` : "") + location.hash);
   }
   const forgetNotice = () => {
@@ -152,7 +155,8 @@
   function sayDone({ what, undo, mark, bill }) {
     if (!undo) return toast(`Put back: ${what}`);
     const tasks = closed ? `, with its ${closed === 1 ? "open task" : `${closed} open tasks`}` : "";
-    toast(mark === "not_bill" ? `Taken off, not a bill: ${what}` : `Marked done${tasks}: ${what}${LAST}`, 8000, () => {
+    const off = billsOff ? `. Its ${billsOff === 1 ? "bill is" : `${billsOff} bills are`} off Bills to pay too` : "";
+    toast(mark === "not_bill" ? `Taken off, not a bill: ${what}` : `Marked done${tasks}: ${what}${LAST}${off}`, 8000, () => {
       const form = document.createElement("form");
       form.method = "post";
       form.action = `${undo}${undo.includes("?") ? "&" : "?"}next=${encodeURIComponent(here())}`;
@@ -673,7 +677,9 @@
     const items =
       steps.map((step) => `<li>${escapeHtml(step)}</li>`).join("") +
       notes.map((note) => `<li class="noted">Noted: ${escapeHtml(note)}</li>`).join("");
-    const label = `${steps.length} step${steps.length === 1 ? "" : "s"}${notes.length ? `, noted ${notes.length}` : ""}`;
+    // "Read as: which bills are due Friday?" stands above the answer when the steps are closed too.
+    const read = steps.find((step) => step.startsWith("Read as: "));
+    const label = `${read ? `${escapeHtml(read)} · ` : ""}${steps.length} step${steps.length === 1 ? "" : "s"}${notes.length ? `, noted ${notes.length}` : ""}`;
     return `<details class="msg-steps"${turn.pending ? " open" : ""}><summary>${label}</summary><ul>${items}</ul></details>`;
   }
 
@@ -778,6 +784,7 @@
             .map(
               (s) =>
                 `<li><a class="cite" href="${mailHref(s)}">[${s.n}] ${escapeHtml(s.subject)}</a> <small>${escapeHtml(s.sender)}</small>` +
+                (s.caution ? ' <span class="tag caution">Check before paying</span>' : "") +
                 (s.files || [])
                   .filter((file) => turn.text.toLowerCase().includes(file.name.toLowerCase()))
                   .map((file) => fileLink(fileHref(s, file, ""), file.name, escapeHtml(file.name), "cite-file"))

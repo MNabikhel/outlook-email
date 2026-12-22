@@ -368,7 +368,7 @@ _ELSEWHERE = (
     r"(?:disregard|ignore|discard|void|do\s+not\s+use|don't\s+use)\s+(?:the|our|any|all)\s+(?:(?:earlier|previous|old|prior|other)\s+)?"
     r"(?:" + _BANK_DETAILS + r"|banking)\s+(?:(?:(?:that|which)\s+)?(?:is|are|was|were)\s+)?(?:(?:printed|shown|listed|given|stated)\s+)?"
     r"(?:(?:on|in|at)\s+(?:the|our|that|this|your|any|last)\s+(?:\w+\s+){0,2}?(?:invoices?|bills?|statements?|pdf|sheet|letter|footer|foot|"
-    r"bottom|form|contract|quote)\b|(?:that\s+)?(?:we|i)\s+(?:sent|gave)\b|you\s+have\b)|"
+    r"bottom|form|contract|quote)\b|(?:on|in|at)\s+(?:invoice\s+)?(?=[\w-]{0,20}\d)[\w-]{3,40}|(?:that\s+)?(?:we|i)\s+(?:sent|gave)\b|you\s+have\b)|"
     r"(?:use|follow)\b[^.\n]{0,20}?\b" + _BANK_DETAILS + r"\b[^.\n]{0,60}?\b(?:instead\s+of|rather\s+than|and\s+not)\s+(?:the\s+)?"
     r"(?:ones?|those|account)\b|"
     r"(?:wire|wiring|ach|bank(?:ing)?|remittance|payment)\s+(?:details|instructions|information|info|form|sheet)\b[\s\S]{0,200}?"
@@ -1367,7 +1367,7 @@ _SAY_NOTHING_OF_IT = _NO_KIND | {DocumentType.INTERNAL_FYI}
 _ABOUT_A_PAPER = {DocumentType.PURCHASE_ORDER, DocumentType.PACKING_SLIP, DocumentType.CONTRACT, DocumentType.INSURANCE, DocumentType.NOTIFICATION}
 # Papers an email may ask for or about ("did the payroll register go out?") without being one.
 _CLOSE_PAPERS = (DocumentType.WORKPAPER, DocumentType.BANK_RECONCILIATION, DocumentType.BANK_STATEMENT, DocumentType.PAYROLL)
-_OTHER_PAPERS = (DocumentType.PURCHASE_ORDER, DocumentType.PACKING_SLIP, DocumentType.CONTRACT, DocumentType.INSURANCE)
+_OTHER_PAPERS = (DocumentType.PURCHASE_ORDER, DocumentType.PACKING_SLIP, DocumentType.CONTRACT, DocumentType.INSURANCE, DocumentType.EXPENSE_REPORT)
 
 
 def _settle_mail(scores: dict, subject: str, own: str, attachments: list[Classification], *, colleague: bool, invoice_known: bool) -> None:
@@ -1468,6 +1468,8 @@ def _settle_mail(scores: dict, subject: str, own: str, attachments: list[Classif
         scores[DocumentType.NOTIFICATION] = (36, ["It pays itself"], [])
     if not attachments and DocumentType.REPLY_NEEDED in scores and mail_words.asks_for_a_paper(own):
         for kind in _CLOSE_PAPERS + (_OTHER_PAPERS if colleague else ()):
+            if kind == DocumentType.EXPENSE_REPORT and DocumentType.APPROVAL_REQUEST in scores:
+                continue  # "could you approve my expense report?" is about the report itself
             if kind in scores and "sender" not in scores[kind][1]:
                 scores.pop(kind)
 

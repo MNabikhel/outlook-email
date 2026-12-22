@@ -3,7 +3,7 @@
 
 import { h, icon, plural, replace, toast } from "./dom.js";
 import { meetingTime } from "./format.js";
-import { edgeClass, levelTag } from "./lists.js";
+import { cautionChip, edgeClass, levelTag } from "./lists.js";
 
 const enc = encodeURIComponent;
 const mailLink = (id, text, listKey) => h("a", { href: `/app/mail/${enc(id)}${listKey ? `?in=${enc(listKey)}` : ""}`, dataset: { nav: "" } }, text);
@@ -178,12 +178,15 @@ export function todayView(data, meta, actions) {
 /** What is due in the next 7 days, under each day: one row for each email, and none the list beside it says already. */
 function comingUp(days, listKey) {
   return card(
-    "Coming up in the next 7 days",
+    "Also coming up in the next 7 days",
     days.length
-      ? days.map((day) => [
-          h("h3", { class: "day-h" }, day.label),
-          itemList(day.items, "", (item) => [mailLink(item.email_id, item.title, listKey), h("small", null, `${item.subject}${item.more ? ` · +${item.more} more` : ""}`)]),
-        ])
+      ? [
+          days.map((day) => [
+            h("h3", { class: "day-h" }, day.label),
+            itemList(day.items, "", (item) => [cautionChip(item), mailLink(item.email_id, item.title, listKey), h("small", null, `${item.subject}${item.more ? ` · +${item.more} more` : ""}`)]),
+          ]),
+          h("p", { class: "muted small" }, `Besides what is in the list${listKey ? "" : " above"}.`),
+        ]
       : h("p", { class: "muted" }, "Nothing else is dated in the next 7 days.")
   );
 }
@@ -431,6 +434,13 @@ function askWhich(data, pay) {
         "div",
         { class: "row-actions" },
         ask.bills.map((bill) => h("button", { type: "button", class: "btn btn-sm", onclick: () => hold(bill.id, bill.key) }, bill.label)),
+        ask.all.length
+          ? h(
+              "button",
+              { type: "button", class: "btn btn-sm", title: ask.all.map((bill) => bill.label).join("\n"), onclick: () => hold(ask.id, "all") },
+              ask.all.length === 2 ? "Both of these" : `All ${ask.all.length} of these`
+            )
+          : null,
         others.length ? pick : null,
         h("button", { type: "button", class: "btn btn-sm btn-quiet", onclick: () => pay({ id: ask.id, state: "not" }) }, "Not one of these bills")
       )
@@ -583,6 +593,7 @@ export function digestView(data, { rebuild } = {}) {
   const list = (items, empty, summary = false) =>
     itemList(items || [], empty, (item) => [
       levelTag(item),
+      cautionChip(item),
       mailLink(item.email_id || item.id, item.title || item.subject),
       h("small", null, [item.sender || item.priority || "", item.due_label || item.due_date || item.due ? `due ${item.due_label || item.due_date || item.due}` : "", item.amount ? item.amount_label || `$${Number(item.amount).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : ""].filter(Boolean).join(" · ")),
       summary && item.summary ? h("p", { class: "muted small" }, item.summary) : null,
@@ -634,7 +645,7 @@ export function digestView(data, { rebuild } = {}) {
         ? card(
             "Your focus",
             p.focus.length
-              ? h("ol", { class: "plain-list ranked" }, p.focus.map((row) => h("li", { class: edgeClass(row) || null }, h("span", { class: `tag tag-${row.kind}` }, row.label), " ", levelTag(row), " ", mailLink(row.email_id, row.title), h("small", null, `${row.sender}${row.more_tasks ? ` · +${row.more_tasks} more` : ""}`))))
+              ? h("ol", { class: "plain-list ranked" }, p.focus.map((row) => h("li", { class: edgeClass(row) || null }, h("span", { class: `tag tag-${row.kind}` }, row.label), " ", levelTag(row), " ", cautionChip(row), " ", mailLink(row.email_id, row.title), h("small", null, `${row.sender}${row.more_tasks ? ` · +${row.more_tasks} more` : ""}`))))
               : h("p", { class: "muted" }, p.more && (p.more.tasks || p.more.emails) ? "Nothing new needed you." : "Nothing needed you."),
             p.more && (p.more.tasks || p.more.emails) ? h("p", { class: "muted small" }, [p.more.tasks_said, p.more.emails_said].filter(Boolean).join(" · ")) : null
           )

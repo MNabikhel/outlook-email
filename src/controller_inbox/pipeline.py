@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Protocol
 
-from controller_inbox import company, invoices, mail_asks, mail_words, payapp, trouble
+from controller_inbox import company, invoices, long_scans, mail_asks, mail_words, payapp, trouble
 from controller_inbox.actions import extract_actions, held_words, keep_task_status, received_day, tasks_before
 from controller_inbox.classify import Classification, classify_document, classify_email, is_data_file, own_words
 from controller_inbox.clock import aware_utc, parse_stamp
@@ -31,6 +31,7 @@ from controller_inbox.fraud import (
     assess_email,
     attachments_locked,
     domain_of,
+    passes_for,
     reassess_email,
     recheck_passed_on,
     refile_checked,
@@ -71,11 +72,12 @@ def process_message(
     now: datetime | None = None,
 ) -> EmailRecord:
     """Read a message and store it, or what another copy of it adds."""
-    while True:
-        try:
-            return _read_message(raw, store, settings, mailbox, as_of=as_of, now=now or datetime.now(timezone.utc))
-        except Changed:  # you showed a value on one of its files while another copy was read: read with that
-            continue
+    with long_scans.mail_coming_in():
+        while True:
+            try:
+                return _read_message(raw, store, settings, mailbox, as_of=as_of, now=now or datetime.now(timezone.utc))
+            except Changed:  # you showed a value on one of its files while another copy was read: read with that
+                continue
 
 
 def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Mailbox | None, *, as_of, now: datetime) -> EmailRecord:
@@ -175,6 +177,7 @@ def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Ma
     me = SimpleNamespace(
         id=raw.id,
         subject=clean.subject,
+        sender_name=raw.sender_name,
         sender_email=raw.sender_email,
         reply_to=raw.reply_to,
         internet_message_id=raw.internet_message_id,
@@ -183,6 +186,8 @@ def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Ma
         flags=[],
         invoice_file=any(c.document_type == DocumentType.AP_INVOICE for c in att_classifications),
         invoice_key=invoice_key(fields.primary_invoice),
+        amount=fields.primary_amount,
+        files={att.sha256 for att in att_records if att.sha256},
     )
     invitation = invitation_method([*raw.attachments, *att_records], raw.meetings)
     # The meetings its invitations name, but not those of a held email's invitation that it passes on. Read before the
@@ -408,6 +413,7 @@ def _vendor_hint(raw: RawMessage) -> str:
 
 def _file_record(raw: RawMessage, raw_att, anchor, ours: Collection[str]) -> tuple[AttachmentRecord, Classification]:
     """One attachment read, classified and its fields pulled, as stored."""
+    long_scans.next_file()
     unmasked = extract_text_from_bytes(raw_att.filename, raw_att.content_type, raw_att.content)
     text = cap(redact_financial_secrets(unmasked))
     fields = extract_fields(f"{raw_att.filename}\n{text}", as_of=anchor, extra_vendor=_vendor_hint(raw))
@@ -936,6 +942,20 @@ def _as_when_first_read(me) -> None:
     me.__dict__.pop("category", None)
 
 
+def _another_vendors(me, other) -> bool:
+    """Whether two emails with the same plain number ("1001", which any vendor may use) are two vendors' own invoices:
+    from different companies, for different amounts, with no file in common. An amount that wasn't read, a sender who
+    passes for the other, and mail from your own company (whose vendor it is can't be told from the sender) leave the
+    doubt."""
+    if not getattr(me, "amount", None) or not other.amount or me.amount == other.amount or me.files & other.files:
+        return False
+    if invoices.same_name(me.sender_name, other.sender_name) or me.sender_email.lower() == other.sender_email.lower():
+        return False
+    domains = domain_of(me.sender_email), domain_of(other.sender_email)
+    sent_to = {domain_of(address) for one in (me, other) for address in (one.threading or {}).get("to") or []}
+    return not any(domain in sent_to and domain not in FREEMAIL for domain in domains) and not passes_for(*domains)
+
+
 def _repeats(store: Store, me, holders: list[str], conversation: set[str], *, own_file: bool, fraud: str = "", asks: bool = False) -> list[str]:
     """The other emails with ``me``'s invoice number (``holders``: all that have it), as possible duplicates.
 
@@ -949,8 +969,8 @@ def _repeats(store: Store, me, holders: list[str], conversation: set[str], *, ow
     Everything else counts, as two copies of an invoice always did. Held or cautioned mail is never let off. Mail held as
     possible fraud is no duplicate of anything else: it is held, and flagged itself."""
     found = [other for other in holders if other != me.id]
-    if found:  # not those you said bring another bill (same_bill.py)
-        apart = store.different_bills(me.id)
+    if found:  # not those you said bring another bill, or closed as copies of this one (same_bill.py)
+        apart = store.different_bills(me.id) | store.closed_for(me.id)
         found = [other for other in found if other not in apart]
     if not found:
         return []
@@ -960,6 +980,10 @@ def _repeats(store: Store, me, holders: list[str], conversation: set[str], *, ow
         return found
     found = [other for other in found if other not in heads or not (attachments_locked(heads[other]) or "carries_held_mail" in heads[other].flags)]
     found = [other for other in found if other not in heads or heads[other].invoice_file or heads[other].category not in ONLY_NAMES_IT]
+    from controller_inbox.links import one_senders
+
+    if one_senders(getattr(me, "invoice_key", "")):
+        found = [other for other in found if other not in heads or not _another_vendors(me, heads[other])]
     if not asks:
         asking = {email.id for email in store.get_emails([other for other in found if other in heads and not heads[other].invoice_file]).values() if _asks_when_paid(email)}
         found = [other for other in found if other not in asking]

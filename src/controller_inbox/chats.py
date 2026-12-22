@@ -12,6 +12,7 @@ from typing import Any
 
 from controller_inbox import answer_check, documents
 from controller_inbox.config import Settings
+from controller_inbox.extract import extraction_failed
 from controller_inbox.folder_mail import kept_folder, safe_filename
 from controller_inbox.models import AttachmentRecord, DocumentType, EmailRecord, Importance
 from controller_inbox.pipeline import attachment_text
@@ -77,6 +78,9 @@ def _numbered(name: str, taken: set[str]) -> str:
     return name
 
 
+DAMAGED = "This file couldn't be read: it looks damaged, cut short or locked with a password. Open the original to check, or ask the sender for it again."
+
+
 def add_file(
     store: Store, settings: Settings, chat_id: str, filename: str, content_type: str, data: bytes, *, together: set[str] = frozenset()
 ) -> dict[str, Any]:
@@ -100,6 +104,8 @@ def add_file(
     if name not in names and len(names) >= MAX_FILES:
         raise ValueError(f"A conversation holds up to {MAX_FILES} files. Remove one or start a new chat.")
     text = attachment_text(name, content_type, data)
+    if extraction_failed(text):
+        raise ValueError(f"{name}: {DAMAGED[0].lower() + DAMAGED[1:]}")
     folder = files_dir(settings, chat_id)
     folder.mkdir(parents=True, exist_ok=True)
     (folder / name).write_bytes(data)
@@ -188,7 +194,7 @@ def file_cards(store: Store, chat_id: str) -> list[dict[str, Any]]:
             "n": n,
             "name": row["filename"],
             "size": row["size_bytes"],
-            "text": bool((row["text"] or "").strip()),
+            "text": bool((row["text"] or "").strip()) and not extraction_failed(row["text"]),
             "href": f"/inbox/{PREFIX}{chat_id}/files/{n}",
         }
         for n, row in enumerate(store.chat_files(chat_id), start=1)

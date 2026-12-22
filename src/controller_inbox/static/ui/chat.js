@@ -98,7 +98,7 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
             null,
             h("a", { href: mailHref(source), dataset: source.chat ? {} : { nav: "" }, target: source.chat ? "_blank" : null }, `[${source.n}] ${source.subject}`),
             source.sender ? h("small", null, ` · ${source.sender}`) : null,
-            source.fraud ? h("span", { class: "chip chip-danger" }, "fraud check") : null
+            source.fraud ? h("span", { class: "chip chip-danger" }, "fraud check") : source.caution ? h("span", { class: "chip chip-warn" }, "Check before paying") : null
           )
         )
       )
@@ -115,7 +115,9 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
       ),
       ...notes.map((note) => h("li", { class: "noted" }, `Noted: ${note}`)),
     ];
-    const label = `${plural(steps.length, "step")}${notes.length ? `, noted ${notes.length}` : ""}`;
+    // "Read as: which bills are due Friday?" stands above the answer when the steps are closed too.
+    const read = steps.find((step) => step.startsWith("Read as: "));
+    const label = `${read ? `${read} · ` : ""}${plural(steps.length, "step")}${notes.length ? `, noted ${notes.length}` : ""}`;
     const summary = h("summary", null, label);
     const box = h("details", { class: "msg-steps" }, summary, h("ol", { class: "timeline" }, items));
     // Open while it works and closed once the answer is there, unless the user opened or closed it: only their own

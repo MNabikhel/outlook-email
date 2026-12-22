@@ -1392,7 +1392,7 @@ export function createSettings(ctx) {
   }
 
   function classic() {
-    return section("classic", "Classic view", "classic", "", h("p", null, "Every page of the classic dashboard still works, and links back here. ", h("a", { href: "/" }, "Open the classic view"), "."));
+    return section("classic", "Classic view", "classic", "", h("p", null, "Every page of the classic dashboard still works, and links back here. ", h("a", { href: ctx.classicUrl() }, "Open the classic view"), "."));
   }
 
   /* ---------- The page ---------- */

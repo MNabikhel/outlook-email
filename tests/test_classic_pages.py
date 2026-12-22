@@ -48,7 +48,27 @@ def test_done_goes_back_saying_how_many_tasks_were_closed_with_the_email(client,
     assert "closed=" not in page
     undone = client.post(f"/inbox/demo-inv-10482-dup/done?undo=1&next=/folder/important%3Fclosed%3D{tasks}")
     assert undone.headers["location"] == "/folder/important"
-    assert client.post("/inbox/demo-newsletter/done?next=/").headers["location"] == "/", "it had no open task"
+    assert client.post("/inbox/demo-newsletter/done?next=/").headers["location"] == "/?closed=0", "it had no open task, and brings no bill"
+
+
+def test_done_on_an_email_says_when_its_bill_leaves_bills_to_pay(client, loaded):
+    """An unpaid bill went from the total and the message named only a task."""
+    owed = lambda: client.get("/api/bills").json()["totals"]  # noqa: E731
+    done = lambda id, said=True: client.post(f"/api/mail/{id}/done", json={"done": said}).json()["bills"]  # noqa: E731
+    before = owed()
+    assert "its bill goes off Bills to pay" in client.get("/inbox/demo-missing-att").text
+    assert "its bill goes off Bills to pay" not in client.get("/inbox/demo-tax").text
+    assert done("demo-missing-att") == 1 and owed() != before
+    assert done("demo-missing-att", False) == 0 and owed() == before
+
+
+@pytest.mark.parametrize("copy", ["demo-inv-10482", "demo-inv-10482-dup"])
+def test_done_on_one_copy_of_a_bill_doesnt_say_the_bill_is_off_bills_to_pay(client, copy):
+    """The other copy is still to pay there, for the same total."""
+    before = client.get("/api/bills").json()["totals"]
+    assert "its bill goes off Bills to pay" not in client.get(f"/inbox/{copy}").text
+    assert client.post(f"/api/mail/{copy}/done", json={"done": True}).json()["bills"] == 0
+    assert client.get("/api/bills").json()["totals"] == before
 
 
 def test_undo_puts_an_email_back_where_done_took_it_from(client, loaded):

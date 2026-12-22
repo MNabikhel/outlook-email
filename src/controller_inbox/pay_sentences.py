@@ -22,6 +22,7 @@ MOST_FOR_OK = 4_000  # a longer one is no plain OK
 _I = re.I
 
 _NUM = r"(?<![\w-])[\w-]{0,30}\d[\w-]{0,30}"
+_LETTERS = re.compile(r"(?<![\w-])[A-Za-z]{1,10}(?=-\d{3})")
 OK = re.compile(
     r"(?<!\ban )(?<!\bthe )(?<!\ba )(?<!'s )\b(?:ok(?:ay)?|good|fine|cleared|approved|clear)\s+(?:to|for)\s+(?:pay(?!\s+attention)|process|release|payment)\b"
     r"|\bgo\s+ahead\s+(?:and|&)\s+(?:pay|release|process)\b"
@@ -114,10 +115,12 @@ _MAYBE = re.compile(r"\b(?:if|might|maybe|perhaps|(?-i:may)|could|would|probably
 _IF_NOT_SENT = re.compile(r"\bif\s+(?:you|we|it)\s*(?:have|has|'ve)?\s*(?:not|n'?t)\b", _I)
 _ASIDE = re.compile(r"\blike\s+last\b|\btwice\b|\b(?:let\s+me\s+know|tell\s+me|advise)\b.{0,60}\b(?:if|whether)\b", _I)
 _CAN_YOU = re.compile(r"\W{0,9}(?:\w{1,30}\W{1,9})?(?:(?:can|could|would|will)\s+you\b|(?:please|pls)\b(?!\s+(?:confirm|advise|let|tell)))", _I)
+# "The hold is over.": not "over two weeks old", "over the damaged beams" or "over $500".
+_OVER = r"over\b(?=\s*(?:$|[^\w\s$€£]|(?:now|today|already|and|so|since|as|thanks?|please|go|we|you|it)\b))"
 LIFT = re.compile(
     r"\b(?:released?|lift(?:ed)?|removed?|take\s+off|took\s+off|drop(?:ped)?|clear(?:ed)?|end(?:ed)?)\s+(?:the\s+|this\s+|that\s+|my\s+|our\s+|\w{1,30}'s\s+)?hold\b|\b(?:take|took|taken|comes?|came)\s+(?:(?:it|this|that|these|both|" + _NUM + r")\s+)?off\s+(?:of\s+)?hold\b|\b(?:off|no\s+longer\s+on)\s+hold\b"
-    r"|\bholds?\s+(?:on\s+(?:this|it|that|(?:invoice\s+|bill\s+)?" + _NUM + r")\s+)?(?:(?:is|was|has\s+been|can\s+be|are|have\s+been|now|is\s+now)\s+)?(?:released|lifted|removed|ended|dropped|cleared)\b|\bholds?\s+(?:is|was|are|has\s+been)\s+(?:now\s+)?(?:off|over|gone)\b(?!\s+(?:on|pay))|\bhold's\s+(?:released|lifted|removed|over|off|gone)\b"
-    r"|\bun-?hold\b",
+    r"|\bholds?\s+(?:on\s+(?:this|it|that|(?:invoice\s+|bill\s+)?" + _NUM + r")\s+)?(?:(?:is|was|has\s+been|can\s+be|are|have\s+been|now|is\s+now)\s+)?(?:released|lifted|removed|ended|dropped|cleared)\b|\bholds?\s+(?:on\s+(?:this|it|that|(?:invoice\s+|bill\s+)?" + _NUM + r")\s+)?(?:is|was|are|has\s+been)\s+(?:now\s+)?(?:(?:off|gone)\b(?!\s+(?:on|pay))|" + _OVER + r")|\bhold's\s+(?:(?:released|lifted|removed|off|gone)\b|" + _OVER + r")"
+    r"|\bun-?hold\b|\byou\s+(?:can|may)\s+(?:now\s+)?release\s+(?:invoice\s+|bill\s+)?" + _NUM + r"(?=\W*(?:$|now\b|thanks\b|thank\s+you\b))",
     _I,
 )
 _LIFT_LATER = re.compile(r"\b(?:not|never|\w{1,30}n't|dont|once|until|till|after|when|if|unless|but|before|yet|can'?t|cannot|will|should|may|might)\b", _I)
@@ -305,6 +308,8 @@ def _said(raw: str, sentence: str, subject: str, text: str, quoted: str) -> list
 
 def _kind(clause: str, before: str, sentence: str, subject: str, text: str, quoted: str) -> str:
     """"hold", "lift", "ok", "wrote", "doubt" for what may be a stop, or ""."""
+    # "OK to pay NO-3310", "Hold TAX-204": the letters are the number's, and no word.
+    clause, before, sentence, subject, text, quoted = (_LETTERS.sub("N", part) for part in (clause, before, sentence, subject, text, quoted))
     if _LEFT_OUT.match(clause) and before and not _ACTS.search(clause):
         return ""
     asked = "?" in sentence

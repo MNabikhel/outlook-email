@@ -16,7 +16,7 @@
   <small class="muted">Put away until {{ put_away }}.</small>
   {% else %}
   {% if not locked %}{{ later_menu(email.id, email.due_day, back, later_choices(email.due_day)) }}{% endif %}
-  <small class="muted">Read it? Remove it from the {{ email.folder | capitalize }} list.</small>
+  <small class="muted">Read it? Remove it from the {{ email.folder | capitalize }} list{% if brings_bill(email.id) %}; its bill goes off Bills to pay too{% endif %}.</small>
   {% endif %}
   {% endif %}
 </div>

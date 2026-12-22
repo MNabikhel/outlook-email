@@ -261,6 +261,8 @@ const chip = (text, cls = "", iconName = "") => h("span", { class: `chip ${cls}`
 // That one isn't shown while the importance is written on each email: the row's word says "Held for fraud" (app.css).
 const heldChip = (d) =>
   d.files ? chip("Files locked", "chip-danger", "lock") : chip("Held: possible fraud", "chip-danger chip-held", "alert");
+/** An email with a payment caution, or a task of one: said wherever it is offered as work. */
+export const cautionChip = (d) => (d.caution && !d.locked ? chip("Check before paying", "chip-warn", "alert") : null);
 // The importance in words beside the colored edge, shown when Settings → Appearance asks for it (data-importance-words
 // on <html>), so ticking the box needs no list drawn again. Critical and High as the task list's tags; Medium and Low
 // the quiet grey tag. An email held as possible payment fraud has the held edge, not its importance's, and says so:
@@ -285,7 +287,7 @@ function mailRow(d) {
       "div",
       { class: "item-meta" },
       d.later ? chip(`Back ${d.later}`, "chip-later", "later") : null,
-      d.locked ? heldChip(d) : d.caution ? chip("Check before paying", "chip-warn", "alert") : null,
+      d.locked ? heldChip(d) : cautionChip(d),
       d.amount_label ? chip(d.amount_label, "chip-num") : null,
       d.due ? chip(`Due ${d.due_label}`) : null,
       d.files ? chip(String(d.files), "", "clip") : null,
@@ -308,11 +310,11 @@ function focusRow(d) {
     ),
     h("div", { class: "item-subj" }, d.title),
     h("div", { class: "item-snip" }, d.sender, d.title !== d.subject ? ` · ${d.subject}` : ""),
-    several(d) || d.files || d.locked
+    several(d) || d.files || d.locked || d.caution
       ? h(
           "div",
           { class: "item-meta" },
-          d.locked ? heldChip(d) : null,
+          d.locked ? heldChip(d) : cautionChip(d),
           several(d) ? chip(`Task ${d.tasks_done + 1} of ${d.tasks_total}`) : null,
           d.files ? chip(String(d.files), "", "clip") : null
         )
@@ -330,6 +332,7 @@ function taskRow(d) {
     ),
     h("div", { class: "item-subj" }, d.title),
     h("div", { class: "item-snip" }, `${d.sender} · ${d.subject}`),
+    d.caution ? h("div", { class: "item-meta" }, cautionChip(d)) : null,
   ];
 }
 
@@ -410,7 +413,7 @@ function billRow(d) {
           d.check ? chip(d.check, "chip-warn", "alert") : null,
           d.note ? chip(d.note, "chip-warn", "info") : null,
           d.retainage_label ? chip(d.retainage_label) : null,
-          d.caution ? chip("Check before paying", "chip-warn", "alert") : null,
+          cautionChip(d),
           d.later ? chip(`Back ${d.later}`, "chip-later", "later") : null,
           d.due_note ? chip(d.due_note) : null,
           d.codes.map((code) => h("code", { class: "cost-code" }, code)),
@@ -442,7 +445,7 @@ export const toReview = (d) => Boolean(d.locked && !d.done && !(d.flags || []).i
 export function needsReview(item) {
   if (item.kind === "mail") return toReview(item.data);
   if (item.kind === "bill") return item.data.locked && !item.done;
-  return item.kind === "focus" && (item.data.locked || item.data.kind === "fraud");
+  return item.kind === "focus" && !item.data.said_fraud && (item.data.locked || item.data.kind === "fraud");
 }
 
 function doneLabel(item, spec) {

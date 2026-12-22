@@ -14,7 +14,7 @@
         <td class="nowrap" data-label="Back on"><b>{{ day }}</b></td>
         <td class="words"><div class="from">{{ email.sender_name or email.sender_email }}</div></td>
         <td class="words long"><a class="subj" href="/inbox/{{ email.id }}">{{ email.titled }}</a>{% if email.summary %}<small class="summary">{{ email.summary }}</small>{% endif %}</td>
-        <td class="nowrap">{{ email.extracted.primary_amount_text }}</td>
+        <td class="nowrap">{{ email.amount_shown }}</td>
         <td class="nowrap{{ '' if email.due_day else ' empty' }}" data-label="Due">{{ email.due_day | shortday or '—' }}</td>
         <td>{{ bring_back(email.id, '/later') }}</td>
       </tr>

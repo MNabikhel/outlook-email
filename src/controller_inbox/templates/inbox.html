@@ -83,7 +83,7 @@
           {% endif %}
         </td>
         <td>{{ email.category.value | label_doc }}</td>
-        <td class="nowrap">{{ email.extracted.primary_amount_text }}</td>
+        <td class="nowrap">{{ email.amount_shown }}</td>
         <td data-label="Files"{% if not email.attachments %} class="empty"{% endif %}>{{ email.attachments | length }}</td>
         {% if folder_name is defined %}
         <td>
@@ -95,7 +95,7 @@
           <a data-full class="review-warning" href="/inbox/{{ email.id }}#fraud">Review warning</a>
           {% else %}
           <form method="post" action="/inbox/{{ email.id }}/done?next={{ back | urlencode }}">
-            <button class="tiny" type="submit" title="Mark as read and remove it from this list">Done</button>
+            <button class="tiny" type="submit" title="Mark as done and remove it from this list. A bill it brings goes off Bills to pay too.">Done</button>
           </form>
           {% endif %}
         </td>

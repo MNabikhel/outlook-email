@@ -163,7 +163,8 @@ class Due:
     """The days something is to fall due in, and how to say it ("due by Friday September 25", "overdue").
 
     ``spans``: the days, as (first, last) pairs with both ends in ("tomorrow or Friday" is two). ``up_to``: asked by a
-    day ("by Friday"), so what is overdue already is worth a word."""
+    day ("by Friday"), or of what is still to come of a period ("this month", from today on), so what is overdue
+    already is worth a word."""
 
     spans: tuple[tuple[date, date], ...]
     said: str
@@ -311,7 +312,7 @@ def due(question: str, today: date) -> Due | None:
         spans.insert(0, (date.min, today - timedelta(days=long + (0 if least and long else 1))))
         how = f"{'at least' if least else 'more than'} {long} day{'' if long == 1 else 's'} overdue" if long else "overdue"
         words = f"{how} or {words}" if words else how
-    return Due(tuple(spans), words, up_to=late is None and any(part[3] for part in parts)) if spans else None
+    return Due(tuple(spans), words, up_to=late is None and any(up_to or first == today < last for first, last, _said, up_to in parts)) if spans else None
 
 
 _EACH = re.compile(rf"(?:{_NEXT_ONE})?(?P<one>{_ONE})", re.I)
@@ -749,3 +750,232 @@ def _shown(value: float, currency: str | None) -> str:
 def without_amount(question: str) -> str:
     """The question less the limits it puts on an amount."""
     return _cut(question or "", [match.span() for _kind, match, _figures in _limits(question)])
+
+
+# The largest and the smallest -----------------------------------------------------------------------------------
+
+_HOW_FEW = r"(?:\d{1,2}|two|three|four|five|six|seven|eight|nine|ten)"
+_ORDER = (
+    ("smallest", re.compile(rf"\b(?:(?P<few>{_HOW_FEW})\s+)?(?:smallest|lowest|cheapest|littlest|least\s+expensive)\b(?:\s+(?P<few2>{_HOW_FEW})\b)?", re.I)),
+    ("largest", re.compile(
+        rf"\btop\s+(?:(?P<few3>{_HOW_FEW})\b|(?=bills?\b|invoices?\b|payments?\b))(?:\s+(?:biggest|largest|highest))?|"
+        rf"\b(?:(?P<few>{_HOW_FEW})\s+)?(?:biggest|largest|highest|greatest|costliest|priciest|(?:the\s+)?most\s+expensive)\b(?:\s+(?P<few2>{_HOW_FEW})\b)?|"
+        r"\bthe\s+most\s+(?=(?:we|i)\s+(?:still\s+)?(?:owe|have\s+to\s+pay|need\s+to\s+pay|must\s+pay)\b)|\b(?:sorted\s+|ordered\s+|ranked\s+)?by\s+(?:amount|size)\b", re.I)),
+)
+
+
+def order(question: str) -> tuple[str, int]:
+    """Whether a question asks for the "largest" or the "smallest" of something ("our biggest bill", "the 3 cheapest"),
+    and how many of them (0: it doesn't say); ("", 0) when it asks for neither."""
+    for which, pattern in _ORDER:
+        if match := pattern.search(question or ""):
+            few = next((value for key, value in match.groupdict().items() if value), "").lower()
+            return which, int(few) if few.isdigit() else _COUNTS.get(few, 0)
+    return "", 0
+
+
+def without_order(question: str) -> str:
+    """The question less the words that ask for the largest or the smallest."""
+    for _which, pattern in _ORDER:
+        question = pattern.sub(" ", question or "")
+    return question
+
+
+# The days mail came ---------------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Came:
+    """The days a question asks what came in: ``spans``, as (first, last) pairs with both ends in, and how it is said
+    ("last week", "since Friday December 18"). ``rest``: the question less those words."""
+
+    spans: tuple[tuple[date, date], ...]
+    said: str
+    rest: str
+
+
+_CAME_IN = re.compile(
+    r"\b(?:c[ao]me|arrived?|received|landed)(?:\s+(?:in|through))?\b|\b(?:did|have|has)\s+(?:i|we|you)\s+(?:\w+\s+)?(?:get|got|gotten|receive)\b|\b(?:i|we)(?:['\u2019]ve)?\s+(?:just\s+)?got(?:ten)?\b",
+    re.I,
+)
+# "What did Lakeside send last week?", not what we sent.
+THEY = re.compile(r"\b(?:did|have|has)\s+(?:they|he|she)\b", re.I)  # whoever sent the open email
+THEY_SENT = re.compile(r"\bdid\s+(?!(?:i|we|you)\b)[^?.!]{1,60}?\s(?:send|e-?mail|write|forward)\b|(?<!\bi\s)(?<!\bwe\s)(?<!\byou\s)(?<!['\u2019]ve\s)(?<!\bi\shave\s)(?<!\bwe\shave\s)\b(?:sent|e-?mailed)(?:\s+(?:me|us|in|over))?\b", re.I)
+_THE_MAIL = r"(?:e-?mails?|mail|messages?)"
+_THE_BILLS = r"(?:invoices?|bills)"
+_NEW_SINCE = re.compile(r"\b(?:new|anything|everything|what['\u2019]?s\s+(?:new|come))\b", re.I)
+# "How much did we receive last week?" and "payments received" ask for money, "did this come yesterday?" for one email.
+_NOT_MAIL = re.compile(r"\b(?:how\s+much|payments?|money|cash|deposits?|checks?|cheques?|goods|deliver(?:y|ies))\b|\b(?:sent|send|write|wrote|e-?mail(?:ed)?)\s+to\b", re.I)
+# "The November aging", "the December 13 invoice", "the pay app for November", "mail from April Jones": a month or a day
+# that says which paper or who is meant, not when mail came. After the day mail came there is nothing, or one of these.
+_AFTER_THE_DAY = re.compile(
+    r"\s*(?:$|[^\w\s]|(?:from|about|with|without|that|which|who|and|or|in|on|over|under|above|below|more|less|by|regarding|concerning|is|are|was|were|do|does|did|has|have|had|not|but|so|please|"
+    r"sent|early|late|morning|afternoon|evening|night|we|i|you|they|it|still|yet|then|at|as|only|any|all|e-?mails|messages|mail)\b)",
+    re.I,
+)
+_A_MONTH_OR_DAY = re.compile(rf"\b(?:{_A_MONTH}|{WEEKDAY}s?|q[1-4]|quarter)|\d[/.-]\d", re.I)
+_LAST_NIGHT = re.compile(r"\b(?:last\s+night|overnight)\b", re.I)
+_THE_PAST = re.compile(r"\b(?:in|over|during|within|from)?\s*(?:the\s+past|the\s+last|past)\s+(week|month)\b", re.I)
+_OF_THE_DAY = re.compile(rf"\b(today|yesterday|{WEEKDAY}|(?:this|last)\s+(?:week|month|{WEEKDAY}))['\u2019]?s\s+(?:new\s+)?(?={_THE_MAIL}\b|{_THE_BILLS}\b)", re.I)
+
+
+# "December 1 to December 10", read as "from December 1 to December 10".
+_DAY_TO_DAY = re.compile(rf"(?<!from\s)(?<!between\s)\b(?={_A_MONTH}\s*\d{{1,2}}{_NTH}\s+(?:to|through|thru|until|till)\s+{_A_MONTH}\s*\d)", re.I)
+_WEEKEND_GONE = re.compile(r"\b(?:(?:over|during|on|at|in|from)\s+)?(?P<which>the\s+past|the\s+last|past|last|the|this)\s+weekend\b(?!\s+(?!from\b|about\b|and\b|that\b)\w)", re.I)
+
+
+def _weekend(match: re.Match, today: date) -> str:
+    """"Over the weekend" as its two days: the last one gone by, or the one today is in."""
+    first = today - timedelta(days=(today.weekday() - 5) % 7)
+    if today.weekday() >= 5 and re.search(r"last|past", match.group("which"), re.I):
+        first -= timedelta(days=7)
+    last = first + timedelta(days=1)
+    return f"from {first:%B} {first.day} to {last:%B} {last.day}"
+
+
+def _names_a_paper(text: str, start: int, end: int, *, of_day: bool) -> bool:
+    """Whether the day at ``start`` to ``end`` of a question says which paper it means ("the November aging", "the invoice
+    dated December 13"), not when mail came."""
+    if not _A_MONTH_OR_DAY.search(text[start:end]) or of_day:
+        return False
+    before = text[:start].rstrip()
+    if re.match(r"for\b", text[start:end], re.I) or (re.search(r"\bdated$", before, re.I) and not re.search(rf"\b{_THE_MAIL}\s+dated$", before, re.I)):
+        return True
+    # "The AR aging November": a month alone is when mail came only beside the mail or its coming ("emails November").
+    if re.fullmatch(_A_MONTH + r"(?:\s+20\d\d)?", text[start:end].strip(), re.I) and not re.search(rf"\b(?:{_THE_MAIL}|c[ao]me(?:\s+in)?|arrived|received)$", before, re.I):
+        return True
+    return not _AFTER_THE_DAY.match(text, end)
+
+
+def came(question: str, today: date) -> Came | None:
+    """The days a question asks what mail came in on: "emails from last week", "what bills came in yesterday?",
+    "anything new since Friday?", "what did Lakeside send this week?". Always days gone by, or today. None when it asks
+    for something else, or for days to come."""
+    text = " ".join((question or "")[:600].split())
+    if on_a_document(text) or names_due(text) or (_NOT_MAIL.search(text) and not re.search(rf"\b{_THE_MAIL}\b", text, re.I)):
+        return None
+    text = _OF_THE_DAY.sub(lambda match: f"{text_of(match)} ", text) if (of_day := _OF_THE_DAY.search(text)) else text
+    text = _LAST_NIGHT.sub("since yesterday", _THIS_DAY.sub("today", text))
+    text = _THE_PAST.sub(lambda match: f" last {'7 days' if match.group(1).lower() == 'week' else '1 month'}", text)
+    text = _DAY_TO_DAY.sub("from ", _WEEKEND_GONE.sub(lambda match: _weekend(match, today), text))
+    if gone := _GONE_BY.search(text):
+        start = re.search(r"(?:\b(?:in|over|during|within|from)\s+)?(?:\bthe\s+)?$", text[: gone.start()], re.I).start()
+        found = (start, gone.end())
+    elif match := next((day for day in _NAMED_DAYS.finditer(text) if not _names_a_paper(text, *day.span(), of_day=of_day is not None)), None):
+        found = match.span()
+    else:
+        return None
+    if re.match(r"['\u2019]s\b", text[found[1]:]):  # "the email about Friday's meeting"
+        return None
+    before = text[: found[0]].rstrip()
+    prep = text[found[0]: found[1]].split()[0].lower()
+    if not (
+        of_day or _CAME_IN.search(text) or THEY_SENT.search(text) or re.search(rf"\b{_THE_MAIL}(?:\s+(?:sent|dated))?$", before, re.I)
+        or (re.search(rf"\b{_THE_BILLS}(?:\s+dated)?$", before, re.I) and prep in {"from", "on", "since", "after", "starting"})
+        or (re.search(rf"\b{_THE_MAIL}\s+from\s+[^?.!]{{1,60}}$", before, re.I)) or (_NEW_SINCE.search(before) and prep in {"since", "after", "today", "yesterday", "this", "last"})
+    ):
+        return None
+    spans, said = [], []
+    if gone:
+        count = " ".join(gone.group("count").lower().split())
+        ahead = _days(f"next {count}", today, past=False)
+        if ahead is None:
+            return None
+        spans, said = [(today - (ahead[1] - today), today)], ["in the last month" if count == "1 month" else f"in the last {count}"]
+    else:
+        for piece in _pieces(text[found[0]: found[1]]):
+            if (part := _gone_by(piece, today)) is None:
+                return None
+            spans.append(part[:2])
+            said.append(part[2])
+    rest = f"{text[: found[0]]} {text[found[1]:]}"
+    rest = THEY_SENT.sub(lambda match: re.sub(r"\b(?:send|sent|e-?mail(?:ed)?|write|forward|me|us)\b", " ", match.group(0), flags=re.I), rest)
+    return Came(tuple(spans), said_together(said), " ".join(_CAME_IN.sub(" ", rest).split()))
+
+
+def text_of(match: re.Match) -> str:
+    """The day of "yesterday's emails", put as "emails from yesterday" would have it."""
+    return f"from {match.group(1)}"
+
+
+def _gone_by(piece: str, today: date) -> tuple[date, date, str] | None:
+    """One period mail came in, as (first day, last day, how it is said); None for days still to come."""
+    text = " ".join(piece.lower().split())
+    if ends := _range(text, today, past=True):
+        first, last, said = *ends, f"from {_day(ends[0])} to {_day(ends[1])}"
+    else:
+        match = re.fullmatch(rf"(?:(?P<prep>{_PREP})\s+)?(?P<when>.+)", text)
+        prep, when = match.group("prep") or "", match.group("when")
+        if (found := _days(when, today, past=True)) is None:
+            return None
+        first, last, said, one_day = found
+        if first > today and re.search(MONTH, when, re.I) and not re.search(r"\d{4}", when):  # "November", asked in March
+            first, last = first.replace(year=first.year - 1), last.replace(year=last.year - 1)
+            said = f"{said} {first.year}"
+        named = (_day(first) if when not in {"today", "yesterday"} else when) if one_day else said.removeprefix("in ")
+        if prep in {"since", "starting", "on or after"}:
+            last, said = today, f"since {named}"
+        elif prep in {"after", "later than"}:
+            first, last, said = last + timedelta(days=1), today, f"after {named}"
+        elif prep in {"before", "prior to", "ahead of"}:
+            first, last, said = date.min, first - timedelta(days=1), f"before {named}"
+        elif re.fullmatch(_UP_TO, prep):
+            first, said = date.min, f"up to {named}"
+    return (first, min(last, today), said) if first <= today else None
+
+
+def names_came(question: str) -> bool:
+    """Whether a question asks what mail came in on some day (``came``)."""
+    return came(question, date.today()) is not None
+
+
+# A short question that goes on from the one before -----------------------------------------------------------------
+
+# What may stand beside the new day or amount of "and Friday?", "what about the ones under $1,000?", "only over $4,000".
+_GOING_ON = re.compile(
+    r"\W*(?:(?:and|or|so|but|ok|okay|then|now|only|just|also|instead|please|again|what\s+about|how\s+about|what\s+if|the\s+ones?|ones?|the|"
+    r"(?:that|which|they)(?:\s+are|['\u2019]re)|due|payable|for|which(?:\s+one)?\s+is(?:\s+the)?(?=\W*$))\b\W*)*",
+    re.I,
+)
+_A_LONGER_TIME = re.compile(r"\b(?:week|month|quarter|year|q[1-4])|" + _A_MONTH + r"\s*(?:20\d\d)?$", re.I)
+
+
+def goes_on(last: str, question: str, *, listing: bool = False) -> str:
+    """A question that only names other days, another amount, or the largest ("and Friday?", "what about under $5,000?",
+    "only the overdue ones"), as the whole of it: ``last``, the question before it, with its day or amount replaced, or
+    the new one added. "" when it says anything more, or when ``last`` asked for nothing by its day or amount.
+    ``listing``: ``last`` asked for bills, or for what is on days of its own (a calendar's)."""
+    text = " ".join((question or "").split())
+    last = " ".join((last or "").split()).rstrip("?.! ")
+    if not text or not last or len(text) > 100 or len(last) > 400 or on_a_document(last):
+        return ""
+    limits = [match for _kind, match, _figures in _limits(f"{text} amount")]  # "and under 5000?": of an amount, too
+    amounts = " and ".join(match.group(0) for match in sorted(limits, key=re.Match.start))
+    rest = _cut(text, [match.span() for match in limits])
+    wanted, _few = order(rest)
+    rest = without_order(rest) if wanted else rest
+    when = _LATE.search(rest) or _GONE_BY.search(rest) or _NAMED_DAYS.search(rest)
+    rest = _cut(rest, [when.span()]) if when else rest
+    if not (amounts or wanted or when) or not _GOING_ON.fullmatch(rest):
+        return ""
+    before = " and ".join(match.group(0) for _kind, match, _figures in sorted(_limits(last), key=lambda limit: limit[1].start()))
+    if not (listing or before or names_due(last) or order(last)[0]):
+        return ""
+    whole = re.sub(r"\s*,\s*the\s+(?:largest|smallest)\s+first\b", "", _plain(last), flags=re.I) if wanted else _plain(last)
+    if when is not None:
+        named, late = _due_found(whole)
+        day = when.group(0).strip()
+        if when.re is _LATE:
+            whole = f"{_cut(whole, [named.span('anchor'), named.span('when')] if named else [late.span('late')] if late else [])} {day}"
+        elif named is not None:
+            up_to = re.match(_UP_TO, named.group("when"), re.I)
+            if up_to and not re.match(_PREP + r"\b", day, re.I) and not _A_LONGER_TIME.search(day):
+                day = f"{up_to.group(0)} {day}"  # "bills due by Friday", "and Monday?"
+            whole = f"{whole[:named.start('when')]}{day}{whole[named.end('when'):]}"
+        elif late is not None or before or order(last)[0] or not (days_of := _GONE_BY.search(whole) or _NAMED_DAYS.search(whole)):
+            whole = f"{_cut(whole, [late.span('late')] if late else [])} due {day}"
+        else:
+            whole = f"{whole[:days_of.start()]}{day}{whole[days_of.end():]}"
+    if wanted:
+        whole = f"{without_order(whole)}, the {wanted} first"
+    return " ".join(f"{whole} {amounts or before}".split()).replace(" ,", ",") + "?"

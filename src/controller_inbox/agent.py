@@ -32,7 +32,7 @@ from pathlib import Path
 
 from controller_inbox import answer_check, documents, memo, money, semantic, table_lookup, table_query
 from controller_inbox.config import Settings
-from controller_inbox.fraud import HELD_FILE, as_model_reads, attachments_locked, carries_held_mail, drew_on_held, left_out_held
+from controller_inbox.fraud import HELD_FILE, as_model_reads, attachments_locked, carries_held_mail, caution_for_model, drew_on_held, left_out_held
 from controller_inbox.models import AttachmentRecord, DocumentType, EmailRecord
 from controller_inbox.store import Store
 
@@ -1103,8 +1103,11 @@ def _snippet(text: str, words: list[str], width: int = 180) -> str:
     """The lines of ``text`` with the question's words (or its first lines), up to ``width`` characters: text to
     read, not the page's layout labels ("[notes]")."""
     rows = [" ".join(line.split()) for line in text.splitlines() if line.strip() and not documents.LAYOUT_MARK_RE.match(line)]
-    hits = [row for row in rows if any(word in row.lower() for word in words)]
-    picked = hits or rows
+    hits = [(sum(word in row.lower() for word in words), row) for row in rows]
+    # "Bayview over 90 days": the row that names Bayview, not the headings that only say "Over 90".
+    most = max((count for count, _row in hits), default=0)
+    first = next((count for count, _row in hits if count), 0)
+    picked = [row for count, row in hits if count and (first == most or count == most)] or rows
     if not picked:
         return ""
     if len(picked[0]) > width:
@@ -1367,7 +1370,7 @@ def _search_mail(ws: Workspace, query: str) -> str:
             f"[{n}] {when_local(email.received_at, _zone(ws))} · from {email.sender_name or email.sender_email} · “{email.subject}”"
             + (f" · files: {files}" if files else "")
             + (" · related in meaning, not by the same words" if email.id in by_meaning else "")
-            + (" · Warning: payment-detail change — verify by phone." if is_fraud(email) else "")
+            + (" · Warning: payment-detail change — verify by phone." if is_fraud(email) else f" · {note}" if (note := caution_for_model(email)) else "")
         )
     if held:
         lines.append(f"({len(held)} more held as possible payment fraud aren't shown.)")
@@ -1398,7 +1401,9 @@ def _fraud_note(email: EmailRecord) -> str:
     """The warning over the text of an email that asks to change payment details, wherever the model reads it."""
     from controller_inbox.assistant import is_fraud
 
-    return "Warning: payment-detail change — verify by phone.\n" if is_fraud(email) else ""
+    if is_fraud(email):
+        return "Warning: payment-detail change — verify by phone.\n"
+    return f"{note}\n" if (note := caution_for_model(email)) else ""
 
 
 def _open_email(ws: Workspace, email: EmailRecord) -> str:

@@ -102,7 +102,7 @@ def listed(text: str) -> list[tuple[int, str, bool]]:
             if found and text[at] == "/":  # "RC-2207/RC-2212", "55120 / 55163": of one kind, and not the job after it
                 nearer = re.compile(r"/\s?").match(text, at)
                 after = _NUMBER.match(text, nearer.end(), end)
-                if after and _shape(after.group(0)) == _shape(found[-1][1]) and not re.match(r"[ \t]+[A-Z][a-z]", text[after.end() : after.end() + 9]):
+                if after and shape(after.group(0)) == shape(found[-1][1]) and not re.match(r"[ \t]+[A-Z][a-z]", text[after.end() : after.end() + 9]):
                     at = nearer.end()
                 else:
                     break
@@ -115,7 +115,8 @@ def listed(text: str) -> list[tuple[int, str, bool]]:
     return found
 
 
-def _shape(number: str) -> tuple[str, int]:
+def shape(number: str) -> tuple[str, int]:
+    """How a number is written: its letters, and how many digits it has."""
     letters = re.match(r"[A-Za-z]*", number).group(0).lower()
     return letters, sum(ch.isdigit() for ch in number)
 
@@ -140,7 +141,7 @@ def _in_lines(text: str) -> list[tuple[int, str]]:
         number = _NUMBER.match(line, first)
         if number and _may_be_one(line, first, number.group(0)) and not _STREET.match(line, first):
             rest = line[number.end() :]
-            alone = not re.search(r"\w", rest) and _shape(number.group(0))[1] >= 4
+            alone = not re.search(r"\w", rest) and shape(number.group(0))[1] >= 4
             if _MONEY.search(rest) or _DAY_ON_IT.search(rest) or (alone and spoken):
                 found.append((start + first, number.group(0)))
         spoken = spoken or bool(_INVOICES_WORD.search(line))
@@ -158,13 +159,13 @@ def _taken_apart(written: str) -> dict:
             continue
         lead = re.match(r"[A-Za-z]*[-_]?", parts[0]).group(0)
         parts = [part if part[:1].isalpha() or not lead else lead + part for part in parts]
-        likely = [part for part in parts if _shape(part)[1] >= 4 and not _YEAR_OR_DAY.fullmatch(part)]
-        if len(likely) == len(parts) and len({_shape(part) for part in parts}) == 1:
+        likely = [part for part in parts if shape(part)[1] >= 4 and not _YEAR_OR_DAY.fullmatch(part)]
+        if len(likely) == len(parts) and len({shape(part) for part in parts}) == 1:
             if joint == "/":
                 return {"pieces": tuple(parts), "joined": "list"}
             low, high = (int(re.sub(r"\D", "", part)) for part in (parts[0], parts[-1]))
             if len(parts) == 2 and 0 < high - low <= 200:
-                digits = _shape(parts[0])[1]
+                digits = shape(parts[0])[1]
                 between = tuple(f"{lead}{n:0{digits}}" for n in range(low + 1, high)) if high - low <= _RANGE_FILLED else ()
                 return {"pieces": tuple(parts), "joined": "range", "between": between}
         if likely and joint == "/":

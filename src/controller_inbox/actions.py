@@ -13,6 +13,7 @@ from controller_inbox.clock import aware_utc, day_words, parse_stamp
 from controller_inbox.extract import asked_by
 from controller_inbox.the_day import the_day
 from controller_inbox.models import (
+    ASKED_FOR_BY,
     ActionItem,
     ActionStatus,
     DocumentType,
@@ -98,6 +99,7 @@ def held_words(flags: list[str]) -> HeldWords:
     return BANK_CHANGE_HELD
 
 
+CALL_TITLE = "Call the sender on a number you already have before paying or sending anything"
 GIFT_CALL_TITLE = "Call them before buying gift cards or sending codes"
 # The one task of an email that passes on a held one, when there was something to enter, approve or pay.
 CARRIED_TITLE = "Check the held email by phone before paying anything from this one"
@@ -106,6 +108,13 @@ CARRIED_DETAIL = (
     "email. The tasks to enter or pay come back when you mark the held email Not fraud (or this one, once that email is no longer in your mail)."
 )
 CARRIED_SUMMARY = "Passes on an email held as possible payment fraud. Don't enter or pay anything from it until that is checked by phone."
+# The one task of an email from a held email's sender, in the same conversation.
+FOLLOWS_TITLE = "Check the held email by phone before answering or paying"
+FOLLOWS_DETAIL = (
+    "The same sender's earlier email in this conversation is held as possible payment fraud, so what they ask now waits for the "
+    "same call, to a number you already have. The other tasks come when you mark either email Not fraud."
+)
+FOLLOWS_SUMMARY = "From the sender of an email held as possible payment fraud, in the same conversation. Don't answer or pay until that is checked by phone."
 # What such an email asks for because of the one it passes on, not its sender's own question.
 _FOR_THE_HELD = {
     DocumentType.AP_INVOICE, DocumentType.CREDIT_MEMO, DocumentType.VENDOR_STATEMENT, DocumentType.BANK_STATEMENT,
@@ -223,6 +232,9 @@ def extract_actions(
 
     held = "fraud_risk" in flags or category == DocumentType.PAYMENT_INSTRUCTION_CHANGE
     waits = "carries_held_mail" in flags and not held
+    if "follows_held_mail" in flags and not held:
+        add(FOLLOWS_TITLE, FOLLOWS_DETAIL, as_of.isoformat(), max(importance, Importance.HIGH, key=_RANK.index), "caution_rule")
+        return items
     left_out = "bank_change_caution" in flags  # whether a task of this email's waits for the call
     if held:
         words = held_words(flags)
@@ -243,6 +255,15 @@ def extract_actions(
             GIFT_CALL_TITLE,
             "Asking for gift cards by email is a common fraud, also under a colleague's name. Call them on a number you already "
             "have, not one from this email.",
+            as_of.isoformat(),
+            max(importance, Importance.HIGH, key=_RANK.index),
+            "caution_rule",
+        )
+
+    if "call_first" in flags and not held and not waits:
+        add(
+            CALL_TITLE,
+            "Something about this email doesn't fit: its fraud check says what. Don't use a number from the email itself.",
             as_of.isoformat(),
             max(importance, Importance.HIGH, key=_RANK.index),
             "caution_rule",
@@ -341,6 +362,12 @@ def extract_actions(
             what = "Pay application ready for AP" if app else f"It came with {bill.came_with}: its backup, or a bill of its own" if bill and bill.came_with else "Vendor invoice ready for AP"
             check = bill.reading_note if bill else fields.reading_note
             add(title, f"{what}. {said}{f' {check}.' if check else ''}", day or None, _due_priority(day, as_of, importance), "invoice", key)
+        for number, applies_to, figure in (one for bill in bills or [] for one in bill.credits):
+            add(
+                _named("Enter", "credit memo", number or (f"for invoice {applies_to}" if applies_to else None), subject) + (f" ({figure})" if figure else ""),
+                f"It came with the invoice{f', and is for invoice {applies_to}' if number and applies_to else ''}. Apply the credit against the vendor account.",
+                None, Importance.MEDIUM, "credit_memo",
+            )
     elif category == DocumentType.CREDIT_MEMO:
         add(
             _named("Enter", "credit memo", fields.credit_number or (f"for invoice {invoice}" if invoice else None), subject),
@@ -524,7 +551,12 @@ def extract_actions(
         title = _named("Decide on", mail_words.quote_word(subject), None, subject) + (f" ({amount_txt})" if amount is not None else "")
         add(title, "A quote, not a bill: nothing is owed until you order.", due, _due_priority(due, as_of, importance), "quote")
     elif chaser and not body_tasks:
-        about = f"when will invoice {invoice} be paid" if invoice else subject
+        named = list(dict.fromkeys([invoice, *fields.invoice_numbers])) if invoice else []
+        if len(named) > 1:
+            listed = ", ".join(named) if len(named) < 5 else ", ".join([*named[:3], f"{len(named) - 3} more"])
+            about = f"when will invoices {' and '.join(listed.rsplit(', ', 1))} be paid"
+        else:
+            about = f"when will invoice {invoice} be paid" if invoice else subject
         add(f"Reply to {who}: {about}", "They asked when it will be paid.", asked_day, _due_priority(asked_day, as_of, importance), "reply")
     elif any(item.source == "pay_hold" for item in items) and "?" not in own:
         pass  # to hold it is what was asked
@@ -579,10 +611,13 @@ def _said_words(text: str) -> set[str]:
 def _subject_once(items: list[ActionItem], subject: list[str], own: str) -> None:
     """ "Your statement is ready, please reconcile" and then "Please reconcile your account.": one job, whose task is the
     one the body words. Only when the body has every word of the subject's ask, so "invoice 101" there and "invoice
-    102" here stay two."""
+    102" here stay two. The number of an invoice it brings needn't be said again, when the body names no other."""
     if not any(item.source == "body" and item.detail in subject for item in items):
         return
     body = _said_words(own)
+    brought = {word for item in items if item.source == "invoice" for word in _said_words(item.title) if any(mark.isdigit() for mark in word)}
+    if all(_said_words(number) <= brought for number in mail_words.invoice_numbers(own)):
+        body |= brought
     for said in [item for item in items if item.source == "body" and item.detail in subject and item.detail not in own]:
         verb = _ASKS_TO_RE.search(said.detail)
         if verb is None or not _said_words(said.detail) <= body:
@@ -601,7 +636,8 @@ def _sooner(items: list[ActionItem], day: str | None, as_of: date, importance: I
     on no task: with several invoices it doesn't say which, so the ask stays a task of its own."""
     bills = [n for n, item in enumerate(items) if item.source == "invoice"]
     if day and len(bills) == 1 and (not items[bills[0]].due_date or day < items[bills[0]].due_date):
-        items[bills[0]] = replace(items[bills[0]], due_date=day, priority=_due_priority(day, as_of, importance))
+        detail = f"{items[bills[0]].detail.partition(ASKED_FOR_BY)[0]}{ASKED_FOR_BY}{day_words(day)}."
+        items[bills[0]] = replace(items[bills[0]], due_date=day, detail=detail, priority=_due_priority(day, as_of, importance))
     return not day or len(bills) == 1 or all(items[n].due_date and items[n].due_date <= day for n in bills)
 
 

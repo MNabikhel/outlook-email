@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from datetime import date, timedelta
 
+import pytest
+
 from controller_inbox import cost_codes, later
 from test_click_during_a_run import _bill, _codes
 from test_workspace_lists_browser import _ready
@@ -61,3 +63,73 @@ def test_confirm_confirms_the_code_shown_after_another_was_suggested(site, page,
     page.get_by_role("button", name="Confirm code").click()
     page.locator("#rd-coding", has_text="Confirmed").wait_for()
     assert [item["code"] for item in loaded.cost_coding("m1")["codes"]] == ["5003.100"]
+
+
+def _open_after(page):
+    """Open a row after the list's first that can be marked done; its email."""
+    row = next(row for row in page.locator("#list .item").all()[1:] if "is-locked" not in row.get_attribute("class"))
+    email = row.locator(".item-main").get_attribute("href").split("/mail/")[1].split("?")[0]
+    row.click()
+    page.wait_for_selector(f'.rd[data-email="{email}"]')
+    return email
+
+
+def _chosen(page):
+    return page.locator("#list .item.is-sel .item-main").get_attribute("href").split("/mail/")[1].split("?")[0]
+
+
+@pytest.mark.parametrize("how", ["z", "button"])
+@pytest.mark.parametrize("path", ["app", "app/tasks", "app/folder/important"])
+def test_undo_opens_the_email_it_put_back(site, page, loaded, path, how):
+    """The row put back was highlighted while the next email stayed open, and e marked that one done."""
+    _ready(page, f"{site}/{path}")
+    first = _open_after(page)
+    page.keyboard.press("e")
+    page.wait_for_function("(id) => ![id, undefined].includes(document.querySelector('.rd[data-email]')?.dataset.email)", arg=first)
+    page.wait_for_timeout(400)
+    if how == "z":
+        page.keyboard.press("z")
+    else:
+        page.locator(".toast").get_by_role("button", name="Undo", exact=True).click()
+    page.wait_for_selector(f'.rd[data-email="{first}"]')
+    page.wait_for_timeout(500)
+    assert _chosen(page) == first and loaded.done_ids() == set()
+    page.locator(".rd-bar").get_by_role("button", name="Done", exact=True).wait_for()
+    page.keyboard.press("e")
+    page.wait_for_timeout(500)
+    assert loaded.done_ids() == {first}
+
+
+def test_undo_leaves_another_email_opened_since_open_and_chosen(site, page, loaded):
+    _ready(page, f"{site}/app/folder/important")
+    first = _open_after(page)
+    page.keyboard.press("e")
+    page.wait_for_function("(id) => ![id, undefined].includes(document.querySelector('.rd[data-email]')?.dataset.email)", arg=first)
+    page.wait_for_timeout(400)
+    page.locator("#list .item").last.click()
+    other = _chosen(page)
+    page.wait_for_selector(f'.rd[data-email="{other}"]')
+    page.keyboard.press("z")
+    page.locator(".toast", has_text="Undone").wait_for()
+    page.wait_for_timeout(400)
+    assert page.locator(".rd[data-email]").get_attribute("data-email") == other == _chosen(page) and loaded.done_ids() == set()
+
+
+def test_z_says_what_it_undid_without_what_is_no_longer_true(site, page, loaded):
+    """"Undone: Task done: ... The bill stays in Bills to pay until you mark it done there."""
+    _ready(page, f"{site}/app/tasks")
+    emails = loaded.list_emails(limit=100)
+    task = next(e.actions[0] for e in emails if len(e.actions) == 1 and e.actions[0].source == "invoice")
+    title = task.title
+    page.locator(f'#list .item[data-key="{task.id}"] .item-done').click()
+    page.locator(".toast", has_text="Bills to pay").wait_for()
+    page.keyboard.press("z")
+    undone = page.locator(".toast", has_text="Undone").locator(".toast-text")
+    undone.wait_for()
+    assert undone.inner_text().startswith(f"Undone: Task done: {title[:40]}") and "Bills to pay" not in undone.inner_text()
+
+
+def test_done_on_an_email_says_its_bill_is_off_bills_to_pay(site, page, loaded):
+    _ready(page, f"{site}/app/mail/demo-missing-att")
+    page.locator(".rd-bar").get_by_role("button", name="Done", exact=True).click()
+    page.locator(".toast", has_text="Its bill is off Bills to pay too.").wait_for()
