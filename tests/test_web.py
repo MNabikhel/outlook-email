@@ -836,7 +836,8 @@ def test_an_old_notice_isnt_carried_to_the_next_action(client, loaded):
     """The page a form goes back to: its own address, without the notice of the action before."""
     task = loaded.list_actions(status="open")[0][0].id
     gone = client.post(f"/actions/{task}/complete", params={"next": "/actions?notice=corrected&status=all"}, follow_redirects=False)
-    assert gone.headers["location"] == "/actions?status=all"
+    # The held email's only task: what the page now says of it, and not the notice from before.
+    assert gone.headers["location"] == "/actions?status=all&last=held"
     done = client.post("/inbox/demo-newsletter/done", params={"next": "/?notice=corrected"}, follow_redirects=False)
     assert done.headers["location"] == "/"
     fixed = client.post(

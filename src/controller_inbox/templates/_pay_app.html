@@ -1,0 +1,26 @@
+{# A pay application as its form was read, and what re-adding it and the one before it say (payapp.view). #}
+<section class="panel pay-app">
+  <h3>{{ app.title }}{% if app.period %} <small>{{ app.period }}</small>{% endif %}</h3>
+  {% if app.several %}<p class="muted">{{ app.name }}</p>{% endif %}
+  {% if app.said %}<p>{{ app.said }}</p>{% endif %}
+  {% if app.trouble %}<p class="note">{{ app.trouble }}</p>{% endif %}
+  {% if app.lines %}
+  <table class="pay-lines">
+    <tbody>
+      {% for line in app.lines %}
+      <tr{% if line.key == 'due' %} class="is-due"{% endif %}><td class="pay-no">{{ line.line }}</td><th scope="row">{{ line.label }}</th><td class="num"><a href="/inbox/{{ email.id }}/files/{{ app.file }}" title="Read it in the file">{{ line.value }}</a></td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+  {% if app.checks %}
+  <ul class="pay-checks">
+    {% for check in app.checks %}
+    {% set parts = check.text.split(check.named, 1) if check.email_id and check.named in check.text else [] %}
+    <li class="is-{{ check.level }}">{% if parts %}{{ parts[0] }}<a href="/inbox/{{ check.email_id }}">{{ check.named }}</a>{{ parts[1] }}{% else %}{{ check.text }}{% endif %}{% if check.note %}<small>{{ check.note }}</small>{% endif %}</li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+  {% for note in app.notes %}<p class="muted">{{ note }}</p>{% endfor %}
+  {% if app.trouble %}<p><a class="ghost" href="/inbox/{{ email.id }}/files/{{ app.file }}">Open the file</a></p>{% endif %}
+</section>

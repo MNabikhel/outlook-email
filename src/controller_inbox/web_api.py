@@ -31,8 +31,8 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from controller_inbox import (
-    agent, appearance, backups, bills, calendar_events, cost_codes, documents, fixes, fraud, later, link_judge, links, local_llm, model_choice, model_fit, model_roles, ocr, outlook_desktop, outlook_sync, page_details, page_view, payment_questions,
-    semantic, services, shortcut, sort_again, statements, table_finder, table_lookup, updates, version, vision,
+    agent, appearance, backups, bills, calendar_events, cost_codes, documents, fixes, fraud, later, learn, link_judge, links, local_llm, model_choice, model_fit, model_roles, ocr, outlook_desktop, outlook_sync, page_details, page_view, pay_word, payapp, payment_questions,
+    semantic, senders, services, shortcut, sort_again, statements, table_finder, table_lookup, updates, version, vision,
 )
 from controller_inbox.local_llm import check_model
 from controller_inbox.models import DOCUMENT_LABELS, FOLDER_LABELS, IMPORTANCE_LABELS, ActionStatus, EmailRecord
@@ -45,6 +45,7 @@ from controller_inbox.web_common import (
     DOWNLOADABLE, EMPTY, NOTICES, attachment_or_404, json_body, nearest_step, original_downloads, require_page, same_origin,
     why_unreadable,
 )
+from controller_inbox import today as today_page  # noqa: E402
 from controller_inbox import sheet_preview, teach  # noqa: E402 - the Preview tab and teaching a field
 from controller_inbox.store import QUICK_FILTERS  # noqa: E402
 
@@ -361,14 +362,12 @@ def register_workspace(
 
     @api.get("/focus")
     def focus():
-        payload = services.digest_now(store, settings, board_date())
         today = board_date()
+        payload = services.digest_now(store, settings, today, whole=True)
+        emails = store.get_emails([row["email_id"] for row in payload["focus"]])
         rows = []
         for row in payload["focus"]:
-            # "Needs a look" rows have no task to tick off; marking the email done is how they leave the list.
-            if not row.get("action_id") and store.is_done(row["email_id"]):
-                continue
-            email = store.get_email(row["email_id"])
+            email = emails.get(row["email_id"])
             rows.append(
                 {
                     **row,
@@ -381,6 +380,8 @@ def register_workspace(
             )
         return {
             "headline": payload["headline"],
+            # How many are left for the day, whether it is done, and where the mail that came in went (today.py).
+            "today": today_page.board(store, settings, today, payload),
             "date_long": payload["date_long"],
             "since_label": payload["window"]["since_label"],
             "kpis": payload["kpis"],
@@ -389,23 +390,10 @@ def register_workspace(
             "alerts": payload["critical_alerts"],
             "overdue": payload["overdue_actions"],
             "due_today": payload["due_today"],
-            "due_this_week": payload["due_this_week"],
+            "coming_up": payload["coming_up"],
             "new_mail": {name: len(items) for name, items in payload["new_mail"].items()},
-            "meetings_today": meetings_on(today, today),
+            "meetings_today": services.meetings_on(store, settings, today, today),
         }
-
-    def meetings_on(first: date, last: date) -> list[dict[str, Any]]:
-        start, end = calendar_events.utc_range(first, last, settings.tz)
-        # Outlook's meetings only while it is connected with the calendar on: a sync still running at Disconnect may
-        # have written some after they were cleared.
-        meetings = calendar_events.with_cautions(store, store.meetings_between(start, end, outlook=outlook_sync.calendar_on(store)))
-        return [calendar_events.shown(meeting, settings.tz) for meeting in meetings if meeting_overlaps(meeting, first, last)]
-
-    def meeting_overlaps(meeting: dict, first: date, last: date) -> bool:
-        """All-day meetings are kept by date: they overlap the days, whatever the time zone."""
-        if not meeting["all_day"]:
-            return True
-        return meeting["start"][:10] <= last.isoformat() and meeting["end"][:10] > first.isoformat()
 
     # The days the calendar is asked for: before the first dates there are and after the last, no day can be counted.
     first_day, last_day = date(1970, 1, 1), date(2200, 12, 31)
@@ -427,7 +415,7 @@ def register_workspace(
         return {
             "today": today.isoformat(),
             "tz": getattr(settings.tz, "key", str(settings.tz)),
-            "meetings": meetings_on(first, last),
+            "meetings": services.meetings_on(store, settings, first, last),
             "source": {
                 "outlook_available": not outlook_desktop.available(),
                 "connected": cfg["consent"],
@@ -459,10 +447,11 @@ def register_workspace(
     @api.get("/mail")
     def mail(
         folder: str = "", q: str = "", importance: str = "", category: str = "", flag: str = "", done: int = 0, limit: int = 200, offset: int = 0,
-        only: str = "",
+        only: str = "", order: str = "",
     ):
         # ``total`` is how many match; the page asks again with ``offset`` for the next ones. ``only``: one of the
         # page's quick filters, for a list longer than the page has been sent (``filters`` in the reply counts each).
+        # ``order=starts``: what the Ctrl+K box finds, with the words that start as typed first.
         limit = max(1, min(limit, 500))
         offset = max(0, offset)
         today = board_date()
@@ -483,7 +472,7 @@ def register_workspace(
         if q:
             cost_codes.refresh_if_changed(store, settings)
         filters = dict(importance=importance or None, category=category or None, flag=flag or None, q=q[:200] or None, only=only or None)
-        emails = store.list_emails(**filters, limit=limit, offset=offset)
+        emails = store.list_emails(**filters, order="starts" if order == "starts" else None, limit=limit, offset=offset)
         done_ids = store.done_ids() if emails else set()
         away = store.later_days() if emails else {}
         items = [mail_card(email, settings.tz, today, done=email.id in done_ids, back_on=away.get(email.id, "")) for email in emails]
@@ -549,6 +538,7 @@ def register_workspace(
                 "sections": 0 if broken else card["sections"],
                 "search": card["search"],
                 "blocked_type": card["blocked_type"],
+                "why_blocked": card["why_blocked"],
             }
             if not card["locked"]:
                 text = att.extracted_text or ""
@@ -563,8 +553,10 @@ def register_workspace(
                 )
             files.append(item)
         coding = store.cost_coding(email.id)
+        paying = bills.paying(store, settings, email, today)
         if coding is not None:
             book = cost_codes.load(settings)
+            coding = cost_codes.with_named(store, book, coding, paying)
             coding = {
                 **coding,
                 "decided_label": format_when(coding.get("decided_at") or "", settings.tz),
@@ -581,6 +573,9 @@ def register_workspace(
             "reply_to": email.reply_to,
             "body": email.body_text or "",
             "reasons": [reason for reason in email.importance_reasons if reason],
+            # The correction of another email that this one is filed by, which can be taken back here (learn.py).
+            "lesson": learn.lesson_view(store, email),
+            "corrected_by_you": learn.corrected_by_you(email),
             "fields": {
                 "invoices": fields.invoice_numbers,
                 "pos": fields.po_numbers,
@@ -611,6 +606,7 @@ def register_workspace(
                 }
                 for action in email.actions
             ],
+            "pay_apps": payapp.view(store, settings, email),
             "attachments": files,
             # Held as possible fraud, or with a held email's files in it: no way to open it in a mail app, where
             # its links and files would work.
@@ -626,6 +622,10 @@ def register_workspace(
                 and "trusted_domain" not in signal_keys,
             },
             "coding": coding,
+            # What was written about paying each bill it brings, and the sentences of a colleague's email read that way.
+            "paying": paying,
+            "board_day": today.isoformat(),
+            "said": pay_word.said_in(store, settings, email),
             # What is known about the invoices it asks to be paid for (payment_questions.py), or null.
             "known": payment_questions.known(store, settings, email, today),
             "statement": statements.check(store, settings, email, today),
@@ -865,7 +865,8 @@ def register_workspace(
         else:
             boxes = [{**box, "model": None} for box in boxes]
         own = store.page_fixes(att.id, att.sha256, page=p)
-        learnt = store.sender_fixes(email.sender_email, not_attachment=att.id)
+        learnt = senders.fixes_for(store, email, not_attachment=att.id)
+        hidden: list[dict] = []
         # A PDF's own text is exact: a word fixed on a scan from the same sender isn't put on it.
         boxes = fixes.apply(boxes, own, learnt if found["source"] == "ocr" else [])
         known_fields = [att.extracted_fields, email.extracted]
@@ -878,9 +879,14 @@ def register_workspace(
         try:
             seen = page_view.found_tables(settings, data, att.filename, p, sha256=att.sha256) if boxes else None
             on_page = page_details.page_tables(boxes, found["source"], att.extracted_text or "", p, model_text, seen)
-            on_page = fixes.tables(boxes, on_page, own, learnt)
+            on_page = fixes.tables(boxes, on_page, own, learnt, hidden=hidden)
             details = page_details.key_details(boxes, found["source"], model_text, extracted)
-            details = page_details.with_taught(details, boxes, [fix for fix in own if fix["kind"] == "field"])
+            app, lines = att.extracted_fields.pay_app, []
+            if app and app.get("page") == p and app["lines"]:
+                # A pay application's lines say what its subtotal and total would only confuse.
+                lines = page_details.pay_app_rows(boxes, app, att.extracted_fields.currency_of(app["lines"].get("due")))
+                details = [row for row in details if row["label"] not in ("Subtotal", "Tax", "Total due")]
+            details = page_details.with_taught(details, boxes, [fix for fix in own if fix["kind"] == "field"]) + lines
         except Exception:
             # Tables and details only help to read the page; the page and its boxes still show without them.
             log.exception("Couldn't find the tables and key details on page %s of %s", p, att.filename)
@@ -895,6 +901,8 @@ def register_workspace(
             "regions": boxes,
             "model_name": (vision.reader_name(reading.get("model") or "") or "The vision model") if reading is not None else "",
             "tables": on_page,
+            # Outlines left out because you said so of one on another of this sender's files.
+            "hidden_tables": hidden,
             "fields": details,
             "fixes": len(own),
             # Fields taught on this page (teach.py), drawn where they were shown.
@@ -1024,7 +1032,7 @@ def register_workspace(
             if still.get("by") == "you":
                 # An earlier fix of the same field on this file is used again.
                 return {"ok": True, "message": f"Taken back. {name} is {teach.shown(field, str(still.get('value') or ''), email.attachments[n - 1].extracted_fields)} again, as you showed it before."}
-            if any(t["field"] == field for t in teach.templates(store, email.sender_email)):
+            if any(t["field"] == field for t in teach.templates(store, email)):
                 return {"ok": True, "message": f"Taken back. {name} is read as the sender's other files taught it."}
             return {"ok": True, "message": f"Taken back. {name} is read as before, and isn't learnt for this sender."}
         if taken is not None and taken["kind"] == "text":
@@ -1167,6 +1175,18 @@ def register_workspace(
             said = services.mark_bill(store, settings, str(data.get("id") or ""), str(data.get("bill") or ""), str(data.get("mark") or ""), board_date())
         return {"ok": True, **said, "counts": store.counts()}
 
+    @api.post("/bills/pay")
+    async def pay_mark(request: Request):
+        """What you say about paying one bill (``services.mark_paying``): ``{"id": its email, "bill": its key, "state":
+        "hold"|"ok"|"lifted"|"not"|"undo", "who", "day", "reason", "note": the colleague's email a hold is taken from}``."""
+        data = await json_body(request)
+        text = {name: str(data.get(name) or "") for name in ("id", "bill", "state", "who", "day", "reason", "note")}
+        with service_errors():
+            notice = services.mark_paying(
+                store, settings, text["id"], text["bill"], text["state"], board_date(), who=text["who"], day=text["day"], reason=text["reason"], note_id=text["note"],
+            )
+        return {"ok": True, "message": NOTICES[notice], "counts": store.counts()}
+
     @api.get("/digest")
     def digest(date: str = ""):
         try:
@@ -1208,11 +1228,30 @@ def register_workspace(
     def task_status(action_id: str, data: dict = Depends(json_body)):
         status = str(data.get("status") or "")
         with service_errors(missing="That task isn't here any more."):
-            until = services.set_task_status(store, action_id, status)
-        if until:
-            day = later.day_label(date.fromisoformat(until), board_date())
+            did = services.set_task_status(store, settings, action_id, status, board_date())
+        if did.get("waits"):
+            day = later.day_label(date.fromisoformat(did["waits"]), board_date())
             return {"ok": True, "status": "snoozed", "message": f"Its email is put away until {day}: the task comes back with it.", "counts": store.counts()}
-        return {"ok": True, "status": status, "counts": store.counts()}
+        return {"ok": True, "status": status, **did, "counts": store.counts()}
+
+    @api.post("/mail/{email_id}/needs-me")
+    async def mail_needs_me(request: Request, email_id: str):
+        """Put an email CloseDesk filed on Today until it is dealt with (``{"on": true}``), or take that back."""
+        data = await json_body(request)
+        with service_errors():
+            today_page.needs_me(store, email_id, bool(data.get("on", True)), board_date())
+        return {"ok": True, "counts": store.counts()}
+
+    @api.post("/today/filed/done")
+    async def filed_done(request: Request):
+        """Mark done the filed emails the page showed (``ids``), or put back the ones it marked (``undo``)."""
+        data = await json_body(request)
+        undo, ids = data.get("undo"), data.get("ids")
+        if isinstance(undo, list):
+            today_page.undo_filed(store, board_date(), [str(one) for one in undo[:5000]])
+            return {"ok": True, "ids": [], "counts": store.counts()}
+        wanted = [str(one) for one in ids[:5000]] if isinstance(ids, list) else []
+        return {"ok": True, "ids": today_page.mark_filed_done(store, settings, board_date(), wanted), "counts": store.counts()}
 
     @api.post("/mail/{email_id}/fraud")
     def mail_fraud(email_id: str, data: dict = Depends(json_body)):
@@ -1229,6 +1268,12 @@ def register_workspace(
                 store, settings, email_id, str(data.get("category") or ""), str(data.get("reason") or "")[:500], now=board_now()
             )
         return answer(notice)
+
+    @api.post("/lessons/{correction_id}/forget")
+    def lesson_forget(correction_id: str):
+        """Take back what a correction teaches about its sender's other mail."""
+        with service_errors(missing="That correction is no longer there."):
+            return {"ok": True, "message": services.forget_lesson(store, settings, correction_id)}
 
     @api.post("/mail/{email_id}/coding")
     def mail_coding(email_id: str, data: dict = Depends(json_body)):
@@ -1348,6 +1393,7 @@ def register_workspace(
             "outlook": outlook_state(),
             "corrections": store.correction_count(),
             "corrections_file": str(settings.training_path),
+            "lessons": [{**row, "when": format_when(row["created_at"], settings.tz)} for row in learn.lessons_view(store)],
             "cost_codes": {"workbook": str(cost_codes.workbook_path(settings)), "counts": store.coding_counts()},
             "sample": {
                 "emails": counts["emails"],
@@ -1593,7 +1639,7 @@ def register_workspace(
     @api.post("/settings/outlook/disconnect")
     def settings_outlook_disconnect():
         outlook_sync.disconnect(store)
-        return {"ok": True, "message": "Disconnected. CloseDesk no longer reads Outlook; the mail it copied stays here."}
+        return {"ok": True, "message": "Disconnected. CloseDesk no longer reads Outlook. The mail it copied stays here; meetings read from your Outlook calendar are gone from CloseDesk's calendar."}
 
     @api.get("/settings/colors")
     def settings_colors_now():

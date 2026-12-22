@@ -4,8 +4,9 @@
 {% set fraud_said = ["fraud-safe", "fraud-reported", "fraud-safe-going", "fraud-reported-going", "fraud-freemail", "fraud-invalid"] %}
 {% set files_said = ["indexed", "index-failed", "index-off"] %}
 {% set correct_said = ["correct-why"] %}
+{% set paying_said = ["bill-on-hold", "bill-lifted", "bill-ok", "bill-undone", "bill-nothing", "bill-who", "bill-day", "bill-changed"] if paying else [] %}
 {% set statement_said = ["statement-have", "statement-have-not", "statement-refused"] if statement else [] %}
-{% set notices_in_place = coding_said + fraud_said + files_said + correct_said + statement_said %}
+{% set notices_in_place = coding_said + paying_said + fraud_said + files_said + correct_said + statement_said %}
 {% macro say(keys) %}{% if notice and notice_key in keys %}<p class="notice">{{ notice }}</p>{% endif %}{% endmacro %}
 {% block title %}{{ email.titled }} · CloseDesk{% endblock %}
 {% block heading %}Message{% endblock %}
@@ -53,6 +54,8 @@
   {% endif %}
   {% if check.level != 'none' or check.held %}<div id="fraud">{{ say(fraud_said) }}{% include "_fraud_panel.html" %}</div>{% endif %}
   {% with back="/inbox/" ~ email.id, coding_class="panel" %}{% include "_coding_panel.html" %}{% endwith %}
+  {% include "_paying_panel.html" %}
+  {% for app in pay_apps %}{% include "_pay_app.html" %}{% endfor %}
 
   {% if email.importance_reasons %}
   <section class="panel">
@@ -64,11 +67,19 @@
     </ul>
   </section>
   {% endif %}
+  {% if lesson %}
+  <section class="panel" id="lesson">
+    <h3>Filed by your correction</h3>
+    <p>{{ lesson.said }}</p>
+    <form method="post" action="/lessons/{{ lesson.id }}/forget"><input type="hidden" name="next" value="/inbox/{{ email.id }}"/>
+      <button type="submit" class="ghost tiny">Stop filing mail this way</button></form>
+  </section>
+  {% endif %}
 
   <div class="split">
     <section class="panel">
       <h3>Email body</h3>
-      <pre class="body">{{ email.body_text }}</pre>
+      <pre class="body">{% for part, read in email.body_text | with_said(said) %}{% if read %}<mark{% if read == 1 %} id="said"{% endif %}>{{ part }}</mark>{% else %}{{ part }}{% endif %}{% endfor %}</pre>
     </section>
     <section class="panel">
       <h3>Action items</h3>
@@ -119,7 +130,7 @@
         </div>
         <p class="file-type">
           <span class="tag">{{ att.document_type.value | label_doc }} · {{ '%.0f'|format(att.document_confidence * 100) }}%</span>
-          {% if att.extracted_fields.invoice_label %}<span class="tag">{{ '' if att.extracted_fields.several else 'Invoice ' }}{{ att.extracted_fields.invoice_label }}</span>{% endif %}
+          {% if att.extracted_fields.invoice_label %}<span class="tag">{{ '' if att.extracted_fields.several or att.extracted_fields.pay_app else 'Invoice ' }}{{ att.extracted_fields.invoice_label }}</span>{% endif %}
           {% if att.extracted_fields.primary_amount %}<span class="tag">{{ att.extracted_fields.primary_amount_text }}</span>{% endif %}
         </p>
         {% if card.locked %}
@@ -134,7 +145,7 @@
           {% elif card.downloadable %}
           <a class="ghost" href="/inbox/{{ email.id }}/files/{{ card.n }}/download" download>Download</a>
           {% elif card.blocked_type %}
-          <span class="muted small" title="Programs, scripts, and macro files only open from Outlook">Open from Outlook</span>
+          <span class="muted small" title="{{ card.why_blocked }}">Open from Outlook</span>
           {% endif %}
           {% if card.chars and not card.locked %}
           <button type="button" class="tiny" data-action="ask-file" data-mode="summary" data-id="{{ email.id }}" data-file="{{ att.filename }}">Summarize</button>
@@ -167,9 +178,9 @@
   <section class="panel correct" id="correct">
     <h3>Wrong category?</h3>
     {{ say(correct_said) }}
-    <p class="muted">Say what this actually is, and why. The next message from this sender follows that correction, and the example is saved for the local model.</p>
+    <p class="muted">Say what this actually is, and why. Mail like it from this sender follows that correction, and the example is saved for the local model.</p>
     {% if 'user_trained' in email.flags %}
-    <p class="note">This category came from a correction you saved.</p>
+    <p class="note">{{ lesson.said if lesson else 'This category came from a correction you saved.' }}</p>
     {% endif %}
     <form method="post" action="/inbox/{{ email.id }}/correct">
       <label>Correct category

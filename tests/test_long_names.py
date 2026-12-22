@@ -46,6 +46,7 @@ def test_every_place_that_keeps_or_finds_an_emails_files_uses_the_long_form(stor
     store.set_attachment_text(att.id, "as an older reader left it")
     store.set_state(folder_mail.READER_KEY, "")
     assert folder_mail.reread_attachments(store, settings) == 1
+    store.create_chat("a" * 32)
     chats.add_file(store, settings, "a" * 32, "notes.txt", "text/plain", b"hello")
     kept = chats.files_dir(settings, "a" * 32) / "notes.txt"
     assert kept.is_file() and "long-form" in str(kept)
