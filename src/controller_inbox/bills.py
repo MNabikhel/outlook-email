@@ -505,7 +505,7 @@ def _vendor(email: EmailRecord, invoice: invoices.Invoice, ours: Collection[str]
     colleague = company.colleague(email, ours)
     if not dropped and colleague is False:
         return email.sender_name or email.sender_email, "", ""
-    if dropped and email.sender_name != DROPPED:
+    if dropped and email.sender_name not in ("", DROPPED, "Unknown sender"):
         return email.sender_name or "(unknown sender)", "", ""
     # One who only may be a colleague: the name on the invoice says whose it is, theirs too, or that it can't be told.
     own = company.own_names(email, ours)

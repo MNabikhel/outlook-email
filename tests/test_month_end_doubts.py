@@ -1,0 +1,161 @@
+"""Vendors the Month-end page must not call missing, and what it says instead. Made-up mail, read as real mail is."""
+
+from __future__ import annotations
+
+from datetime import date, datetime, timezone
+
+import pytest
+
+from controller_inbox import month_end
+from controller_inbox.demo import make_pdf
+from controller_inbox.models import RawAttachment, RawMessage
+from controller_inbox.pipeline import process_message
+
+ME = "dana.reed@horizongoods.example"
+NOV, TODAY = date(2026, 11, 1), date(2026, 12, 12)
+MIKE = ("Mike Reyes", "mike.reyes@horizongoods.example")
+BC = ("Brightline Cleaning", "ar@brightlinecleaning.example")
+NAME = "Brightline Cleaning"
+PNG = b"\x89PNG\r\n\x1a\n" + b"0" * 50
+BLANK_SCAN = make_pdf([[]])
+
+
+class Box:
+    def __init__(self, store, settings):
+        self.store, self.settings, self.n = store, settings, 0
+        day = date(2026, 6, 2)
+        while day <= date(2026, 12, 11):  # mail every few days, so no gap is taken for unread mail
+            self.add(str(day), "Lunch on Friday", "Notes from today. Nothing needed.", ("Pat Lee", "pat.lee@otherco.example"))
+            day = date.fromordinal(day.toordinal() + 5)
+
+    def add(self, day, subject, body, sender=BC, files=()):
+        self.n += 1
+        name = f"m{self.n}"
+        atts = [RawAttachment(id=f"a-{name}-{i}", filename=f, content_type="application/octet-stream", size_bytes=9, content=make_pdf([c]) if isinstance(c, list) else c) for i, (f, c) in enumerate(files)]
+        raw = RawMessage(id=name, subject=subject, sender_name=sender[0], sender_email=sender[1], received_at=datetime.fromisoformat(f"{day}T15:00:00+00:00"), body_text=body, body_preview="",
+                         has_attachments=bool(atts), attachments=atts, internet_message_id=f"<{name}@x>", conversation_id=f"c-{name}", threading={"to": [ME]})
+        return process_message(raw, self.store, self.settings, now=datetime(2026, 12, 12, 20, tzinfo=timezone.utc))
+
+    @staticmethod
+    def paper(number, day, amount, name="Brightline Cleaning LLC", more=()):
+        return [name, "12 Mill Road, Dover, NH 03820", "INVOICE", f"Invoice number: {number}", f"Invoice date: {day}", "Bill to: Horizon Goods", *more, f"Total due: ${amount:,.2f}"]
+
+    def pdf(self, number, day, amount, sender=BC, came=None, **more):
+        return self.add(came or day, f"Invoice {number}", "Please find our invoice attached.", sender, [(f"{number}.pdf", self.paper(number, day, amount, **more))])
+
+    def history(self, sender=BC, **more):
+        for month, amount in zip((8, 9, 10), (1210, 1198, 1240)):
+            self.pdf(f"BC-26{month:02}", f"2026-{month:02}-15", amount, sender, **more)
+
+    def page(self):
+        return month_end.board(self.store, self.settings, TODAY, NOV)
+
+    def named(self, where):
+        return [row["vendor"] for row in self.page()[where]]
+
+    def why(self):
+        page = self.page()
+        assert not page["expected"], [row["vendor"] for row in page["expected"]]
+        (row,) = page["unsure"]
+        return row["why"]
+
+
+@pytest.fixture
+def box(store, settings):
+    settings.mailbox, settings.timezone = ME, "America/New_York"
+    return Box(store, settings)
+
+
+def test_nothing_from_them_is_missing(box):
+    box.history()
+    assert box.named("expected") == [NAME]
+
+
+@pytest.mark.parametrize("name,content", [("IMG_0123.jpg", PNG), ("november.xls", b"\xd0\xcf\x11\xe0junk"), ("november.zip", b"PKjunk"), ("scan.pdf", BLANK_SCAN)])
+def test_their_file_that_couldnt_be_read_as_a_bill(box, name, content):
+    box.history()
+    box.add("2026-11-16", "November cleaning", "Hi, attached. Thanks!", files=[(name, content)])
+    assert "Nov 16" in box.why()
+
+
+@pytest.mark.parametrize("files", [[("lt.pdf", Box.paper("LT-9", "2026-11-14", 88, name="Lakeside Telecom Inc")), ("scan2.pdf", BLANK_SCAN)]])
+def test_a_file_nobody_can_place_beside_another_vendors_bill(box, files):
+    box.history()
+    box.add("2026-11-16", "Bills", "Two bills attached.", MIKE, files)
+    assert "may be theirs" in box.why()
+
+
+def test_a_colleague_who_only_names_them(box):
+    box.history()
+    box.add("2026-11-16", "Brightline Cleaning", "The November bill is on the portal, please download it.", MIKE)
+    assert box.why() == "Mike Reyes wrote on Nov 16 and names them"
+
+
+def test_a_colleague_who_names_them_about_lunch_says_nothing(box):
+    box.history()
+    box.add("2026-11-16", "Lunch", "The people from Brightline Cleaning are joining us for lunch.", MIKE)
+    assert box.named("expected") == [NAME]
+
+
+@pytest.mark.parametrize("subject,body", [
+    ("Reminder: invoice BC-2611 is due", "Hello,\n\nThis is a friendly reminder that invoice BC-2611 for $1,205.00 is due on December 1, 2026. When will it be paid?\n\nThanks, Brightline Cleaning"),
+    ("Past due: BC-2611", "Invoice BC-2611\nAmount due: $1,205.00\nThis is a reminder that your invoice is past due."),
+])
+def test_a_reminder_of_an_invoice_never_received(box, subject, body):
+    box.history()
+    box.add("2026-11-28", subject, body)
+    assert box.why() == "They wrote about BC-2611"
+
+
+def test_a_notice_that_gives_only_the_account_number(box):
+    for month in (8, 9, 10):
+        box.pdf("88421", f"2026-{month:02}-08", 88 + month, ("Lakeside Telecom", "billing@lakesidetelecom.example"), name="Lakeside Telecom Inc")
+    box.add("2026-11-08", "Your bill for account 88421 is ready", "Sign in to view it.", ("Lakeside Telecom", "billing@lakesidetelecom.example"))
+    assert "account 88421" in box.why()
+
+
+def test_dropped_files_are_named_by_what_they_print(box):
+    for month in (8, 9, 10):
+        box.pdf(f"BC-26{month:02}", f"2026-{month:02}-15", 1210, ("", ""), came="2026-12-05")
+    assert [name.startswith(NAME) for name in box.named("expected")] == [True]
+
+
+def test_bills_from_a_persons_address_name_the_company(box):
+    box.history(sender=("Pat Lee", "pat@blcsvc.example"))
+    assert [name.startswith(NAME) for name in box.named("expected")] == [True]
+
+
+@pytest.mark.parametrize("first,then", [
+    (("Pat Lee", "pat@blcsvc.example"), ("Brightline Cleaning", "quickbooks@notification.intuit.com")),
+    (("Pat Lee", "patlee77@gmail.com"), ("Kim Cho", "kimcho@gmail.com")),
+])
+def test_one_company_that_bills_from_two_addresses_is_here(box, first, then):
+    box.history(sender=first)
+    box.pdf("BC-2611", "2026-11-16", 1350, then)
+    assert not box.named("expected") and not box.named("unsure")
+
+
+def test_the_last_installment_ends_it(box):
+    for number, month in enumerate((8, 9, 10), 1):
+        box.pdf(f"IN-{number}", f"2026-{month:02}-15", 500, ("Granite Insurance", "ar@graniteinsurance.example"), name="Granite Insurance LLC", more=[f"Installment {number} of 3"])
+    assert not box.named("expected") and not box.named("unsure")
+
+
+def test_an_installment_before_the_last_is_still_expected(box):
+    for number, month in enumerate((8, 9, 10), 1):
+        box.pdf(f"IN-{number}", f"2026-{month:02}-15", 500, ("Granite Insurance", "ar@graniteinsurance.example"), name="Granite Insurance LLC", more=[f"Installment {number} of 12"])
+    assert box.named("expected") == ["Granite Insurance"]
+
+
+def test_held_mail_from_a_look_alike_address_is_said_beside_the_vendor(box):
+    box.history()
+    held = box.add("2026-11-17", "Invoice BC-2611 new bank details",
+                   "Our bank account has changed. Please send the payment today to the new account and keep this confidential.\nInvoice number: BC-2611\nAmount due: $1,205.00\nRouting 021000021 Account 555123456\nBrightline Cleaning",
+                   ("Accounts Receivable", "ar@brightlinec1eaning.example"))
+    assert held.id in box.store.held_ids()
+    (row,) = box.page()["expected"]
+    assert row["held_names"]
+    said = str(month_end.view(box.page())) + month_end.as_csv(box.page())
+    assert "A held email names them" in said
+    for words in ("555123456", "021000021", "c1eaning", "confidential", held.id):
+        assert words not in said

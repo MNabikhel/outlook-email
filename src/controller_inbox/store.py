@@ -638,6 +638,10 @@ class _Kept:
 _KEPT: ContextVar[_Kept | None] = ContextVar("kept_open", default=None)
 
 
+# The kinds of file a bill is sent as.
+_MAY_BE_A_BILL = ("pdf", "tif", "tiff", "doc", "docx", "xls", "xlsx", "xlsm", "ods", "csv", "jpg", "jpeg", "png", "heic", "gif", "bmp", "webp", "zip", "rar", "7z")
+
+
 class Store:
     def __init__(self, path: Path):
         self.path = Path(path)
@@ -2384,14 +2388,18 @@ class Store:
             return [row[0] for row in conn.execute(f"SELECT id FROM emails WHERE received_at >= ? AND received_at < ? AND {_BRINGS_INVOICE} ORDER BY received_at, id", (first, last))]
 
     def mail_between(self, first: str, last: str) -> list[sqlite3.Row]:
-        """The mail that came from the day ``first`` to ``last`` and isn't held, without its text: who sent it, whether it is
-        a statement, and which of its files couldn't be read."""
+        """The mail that came from the day ``first`` to ``last`` and isn't held: who sent it, the start of its text, whether it
+        is a statement, which of its files couldn't be read, and which was read but not as anything known."""
+        sent = " OR ".join(f"lower(a.filename) LIKE '%.{kind}'" for kind in _MAY_BE_A_BILL)
+        notes = ("extraction error:", "CloseDesk can''t read", "CloseDesk didn''t open", "This file is password", "This PDF is password", "This PDF looks scanned", "This PDF unpacks")
+        noted = " OR ".join(f"ltrim(a.extracted_text) LIKE '[{note}%'" for note in notes)
+        empty = f"(trim(COALESCE(a.extracted_text, '')) = '' OR {noted})"
         with self.connect() as conn:
             return conn.execute(
-                f"""SELECT id, subject, sender_name, sender_email, reply_to, received_at, threading,
+                f"""SELECT id, subject, sender_name, sender_email, reply_to, received_at, threading, substr(body_text, 1, 4000) AS body,
                     category = 'vendor_statement' OR EXISTS (SELECT 1 FROM attachments a WHERE a.email_id = emails.id AND a.document_type = 'vendor_statement') AS statement,
-                    (SELECT a.filename FROM attachments a WHERE a.email_id = emails.id AND (trim(COALESCE(a.extracted_text, '')) = '' OR ltrim(a.extracted_text) LIKE '[extraction error:%')
-                        AND (lower(a.filename) LIKE '%.pdf' OR lower(a.filename) LIKE '%.tif' OR lower(a.filename) LIKE '%.tiff' OR lower(a.filename) LIKE '%.doc' OR lower(a.filename) LIKE '%.docx') LIMIT 1) AS unread
+                    (SELECT a.filename FROM attachments a WHERE a.email_id = emails.id AND {empty} AND ({sent}) LIMIT 1) AS unread,
+                    (SELECT a.filename FROM attachments a WHERE a.email_id = emails.id AND NOT {empty} AND a.document_type IN ('other', 'image_scan', 'spreadsheet', 'mixed') AND ({sent}) LIMIT 1) AS unknown
                     FROM emails WHERE received_at >= ? AND received_at < ? AND NOT {_HELD_SQL} ORDER BY received_at, id""", (first, last)).fetchall()
 
     def asked_between(self, first: str, last: str) -> list[ActionItem]:

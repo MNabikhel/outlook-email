@@ -41,7 +41,8 @@ _AGAIN = 20  # days within which a bill with the same number or words is a copy
 # Sender names that are a desk, not a company.
 _DESK = frozenset("accounts account accounting receivable receivables payable billing bill bills invoice invoices invoicing ar ap noreply no reply do not donotreply support admin office info customer service services dept department team payments payment finance statements statement notifications notification the of mail email".split())
 _ENDS = re.compile(r"\bfinal\s+(?:bill|invoice|statement|payment\s+app\w*|pay\s+app\w*)\b|\baccount\s+(?:has\s+been\s+|is\s+(?:now\s+)?)?closed\b|\bservice\s+(?:has\s+been\s+)?(?:cancelled|canceled|terminated)\b", re.I)
-_ABOUT_A_BILL = re.compile(r"\b(?:invoices?|e?bill|billing|statement|receipt|payment|autopay|amount\s+due|balance)\b", re.I)
+_INSTALLMENT = re.compile(r"\b(?:instal?lment|payment)\s+(?:no\.?\s*|#\s*)?(\d{1,2})\s+of\s+(\d{1,2})\b", re.I)
+_ABOUT_A_BILL = re.compile(r"\b(?:inv|invoices?|e?bill|billing|statement|receipt|payment|autopay|amount\s+due|balance)\b", re.I)
 
 
 @dataclass(frozen=True)
@@ -154,14 +155,24 @@ def _read(store: Store, settings: Settings, email: EmailRecord, today: date, nea
         # A file dropped in the folder on its own came when it was dropped: its own date says more.
         day = dated if dated and not email.sender_email and dated < came else came
         vendor, goes_by = _whose(email, bill["vendor"], bool(bill["via"]), bill["_from"], ours)
+        # A person, or an address that isn't the company's, sends the invoice: the company it prints is the vendor too.
+        if not bill["via"] and goes_by and (printed := bills._printed_name(own, one, settings)):
+            goes_by |= {invoices._plain(printed) or printed.casefold()}
+            if not invoices.goes_with(email.sender_name or "", fraud.domain_of(email.sender_email)):
+                vendor = printed
         ends = one.pay_app.get("period") if one.pay_app else ""
         period = Period(None, date.fromisoformat(ends), f"Period to {date.fromisoformat(ends):%b} {date.fromisoformat(ends).day}") if ends else billing_period.read(text, came)
         out.append(Bill(
             id=email.id, key=one.key, day=day, received_at=email.received_at, vendor=vendor, goes_by=goes_by, amount=one.amount, currency=bill["currency"], amount_label=bill["amount_label"],
             number=one.number, dated=dated, period=period, work=billing_period.work_day(text, came), paper=text[:20_000].casefold(), sha256=bill["_sha256"], said=bill["_said"],
-            conversation=bill["_conversation"], subject=own.subject or "", asks=asks or (bill["_reminds"] and one.file is None), counts=bill["counted"], ends=bool(_ENDS.search(f"{own.subject}\n{one.file_name}\n{text[:3000]}")),
+            conversation=bill["_conversation"], subject=own.subject or "", asks=asks or (bill["_reminds"] and one.file is None), counts=bill["counted"], ends=_is_last(f"{own.subject}\n{one.file_name}\n{text[:3000]}"),
         ))
     return tuple(out)
+
+
+def _is_last(said: str) -> bool:
+    """Whether a bill says no other comes after it: a final bill, or the last of its installments."""
+    return bool(_ENDS.search(said)) or any(number == of for number, of in _INSTALLMENT.findall(said))
 
 
 def statement_of(store: Store, settings: Settings, email: EmailRecord, today: date, *, near: fraud.HeldNear, ours: Collection[str]) -> Bill | None:
@@ -352,6 +363,7 @@ class Mail:
     held: list[tuple[date, frozenset[str]]]  # when held mail came, and what its sender goes by
     every: list[Bill]  # the bills of everyone
     known: set[str]  # what the vendors with an earlier bill go by
+    loose: list[tuple[date, str, str]] = field(default_factory=list)  # bills passed on beside a file that couldn't be read: day, when, id
 
 
 @dataclass
@@ -427,34 +439,54 @@ def _same(names: Collection[str], other: Collection[str]) -> bool:
     return any(a.startswith(b) or b.startswith(a) for a in plain for b in theirs)
 
 
+def printed_as(history: Iterable[Bill]) -> set[str]:
+    """A vendor's name as others' papers would print it."""
+    words = {one.vendor.casefold() for one in history if one.vendor and "@" not in one.vendor}
+    words = {re.sub(r"(?:[\s,.]+(?:inc|llc|ltd|co|corp|corporation|company|gmbh|plc|lp|llp|services?)\.?)+$", "", name).strip() for name in words}
+    return {name for name in words if len(name) >= 6}
+
+
 def _doubt(vendor: Vendor, last: Bill, until: date, history: list[Bill], mail: Mail, statement: bool) -> str:
     """Why the bill may be here all the same, in words; "" when nothing says so."""
     numbers = [invoice_key(one.number) for one in history if one.number]
+    own_bill = [number for number in numbers if numbers.count(number) == 1]  # one on every bill is the account's
+    words = printed_as(history)
     for one in vendor.bills:
         if one.not_bill and not statement and last.day < one.day <= until:
             return f"You marked what they sent on {_short(one.day)} not a bill"
+    for one in vendor.bills:
+        if one.asks and not statement and one.number and last.day <= one.day <= until and one.received_at > last.received_at and invoice_key(one.number) not in numbers:
+            return f"They wrote about {one.number}"
     usual_statement = any(one.day <= last.day for one in vendor.statements)
     for other in mail.others:
-        if not last.day <= other["day"] <= until or other["received_at"] <= last.received_at or not _same(other["goes_by"], vendor.names):
+        if not last.day <= other["day"] <= until or other["received_at"] <= last.received_at:
             continue
         when = _short(other["day"])
+        if other.get("ours") and not statement:
+            said = other["text"]
+            if _ABOUT_A_BILL.search(said) and any(name in said for name in words):
+                return f"{other['from']} wrote on {when} and names them"
+        if not _same(other["goes_by"], vendor.names):
+            continue
         if other["unread"]:
             return f"A file they sent on {when} couldn't be read"
         if other["statement"]:
             if statement or not usual_statement:
                 return f"They sent a statement on {when}"
             continue
+        if other.get("unknown"):
+            return f"A file they sent on {when} wasn't read as a bill"
         plain = re.sub(r"[^a-z0-9]", "", other["subject"].lower())
-        if _ABOUT_A_BILL.search(other["subject"]) and not any(number and re.sub(r"[^a-z0-9]", "", number) in plain for number in numbers):
+        if _ABOUT_A_BILL.search(other["subject"]) and not any(number and re.sub(r"[^a-z0-9]", "", number) in plain for number in own_bill):
             return f"They wrote on {when}: \u201c{other['subject'][:80]}\u201d"
     if statement:
         return ""
-    # Its name as others' papers would print it.
-    words = {one.vendor.casefold() for one in history if one.vendor and "@" not in one.vendor}
-    words = {re.sub(r"[\s,.]+(?:inc|llc|ltd|co|corp|corporation|company|gmbh|plc|lp|llp)\.?$", "", name).strip() for name in words}
-    words = {name for name in words if len(name) >= 6}
     amounts = [one.amount for one in history[-ENOUGH_IF_UNEVEN:] if one.amount]
     mine = {one.ref for one in vendor.bills}
+    theirs = {one.id for one in vendor.bills}
+    for day, received_at, email_id in mail.loose:
+        if email_id not in theirs and last.day <= day <= until and received_at > last.received_at:
+            return f"A file that came {_short(day)} couldn't be read: it may be theirs"
     for one in mail.every:
         if one.ref in mine or not last.day <= one.day <= until or one.received_at <= last.received_at:
             continue

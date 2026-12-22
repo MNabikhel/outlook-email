@@ -57,6 +57,7 @@ OPEN_GROUPS = (
 _PAGES = memo.LRU(8)
 _WORKING = threading.RLock()
 _MARKING = threading.Lock()
+HELD_NAMES = "A held email names them"
 
 
 def opens_on(today: date) -> date:
@@ -184,20 +185,26 @@ def _read_bills(store: Store, settings: Settings, ids: list[str], today: date, n
 
 
 def _expected(store: Store, settings: Settings, page: dict[str, Any], month: date, today: date, days: list[date], every: list[Bill], told: list[Bill], others: list[Any], billing: set[str], near: Any, ours: Collection[str]) -> None:
-    rows, names = [], {}
+    rows, names, loose = [], {}, []
+    own_marks = {f"@{''.join(fraud._name_and_ending(domain))}" for domain in ours}
     for row in others:
-        if row["id"] in billing:
-            continue
         who = (row["sender_email"] or "", row["sender_name"] or "")
         if who not in names:
             names[who] = monthly_bills._goes_by(who[1], who[0])
+        day, colleague = received_day(row["received_at"], settings.tz, fallback=today), bool(names[who] & own_marks)
+        if row["id"] in billing:
+            # A bill passed on or dropped in, with another file that couldn't be read: that one may be anyone's.
+            if row["unread"] and (colleague or not names[who]):
+                loose.append((day, row["received_at"] or "", row["id"]))
+            continue
         rows.append({
-            "id": row["id"], "goes_by": names[who], "day": received_day(row["received_at"], settings.tz, fallback=today), "received_at": row["received_at"] or "",
-            "subject": row["subject"] or "", "unread": row["unread"] or "", "statement": bool(row["statement"]),
+            "id": row["id"], "goes_by": names[who], "day": day, "received_at": row["received_at"] or "",
+            "subject": row["subject"] or "", "unread": row["unread"] or "", "unknown": row["unknown"] or "", "statement": bool(row["statement"]),
+            "ours": colleague, "from": row["sender_name"] or row["sender_email"] or "A colleague", "text": f"{row['subject'] or ''}\n{row['body'] or ''}".casefold() if colleague else "",
         })
     held = [(received_day(row["received_at"], settings.tz, fallback=today), monthly_bills._goes_by(row["sender_name"] or "", row["sender_email"] or "")) for row in store.held_mail()]
     known = {name for one in every if one.day < month for name in one.goes_by}
-    mail = monthly_bills.Mail(days, rows, held, every, known)
+    mail = monthly_bills.Mail(days, rows, held, every, known, loose)
     vendors = monthly_bills.by_vendor([*every, *told])
     for vendor in vendors:
         found = monthly_bills.expected(vendor, month, today, mail)
@@ -207,6 +214,7 @@ def _expected(store: Store, settings: Settings, page: dict[str, Any], month: dat
                 continue  # that a statement may have come is no news
         where = {"missing": "statements" if found.statement else "expected", "waiting": "waiting", "unsure": "unsure"}[found.state]
         page[where].append(_expected_row(found, today))
+    _say_held(store, page, vendors)
     for where in ("expected", "waiting", "unsure", "statements"):
         page[where].sort(key=lambda row: (row["due"], row["vendor"].casefold()))
     if not any(monthly_bills.rhythm(monthly_bills._once(one for one in vendor.bills if one.day < month)) for vendor in vendors) and days[0] > _back(month, 3):
@@ -217,11 +225,25 @@ def _expected(store: Store, settings: Settings, page: dict[str, Any], month: dat
     if page["expected"]:
         since = min(date.fromisoformat(row["due"]) for row in page["expected"]) - timedelta(days=15)
         until = billing_period.month_last(month) + timedelta(days=monthly_bills.STILL_THIS)
-        own = {f"@{''.join(fraud._name_and_ending(domain))}" for domain in ours}
         page["unread"] = [
             {"email_id": row["id"], "label": row["unread"], "day": _short(row["day"])} for row in rows
-            if row["unread"] and since <= row["day"] <= until and (not row["goes_by"] or row["goes_by"] & own)
+            if row["unread"] and since <= row["day"] <= until and (not row["goes_by"] or row["goes_by"] & own_marks)
         ][:5]
+
+
+def _say_held(store: Store, page: dict[str, Any], vendors: list[Any]) -> None:
+    """A held email that names a vendor listed here: only that there is one is said, never a word of it."""
+    rows = [row for where in ("expected", "waiting", "unsure", "statements") for row in page[where]]
+    if not rows or not (held := store.held_ids()):
+        return
+    said = [(f"{email.received_at}", f"{email.sender_name}\n{email.subject}\n{(email.body_text or '')[:20_000]}".casefold()) for email in store.get_emails(held).values()]
+    for row in rows:
+        vendor = next((one for one in vendors if set(row["names"]) & one.names), None)
+        if vendor is None:
+            continue
+        words = monthly_bills.printed_as(vendor.bills)
+        since = row["earlier"][-1]["date"]
+        row["held_names"] = any(came[:10] >= since and any(name in text for name in words) for came, text in said)
 
 
 def _expected_row(found: monthly_bills.Expected, today: date) -> dict[str, Any]:
@@ -239,7 +261,7 @@ def _expected_row(found: monthly_bills.Expected, today: date) -> dict[str, Any]:
 def _row(kind: str, email_id: str, bill: str, vendor: str, **more: Any) -> dict[str, Any]:
     return {
         "kind": kind, "email_id": email_id, "bill": bill, "vendor": vendor, "number": "", "amount": None, "amount_label": "", "currency": "", "day": "", "came": "", "why": "", "usual": "", "due": "",
-        "earlier": [], "refs": [], "names": [], "told_by": [], "ticked": False, "ticked_at": "", "note": "", "changed": "", **more,
+        "earlier": [], "refs": [], "names": [], "told_by": [], "held_names": False, "ticked": False, "ticked_at": "", "note": "", "changed": "", **more,
     }
 
 
@@ -502,7 +524,7 @@ def _shown(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         name = " ".join(part for part in (row["vendor"], row["number"]) if part)
         out.append({
             "item": row["item"], "place": place(row["item"]), "vendor": row["vendor"], "email_id": row["email_id"] if one else "", "facts": " \u00b7 ".join(part for part in facts if part), "amount": row["amount_label"], "why": row["why"], "changed": row["changed"],
-            "earlier": row["earlier"], "earlier_said": {3: "Last three", 4: "Last four"}.get(len(row["earlier"]), "Last ones") + (" came" if row["kind"] == "statement" else ""),
+            "held_names": HELD_NAMES if row["held_names"] else "", "earlier": row["earlier"], "earlier_said": {3: "Last three", 4: "Last four"}.get(len(row["earlier"]), "Last ones") + (" came" if row["kind"] == "statement" else ""),
             "ticked": row["ticked"], "note": row["note"], "said": f"{name}, {row['why'][:1].lower() + row['why'][1:]}" if one and row["why"] else f"{name}, not here" if not one else name,
         })
     return out
@@ -521,6 +543,6 @@ def as_csv(page: dict[str, Any]) -> str:
         earlier = "; ".join(f"{one['date']} {one['label']}" if one["label"] != one["day"] else one["date"] for one in row["earlier"])
         writer.writerow([
             page["month"], section, cell(row["vendor"]), cell(row["number"]), "" if row["amount"] is None else f"{row['amount']:.2f}", (row["currency"] or "USD") if row["amount"] is not None else "",
-            row["day"], row["due"], cell(earlier), cell(". ".join(part for part in (row["why"], row["changed"]) if part)), "yes" if row["ticked"] else "no", row["ticked_at"], cell(row["note"]), row["email_id"],
+            row["day"], row["due"], cell(earlier), cell(". ".join(part for part in (row["why"], row["changed"], HELD_NAMES if row["held_names"] else "") if part)), "yes" if row["ticked"] else "no", row["ticked_at"], cell(row["note"]), row["email_id"],
         ])
     return buf.getvalue()

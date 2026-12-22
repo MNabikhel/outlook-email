@@ -35,6 +35,7 @@ export function monthEndView(data, { save, say, notes, open }) {
         d.facts ? h("small", null, d.facts) : null,
         d.why ? h("small", { class: "month-why" }, d.why) : null,
         d.earlier.length ? h("small", null, `${d.earlier_said}: `, inLine(d.earlier.map((one) => [mail(one.email_id, one.label, `Came ${one.day}`), one.label === one.day ? "" : ` (${one.day})`]))) : null,
+        d.held_names ? h("small", { class: "month-why" }, `${d.held_names}. `, h("a", { href: "/app/fraud", dataset: { nav: "" } }, "Open Fraud check")) : null,
         changed,
         note
       ),

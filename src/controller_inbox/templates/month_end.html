@@ -14,6 +14,7 @@
         {% if row.facts %}<small>{{ row.facts }}</small>{% endif %}
         {% if row.why %}<small class="month-why">{{ row.why }}</small>{% endif %}
         {% if row.earlier %}<small>{{ row.earlier_said }}: {% for one in row.earlier %}<a href="/inbox/{{ one.email_id }}" title="Came {{ one.day }}">{{ one.label }}</a>{% if one.label != one.day %} ({{ one.day }}){% endif %}{{ ', ' if not loop.last }}{% endfor %}</small>{% endif %}
+        {% if row.held_names %}<small class="month-why">{{ row.held_names }}. <a href="/fraud">Open Fraud check</a></small>{% endif %}
         {% if row.changed %}<small class="month-changed">{{ row.changed }}</small>{% endif %}
         {% if row.note %}<p class="month-note">{{ row.note }}</p>{% endif %}
         <details class="month-noting">
