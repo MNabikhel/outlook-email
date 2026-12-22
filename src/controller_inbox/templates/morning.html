@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% from "_later.html" import later_menu %}
 {% from "_level.html" import level, focus_edge, edge_class, check_first %}
+{% from "_copy.html" import copy_note %}
 {% macro focus_item(row) %}
 <li class="focus-item {{ row.kind }}{{ focus_edge(row) }}" data-email="{{ row.email_id }}">
   <span class="rank">{{ row.rank }}</span>
@@ -12,6 +13,7 @@
       <a href="/inbox/{{ row.email_id }}">{{ row.title }}</a>
     </div>
     <p>{{ row.summary or row.subject }}</p>
+    {{ copy_note(copied.get(row.action_id)) }}
     <small>
       {{ row.sender }}{% if row.title != row.subject %} · {{ row.subject }}{% endif %}
       {% if row.action_id and row.tasks_total > 1 %} · Task {{ row.tasks_done + 1 }} of {{ row.tasks_total }}{% endif %}

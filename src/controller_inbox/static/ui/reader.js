@@ -303,7 +303,8 @@ function tasks(d, ctx) {
             null,
             h("b", null, task.title),
             h("small", { class: task.overdue ? "late" : "" }, `${task.priority_label}${task.due_label ? ` · ${task.due_label}` : ""}`),
-            task.detail && task.detail !== task.title ? h("p", null, task.detail) : null
+            task.detail && task.detail !== task.title ? h("p", null, task.detail) : null,
+            task.copy ? h("p", { class: "bill-said copy" }, h("a", { href: ctx.mailUrl(task.copy.id), dataset: { nav: "" } }, task.copy.words)) : null
           )
         );
       })

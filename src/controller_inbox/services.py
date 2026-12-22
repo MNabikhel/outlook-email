@@ -474,6 +474,15 @@ def restore_bills(store: Store, settings: Settings, marked: list, today: date) -
             continue
 
 
+def focus_copies(store: Store, settings: Settings, today: date, rows: list[dict]) -> dict[str, dict[str, str]]:
+    """``bills.copies`` of the tasks on Today's rows."""
+    from controller_inbox import bills
+
+    shown = {row["email_id"] for row in rows if row.get("action_id")}
+    emails = store.get_emails(list(shown & bills.copy_emails(store, settings, today))) if shown else {}
+    return bills.copies(store, settings, today, [action for email in emails.values() for action in email.actions])
+
+
 def set_task_status(store: Store, settings: Settings, action_id: str, status: str, today: date) -> dict:
     """Tick a task off ("done") or put it back ("open"). The email is marked done with its last task, unless it is held
     as possible payment fraud (and you haven't said it is) or brings a bill that is still to pay; putting the task back puts the email back. What

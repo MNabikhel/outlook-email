@@ -914,6 +914,8 @@ table.bills td.num { font-weight: 600; }
 table.bills td small { display: block; overflow-wrap: anywhere; }
 table.bills .bill-note { color: var(--warn); font-weight: 600; }
 table.bills .bill-note.bad { color: var(--danger); }
+.copy-note { display: block; color: var(--warn); font-weight: 600; overflow-wrap: anywhere; }
+.copy-note a { color: inherit; }
 /* What colleagues wrote about paying a bill. */
 .bill-said { color: var(--muted); overflow-wrap: anywhere; }
 .bill-said.hold { color: var(--warn); font-weight: 600; }

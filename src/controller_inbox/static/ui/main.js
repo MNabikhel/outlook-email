@@ -2555,6 +2555,9 @@ document.addEventListener("click", (event) => {
     S.focus = { emailId: said.dataset.said, at: "said" };
     return navigate(mailUrl(said.dataset.said));
   }
+  // On a task's row, "Another copy of ..." opens the other email.
+  const other = anchor.dataset.key ? event.target.closest("[data-other]") : null;
+  if (other) return navigate(mailUrl(other.dataset.other));
   const mail = url.pathname.match(/^\/app\/mail\/([^/]+)$/);
   if (mail && reader.contains(anchor)) {
     const id = decodeURIComponent(mail[1]);

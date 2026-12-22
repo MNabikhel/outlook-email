@@ -37,7 +37,7 @@ from controller_inbox.classify import own_words
 from controller_inbox.config import Settings
 from controller_inbox.extract import on_show
 from controller_inbox.later import day_label
-from controller_inbox.models import DocumentType, EmailRecord
+from controller_inbox.models import ActionItem, ActionStatus, DocumentType, EmailRecord
 from controller_inbox.money import fmt_money, symbol_for
 from controller_inbox.store import Store, invoice_key
 
@@ -60,6 +60,10 @@ WARNED = "A held email names this invoice: don't use bank details from it"
 # A vendor's "when is this paid?" about an invoice that isn't here: what they say is owed is not lost.
 ONLY_ASKED = "They ask when it is paid, and this email doesn't bring the invoice"
 DIFFERENT_AMOUNT = "Same invoice number as another bill, with a different amount"
+ONE_COUNTED = "Another copy, counted once"
+COPY_OF_DONE = "Another copy of one you marked done: not added up"
+# Of one that came after you marked the other done: it is added up, as it may ask for the money again.
+CAME_AFTER_DONE = "You marked an email with this invoice number done: check it isn't paid already"
 MARKS = ("done", "not_bill")
 MOST_FOR_NAME = 20_000  # characters of an invoice read for whose it is
 _FROM_A_VENDOR = {DocumentType.AP_INVOICE, DocumentType.CREDIT_MEMO, DocumentType.VENDOR_STATEMENT, DocumentType.PURCHASE_ORDER}
@@ -91,6 +95,7 @@ _NOTHING_DUE = re.compile(r"\b(?:amount|balance|total)\s+(?:now\s+)?due\s*[:|\-]
 _BOARDS = memo.LRU(12)
 _SHARED = memo.LRU(2)
 _NEAR = memo.LRU(2)
+_COPIES = memo.LRU(4)
 _WORKING = threading.RLock()
 
 
@@ -171,6 +176,7 @@ def _board(store: Store, settings: Settings, today: date, also: EmailRecord | No
     # What was marked done and is the same bill, or an older one of it: a hold on it is on this one too.
     gone = _marked_done(store, settings, [email_id for email_id in _same_app_done(store, bills, every) | done if email_id not in ids and (also is None or email_id != also.id)], today, near=near)
     _mark_done_copies(store, bills, [*dealt, *gone])
+    _say_copies(bills)
     _mark_kin(store, [*bills, *dealt, *extra, *gone], every)
     _mark_asked_of_held(bills, [*warnings, *put_aside, *locked])
     said = pay_word.attach(store, settings, bills, today, dealt=[*dealt, *aside, *extra], gone=gone, near=near, talks=shared.setdefault("talks", {}))
@@ -406,6 +412,9 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
         "_said": hashlib.sha1(" ".join(invoice.text.split()).encode("utf-8", "replace")).hexdigest(),
         "_reminds": not locked and plain_bills.reminds(email.subject or "", own_words(email.body_text or "")),
         "_copy_of": None,
+        "_done_copy": None,  # the one marked done that this is another copy of, and the words for it
+        # Said on its task: {"words", "id" of the other email}, or None (``copies``).
+        "copy": None,
         "_corrects": not locked and not app and _corrects(email, invoice, not via),
         "_asks": False,  # it only asks when the invoice is paid
         # The bills that are this one in another copy or for another amount have the same (``_mark_kin``).
@@ -575,7 +584,7 @@ def _mark_copies(store: Store, bills: list[dict[str, Any]], dealt: list[dict[str
             others = [other for other in kept if other["id"] not in apart.get(bill["id"], ())]  # not those you said are another bill
             theirs = [other for other in others if alike(bill, other["_from"], other["_sha256"]) or other["vendor"].casefold() == bill["vendor"].casefold()]
             if first := next((other for other in theirs if (other["amount"], other["currency"]) == what), None):
-                bill["counted"], bill["note"], bill["_copy_of"] = False, "Another copy, counted once", (first["id"], first["key"])
+                bill["counted"], bill["note"], bill["_copy_of"] = False, ONE_COUNTED, (first["id"], first["key"])
                 continue
             if theirs and None in (bill["amount"], *(other["amount"] for other in theirs)):
                 bill["note"] = "Same invoice number as another bill: check it isn't the same one"
@@ -596,7 +605,7 @@ def _mark_copies(store: Store, bills: list[dict[str, Any]], dealt: list[dict[str
                 bill["note"] = ""
         for bill in same:
             if bill["counted"] and any(alike(bill, place, sha256) for place, sha256 in done.get(key, [])):
-                bill["note"] = "You marked an email with this invoice number done: check it isn't paid already"
+                bill["note"] = CAME_AFTER_DONE
     # "GC-1180R" beside "GC-1180": the retainage on it, or GC-1180 again, corrected. The invoice says which, or nobody does.
     for key, same in by_number.items():
         plain = _WITH_ENDING.fullmatch(key)
@@ -606,6 +615,52 @@ def _mark_copies(store: Store, bills: list[dict[str, Any]], dealt: list[dict[str
                     bill["note"], bill["_beside"] = f"{other['invoice']} is on this list too: check this isn't a corrected copy of it", other
     closed = {one[3] for one in store.done_invoices(copies=True) if one[0] in by_number} if by_number else set()
     return {email_id for _number, _address, _sha256, email_id in known if email_id not in talk} | closed
+
+
+def _say_copies(bills: list[dict[str, Any]]) -> None:
+    """What each copy's task says, and which email it is a copy of, from what was found above. A copy of a copy of one
+    marked done is a copy of that one too. Nothing of one from another sending place, whatever it is counted as."""
+    known = {(bill["id"], bill["key"]): bill for bill in bills}
+    for bill in bills:
+        first = known.get(bill["_copy_of"])
+        if first and not _same_source(bill, first):
+            continue
+        if done := bill["_done_copy"] or (first and first["_done_copy"]):
+            other, words = done
+        elif first:
+            who = first["sender"] if first["vendor"].startswith("Vendor not read") else first["vendor"]
+            other, words = first["id"], f"Another copy of the bill from {who}: counted once"
+        else:
+            continue
+        if other != bill["id"]:
+            bill["copy"] = {"words": words, "id": other}
+
+
+def copies(store: Store, settings: Settings, today: date, actions: Collection[ActionItem]) -> dict[str, dict[str, str]]:
+    """By task id, what an open task to enter a bill says when its bill is another copy: {"words", "id"} of the other
+    email (``_say_copies``). Nothing is closed: the copy could be a corrected bill, or a trick."""
+    asked = [action for action in actions if action.source == "invoice" and action.status == ActionStatus.OPEN]
+    if not asked:
+        return {}
+    found = _copy_bills(store, settings, today)
+    return {action.id: found[action.email_id, action.bill] for action in asked if (action.email_id, action.bill) in found}
+
+
+def _copy_bills(store: Store, settings: Settings, today: date) -> dict[tuple[str, str], dict[str, str]]:
+    """The copies on the page, by email and bill: kept on their own, so Today and Tasks don't unpack the whole page."""
+    word = store.bills_word()[0]
+    key = (word, str(store.path), today, company.ours(store, settings), settings.model_dump_json())
+    found = _COPIES.get(key) if word else None
+    if found is None:
+        found = {(bill["id"], bill["key"]): bill["copy"] for group in _kept(store, settings, today)["groups"] for bill in group["bills"] if bill["copy"]}
+        if word:
+            _COPIES.put(key, found)
+    return found
+
+
+def copy_emails(store: Store, settings: Settings, today: date) -> set[str]:
+    """The emails that bring a bill that is another copy: the only ones whose tasks ``copies`` says anything of."""
+    return {email_id for email_id, _key in _copy_bills(store, settings, today)}
 
 
 def _takes_the_place(newer: dict[str, Any], bill: dict[str, Any], apart: Collection[str]) -> bool:
@@ -699,14 +754,14 @@ def _mark_alike(store: Store, settings: Settings, bills: list[dict[str, Any]], d
             apart = store.different_bills(bill["id"]) if len(rows) > 1 or done.get(key) else set()
             others = [one for one in kept if one["id"] not in apart | {bill["id"]} and not (bill["invoice"] and one["invoice"])]
             if first := next((one for one in others if _asks_again(bill, one)), None):
-                bill["counted"], bill["note"], bill["_copy_of"] = False, "Another copy, counted once", (first["id"], first["key"])
+                bill["counted"], bill["note"], bill["_copy_of"] = False, ONE_COUNTED, (first["id"], first["key"])
                 continue
             paid = [
                 one for one in done.get(key, ())
                 if one["id"] not in apart and not (bill["invoice"] and one["invoice"]) and _asks_again(*sorted((bill, one), key=lambda row: row["received_at"] or "", reverse=True))
             ]
-            if any(at and pay_word._stamp(bill["received_at"]) <= pay_word._stamp(at) for one in paid for at in [times.get(one["id"]) if one["_gone"] else one["marked_at"]]):
-                bill["counted"], bill["note"] = False, "Another copy of one you marked done: not added up"
+            if before := next((one for one in paid for at in [times.get(one["id"]) if one["_gone"] else one["marked_at"]] if at and pay_word._stamp(bill["received_at"]) <= pay_word._stamp(at)), None):
+                bill["counted"], bill["note"], bill["_done_copy"] = False, COPY_OF_DONE, (before["id"], COPY_OF_DONE)
                 continue
             if not bill["note"]:
                 if paid:
@@ -734,9 +789,12 @@ def _mark_done_copies(store: Store, bills: list[dict[str, Any]], done: list[dict
             continue
         apart = store.different_bills(bill["id"])
         for other, at in others:
-            if _same_source(bill, other) and (bill["amount"], bill["currency"]) == (other["amount"], other["currency"]) and other["id"] not in apart and pay_word._stamp(bill["received_at"]) <= pay_word._stamp(at):
-                bill["counted"], bill["note"] = False, "Another copy of one you marked done: not added up"
+            same = _same_source(bill, other) and (bill["amount"], bill["currency"]) == (other["amount"], other["currency"]) and other["id"] not in apart
+            if same and pay_word._stamp(bill["received_at"]) <= pay_word._stamp(at):
+                bill["counted"], bill["note"], bill["_done_copy"] = False, COPY_OF_DONE, (other["id"], COPY_OF_DONE)
                 break
+            if same and bill["amount"] is not None:
+                bill["_done_copy"] = other["id"], CAME_AFTER_DONE
             if _takes_the_place(other, bill, apart):
                 _mark_replaced(bill, other, ", which you marked done")
                 break
@@ -798,7 +856,7 @@ def _mark_pay_apps(bills: list[dict[str, Any]], every: list[payapp.PayApp], *, d
         same = [(first, other) for first, other in kept if one.n and other.n == one.n]
         copy = next((first for first, other in same if other.lines.get("due") == one.lines.get("due") and (payapp.same_contract(one, other) or other.key == one.key)), None)
         if copy is not None:
-            bill["counted"], bill["note"], bill["_copy_of"] = False, "Another copy, counted once", (copy["id"], copy["key"])
+            bill["counted"], bill["note"], bill["_copy_of"] = False, ONE_COUNTED, (copy["id"], copy["key"])
             continue
         if any(other.n == one.n and other.email_id in done and other.email_id != one.email_id and one.n and payapp.same_contract(one, other) for other in every):
             bill["note"] = ". ".join(part for part in (bill["note"], f"You marked {payapp.label(one.app)} done already: check it isn't paid") if part)

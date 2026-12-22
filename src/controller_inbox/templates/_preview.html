@@ -1,3 +1,4 @@
+{% from "_copy.html" import copy_note %}
 <article class="preview" data-email-id="{{ email.id }}">
   <p class="preview-meta">
     <span class="pill {{ email.importance.value }}">{{ email.importance.value | label_imp }}</span>
@@ -26,6 +27,7 @@
         <div>
           <strong>{{ action.title }}</strong>
           <small>{{ action.priority.value | label_imp }}{% if action.due_date %} · {{ action | task_day('due ') }}{% endif %} · {{ action.status.value }}</small>
+          {{ copy_note(copied.get(action.id)) }}
         </div>
         {% if action.status.value != 'done' %}
         <form method="post" action="/actions/{{ action.id }}/complete?next={{ back | urlencode }}">

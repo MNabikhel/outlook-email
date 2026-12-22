@@ -299,6 +299,9 @@ function mailRow(d) {
 
 const several = (d) => Boolean(d.action_id) && d.tasks_total > 1;
 
+/** A task whose bill is another copy (bills.copies), in one line; ``data-other`` is the other email (main.js). */
+const copyLine = (copy) => h("div", { class: "bill-said copy", dataset: { other: copy.id }, title: "Open the other one" }, h("span", null, copy.words));
+
 function focusRow(d) {
   return [
     h(
@@ -310,6 +313,7 @@ function focusRow(d) {
     ),
     h("div", { class: "item-subj" }, d.title),
     h("div", { class: "item-snip" }, d.sender, d.title !== d.subject ? ` · ${d.subject}` : ""),
+    d.copy ? copyLine(d.copy) : null,
     several(d) || d.files || d.locked || d.caution
       ? h(
           "div",
@@ -332,6 +336,7 @@ function taskRow(d) {
     ),
     h("div", { class: "item-subj" }, d.title),
     h("div", { class: "item-snip" }, `${d.sender} · ${d.subject}`),
+    d.copy ? copyLine(d.copy) : null,
     d.caution ? h("div", { class: "item-meta" }, cautionChip(d)) : null,
   ];
 }

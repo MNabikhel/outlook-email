@@ -1849,8 +1849,10 @@ dialog.update-ask progress { width: 100%; }
 .bill-said svg { flex: none; margin-top: 2px; }
 .bill-said.hold { color: var(--warn); }
 .bill-said.ok { color: var(--ok); }
+.bill-said.copy { color: var(--warn); }
+.bill-said.copy a { color: inherit; }
 .item .bill-said span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
-.item .bill-said[data-said]:hover span { text-decoration: underline; }
+.item .bill-said[data-said]:hover span, .item .bill-said[data-other]:hover span { text-decoration: underline; }
 .pay-said { list-style: none; margin: 0 0 10px; padding: 0; }
 .pay-said .bill-said { font-size: calc(13.5px * var(--size)); margin-top: 5px; }
 .pay-said.earlier .bill-said { color: var(--muted); }
