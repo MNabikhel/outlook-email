@@ -1788,7 +1788,8 @@ def _owed(text: str, figures: list[tuple[int, float]], as_of: date) -> tuple[flo
 
 # A German, French, Spanish or Italian supplier's invoice, by its own word for one. Its labels and months are put in
 # English before the text is read, so its number, total and due date are found as an English one's are.
-_FOREIGN_INVOICE = when_used(r"\b(?:rechnung|facture|factura|fattura)", re.IGNORECASE)
+# "Total TTC" (with all taxes) says it is French on its own.
+_FOREIGN_INVOICE = when_used(r"\b(?:rechnung|facture|factura|fattura|total\s+ttc\b)", re.IGNORECASE)
 _NUMBER_SIGN = r"(?:\s*[-:]?\s*(?:nr\.?|nummer|n\.?[°ºo]\.?|num[ée]ro|n[úu]m(?:ero)?\.?|numero))?"
 _NOT_IN_FULL = when_used(r"\d\s?%|skonto|escompte|descuento|sconto|rabais|remise|(?<!ohne )abzug|acompte|anzahlung|anticipo|acconto", re.IGNORECASE)
 _NO_DISCOUNT = when_used(r"(?:pas\s+d['\u2019]|aucun\s+|sans\s+|kein\s+|sin\s+|senza\s+|nessuno\s+)(?:escompte|skonto|descuento|sconto|rabais|remise)", re.IGNORECASE)
@@ -1989,6 +1990,18 @@ def without_long_blanks(text: str) -> str:
     return _LONG_BLANK.sub(r"\1\2", text)
 
 
+# "Qty 3 500,00 €" is three at 500,00, not three thousand five hundred: neither is read.
+_QUANTITY_BEFORE = when_used(r"(?i)(?<![^\W\d_])(?:qty|qt[ée]|quantity|quantit[ée]|menge)\.?[ \t]*[:=]?[ \t]*(?:" + _MARK + r"[ \t]*)?$")
+
+
+def _counted_first(match: re.Match[str], group: int) -> bool:
+    """Whether a figure with a space in it starts with a quantity, by the word before it."""
+    if not re.search(r"\d\s\d", match.group(group)):
+        return False
+    start = match.start(group)
+    return _QUANTITY_BEFORE.search(match.string[max(0, start - 20) : start]) is not None
+
+
 def extract_fields(text: str, *, as_of: date, extra_vendor: str | None = None) -> ExtractedFields:
     text = without_long_blanks(text)
     hidden = as_typed = ""
@@ -2019,6 +2032,8 @@ def extract_fields(text: str, *, as_of: date, extra_vendor: str | None = None) -
     figures = [(m, 1) for pattern in (AMOUNT_RE, AMOUNT_WORDS_RE, AMOUNT_AFTER_RE) for m in pattern.finditer(text)] + [(m, 2) for m in in_cells]
     placed: list[tuple[int, float]] = []
     for match, group in figures:
+        if _counted_first(match, group):
+            continue
         amount = parse_amount(_marked(match, group))
         if amount is not None and 0.01 <= amount <= MAX_AMOUNT:
             marked.append((amount, _currency(match, group)))
