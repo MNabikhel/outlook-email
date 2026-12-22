@@ -47,7 +47,7 @@ def discounts_soon(store: Store, settings: Settings, as_of: date) -> dict[str, A
         return {"rows": [], "more": 0}
     found = bills.board(store, settings, as_of)
     soon = sorted(
-        (bill for group in found["groups"] for bill in group["bills"] if bill["discount"] and bill["discount"]["soon"]),
+        (bill for group in found["groups"] for bill in group["bills"] if bill["discount"] and bill["discount"]["soon"] and not bill["later"]),
         key=lambda bill: (bill["discount"]["day"], -(bill["discount"]["saving"] or 0)),
     )
     return {

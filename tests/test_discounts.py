@@ -7,7 +7,7 @@ from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
-from controller_inbox import bills, discounts, services
+from controller_inbox import bills, discounts, fraud, services
 from controller_inbox.models import RawMessage
 from controller_inbox.pipeline import process_message
 
@@ -225,3 +225,161 @@ def test_the_pages_say_it(store, settings):
             assert "Up to $40.00 off (2%)" in client.get(url).text, url
         assert client.get("/api/bills", headers=PAGE).json()["discounts"]["count"] == 1
         assert client.get("/api/focus", headers=PAGE).json()["today"]["discounts"]["rows"]
+
+
+# Found by trying to fool it -----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "text, saving",
+    [
+        ("Pay by December 28 and take €1.234,50 off.", 1234.5),
+        ("Pay by December 28 and take €84,50 off.", 84.5),
+        ("Pay by December 26 and take EUR 40.00 off.", 40.0),
+        ("Pay by December 26 and take 40,00 € off.", 40.0),
+    ],
+)
+def test_a_figure_is_read_as_it_is_written(text, saving):
+    assert read(text, total=20000.0).saving == saving
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "2/10, 1/20, n/30",
+        "3/10 2/15 net 30",
+        "2/10, 1/30, n/45",
+        "Subtotal $2,000.00\nLess 2% prompt payment discount -$40.00\nTotal due $1,960.00\nTerms: 2% 10 net 30",
+        "Early payment discount ($40.00)\nTerms: 2% 10 net 30",
+        "We no longer offer 2% 10 net 30.",
+        "2% 10 net 30 does not apply to this invoice.",
+        "Terms: 2% 10 net 30 (not applicable to this invoice)",
+        "Previously our terms were 2% 10 net 30; effective January they are net 30.",
+        "You may not take a 2% discount if paid within 10 days",
+        "Pay online by December 31 and save $5.00 in processing fees.",
+        "Pay by December 26 and save 10% on our service plan.",
+        "Sign the quote and pay by December 26 to get 10% off.",
+        "Pay your deposit by December 26 and take 5% off the remaining balance.",
+        "Please deduct $100.00 credit when paying by December 30.",
+        "Page 1/10 net 30",
+        "Qty 2/10 Net 30",
+        "Ship date 2/10 Net 30",
+        "PO 4411 rev 2/10 net 45",
+        "Markup 5% 12 net 30",
+    ],
+)
+def test_more_that_is_no_offer(text):
+    assert read(text) is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Terms: 2% 10 net 30 ROG",
+        "2% 10 net 30 from receipt of goods",
+        "2% 10 net 30, days counted from delivery",
+        "2% 10 net 30 from date of shipment",
+        "2% 10 net 30 from end of month",
+    ],
+)
+def test_days_counted_from_something_else_give_no_day(text):
+    offer = read(text)
+    assert offer is None or offer.day is None
+
+
+def test_on_or_before_is_that_day():
+    assert read("Pay on or before December 26 and take 2% off.").day == date(2026, 12, 26)
+
+
+@pytest.mark.parametrize(
+    "text, day",
+    [
+        ("A 2% discount may be deducted if paid within 10 days.", date(2026, 12, 24)),
+        ("A 2% discount will be applied if paid within 10 days.", date(2026, 12, 24)),
+        ("A 2% discount can be taken if paid within 10 days.", date(2026, 12, 24)),
+        ("Save $40 if you pay within 10 days.", date(2026, 12, 24)),
+        ("Early payment discount: $40.00 if paid by 12/26", date(2026, 12, 26)),
+        ("2% early payment discount, expires 12/26/2026", date(2026, 12, 26)),
+        ("2% discount if payment is received by Saturday, December 26.", date(2026, 12, 26)),
+        ("Pay by 26th December 2026 to receive a 2% discount.", date(2026, 12, 26)),
+        ("2% discount if paid within ten (10) days", date(2026, 12, 24)),
+        ("2%10NET30", date(2026, 12, 24)),
+        ("2%-10 Net 30", date(2026, 12, 24)),
+        ("2% - 10 days, Net 30", date(2026, 12, 24)),
+        ("2,5% discount if paid within 10 days", date(2026, 12, 24)),
+        ("Amount if paid by 12/24/2026: $1,960.00", date(2026, 12, 24)),
+        ("Disc. Date: 12/30/2026\nDisc. Amt: $40.00", date(2026, 12, 30)),
+    ],
+)
+def test_common_ways_of_saying_it(text, day):
+    offer = read(text)
+    assert offer is not None and offer.day == day
+
+
+def test_terms_in_an_earlier_email_quoted_below_are_not_this_bills(store, settings):
+    body = "Total due: $2,000.00\nDue date: January 17, 2027\n\nFrom: AP <ap@harbor.example>\nSent: December 1, 2026\nSubject: Invoice HP-1\n\nTerms: 2% 10, net 30"
+    _bill(store, settings, "HP-200", body)
+    assert not _offers(store, settings)[1]["HP-200"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Our 2% 10 net 30 terms have been discontinued.",
+        "2% 10 net 30 terms do not apply to this invoice.",
+        "Previous terms were 2% 10 net 30; current terms are net 15.",
+        "Our former terms were 2% 10 net 30.",
+    ],
+)
+def test_withdrawn_terms_are_no_offer(text):
+    assert read(text) is None
+
+
+def _mail(store, settings, key, body, *, sender="ap@harbor.example", name="Harbor Packaging", subject="Note", days=1):
+    raw = RawMessage(
+        id=key, subject=subject, sender_name=name, sender_email=sender, received_at=NOW - timedelta(days=days),
+        body_text=body, body_preview="", has_attachments=False, attachments=[], internet_message_id=f"<{key}@x>",
+    )
+    return process_message(raw, store, settings, now=NOW)
+
+
+def _none_left(store, settings):
+    found = bills.board(store, settings, TODAY)
+    assert found["discounts"]["count"] == 0, found["discounts"]
+    assert all(not bill["discount"] for group in found["groups"] for bill in group["bills"])
+
+
+def test_no_hurry_while_the_vendor_has_held_mail(store, settings):
+    _bill(store, settings, "HP-100")
+    held = _mail(store, settings, "h1", "Our bank details have changed. Please wire all outstanding payments to the new account today. Keep this confidential.", subject="Updated wiring instructions")
+    assert fraud.attachments_locked(held), "the fixture must be held"
+    _none_left(store, settings)
+
+
+@pytest.mark.parametrize(
+    "key, sender, name, body",
+    [
+        ("p1", "sam@ourco.example", "Sam Reyes", "HP-100 has been paid."),
+        ("p2", "sam@ourco.example", "Sam Reyes", "We paid HP-100 yesterday, check 4471."),
+        ("p3", "ap@harbor.example", "Harbor Packaging", "We received your payment of $2,000.00 for HP-100. Paid in full."),
+        ("p4", "ap@harbor.example", "Harbor Packaging", "Invoice HP-100 has been voided. Please disregard it."),
+    ],
+)
+def test_no_offer_on_a_bill_someone_says_is_paid_or_void(store, settings, key, sender, name, body):
+    _bill(store, settings, "HP-100")
+    _mail(store, settings, key, body, sender=sender, name=name, subject="RE: Invoice HP-100")
+    _none_left(store, settings)
+
+
+def test_no_offer_in_the_open_email_once_done(store, settings):
+    email = _bill(store, settings, "HP-100")
+    services.mark_done(store, email.id, True)
+    assert all(not bill["discount"] for bill in bills.paying(store, settings, email, TODAY))
+
+
+def test_a_bill_put_away_is_not_on_today(store, settings):
+    from controller_inbox import today as today_page
+
+    email = _bill(store, settings, "HP-100")
+    store.set_later(email.id, "2027-01-05")
+    assert today_page.discounts_soon(store, settings, TODAY)["rows"] == []

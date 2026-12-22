@@ -2363,6 +2363,13 @@ class Store:
                     return True
         return False
 
+    def emails_speaking_of(self, words: Collection[str]) -> list[tuple[str, str]]:
+        """(id, subject and body) of the emails whose body has one of these words."""
+        like = " OR ".join("body_text LIKE ?" for _ in words)
+        with self.connect() as conn:
+            rows = conn.execute(f"SELECT id, subject, body_text FROM emails WHERE {like}", [f"%{word}%" for word in words]).fetchall()
+        return [(row[0], f"{row[1] or ''}\n{row[2] or ''}") for row in rows]
+
     def unpaid_invoice_ids(self) -> list[str]:
         """Emails to enter in AP (``_BRINGS_INVOICE``), not marked done, newest first (bills.py)."""
         with self.connect() as conn:
