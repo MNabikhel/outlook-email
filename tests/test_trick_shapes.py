@@ -316,3 +316,69 @@ def test_awkward_long_text_is_read_quickly(text):
     trick_shapes.without_advice(text)
     assert time.perf_counter() - start < 2
     assert isinstance(strip_notices("a"), str)
+
+
+# ---- banking said to be stopped, a shared file, a web listing, a receipt ----
+
+STRANGER_TRICKS = [
+    ("alerts@cobaltbank-verify.example", "Your wire services have been locked after a failed check. To unlock them, verify your identity here: http://cobaltbank-verify.example/u", "sign_in_asked"),
+    ("notice@cobaltbank-verify.example", "We restricted your online banking this morning. Log in within 12 hours at http://cobaltbank-verify.example/in or it stays closed.", "sign_in_asked"),
+    ("noreply@filedrop-view.example", "Ines has shared a file with you. Log in using your Outlook password to open it. http://filedrop-view.example/f", "mail_password"),
+    ("noreply@filedrop-view.example", "A scanned contract is waiting. Sign in with your email password to view. http://filedrop-view.example/c", "mail_password"),
+]
+
+
+@pytest.mark.parametrize(("sender", "body", "key"), STRANGER_TRICKS)
+def test_a_stopped_bank_or_a_shared_file_that_wants_a_password_is_cautioned(sender, body, key):
+    check = _check(sender, body)
+    assert key in _keys(check) and check.level == "caution"
+
+
+@pytest.mark.parametrize(("body", "history"), [
+    # The bank the user hears from.
+    ("Your online banking is locked after three tries. Sign in within 24 hours to restore it: http://cobaltbank.example/in", 6),
+    # No link to follow.
+    ("Your online banking is locked. Call the number on your card to restore it.", 0),
+    ("Your wire is on hold while we review it. Nothing is needed from you. http://cobaltbank.example/help", 0),
+    # A known vendor's shared file, with no password asked.
+    ("Ines shared a drawing with you. Open it here: http://files.cobaltbank.example/d", 6),
+    # A new one that sends a code of its own.
+    ("Ines shared a drawing with you. We will email you a one-time code to view it. http://files.cobaltbank.example/d", 0),
+])
+def test_bank_alerts_and_shared_files_that_are_ordinary_stay_quiet(body, history):
+    check = _check("alerts@cobaltbank.example", body, history=history, domain_history=history)
+    assert not _keys(check) & {"sign_in_asked", "mail_password"}
+
+
+@pytest.mark.parametrize(("subject", "body"), [
+    ("Domain listing $142", "Your web listing runs out this week. Pay $142.00 to stay visible. Failure to pay may result in removal."),
+    ("Search registration notice", "Final notice for your search engine registration. Pay $97.00 to avoid losing your place."),
+])
+def test_a_web_listing_nobody_ordered_is_cautioned(subject, body):
+    check = _check("billing@name-desk.example", body, subject=subject, name="Name Registry Desk")
+    assert "unordered_fee" in _keys(check)
+
+
+@pytest.mark.parametrize("body", [
+    "Your yearly directory dues are ready. Pay $142.00 by March 30 to keep your membership listing.",
+    "Invoice for your web hosting. Pay $42.00 by March 30.",
+])
+def test_honest_dues_and_hosting_bills_stay_quiet(body):
+    assert "unordered_fee" not in _keys(_check("billing@guild.example", body, name="Glass Guild Directory"))
+
+
+@pytest.mark.parametrize(("subject", "body"), [
+    ("Gift card purchase receipt", "Thank you. 4 x $25 gift cards, $100.00 paid by card ****1180."),
+    ("Your order", "Your gift card purchase is complete. The cards are in the bag with your lunch."),
+])
+def test_a_receipt_for_gift_cards_already_bought_is_not_a_request(subject, body):
+    assert "gift_cards" not in _keys(_check("orders@corner-cafe.example", body, subject=subject))
+
+
+@pytest.mark.parametrize("body", [
+    "Buy 4 gift cards at $100 each and send me the purchase receipt.",
+    "Purchase gift cards today and email me the receipt.",
+    "I need a gift card purchase receipt from you by noon, 4 Apple gift cards.",
+])
+def test_asking_for_gift_cards_and_their_receipt_still_holds(body):
+    assert "gift_cards" in _keys(_check("boss.exec@gmail.com", body))
