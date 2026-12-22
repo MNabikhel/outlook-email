@@ -80,6 +80,9 @@ def _index(store: Store, ours: Collection[str]) -> Index:
     theirs = {head.id for head in heads if company.colleague(head, ours)}
     bodies = store.bodies_of([head.id for head in heads if head.id in theirs and (head.brings or head.statement)])
     said: dict[str, Counter[str]] = defaultdict(Counter)
+    # A colleague's copy of held mail names who sent it: a place known only by held mail gets nothing from that.
+    held_only = {vendors.of_address(email.sender_email, email.sender_name, email.reply_to, found.sent) for email in store.list_emails(held=True, limit=-1, brief=True)}
+    held_only -= {vendors.of_mail(head, ours, found.sent) for head in heads if head.id not in theirs}
     for head in heads:
         if head.id in theirs:
             if head.id not in bodies:
@@ -87,7 +90,8 @@ def _index(store: Store, ours: Collection[str]) -> Index:
             head.body_text = bodies[head.id]
             head.quoted = vendors.passed_on(head, ours)[0]
             found.passed.add(head.id)
-        if not (key := vendors.of_mail(head, ours, found.sent)):
+        key = vendors.of_mail(head, ours, found.sent)
+        if not key or head.id in theirs and (key in held_only or _PASSES_HELD & set(head.flags)):
             continue
         found.heads[head.id], found.key_of[head.id] = head, key
         found.of_key[key].append(head)
@@ -110,11 +114,15 @@ def _comparable(name: str) -> str:
     return fraud._skeleton(vendors.plain(read)) if invoices._name(read) else ""
 
 
+# Money words that pay_accounts' don't have: "for payments".
+_MORE_MONEY = re.compile(r"\b(?:payments|accounts|wires|deposits)\b", re.IGNORECASE)
+
+
 def hide_digits(text: str) -> str:
     """A text without the digits of an account: the last four that the mail is kept with ("account ****9012", "ending
     4417"), and a long number where money is spoken of."""
     text = re.sub(r"(?i)(?:[*x•]{2,12}[ -]?|\bending(?:\s+(?:in|with))?[\s:#*]*)\d{4}(?!\d)", "••••", text or "")
-    if pay_accounts._SENDING.search(text):
+    if pay_accounts._SENDING.search(text) or _MORE_MONEY.search(text):
         text = pay_accounts._LONG.sub(lambda found: found.group(0) if pay_accounts._NOT_AN_ACCOUNT.search(text[: found.start()]) else "••••", text)
     return text
 
@@ -140,7 +148,7 @@ def find(store: Store, settings: Settings, words: str, limit: int = 3) -> list[d
     known, out = index(store, settings), []
     for key, heads in sorted(known.of_key.items(), key=lambda one: -len(one[1])):
         if all(term in f"{known.title.get(key, '')} {key}".casefold() for term in terms) and key in known.vendors:
-            out.append({"key": key, "name": known.title.get(key) or vendors.where(key), "where": vendors.where(key)})
+            out.append({"key": key, "name": hide_digits(known.title.get(key, "")) or vendors.where(key), "where": vendors.where(key)})
             if len(out) == limit:
                 break
     return out
@@ -162,7 +170,7 @@ def page(store: Store, settings: Settings, key: str, today: date) -> dict[str, A
     others = _others(known, every, key, names)
     contested = key in known.lookalikes or any(other["same"] for other in others)
     title = bills.vendor_named(rows) or known.title.get(key, "") or next((head.quoted for head in heads if head.quoted), "")
-    where = vendors.where(key)
+    title, where = hide_digits(title), vendors.where(key)
     paper = key.startswith(f"{vendors.PAPER}~")
     earlier, more = _earlier(store, settings, known, key, heads, {bill["id"] for bill in rows}, today)
     days = _Days(settings, today)
@@ -249,7 +257,7 @@ def _others(known: Index, every: list[dict[str, Any]], key: str, names: set[str]
             continue
         paper, service = other.startswith(f"{vendors.PAPER}~"), _service(other)
         open_bills = [bill for bill in theirs.get(other, []) if bills.is_owed(bill)]
-        name = bills.vendor_named(theirs.get(other, [])) or known.title.get(other, "")
+        name = hide_digits(bills.vendor_named(theirs.get(other, [])) or known.title.get(other, ""))
         does = "print" if paper else "uses"
         said = f"Papers a colleague passed on {does} {'this name' if same else f'“{name}”'}" if paper else f"{vendors.where(other)} {does} {'this name' if same else f'“{name}”'} too"
         if service:
