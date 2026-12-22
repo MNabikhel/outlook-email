@@ -448,6 +448,7 @@ def _twice(page, x, y, gap, again=2):
     page.mouse.down(click_count=again)
     page.mouse.up(click_count=again)
     page.wait_for_timeout(900)
+    page.wait_for_load_state("load")  # a busy computer takes longer
 
 
 # The second click of a double-click, or (a slow one) a click of its own where the first one's row was.
