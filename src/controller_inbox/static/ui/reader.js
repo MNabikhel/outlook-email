@@ -201,7 +201,7 @@ function facts(d, ctx) {
     ? h("ul", { class: "rd-why" }, d.reasons.map((reason) => h("li", null, reason)))
     : h("p", { class: "muted" }, "No particular reason: filed by its category.");
   const lesson = d.lesson ? h("div", { class: "rd-lesson" }, h("p", { class: "muted small" }, d.lesson.said), btn("Stop filing mail this way", { class: "btn-sm btn-quiet", onclick: () => forgetLesson(d, ctx) })) : null;
-  const flags = (d.flags || []).filter((flag) => !["needs_model"].includes(flag));
+  const flags = (d.flags || []).filter((flag) => !["needs_model", "asks_you", "act_by", "for_information", "pay_hold"].includes(flag));
   return h(
     "div",
     { class: "rd-grid2" },
@@ -1938,7 +1938,7 @@ function pageView(data, ctx) {
         h("div", { class: "pv-chips pv-left-out" }, h("span", { class: "pv-chips-h" }, "A table is hidden here: you said one like it isn't a table on another file."), btn("Show it", { class: "btn-sm btn-quiet", onclick: () => send({ kind: "table", box: table.box }) }))
       )
     );
-    tools.hidden = !view.regions.length;
+    tools.hidden = !view.regions.length && !(view.hidden_tables || []).length;
     // Kept in view under the file's own bar, so "Next to check" stays at hand while the page scrolls.
     tools.style.top = `${barHeight()}px`;
 

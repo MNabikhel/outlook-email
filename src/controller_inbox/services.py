@@ -17,6 +17,7 @@ from datetime import date, datetime
 from controller_inbox import cost_codes, fraud, sort_again, vision
 from controller_inbox.actions import held_words, local_today
 from controller_inbox.classify import month_end
+from controller_inbox.clock import day_words
 from controller_inbox.config import Settings
 from controller_inbox.digest import build_digest, coming_up, markdown_to_show
 from controller_inbox.invoices import WHOLE_EMAIL
@@ -64,6 +65,7 @@ def today_fields(as_of: date, *, sample: bool) -> dict:
         "today_long": f"{as_of.strftime('%A')}, {as_of.strftime('%B')} {as_of.day}, {as_of.year}",
         "days_to_close": (close - as_of).days,
         "close_date": close.isoformat(),
+        "close_label": day_words(close.isoformat(), as_of),
         "is_sample": sample,
     }
 

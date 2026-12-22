@@ -177,7 +177,7 @@ function updateRail(active) {
   replace(
     $("#rail-foot"),
     h("a", { class: `rail-chip model ${meta.model.active ? "on" : "off"}`, href: "/app/settings", dataset: { nav: "" }, title: meta.model.describe }, h("span", { class: "dot" }), h("span", { class: "rail-label" }, `Local model ${meta.model.label}`)),
-    meta.finance ? h("div", { class: "rail-chip close", title: `Month-end ${meta.close_date}` }, h("b", null, String(meta.days_to_close)), h("span", { class: "rail-label" }, `day${meta.days_to_close === 1 ? "" : "s"} to month-end`)) : null,
+    meta.finance ? h("div", { class: "rail-chip close", title: `Month-end ${meta.close_label || meta.close_date}` }, h("b", null, String(meta.days_to_close)), h("span", { class: "rail-label" }, `day${meta.days_to_close === 1 ? "" : "s"} to month-end`)) : null,
     h("a", { class: "rail-item rail-classic", href: "/", title: "The classic CloseDesk pages" }, icon("classic", 17), h("span", { class: "rail-label" }, "Classic view")),
     meta.closedesk ? h("span", { class: "rail-version rail-label", title: meta.closedesk.label }, meta.closedesk.label) : null
   );
@@ -347,18 +347,21 @@ function themeButton() {
 
 window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", themeButton);
 
-/** The colors and importance words chosen in Settings (saved on the server, which writes them on <html> as it sends
+/** The colors, importance words and text size chosen in Settings (saved on the server, which writes them on <html> as it sends
     the page): put on <html> again when they change here (``mine``), or in another window or the classic pages. */
 function applyAppearance(look, { mine = false } = {}) {
   if (!look) return;
   if (mine) S.lookSeq += 1;
-  const before = `${root.dataset.colors}|${root.dataset.importanceWords}`;
+  const shown = () => [root.dataset.colors, root.dataset.importanceWords, root.dataset.textSize].join("|");
+  const before = shown();
   if (look.colors === "color-blind") root.dataset.colors = "color-blind";
   else delete root.dataset.colors;
   if (look.importance_words) root.dataset.importanceWords = "on";
   else delete root.dataset.importanceWords;
+  if (look.text_size) root.dataset.textSize = look.text_size;
+  else delete root.dataset.textSize;
   // Changed elsewhere while Settings is open here: its boxes say so.
-  if (!mine && before !== `${root.dataset.colors}|${root.dataset.importanceWords}` && S.route && S.route.view === "settings") settings.redraw();
+  if (!mine && before !== shown() && S.route && S.route.view === "settings") settings.redraw();
 }
 
 async function toggleColors() {
@@ -1258,6 +1261,7 @@ const settings = createSettings({
     railCollapsed: root.dataset.rail === "collapsed",
     colors: root.dataset.colors === "color-blind" ? "color-blind" : "standard",
     importanceWords: root.dataset.importanceWords === "on",
+    textSize: root.dataset.textSize || "normal",
   }),
   setTheme,
   toggleRail,
@@ -1272,7 +1276,7 @@ const settings = createSettings({
     if (keepScroll) reader.scrollTop = top;
   },
   changed(reply) {
-    // New colors or importance words: on <html> at once. Nothing else follows from them.
+    // New colors, importance words or text size: on <html> at once. Nothing else follows from them.
     if (reply.appearance) return applyAppearance(reply.appearance, { mine: true });
     // A new time zone shows in every date the workspace writes; a new profile in the top bar and Today.
     if (reply.tz) document.body.dataset.tz = reply.tz;
@@ -2162,7 +2166,9 @@ function finished(job) {
   const cloud = result.graph_note ? ` ${result.graph_note}` : "";
   // The start loaded a model in LM Studio (or couldn't, and says why).
   const load = result.model_load || null;
-  const loaded = load ? ` ${load.message}` : "";
+  // No model was running: said only to someone whose mail one has read, as the classic page does.
+  const without = !result.model && !load && S.meta && S.meta.counts && S.meta.counts.read_by_bionic;
+  const loaded = load ? ` ${load.message}` : without ? " No local model was running, so your mail was sorted without it." : "";
   // The model stopped reading partway (it ran out of memory, say): why, and what to do, never a toast that says all
   // is well while the mail waits unread.
   const stopped = result.model && result.model_note ? ` ${result.model_note}` : "";

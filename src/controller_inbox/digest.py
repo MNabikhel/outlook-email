@@ -546,7 +546,7 @@ def render_markdown(payload: dict[str, Any]) -> str:
     ]
     if any(rows for _, rows in finance):
         if payload.get("finance"):
-            lines += [f"## Month-end ({payload['days_to_close']} day(s) to {payload['close_date']})", ""]
+            lines += [f"## Month-end ({_days(payload)} to {_short_day(payload['close_date'])})", ""]
         else:
             lines += ["## Invoices & payments", ""]
         for heading, rows in finance:
@@ -562,7 +562,7 @@ def render_markdown(payload: dict[str, Any]) -> str:
         "## Snapshot",
         f"- New emails: {k['emails']} (needs you {k['need_you']}, worth knowing {k['worth_knowing']}, filed {k['filed']})",
         f"- Open tasks: {k['open_actions']} ({k['overdue_actions']} overdue, {k['due_today']} due today)",
-        f"- Read by the local model: {k['read_by_bionic']} · waiting: {k['waiting_on_bionic']}",
+        *([f"- {_model_said(k, '')}"] if _model_said(k) else []),
         f"- Attachments read: {k['attachments']}",
         "",
     ]
@@ -600,74 +600,80 @@ COLORS_CSS = """    .tag.fraud, .tag.overdue { background:#a8162b; color:#fff; }
     }"""
 
 
+def _model_said(kpis: dict[str, Any], sep: str = " · ") -> str:
+    """What the local model read of the new mail and what waits for it: nothing when it read none, for someone without
+    one."""
+    if not kpis["read_by_bionic"]:
+        return ""
+    return f"{sep}{kpis['read_by_bionic']} read by the local model" + (f", {kpis['waiting_on_bionic']} waiting for it" if kpis["waiting_on_bionic"] else "")
+
+
 def render_html(payload: dict[str, Any]) -> str:
-    """Self-contained page: open it in a browser, print it, or paste it into an email."""
+    """Self-contained page: open it in a browser, print it, or paste it into an email. Each email is on it once: under
+    the focus list, a heading says how many it has and lists only those not above it, one line each."""
     k = payload["kpis"]
     since = payload["window"]["since_label"]
+    above: set[str] = set()  # the emails on the page so far
 
-    def rows(items: list[dict[str, Any]], empty: str, *, summary: bool = True, most: int = 0) -> str:
-        if not items:
-            return f"<p class='empty'>{_esc(empty)}</p>"
-        out = []
-        for item in items[:most or None]:
-            title = item.get("title") or item.get("subject")
-            meta = [item.get("sender") or ""]
-            if item.get("due_label") or item.get("due"):
-                meta.append("due " + str(item.get("due_label") or day_words(item.get("due"))))
-            if item.get("amount") is not None:
-                meta.append(_amount(item))
-            text = item.get("summary") if summary else ""
-            out.append(
-                f"<li><strong>{_esc(title)}</strong><span>{_esc(' · '.join(m for m in meta if m))}</span>"
-                + (f"<p>{_esc(text)}</p>" if text else "")
-                + "</li>"
-            )
-        rest = f"<p class='empty'>…and {len(items) - most} more in CloseDesk.</p>" if most and len(items) > most else ""
-        return "<ul class='list'>" + "".join(out) + "</ul>" + rest
+    def line(title: str, *said: str) -> str:
+        more = _esc(" · ".join(one for one in said if one))
+        return f"<li><strong>{_esc(title)}</strong>" + (f" <span>{more}</span>" if more else "") + "</li>"
 
-    focus = "".join(
-        f"<li><b class='rank'>{row['rank']}</b><div><strong>{_esc(row['title'])}</strong>"
-        f"<em class='tag {row['kind']}'>{_esc(row['label'])}</em>"
-        f"<p>{_esc(row['summary'] or row['subject'])}</p><span>{_esc(row['sender'])}</span></div></li>"
-        for row in payload["focus"]
-    ) or f"<li class='empty'>{_esc(_nothing_said(payload))}</li>"
-    more = f"<p class='empty'>{_esc(more_said(payload))}</p>" if payload["focus"] and more_said(payload) else ""
+    def mail(heading: str, items: list[dict[str, Any]], *, most: int = 0) -> str:
+        rest = [item for item in items if item.get("id") not in above]
+        above.update(item["id"] for item in rest if item.get("id"))
+        out = "".join(
+            line(item.get("subject") or "", item.get("sender") or "", _amount(item) if item.get("amount") is not None else "", f"due {due}" if (due := item.get("due_label") or day_words(item.get("due"))) else "")
+            for item in rest[: most or None]
+        )
+        there = len(items) - len(rest)
+        count = str(len(items)) if not there else f"{len(items)}, above" if not rest else f"{len(items)}, {there} of them above"
+        more = f"<p class='empty'>…and {len(rest) - most} more in CloseDesk.</p>" if most and len(rest) > most else ""
+        return f"<h3>{heading} <small>{count}</small></h3>" + (f"<ul class='list'>{out}</ul>" if out else "") + more
+
     alerts = ""
     if payload["critical_alerts"]:
+        above.update(item["id"] for item in payload["critical_alerts"] if item.get("id"))
         alerts = (
-            "<section class='alert'><h2>Do not process — verify by phone</h2>"
-            + rows(payload["critical_alerts"], "")
-            + "</section>"
+            "<section class='alert'><h2>Do not process — verify by phone</h2><ul class='list'>"
+            + "".join(line(item.get("subject") or "", item.get("sender") or "", _amount(item) if item.get("amount") is not None else "") for item in payload["critical_alerts"])
+            + "</ul></section>"
         )
+    # A held email is in that box, with the same call to make: not once more in the list.
+    focus_rows = [row for row in payload["focus"] if row.get("email_id") not in above]
+    above.update(row["email_id"] for row in focus_rows if row.get("email_id"))
+    def about(row: dict[str, Any]) -> str:
+        """Under a focus row: who it is from, what it is about, the amount, and its other tasks."""
+        said = [row["sender"], row["subject"] if row["subject"] != row["title"] else "", _amount(row) if row.get("amount") is not None else ""]
+        if row.get("more_tasks"):
+            said.append(f"+{row['more_tasks']} more")
+        return " · ".join(one for one in said if one)
+
+    focus = "".join(
+        f"<li><b class='rank'>{rank}</b><div><strong>{_esc(row['title'])}</strong>"
+        f"<em class='tag {row['kind']}'>{_esc(row['label'])}</em> <span>{_esc(about(row))}</span></div></li>"
+        for rank, row in enumerate(focus_rows, start=1)
+    ) or ("" if payload["focus"] else f"<li class='empty'>{_esc(_nothing_said(payload))}</li>")
+    focus = f"<h2>Your focus today</h2>\n  <ol class=\"focus\">{focus}</ol>" if focus else ""
+    more = f"<p class='empty'>{_esc(more_said(payload))}</p>" if payload["focus"] and more_said(payload) else ""
     coming = "".join(
-        f"<h3>{_esc(day['label'])}</h3><ul class='list'>"
-        + "".join(f"<li><strong>{_esc(item['title'])}</strong><span>{_esc(item['subject'] + _more_said(item))}</span></li>" for item in day["items"])
-        + "</ul>"
+        f"<h3>{_esc(day['label'])}</h3><ul class='list'>" + "".join(line(item["title"], item["subject"] + _more_said(item)) for item in day["items"]) + "</ul>"
         for day in coming_up(payload)
     ) or f"<p class='empty'>{NOTHING_COMING}</p>"
-    money = ""
-    for heading, items in (
-        ("Invoices to enter", payload.get("invoices_to_enter", [])),
-        ("Cash to apply", payload.get("cash_to_apply", [])),
-        ("Close / reconcile", payload.get("close_items", [])),
-    ):
-        if items:
-            money += f"<h3>{heading} <small>{len(items)}</small></h3>" + rows(items, "", summary=False)
-    if money:
-        title = (
-            f"Month-end · {payload['days_to_close']} days to {payload['close_date']}"
-            if payload.get("finance")
-            else "Invoices &amp; payments"
+    money = "".join(
+        mail(heading, items)
+        for heading, items in (
+            ("Invoices to enter", payload.get("invoices_to_enter", [])),
+            ("Cash to apply", payload.get("cash_to_apply", [])),
+            ("Close / reconcile", payload.get("close_items", [])),
         )
+        if items
+    )
+    if money:
+        title = f"Month-end · {_days(payload)} to {_short_day(payload['close_date'])}" if payload.get("finance") else "Invoices &amp; payments"
         money = f"<h2>{title}</h2>" + money
-    close_note = (
-        f" · month-end {payload['close_date']} ({payload['days_to_close']} days)" if payload.get("finance") else ""
-    )
-    new_mail = "".join(
-        f"<h3>{heading} <small>{len(payload['new_mail'].get(folder, []))}</small></h3>"
-        + rows(payload["new_mail"].get(folder, []), "None.", summary=folder != "reference", most=LISTED)
-        for folder, heading in FOLDER_HEADINGS.items()
-    )
+    close_note = f" · month-end {_short_day(payload['close_date'])} ({_days(payload)})" if payload.get("finance") else ""
+    new_mail = "".join(mail(heading, payload["new_mail"].get(folder, []), most=LISTED) for folder, heading in FOLDER_HEADINGS.items())
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -683,20 +689,38 @@ def render_html(payload: dict[str, Any]) -> str:
     h3 {{ font-size:15px; margin: 18px 0 4px; font-family: system-ui, sans-serif; }}
     h3 small {{ color:#6a746a; font-weight: normal; }}
     ul.list, ol.focus {{ list-style:none; padding:0; margin: 0; }}
-    ul.list li {{ background:#fff; border:1px solid #d9d1c3; padding:10px 12px; margin:8px 0; }}
-    ul.list li span, ol.focus span {{ display:block; color:#5b675b; font-size:13px; font-family: system-ui, sans-serif; }}
-    ul.list li p, ol.focus p {{ margin: 4px 0 0; font-size: 14px; }}
-    ol.focus li {{ display:flex; gap:12px; background:#fff; border:1px solid #d9d1c3; padding:12px; margin:8px 0; }}
+    ul.list li {{ padding:3px 0; margin:0; font-size:15px; }}
+    ul.list li span, ol.focus span {{ color:#4c584c; font-size:13px; font-family: system-ui, sans-serif; }}
+    ol.focus span {{ display:block; }}
+    ol.focus li {{ display:flex; gap:10px; padding:5px 0; margin:0; border-bottom:1px solid #e6dfd2; }}
     ol.focus li > div {{ min-width: 0; }}
-    .rank {{ font-size: 20px; min-width: 26px; color:#1f5130; }}
+    .rank {{ font-size: 17px; min-width: 22px; color:#1f5130; }}
     .tag {{ display:inline-block; margin-left:8px; font-style:normal; font-size:12px; font-family: system-ui, sans-serif;
             padding:1px 8px; border-radius: 10px; background:#e7efe5; color:#1f5130; }}
     .empty {{ color:#6a746a; font-style:italic; }}
     .alert {{ padding:4px 14px 10px; margin-top: 16px; }}
 {COLORS_CSS}
     .alert h2 {{ margin-top: 12px; }}
-    .alert li {{ color:#1b241b; }}
+    .alert ul.list li, .alert ul.list li span {{ color: inherit; }}
     .stats {{ color:#4c584c; font-family: system-ui, sans-serif; font-size: 13px; }}
+    /* A normal day on one sheet. */
+    @media print {{
+      @page {{ margin: 12mm 14mm; }}
+      body {{ background:none; }}
+      main {{ max-width:none; padding:0; }}
+      h1 {{ font-size:20px; }}
+      .lede {{ font-size:14px; margin-bottom:8px; }}
+      h2 {{ font-size:14px; margin:12px 0 3px; padding-bottom:3px; break-after:avoid; }}
+      h3 {{ font-size:12px; margin:7px 0 1px; break-after:avoid; }}
+      ul.list li, ol.focus li {{ font-size:12px; padding:2px 0; break-inside:avoid; }}
+      ul.list li span, ol.focus span, .tag {{ font-size:11px; }}
+      .rank {{ font-size:12px; min-width:14px; }}
+      .alert {{ margin-top:8px; padding:0 10px 6px; }}
+      .alert h2 {{ margin-top:6px; }}
+      .empty {{ font-size:12px; margin:2px 0; }}
+      .snapshot {{ display:none; }}
+      .stats {{ font-size:11px; margin:10px 0 0; padding-top:4px; border-top:1px solid #d9d1c3; }}
+    }}
   </style>
 </head>
 <body>
@@ -704,17 +728,15 @@ def render_html(payload: dict[str, Any]) -> str:
   <h1>Your day, {_esc(payload['date_long'])}</h1>
   <p class="lede">{_esc(payload['headline'])}</p>
   {alerts}
-  <h2>Your focus today</h2>
-  <ol class="focus">{focus}</ol>
+  {focus}
   {more}
-  <h2>What came in since {_esc(since)}</h2>
-  {new_mail}
   <h2>Coming up in the next 7 days</h2>
   {coming}
   {money}
-  <h2>Snapshot</h2>
-  <p class="stats">{k['emails']} new emails · {k['open_actions']} open tasks ({k['overdue_actions']} overdue) ·
-  {k['read_by_bionic']} read by the local model · {k['waiting_on_bionic']} waiting{close_note}</p>
+  <h2>What came in since {_esc(since)}</h2>
+  {new_mail}
+  <h2 class="snapshot">Snapshot</h2>
+  <p class="stats">{k['emails']} new emails · {k['open_actions']} open tasks ({k['overdue_actions']} overdue){_model_said(k)}{close_note}</p>
 </main>
 </body>
 </html>
@@ -749,6 +771,11 @@ def _long_date(value: date, *, short: bool = False) -> str:
     if short:
         return f"{value.strftime('%a')} {value.strftime('%b')} {value.day}"
     return f"{value.strftime('%A')}, {value.strftime('%B')} {value.day}, {value.year}"
+
+
+def _days(payload: dict[str, Any]) -> str:
+    """"1 day", "9 days": how far month-end is."""
+    return f"{payload['days_to_close']} day{'' if payload['days_to_close'] == 1 else 's'}"
 
 
 def _short_day(iso: str, today: date | None = None) -> str:

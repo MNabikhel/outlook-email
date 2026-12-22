@@ -25,6 +25,7 @@ from controller_inbox.models import (
     CHECK_SAID,
     DOCUMENT_LABELS,
     EVERYDAY_CATEGORIES,
+    FILED,
     FOLDERS,
     MODEL_SAID,
     ActionItem,
@@ -158,7 +159,7 @@ def script_summary(email: EmailRecord, said: str | None = None) -> str:
     if email.folder == "informational":
         return f"{line}. Nothing required unless you want it."
     if email.folder == "reference":
-        return f"{line}. Filed for reference, not an overnight task."
+        return f"{line}. {FILED}"
     if "duplicate_invoice" in email.flags:
         return f"{line}. Possible duplicate — check before posting."
     if "missing_attachment" in email.flags:

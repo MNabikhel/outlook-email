@@ -88,7 +88,7 @@ def test_nothing_of_a_conversation_deleted_while_a_file_is_read_is_kept(store, s
         assert [conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] for table in ("chats", "chat_files", "chat_turns")] == [0, 0, 0]
 
 
-# Mail with something to pay, which a payment-instruction change found on the same sender holds for.
+# Mail with something to pay: held for a payment-instruction change taught on the same sender, and never filed as a newsletter.
 BILLED = "Please approve the attached invoice INV-77 for $1,845.00, due October 1, 2026."
 
 
@@ -134,7 +134,7 @@ def test_every_press_on_one_email_teaches_the_fraud_check_once(store, settings):
     assert store.fraud_check("a")["signals"]
     services.fraud_verdict(store, settings, "a", "safe", now=NOW)
     once = fraud.learned_weights(store)
-    assert min(once.values()) == 1.0, "it takes back what a report raised, never more"
+    assert once and set(once.values()) == {1.0}, "what is right about one email quietens the check for nobody else"
     for choice in ("safe:sender", "safe:sender", "safe:domain", "safe"):
         services.fraud_verdict(store, settings, "a", choice, now=NOW)
     assert len(store.fraud_log(events=LOG)) == 5 and fraud.learned_weights(store) == once

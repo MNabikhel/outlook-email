@@ -83,9 +83,9 @@ def holds_for(store: Store, correction: dict, fresh: Classification, email, *, f
 
     An address that passes on many companies' mail (``senders.many_senders``) is no one sender: there it must be the same
     vendor's, or mail with the same subject and nothing to enter. Mail with an invoice to enter, or something urgent, is
-    never filed away as a newsletter or the like. A payment-instruction change you found holds the sender's later mail
-    that the check warns of, or that has something to pay; the rest of what they write isn't held for it ("Report this
-    sender" does that)."""
+    never filed away as a newsletter or the like. A payment-instruction change you found holds the sender's
+    later mail; a colleague's, whose name anyone can borrow, or what a shared address sends, only when the check warns
+    of it too."""
     target, previous = DocumentType(correction["corrected_category"]), correction.get("previous_category") or ""
     kind, fields = fresh.document_type, email.extracted
     has_bill = any(att.document_type in INVOICE_TYPES for att in email.attachments)
@@ -96,9 +96,7 @@ def holds_for(store: Store, correction: dict, fresh: Classification, email, *, f
         taught_on = store.get_email(correction["email_id"] or "")
         same_sender = alike and not has_bill or taught_on is not None and senders.from_one_vendor(email, taught_on, mailbox)
     if target == DocumentType.PAYMENT_INSTRUCTION_CHANGE:
-        if many != "service" and fraud in ("caution", "high"):
-            return True
-        return same_sender and (fraud in ("caution", "high") or (not many and (has_bill or kind in PAYS)))
+        return not many or (fraud in ("caution", "high") and (many != "service" or same_sender))
     if kind in _ASKS and target not in _ASKS and not alike:
         # A question, an approval or a wire is taken for what it reads as, unless a machine sends it.
         if many or kind.value != previous or not _UNSUBSCRIBE.search(email.body_text or ""):
@@ -213,15 +211,20 @@ def forget(store: Store, settings: Settings, correction_id: str) -> int:
     store.forget_correction(row["id"], at=datetime.now(timezone.utc).replace(microsecond=0).isoformat())
     export_training(store, settings)
     ctx = fraud.trust_context(store, settings) if filed else None
+
+    def read_anew(email: EmailRecord) -> bool:
+        if store.email_correction(email.id):
+            return False  # you corrected it yourself meanwhile: it stays as you filed it
+        email.model_status = "script_draft"  # the reading it had was made under the correction
+        return True
+
     turned = []
     for email_id in filed:
         email = store.get_email(email_id)
         if email is None:
             continue
         was_held = fraud.attachments_locked(email)
-        # The reading it had was made under the correction.
-        email.model_status = "script_draft"
-        email = fraud.refile_checked(store, settings, email, ctx=ctx)
+        email = fraud.refile_checked(store, settings, email, ctx=ctx, change=read_anew)
         if fraud.attachments_locked(email) != was_held:
             turned.append(email_id)
     if filed:

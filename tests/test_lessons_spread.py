@@ -122,12 +122,12 @@ def test_one_scam_in_a_colleagues_name_does_not_hold_all_their_mail(store, mail,
     assert fraud.attachments_locked(warned)
 
 
-def test_a_vendors_own_bills_are_still_held_after_you_taught_it(store, mail, correct):
+def test_a_vendors_own_mail_is_still_held_after_you_taught_it(store, mail, correct):
     mail("h", "Statement", "ar@vendor-x.com", "Please see the statement.")
     correct("h", "payment_instruction_change", "they always try a bank switch")
     bill = mail("b", "Invoice 552", "ar@vendor-x.com", "Invoice 552, due December 30.", files=invoice("552"))
     assert fraud.attachments_locked(bill)
-    assert not fraud.attachments_locked(mail("l", "Holiday hours", "ar@vendor-x.com", "We are closed on Friday."))
+    assert fraud.attachments_locked(mail("l", "Holiday hours", "ar@vendor-x.com", "We are closed on Friday."))
 
 
 def test_only_your_latest_word_on_an_email_teaches(store, mail, correct):
@@ -312,3 +312,17 @@ def test_the_model_is_told_of_a_correction_only_for_mail_like_it(store, mail, co
     other, same = mail("o", "Your monthly activity", QB, "Here is it."), mail("s", "New in QuickBooks: 7 tips", QB, "Tips.")
     told = [build_packet(email, store.list_corrections())["saved_corrections_for_sender"] for email in (other, same)]
     assert told[0] == [] and len(told[1]) == 1
+
+
+def test_an_earlier_correction_counts_again_when_the_later_one_was_wrong(store, settings, mail, correct):
+    from controller_inbox import services
+
+    plain = "Please see the updated schedule for the Reno job."
+    mail("a", "Schedule", "dana@v.com", plain)
+    correct("a", "newsletter")
+    correct("a", "payment_instruction_change")
+    assert fraud.attachments_locked(mail("b", "Schedule 2", "dana@v.com", plain))
+    services.fraud_verdict(store, settings, "a", "safe")
+    assert mail("c", "Schedule 3", "dana@v.com", plain).category == DocumentType.NEWSLETTER
+    learn.forget(store, settings, store.list_corrections()[0]["id"])
+    assert store.list_corrections() == [], "nor does the one before it teach then"

@@ -86,14 +86,14 @@ def _classic_job(client, result: dict) -> str:
 @pytest.mark.parametrize(("ingested", "already", "said"), COUNTS)
 def test_the_classic_page_says_no_new_files(client, ingested, already, said):
     words = _classic_job(client, {"ingested": ingested, "already_read": already, "model": "", "read_by_bionic": 0})
-    assert words.startswith(f"Processed. {said} No local model was running"), words
+    assert words == f"Processed. {said}", words
 
 
 def test_the_classic_page_says_nothing_of_the_drop_folder_when_outlook_brought_mail(client):
     words = _classic_job(client, {"ingested": 0, "already_read": 0, "model": "", "read_by_bionic": 0, **FROM_OUTLOOK})
-    assert words.startswith("Processed. No local model was running"), words
+    assert words == "Processed.", words
     words = _classic_job(client, {"ingested": 0, "already_read": 2, "model": "", "read_by_bionic": 0, **FROM_OUTLOOK})
-    assert words.startswith("Processed. No new files in the drop folder, 2 already filed. No local model"), words
+    assert words.startswith("Processed. No new files in the drop folder, 2 already filed."), words
 
 
 def test_a_run_that_copies_mail_from_outlook_never_says_no_new_files(store, settings, monkeypatch, capsys):
@@ -123,7 +123,7 @@ def test_a_run_that_copies_mail_from_outlook_never_says_no_new_files(store, sett
     assert "The local model read 0." in printed.splitlines()
 
     words = _classic_job(TestClient(web.create_app(settings, store)), result)
-    assert words.startswith("Processed. No local model was running"), words
+    assert words == "Processed.", words
 
 
 def _eml(path, subject: str) -> None:
