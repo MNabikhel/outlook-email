@@ -155,12 +155,24 @@ class _Asked:
         self.colleague = _colleague(email)
         self._cards: dict[str, EmailRecord] = {}
         self._from_them: list[str] | None = None
+        self._holds: dict[tuple[str, str], dict[str, Any]] | None = None
 
     def cards(self, ids: list[str]) -> list[EmailRecord]:
         """These emails without what they carry of held mail, the first received first."""
         for email_id, card in self.store.get_emails([i for i in ids if i not in self._cards]).items():
             self._cards[email_id] = card if fraud.attachments_locked(card) else fraud.as_model_reads(self.store, card, near=self.near)
         return sorted((self._cards[i] for i in ids if i in self._cards), key=lambda card: card.received_at or "")
+
+    def hold(self, bill: dict[str, Any]) -> str:
+        """Whose hold a bill to pay is on, and since when, as Bills to pay has it (pay_word.py); "" for none."""
+        if self._holds is None:
+            groups = bills.board(self.store, self.settings, self.today)["groups"]
+            self._holds = {(one["id"], one["key"]): one["hold"] for group in groups for one in group["bills"] if one["hold"]}
+        said = self._holds.get((bill["id"], bill["key"]))
+        if said is None:
+            return ""
+        whose = said["who"] if said["by"] == "mail" else "you"
+        return f"{whose}, {said['day_label']}" + (f": {said['words']}" if whose == "you" and said["words"] else "")
 
     def from_them(self) -> list[str]:
         """The other emails from their side."""
@@ -293,7 +305,7 @@ def _heard_from(asked: _Asked) -> bool:
 
 
 def _blank(number: str, state: str, text: str, email_id: str = "") -> dict[str, Any]:
-    return {"number": number, "amount": "", "state": state, "text": text, "id": email_id, "theirs": False, "came": "", "due": "", "vendor": "", "check": "", "notes": []}
+    return {"number": number, "amount": "", "state": state, "text": text, "id": email_id, "theirs": False, "came": "", "due": "", "vendor": "", "check": "", "hold": "", "notes": []}
 
 
 def _line(asked: _Asked, number: str, says: tuple[str, float] | None, ids: list[str], on_bills: set[str]) -> dict[str, Any]:
@@ -366,8 +378,9 @@ def _said(asked: _Asked, card: EmailRecord, bill: dict[str, Any], number: str, s
     due = _day(date.fromisoformat(bill["due"]), asked.today) if bill["due"] else ""
     parts = [f"came in {came}", f"due {due}{' (' + bill['due_note'] + ')' if bill['due_note'] else ''}" if due else "no due date read"]
     state = {"done": "done", "not_bill": "off"}.get(bill["mark"], "bill")
+    hold = asked.hold(bill) if state == "bill" and card.id in on_bills else ""
     if state == "bill":
-        parts.append("on your bills" if card.id in on_bills else "not on your bills")
+        parts.append(f"on hold ({hold})" if hold else "on your bills" if card.id in on_bills else "not on your bills")
         if bill["due_in"]:
             parts.append(bill["due_in"])
         if not bill["counted"]:
@@ -381,7 +394,7 @@ def _said(asked: _Asked, card: EmailRecord, bill: dict[str, Any], number: str, s
         text += f". You marked another copy done {asked.day(copy_done)}"
     if says and bill["amount"] is not None and abs(says[1] - bill["amount"]) > 0.005:
         text += f". They say {_sum(says)}"
-    return {**_blank(number, state, text, card.id), "amount": bill["amount_label"], "theirs": True, "came": came, "due": due, "vendor": bill["vendor"], "check": "done" if copy_done else ""}
+    return {**_blank(number, state, text, card.id), "amount": bill["amount_label"], "theirs": True, "came": came, "due": due, "vendor": bill["vendor"], "check": "done" if copy_done else "", "hold": hold}
 
 
 def _sum(says: tuple[str, float]) -> str:
@@ -446,6 +459,8 @@ def draft(box: dict[str, Any], hello: str) -> tuple[str, str]:
             look.append(f"You marked {number} done, which isn't the same as paid: check before you send this.")
         elif line["check"] == "done":
             look.append(f"You marked another copy of {number} done: check it isn't paid already.")
+        if line["hold"]:
+            look.append(f"{number} is on hold ({line['hold']}). The reply doesn't say so.")
         look += [f"{note['who']} wrote about {number}: read it before you answer." for note in line["notes"] if note["who"]]
     if not said:
         said = [WHICH]

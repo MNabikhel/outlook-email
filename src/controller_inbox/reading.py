@@ -70,7 +70,7 @@ INFO_CATEGORIES = {DocumentType.NEWSLETTER, DocumentType.INTERNAL_FYI, DocumentT
 
 # Script tasks that guard a payment ("call before paying", "check this isn't a double entry"), or say that an email
 # couldn't be read: the model's reading adds its own tasks but never takes these away.
-SAFEGUARD_SOURCES = {"caution_rule", "duplicate_rule", "not_read_rule"}
+SAFEGUARD_SOURCES = {"caution_rule", "duplicate_rule", "pay_app_rule", "not_read_rule"}
 
 FRAUD_SUMMARY = (
     "Possible payment-instruction fraud — verify by phone before anything else. "
@@ -139,9 +139,9 @@ def script_summary(email: EmailRecord, said: str | None = None) -> str:
         return f"{label}: {lead}"
     bits = [label]
     if email.extracted.several:
-        bits = [f"{email.extracted.several} invoices"]
-    elif email.extracted.primary_invoice:
-        bits.append(email.extracted.primary_invoice)
+        bits = [email.extracted.invoice_label]
+    elif email.extracted.invoice_label:
+        bits.append(email.extracted.invoice_label)
     amount = email.extracted.primary_amount
     if amount is not None:
         bits.append(email.extracted.primary_amount_text)

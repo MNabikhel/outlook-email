@@ -1651,8 +1651,8 @@ def _copies_once(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _bill_line(bill: dict[str, Any], numbers: dict, why: str = "") -> str:
-    what = " ".join(part for part in (bill["invoice"], bill["amount_label"]) if part)
-    why = "; ".join(part for part in (bill["due_note"], bill["note"], bills_warned(bill), why) if part)
+    what = " ".join(part for part in (bill["pay_app"], bill["invoice"], bill["amount_label"]) if part)
+    why = "; ".join(part for part in (bill["due_note"], bill["note"], bill["check"], bills_warned(bill), *(said["line"].rstrip(".") for said in (bill["hold"], bill["ok"], bill["credit"]) if said), why) if part)
     ref = f" [{numbers[bill['id']]}]" if bill["id"] in numbers else ""
     day = f"{day_words(bill['due'], date.fromisoformat(bill['due']))} · " if bill["due"] else "No due date · "
     return f"- {day}**{bill['vendor']}**" + (f" · {what}" if what else "") + (f" ({why})" if why else "") + ref

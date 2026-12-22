@@ -2105,6 +2105,16 @@ class Store:
             ).fetchall()
         return [row[0] for row in rows]
 
+    def pay_app_emails(self, *, limit: int = 2000) -> list[str]:
+        """The emails with a file read as a pay application (payapp.py), newest first."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT DISTINCT emails.id, emails.received_at FROM attachments a JOIN emails ON emails.id = a.email_id "
+                """WHERE a.document_type = 'ap_invoice' AND a.extracted_fields LIKE '%"pay_app": {"%' ORDER BY emails.received_at DESC LIMIT ?""",
+                (limit,),
+            ).fetchall()
+        return [row[0] for row in rows]
+
     def amounts_read(self) -> list[dict[str, Any]]:
         """Every email with an amount read from it, newest first: its id, kind, amount, currency and invoice number, and
         whether it is done or held as possible payment fraud. For a question about amounts ("bills over $5,000")."""

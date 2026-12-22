@@ -28,7 +28,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
-from controller_inbox import backups, cost_codes, fraud, learn, links, pipeline, teach
+from controller_inbox import backups, cost_codes, fraud, learn, links, payapp, pipeline, teach
 from controller_inbox.actions import received_day
 from controller_inbox.config import Settings
 from controller_inbox.models import READING_VERSION, ActionStatus, DocumentType, EmailRecord
@@ -296,6 +296,7 @@ def _one(store: Store, settings: Settings, email_id: str, judged: _Judged, done:
         return  # changed again and again: left for the next time
     if not changed:
         return
+    payapp.settle(store, settings, email, now=now)
     if store.bringing_invoices([email_id]) or store.cost_codings_for([email_id]):
         cost_codes.refresh(store, settings, email_ids=[email_id])  # to enter in AP now, or no longer
     if fraud.attachments_locked(email) and not fraud.attachments_locked(stored):

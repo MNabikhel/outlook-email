@@ -579,6 +579,9 @@ function renderItems() {
     replace(body, skeletonList());
     return;
   }
+  // A filter that is only there while it has rows, and has none left: back to all of them.
+  const chosen = spec.filters.find((f) => f.id === S.filter);
+  if (chosen && chosen.spare && !items.some((item) => chosen.test(item.data))) S.filter = "all";
   const shown = visible();
   // A list longer than the rows sent so far: how many there are in all, and of each quick filter, as the server counted.
   const every = (S.list.data && S.list.data.filters) || null;
@@ -605,7 +608,7 @@ function renderItems() {
   // A phone shows Today's list without the overview beside it: its warnings and meetings come first here. So do
   // what the bills of each week add up to.
   const empty = (spec.kind === "focus" || spec.key === "all") && S.meta && !S.meta.counts.emails;
-  const brief = !S.list.data ? [] : empty ? [getStarted(S.meta, { processMail, loadSample })] : spec.kind === "focus" ? [fraudCheckLink(S.list.data), ...todayBrief(S.list.data, S.meta, todayActions)].filter(Boolean) : spec.kind === "bill" ? billsBrief(S.list.data, { show: showGroup, putBack: putBillBack }) : [];
+  const brief = !S.list.data ? [] : empty ? [getStarted(S.meta, { processMail, loadSample })] : spec.kind === "focus" ? [fraudCheckLink(S.list.data), ...todayBrief(S.list.data, S.meta, todayActions)].filter(Boolean) : spec.kind === "bill" ? billsBrief(S.list.data, { show: showGroup, putBack: putBillBack, pay: payMark }) : [];
   const top = brief.length ? h("div", { class: "list-brief" }, ...brief) : null;
   const whole = S.filter === "all" && !S.query.trim();
   // What still needs the reader and isn't on Today's list (past its end, or older): counted, with where it is.
@@ -891,11 +894,12 @@ function focusOpened(id) {
   const view = [...reader.querySelectorAll(".rd[data-email]")].find((el) => el.dataset.email === id);
   if (!view) return;
   const target =
-    (want.at === "matter" && ($('#rd-related a[href^="/app/trace/"]', view) || $("#rd-related", view))) || (want.at === "fraud" && $("#rd-fraud", view)) || $(".rd-subject", view);
+    (want.at === "said" && ($("#said", view) || $(".rd-body", view))) || (want.at === "matter" && ($('#rd-related a[href^="/app/trace/"]', view) || $("#rd-related", view))) || (want.at === "fraud" && $("#rd-fraud", view)) || $(".rd-subject", view);
   if (!target) return;
   if (target.tagName === "DETAILS") target.open = true;
   if (!target.matches("a, button")) target.setAttribute("tabindex", "-1");
   target.focus({ preventScroll: want.at === "heading" });
+  if (want.at === "said") target.scrollIntoView({ block: target.id ? "center" : "start" });
 }
 
 /* ---------- The reading pane ---------- */
@@ -963,7 +967,7 @@ function showOverview() {
   if (spec.kind === "focus") setReader(todayView(data, S.meta, todayActions), key, again);
   else if (spec.kind === "fraud") setReader(fraudView(data), key, again);
   else if (spec.kind === "coding") setReader(codingView(data), key, again);
-  else if (spec.kind === "bill") setReader(billsView(data, { clearOld: clearOldBills, show: showGroup, putBack: putBillBack }), key, again);
+  else if (spec.kind === "bill") setReader(billsView(data, { clearOld: clearOldBills, show: showGroup, putBack: putBillBack, pay: payMark }), key, again);
   else setReader(emptyReader(spec.q ? foundSaid(data.filters ? data.filters.all : data.total, spec) : "Choose an email to read it here."), key, again);
 }
 
@@ -1009,6 +1013,7 @@ const ctx = {
       loadMore(S.list.spec).then(() => visible().length > shown.length && ctx.step(1));
     }
   },
+  pay: payMark,
   emailDone: (d, done) => setEmailDone(d.id, done),
   review: () => showCheck(),
   later: (d, until) => (until === undefined ? askLater(d.id) : setLater(d.id, until)),
@@ -1018,6 +1023,7 @@ const ctx = {
   closeEmail,
   fileUrl: (n, tab) => fileUrl(S.email.id, n, tab),
   emailUrl: () => mailUrl(S.email.id),
+  mailUrl: (id) => mailUrl(id),
   // ``lists``: something the email's row shows changed too (its category, its codes, a fraud verdict).
   reload: (lists) => reloadEmail(lists),
   // A fix saved on the Page tab changes the file's reading: its Text and Tables tabs fetch it again.
@@ -1800,6 +1806,22 @@ async function putBillBack(bill, button) {
   }
 }
 
+/** What you say about paying a bill (a hold, its end, an OK you were given), with Undo. ``undo``: the bill it was set
+    on, when that isn't the one named. False when it was refused, with why. */
+async function payMark(mark) {
+  try {
+    const result = await postJSON("/api/bills/pay", mark);
+    billsChanged(result.counts);
+    if (S.email) ctx.reload();
+    const undo = { id: mark.id, bill: mark.bill || "", state: "undo" };
+    toast(result.message, mark.state === "undo" ? { tone: "ok" } : { action: "Undo", ms: 6500, onAction: () => payMark(undo) });
+    return true;
+  } catch (error) {
+    toast(error.message, { tone: "error", ms: 6000 });
+    return false;
+  }
+}
+
 /* ---------- Later ---------- */
 
 /** Ask until when to put an email away. */
@@ -2376,6 +2398,12 @@ document.addEventListener("click", (event) => {
   if (url.origin !== location.origin || !url.pathname.startsWith("/app")) return;
   event.preventDefault();
   if (anchor.dataset.key) S.sel = anchor.dataset.key;
+  // On a bill's row, what a colleague wrote opens their email there; the rest of the row opens the bill.
+  const said = anchor.dataset.key ? event.target.closest("[data-said]") : null;
+  if (said) {
+    S.focus = { emailId: said.dataset.said, at: "said" };
+    return navigate(mailUrl(said.dataset.said));
+  }
   const mail = url.pathname.match(/^\/app\/mail\/([^/]+)$/);
   if (mail && reader.contains(anchor)) {
     const id = decodeURIComponent(mail[1]);

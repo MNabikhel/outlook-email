@@ -372,7 +372,7 @@ function attachments(d, ctx) {
             file.has_text ? h("a", { class: "btn btn-sm", href: ctx.fileUrl(file.n, "text"), dataset: { nav: "" } }, icon("text", 14), "Text") : null,
             file.view ? h("a", { class: "btn btn-sm", href: `${base}/view`, target: "_blank", rel: "noopener" }, icon("external", 14), "Open") : null,
             file.download ? h("a", { class: "btn btn-sm", href: `${base}/download`, download: true }, icon("download", 14), "Download") : null,
-            file.blocked_type ? h("span", { class: "muted small", title: "Programs, scripts and macro files only open from Outlook" }, "Opens from Outlook") : null,
+            file.blocked_type ? h("span", { class: "muted small", title: file.why_blocked }, "Opens from Outlook") : null,
             file.has_text
               ? h("button", { type: "button", class: "btn btn-sm", onclick: () => ctx.ask(`Summarize the attachment "${file.name}": what it is, the key figures, and anything I need to act on.`, d.id) }, "Summarize")
               : null
@@ -461,7 +461,7 @@ function coding(d, ctx) {
           )
         )
       : h("p", { class: "muted" }, c.codebook_size ? `None of your ${c.codebook_size} cost codes is written on this invoice, and no description matches what was bought.` : "Your cost code workbook is empty. Fill it in from the classic AP coding page."),
-    c.others && c.others.length && c.status !== "confirmed" ? h("p", { class: "small" }, "Also possible: ", c.others.map((item, i) => [i ? ", " : "", h("code", { class: "cost-code" }, item.code), ` ${item.description || ""}`])) : null,
+    c.others && c.others.length && c.status !== "confirmed" ? h("p", { class: "small" }, "Also possible: ", c.others.map((item, i) => [i ? ", " : "", h("code", { class: "cost-code" }, item.code), ` ${item.description || ""}`, item.named ? ` (${item.source})` : ""])) : null,
     c.unlisted && c.unlisted.length ? h("p", { class: "note" }, "On the invoice but not in your workbook: ", c.unlisted.join(", ")) : null,
     h(
       "div",
@@ -470,6 +470,131 @@ function coding(d, ctx) {
       picker
     )
   );
+}
+
+/* ---------- Paying this bill: what colleagues wrote about it, and a hold or an OK set here ---------- */
+
+const saidRow = (one, ctx) =>
+  h(
+    "li",
+    { class: `bill-said ${one.kind}` },
+    one.kind === "hold" ? icon("hold", 15) : one.kind === "ok" ? icon("ok", 15) : null,
+    h("span", null, one.line, one.email_id ? [" ", h("a", { href: ctx.mailUrl(one.email_id), dataset: { nav: "", focus: "said" } }, "Open the email")] : null)
+  );
+
+/** One bill of the email. What is typed and not saved is kept (kept.js), and the form it is in stays open. */
+function payingBill(d, bill, ctx) {
+  const name = `pay:${bill.key}`;
+  const left = kept(d.id, name) || {};
+  const of = bill.invoice ? ` for ${bill.invoice}` : "";
+  const field = (key, label, attrs) => {
+    const input = h("input", { type: "text", "aria-label": `${label}${of}`, ...attrs, oninput: () => note() });
+    input.value = left[key] || attrs.value || "";
+    return { key, input, row: h("label", { class: "pay-field" }, h("span", null, label), input) };
+  };
+  const form = (state, save, fields, more = null) => {
+    const el = h(
+      "form",
+      { class: "pay-form", hidden: left.open !== state ? true : null, dataset: { state }, onsubmit: async (event) => {
+        event.preventDefault();
+        const button = $("button[type=submit]", el);
+        button.disabled = true;
+        const mark = { id: d.id, bill: bill.key, state };
+        for (const { key, input } of fields) mark[key] = input.value;
+        const was = kept(d.id, name);
+        keep(d.id, name, null); // before the email is drawn again
+        if (!(await ctx.pay(mark))) {
+          keep(d.id, name, was);
+          button.disabled = false;
+        }
+      } },
+      fields.map((one) => one.row),
+      more,
+      h("div", { class: "row-actions" }, h("button", { type: "submit", class: "btn btn-sm btn-primary" }, save), btn("Cancel", { class: "btn-sm btn-quiet", onclick: () => show("") }))
+    );
+    return { state, el, fields };
+  };
+  const forms = [
+    bill.hold
+      ? form("lifted", "Lift the hold", [field("reason", "Why? (a few words, if you like)", { maxlength: "200" })])
+      : form("hold", "Put on hold", [field("reason", "Why? (a few words)", { maxlength: "200" })]),
+    form(
+      "ok",
+      "Save",
+      [
+        field("who", "Who said OK?", { maxlength: "80", required: true }),
+        field("day", "When", { type: "date", max: d.board_day, value: d.board_day, required: true }),
+        field("reason", "How, or anything to remember", { maxlength: "200", placeholder: "e.g. by phone" }),
+      ],
+      bill.hold ? h("p", { class: "small" }, "This also takes it off hold.") : null
+    ),
+  ];
+  let open = left.open || "";
+  function note() {
+    const shown = forms.find((one) => one.state === open);
+    keep(d.id, name, shown ? { open, ...Object.fromEntries(shown.fields.map(({ key, input }) => [key, input.value])) } : null);
+  }
+  const openers = [];
+  function show(state) {
+    open = open === state ? "" : state;
+    for (const one of forms) one.el.hidden = one.state !== open;
+    for (const button of openers) button.setAttribute("aria-expanded", String(button.dataset.state === open));
+    note();
+    const shown = forms.find((one) => one.state === open);
+    if (shown) $("input", shown.el).focus();
+  }
+  const opener = (label, state) => {
+    const button = btn(label, { class: "btn-sm", "aria-expanded": String(open === state), dataset: { state }, onclick: () => show(state) });
+    openers.push(button);
+    return button;
+  };
+  const now = [bill.hold, bill.ok, bill.wrote].filter(Boolean);
+  const standing = new Set(now.map((one) => one.line));
+  const earlier = bill.said.filter((one) => !standing.has(one.line)).reverse();
+  return [
+    now.length || bill.credit
+      ? h("ul", { class: "pay-said" }, now.map((one) => saidRow(one, ctx)), bill.credit ? saidRow({ ...bill.credit, kind: "credit" }, ctx) : null)
+      : null,
+    bill.said.length ? null : h("p", { class: "muted" }, "No one has written about paying this bill in the mail CloseDesk has read."),
+    earlier.length ? [h("h3", { class: "pay-earlier" }, "Also written"), h("ul", { class: "pay-said earlier" }, earlier.map((one) => saidRow(one, ctx)))] : null,
+    h(
+      "div",
+      { class: "row-actions" },
+      bill.hold ? opener("Lift the hold", "lifted") : opener("Put on hold", "hold"),
+      opener("Note an OK", "ok"),
+      h("a", { class: "btn btn-sm", href: bill.ask, title: "Opens a draft in your mail app. You choose whom it goes to." }, "Ask for an OK"),
+      bill.undo ? btn("Undo", { class: "btn-sm btn-quiet", title: "Take back what you set last", onclick: () => ctx.pay({ ...bill.undo, state: "undo" }) }, "undo") : null
+    ),
+    forms.map((one) => one.el),
+  ];
+}
+
+function payingCard(d, ctx) {
+  if (!d.paying.length) return null;
+  const many = d.paying.length > 1;
+  return section(
+    "Paying this bill",
+    { id: "rd-paying", class: "paying" },
+    d.paying.map((bill) =>
+      many
+        ? h("details", { class: "pay-bill", open: d.paying.length < 4 || bill.said.length || kept(d.id, `pay:${bill.key}`) ? true : null }, h("summary", null, h("b", null, bill.invoice || bill.file || "Bill"), bill.amount_label ? ` · ${bill.amount_label}` : "", bill.hold ? " · on hold" : ""), payingBill(d, bill, ctx))
+        : payingBill(d, bill, ctx)
+    ),
+    h("p", { class: "muted small" }, "Read from emails sent by your own company. CloseDesk doesn't approve or pay anything.")
+  );
+}
+
+/** The message, with the sentences marked that were read as an OK or a hold. */
+function withSaid(body, said) {
+  const out = [];
+  let at = 0;
+  for (const words of said) {
+    const start = body.indexOf(words, at);
+    if (start < 0) continue;
+    out.push(body.slice(at, start), h("mark", { id: out.length ? null : "said" }, words));
+    at = start + words.length;
+  }
+  return [...out, body.slice(at)];
 }
 
 /* ---------- Fraud check ---------- */
@@ -860,6 +985,60 @@ function askVendor(d, root) {
   box.scrollIntoView({ block: "center" });
 }
 
+/* ---------- A pay application ---------- */
+
+// Its lines as the form was read, each a click from its place on the page, and what re-adding them and last month's
+// pay app say (payapp.py): the server writes the words, so the classic page says the same.
+const CHECK_LOOK = { wrong: ["chip-warn", "alert"], look: ["", "info"], ok: ["chip-ok", "check"], none: ["faint", "info"] };
+
+function payApp(d, ctx) {
+  return (d.pay_apps || []).map((app) => {
+    const file = d.attachments.find((one) => one.n === app.file) || {};
+    const tab = file.preview && app.page ? "page" : file.tables && !app.page ? "tables" : "text";
+    // The page and the line it is opened for: pageView scrolls to its box and marks it, once.
+    const go = (key) => () => {
+      if (tab !== "page") return;
+      keep(d.id, `page-${app.file}`, app.page > 1 ? app.page : null);
+      keep(d.id, `box-${app.file}`, key);
+    };
+    const link = (key, words, attrs) => h("a", { href: ctx.fileUrl(app.file, tab), dataset: { nav: "" }, onclick: go(key), ...attrs }, words);
+    return section(
+      app.title,
+      { class: "pay-app", aside: app.period ? h("span", { class: "rd-h-aside" }, app.period) : null },
+      app.several ? h("p", { class: "muted small" }, app.name) : null,
+      app.said ? h("p", { class: "pay-said" }, app.said) : null,
+      app.trouble ? h("p", { class: "note" }, app.trouble) : null,
+      app.lines.length
+        ? h(
+            "table",
+            { class: "pay-lines" },
+            h(
+              "tbody",
+              null,
+              app.lines.map((line) =>
+                h("tr", { class: line.key === "due" ? "is-due" : null }, h("td", { class: "pay-no" }, line.line), h("th", { scope: "row" }, line.label), h("td", { class: "num" }, link(line.key, line.value, { title: "Show where it is on the page" })))
+              )
+            )
+          )
+        : null,
+      app.checks.length
+        ? h(
+            "ul",
+            { class: "pay-checks" },
+            app.checks.map((check) => {
+              const [look, sign] = CHECK_LOOK[check.level];
+              const at = check.email_id ? check.text.indexOf(check.named) : -1;
+              const words = at < 0 ? check.text : [check.text.slice(0, at), h("a", { href: `/app/mail/${encodeURIComponent(check.email_id)}`, dataset: { nav: "" } }, check.named), check.text.slice(at + check.named.length)];
+              return h("li", { class: `is-${check.level}` }, h("span", { class: `chip ${look}`, "aria-hidden": "true" }, icon(sign, 12)), h("span", null, words, check.note ? h("small", null, check.note) : null));
+            })
+          )
+        : null,
+      app.notes.map((note) => h("p", { class: "muted small" }, note)),
+      app.trouble ? h("p", null, link(null, "Open the page", { class: "btn btn-sm" })) : null
+    );
+  });
+}
+
 /* ---------- The email ---------- */
 
 export function emailView(d, ctx) {
@@ -878,14 +1057,16 @@ export function emailView(d, ctx) {
         replyBox(d),
         alertBox(d),
         d.summary ? h("p", { class: "rd-summary" }, d.summary) : null,
+        payApp(d, ctx),
         knownBox(d),
+        payingCard(d, ctx),
         facts(d, ctx),
         tasks(d, ctx),
         statementCheck(d, ctx),
         attachments(d, ctx),
         coding(d, ctx),
         // Before the rest of its conversation, which can be long.
-        section("Message", { class: "rd-body-sec" }, h("div", { class: "rd-body" }, body || "(no text)")),
+        section("Message", { class: "rd-body-sec" }, h("div", { class: "rd-body" }, body ? withSaid(body, d.said) : "(no text)")),
         related(d, ctx),
         fraudPanel(d, ctx),
         findings(d, ctx),
@@ -1783,6 +1964,13 @@ function pageView(data, ctx) {
       )
     );
     keys.hidden = !fields.length;
+    // Opened from a figure of the email's pay app card: its box, once.
+    const wanted = kept(email.id, `box-${file.n}`);
+    if (wanted) {
+      keep(email.id, `box-${file.n}`, null);
+      const line = fields.find((field) => field.key === wanted);
+      if (line && line.region !== null) reveal(line.region);
+    }
 
     const told = [];
     if (view.source === "text") told.push("Read from the file's own text (exact): each box is exactly what the file says.");

@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Protocol
 
-from controller_inbox import invoices, mail_words, trouble
+from controller_inbox import invoices, mail_words, payapp, trouble
 from controller_inbox.actions import extract_actions, held_words, keep_task_status, received_day, tasks_before
 from controller_inbox.classify import Classification, classify_document, classify_email, is_data_file, own_words
 from controller_inbox.clock import aware_utc, parse_stamp
@@ -25,6 +25,7 @@ from controller_inbox.extract import (
 )
 from controller_inbox.models import AttachmentRecord, Changed, DocumentType, EmailRecord, ExtractedFields, RawMessage
 from controller_inbox.calendar_events import all_over, invitation_method
+from controller_inbox.file_kinds import has_text
 from controller_inbox.fraud import (
     FREEMAIL,
     assess_email,
@@ -320,6 +321,7 @@ def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Ma
             reassess_email(store, settings, store.get_email(record.id) or record, now=now)
         cost_codes.refresh(store, settings, email_ids=[record.id])
         _settle_conversation(store, settings, store.get_email(record.id) or record, conversation, now=now)
+        payapp.settle(store, settings, record, now=now)
         stored = store.get_email(record.id) or record
         if was_gone or attachments_locked(stored) != (existing is not None and attachments_locked(existing)):
             recheck_passed_on(store, settings, [record.id], now=now)  # who passed it on, read before it
@@ -414,6 +416,7 @@ def _file_record(raw: RawMessage, raw_att, anchor) -> tuple[AttachmentRecord, Cl
         account_last4=bank.account_last4,
         mentions_routing_or_account=fields.mentions_routing_or_account or bank.mentions_routing_or_account,
     )
+    fields = payapp.with_pay_app(fields, raw_att.filename, text)
     classified = _classify_file(raw, raw_att.filename, raw_att.content_type, text, raw_att.size_bytes or len(raw_att.content))
     record = AttachmentRecord(
         id=f"{raw.id}:{raw_att.id}",
@@ -483,7 +486,7 @@ def _classify_file(raw: RawMessage, filename: str, content_type: str, text: str,
         sender=raw.sender_email,
         extracted_text=text,
         content_type=content_type,
-        has_text=bool(text.strip()),
+        has_text=has_text(text),
         empty=not size,
         payment_rule=False,
         own_domains=_own_domains(raw),
@@ -772,6 +775,7 @@ def _classify(
         invitation=invitation,
         colleague=_colleague(me),
         only_invitation=only_invitation,
+        pay_hold=fraud not in {"caution", "high"} and _asks_to_hold(store, settings, me, subject, body, fields),
         invoice_known=known,
     )
     passed_over: list[dict] = []
@@ -826,6 +830,16 @@ def _colleague(record) -> bool:
     if not domain or domain in FREEMAIL:
         return False
     return any(domain_of(address) == domain for address in (getattr(record, "threading", None) or {}).get("to") or [])
+
+
+def _asks_to_hold(store: Store, settings: Settings, record, subject: str, body: str, fields) -> bool:
+    """Whether a colleague asks to hold a payment: someone at the user's own company, when it is known, not a vendor
+    who copied one of theirs."""
+    from controller_inbox import pay_word
+
+    if not _colleague(record) or not pay_word.holds_asked(subject, body, fields.invoice_numbers):
+        return False
+    return pay_word.home(store, settings) in ("", domain_of(record.sender_email))
 
 
 def _talk(record) -> bool:
@@ -1054,6 +1068,7 @@ def rescore_stored(
         if attachments_locked(email) != was_held:
             _refile_holders(store, settings, email, holders, conversation, now=now)
         _settle_conversation(store, settings, email, conversation, now=now)
+    payapp.settle(store, settings, email, now=now)
     return store.get_email(email.id) or email
 
 
@@ -1143,7 +1158,11 @@ def score_again(
         or _entered_elsewhere(store, me, holders, conversation, own_file=me.invoice_file, fraud=check.level),
     )
     # As when the email is read again: the new reading's tasks, keeping what the user did with each.
-    email.actions = keep_task_status(fresh, tasks_before(email))
+    before = tasks_before(email)
+    email.actions = keep_task_status(fresh, before)
+    if not attachments_locked(email):  # the task to check a pay app is made and taken away by payapp.settle
+        there = {item.id for item in email.actions}
+        email.actions += [item for item in before if item.source == payapp.SOURCE and item.id not in there]
     from controller_inbox.reading import assign_script_draft
 
     assign_script_draft(email, said if check.passes_on else None)
@@ -1159,7 +1178,7 @@ def stored_kind(email: EmailRecord, att: AttachmentRecord) -> Classification:
         sender=email.sender_email,
         extracted_text=att.extracted_text,
         content_type=att.content_type,
-        has_text=bool((att.extracted_text or "").strip()),
+        has_text=has_text(att.extracted_text),
         empty=not att.size_bytes,
         payment_rule=False,
         own_domains=_own_domains(email),
