@@ -3,7 +3,7 @@
    Each change goes to the same server code as the classic form; the page is then drawn again from what the
    server says now, with a line under the change saying what happened. */
 
-import { $, $$, h, icon, plural, replace, saveFrom, skeletonReader, toast } from "./dom.js";
+import { $, $$, h, icon, keysAfterReload, plural, replace, saveFrom, skeletonReader, toast } from "./dom.js";
 import { clockTime } from "./format.js";
 import { getJSON, inSentence, postJSON, unanswered } from "./api.js";
 
@@ -1264,7 +1264,10 @@ export function createSettings(ctx) {
       save("sample", "/api/settings/sample", {}, event.currentTarget, {
         busyText: "Loading…",
         // The whole mailbox changed: start the workspace again on Today, as the classic page goes to its dashboard.
-        after: () => setTimeout(() => location.assign("/app"), 600),
+        after: () => {
+          keysAfterReload();
+          setTimeout(() => location.assign("/app"), 600);
+        },
       });
     return section(
       "sample",
