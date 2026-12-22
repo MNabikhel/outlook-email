@@ -26,6 +26,10 @@ _SAYS = when_used(
     rf"|{_START}(?:we|i)(?:\s+have|'ve)?\s+(?:now\s+)?(?:cancell?ed|voided|withdrawn)\s+{_NUMBER}{_END}")
 
 
+# "Already paid? Disregard invoice ...": said of those who have paid, not of everyone.
+_FOR_THE_PAID = when_used(r"(?i)\b(?:already|if)\b[^.!?\n]{0,60}\b(?:paid|sent\s+(?:your\s+)?(?:payment|a\s+che(?:ck|que)))\b")
+
+
 def core(number: str) -> str:
     """The number without "INV" before it, Sage's "-IN" after it, or zeros in front."""
     plain = re.sub(r"(?i)^inv(?:oice)?[\s#.:-]*(?=\d)", "", number.strip())
@@ -47,7 +51,7 @@ def says(number: re.Pattern[str], email: EmailRecord) -> bool | None:
     named = [number.sub("§", one) for one in [subject, *pay_sentences.sentences(typed)] if number.search(one)]
     if not named:
         return None
-    if _DOUBTED & set(email.flags):
+    if _DOUBTED & set(email.flags) or _FOR_THE_PAID.search(typed):
         return False
     lows = (" ".join(one.lower().replace("\u2019", "'").split()) for one in named)
     return any(_SAYS.search(low) and not _NOT_SURE.search(low) for low in lows)
