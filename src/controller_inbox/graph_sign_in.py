@@ -1,0 +1,73 @@
+"""Signing in to Microsoft 365 from Settings → Sync inbox, in both views: the page shows Microsoft's address and the
+code to type there, and says when it is done. IT sets the connection up once (README); a sign-in runs out now and
+then, and the people using CloseDesk never see a terminal to give it a new one."""
+
+from __future__ import annotations
+
+import logging
+import threading
+from typing import Any
+
+from controller_inbox import graph
+from controller_inbox.config import Settings
+from controller_inbox.store import Store
+
+log = logging.getLogger(__name__)
+
+DONE = "You're signed in to Microsoft 365{who}. Click Process new mail to read what came in."
+RAN_OUT = "The sign-in wasn't finished in time, so nothing changed. Click the button for a new code."
+REFUSED = "Microsoft didn't finish the sign-in, so nothing changed. Try again; if it stays, ask your IT team to allow CloseDesk."
+
+
+class SignIn:
+    """The sign-in asked for in Settings: one at a time, and a new one takes the last one's place."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._flow: dict[str, Any] = {}
+        self._shown = {"state": "", "code": "", "url": "", "said": ""}
+
+    def view(self, settings: Settings) -> dict[str, Any]:
+        """``can``: someone signs in on this computer (with an app's own secret, IT's set-up, nobody does). ``state``:
+        "waiting" for the code to be typed at Microsoft, "done", "failed", or ""."""
+        with self._lock:
+            return {"can": settings.graph_configured and not settings.azure_client_secret, **self._shown}
+
+    def start(self, store: Store, settings: Settings) -> dict[str, Any]:
+        """Asks Microsoft for a code, and waits in the background until it is typed there or runs out."""
+        from controller_inbox.cli import _graph_mailbox
+
+        try:
+            client = _graph_mailbox(settings).client
+            flow = client.begin_sign_in()
+        except Exception as exc:
+            log.warning("Couldn't start the Microsoft 365 sign-in", exc_info=True)
+            return self._show({}, "failed", said=graph.said(exc))
+        shown = self._show(flow, "waiting", code=flow["user_code"], url=flow.get("verification_uri") or graph.SIGN_IN_PAGE)
+        threading.Thread(target=self._finish, args=(client, flow, store), name="microsoft-sign-in", daemon=True).start()
+        return shown
+
+    def _show(self, flow: dict[str, Any], state: str, *, code: str = "", url: str = "", said: str = "") -> dict[str, Any]:
+        with self._lock:
+            self._flow["expires_at"] = 0  # the one before, if it still waits, stops
+            self._flow = flow
+            self._shown = {"state": state, "code": code, "url": url, "said": said}
+            return dict(self._shown)
+
+    def _finish(self, client: graph.GraphClient, flow: dict[str, Any], store: Store) -> None:
+        from controller_inbox.overnight import GRAPH_NOTE_KEY
+
+        try:
+            who, why = client.finish_sign_in(flow)
+            if not why:
+                store.set_state(GRAPH_NOTE_KEY, "")
+                state, said = "done", DONE.format(who=f" as {who}" if who else "")
+            else:
+                log.warning("The Microsoft 365 sign-in wasn't finished: %s", why)
+                state, said = "failed", RAN_OUT if why in graph.RAN_OUT else REFUSED
+        except Exception as exc:
+            log.warning("The Microsoft 365 sign-in failed", exc_info=True)
+            state, said = "failed", graph.said(exc)
+        with self._lock:
+            if self._flow is flow:
+                self._shown = {"state": state, "code": "", "url": "", "said": said}

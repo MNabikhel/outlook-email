@@ -17,6 +17,7 @@ from typing import Any, Iterable
 
 import httpx
 import msal
+import requests  # what MSAL signs in with
 
 from controller_inbox.clock import parse_stamp
 from controller_inbox.extract import html_to_text
@@ -34,13 +35,38 @@ DIGEST_SUBJECT = "CloseDesk daily digest — "
 
 
 class GraphError(RuntimeError):
-    pass
+    """``status``: what Microsoft answered (HTTP), 0 when it is something else."""
+
+    def __init__(self, message: str, status: int = 0):
+        super().__init__(message)
+        self.status = status
 
 
 SIGN_IN = (
-    "Microsoft 365 needs you to sign in again before CloseDesk can read your mail there. Ask whoever set it up on this "
-    "computer (IT, say) to run the sign-in: \"python -m controller_inbox auth\" in the CloseDesk folder."
+    "Microsoft 365 needs you to sign in again before CloseDesk can read your mail there. In Settings → Sync inbox, "
+    "click Sign in to Microsoft 365."
 )
+SIGN_IN_PAGE = "https://microsoft.com/devicelogin"
+RAN_OUT = {"expired_token", "code_expired", "authorization_pending"}  # what a code nobody typed in time ends as
+AGAIN = "CloseDesk tries again the next time it reads mail."
+NOT_REACHED = f"CloseDesk couldn't reach Microsoft 365. Check that this computer is online. {AGAIN}"
+NOT_NOW = f"Microsoft 365 is too busy to answer just now. {AGAIN}"
+NOT_ALLOWED = "Microsoft 365 didn't let CloseDesk read this mailbox. Ask your IT team to allow CloseDesk to read its mail."
+NOT_READ = f"Microsoft 365 mail couldn't be read this time. {AGAIN} If it stays, tell your IT team."
+
+
+def said(exc: BaseException) -> str:
+    """Why Microsoft 365 couldn't be read, in plain words. What it answered itself, for IT, is in CloseDesk's log."""
+    if isinstance(exc, GraphError):
+        if str(exc) == SIGN_IN or exc.status == 401:
+            return SIGN_IN
+        if exc.status == 403:
+            return NOT_ALLOWED
+        if exc.status == 429 or exc.status >= 500:
+            return NOT_NOW
+    if isinstance(exc, (httpx.TransportError, requests.ConnectionError, requests.Timeout)):
+        return NOT_REACHED
+    return NOT_READ
 
 
 class GraphClient:
@@ -98,15 +124,35 @@ class GraphClient:
             if not result and not self.interactive and device_code_printer is None:
                 raise GraphError(SIGN_IN)
             if not result:
-                flow = self.app.initiate_device_flow(scopes=DELEGATED_SCOPES)
-                if "user_code" not in flow:
-                    raise GraphError(f"Could not start device login: {flow}")
+                flow = self.begin_sign_in()
                 (device_code_printer or print)(flow["message"])
                 result = self.app.acquire_token_by_device_flow(flow)
         if not result or "access_token" not in result:
             raise GraphError(result.get("error_description") if result else "No token returned")
         self._persist_cache()
         return result["access_token"]
+
+    def begin_sign_in(self) -> dict[str, Any]:
+        """What Microsoft gives for a new sign-in: ``user_code`` to type at ``verification_uri``."""
+        flow = self.app.initiate_device_flow(scopes=DELEGATED_SCOPES)
+        if "user_code" not in flow:
+            raise GraphError(f"Could not start device login: {flow}")
+        return flow
+
+    def finish_sign_in(self, flow: dict[str, Any]) -> tuple[str, str]:
+        """Waits until the code is typed at Microsoft, and keeps the sign-in: who signed in, and
+        Microsoft's name for why it wasn't finished ("" when it was)."""
+        before = {account.get("home_account_id") for account in self.app.get_accounts()}
+        result = self.app.acquire_token_by_device_flow(flow) or {}
+        if "access_token" not in result:
+            return "", str(result.get("error") or "no token")
+        # Signed in as someone else: theirs is the mail read from now on, not the first account's still kept here.
+        now = [account for account in self.app.get_accounts() if account.get("home_account_id") not in before]
+        for account in self.app.get_accounts() if now else []:
+            if account not in now:
+                self.app.remove_account(account)
+        self._persist_cache()
+        return str((result.get("id_token_claims") or {}).get("preferred_username") or ""), ""
 
     def _user_root(self) -> str:
         if self.mailbox:
@@ -122,9 +168,9 @@ class GraphClient:
         with httpx.Client(timeout=self.timeout) as client:
             response = client.get(url, headers=headers, **kwargs)
         if response.status_code == 429:
-            raise GraphError("Microsoft Graph throttled the request (HTTP 429). Wait and retry.")
+            raise GraphError("Microsoft Graph throttled the request (HTTP 429). Wait and retry.", 429)
         if response.status_code >= 400:
-            raise GraphError(f"Graph {response.status_code}: {response.text[:800]}")
+            raise GraphError(f"Graph {response.status_code}: {response.text[:800]}", response.status_code)
         return response
 
     def get_json(self, path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
