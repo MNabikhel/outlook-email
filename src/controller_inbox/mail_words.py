@@ -953,8 +953,13 @@ _OTHER_ASK = re.compile(
 )
 
 
-# "code it to 6100", "review the hours on it with Tomas": more than to enter it.
-_MORE_THAN_PAYING = re.compile(r"\bto\s+(?:gl\s+|account\s+|job\s+)?\d{3,}|\b(?:with|against)\s+[A-Z]|\b(?:hours|quantit\w+|coding|job|jobs)\b")
+# "code it to 6100", "review the hours on it with Tomas": more than to enter it. So is what to pay of it ("the Dayton
+# entity's share only", "half now", "less the deposit"), and to pay it after something.
+_MORE_THAN_PAYING = re.compile(
+    r"\bto\s+(?:gl\s+|account\s+|job\s+)?\d{3,}|\b(?:with|against)\s+[A-Z]|\b(?:hours|quantit\w+|coding|job|jobs)\b|"
+    r"\b(?:only|share|portion|half|partial(?:ly)?|part\s+of|less|minus|deduct\w*|except|excluding)\b|"
+    r"\b(?:pay|process|enter|code|post|release)\s+(?:\w+\s+){0,2}(?:after|once)\b"
+)
 
 
 def only_about_the_bill(sentence: str) -> bool:

@@ -389,8 +389,8 @@ def extract_actions(
             if any(item.source == "wire" for item in items) and PAYING_RE.search(sentence) and mail_words.only_about_the_bill(sentence):
                 continue
             if any(item.source == "invoice" for item in items) and mail_words.only_about_the_bill(sentence):
-                _sooner(items, asked_by(sentence, as_of=received_on or as_of), as_of, importance)
-                continue  # entering the invoice is the first step of paying it
+                if _sooner(items, asked_by(sentence, as_of=received_on or as_of), as_of, importance):
+                    continue  # entering the invoice is the first step of paying it
             if mail_words.only_says_review(sentence) and (quote or category == DocumentType.NOTIFICATION or any(item.source == "invoice" for item in items)):
                 continue  # the task to enter the invoice, or to decide on the quote, says as much
             if (w9 and mail_words.sends_the_w9(sentence)) or (renewal and mail_words.says_no_in_time(sentence)):
@@ -476,11 +476,13 @@ def statement_task(subject: str) -> tuple[str, str]:
     return title, "Compare it with AP: invoices that never arrived, amounts that differ, and what is past due."
 
 
-def _sooner(items: list[ActionItem], day: str | None, as_of: date, importance: Importance) -> None:
-    """ "Please pay by Friday" on an invoice due next month: its one task is for Friday."""
+def _sooner(items: list[ActionItem], day: str | None, as_of: date, importance: Importance) -> bool:
+    """ "Please pay by Friday" on an invoice due next month: its one task is for Friday. False when the day asked for is
+    on no task: with several invoices it doesn't say which, so the ask stays a task of its own."""
     bills = [n for n, item in enumerate(items) if item.source == "invoice"]
     if day and len(bills) == 1 and (not items[bills[0]].due_date or day < items[bills[0]].due_date):
         items[bills[0]] = replace(items[bills[0]], due_date=day, priority=_due_priority(day, as_of, importance))
+    return not day or len(bills) == 1 or all(items[n].due_date and items[n].due_date <= day for n in bills)
 
 
 def keep_task_status(fresh: list[ActionItem], stored: list[ActionItem]) -> list[ActionItem]:
