@@ -73,7 +73,7 @@ _RATE_BEFORE = re.compile(
     re.IGNORECASE,
 )
 _RATE_AFTER = re.compile(
-    r"^\s*(?:(?:/|per\b|each\b|apiece\b|ea\b|an?\s+(?:head|person|hour|day|week|month|year|yard|foot|ton|load|unit|piece|sheet|gallon|mile|lot|visit)\b|x\s?\d|late\s+(?:fee|charge)|(?:service|finance)\s+charge|deposit\b|retainer\b|credit\b|discount\b|off\b|deductible\b|limit\b|/hr)|"
+    r"^\s*(?:(?:/|per\b|each\b|apiece\b|ea\b|an?\s+(?:head|person|hour|day|week|month|year|yard|foot|ton|load|unit|piece|sheet|gallon|mile|lot|visit)\b|an?\s+(?:push|cut|mow|trip|drop|pull|plate|guest|night|bag|box|case|door|window|room|page|copy|seat|class|session|pallet|roll|bundle|square)\b|x\s?\d|late\s+(?:fee|charge)|(?:service|finance)\s+charge|deposit\b|retainer\b|credit\b|discount\b|off\b|deductible\b|limit\b|/hr)|"
     r"(?:was\s+)?(?:paid|received|credited|refunded|collected)\b)",
     re.IGNORECASE,
 )
@@ -83,7 +83,7 @@ _RATE_AFTER = re.compile(
 _NOT_IN = re.compile(r"\bpayment\s+of\s+(?:my|our)\s+(?=fee|bill|invoice|balance|premium)|\b(?:not|never|(?:has|have)n't)\s+(?:yet\s+)?(?:been\s+)?(?:received|paid)\b", re.IGNORECASE)
 
 _BEFORE_THIS = re.compile(r"\b(?:previous|prior|opening|beginning)\s+$", re.IGNORECASE)  # the "balance" of last month
-_AFTER_THIS = re.compile(r"\bafter\s+(?:this\s+)?payment\b", re.IGNORECASE)  # "Remaining policy balance after payment": what comes later
+_AFTER_THIS = re.compile(r"\bafter\s+(?:(?:this\s+)?payment|this\s+instal+ment)\b", re.IGNORECASE)  # "Remaining policy balance after payment": what comes later
 # The least that keeps a policy going is what a premium's notice asks for. On a card's statement it is only a part of what is owed.
 _MINIMUM_DUE = re.compile(r"\bminimum\s+(?:amount\s+|payment\s+)?due\b(?:" + _THEN + _ANY_SUM + r"|" + _BY_A_DAY + _THEN + _SUM.replace("?P<sum>", "?P<sum2>") + ")", re.IGNORECASE)
 _A_PREMIUM = re.compile(r"\bpremium\b", re.IGNORECASE)
@@ -140,6 +140,33 @@ def _not_the_readers(text: str) -> bool:
     return bool(_NOT_YOURS.search(text) or _NOT_YOURS.search(_joined(text)))
 
 
+_A_NUMBER = r"\$?(?:\d{1,3}(?:,\d{3})+|\d{1,6})(?:\.\d\d)?(?![\w%/:-]|[.,]\d)"
+_WORKED_IN_WORDS = re.compile(
+    r"(?P<so>\b(?:so|makes|leaves|comes\s+to|equals)\s+(?:that's\s+|it's\s+|just\s+)?|=\s*)?(?:(?P<n>(?<![\w.,/#:$-])\d{1,3})\s+(?:[a-z]+\s+){0,3}?(?:at|x|@)\s+)?(?P<sum>(?<![\w.,/#:$-])" + _A_NUMBER + ")", re.IGNORECASE
+)
+
+
+def worked_out(text: str) -> float | None:
+    """The sum a letter works out itself: "1450 plus 86.40 for paint so 1536.40", "so 2091 and you gave me 500 so 1591 left". Only
+    when it is right: what follows "so" is what the sums before it add up to, or one of them less the next."""
+    if not re.search(r"\b(?:so|makes|leaves|comes\s+to|equals)\b|=", text, re.IGNORECASE):
+        return None
+    sums: list[float] = []
+    last = None
+    for match in list(_WORKED_IN_WORDS.finditer(text))[:40]:
+        value = round(_value(match.group("sum")) * int(match.group("n") or 1), 2)
+        if match.group("so") and value >= 10:
+            tails = [round(sum(sums[start:]), 2) for start in range(max(0, len(sums) - 12), len(sums) - 1)]
+            less = round(sums[-2] - sums[-1], 2) if len(sums) > 1 else None
+            last = value if value in tails or value == less else None
+        sums.append(value)
+    return last
+
+
+# "185 same as last month": a price with no mark, known by what it is like.
+_AS_BEFORE = re.compile(r"(?<![\w.,/#:$-])(?P<sum>" + _A_NUMBER + r"),?\s+(?:(?:the\s+)?same\s+as\s+(?:last|usual|before|always)|as\s+(?:usual|always)|like\s+last\s+(?:time|month|year))\b", re.IGNORECASE)
+
+
 def amount_owed(text: str) -> float | None:
     """What a text says is owed: the sum it calls so, else its total, else the only sum in it. None when two could be meant."""
     return amount_said(text)[0]
@@ -161,6 +188,14 @@ def amount_said(text: str) -> tuple[float | None, str]:
             return owed[0], "owed"
         both = set(owed) & set(totals)
         return (both.pop() if len(both) == 1 else None), "owed"
+    if (worked_in_words := worked_out(whole)) is not None:
+        return worked_in_words, "total"
+    if len(set(totals)) > 1:
+        top, others = max(totals), sorted({*totals, *_found(_EVERY_SUM, whole)} - {max(totals)})[:30]
+        if any(round(top - one, 2) in others and round(top - one, 2) != one for one in others):
+            return top, "total"  # "the regular 5,850 plus your part, 412 even, so 6,262 all together"
+    if not totals and len(as_before := {_value(match.group("sum")) for match in _AS_BEFORE.finditer(whole)} - {0.0}) == 1:
+        return as_before.pop(), "total"
     if not totals and not _EVERY_SUM.search(whole):
         totals = some(_BARE_TOTAL_AFTER)
     if totals:
@@ -206,7 +241,7 @@ _PAY_ME = re.compile(
     r"\b(?:half|\d\d\s?%)\s+now\b(?=[^.?!\n]{0,20}\b(?:half|rest|balance|remainder|remaining|other|\d\d\s?%))|\bappreciate\s+(?:prompt\s+|your\s+)?payment\b|\b(?:check|cash|card|venmo|zelle)(?:\s*,\s*\w+)?\s*,?\s+or\s+(?:check|cash|card|venmo|zelle)\b|\bmail\s+(?:a\s+)?check\b|\badd\s+it\s+to\s+your\s+next\s+(?:payment|check)\b|"
     r"\b(?:include|put)\s+(?:it|this|that)\s+(?:with|in|on)\s+(?:the|your)\s+next\s+(?:check|payment|pay)\b|\b(?:billed|charged|put\s+it|put)\s+(?:it\s+)?(?:to|on)\s+(?:the|your|an?)\s+(?:\w+\s+){0,2}account\b|"
     r"\b(?:here(?:'s|\s+is)|this\s+is)\s+what(?:'s|\s+is)\s+(?:owed|due)\b|\bget\s+(?:that|this|it|me)\s+(?:out|paid|to\s+me|taken\s+care\s+of)\b|\bsquare\s+(?:up|with)\b|\bwe're\s+square\b|\bsettle\s+up\b|\b(?:no\s+rush|no\s+hurry|whenever\s+you)\b[^.\n]{0,40}|\btime\s+to\s+bill\b|"
-    r"\b(?:put|drop|get|pick\s+up|(?:swing|come|stop)\s+by\s+for)\s+(?:(?:me|us)\s+)?(?:a|the|your|my|our)\s+(?:check|cheque|payment)\b|\bdrop\s+(?:it|that)\s+off\b|\bmake\s+(?:it|that|them)\s+out\s+to\b|\bmake\s+(?:(?:a|the|your|all)\s+)?(?:checks?|cheques?)\s+(?:out|payable|to)\b|\d\s+(?:total,?\s+)?please\b|\blast\s+day\s+to\s+pay\b|"
+    r"\b(?:put|drop|get|pick\s+up|(?:swing|come|stop)\s+by\s+for)\s+(?:(?:me|us)\s+)?(?:a|the|your|my|our)\s+(?:check|cheque|payment)\b|\bdrop\s+(?:it|that)\s+off\b|\bmake\s+(?:it|that|them)\s+out\s+to\b|\bmake\s+(?:(?:a|the|your|all)\s+)?(?:checks?|cheques?)\s+(?:out|payable|to)\b|\d\s+(?:total,?\s+)?please\b|(?:^|[.!]\s+)by\s+(?:the\s+)?" + _DAY + r"[^.\n]{0,30}\b(?:please|as\s+(?:always|usual))\b|\blast\s+day\s+to\s+pay\b|"
     r"\b(?:mail|send|drop)\s+(?:that|it)\s+(?:to\s+(?:me|us)|over|along)\b|\b(?:get(?:ting)?|be)\s+paid\s+(?:by|before|this|next|on)\b|\b(?:bring|get)\s+(?:your|the|this)\s+(?:\w+\s+)?(?:account|membership|balance)\s+(?:current|up\s+to\s+date)\b|"
     r"\b(?:the\s+)?(?:usual|same|normal|regular)\s+terms\b|\bpayment\s+(?:to|via|through)\s+(?:my|our)\b|\boutstanding\s+since\b|\bdue\s+(?:me|us)\b|\b(?:not|n't)\s+(?:yet\s+)?(?:reached\s+us|arrived|come\s+in|been\s+received)\b|\bcheck\s+run\b|\bnow\s+payable\b|"
     r"\b(?:please|pls|kindly|if|can|could)\b[^.?!\n]{0,60}?\b(?:payment|pay)\s+run\b|\b(?:can|could|need)\b[^.?!\n]{0,30}?\bw(?:ith|/)?\s+(?:the|your|this\s+week's)\s+(?:[\w']+\s+){0,2}checks\b|\b(?:please|kindly|(?:would|could|can)\s+you)\s+(?:please\s+|kindly\s+)?(?:arrange\s+(?:for\s+)?(?:the\s+)?payment|(?:cut|write)\s+(?:(?:me|us)\s+)?(?:that|this)\s+check)\b|"
@@ -289,6 +324,7 @@ _FINE = re.compile(
     r"\bdeposit\s+(?:you\s+)?(?:already\s+)?(?:was\s+|has\s+been\s+)?paid\b|\bafter\s+(?:the\s+|your\s+)?deposit\b|"
     r"\b(?:last|previous|prior|earlier|august|july|june|may|september)\s+(?:month's\s+)?(?:one|bill|invoice|payment|balance|rent)\s+(?:was|is|has\s+been)\s+paid\b[^.\n]{0,40}|"
     r"\b(?:as|per|same\s+as|matches|under|on|to|from|than|within)\s+(?:the\s+|our\s+|my\s+|your\s+)?(?:\w+\s+){0,2}?(?:quote|estimate|proposal|bid)\b[^.\n]{0,20}|\bof\s+(?:the|our)\s+\$[\d,.]{1,14}\s+(?:quote|estimate|proposal|bid)\b|\b(?:as|we|i|had|originally)\s+(?:quoted|estimated|bid)\b|\bthan\s+(?:(?:we|i|was|were|had|first|originally|been)\s+){0,3}(?:estimated|quoted|budgeted)\b|\b(?:quoted|estimated)\s+(?:you|price|at|earlier)\b|\b(?:real\s+estate\s+)?tax\s+estimate\b|\bcam\s+estimate\b|\bestimated\s+(?:annual\s+)?premium\b|"
+    r"\bif\s+(?:you|u)\s+want\s+to\s+(?:just\s+)?(?:do\s+it\s+(?:on|in|by|with)|leave|mail|drop|pay|put|send)\b[^.\n]{0,60}|"
     r"\b(?:if|in\s+case)\s+(?:you\s+have\s+already|you've\s+already|you\s+already|payment\s+has|it\s+has|already)\b[^.\n]{0,120}|\b(?:a\s+)?receipt\s+will\s+follow\b|\bunless\b[^.\n]{0,80}\bpaid\b",
     re.IGNORECASE,
 )
@@ -303,6 +339,11 @@ class PlainBill:
 
     amount: float
     reminds: bool = False
+    due: str = ""  # the day it is wanted by, when asked_sums.py read it, with the number it goes by
+    number: str = ""
+    # It lays out what is asked, so whatever else the mail sounds like ("unsubscribe", "audit"), it is a bill.
+    laid_out: bool = False
+    several: int = 0  # how many accounts it lists, each with its own sum and day
 
 
 _REMINDS = re.compile(
@@ -357,7 +398,7 @@ def _wants_paying(text: str, how: str = "") -> bool:
     if how == "owed" and not _STATEMENT.search(text) and any(_OWED_NOW.search(part) and not part.rstrip().endswith("?") for part in _pieces(text)):
         return True
     text = _OTHER_THINGS_DUE.sub(" ", text)
-    done = bool(_WORK_DONE.search(text) or _WORKED_OUT.search(text))
+    done = bool(_WORK_DONE.search(text) or _WORKED_OUT.search(text) or worked_out(text) is not None)
     if done and how == "total" and _MEANS.search(text) and "?" not in text:
         return True  # "Rail is up and painted, total 690. Zelle or a check by mail."
     only_how = how == "only" and not done
@@ -459,31 +500,53 @@ def of_paper(subject: str, own: str, name: str, text: str) -> PlainBill | None:
     return PlainBill(amount, reminds(subject, own)) if amount else None
 
 
-def in_mail(subject: str, body: str, *, colleague: bool) -> PlainBill | None:
+def _asked(subject: str, own: str, as_of: date | None) -> PlainBill | None:
+    """The bill in an outsider's words that the rules here don't know, when it is laid out as one (asked_sums.py)."""
+    from controller_inbox import asked_sums
+
+    as_of = as_of or date.today()
+    if rows := asked_sums.accounts(subject, own, as_of=as_of):
+        return PlainBill(round(sum(row.amount for row in rows), 2), reminds(subject, own), min(row.due for row in rows), laid_out=True, several=len(rows))
+    found = asked_sums.asked(subject, own, as_of=as_of, letter=True)
+    return PlainBill(found.amount, reminds(subject, own), found.due, found.number, laid_out=True) if found else None
+
+
+def in_mail(subject: str, body: str, *, colleague: bool, as_of: date | None = None) -> PlainBill | None:
     """The bill an email is, in its sender's words, or, when a colleague passes one on to be paid (or with nothing said), in
-    those of the email under theirs. What a colleague says they are owed themselves is no vendor's bill."""
+    those of the email under theirs. What a colleague says they are owed themselves is no vendor's bill. ``as_of``: the day
+    it was sent."""
+    from controller_inbox import asked_sums
     from controller_inbox.classify import normalize_text, own_words
 
     subject, text = normalize_text(subject), normalize_text(body)
     own = own_words(text)
     if not colleague:
-        return of_mail(subject, own)
+        fields = asked_sums.laid_out(subject, _straight(own)[:MOST], as_of=as_of) if as_of else None
+        if fields:
+            return PlainBill(fields.amount, reminds(subject, own), fields.due, fields.number, laid_out=True)
+        return of_mail(subject, own) or _asked(subject, own, as_of)
     under = mail_asks.handed_on(subject, text)
     if not under:
         return None
     said = bool(text[: len(text) - len(under)].strip())
-    if said and not mail_asks.wants_it_paid(subject, text, own):
+    wanted = said and mail_asks.wants_it_paid(subject, text, own)
+    if said and not wanted and not asked_sums.leaves_it_to_you(own):
         return None
     under = re.sub(r"(?im)^\W*(?:from|to|cc|sent|date|subject|begin forwarded.*|-+\s*(?:forwarded|original).*)\b[^\n]*$", "", under)
-    return of_mail(re.sub(r"(?i)^(?:\W*(?:fwd?|fw)\s*:)+\s*", "", subject), own_words(under), asked=said)
+    subject, under = re.sub(r"(?i)^(?:\W*(?:fwd?|fw)\s*:)+\s*", "", subject), own_words(under)
+    return (of_mail(subject, under, asked=wanted) if wanted or not said else None) or _asked(subject, under, as_of)
 
 
 def with_bill(fields: ExtractedFields, bill: PlainBill, own: str, *, as_of: date) -> ExtractedFields:
     """An email's fields with the sum it says is owed, unless its papers or you say another, and the day it wants it by."""
-    if not fields.taught.get("total") and (fields.payable is None or not fields.invoice_numbers):
+    if not fields.taught.get("total") and (bill.laid_out or fields.payable is None or not fields.invoice_numbers):
         others = [amount for amount in fields.amounts if amount != bill.amount]
-        fields = replace(fields, payable=bill.amount, payable_in_file=False, amount_unsure=False, amounts=[bill.amount, *others][:8], not_owed=[amount for amount in fields.not_owed if amount != bill.amount])
-    if not fields.due_dates and (day := day_to_pay(own, as_of=as_of)):
+        fields = replace(fields, payable=bill.amount, payable_in_file=False, amount_unsure=False, amounts=[bill.amount, *others][:8], not_owed=[amount for amount in fields.not_owed if amount != bill.amount], several=bill.several)
+    if bill.number and not fields.invoice_numbers:
+        fields = replace(fields, invoice_numbers=[bill.number])
+    if bill.due and not fields.taught.get("due_date"):
+        return replace(fields, due_dates=[bill.due])
+    if not fields.taught.get("due_date") and (day := _said_by_itself(own, as_of) or (None if fields.due_dates else day_to_pay(own, as_of=as_of))):
         fields = replace(fields, due_dates=[day])
     return fields
 
@@ -495,11 +558,24 @@ _FOR_PAYING = re.compile(r"\b(?:pay\w*|paid|due|remit\w*|checks?|cheques?|money|
 _PAY_WORD = re.compile(r"\b(?:due|pay|payment|balance|remit)\b", re.IGNORECASE)
 
 
+_BY_ITSELF = re.compile(r"(?:^|[.!]\s+)by\s+(?P<day>(?:the\s+)?(?:\d{1,2}(?:st|nd|rd|th)|(?:mon|tues|wednes|thurs|fri)day|" + r"(?:jan|feb|mar|apr|may|june?|july?|aug|sept?|oct|nov|dec)[a-z]*\.?\s+\d{1,2}))\b[^.!?\n]{0,40}\b(?:please|as\s+(?:always|usual))\b", re.IGNORECASE)
+
+
+def _said_by_itself(own: str, as_of: date) -> str | None:
+    """"By the 5th same as always please.": the day in a sentence of its own, after the sum."""
+    from controller_inbox.extract import parse_due_date
+
+    days = {parse_due_date(match.group("day"), as_of=as_of) for match in _BY_ITSELF.finditer(_straight(own)[:MOST])} - {None}
+    return days.pop() if len(days) == 1 else None
+
+
 def day_to_pay(own: str, *, as_of: date) -> str | None:
     """The one day a bill in plain words wants its money by, or None when it names none, or several."""
     from controller_inbox.extract import _ANY_DATE, parse_due_date
     from controller_inbox.the_day import days_said
 
+    if day := _said_by_itself(own, as_of):
+        return day
     said = {parse_due_date(match.group(1), as_of=as_of) for match in re.finditer(r"\b(?:payment|balance|total)\s+(?:is\s+)?due\b[^.\n]{0,40}?(?<!\d)(" + _ANY_DATE + ")", _straight(own)[:MOST], re.IGNORECASE)} - {None}
     # "It can go with the Oct 2 check run"
     said = said or {parse_due_date(match.group(1), as_of=as_of) for match in re.finditer(r"\b(" + _DAY + r")\s+(?:check|payment|pay)\s+run\b", _straight(own)[:MOST], re.IGNORECASE)} - {None}

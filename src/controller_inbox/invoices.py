@@ -58,6 +58,8 @@ class Invoice:
     came_with: str = ""
     # The credit memos that came in the same email: (its number, the invoice it is for, its amount as printed).
     credits: tuple[tuple[str, str, str], ...] = ()
+    # The account it is for, when one notice lists several. No number of a bill: it comes again next month.
+    account: str = ""
 
     @property
     def pay_app(self) -> dict:
@@ -500,6 +502,16 @@ def _of(files: Files, fields: ExtractedFields, body: str, received: date) -> lis
                 for number, amount, day in apart
             ]
         number = fields.primary_invoice or ""
+        if fields.several and not files:
+            from controller_inbox import asked_sums
+
+            # A notice of several accounts: each has its own sum and day.
+            rows = asked_sums.accounts("", body, as_of=received)
+            if len(rows) == fields.several:
+                return [
+                    Invoice(f"{WHOLE_EMAIL}-{n}", None, replace(fields, several=0, payable=row.amount, amounts=[row.amount], due_dates=[row.due]), "", "", row.amount, row.due, f"Account {row.account}" if row.account else "", account=row.account)
+                    for n, row in enumerate(rows, 1)
+                ]
         return [_dated(Invoice(WHOLE_EMAIL, None, fields, text, number, fields.primary_amount), [fields.primary_due], [text], received)]
     # The days the email's own text names, which are for all it brings.
     in_files = {day for att, _kind in files for day in att.extracted_fields.due_dates}
@@ -749,6 +761,12 @@ def of_file(att: AttachmentRecord, received: date) -> ExtractedFields:
     fields = replace(att.extracted_fields, several=0, amount_unsure=False)
     if att.document_type != DocumentType.AP_INVOICE:
         return fields
+    if plain_bills.REASON in att.classification_reasons and not fields.taught:
+        from controller_inbox import asked_sums
+
+        asks = asked_sums.on_paper(att.filename, att.extracted_text or "", as_of=received, need_day=False)
+        if asks is not None:
+            fields = replace(fields, payable=asks.amount, due_dates=[asks.due] if asks.due else fields.due_dates, invoice_numbers=fields.invoice_numbers or ([asks.number] if asks.number else []))
     parts = _parts(replace(att, extracted_fields=fields), received)
     if len(parts) > 1:
         return replace(fields, several=len(parts), payable=round(sum(one.amount or 0 for one in parts), 2))

@@ -352,7 +352,8 @@ _CONTRACT_NO = re.compile(
     r"\b(?:(?:sub)?contract ?(?:number|no\.?|#)|(?:subcontract|commitment)(?: ?(?:number|no\.?|#))?)[ :#|]{1,6}(?=[\w.-]{0,20}\d)([A-Z0-9][\w.-]{2,20})(?![/\w,])", re.I
 )
 _JOB_NO = re.compile(r"\b(?:project|job) ?(?:numbers?|nos?\.?|#)?[ :#|]{1,6}(\d{2,6}(?:-\d{2,5})?)(?![\d,./-])", re.I)
-_BY = re.compile(r"\b(?:from(?: ?\(? ?(?:sub)?contractor ?\)?)?|(?:sub)?contractor) ?[:|][ :|]{0,4}([A-Z][^|\n:]{2,60})", re.I)
+# Not "To contractor: Hollis Build": that is whom the subcontractor asks.
+_BY = re.compile(r"\b(?<!to )(?<!to \()(?:from(?: ?\(? ?(?:sub)?contractor ?\)?)?|(?:sub)?contractor) ?[:|][ :|]{0,4}([A-Z][^|\n:]{2,60})", re.I)
 _BY_ENDS = re.compile(r"\b(?:via\b|application|project|period|architect|by\b)", re.I)
 _PERIOD = re.compile(
     r"\bperiod ?(?:to|ending|end|thru|through)[ :|]{0,6}(?:(\d{1,2})/(\d{1,2})/(\d{4}|\d{2})(?!\d)|(\d{4})-(\d{2})-(\d{2})|([A-Z][a-z]{2,8})\.? (\d{1,2}),? (\d{4}))", re.I

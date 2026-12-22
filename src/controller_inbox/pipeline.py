@@ -173,7 +173,7 @@ def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Ma
         said, fields, own_files = without_held(check, clean.subject, body_text, att_records, anchor=anchor, vendor=_vendor_hint(raw))
         att_classifications = [kind for att, kind in zip(att_records, att_classifications, strict=True) if att in own_files]
         own_filed = [(att, kind) for att, kind in filed if att in own_files]
-    owed = _said_owed(raw, clean.subject, said, fields, check, att_classifications, ctx.ours)
+    owed = _said_owed(raw, clean.subject, said, fields, check, att_classifications, ctx.ours, anchor)
     if owed:
         fields = merged_fields = plain_bills.with_bill(fields, owed, own_words(said), as_of=anchor)
     from controller_inbox.links import conversation_members
@@ -383,14 +383,14 @@ def _brings_a_bill(kinds: list[Classification]) -> bool:
     return any(kind.document_type == DocumentType.AP_INVOICE for kind in kinds)
 
 
-def _said_owed(email, subject: str, said: str, fields: ExtractedFields, check, kinds: list[Classification], ours: Collection[str]) -> plain_bills.PlainBill | None:
+def _said_owed(email, subject: str, said: str, fields: ExtractedFields, check, kinds: list[Classification], ours: Collection[str], sent) -> plain_bills.PlainBill | None:
     """The bill an email is in plain words (plain_bills.py), when no file of it is one. None for mail the fraud check holds or
     doubts, or that passes such mail on: that is handled as it is."""
     if check.level in {"high", "caution"} or check.passes_on or _brings_a_bill(kinds):
         return None
     if fields.invoice_numbers and (mail_words.asks_when_paid(subject, own_words(said)) or re.search(r"\bstatement\b", f"{subject}\n{said}", re.IGNORECASE)):
         return None  # it names an invoice that has, or will have, its own email: a question about that one, or a statement of it
-    return plain_bills.in_mail(subject, said, colleague=company.likely(email, ours))
+    return plain_bills.in_mail(subject, said, colleague=company.likely(email, ours), as_of=sent)
 
 
 def _only_talks(check, said: str) -> bool:
@@ -540,6 +540,7 @@ def _classify_file(raw: RawMessage, filename: str, content_type: str, text: str,
         empty=not size,
         payment_rule=False,
         own_domains=company.own_mail(raw, ours),
+        received_at=raw.received_at,
     )
 
 
@@ -1238,7 +1239,7 @@ def score_again(
                                            vendor=email.sender_name if email.sender_email else "")
     ours = company.ours(store, settings) if ours is None else ours
     attachments = _beside_an_invoice(files, [(kinds or {}).get(att.id) or stored_kind(email, att, ours) for att in files])
-    owed = _said_owed(email, email.subject, said or "", fields, check, attachments, ours)
+    owed = _said_owed(email, email.subject, said or "", fields, check, attachments, ours, anchor)
     if owed:
         fields = email.extracted = plain_bills.with_bill(fields, owed, own_words(said or ""), as_of=anchor)
     from controller_inbox.links import conversation_members
@@ -1339,6 +1340,7 @@ def stored_kind(email: EmailRecord, att: AttachmentRecord, ours: Collection[str]
         empty=not att.size_bytes,
         payment_rule=False,
         own_domains=company.own_mail(email, ours),
+        received_at=email.received_at,
     )
 
 
