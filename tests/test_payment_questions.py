@@ -139,6 +139,25 @@ def test_a_chase_for_an_invoice_that_never_came_says_so_on_the_bills(store, sett
     assert row["id"] == email.id and row["note"] == bills.ONLY_ASKED
 
 
+@pytest.mark.parametrize("asker", [HARBOR, "Tony Vega <tony@horizongoods.example>"])
+@pytest.mark.parametrize("words", ["When will invoice 55120 for $2,310.00 be paid?", "When will these invoices be paid?\n\n55120 11/06/2026 $2,310.00\n55163 11/20/2026 $1,145.00",
+                                   "Invoice 55120 for $2,310.00 is past due. When can we expect payment?"])
+def test_the_invoice_that_comes_after_the_question_is_the_bill(store, settings, drop, box, asker, words):
+    from controller_inbox import today
+
+    drop("Pour on Friday", "The pump truck comes at 7 on Friday.", day=2)
+    email = drop("Invoice 55120", words, sender=asker, day=18)
+    bill = drop("Invoice 55120", "Here is the copy.", sender=HARBOR, day=19, files=invoice("55120", "$2,310.00", "Due Date: 12/05/2026"))
+    email = store.get_email(email.id)
+    assert email.category == DocumentType.REPLY_NEEDED and "duplicate_invoice" not in store.get_email(bill.id).flags
+    assert not any("duplicate" in task.title for task in store.get_email(bill.id).actions)
+    late = next(group for group in bills.board(store, settings, TODAY)["groups"] if group["key"] == "overdue")
+    assert [row["id"] for row in late["bills"]] == [bill.id] and late["owed"] == 1 and late["totals"] == ["$2,310.00"]
+    assert today._what_next(store, settings, TODAY)[0] == 1
+    store.set_done(email.id, True)
+    assert "done" not in bills.board(store, settings, TODAY)["groups"][0]["bills"][0]["note"]
+
+
 @pytest.mark.parametrize(
     ("text", "numbers"),
     [

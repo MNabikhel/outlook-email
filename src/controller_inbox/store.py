@@ -2127,6 +2127,15 @@ class Store:
                 found |= {row[0] for row in conn.execute(f"SELECT id FROM emails WHERE id IN ({marks}) AND {_BRINGS_INVOICE}", chunk)}
         return found
 
+    def bills_without_file(self, domains: Iterable[str]) -> list[str]:
+        """The emails from these domains filed as an invoice to pay that bring no invoice file."""
+        domains = sorted(domains)
+        with self.connect() as conn:
+            rows = conn.execute(
+                f"""SELECT e.id FROM emails e WHERE lower(substr(e.sender_email, instr(e.sender_email, '@') + 1)) IN ({', '.join('?' * len(domains))})
+                    AND e.category = 'ap_invoice' AND NOT EXISTS (SELECT 1 FROM attachments a WHERE a.email_id = e.id AND a.document_type = 'ap_invoice')""", domains).fetchall()
+        return [row[0] for row in rows]
+
     def unpaid_invoice_ids(self, *, limit: int = 3000) -> list[str]:
         """Emails to enter in AP (``_BRINGS_INVOICE``), not marked done, newest first (bills.py)."""
         with self.connect() as conn:
