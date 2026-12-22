@@ -137,6 +137,34 @@ def of_words(fields: ExtractedFields, subject: str, said: str, received: date | 
     return replace(fields, payable=amount, payable_in_file=False, amount_unsure=amount is None)
 
 
+# --- A total that is a credit ------------------------------------------------------------------------------------
+
+# The line that gives what a paper comes to ("Total", "Amount due"), and one that gives what it takes off ("Total credit").
+_TOTAL_LINE = when_used(
+    r"(?:^|\|)[ \t]{0,20}(?:(?P<credit>(?:total[ \t]+(?:amount[ \t]+)?credit(?:ed)?|credit[ \t]+total|amount[ \t]+credited|total[ \t]+to[ \t]+be[ \t]+credited)"
+    r"(?![ \t]*(?:limit|available|terms|card)))|(?:(?:invoice|grand|net|document)[ \t]+)?(?:total(?:[ \t]+(?:amount|balance))?(?:[ \t]+(?:now[ \t]+)?due)?|(?:amount|balance)(?:[ \t]+now)?[ \t]+due))"
+    r"[ \t:=|]{0,20}(?P<sign>[-\u2212(](?=[$\u20ac\u00a3\d]|US\$|CA\$))?(?:(?:US\$|CA\$|[$\u20ac\u00a3]|USD|CAD|EUR|GBP)[ \t]{0,3})?(?P<sign2>[-\u2212(](?=[$\d]))?"
+    r"(?P<figure>\d[\d,]{0,15}\.\d{2})(?!\d)(?P<tail>[ \t]{0,3}\)?[ \t]{0,3}(?:CR\b|-(?![ \t]?[\w$])))?",
+    re.I | re.M,
+)
+
+
+def reads_as_credit_total(text: str, amount: float | None) -> bool:
+    """Whether what an invoice comes to is written as a credit ("Total -$450.00", "(450.00)", "450.00 CR", "Total
+    credit"): money taken off, not money to pay. Not where a total line gives the same figure as owed: an invoice that
+    takes a credit memo off and asks for the rest is to pay."""
+    cents = None if amount is None else round(abs(amount) * 100)
+    credit = False
+    for found in _TOTAL_LINE.finditer(text):
+        if cents is not None and round(float(found["figure"].replace(",", "")) * 100) != cents:
+            continue
+        if found["credit"] or found["sign"] or found["sign2"] or (found["tail"] or "").strip(" \t)"):
+            credit = True
+        else:
+            return False
+    return credit
+
+
 # --- Terms -------------------------------------------------------------------------------------------------------
 
 # Only the terms businesses use: "net 118" is a weight or a figure, not terms.
