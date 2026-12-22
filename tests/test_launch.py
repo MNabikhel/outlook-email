@@ -204,6 +204,47 @@ def test_a_python_download_that_stops_half_way_leaves_the_set_up_as_it_was(tmp_p
     assert not (folder / ".venv" / "mine.txt").exists()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="a stand-in uv is a shell script")
+def test_a_second_environment_that_cant_be_made_leaves_the_one_there_was(tmp_path):
+    """The Python arrives and then there is no room for the environment: the old one had been removed already, under
+    "Nothing was changed"."""
+    folder = tmp_path / "Close Desk"
+    (folder / ".venv").mkdir(parents=True)
+    (folder / ".venv" / "mine.txt").write_text("the set-up there is", encoding="utf-8")
+    (folder / "scripts").mkdir()
+    (folder / "scripts" / "launch.py").write_text("raise SystemExit('nothing to start')\n", encoding="utf-8")
+    shutil.copy(ROOT / "CloseDesk.command", folder)
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    (tools / "uv").write_text(
+        f'#!/bin/sh\nfor last; do :; done\n[ "$last" = .venv ] && {{ mkdir -p .venv; exit 1; }}\n'
+        f'exec "{sys.executable}" -m venv --without-pip "$last"\n', encoding="utf-8")
+    (tools / "uv").chmod(0o755)
+    done = subprocess.run(["bash", str(folder / "CloseDesk.command"), "--get-python"], cwd=folder, text=True, capture_output=True,
+                          env={**os.environ, "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}"}, stdin=subprocess.DEVNULL, timeout=300)
+    assert done.returncode == 1 and "Nothing was changed." in done.stdout, done.stdout
+    assert "disk isn't full" in done.stdout, done.stdout
+    assert (folder / ".venv" / "mine.txt").exists()
+    assert not (folder / ".venv-before").exists()
+
+
+def test_a_persons_own_file_in_closedesks_folders_outlives_the_next_updates(launch, monkeypatch, tmp_path):
+    """Saved in docs or scripts, it went to .previous with one update and was deleted with the next."""
+    _whole_folder(launch)
+    (launch.ROOT / "docs" / "My vendor notes.xlsx").write_text("mine", encoding="utf-8")
+    (launch.ROOT / "scripts" / "my list.txt").write_text("also mine", encoding="utf-8")
+    for number in (1, 2, 3):
+        version = {**FULL, "outlook-email-main/scripts/launch.py": f"# launcher {number}\n",
+                   "outlook-email-main/.git_archival.txt": f"commit: {str(number) * 40}\n"}
+        monkeypatch.setenv("CLOSEDESK_UPDATE_URL", _download(tmp_path, extra=version).as_uri())
+        assert launch.update() == 0
+    kept = launch.ROOT / launch.OWN_FILES
+    assert (kept / "docs" / "My vendor notes.xlsx").read_text(encoding="utf-8") == "mine"
+    assert (kept / "scripts" / "my list.txt").read_text(encoding="utf-8") == "also mine"
+    assert not (kept / "scripts" / "gone.py").exists(), "CloseDesk's own old code isn't the person's"
+    assert not (kept / "docs" / "guide.pptx").exists(), "a file the new version has isn't either"
+
+
 def test_runs_this_folder_only_when_the_installed_code_is_this_folders(launch, monkeypatch, tmp_path):
     monkeypatch.undo()  # the real runs_this_folder
     spec = importlib.util.spec_from_file_location("launch_real", ROOT / "scripts" / "launch.py")
@@ -1317,3 +1358,9 @@ def test_a_set_up_folder_moved_where_nothing_can_be_written_says_so(launch, monk
     said = " ".join(told) if app else capsys.readouterr().out
     assert "can't write in its folder" in said and "internet" not in said, said
     os.environ.pop("CLOSEDESK_APP", None)
+
+
+def test_the_mac_mark_is_only_taken_off_once_this_is_closedesks_own_folder():
+    """CloseDesk.command moved on its own into Downloads took the mark off everything there."""
+    text = (ROOT / "CloseDesk.command").read_text(encoding="utf-8")
+    assert text.index('echo "CloseDesk\'s other files aren\'t beside this one."') < text.index("xattr -dr com.apple.quarantine")
