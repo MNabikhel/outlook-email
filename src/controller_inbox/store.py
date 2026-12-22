@@ -622,6 +622,20 @@ class Store:
             conn.close()
 
     @contextmanager
+    def kept_open(self) -> Iterator[None]:
+        """The database stays open for a long run of changes. Whenever its last connection closes, SQLite packs its
+        journal away, and doing that after every single change took most of the time of saving mail."""
+        conn = sqlite3.connect(self.path, timeout=BUSY_TIMEOUT_SECONDS)
+        try:
+            try:
+                conn.execute("SELECT COUNT(*) FROM sync_state").fetchone()  # it counts as open from its first read
+            except sqlite3.DatabaseError:
+                pass  # what is wrong with it is said by the first change itself
+            yield
+        finally:
+            conn.close()
+
+    @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
         """One connection for writes that land together or not at all. The write lock is taken first (BEGIN
         IMMEDIATE), so what is read inside is still current when it is written. Store methods that take ``conn``

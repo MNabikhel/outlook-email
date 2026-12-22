@@ -83,7 +83,7 @@ def test_another_program_on_the_port_is_still_an_error_that_says_why(capsys, cap
             cli._run_server(FastAPI(), host="127.0.0.1", port=port)
     assert stopped.value.code == 3, "what the CloseDesk window chooses another port on"
     out = capsys.readouterr().out
-    assert f"couldn't open on port {port}" in out and "in use" in out
+    assert f"couldn't open on port {port}" in out and "in use by another program" in out and "Errno" not in out
     assert logging.getLogger("uvicorn.error").filters == []
 
 
