@@ -50,7 +50,7 @@ def test_an_email_due_on_the_first_or_last_date_there_is_doesnt_stop_today(clien
 
 
 def test_an_email_put_away_leaves_today_its_folder_and_the_open_tasks_and_comes_back_on_its_day(loaded):
-    email = _find(loaded, "Payroll register")
+    email = _find(loaded, "Payment remittance")
     before, tasks = loaded.counts(), len([a for a in email.actions])
     assert email.id in {row["email_id"] for row in _digest(loaded)["focus"]} and tasks
     put = later.put_away(loaded, email.id, "2026-09-28", TODAY)
@@ -97,7 +97,7 @@ def test_a_held_email_cant_be_put_away_and_one_held_since_is_back_at_once(loaded
 
 
 def test_a_day_that_isnt_one_or_is_past_or_years_away_is_refused(loaded):
-    email = _find(loaded, "Payroll register")
+    email = _find(loaded, "Payment remittance")
     for day in ("2026-09-22", "2026-09-01", "2062-01-01", "tomorrow", "2026-02-30"):
         with pytest.raises(Invalid):
             later.put_away(loaded, email.id, day, TODAY)
@@ -107,13 +107,13 @@ def test_a_day_that_isnt_one_or_is_past_or_years_away_is_refused(loaded):
 
 
 def test_putting_away_past_its_due_date_says_so(loaded):
-    email = _find(loaded, "Payroll register")
+    email = _find(loaded, "Payment remittance")
     put = later.put_away(loaded, email.id, "2026-10-20", TODAY)
     assert "It is due" in put.message and put.notice == "later-past-due"
 
 
 def test_done_ends_later_and_a_new_reading_doesnt_bring_its_tasks_back_early(loaded):
-    email = _find(loaded, "Payroll register")
+    email = _find(loaded, "Payment remittance")
     later.put_away(loaded, email.id, "2026-09-28", TODAY)
     # The local model read it meanwhile, and gave it a new task.
     from dataclasses import replace
@@ -128,7 +128,7 @@ def test_done_ends_later_and_a_new_reading_doesnt_bring_its_tasks_back_early(loa
 
 
 def test_the_workspace_puts_away_lists_and_brings_back(client, loaded):
-    email = _find(loaded, "Payroll register")
+    email = _find(loaded, "Payment remittance")
     offered = client.get(f"/api/mail/{email.id}/later", headers=PAGE).json()
     assert offered["first"] == "2026-09-23" and offered["choices"][0]["label"] == "Tomorrow" and offered["until"] == ""
     reply = client.post(f"/api/mail/{email.id}/later", headers=PAGE, json={"until": "2026-09-28"}).json()
@@ -144,14 +144,14 @@ def test_the_workspace_puts_away_lists_and_brings_back(client, loaded):
 
 
 def test_the_classic_pages_put_away_and_bring_back_without_javascript(client, loaded):
-    email, held = _find(loaded, "Payroll register"), _find(loaded, "Updated wiring instructions")
+    email, held = _find(loaded, "Payment remittance"), _find(loaded, "Updated wiring instructions")
     same = {"origin": "http://testserver"}
     assert f'action="/inbox/{email.id}/later"' in client.get("/").text
     assert f'action="/inbox/{held.id}/later"' not in client.get("/").text
     reply = client.post(f"/inbox/{email.id}/later", data={"until": "2026-09-28", "next": "/"}, headers=same, follow_redirects=False)
-    assert reply.status_code == 303 and reply.headers["location"] == "/?notice=later-past-due", "payroll is due today"
+    assert reply.status_code == 303 and reply.headers["location"] == "/?notice=later-past-due", "applying the cash is due today"
     page = client.get("/later").text
-    assert "Mon Sep 28" in page and "Payroll register" in page
+    assert "Mon Sep 28" in page and "Payment remittance" in page
     assert "Put away until Mon Sep 28" in client.get(f"/inbox/{email.id}").text
     reply = client.post(f"/inbox/{held.id}/later", data={"until": "2026-09-28", "next": f"/inbox/{held.id}#fraud"}, headers=same, follow_redirects=False)
     assert reply.headers["location"] == f"/inbox/{held.id}?notice=later-held#fraud"
@@ -168,7 +168,7 @@ def test_later_in_the_browser_by_key_by_button_and_undone(site, page):
     page.keyboard.press("l")
     page.wait_for_selector(".toast:has-text('possible payment fraud')")
     assert page.locator(".later-panel").count() == 0
-    page.locator(".item:has-text('payroll') .item-main").click()
+    page.locator(".item:has-text('remittance 9001') .item-main").click()
     page.click(".rd-bar button:has-text('Later')")
     page.wait_for_selector(".later-panel")
     page.keyboard.press("2")
@@ -176,17 +176,17 @@ def test_later_in_the_browser_by_key_by_button_and_undone(site, page):
     page.wait_for_function("() => document.querySelector('.rail-count[data-count=later]').textContent === '1'")
     page.click(".toast:has-text('Put away') .toast-action")
     page.wait_for_function("() => document.querySelector('.rail-count[data-count=later]').textContent === ''")
-    page.wait_for_selector(".item:has-text('payroll') .tag-due_today")  # as it was, not "Back today"
+    page.wait_for_selector(".item:has-text('remittance 9001') .tag-due_today")  # as it was, not "Back today"
 
 
 def test_later_on_classic_today_opens_its_menu_and_not_the_email(site, page):
     page.goto(site + "/")
-    page.locator(".focus-item:has-text('payroll') details.later summary").click()
+    page.locator(".focus-item:has-text('remittance 9001') details.later summary").click()
     assert page.locator(".later-pop:visible").count() == 1 and not page.locator("#drawer").is_visible()
     page.keyboard.press("Escape")
     assert page.locator(".later-pop:visible").count() == 0
-    page.locator(".focus-item:has-text('payroll') details.later summary").click()
+    page.locator(".focus-item:has-text('remittance 9001') details.later summary").click()
     with page.expect_navigation():
         page.locator(".later-pop:visible button:has-text('Next week')").click()
     page.wait_for_selector(".notice:has-text('Put away')")
-    assert page.locator(".focus-item:has-text('payroll')").count() == 0
+    assert page.locator(".focus-item:has-text('remittance 9001')").count() == 0
