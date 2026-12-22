@@ -161,9 +161,9 @@
 
   function keysAfter(form, action, button) {
     if (/\/fraud(\/|$)|\/correct$/.test(action.pathname)) return { say: true };
-    // Buttons that change the whole page (the sample, new mail, today's digest): to what it says, else its heading.
+    // Buttons that change the whole page (the sample, new mail, today's digest, the cost codes): to what it says, else its heading.
     // Loading the sample comes back on the dashboard, also when it was pressed in Settings.
-    if (/^\/(demo\/reload|process|digest\/rebuild)$/.test(action.pathname)) return { say: true, anywhere: true };
+    if (/^\/(demo\/reload|process|digest\/rebuild|coding\/check)$/.test(action.pathname)) return { say: true, anywhere: true };
     const [, item, how] = action.pathname.match(ROW_ACTION) || [];
     if (!item) return null;
     if (form.hidden) return { item }; // an Undo from the message
