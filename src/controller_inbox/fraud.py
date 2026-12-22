@@ -56,6 +56,7 @@ POINTS = {
     "bank_change_attachment": 20,
     "bank_change_told": 10,
     "payment_route": 15,
+    "account_passed_on": 15,
     "odd_payment": 15,
     "card_details": 15,
     "new_portal": 15,
@@ -67,6 +68,9 @@ POINTS = {
     "favour_asked": 25,
     "sign_in_asked": 25,
     "unordered_fee": 20,
+    "own_reply_outside": 20,
+    "call_this_number": 20,
+    "release_fee": 20,
     "gift_cards": 35,
     "account_numbers": 12,
     "payment_request": 5,
@@ -94,6 +98,7 @@ LABELS = {
     "bank_change_attachment": "Attachment mentions changed bank details",
     "bank_change_told": "Says someone else's changed bank details were checked",
     "payment_route": "Asks to be paid another way than before",
+    "account_passed_on": "Says money should go to another or a new account",
     "odd_payment": "Asks to be paid in a way that can't be taken back",
     "card_details": "Asks for a card number with its security code",
     "new_portal": "Says to pay on a new site from now on",
@@ -105,6 +110,9 @@ LABELS = {
     "favour_asked": "From an outside address, wants something it doesn't name and says not to call",
     "sign_in_asked": "Asks you to sign in or give details on a page that may not be the real one",
     "unordered_fee": "Looks like an official fee, from a private office you never heard from: maybe nobody ordered it",
+    "own_reply_outside": "Shows your company's address, but replies go to somebody outside",
+    "call_this_number": "Says you were charged, and to call a number to stop it",
+    "release_fee": "Asks for a small fee through a link, to release a parcel or settle a toll",
     "gift_cards": "Asks for gift cards",
     "account_numbers": "Gives account or routing numbers",
     "payment_request": "Asks for a payment or wire",
@@ -131,7 +139,7 @@ CORE = {"bank_change", "gift_cards"}
 SOFT_BANK = {"bank_change_quoted", "bank_change_attachment", "model_said_bank_change"}
 # Without one of these there is nothing to steal, so other oddities stay quiet.
 # Worth a phone call before paying, from anyone and whatever the score: never enough to hold an email.
-CALL_FIRST = {"bank_change_told", "payment_route"}
+CALL_FIRST = {"bank_change_told", "payment_route", "account_passed_on"}
 # And so is one that shows a common scam, though it is about no bank details (pay_scams).
 SCAMS = {"odd_payment", "card_details", "new_portal", "mail_password", "bank_login", "scan_to_sign", "sent_too_much", *trick_shapes.TRICKS}
 CONTEXT = CORE | SOFT_BANK | CALL_FIRST | SCAMS | {"account_numbers", "payment_request", "lookalike_domain", "display_name_spoof", "reported"}
@@ -327,7 +335,8 @@ _CARD_BRAND = (
 )
 CARD_RE = when_used(
     r"\b(?:" + _CARD_BRAND + r"\s+){1,3}(?:pre-?paid\s+)?(?:cards?|(?:e-?)?(?:gift\s+)?(?:codes?|vouchers?))\b|"
-    r"\bpre-?paid\s+(?:debit\s+)?(?:" + _CARD_BRAND + r"\s+)?cards?\b|\be-?gift\s+(?:codes?|vouchers?)\b",
+    r"\bpre-?paid\s+(?:debit\s+)?(?:" + _CARD_BRAND + r"\s+)?cards?\b|\be-?gift\s+(?:codes?|vouchers?)\b|"
+    r"\b(?:store|shopping|gift|retail)\s+vouchers?\b",
     re.I,
 )
 CARD_BUY_RE = when_used(r"(?<!not )(?<!n't )(?<!never )\b(?:buy|purchase|grab|get\s+(?:me|us)|pick\s+up|need\s+\d+)\b", re.I)
@@ -886,6 +895,9 @@ def assess(
         route = ROUTE_RE.search(own_full)
         if route:
             add("payment_route", evidence.quote(own_full, route))
+        moved = trick_shapes.another_account(own_full)
+        if moved:
+            add("account_passed_on", evidence.quote(own_full, moved))
     gift = _gift_ask(own) or _gift_ask(own_full)
     if gift:
         add("gift_cards", evidence.quote(gift.string, gift))
@@ -966,6 +978,8 @@ def assess(
             if key == "sign_in_asked" and said and {item.key for item in signals} & {"mail_password", "bank_login"}:
                 continue
             add(key, f"“{evidence.words(said)}”" if said else note)
+        if any(item.key == "reply_to_mismatch" for item in signals) and trick_shapes.own_answered_outside(domain, reply_domain, f"{subject}\n{own_full}", ctx.ours):
+            add("own_reply_outside", f"replies go to {reply_to.strip().lower()[:120]}")
     spoof = _display_name_spoof(sender_name, sender, domain, trusted_domain, ctx, shown=shown_name, money=history == 0 and bool(_BILLS_RE.search(own)))
     if spoof:
         add("display_name_spoof", spoof)

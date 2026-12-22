@@ -514,7 +514,8 @@ src/controller_inbox/
   held_text.py      Finds a held email's own sentences in another email that passes it on
   pay_scams.py      Common scams that change no bank details: Zelle or crypto, a card's security code, a new site to pay on
   trick_shapes.py   Tricks known by their shape: a favour with no phone, an address almost like the real one, a sign-in
-                    page on somebody else's site, a fee nobody ordered; and lists of advice about fraud, which ask nothing
+                    page on somebody else's site, a fee nobody ordered, a charge to ring about, an account passed on
+                    in other words; and lists of advice about fraud, which ask nothing
   pay_accounts.py   The account a sender is paid to, by its last four digits, and whether an email gives another
                     than before; a held email's account number is cut to those four in all the local model is given
   cost_codes.py     AP invoice cost coding against your own workbook of JDE codes

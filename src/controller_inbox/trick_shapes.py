@@ -51,6 +51,23 @@ TRICKS = {
         "A fee from a private register, directory or records office that looks official. Ask whether anybody at your company ordered it; a government office is on its own government site.",
         "Looks like an official bill, but may be an offer nobody ordered. Ask who ordered it before anything is paid.",
     ),
+    "own_reply_outside": Said(
+        "Don't reply or pay: check with the sender in person or on a number you already have",
+        "It shows your own company's address, but answers to it go to somebody outside. Don't answer it, and don't use an account or a link it gives.",
+        "Shows your company's address, but replies go outside. Check with the person on a number you already have before you answer or pay.",
+    ),
+    "call_this_number": Said(
+        "Don't call the number in this email: check the card or bank statement first",
+        "It says money has been or is about to be taken, and to ring if you didn't order it. The number may be the trick. If a charge is real, your statement shows it.",
+        "Says a charge went through and to call to stop it. Don't call that number; look at your own card or bank statement.",
+        alone=True,
+    ),
+    "release_fee": Said(
+        "Don't pay from this email's link: check on the carrier's or agency's own site",
+        "A small fee to release a parcel or settle a toll, with a link to enter a card. If you expect one, open the company's site the way you always do.",
+        "Asks for a small parcel or toll fee through a link. Check on the company's own site before any card is entered.",
+        alone=True,
+    ),
 }
 
 
@@ -259,6 +276,18 @@ _ACT = r"\b(?:sign|log)\s?(?:in|on)\b|\b(?:click|verify|confirm|validate)\b"
 _ACT_TO_GET_BACK = when_used(rf"(?:{_ACT})[^.!?\n]{{0,80}}?{_GET_BACK}|{_GET_BACK}[^.!?\n]{{0,80}}?(?:{_ACT})", re.I)
 
 
+_WITH_WORK = when_used(
+    r"\bsign(?:ing)?[\s-]*in\s+with\s+your\s+(?:work|company|office|business|microsoft\s?365|office\s?365|outlook)\s+(?:e-?mail(?:\s+address)?(?:\s+and\s+password)?|account|password|log-?in)\b", re.I)
+
+
+_A_PAPER = when_used(r"\b(?:password|document|file|invoice|remittance|statement|message|voicemail|confirm|verify)\b", re.I)
+
+
+def _with_work(own: str) -> re.Match[str] | None:
+    found = _WITH_WORK.search(own)
+    return found if found and _A_PAPER.search(own) else None
+
+
 def _locked_out(own: str) -> re.Match[str] | None:
     if not _LINK.search(own) or not _BANKING_STOPPED.search(own):
         return None
@@ -314,6 +343,130 @@ def _fee(domain: str, name: str, subject: str, own: str, files: list[str]) -> re
     return _LISTED.search(text) if threat and _LISTED_IN.search(text) else None
 
 
+# ---- money to go to another account, said in other words ----
+
+# A sentence or two around the words: where the bank and the number are named.
+_AROUND = 260
+_AN_ACCOUNT = (
+    r"(?:\d[\d \-]{6,}\d|\b(?:ending|ends)\s+(?:in\s+|with\s+)?\d{3,6}\b|[*xX•]{2,}[\s-]?\d{3,6}|\b[A-Z]{2}\d{2}(?:\s?[A-Z0-9]{4}){3,7})")
+_NUMBERED = when_used(_AN_ACCOUNT)
+_AT_A_BANK = when_used(r"\b(?:bank(?:ing|s)?|credit\s+union|building\s+society|sort\s+code|routing|aba|iban|swift|bic|beneficiary)\b", re.I)
+# Not the accounts a company numbers for other things.
+_OTHER_ACCOUNT = r"(?:customer|client|gl|g/l|ledger|expense|cost|user|login|member(?:ship)?|policy|software|utility|meter|email|loyalty|store)"
+_NOT_PAID_TO = when_used(r"\b" + _OTHER_ACCOUNT + r"\s+(?:account|acct)\b|\bbank\s+(?:feeds?|rec(?:onciliation)?)\b|\bchart\s+of\s+accounts\b|\bPO\s+Box\b", re.I)
+_WE_OPENED = when_used(r"\b(?:we|i)(?:\s+have|'ve)?\s+(?:just\s+)?(?:opened|set\s+up)\s+(?:a\s+|the\s+)?$", re.I)
+_HANDED_ON = when_used(
+    r"(?<!\bcustomer )(?<!\bclient )(?<!\bledger )(?<!\bgl )\bnew\s+(?:bank(?:ing)?\s+)?(?:account|acct)\b"
+    r"|\b(?:account|acct)(?:\s+(?:number|no\.?|details))?\s+(?:is|are)\s+now\b|\bswitched\s+banks?\b"
+    r"|\buse\s+(?:this|these)\s+(?:one|instead|for\b)|\bgave\s+me\s+(?:their|the|his|her)\s+new\b", re.I)
+# Where money goes, said of it: with an account named nearby, as above.
+_GOES_ELSEWHERE = when_used(
+    r"\b(?:incoming\s+payments?|payments?|the\s+(?:retention|balance|money|funds|invoice|release))\b[^.\n]{0,60}?\b(?:should|must|will|need(?:s)?\s+to)\s+(?:now\s+|instead\s+|for\s+now\s+)*(?:(?:be\s+)?(?:paid|sent|made|remitted|directed)\s+(?:in)?to|go(?:es)?\s+to)\b(?!\s+(?:the\s+)?(?:same|usual|existing)\b)"
+    r"|\bfor\s+now\s+(?:incoming\s+)?payments?\s+(?:should\s+)?go(?:es)?\s+to\b", re.I)
+# These say by themselves that the account on file is no longer the one: with replacement details spoken of.
+_NO_LONGER = when_used(
+    r"\b(?:put|added|shown)\s+(?:our|the)\s+new\s+bank(?:\s+details)?\s+on\s+(?:it|the\s+invoice|there)\b"
+    r"|(?<!\byour )\baccount\s+(?:you\s+(?:hold|have)\s+(?:for\s+[\w&' -]{2,40}?\s+)?|ending\s+(?:in\s+)?\d{3,6}\s+)(?:was|is|has\s+been)\s+(?:now\s+)?(?:closed|frozen|shut)\b(?!\s+(?:out\s+)?in\s+the\s+(?:ledger|books|system))"
+    r"|\baccount\s+on\s+(?:the|our|that)\s+invoice\s+is\s+(?:out\s+of\s+date|wrong|old|no\s+longer\s+(?:right|valid|in\s+use))\b"
+    r"|\bpayment\s+(?:now\s+)?goes\s+to\s+[\w&' -]{2,40}?,?\s+whose\s+(?:bank\s+)?details\b", re.I)
+# The account on file is not to be used, or somebody else now collects: said outright, no account need be named.
+_DO_NOT_USE = when_used(
+    r"\b(?:do\s+not|don'?t|stop)\s+(?:remit(?:ting)?\s+(?:(?:in)?to\s+)?there\b|(?:remit|pay(?:ing)?|send(?:ing)?\s+(?:money|funds|payments?))\s+(?:(?:in)?to\s+)?(?:the|our|that)\s+(?:usual|old|previous|existing|current)\s+(?:bank\s+)?account\b)"
+    r"|\bassigned\s+(?:its|their|our|all)\s+(?:book\s+debts|receivables|accounts\s+receivable)\b(?!\s+(?:report|review|task|ledger|aging|ageing|work))"
+    r"|\b(?:can|could)\s+(?:my|our)\s+(?:wages|salary|pay(?:cheque|check)?)\s+go\s+(?:somewhere\s+else|(?:in)?to\s+(?:a\s+|my\s+)?(?:new|different|another))\b"
+    r"|\b(?:my|our)\s+(?:wages?|salary|pay(?:cheque|check)?)\s+(?:to\s+)?(?:go|be\s+(?:paid|sent))\s+(?:somewhere\s+else|(?:in)?to\s+(?:a\s+|my\s+)?(?:new|different|another))\b", re.I)
+# "Our remittance particulars have been refreshed: …": with the account beside it, not a change of routine.
+_REFRESHED = when_used(
+    r"\b(?:previous|old|former|earlier)\s+(?:(?:bank|payment|remittance)\s+(?:details|instructions)|particulars)\s+(?:are|is|have\s+been|has\s+been)\s+(?:now\s+)?(?:retired|withdrawn|superseded|obsolete|no\s+longer)\b"
+    r"|\b(?:remittance|bank(?:ing)?)\s+(?:particulars|arrangements)\s+(?:have|has)\s+(?:been\s+)?(?:changed|refreshed|revised|updated|moved)\b", re.I)
+# These take replacement details, spoken of beside them.
+_USE_INSTEAD = when_used(
+    r"\b(?:rather\s+than|instead\s+of)\s+(?:what|any|the\s+ones?|those)\s+(?:that\s+)?(?:you|we)(?:'ve|\s+have)?\s+(?:hold|have|got)\b"
+    r"|\b(?:send|pay|remit|wire|transfer)\s+(?:(?:the|this|your|that)\s+)?(?:deposit|payment|balance|funds|money|amount|invoice)\b[^.\n]{0,40}?\bto\s+(?:our|a|the)\s+(?:[\w-]+\s+){0,3}(?:partner|affiliate|subsidiary|collection\s+agent)\b"
+    r"|\bmoved\s+(?:our\s+)?banking\b", re.I)
+_DETAILS_COME = when_used(r"\bdetails\b|\bnew\s+bank\b|\bgoing\s+forward\b|\biban\b|\brouting\b|\bsort\s+code\b|\d\d-\d\d-\d\d\b", re.I)
+
+
+def another_account(own: str) -> re.Match[str] | None:
+    """Money said to go somewhere new in words the bank-change wording misses: a colleague passing on an account
+    ("the new account for them is …, at …"), or "our old account is shut", "payments should now go to …"."""
+    if found := _DO_NOT_USE.search(own):
+        return found
+    if (found := _NO_LONGER.search(own) or _USE_INSTEAD.search(own)) and _DETAILS_COME.search(own):
+        return found
+    for pattern in (_REFRESHED, _GOES_ELSEWHERE, _HANDED_ON):
+        for found in pattern.finditer(own):
+            near = own[max(0, found.start() - _AROUND) : found.end() + _AROUND]
+            if _WE_OPENED.search(own[max(0, found.start() - 30) : found.start()]):
+                continue  # "we opened a new account at …": the company's own, told as news
+            # "Remittance particulars" already says it is about a bank.
+            if _NUMBERED.search(near) and (pattern is _REFRESHED or _AT_A_BANK.search(near)) and not _NOT_PAID_TO.search(near):
+                return found
+    return None
+
+
+# ---- a charge to ring about, and a fee to release something ----
+
+_CHARGED = when_used(
+    r"\b(?:auto(?:matically)?[\s-]?)?renew(?:ed|al)\b|\bpayment\s+received\b|\bwill\s+show\s+on\b|\bauto[\s-]?charge\b|\bhas\s+been\s+(?:charged|debited|processed)\b|\bwill\s+(?:appear\s+on|be\s+(?:charged|debited|deducted))\b|\byou\s+(?:have\s+been|were)\s+charged\b", re.I)
+_NOT_YOU = when_used(
+    r"\b(?:did\s?n[o'’]?t|did\s+not|have\s?n[o'’]?t|have\s+not|do\s?n[o'’]?t|do\s+not)\s+(?:you\s+)?(?:order|authori[sz]e|recogni[sz]e|approve|make|request)|\bto\s+(?:cancel|dispute|stop|reverse)\b|\bfor\s+a\s+(?:full\s+)?refund\b|\bcancell?ations?\s+(?:desk|department|team)\b|\b(?:was\s?n[o'’]?t|was\s+not|is\s?n[o'’]?t)\s+expected\b|\bcould\s+not\s+be\s+(?:completed|taken|processed)\b", re.I)
+_RING = when_used(r"\b(?:call|ring|phone|telephone|contact|speak\s+(?:to|with)|(?:team|desk|line)\s+is\s+on)\b", re.I)
+_NUMBER_TO_RING = when_used(r"(?<![\w.])(?:\+?\d{1,3}[\s.-])?(?:\(\d{3}\)|\d{3,4})[\s.-]\d{3}[\s.-]\d{3,4}(?!\d)|(?<![\w.])0800[\s.-]?\d{3}[\s.-]?\d{3,4}(?!\d)")
+_SUM = when_used(r"[$£€]\s?\d|(?<![\w.])\d{1,4}\.\d\d(?![\w.])")
+_PARCEL = when_used(r"\b(?:parcel|package|pallet|consignment|shipment|delivery|deliver|toll|customs|import\s+(?:duty|charges))\b", re.I)
+_UNPAID = when_used(r"\b(?:fee|duty|duties|charges?|toll|unpaid|underpaid|shortfall|outstanding|owed|awaiting\s+payment)\b", re.I)
+_PAY_HERE = when_used(r"\b(?:enter|click|tap|pay|settle|release|update|wire|transfer)\b", re.I)
+_OR_LOSE = when_used(r"\b(?:destroyed|returned|goes\s+back|sent\s+back|billed\s+daily|held|penalt\w*|suspend\w*|within\s+\d+\s+hours|immediately|today|avoid)\b", re.I)
+_EXPIRES = when_used(r"\b(?:expir\w+|renew\w*|lapse\w*)\b", re.I)
+
+
+def _ring_us(text: str) -> re.Match[str] | None:
+    """A charge said to have gone through, with a number to ring if it wasn't ordered."""
+    if not (_SUM.search(text) and _NUMBER_TO_RING.search(text) and _RING.search(text) and _NOT_YOU.search(text)):
+        return None
+    return _CHARGED.search(text)
+
+
+# A button or an account to pay, where the link's own address isn't in the text.
+_PRESS = when_used(r"\b(?:button|link)\s+below\b|\bthe\s+(?:button|link)\b|\bagent'?s\s+account\b", re.I)
+
+
+def _release(text: str) -> re.Match[str] | None:
+    """A sum to pay through a link to get a parcel, or to settle a toll, or else something happens."""
+    if not ((_LINK.search(text) or _PRESS.search(text)) and _SUM.search(text) and _UNPAID.search(text) and _PAY_HERE.search(text) and _OR_LOSE.search(text)):
+        return None
+    return _PARCEL.search(text)
+
+
+def _our_address(text: str, ours: Collection[str]) -> re.Match[str] | None:
+    """The company's own web address said to be running out, with a fee, by somebody it never heard from."""
+    lower = text.lower()
+    if not any(item in lower for item in ours) or not _SUM.search(text) or not _NUMBER_TO_RING.search(text) and not _LINK.search(text):
+        return None
+    for found in _EXPIRES.finditer(text):
+        near = lower[max(0, found.start() - 90) : found.end() + 90]
+        # The address itself, not a mailbox at it ("ap@…").
+        if any(re.search(rf"(?<![@\w.-]){re.escape(item)}", near) for item in ours):
+            return found
+    return None
+
+
+# ---- the company's own address, answered outside ----
+
+_MONEY_OR_PAY = when_used(r"[$£€]\s?\d|\b(?:invoices?|payments?|pay(?:roll)?|bank\w*|wire|routing|account\s+numbers?|direct\s+deposit|gift\s+cards?|password)\b", re.I)
+
+
+def own_answered_outside(domain: str, reply_domain: str, text: str, ours: Collection[str]) -> bool:
+    """From the company's own domain, with replies going to a free mailbox or a stranger's, about money or a sign-in."""
+    from controller_inbox.fraud import FREEMAIL, same_or_under
+
+    if not reply_domain or not any(same_or_under(domain, item) for item in ours) or any(same_or_under(reply_domain, item) for item in ours):
+        return False
+    stranger = reply_domain in FREEMAIL or any(alike(reply_domain, item) for item in ours) or re.search(r"payroll|verify|secure|portal|hr-", reply_domain)
+    return bool(stranger) and bool(_MONEY_OR_PAY.search(text))
+
+
 # ---- all of them ----
 
 def found_in(
@@ -322,12 +475,19 @@ def found_in(
     """Each trick the email shows (all but an address almost like the real one, see ``double``), with what to show for it: a
     text the sender wrote, or a note. ``outside``: from a free address or another company's, or answered there.
     ``stranger``: nobody the user hears from. ``answers``: a reply to something they quote."""
+    whole = f"{subject}\n{own[:20_000]}"
+    if stranger and not answers and (asked := _ring_us(whole)):
+        yield "call_this_number", asked.group(0), ""
+    if stranger and not answers and (asked := _release(whole)):
+        yield "release_fee", "", f"a fee for a {asked.group(0).lower()}, paid through its link"
+    if stranger and not answers and (asked := _our_address(whole, ours)):
+        yield "unordered_fee", asked.group(0), ""
     if outside and (asked := _favour(own)):
         yield "favour_asked", asked.group(0), ""
     host = _foreign_link(own, ours) if "://" in own else ""
     if host:
         yield "sign_in_asked", "", f"its link goes to {host[:120]}, which belongs to whoever has the end of that name"
-    elif stranger and (asked := _sign_in(own) or _locked_out(own)):
+    elif stranger and (asked := _sign_in(own) or _locked_out(own) or _with_work(own)):
         yield "sign_in_asked", asked.group(0), ""
     if stranger and not answers and (asked := _fee(domain, name, subject, own, files)):
         yield "unordered_fee", "", f"“{' '.join(asked.group(0).split())[:120]}”, from {name or domain}"

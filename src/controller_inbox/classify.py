@@ -598,6 +598,14 @@ def _asked_of_you(text: str, match: re.Match[str]) -> bool:
     return bool(_ASKED_OF_YOU_RE.search(before)) and not _WRITERS_OWN_RE.search(match.group(0))
 
 
+# "If your bank account has changed, bring the form to HR": the reader's own account, and only if it has.
+_IF_YOURS_RE = when_used(r"\b(?:if|whether)\s+(?:any\s+of\s+)?your\s+(?:own\s+)?$", re.IGNORECASE)
+
+
+def _if_yours(text: str, match: re.Match[str]) -> bool:
+    return bool(_IF_YOURS_RE.search(text[max(0, match.start() - 30) : match.start()]))
+
+
 class _BankChangePattern:
     """``PAYMENT_CHANGE_RE``: the bank-change wording, less a change the sentence says is not happening, a new account
     someone only plans to open ("we need to open a new bank account for the Dayton entity") and a customer's question
@@ -621,7 +629,7 @@ class _BankChangePattern:
         if len(low) != len(text):  # a letter that two make in lower case would move all that follows
             low = "".join(char.lower() if len(char.lower()) == 1 else char for char in text)
         for match in self.compiled.finditer(low):
-            if _negated(text, match.start()) or _asked_of_you(text, match):
+            if _negated(text, match.start()) or _asked_of_you(text, match) or _if_yours(text, match):
                 continue
             planned = _PLANNED_BEFORE_RE.search(text[max(0, match.start() - 20) : match.start()])
             if planned and _NEW_ACCOUNT_RE.fullmatch(match.group(0)) and not pays_there(text):
