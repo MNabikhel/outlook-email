@@ -394,8 +394,6 @@ def register_workspace(
             "focus": rows,
             "more": payload["more"],
             "alerts": payload["critical_alerts"],
-            "overdue": payload["overdue_actions"],
-            "due_today": payload["due_today"],
             "coming_up": payload["coming_up"],
             "new_mail": {name: len(items) for name, items in payload["new_mail"].items()},
             "meetings_today": services.meetings_on(store, settings, today, today),
