@@ -1404,7 +1404,7 @@ function pageView(data, ctx) {
         { class: "pv-fix" },
         h("label", { class: "pv-fix-h" }, "What does the page say here?", input),
         h("div", { class: "pv-fix-btns" }, save, cancel, extra),
-        h("p", { class: "pv-fix-note muted" }, "The file's text gets your fix. A word or name fixed here is put right on this sender's later files too; a figure is fixed on this file only.")
+        h("p", { class: "pv-fix-note muted" }, view.source === "ocr" ? "The file's text gets your fix. A word or name fixed here is put right on the Page tab of this sender's later scans too; a figure, or words with another number in them, on this file only." : "The file's text gets your fix. It is for this file only.")
       );
       form.addEventListener("submit", (event) => {
         event.preventDefault();

@@ -908,9 +908,14 @@ def register_workspace(
                 raise HTTPException(status_code=400, detail="That box isn't on this page any more. Open the page again.")
             if not now.strip():
                 raise HTTPException(status_code=400, detail="Type what the page says there.")
-            fix = fixes.text_fix(boxes[index], now)
+            fix = fixes.text_fix(boxes[index], now, boxes)
             fix_id = store.add_page_fix({**fix, "attachment_id": att.id, "sha256": att.sha256, "page": p, "sender": email.sender_email})
-            message = "Fixed. The file's text has it now, and the same word is put right on this sender's later files." if fixes.learnable(fix["was"], fix["now"]) else "Fixed. The file's text has it now."
+            if fix_id in fixes.not_placed(vision.shown_text(store.stored_text(att.id) or "", store.page_readings(att.id, att.sha256)), store.page_fixes(att.id, att.sha256)):
+                message = f"Fixed on this page. Where “{fix['was']}” is in the file's text couldn't be told, so its text is as it was."
+            else:
+                message = "Fixed. The file's text has it now."
+            if state["source"] == "ocr" and fixes.learnable(fix["was"], fix["now"]):
+                message += " The same word is put right on the Page tab of this sender's later scans."
             # Filing the email again can take a moment: off the event loop.
             message += await run_in_threadpool(read_fixed, email.id, n)
             return {"ok": True, "id": fix_id, "message": message}
