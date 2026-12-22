@@ -73,6 +73,7 @@ CLIP_CHARS = 280
 RUN_STATES = {"last_run": "last_overnight_at", "last_folder": "last_folder_ingest", "last_sync": "last_sync_at"}
 STAGES = {
     "starting": "Starting",
+    "waiting": "Waiting for the run before to end",
     "model": "Loading a model in LM Studio",
     "outlook": "Copying mail from Outlook",
     "importing": "Reading files",

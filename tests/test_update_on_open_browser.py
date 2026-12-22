@@ -172,7 +172,7 @@ def test_update_now_waits_while_mail_is_processed_and_is_offered_when_done(downl
             # The keyboard's place stays in the question (Update now, pressed, can't keep it): on Not now.
             assert page.evaluate("document.activeElement.textContent") == "Not now"
             release.set()
-            page.wait_for_function("() => document.querySelector('#update-ask').innerText.includes('The mail is done: CloseDesk can update now.')")
+            page.wait_for_function("() => document.querySelector('#update-ask').innerText.includes('That is done: CloseDesk can update now.')")
             assert page.is_enabled("#update-ask button:has-text('Update now')")
             # As on a page loaded again meanwhile: the focus stays on Not now (a key pressed then must not update).
             assert page.evaluate("document.activeElement.textContent") == "Not now"
@@ -674,7 +674,7 @@ def test_on_the_classic_today_page_the_mail_done_is_said_once_the_page_loaded_ag
             page.click("#update-ask button:has-text('Update now')")
             page.wait_for_function(f"() => document.querySelector('#update-ask').innerText.includes({updates.BUSY!r})")
             release.set()
-            page.wait_for_function("() => (document.querySelector('#update-ask[open]') || {}).innerText?.includes('The mail is done: CloseDesk can update now.')", timeout=20000)
+            page.wait_for_function("() => (document.querySelector('#update-ask[open]') || {}).innerText?.includes('That is done: CloseDesk can update now.')", timeout=20000)
             assert page.is_enabled("#update-ask button:has-text('Update now')")
             assert page.query_selector(".job.running") is None, "the page shows the mail it read"
     finally:

@@ -78,7 +78,8 @@ def going(app_state, *, own: bool) -> list[str]:
     job, work = getattr(app_state, "job", None), getattr(app_state, "work", None)
     snapshot = job.snapshot() if job is not None else {}
     found = []
-    if snapshot.get("state") == "running" and (own or not (snapshot.get("about") or {}).get("auto")):
+    waiting = snapshot.get("stage") == "waiting"  # for another run to end (cli._read_behind): nothing to cut off yet
+    if snapshot.get("state") == "running" and not waiting and (own or not (snapshot.get("about") or {}).get("auto")):
         found.append(_job_kind(snapshot))
     return found + (work.kinds() if work is not None else [])
 
