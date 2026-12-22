@@ -167,6 +167,10 @@ function knownBox(d) {
   );
 }
 
+/** The figures beside the one to pay: the first four, and the rest a click away. */
+const figures = (list) =>
+  list.length > 4 ? [list.slice(0, 4).join(", "), " ", h("details", { class: "more-figures" }, h("summary", null, `+${list.length - 4}`), list.slice(4).join(", "))] : list.join(", ");
+
 function facts(d, ctx) {
   const f = d.fields;
   const coding = d.coding;
@@ -177,10 +181,11 @@ function facts(d, ctx) {
     ["Invoice", shown("invoice_number", f.invoices)],
     ["PO", shown("po_number", f.pos)],
     taught.total ? ["Total", taught.total.shown] : null,
-    ["Amount", f.amounts.slice(0, 4).join(", ") + (f.amounts.length > 4 ? ` +${f.amounts.length - 4}` : "")],
+    taught.total ? null : [f.to_pay ? "To pay" : "Amount", f.amount],
+    [f.amount || taught.total ? "Also on it" : "Amounts on it", figures(f.also)],
     ["Invoice date", taught.invoice_date ? taught.invoice_date.shown : ""],
-    ["Due", shown("due_date", f.due_dates, (day) => f.due_labels[day] || day)],
-    ["Vendor", shown("vendor", f.vendors.slice(0, 3))],
+    ["Due", shown("due_date", f.due_dates, (day) => f.due_labels[day] || day) || (d.due_label && [d.due_label, f.due_note ? ` (${f.due_note})` : ""])],
+    ["Vendor", shown("vendor", f.vendors)],
     ["Account", f.accounts.join(", ")],
     ["Cost code", coding && coding.codes.length ? coding.codes.map((c) => c.code).join(", ") : ""],
   ].filter((row) => row && row[1]);
@@ -196,18 +201,18 @@ function facts(d, ctx) {
     ? h("ul", { class: "rd-why" }, d.reasons.map((reason) => h("li", null, reason)))
     : h("p", { class: "muted" }, "No particular reason: filed by its category.");
   const lesson = d.lesson ? h("div", { class: "rd-lesson" }, h("p", { class: "muted small" }, d.lesson.said), btn("Stop filing mail this way", { class: "btn-sm btn-quiet", onclick: () => forgetLesson(d, ctx) })) : null;
-  const flags = (d.flags || []).filter((flag) => !["needs_model"].includes(flag));
+  const flags = (d.flags || []).filter((flag) => !["needs_model", "asks_you", "act_by", "for_information"].includes(flag));
   return h(
     "div",
     { class: "rd-grid2" },
     section("Why it was flagged", {}, reasons, lesson, flags.length ? h("div", { class: "rd-flags" }, flags.map((flag) => h("span", { class: `flag flag-${flag}` }, flag.replace(/_/g, " ")))) : null),
-    section(
-      "What was read from it",
-      {},
-      rows.length
-        ? h("dl", { class: "rd-facts" }, rows.map(([label, value]) => [h("dt", null, label), h("dd", { class: label === "Amount" || label === "Total" ? "num" : "" }, value, " ", mark(label))]))
-        : h("p", { class: "muted" }, "No invoice numbers, amounts or dates found.")
-    )
+    rows.length
+      ? section(
+          "What was read from it",
+          {},
+          h("dl", { class: "rd-facts" }, rows.map(([label, value]) => [h("dt", null, label), h("dd", { class: ["To pay", "Amount", "Total", "Also on it", "Amounts on it"].includes(label) ? "num" : "" }, value, " ", mark(label))]))
+        )
+      : null
   );
 }
 
@@ -1933,7 +1938,7 @@ function pageView(data, ctx) {
         h("div", { class: "pv-chips pv-left-out" }, h("span", { class: "pv-chips-h" }, "A table is hidden here: you said one like it isn't a table on another file."), btn("Show it", { class: "btn-sm btn-quiet", onclick: () => send({ kind: "table", box: table.box }) }))
       )
     );
-    tools.hidden = !view.regions.length;
+    tools.hidden = !view.regions.length && !(view.hidden_tables || []).length;
     // Kept in view under the file's own bar, so "Next to check" stays at hand while the page scrolls.
     tools.style.top = `${barHeight()}px`;
 

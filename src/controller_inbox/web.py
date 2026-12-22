@@ -703,6 +703,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             locked=fraud.attachments_locked(email),
             findings=services.findings(store, email),
             paying=paying,
+            read=bills.read_facts(email, paying),
             said=pay_word.said_in(store, settings, email),
             today=board_date().isoformat(),
             statement=statements.check(store, settings, email, board_date()),

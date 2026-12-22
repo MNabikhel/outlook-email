@@ -202,6 +202,8 @@ table.mail tr.high { box-shadow: inset 3px 0 0 var(--imp-high); }
 .facts { display: grid; grid-template-columns: repeat(2, minmax(120px, 1fr)); gap: 8px; min-width: 280px; }
 .facts div { background: var(--card); border: 1px solid var(--line); padding: 8px 10px; }
 .facts span { display: block; font-size: calc(12px * var(--size)); color: var(--muted); text-transform: uppercase; }
+.facts .also { font-size: calc(12.5px * var(--size)); color: var(--muted); }
+.facts .also summary { cursor: pointer; }
 /* Columns as wide as their share whatever is in them: a long link or file name breaks onto the next line. */
 .split { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 12px 0; }
 .detail-head > div, .file-parts, .trust-list li > span, .file-list li > span, .actions li > div, .stack li > div, .signals li > span { min-width: 0; }

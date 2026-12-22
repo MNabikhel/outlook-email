@@ -329,7 +329,7 @@ def _names(key: str, written: frozenset[str], digits: frozenset[str]) -> str:
 
 
 def _vendor_named(bill: dict[str, Any], text: str) -> bool:
-    words = {word for word in re.findall(r"[a-z]{4,}", bill["vendor"].lower()) if word not in _ANY_VENDOR}
+    words = {word for word in re.findall(r"[a-z]{4,}", f"{bill['vendor']} {bill['sender']}".lower()) if word not in _ANY_VENDOR}
     domain = fraud.domain_of(bill["vendor_email"])
     if domain and domain not in fraud.FREEMAIL and len(label := domain.split(".")[0]) > 3:
         words.add(label)

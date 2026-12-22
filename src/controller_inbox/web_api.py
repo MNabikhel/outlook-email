@@ -581,8 +581,8 @@ def register_workspace(
                 "pos": fields.po_numbers,
                 "amounts": [fields.amount_text(amount) for amount in fields.amounts],
                 "due_dates": fields.due_dates,
+                **bills.read_facts(email, paying),
                 "due_labels": {due: day_words(due, today) for due in fields.due_dates},
-                "vendors": fields.vendor_candidates,
                 "accounts": [f"••{last4}" for last4 in fields.account_last4],
                 "bank_details": fields.mentions_routing_or_account,
                 # Fields shown on a file's page (teach.py): {field: {value, by: "you" | "learnt", label}}.
