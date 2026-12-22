@@ -410,6 +410,7 @@ table.mail tr.is-open td { background: #f1ead9; }
 .preview pre.body { max-height: none; }
 .preview-foot { margin-top: 20px; font-size: 14px; }
 .warn-box { background: var(--danger); color: #fff; padding: 10px 12px; border-radius: 8px; margin: 10px 0; }
+.warn-box a { color: #fff; text-decoration: underline; }
 .mail-tools { display: flex; gap: 8px; flex-wrap: wrap; margin: 12px 0; }
 .mail-tools a.ghost { border-radius: 8px; }
 .draft-box { border: 1px solid var(--line); border-radius: 12px; padding: 12px; background: #fff; margin: 0 0 12px; }
@@ -434,7 +435,8 @@ table.mail tr.is-open td { background: #f1ead9; }
 .chat { position: fixed; right: 22px; bottom: 22px; z-index: 60; width: min(420px, calc(100vw - 24px)); height: min(600px, calc(100vh - 44px)); max-width: calc(100vw - 24px); max-height: calc(100vh - 24px); background: var(--card); border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 16px 48px rgba(18, 36, 63, 0.28); display: flex; flex-direction: column; overflow: hidden; transition: width 0.18s ease, height 0.18s ease; }
 .chat.large { width: min(880px, calc(100vw - 44px)); height: calc(100vh - 44px); }
 .chat.resizing { transition: none; user-select: none; }
-body.drawer-open .chat { right: min(622px, calc(100vw - 420px)); }
+/* Beside an open email: as wide as the room left of it, however large it was made. */
+body.drawer-open .chat { right: min(622px, calc(100vw - 420px)); max-width: max(408px, calc(100vw - 634px)); }
 .chat-head { display: flex; gap: 8px; align-items: center; padding: 12px 14px; background: var(--navy-2); color: #f4efe4; }
 .chat-head div { flex: 1; min-width: 0; }
 .chat-head strong { display: block; font-family: var(--serif); font-size: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -530,7 +532,7 @@ body.chat-window .msg { max-width: min(88%, 760px); }
   .top-search input { width: 100%; font-size: 16px; padding-right: 8px; }
   .top-search { width: 100%; }
   .top-search kbd { display: none; }
-  .chat, body.drawer-open .chat { right: 12px; }
+  .chat, body.drawer-open .chat { right: 12px; max-width: calc(100vw - 24px); }
 }
 
 .profile-form { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin: 4px 0 8px; }
