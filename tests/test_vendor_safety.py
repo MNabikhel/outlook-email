@@ -45,5 +45,5 @@ def test_held_mail_from_an_address_made_of_their_name_and_a_word_is_on_their_pag
     assert "fraud_risk" in held.flags
     page = _page(store, settings)
     assert page["alerts"] and page["alerts"][0]["tone"] == "stop" and page["alerts"][0]["mail"][0]["id"] == "bad"
-    assert "saw no change" in page["bank"]["text"] and "held" in page["bank"]["text"], "not said of mail that was never compared"
+    assert "saw no change" in page["bank"]["text"] and "Held mail" in page["bank"]["text"], "not said of mail that was never compared"
     assert "lakesidesupply-billing" not in str(page) and "Updated bank details" not in str(page) and "7788" not in str(page)
