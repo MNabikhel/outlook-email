@@ -1459,7 +1459,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
 
     @app.get("/bills", response_class=HTMLResponse)
     def bills_page(request: Request):
-        return render(request, "bills.html", page="bills", found=bills.board(store, settings, board_date()), warned=bills.WARNED)
+        return render(request, "bills.html", page="bills", found=bills.board(store, settings, board_date()), warned=bills.WARNED,
+                      older=sort_again.older_said(store))
 
     @app.post("/bills/pay")
     def pay_mark(
