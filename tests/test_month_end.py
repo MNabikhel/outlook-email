@@ -406,3 +406,19 @@ def test_a_revised_pay_application_is_listed_once(filled, box, settings):
     pay_app("first", "2026-12-02", "27,000.00", "10,000.00")
     pay_app("revised", "2026-12-04", "25,000.00", "8,000.00")
     assert [(row["email_id"], row["amount_label"]) for row in page(filled, settings)["late"]] == [("revised", "$8,000.00")]
+
+
+# Time ----------------------------------------------------------------------------------------------------------------
+
+
+def test_working_out_the_page_reads_an_email_once_for_all_the_statements(filled, box, settings, monkeypatch):
+    """Every start and every sync works the page out. A vendor's mail, and the held mail, was read again for each statement."""
+    for day in ("2026-11-24", "2026-11-25", "2026-11-26", "2026-11-27"):
+        box(f"statement-{day}", day, f"Statement of account {day}", "Attached is your statement.", ("Brightline Cleaning", "ar@brightlinecleaning.example"),
+            pdf=("statement.pdf", ["Brightline Cleaning", "STATEMENT OF ACCOUNT", f"Statement date: {day}", "Invoice    Date        Amount", "BC-9001    11/02/2026  $75.00", "BC-2610    10/15/2026  $1,240.00", "Total due  $1,315.00"]))
+    assert len(filled.statement_tasks()) >= 2  # several statements are looked up, or the test says nothing
+    asked = []
+    real = type(filled).get_emails
+    monkeypatch.setattr(type(filled), "get_emails", lambda self, ids, *a, **k: asked.extend(ids := list(ids)) or real(self, ids, *a, **k))
+    page(filled, settings)
+    assert asked and max(asked.count(one) for one in set(asked)) <= 3

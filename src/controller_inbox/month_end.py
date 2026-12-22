@@ -359,7 +359,7 @@ def _open(store: Store, settings: Settings, month: date, end: date, today: date,
                 groups[where].append(_bill_row(bill, ". ".join([*([bill["hold"]["line"]] if bill["hold"] else []), *missing])))
     waiting = [task for task in store.statement_tasks()]
     mine = {task["email_id"] for task in waiting}
-    looked_up = statements._Mail(store, settings)
+    looked_up = statements._Mail(store, settings, kept={})  # every statement looks at the held mail, and a vendor's: once
     for email in store.get_emails([email_id for email_id in sent if email_id in mine]).values():
         came = received_day(email.received_at, settings.tz, fallback=today)
         if not month <= came <= end or fraud.attachments_locked(email):
