@@ -753,3 +753,39 @@ def test_the_model_never_has_the_held_email_that_is_open_as_the_one_on_screen(fi
             list(assistant.answer_stream(store, settings, question, today=TODAY.isoformat(), email_id="HELD"))
         sent = str(assistant.build_messages(question, seen["emails"], notes=seen["past"], budget=60_000, current_id=seen["current_id"]))
         assert seen["current_id"] is None and "88812345" not in sent and "keep this confidential" not in sent
+
+
+# Whose bills are left out, with no list before it ----------------------------------------------------------------------
+
+REST = {"MW", "TC", "GR", "HS", "LT", "PR"}  # all but Summit's two
+
+
+@pytest.mark.parametrize(("question", "ids"), [
+    ("which bills are not from Summit?", REST),
+    ("Which invoices aren't from Summit Electrical?", REST),
+    ("all bills except Summit", REST),
+    ("show me the bills other than Summit's", REST),
+    ("list all bills except the ones from Summit and Harbor Steel", REST - {"HS"}),
+    ("which bills are not from Summit, Metro Waste or Harbor Steel?", REST - {"HS", "MW"}),
+    ("bills not from Summit due this week", {"GR", "HS"}),
+    ("which bills are overdue and not from Summit?", {"MW", "TC"}),
+    ("which bills over $5,000 are not from Summit?", {"TC", "HS", "PR"}),
+])
+def test_a_vendor_left_out_is_left_out(talk, question, ids):
+    said = talk(question)
+    assert set(talk.ids) - {"HOLD", "OK"} == ids, said
+    assert "not from Summit" in said and "**Summit" not in said
+
+
+@pytest.mark.parametrize("question", ["what isn't approved yet?", "What hasn't been approved?", "which are not approved?", "anything not approved?", "which bills are not approved?"])
+def test_what_has_no_ok_is_not_what_has_one(talk, question):
+    said = talk(question)
+    assert "no OK yet" in said and "TC" not in talk.ids, said
+
+
+@pytest.mark.parametrize(("question", "ids"), [
+    ("what is approved?", {"TC"}), ("which bills are from Summit?", {"APP3", "APP4"}), ("which bills are not on hold?", OWED),
+])
+def test_the_plain_question_is_read_as_before(talk, question, ids):
+    said = talk(question)
+    assert set(talk.ids) - {"HOLD", "OK"} == ids, said
