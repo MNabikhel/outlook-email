@@ -87,9 +87,9 @@
     </section>
     <section class="panel">
       <h3>Action items</h3>
-      {% if email.actions %}
+      {% if tasks %}
       <ul class="actions">
-        {% for action in email.actions %}
+        {% for action in tasks %}
         <li>
           <div>
             <strong>{{ action.title }}</strong>

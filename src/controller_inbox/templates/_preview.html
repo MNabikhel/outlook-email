@@ -17,11 +17,11 @@
   {% include "_mail_tools.html" %}
   {% with coding_class="preview-part" %}{% include "_coding_panel.html" %}{% endwith %}
 
-  {% if email.actions %}
+  {% if tasks %}
   <section class="preview-part">
     <h3>Tasks</h3>
     <ul class="actions">
-      {% for action in email.actions %}
+      {% for action in tasks %}
       <li class="{{ 'is-done' if action.status.value == 'done' else '' }}">
         <div>
           <strong>{{ action.title }}</strong>

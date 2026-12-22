@@ -1686,6 +1686,8 @@ class Store:
         if due_to:
             clauses.append("a.due_date IS NOT NULL AND a.due_date <= ?")
             params.append(due_to)
+        from controller_inbox import on_hold
+
         sql = f"""
             SELECT a.*, e.subject AS email_subject, e.sender_name, e.sender_email,
                    e.category AS email_category, e.importance AS email_importance,
@@ -1718,7 +1720,8 @@ class Store:
                 importance_score=0,
             )
             results.append((action, stub))
-        return results
+        shown = on_hold.titled(self, [action for action, _stub in results])  # one to enter a bill on hold says so
+        return [(action, stub) for action, (_was, stub) in zip(shown, results, strict=True)]
 
     def set_action_status(self, action_id: str, status: str, *, conn: sqlite3.Connection | None = None) -> bool:
         """Tick a task off, or open it again: on an email put away until later it waits with the others ("snoozed") and
@@ -1914,6 +1917,26 @@ class Store:
             return conn.execute(
                 "SELECT id, email_id, title, detail FROM action_items WHERE source = 'vendor_statement' AND status != 'done' ORDER BY id"
             ).fetchall()
+
+    def tasks_of(self, source: str) -> list[ActionItem]:
+        """Every task of one kind, done or not."""
+        with self.connect() as conn:
+            return [_action_from_row(row) for row in conn.execute("SELECT * FROM action_items WHERE source = ? ORDER BY id", (source,))]
+
+    def holds_marker(self) -> str:
+        """Changes when anything does that says which bills are on hold, or which task is for one (on_hold.py)."""
+        with self.connect() as conn:
+            return self.invoices_marker() + repr([tuple(conn.execute(sql).fetchone()) for sql in (
+                "SELECT COUNT(*), MAX(n) FROM pay_marks",
+                "SELECT COUNT(*), total(rowid), MAX(at) FROM copy_answers",
+                "SELECT COUNT(*), total(rowid), MAX(done_at) FROM emails WHERE COALESCE(done_at, '') != ''",
+                "SELECT COUNT(*), total(rowid), total(rowid * length(title)) FROM action_items WHERE status != 'done' AND source IN ('invoice', 'bionic', 'pay_hold')",
+            )])
+
+    def done_in(self, conversations: set[str]) -> set[str]:
+        """The emails of these conversations that are marked done."""
+        with self.connect() as conn:
+            return {row["id"] for row in _in_chunks(conn, "SELECT id FROM emails WHERE COALESCE(done_at, '') != '' AND conversation_id IN ({})", sorted(conversations))}
 
     def retitle_task(self, action_id: str, title: str, detail: str) -> None:
         with self.connect() as conn:

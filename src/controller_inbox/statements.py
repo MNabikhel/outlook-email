@@ -22,7 +22,7 @@ from functools import cached_property
 from typing import Any
 from urllib.parse import quote
 
-from controller_inbox import bills, fraud, invoices, links, payapp, statement_lines
+from controller_inbox import bills, fraud, invoices, links, on_hold, payapp, statement_lines
 from controller_inbox.actions import received_day, statement_task
 from controller_inbox.config import Settings
 from controller_inbox.extract import currencies_in, extraction_failed
@@ -423,7 +423,7 @@ def check(store: Store, settings: Settings, email: EmailRecord, today: date, *, 
     haves = store.statement_haves(vendor.key)
     symbol = symbol_for(read.currency)
     sent = received_day(email.received_at, settings.tz, fallback=today)
-    rows = [_row(key, line, finder, haves.get(key, ""), since, sent, symbol, today) for key, line in wanted.items()]
+    rows = [_row(store, key, line, finder, haves.get(key, ""), since, sent, symbol, today) for key, line in wanted.items()]
     rows.sort(key=lambda row: _FIRST.index(row["state"]) if row["state"] in _FIRST else len(_FIRST))
     counts = _counted(rows, symbol)
     for row in rows:
@@ -455,7 +455,7 @@ def _why_not(read: _Read) -> str:
     return "Couldn't read this statement's lines, so nothing was compared."
 
 
-def _row(key: str, line: Line, finder: _Finder, have: str, since: date | None, sent: date, symbol: str, today: date) -> dict[str, Any]:
+def _row(store: Store, key: str, line: Line, finder: _Finder, have: str, since: date | None, sent: date, symbol: str, today: date) -> dict[str, Any]:
     day = _day_of(line, sent)
     hit = finder.found.get(key)
     held = finder.held.get(key)
@@ -474,6 +474,8 @@ def _row(key: str, line: Line, finder: _Finder, have: str, since: date | None, s
     can_have = state in _CAN_HAVE
     if have and can_have:
         state, text, other = HAVE, f"You said you have it ({_short(date.fromisoformat(have), today)})", None
+    if other is not None and state != HELD and (held_line := on_hold.line_of_bill(store, other.id, line.number)):
+        text = f"{text}. {held_line}"
     return {
         "number": line.number,
         "date_label": _short(day, today) if day else "",

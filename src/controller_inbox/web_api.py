@@ -31,7 +31,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from controller_inbox import (
-    agent, appearance, backups, bills, calendar_events, cost_codes, documents, fixes, fraud, later, learn, link_judge, links, local_llm, model_choice, model_fit, model_roles, ocr, outlook_desktop, outlook_sync, page_details, page_view, pay_word, payapp, payment_questions,
+    agent, appearance, backups, bills, calendar_events, cost_codes, documents, fixes, fraud, later, learn, link_judge, links, local_llm, model_choice, model_fit, model_roles, ocr, on_hold, outlook_desktop, outlook_sync, page_details, page_view, pay_word, payapp, payment_questions,
     same_bill, semantic, senders, services, shortcut, sort_again, statements, table_finder, table_lookup, updates, version, vision,
 )
 from controller_inbox.local_llm import check_model
@@ -504,6 +504,7 @@ def register_workspace(
     @api.get("/mail/{email_id}")
     def mail_detail(email_id: str):
         statements.refresh(store, settings)  # before the email is read: its task's title may change
+        on_hold.refresh(store, settings)
         email = known(email_id)
         cost_codes.refresh(store, settings, email_ids=[email.id])
         today = board_date()
@@ -598,7 +599,7 @@ def register_workspace(
                     "priority_label": IMPORTANCE_LABELS.get(action.priority, action.priority.value),
                     "status": action.status.value,
                 }
-                for action in email.actions
+                for action in on_hold.titled(store, email.actions)
             ],
             "pay_apps": payapp.view(store, settings, email),
             "attachments": files,
@@ -1051,6 +1052,7 @@ def register_workspace(
         status = status if status in {"open", "done", "all"} else "open"
         today = board_date()
         statements.refresh(store, settings)
+        on_hold.refresh(store, settings)
         items = []
         for action, email in store.list_actions(status=None if status == "all" else status):
             items.append(
