@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Protocol
 
-from controller_inbox import invoices, mail_words
+from controller_inbox import invoices, mail_words, trouble
 from controller_inbox.actions import extract_actions, held_words, keep_task_status, received_day, tasks_before
 from controller_inbox.classify import Classification, classify_document, classify_email, is_data_file, own_words
 from controller_inbox.clock import aware_utc, parse_stamp
@@ -580,6 +580,8 @@ def ingest_mailbox(
             if record is not None:
                 processed.append(record)
         except Exception as exc:
+            if trouble.said(exc):
+                raise  # the disk is full or the database is in use: no fault of the message, so it isn't a try it had
             log.warning("Couldn't read message %s (%s)", raw.id, raw.subject, exc_info=True)
             report["failed"].append({"id": raw.id, "subject": redact_financial_secrets(raw.subject), "error": str(exc)[:300]})
             failed[raw.id] = tries.get(raw.id, 0) + 1

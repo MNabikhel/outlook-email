@@ -586,6 +586,7 @@ class Store:
         # SQLite's lower() and LIKE only fold A-Z; search compares fold(column) with a folded pattern instead.
         conn.create_function("fold", 1, _fold, deterministic=True)
         conn.create_function("invoice_key", 1, _invoice_key, deterministic=True)
+        conn.create_function("has_word", 2, _has_word, deterministic=True)
         conn.execute(f"PRAGMA busy_timeout = {int(BUSY_TIMEOUT_SECONDS * 1000)}")
         conn.execute("PRAGMA foreign_keys = ON")
         try:
@@ -1508,9 +1509,31 @@ class Store:
             paying = conn.execute("SELECT COUNT(*), total(n) FROM pay_marks").fetchone()
         return repr([tuple(mail), [tuple(row) for row in tasks], tuple(bills), tuple(paying)])
 
-    def search_ranked(self, terms: list[str], *, limit: int = 6, received_from: str = "", received_before: str = "") -> list[EmailRecord]:
-        """Emails that mention the most of ``terms``; subject and sender hits count more. ``received_from`` /
-        ``received_before`` (ISO times) keep the search to mail received between them, in the query itself."""
+    def count_mentions(self, terms: list[str], *, sender: bool = False, categories: Iterable[str] = (), held: bool | None = None) -> int:
+        """How many emails have every one of ``terms`` as a word of their subject, sender, summary or text (their files
+        aren't looked in), or with ``sender`` in who sent them; of the ``categories`` given, if any. ``held``: only
+        those held as possible payment fraud, or only the others."""
+        columns = ("sender_name", "sender_email") if sender else ("subject", "sender_name", "sender_email", "summary", "body_text")
+        clauses, params = ["1 = 1"], []
+        if kinds := list(categories):
+            clauses.append(f"category IN ({', '.join('?' * len(kinds))})")
+            params += kinds
+        if held is not None:
+            clauses.append(_HELD_SQL if held else f"NOT {_HELD_SQL}")
+        for term in dict.fromkeys(_fold(term)[:_TERM_CHARS] for term in terms if term.strip()):
+            found = [(column, spelling) for spelling in amount_spellings(term) for column in columns]
+            clauses.append("(" + " OR ".join(f"has_word({column}, ?)" for column, _spelling in found) + ")")
+            params += [spelling for _column, spelling in found]
+        with self.connect() as conn:
+            return conn.execute(f"SELECT COUNT(*) AS n FROM emails WHERE {' AND '.join(clauses)}", params).fetchone()["n"]
+
+    def search_ranked(
+        self, terms: list[str], *, limit: int = 6, received_from: str = "", received_before: str = "", categories: Iterable[str] = ()
+    ) -> list[EmailRecord]:
+        """Emails that mention the most of ``terms``; subject and sender hits count more, and an invoice or PO number, an
+        amount or another code more than any number of plain words. ``received_from`` /
+        ``received_before`` (ISO times) keep the search to mail received between them, and ``categories`` to mail of
+        these kinds, in the query itself."""
         terms = [t for t in dict.fromkeys(_fold(t)[:_TERM_CHARS] for t in terms if t.strip())][:10]
         terms = list(dict.fromkeys(spelling for term in terms for spelling in amount_spellings(term)))
         if not terms:
@@ -1518,8 +1541,9 @@ class Store:
         parts, params = [], []
         for term in terms:
             like = _contains(term)
+            weight = _CODE_WEIGHT if _is_code(term) else 1
             parts.append(
-                f"(CASE WHEN fold(subject) {_LIKE} THEN 3 ELSE 0 END"
+                f"{weight} * (CASE WHEN fold(subject) {_LIKE} THEN 3 ELSE 0 END"
                 f" + CASE WHEN fold(sender_name) {_LIKE} OR fold(sender_email) {_LIKE} THEN 3 ELSE 0 END"
                 f" + CASE WHEN fold(summary) {_LIKE} THEN 2 ELSE 0 END"
                 f" + CASE WHEN fold(body_text) {_LIKE} THEN 1 ELSE 0 END"
@@ -1534,6 +1558,9 @@ class Store:
         if received_before:
             window += " AND received_at < ?"
             window_params.append(received_before)
+        if kinds := list(categories):
+            window += f" AND category IN ({', '.join('?' * len(kinds))})"
+            window_params += kinds
         sql = (
             f"SELECT id, hits FROM (SELECT id, importance_score, received_at, ({' + '.join(parts)}) AS hits FROM emails"
             f" WHERE 1 = 1{window}) WHERE hits > 0 ORDER BY hits DESC, importance_score DESC, received_at DESC LIMIT ?"
@@ -1541,7 +1568,7 @@ class Store:
         with self.connect() as conn:
             rows = [(row["id"], row["hits"]) for row in conn.execute(sql, [*params, *window_params, max(limit * 4, 20)]).fetchall()]
         # LIKE finds "bill" inside "Billing"; whole words decide the order, and win outright when there are any.
-        words = [re.compile(r"(?<![a-z0-9])" + re.escape(term) + r"(?:s|es)?(?![a-z0-9])") for term in terms]
+        words = [(re.compile(_whole_word(term)), _CODE_WEIGHT if _is_code(term) else 1) for term in terms]
         scored = []
         found = self.get_emails([email_id for email_id, _hits in rows])
         for position, (email_id, hits) in enumerate(rows):
@@ -1550,7 +1577,9 @@ class Store:
                 continue
             head = _fold(f"{email.subject}\n{email.sender_name}\n{email.sender_email}")
             rest = _fold(f"{email.summary}\n{email.body_text}")
-            whole = sum(4 if rx.search(head) else 1 if rx.search(rest) else 0 for rx in words)
+            whole = sum(weight * (4 if rx.search(head) else 1 if rx.search(rest) else 0) for rx, weight in words)
+            if hits >= _CODE_WEIGHT > whole:  # a code in one of its files, or inside a longer one
+                whole += _CODE_WEIGHT // 2
             scored.append((whole, hits, -position, email))
         if any(item[0] for item in scored):
             scored = [item for item in scored if item[0]]
@@ -3084,8 +3113,9 @@ class Store:
             rows = conn.execute("SELECT * FROM fraud_trust ORDER BY kind, value").fetchall()
         return [dict(row) for row in rows]
 
-    def set_trust(self, kind: str, value: str, verdict: str, *, source: str, note: str = "", at: str = "") -> None:
-        with self.connect() as conn:
+    def set_trust(self, kind: str, value: str, verdict: str, *, source: str, note: str = "", at: str = "",
+                  conn: sqlite3.Connection | None = None) -> None:
+        with self._use(conn) as conn:
             conn.execute(
                 """
                 INSERT INTO fraud_trust(kind, value, verdict, source, note, created_at) VALUES (?, ?, ?, ?, ?, ?)
@@ -3095,8 +3125,8 @@ class Store:
                 (kind, value.lower(), verdict, source, note, at),
             )
 
-    def remove_trust(self, kind: str, value: str) -> bool:
-        with self.connect() as conn:
+    def remove_trust(self, kind: str, value: str, *, conn: sqlite3.Connection | None = None) -> bool:
+        with self._use(conn) as conn:
             return conn.execute("DELETE FROM fraud_trust WHERE kind = ? AND value = ?", (kind, value.lower())).rowcount > 0
 
     def save_fraud_check(self, email_id: str, score: int, level: str, signals: list[dict], at: str) -> None:
@@ -3289,9 +3319,36 @@ class Store:
         with self.connect() as conn:
             return {row["sha256"] for row in conn.execute(_HELD_FILES) if row["sha256"]}
 
-    def email_ids_from(self, *, sender: str = "", domain: str = "", name: str | None = None) -> list[str]:
+    def hold_at_once(self, email_ids: Iterable[str], *, conn: sqlite3.Connection) -> list[str]:
+        """Hold these emails as possible payment fraud before each is checked and filed again, which takes a while: from
+        now on none of them opens or reaches the model. An earlier "Not fraud" is taken back. Which weren't held."""
+        turned = []
+        for email_id in email_ids:
+            row = conn.execute("SELECT flags, category FROM emails WHERE id = ?", (email_id,)).fetchone()
+            if row is None:
+                continue
+            was = _loads(row["flags"], [])
+            flags = [flag for flag in was if flag != "fraud_cleared"]
+            if "fraud_risk" not in flags and row["category"] != DocumentType.PAYMENT_INSTRUCTION_CHANGE.value:
+                flags.append("fraud_risk")
+                turned.append(email_id)
+            if flags != was:
+                conn.execute("UPDATE emails SET flags = ? WHERE id = ?", (_dumps(flags), email_id))
+        return turned
+
+    def undo_hold(self, email_id: str) -> None:
+        """Take back what ``hold_at_once`` did to an email that turned out not to be held."""
+        with self.transaction() as conn:
+            row = conn.execute("SELECT flags FROM emails WHERE id = ?", (email_id,)).fetchone()
+            if row is not None:
+                flags = [flag for flag in _loads(row["flags"], []) if flag != "fraud_risk"]
+                conn.execute("UPDATE emails SET flags = ? WHERE id = ?", (_dumps(flags), email_id))
+
+    def email_ids_from(
+        self, *, sender: str = "", domain: str = "", name: str | None = None, conn: sqlite3.Connection | None = None
+    ) -> list[str]:
         """Emails from one address (under one sender's ``name``, when given), or from a domain and its subdomains."""
-        with self.connect() as conn:
+        with self._use(conn) as conn:
             if sender:
                 rows = conn.execute(
                     "SELECT id FROM emails WHERE lower(sender_email) = ? AND (? IS NULL OR COALESCE(sender_name, '') = ? COLLATE NOCASE)",
@@ -3980,6 +4037,25 @@ def search_words(typed: str) -> list[str]:
         if term := " ".join(phrase.split()) or word:
             found.append(term[:_TERM_CHARS])
     return found
+
+
+_CODE_WEIGHT = 100
+
+
+def _is_code(term: str) -> bool:
+    """A word that names one thing: an invoice or PO number, an account, an amount. Not a year, nor "Q4" or "FY26"."""
+    return sum(ch.isdigit() for ch in term) >= 3 and not re.fullmatch(r"(?:19|20)\d\d", term)
+
+
+def _whole_word(term: str) -> str:
+    """A pattern for a folded search term as a word of its own, or its plural."""
+    return r"(?<![a-z0-9])" + re.escape(term) + r"(?:s|es)?(?![a-z0-9])"
+
+
+def _has_word(text: str | None, term: str) -> bool:
+    """Whether ``text`` has the folded ``term`` as a word. Registered as has_word()."""
+    folded = _fold(text) if isinstance(text, str) else ""
+    return term in folded and re.search(_whole_word(term), folded) is not None
 
 
 _AMOUNT_TYPED = re.compile(r"[$€£]?([1-9]\d{0,2}(?:,\d{3})+|[1-9]\d{3,11})(\.\d{1,2})?")
