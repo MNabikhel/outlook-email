@@ -80,7 +80,7 @@ class Invoice:
 # --- What an invoice comes to ------------------------------------------------------------------------------------
 
 
-def own_amount(fields: ExtractedFields, text: str) -> float | None:
+def own_amount(fields: ExtractedFields, text: str, *, plain: bool = False) -> float | None:
     """What an invoice comes to: the total you showed on it, or the one it prints as such. With no total labelled, its
     largest figure when that is its only one, or is printed again, or is what the others (or two of them, a subtotal
     and its tax) add up to. None when it can't be told."""
@@ -89,7 +89,7 @@ def own_amount(fields: ExtractedFields, text: str) -> float | None:
         return fields.primary_amount if fields.taught.get("total") else fields.payable
     figures = [amount for amount in fields.amounts if amount not in fields.not_owed]
     if not figures:
-        return None if fields.invoice_numbers or fields.amounts else plain_bills.amount_owed(text)
+        return plain_bills.amount_owed(text) if plain else None
     top = max(figures)
     others = [round(amount * 100) for amount in figures if amount != top]
     cents = round(top * 100)
@@ -98,8 +98,8 @@ def own_amount(fields: ExtractedFields, text: str) -> float | None:
     printed = re.findall(rf"(?<![\d.,]){re.escape(f'{top:,.2f}')}(?!\d)", text)
     if len(printed) > 1:
         return top
-    # A bill with no number and no word of an invoice's: the sum it calls owed, or its column comes to.
-    return plain_bills.column_total(text) if fields.invoice_numbers else plain_bills.amount_owed(text)
+    # ``plain``, a bill with no number and no word of an invoice's (plain_bills.py): the sum it calls owed, or its column comes to.
+    return plain_bills.amount_owed(text) if plain else plain_bills.column_total(text) if fields.invoice_numbers else None
 
 
 # --- Terms -------------------------------------------------------------------------------------------------------
@@ -444,7 +444,7 @@ def _parts(att: AttachmentRecord, received: date) -> list[Invoice]:
                 Invoice(f"{key}#{invoice_key(own.primary_invoice)}", att, own, words, own.primary_invoice or "", own_amount(own, words))
                 for own, words in ((_with_shown(own, shown), words) for own, words in pages)
             ]
-    return [Invoice(key, att, fields, text, fields.primary_invoice or "", own_amount(fields, text))]
+    return [Invoice(key, att, fields, text, fields.primary_invoice or "", own_amount(fields, text, plain=plain_bills.REASON in att.classification_reasons))]
 
 
 def _with_shown(fields: ExtractedFields, shown: dict[str, dict]) -> ExtractedFields:
@@ -533,7 +533,7 @@ def sum_up(fields: ExtractedFields, files: Files, received: date | None = None) 
         # The email names another first ("your question about INV-99"): the invoice it brings is the one it goes by.
         numbers = [number for number in fields.invoice_numbers if invoice_key(number) in own]
         fields = replace(fields, invoice_numbers=numbers + [number for number in fields.invoice_numbers if number not in numbers])
-    read = own_amount(replace(one.fields, taught={}), one.text)  # a total you showed is the email's own already, until it is taken back
+    read = own_amount(replace(one.fields, taught={}), one.text, plain=one.file is not None and plain_bills.REASON in one.file.classification_reasons)  # a total you showed is the email's own already, until it is taken back
     if fields.payable is None and read is not None:
         return replace(fields, payable=read, payable_in_file=True)
     if fields.payable is None and (said := _in_words(fields, one, files)) is not None:

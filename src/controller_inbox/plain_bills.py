@@ -303,10 +303,13 @@ def of_mail(subject: str, own: str) -> PlainBill | None:
 
 
 _NO_BILL_PAPER = re.compile(
-    r"\b(?:quot(?:e|ation)|estimate|proposal|bid|purchase\s+order|change\s+order|engagement|packing\s+(?:slip|list)|delivery\s+ticket|receipt|credit\s+(?:memo|note)|remittance|waiver|agreement|contract\b(?!\s*(?:no|#|price|\d))|certificate|application|report|"
+    r"\b(?:quot(?:e|ation)|estimate|proposal|bid|purchase\s+order|change\s+order|engagement|packing\s+(?:slip|list)|delivery\s+ticket|receipt|credit\s+(?:memo|note)|remittance|waiver|agreement|amendment|subcontract|contract\b(?!\s*(?:no|#|price|\d))|certificate|application|report|"
     r"schedule|budget|register|time\s?sheet|form\s+w-?9|order\s+(?:confirmation|acknowledg\w+)|sales\s+order|price\s+list|policy\s+declarations?|bank|payroll|minutes|warranty|questionnaire|worksheet|inspection|settlement|notice\s+of)\b",
     re.IGNORECASE,
 )
+
+
+_OF_ACCOUNT = re.compile(r"\bstatement\s+of\s+account\b|\baccount\s+statement\b|\b(?:over\s+)?(?:30|60|90)\s+days\b[^\n]{0,20}\d[\d,]*\.\d\d", re.IGNORECASE)
 
 
 def of_paper(subject: str, own: str, name: str, text: str) -> PlainBill | None:
@@ -316,6 +319,8 @@ def of_paper(subject: str, own: str, name: str, text: str) -> PlainBill | None:
     if not re.search(r"\d", text):
         return None
     head = f"{re.sub(r'[_.-]+', ' ', name)}\n{text[:300]}"
+    if _OF_ACCOUNT.search(text) and _open_items(text) != 1:
+        return None  # what is open on it can't be told to be one bill
     paper, letter = _FINE.sub(" ", text), _FINE.sub(" ", f"{_straight(subject)}\n{_straight(own)}")
     if _NO_BILL_PAPER.search(_FINE.sub(" ", head)) or _NOT_OWED.search(paper) or _NOT_OWED.search(letter) or lists_several(f"{name}\n{text}"):
         return None

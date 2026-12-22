@@ -145,6 +145,7 @@ def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Ma
         _read_as_taught(store, raw, record, anchor)
         att_records.append(record)
         att_classifications.append(classified)
+    att_classifications = _beside_an_invoice(att_records, att_classifications)
     filed = [(att, c.document_type) for att, c in zip(att_records, att_classifications)]
     merged_fields = merged_files(merged_fields, filed, sent=anchor)
 
@@ -356,6 +357,22 @@ def without_held(check, subject: str, body: str, files: list[AttachmentRecord], 
     fields = merged_files(extract_fields(text, as_of=anchor, extra_vendor=vendor), [(att, att.document_type) for att in kept], sent=anchor)
     fields.invoice_numbers = [number for number in fields.invoice_numbers if number_key(number) not in passed.numbers]
     return said, fields, kept
+
+
+def _beside_an_invoice(files: list[AttachmentRecord], kinds: list[Classification]) -> list[Classification]:
+    """What an email's files are, seen together: beside an invoice, a paper that is only a bill by its total and the email's
+    words is that invoice's backup, and not a second bill."""
+    plain = [kind.document_type == DocumentType.AP_INVOICE and plain_bills.REASON in kind.reasons for kind in kinds]
+    if not any(plain) or all(one or kind.document_type != DocumentType.AP_INVOICE for one, kind in zip(plain, kinds)):
+        return kinds
+    out = []
+    for att, kind, one in zip(files, kinds, plain, strict=True):
+        if one:
+            kind = Classification(DocumentType.OTHER, 0.3, ["a paper beside the invoice"], importance=Importance.LOW, importance_score=20)
+            att.document_type = kind.document_type
+            att.document_confidence, att.classification_reasons = kind.confidence, kind.reasons
+        out.append(kind)
+    return out
 
 
 def _said_owed(email, subject: str, said: str, fields: ExtractedFields, check, kinds: list[Classification], ours: Collection[str]) -> plain_bills.PlainBill | None:
@@ -1212,7 +1229,7 @@ def score_again(
         said, fields, files = without_held(check, email.subject, email.body_text, email.attachments, anchor=anchor,
                                            vendor=email.sender_name if email.sender_email else "")
     ours = company.ours(store, settings) if ours is None else ours
-    attachments = [(kinds or {}).get(att.id) or stored_kind(email, att, ours) for att in files]
+    attachments = _beside_an_invoice(files, [(kinds or {}).get(att.id) or stored_kind(email, att, ours) for att in files])
     owed = _said_owed(email, email.subject, said or "", fields, check, attachments, ours)
     if owed:
         fields = email.extracted = plain_bills.with_bill(fields, owed, own_words(said or ""), as_of=anchor)

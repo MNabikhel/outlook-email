@@ -205,6 +205,12 @@ def test_other_papers_with_a_total_are_no_bill(store, settings, said, name, pape
     assert rows(store, settings) == []
 
 
+def test_a_paper_beside_the_invoice_is_no_second_bill(store, settings):
+    invoice = "VARGA HAULING\nInvoice 4471\nDate: 09/21/2026\nTotal due   $810.00\nDue 10/21/2026"
+    drop(store, settings, eml("Basin Rd fill", "Bill's attached with the day sheet. Please pay by October 21.", files=[("4471.pdf", invoice), ("day sheet.pdf", PAPER.replace("810.00", "1,410.00"))]))
+    assert [(bill["invoice"], bill["amount"]) for bill in rows(store, settings)] == [("4471", 810)]
+
+
 def test_a_statement_with_one_open_item_is_to_pay_and_one_with_several_is_a_statement(store, settings):
     head = "ORRIN SUPPLY\nSTATEMENT 09/21/2026\nCustomer: Quarrybend\n\nDate      Ref        Amount\n"
     one = f"{head}07/02/2026  S-881   310.00\n07/30/2026  Payment check 5510   -310.00\n08/11/2026  S-902   644.10\n\nBalance due 644.10"
