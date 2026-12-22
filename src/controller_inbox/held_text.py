@@ -80,13 +80,18 @@ class HeldText:
 
 def held_texts(store: Store) -> list[HeldText]:
     """Every email held as possible payment fraud, as it is looked for in other mail: also one deleted in Outlook since,
-    whose copies stay locked."""
-    return [
+    whose copies stay locked. Kept until any of it changes (``Store.held_word``)."""
+    word = store.held_word()  # before the mail is read: what changes meanwhile is for the next one
+    return list(_HELD.get_or(word, lambda: _held_texts(store)) if word else _held_texts(store))
+
+
+def _held_texts(store: Store) -> tuple[HeldText, ...]:
+    return tuple(
         HeldText.of(row["id"], (row["body_text"] or "").replace("\r\n", "\n"), subject=row["subject"], sender_email=row["sender_email"],
                     sender_name=row["sender_name"], received_at=row["received_at"], read_at=row["created_at"],
                     gone=bool(row["gone"]), keys=json.loads(row["keys"] or "[]"))
         for row in store.held_mail()
-    ]
+    )
 
 
 def text_key(text: str | None) -> str:
@@ -95,7 +100,8 @@ def text_key(text: str | None) -> str:
     return hashlib.sha256(said.encode("utf-8", "replace")).hexdigest() if len(said) >= 40 else ""
 
 
-_READ = memo.LRU(512)
+_READ = memo.LRU(2048)  # as many as are held, or each would be read again for every email held
+_HELD = memo.LRU(2)
 _SAID = memo.LRU(8)
 
 

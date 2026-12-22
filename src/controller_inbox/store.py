@@ -438,6 +438,21 @@ CREATE TABLE IF NOT EXISTS bills_word (
     word TEXT NOT NULL,
     mail TEXT NOT NULL
 );
+-- One row: another random word whenever the mail held as possible payment fraud, its files or what is kept of the held
+-- mail deleted in Outlook changes (``_watch_held``).
+CREATE TABLE IF NOT EXISTS held_word (
+    one INTEGER PRIMARY KEY CHECK (one = 1),
+    word TEXT NOT NULL
+);
+-- How many emails each address sent, by their flags and where they came from: who mail comes from is asked for every
+-- email read. The database keeps it with every change to ``emails`` (``_count_senders``).
+CREATE TABLE IF NOT EXISTS mail_from (
+    sender_email TEXT NOT NULL,
+    flags TEXT NOT NULL,
+    source TEXT NOT NULL,
+    n INTEGER NOT NULL,
+    PRIMARY KEY (sender_email, flags, source)
+);
 CREATE INDEX IF NOT EXISTS idx_emails_received ON emails(received_at);
 CREATE INDEX IF NOT EXISTS idx_emails_importance ON emails(importance);
 CREATE INDEX IF NOT EXISTS idx_emails_category ON emails(category);
@@ -498,6 +513,21 @@ _INVOICES_HELD = """
             OR lower(a.filename) LIKE '%.csv' OR lower(a.filename) LIKE '%.tsv'))
         AND NOT (COALESCE(a.document_type, '') NOT IN ('ap_invoice', 'credit_memo') AND json_array_length(a.extracted_fields, '$.invoice_numbers') > 1)
 """
+
+
+def _numbers_in(fields: str) -> str:
+    """The invoice numbers in a column of fields, as JSON ('["INV-1042"]'): what ``idx_emails_invoices`` and
+    ``idx_att_invoices`` keep, so a number is looked for without going through what the emails and files say."""
+    return f"CASE WHEN json_valid({fields}) THEN json_extract({fields}, '$.invoice_numbers') END"
+
+
+def _with_digits(fields: str) -> str:
+    """Of a table, the rows with these digits in an invoice number. A list with anything in it sorts before '[]'."""
+    return f" WHERE {_numbers_in(fields)} < '[]' AND instr({_numbers_in(fields)}, ?)"
+
+
+# The domain an email came from, over the emails table.
+_FROM_DOMAIN = "lower(substr(sender_email, instr(sender_email, '@') + 1))"
 _EVERY_INVOICE = _INVOICES_HELD.format(emails="", fields="", files="")
 # Whether an email is to enter in AP, over the emails table: filed as an AP invoice, or bringing one, unless you filed it
 # as something else yourself ("this is a credit memo"). One you filed as an approval, a payment to release or changed bank
@@ -639,6 +669,8 @@ class Store:
             conn.executescript(SCHEMA)
             _migrate(conn)
             _watch_bills(conn)
+            _watch_held(conn)
+            _count_senders(conn)
 
     def _opened(self) -> sqlite3.Connection:
         # Another process (the scheduled run, the dashboard) may be writing; wait for it instead of failing.
@@ -1943,7 +1975,7 @@ class Store:
         key = _invoice_key(invoice_number)
         # The key keeps the digits as they are written: what doesn't have its longest run of them isn't looked into.
         digits = max(re.findall("[0-9]+", key), key=len, default="")
-        held = _INVOICES_HELD.format(emails="", fields=" WHERE instr(extracted, ?)", files=" WHERE instr(extracted_fields, ?)") if digits else _EVERY_INVOICE
+        held = _INVOICES_HELD.format(emails="", fields=_with_digits("extracted"), files=_with_digits("extracted_fields")) if digits else _EVERY_INVOICE
         with self.connect() as conn:
             rows = conn.execute(
                 f"SELECT DISTINCT email_id FROM ({held}) WHERE number = ? AND email_id != ?",
@@ -2056,6 +2088,13 @@ class Store:
         with self.connect() as conn:
             row = conn.execute("SELECT word, mail FROM bills_word").fetchone()
         return (row["word"], row["mail"]) if row else ("", "")
+
+    def held_word(self) -> str:
+        """Another word whenever the held mail, its files or ``held_gone`` has changed (``_watch_held``). Empty when it
+        can't be told."""
+        with self.connect() as conn:
+            row = conn.execute("SELECT word FROM held_word").fetchone()
+        return row["word"] if row else ""
 
     def alone(self, email_ids: list[str]) -> set[str]:
         """Those of these emails that share no conversation, reply or Message-ID with another: each is its conversation."""
@@ -3609,11 +3648,15 @@ class Store:
         """Emails from this address, other than ``exclude``, that the fraud check let through or the user said
         weren't fraud. A fraudster's first blocked attempt doesn't make the second one mail from someone the
         user already hears from."""
+        return self._let_through("lower(sender_email) = ?", (sender_email or "").lower(), exclude)
+
+    def _let_through(self, who: str, value: str, exclude: str) -> int:
+        """How many emails from ``who`` the fraud check let through or the user said weren't fraud, but ``exclude``."""
         with self.connect() as conn:
-            return conn.execute(
-                f"SELECT COUNT(*) AS n FROM emails WHERE lower(sender_email) = ? AND id != ? AND {_NOT_FLAGGED}",
-                ((sender_email or "").lower(), exclude, *_NOT_FLAGGED_ARGS),
-            ).fetchone()["n"]
+            every = conn.execute(f"SELECT COALESCE(SUM(n), 0) FROM mail_from WHERE {who} AND {_NOT_FLAGGED}", (value, *_NOT_FLAGGED_ARGS)).fetchone()[0]
+            if every and exclude:
+                every -= conn.execute(f"SELECT COUNT(*) FROM emails WHERE id = ? AND {who} AND {_NOT_FLAGGED}", (exclude, value, *_NOT_FLAGGED_ARGS)).fetchone()[0]
+        return every
 
     def domain_history(self, domain: str, *, exclude: str = "") -> int:
         """Emails from addresses at exactly this domain, other than ``exclude``, that the fraud check let
@@ -3621,12 +3664,7 @@ class Store:
         doesn't make the domain one the user already hears from."""
         if not domain:
             return 0
-        with self.connect() as conn:
-            return conn.execute(
-                f"""SELECT COUNT(*) AS n FROM emails WHERE instr(sender_email, '@') > 0
-                AND lower(substr(sender_email, instr(sender_email, '@') + 1)) = ? AND id != ? AND {_NOT_FLAGGED}""",
-                (domain.lower(), exclude, *_NOT_FLAGGED_ARGS),
-            ).fetchone()["n"]
+        return self._let_through(f"instr(sender_email, '@') > 0 AND {_FROM_DOMAIN} = ?", domain.lower(), exclude)
 
     def held_ids(self) -> list[str]:
         """The emails held as possible payment fraud (as ``fraud.attachments_locked`` decides), and those that were when
@@ -3799,13 +3837,13 @@ class Store:
         with self.connect() as conn:
             rows = conn.execute(
                 f"""
-                SELECT lower(substr(sender_email, instr(sender_email, '@') + 1)) AS domain, COUNT(*) AS n
-                FROM emails WHERE instr(sender_email, '@') > 0 AND COALESCE(source, '') != 'demo'{f" AND {_NOT_FLAGGED}" if cleared else ""}
-                GROUP BY domain ORDER BY n DESC, domain LIMIT ?
+                SELECT {_FROM_DOMAIN} AS domain, SUM(n) AS mails
+                FROM mail_from WHERE instr(sender_email, '@') > 0 AND source != 'demo'{f" AND {_NOT_FLAGGED}" if cleared else ""}
+                GROUP BY domain ORDER BY mails DESC, domain LIMIT ?
                 """,
                 (*(_NOT_FLAGGED_ARGS if cleared else ()), limit),
             ).fetchall()
-        return [(row["domain"], row["n"]) for row in rows]
+        return [(row["domain"], row["mails"]) for row in rows]
 
     def filed_by_lessons(self, domain: str) -> list[str]:
         """The emails from a domain that a correction of another email filed (or that were corrected themselves)."""
@@ -3822,7 +3860,13 @@ class Store:
         if not domains:
             return {}
         with self.connect() as conn:
-            rows = conn.execute("SELECT DISTINCT sender_name, sender_email FROM emails WHERE sender_name != ''").fetchall()
+            # Each name and address once, in the order they first came. An address with two "@" is looked at below.
+            rows = conn.execute(
+                f"""SELECT sender_name, sender_email, MIN(rowid) AS first FROM emails
+                    WHERE sender_name != '' AND ({_FROM_DOMAIN} IN ({', '.join('?' * len(domains))}) OR instr({_FROM_DOMAIN}, '@') > 0)
+                    GROUP BY sender_name, sender_email ORDER BY first""",
+                sorted(domains),
+            ).fetchall()
         out = {}
         for row in rows:
             address = (row["sender_email"] or "").lower()
@@ -4709,10 +4753,12 @@ def _migrate(conn: sqlite3.Connection) -> None:
         "CREATE INDEX IF NOT EXISTS idx_emails_created ON emails(created_at)",
         "CREATE INDEX IF NOT EXISTS idx_emails_message_id ON emails(internet_message_id, source)",
         "CREATE INDEX IF NOT EXISTS idx_emails_sender ON emails(lower(sender_email))",
-        # By domain, with what tells whether an email counts: who mail comes from is counted for every email read,
-        # without going through what the emails say.
-        "CREATE INDEX IF NOT EXISTS idx_emails_from ON emails(lower(substr(sender_email, instr(sender_email, '@') + 1)), flags, source, sender_email)",
-        "DROP INDEX IF EXISTS idx_emails_domain",  # that one, without the rest
+        # By domain, with who wrote: the names seen at the domains you trust are asked for with every email read.
+        f"CREATE INDEX IF NOT EXISTS idx_emails_by_domain ON emails({_FROM_DOMAIN}, sender_email, sender_name)",
+        f"CREATE INDEX IF NOT EXISTS idx_emails_invoices ON emails({_numbers_in('extracted')})",
+        f"CREATE INDEX IF NOT EXISTS idx_att_invoices ON attachments({_numbers_in('extracted_fields')})",
+        "DROP INDEX IF EXISTS idx_emails_from",  # the domain's, as they were
+        "DROP INDEX IF EXISTS idx_emails_domain",
         "CREATE INDEX IF NOT EXISTS idx_corrections_email ON corrections(email_id)",
         "CREATE INDEX IF NOT EXISTS idx_corrections_sender ON corrections(lower(sender_email))",
         "CREATE INDEX IF NOT EXISTS idx_fraud_log_email ON fraud_log(email_id)",
@@ -4729,7 +4775,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
 # What Bills to pay doesn't go by, however it changes. Any table that isn't named here counts, one added later too: a page
 # worked out once too often is only slow, and one kept for too long is wrong.
 _NOT_FOR_BILLS = frozenset({
-    "bills_word", "digests", "embeddings", "file_summaries", "chats", "chat_turns", "chat_files", "findings", "ai_links", "ai_link_checks", "meetings",
+    "bills_word", "held_word", "mail_from", "digests", "embeddings", "file_summaries", "chats", "chat_turns", "chat_files", "findings", "ai_links", "ai_link_checks", "meetings",
     "outlook_items", "outlook_dropped", "requests_gone",
 })
 # And of what is kept in sync_state: what pages and the background write for themselves while nothing changes.
@@ -4745,7 +4791,6 @@ def _watch_bills(conn: sqlite3.Connection) -> None:
     """Have the database itself give ``bills_word`` another word with every change to what Bills to pay goes by, whoever
     makes it, so the page can be kept until then (``bills.board``). Saving a row as it was is no change."""
     conn.execute("INSERT OR IGNORE INTO bills_word (one, word, mail) VALUES (1, lower(hex(randomblob(16))), lower(hex(randomblob(16))))")
-    there = {row[0]: row[1] for row in conn.execute("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'bills_word_%'")}
     tables = [row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'") if row[0] not in _NOT_FOR_BILLS]
     wanted = {}
     for table in tables:
@@ -4762,6 +4807,12 @@ def _watch_bills(conn: sqlite3.Connection) -> None:
                 f"CREATE TRIGGER {name} AFTER {event} ON {table}{' WHEN ' + ' AND '.join(when) if when else ''}"
                 f" BEGIN UPDATE bills_word SET word = lower(hex(randomblob(16))){mail}; END"
             )
+    _set_triggers(conn, "bills_word_", wanted)
+
+
+def _set_triggers(conn: sqlite3.Connection, prefix: str, wanted: dict[str, str]) -> None:
+    """Have exactly these triggers of those whose name begins with ``prefix``."""
+    there = {row[0]: row[1] for row in conn.execute("SELECT name, sql FROM sqlite_master WHERE type = 'trigger'") if row[0].startswith(prefix)}
     for name in there.keys() - wanted.keys():
         conn.execute(f"DROP TRIGGER IF EXISTS {name}")
     for name, sql in wanted.items():
@@ -4770,7 +4821,57 @@ def _watch_bills(conn: sqlite3.Connection) -> None:
             conn.execute(sql.replace("CREATE TRIGGER", "CREATE TRIGGER IF NOT EXISTS", 1))
 
 
-def _differs(columns: list[str]) -> str:
+def _count_senders(conn: sqlite3.Connection) -> None:
+    """Have the database itself keep ``mail_from`` with every email stored, filed again or deleted, whoever does it. It
+    is counted once here when it doesn't add up: a database from before it was kept."""
+    key = "COALESCE({0}.sender_email, ''), COALESCE({0}.flags, ''), COALESCE({0}.source, '')"
+    more = f"INSERT INTO mail_from (sender_email, flags, source, n) VALUES ({key.format('NEW')}, 1) ON CONFLICT DO UPDATE SET n = n + 1;"
+    this = f"(sender_email, flags, source) = ({key.format('OLD')})"
+    less = f"UPDATE mail_from SET n = n - 1 WHERE {this}; DELETE FROM mail_from WHERE {this} AND n <= 0;"
+    _set_triggers(conn, "mail_from_", {
+        f"mail_from_{event.lower()}": f"CREATE TRIGGER mail_from_{event.lower()} AFTER {event} ON emails{when} BEGIN {does} END"
+        for event, when, does in (
+            ("INSERT", "", more), ("DELETE", "", less), ("UPDATE", f" WHEN {_differs(('sender_email', 'flags', 'source'))}", f"{less} {more}"),
+        )
+    })
+    if conn.execute("SELECT (SELECT COUNT(*) FROM emails) != (SELECT COALESCE(SUM(n), 0) FROM mail_from)").fetchone()[0]:
+        if not conn.in_transaction:
+            conn.execute("BEGIN IMMEDIATE")  # no email comes in between
+        conn.execute("DELETE FROM mail_from")
+        conn.execute(f"INSERT INTO mail_from SELECT {key.format('emails')}, COUNT(*) FROM emails GROUP BY 1, 2, 3")
+
+
+# What ``held_mail`` gives of a held email.
+_HELD_COLUMNS = ("id", "subject", "sender_name", "sender_email", "body_text", "received_at", "created_at")
+
+
+def _watch_held(conn: sqlite3.Connection) -> None:
+    """Have the database itself give ``held_word`` another word with every change to the held mail, its files or
+    ``held_gone``, whoever makes it: every email read is compared with all held mail, taken apart once until then."""
+    conn.execute("INSERT OR IGNORE INTO held_word (one, word) VALUES (1, lower(hex(randomblob(16))))")
+    was, now = _held_sql("OLD"), _held_sql("NEW")
+    files = [row[1] for row in conn.execute("PRAGMA table_info(attachments)")]
+    file_of = "EXISTS (SELECT 1 FROM emails e WHERE e.id = {}.email_id AND " + _held_sql("e") + ")"
+    when = {
+        ("emails", "INSERT"): now,
+        ("emails", "DELETE"): was,
+        ("emails", "UPDATE"): f"({was} IS NOT {now}) OR ({now} AND ({_differs(_HELD_COLUMNS)}))",
+        ("attachments", "INSERT"): file_of.format("NEW"),
+        ("attachments", "DELETE"): file_of.format("OLD"),
+        ("attachments", "UPDATE"): f"({_differs(files)}) AND ({file_of.format('OLD')} OR {file_of.format('NEW')})",
+        ("held_gone", "INSERT"): "", ("held_gone", "DELETE"): "", ("held_gone", "UPDATE"): "",
+    }
+    wanted = {}
+    for (table, event), changes in when.items():
+        name = f"held_word_{table}_{event.lower()}"
+        wanted[name] = (
+            f"CREATE TRIGGER {name} AFTER {event} ON {table}{f' WHEN {changes}' if changes else ''}"
+            " BEGIN UPDATE held_word SET word = lower(hex(randomblob(16))); END"
+        )
+    _set_triggers(conn, "held_word_", wanted)
+
+
+def _differs(columns: Iterable[str]) -> str:
     return " OR ".join(f'OLD."{one}" IS NOT NEW."{one}"' for one in columns)
 
 
