@@ -2976,6 +2976,13 @@ def answer_stream(
     elif asked_whole != question:
         question = asked_whole
         yield {"type": "step", "text": f"Read as: {question}"}
+    if day and uploads is None and (sent := bills_asked.did_they_send(store, settings, question, day)) is not None:
+        # "Did Cobalt send their invoice?": their invoices alone, whatever was asked before.
+        brought = store.get_emails(sent[1])
+        yield {"type": "sources", "sources": source_cards([brought[one] for one in sent[1]], settings), "mode": "lookup"}
+        yield {"type": "delta", "text": sent[0]}
+        yield {"type": "done"}
+        return
     focus = focus or []
     searched: dict[str, Any] = {}
     asked_about = email_id  # as the page sent it: the offer of more time asks again about the same email

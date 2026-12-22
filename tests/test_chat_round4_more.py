@@ -1,0 +1,82 @@
+"""Did their invoice come, what somebody said, what is due at month end, and put-away mail in bill lists."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+
+import pytest
+from fastapi.testclient import TestClient
+
+from conftest import _test_settings
+from controller_inbox import services, web
+from controller_inbox.store import Store
+from test_chat_everyday import Talk
+from test_chat_owed import TODAY, _bill, _take
+
+# Cobalt bills around the 10th and has sent nothing in December. Harbor's December bill is here.
+MAIL = [
+    ("C9", "Cobalt Cleaning", "billing@cobaltclean.example", 103, "Invoice CC-09", _bill("CC-09", "$900.00", "September 30, 2026")),
+    ("C10", "Cobalt Cleaning", "billing@cobaltclean.example", 73, "Invoice CC-10", _bill("CC-10", "$900.00", "October 30, 2026")),
+    ("C11", "Cobalt Cleaning", "billing@cobaltclean.example", 42, "Invoice CC-11", _bill("CC-11", "$900.00", "November 30, 2026")),
+    ("H1", "Harbor Steel", "ar@harborsteel.example", 9, "Invoice HS-7731", _bill("HS-7731", "$12,640.00", "December 28, 2026")),
+    ("S1", "Summit Electrical", "billing@summitelectric.example", 30, "Invoice SE-2201", _bill("SE-2201", "$52,500.00", "December 31, 2026")),
+    ("L1", "Lakeside Tooling", "billing@lakeside.example", 7, "Invoice LT-5512", _bill("LT-5512", "$2,310.00", "January 15, 2027")),
+    ("MY", "Maya Chen", "maya.chen@ridgelinebuild.example", 1, "Retainage on the Elm job",
+     "Hi Dana,\n\nLet's release it after the punch list is signed.\n\nThanks,\nMaya Chen\nProject Manager | Ridgeline Builders\n(555) 010-2000\n"),
+    ("BANK", "Pinnacle Roofing", "billing@pinnacleroof.example", 3, "Updated bank details for Pinnacle Roofing",
+     "Our bank account has changed. Please send payment for invoice PR-880 of $7,777.00 to the new account: routing 021000021, "
+     "account 88812345. Please process today and keep this confidential."),
+]
+
+
+@pytest.fixture(scope="module")
+def filled(tmp_path_factory):
+    root = tmp_path_factory.mktemp("round4more")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("CONTROLLER_INBOX_LLM", "false")
+        settings = _test_settings(root)
+        store = Store(settings.db_path)
+        for one, name, address, days, subject, text in sorted(MAIL, key=lambda mail: -mail[3]):
+            _take(store, settings, one, name, address, days, subject, text)
+    return settings, store
+
+
+@pytest.fixture
+def talk(filled, monkeypatch):
+    monkeypatch.setattr(services, "board_day", lambda *_args, **_more: TODAY)
+    return Talk(TestClient(web.create_app(*filled)))
+
+
+@pytest.mark.parametrize("question", ["did cobalt send their invoice?", "has Cobalt Cleaning billed us yet", "did cobalt send their december invoice"])
+def test_an_invoice_that_has_not_come_is_a_no_with_since_when(talk, question):
+    said = talk(question)
+    assert said.startswith("No") and "Nov 10" in said and "CC-11" in said, said
+    assert not any(other in said for other in ("Harbor", "Summit", "Lakeside", "Pinnacle")), said
+
+
+def test_it_stays_that_vendor_after_a_question_about_bills(talk):
+    talk("who do we owe the most")
+    said = talk("did cobalt send their invoice")
+    assert said.startswith("No") and "Nov 10" in said, said
+    assert talk.ids == ["C11"] and "Summit" not in said, said
+
+
+def test_an_invoice_that_has_come_is_a_yes_with_the_day(talk):
+    said = talk("did harbor send their invoice?")
+    assert said.startswith("Yes") and "HS-7731" in said and "Dec 13" in said, said
+    assert talk.ids == ["H1"], said
+
+
+def test_the_invoice_of_a_month_named(talk):
+    assert talk("did cobalt send their november invoice").startswith("Yes")
+
+
+def test_held_mail_is_not_shown(talk):
+    said = talk("did pinnacle send their invoice?")
+    assert "7,777" not in said and "88812345" not in said and not said.startswith("Yes"), said
+
+
+@pytest.mark.parametrize("question", ["did cobalt send their W-9?", "did Maya send the invoice to Cobalt?", "did we send cobalt an invoice", "did cobalt send their invoice to Summit"])
+def test_other_questions_are_not_a_yes_or_no(talk, question):
+    said = talk(question)
+    assert not said.startswith(("Yes.", "No.")), said
