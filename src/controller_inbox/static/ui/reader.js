@@ -993,6 +993,7 @@ function newReply(id, name, left) {
   let mail = left.mail || "";
   let locked = false;
   let writing = false;
+  let typed = Boolean(left.typed); // words of yours: kept when CloseDesk is closed too (kept.js)
   const mailto = h("a", { class: "btn btn-sm", hidden: true, onclick: () => {
     if ([...text.value].length > MAIL_CHARS) toast(`A mail app gets only the first ${MAIL_CHARS.toLocaleString("en-US")} characters of a reply this long. Use Copy for all of it.`, { ms: 9000 });
   } }, "Open in mail app");
@@ -1004,7 +1005,11 @@ function newReply(id, name, left) {
   };
   const changed = () => {
     link();
-    keep(id, name, { text: text.value, ask: askFor.value, note: note.textContent, mail, safety: box.classList.contains("safety") });
+    keep(id, name, { text: text.value, ask: askFor.value, note: note.textContent, mail, safety: box.classList.contains("safety"), typed });
+  };
+  const typing = () => {
+    typed = true;
+    changed();
   };
   // Back where it belongs, when its email is the one shown.
   const place = () => {
@@ -1069,6 +1074,7 @@ function newReply(id, name, left) {
         return;
       }
       text.value = data.text || before.text;
+      if (!before.text) text.setSelectionRange(0, 0); // typing goes on from its top, not after your name
       note.textContent = [data.mode === "model" ? "Written by your local model. Check it before sending." : "", data.note].filter(Boolean).join(" ");
       mail = data.mailto && /^mailto:/i.test(data.mailto) ? data.mailto.split("&body=")[0] : "";
       box.classList.toggle("safety", data.mode === "safety");
@@ -1093,8 +1099,8 @@ function newReply(id, name, left) {
   text.value = left.text || "";
   askFor.value = left.ask || "";
   note.textContent = left.note || "";
-  text.addEventListener("input", changed);
-  askFor.addEventListener("input", changed);
+  text.addEventListener("input", typing);
+  askFor.addEventListener("input", typing);
   return box;
 }
 
@@ -1103,8 +1109,10 @@ export function draftReply(d, root) {
   if (!box.isConnected) $(".rd-head", root).after(box);
   const text = $(".draft-text", box);
   // A reply is there already: back to it, as it was left. Redo asks for another.
-  if (text.value.trim()) text.focus({ preventScroll: true });
-  else box.write();
+  const there = text.value.trim();
+  // The keys are in the box either way: left on the button, what is typed next would be the list's keys (e is Done).
+  text.focus({ preventScroll: true });
+  if (!there) box.write();
   box.scrollIntoView({ block: "nearest", behavior: "smooth" });
 }
 
