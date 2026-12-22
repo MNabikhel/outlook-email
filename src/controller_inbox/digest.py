@@ -38,6 +38,8 @@ WAITING_DAYS = 21
 AWAY_DAYS = 31
 # How many emails of a folder the digest as a file lists; the rest are counted.
 LISTED = 25
+# Days the focus list says already are left out of "coming up", and it says so.
+BESIDES = "Besides what is in the list above."
 NOTHING_COMING = "Nothing else is dated in the next 7 days."
 # Mail put away until today (later.py): the person asked to see it today, so it is on the list however much is overdue.
 BACK_TODAY = 900
@@ -551,12 +553,14 @@ def render_markdown(payload: dict[str, Any]) -> str:
         if len(rows) > LISTED:
             lines.append(f"- …and {len(rows) - LISTED} more in CloseDesk.")
         lines.append("")
-    lines += ["## Coming up in the next 7 days", ""]
+    lines += ["## Also coming up in the next 7 days", ""]
     coming = coming_up(payload)
     for day in coming:
         lines += [f"### {day['label']}", ""]
         lines += [f"- **{item['title']}** · {item['subject']}{_more_said(item)}" for item in day["items"]] + [""]
-    if not coming:
+    if coming:
+        lines += [BESIDES, ""]
+    else:
         lines += [f"- {NOTHING_COMING}", ""]
     finance = [
         ("Invoices to enter", payload["invoices_to_enter"]),
@@ -697,7 +701,8 @@ def render_html(payload: dict[str, Any]) -> str:
     coming = "".join(
         f"<h3>{_esc(day['label'])}</h3><ul class='list'>" + "".join(line(item["title"], item["subject"] + _more_said(item)) for item in day["items"]) + "</ul>"
         for day in coming_up(payload)
-    ) or f"<p class='empty'>{NOTHING_COMING}</p>"
+    )
+    coming = coming + f"<p class='empty'>{BESIDES}</p>" if coming else f"<p class='empty'>{NOTHING_COMING}</p>"
     money = "".join(
         mail(heading, items)
         for heading, items in (
@@ -768,7 +773,7 @@ def render_html(payload: dict[str, Any]) -> str:
   {alerts}
   {focus}
   {more}
-  <h2>Coming up in the next 7 days</h2>
+  <h2>Also coming up in the next 7 days</h2>
   {coming}
   {money}
   <h2>What came in since {_esc(since)}</h2>

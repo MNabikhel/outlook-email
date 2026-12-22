@@ -58,7 +58,7 @@ More detail: [how it works, in slides](docs/CloseDesk-how-it-works.pptx) and the
    - **Do not process — verify by phone** when someone asks to change payment details;
    - **Your focus today** — a ranked list (fraud, overdue, due today, due soon, new decisions, and requests still waiting for an answer), one row per email, with **Done** buttons (the first seven, and the rest under *and 6 more after these*), and under it how many more tasks and emails wait, with a link to them. Ticking an email's last task marks the email done too, unless it is held or brings a bill still to pay;
    - one closed line that accounts for every email that came in (*18 came in since Mon Sep 21: 13 need you, 5 filed*). Opened, it lists the filed ones: **Needs me** puts one on Today until you mark it done, and those with nothing left to do can be marked done together;
-   - **Coming up** in the next 7 days.
+   - **Also coming up** in the next 7 days: what the list doesn't say already.
 4. **Past digests** keeps every day (also written to `data/digests/YYYY-MM-DD.{md,html,json}`).
 
 The same thing from a terminal:
@@ -430,7 +430,7 @@ The digest is the thing to read with coffee. It opens with one sentence — for 
 - **Do not process — verify by phone** for payment-instruction changes (carried over until the verify task is done)
 - **Your focus today**: up to seven items, ranked — fraud, overdue, due today, due in the next few days, new decisions, requests still waiting for an answer — one row per email with its one-line summary, and how many more open tasks and emails to look at there are
 - **What came in** since the previous working day (after days away, since the first mail that came in while CloseDesk was closed), grouped into *Needs you*, *Worth knowing*, and *Filed for reference*
-- **Coming up** in the next 7 days
+- **Also coming up** in the next 7 days, besides what is in the list
 - **Invoices & payments** when there are any: invoices to enter and cash to apply (the finance profile adds a month-end countdown and close / bank-rec items)
 
 The printable page has each email once, one line each: a heading says how many it has and how many of them are above. A normal day fits one sheet.

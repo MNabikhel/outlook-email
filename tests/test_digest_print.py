@@ -23,7 +23,7 @@ def test_each_email_is_printed_once(payload):
     """The same email stood under the focus list, Needs you and Invoices to enter: two or three sheets."""
     page = render_html(payload)
     listed, _, _snapshot = page[page.index("<h1>") :].partition("<h2 class=\"snapshot")
-    before, _, rest = listed.partition("<h2>Coming up in the next 7 days</h2>")
+    before, _, rest = listed.partition("<h2>Also coming up in the next 7 days</h2>")
     lists = before + rest[re.search("<h2>(Month-end|What came in)", rest).start() :]  # Coming up is tasks, by their day
     mail = [item for items in payload["new_mail"].values() for item in items]
     rows = [html.unescape(row) for row in lists.split("<li")]

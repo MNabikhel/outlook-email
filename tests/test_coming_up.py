@@ -41,7 +41,7 @@ def test_today_has_no_empty_box_when_its_list_says_every_day_already(loaded, set
     said = {(row["email_id"], row["due"]) for row in now["focus"] if row["kind"] in ("due_soon", "due_week")}
     assert said >= {(item["email_id"], item["due_date"]) for item in now["due_this_week"]}
     assert now["coming_up"] == []
-    assert "Coming up in the next 7 days" not in TestClient(create_app(settings, loaded)).get("/").text
+    assert "Also coming up in the next 7 days" not in TestClient(create_app(settings, loaded)).get("/").text
 
 
 def test_every_page_has_the_days_and_a_digest_saved_before_them_too(loaded, settings, payload):
@@ -54,5 +54,6 @@ def test_every_page_has_the_days_and_a_digest_saved_before_them_too(loaded, sett
     assert [day["label"] for day in client.get("/api/digest", headers=PAGE).json()["payload"]["coming_up"]] == labels
     markdown = client.get("/api/digest", headers=PAGE).json()["markdown"]
     for text in (client.get("/digest").text, client.get("/digest/2026-09-22.html").text, markdown):
-        coming = text[text.index("Coming up in the next 7 days"):]
+        coming = text[text.index("Also coming up in the next 7 days"):]
         assert 0 < coming.index(labels[0]) < coming.index(labels[1])
+        assert "Besides what is in the list above." in coming, "or it seems to be all there is"
