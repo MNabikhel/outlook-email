@@ -2107,6 +2107,15 @@
         return;
       }
       const inChat = !chatWindow && chat?.contains(event.target);
+      // In a field of the preview (a reply draft, what it should say, why the category was wrong), Esc leaves the field,
+      // not the preview, as in /app. The keys stay with what the field is part of, so the next Esc closes.
+      if (!inChat && drawer?.contains(event.target) && shared().isTyping(event.target, { text: true })) {
+        event.preventDefault();
+        const around = event.target.closest(".draft-box, form") || $(".drawer-close", drawer);
+        if (!around.matches("button")) around.tabIndex = -1;
+        around.focus({ preventScroll: true });
+        return;
+      }
       if (closeHistory() || (inChat && closeChat()) || closePreview() || (!chatWindow && closeChat())) event.preventDefault();
       return;
     }
