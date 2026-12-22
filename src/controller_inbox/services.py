@@ -69,6 +69,9 @@ def today_fields(as_of: date, *, sample: bool) -> dict:
 
 def digest_now(store: Store, settings: Settings, as_of: date) -> dict:
     """Today's digest as of ``as_of``, built fresh and not saved: the Today page, the focus list and the chat's."""
+    from controller_inbox import statements
+
+    statements.refresh(store, settings)
     return build_digest(
         store,
         as_of=as_of,

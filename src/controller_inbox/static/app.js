@@ -450,7 +450,9 @@
     const back = $("[data-action='undo-draft']", box);
     box.hidden = false;
     // A reply is there already: back to it, as it was left. Redo asks for another.
-    if (text.value.trim() && !box.contains(button)) return text.focus({ preventScroll: true });
+    // The request to a vendor (about a statement) is another text: what is there can be brought back.
+    if (text.value.trim() && !box.contains(button) && !button.dataset.about) return text.focus({ preventScroll: true });
+    if (button.dataset.about) box.scrollIntoView({ block: "center" });
     const before = { text: text.value, note: note.textContent, mail: box.dataset.mail, safety: box.classList.contains("safety") };
     // What is there stays until the new draft has come, and can't be typed over by it meanwhile.
     text.readOnly = true;
@@ -461,10 +463,13 @@
       const response = await fetch(`/inbox/${encodeURIComponent(id)}/draft`, {
         method: "POST",
         headers: JSON_HEADERS,
-        body: JSON.stringify({ instructions: $(".draft-ask", box).value }),
+        body: JSON.stringify({ instructions: $(".draft-ask", box).value, about: button.dataset.about || "" }),
       }).catch(() => null);
       if (!response) throw new Error(NOT_ANSWERING);
-      if (!response.ok) throw new Error(`Couldn't write a draft: the server said ${response.status}.`);
+      if (!response.ok) {
+        const why = button.dataset.about ? await response.json().catch(() => null) : null;
+        throw new Error((why && why.detail) || `Couldn't write a draft: the server said ${response.status}.`);
+      }
       const data = await response.json();
       fillReply(box, {
         text: data.text || before.text,

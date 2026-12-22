@@ -39,7 +39,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from controller_inbox import (
     agent, answers, appearance, backups, bills, chats, cost_codes, documents, fraud, later, links, local_llm, model_choice, model_fit, model_roles, ocr,
-    outlook_sync, semantic, services, shortcut, sort_again, updates, version, vision,
+    outlook_sync, semantic, services, shortcut, sort_again, statements, updates, version, vision,
 )
 from controller_inbox.assistant import answer_stream, draft_reply
 from controller_inbox.cli import DEMO_NOW, export_actions_csv, files_read_said, load_sample
@@ -621,6 +621,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
 
     @app.get("/inbox/{email_id}", response_class=HTMLResponse)
     def email_detail(request: Request, email_id: str):
+        statements.refresh(store, settings)  # before the email is read: its task's title may change
         email = store.get_email(email_id)
         if not email:
             raise HTTPException(status_code=404, detail="Message not found")
@@ -640,6 +641,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             files=file_cards(email),
             locked=fraud.attachments_locked(email),
             findings=store.findings(email.id, limit=20),
+            statement=statements.check(store, settings, email, board_date()),
             sender_domain=fraud.domain_of(email.sender_email),
             freemail=fraud.domain_of(email.sender_email) in fraud.FREEMAIL,
         )
@@ -949,6 +951,9 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             raise HTTPException(status_code=404, detail="Message not found")
         data = await json_body(request)
         instructions = str(data.get("instructions") or "")[:300]
+        if data.get("about") == "statement":
+            with service_errors(invalid=409):
+                return JSONResponse(await run_in_threadpool(statements.ask, store, settings, email, board_date()))
         return JSONResponse(await run_in_threadpool(draft_reply, settings, email, instructions=instructions, store=store))
 
     # The answers being written now. A page that opens one of their conversations (another tab, or the page loaded
@@ -1157,6 +1162,21 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             notice = services.code_invoice(store, settings, email_id, codes)
         return RedirectResponse(back(notice), status_code=303)
 
+    @app.post("/inbox/{email_id}/statement")
+    def statement_have(email_id: str, number: str = Form(""), undo: str = Form("")):
+        """"We have it" on an invoice of a vendor's statement (statements.py), or its Undo."""
+        def back(notice: str) -> str:
+            return _with_notice(f"/inbox/{email_id}", "/", notice, "statement")
+
+        email = store.get_email(email_id)
+        if not email:
+            raise SentBack(404, "Message not found", _with_notice("/", "/", "mail-gone"))
+        try:
+            statements.have(store, settings, email, number[:80], not undo, board_date())
+        except Invalid as exc:
+            raise SentBack(400, str(exc), back("statement-refused")) from None
+        return RedirectResponse(back("statement-have-not" if undo else "statement-have"), status_code=303)
+
     @app.get("/coding", response_class=HTMLResponse)
     def coding_page(request: Request, status: str = "review", q: str = "", page: int = 1):
         size, page = 200, max(1, min(page, 100_000))  # a longer number than the database takes is past the last page too
@@ -1242,6 +1262,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     def actions_page(request: Request, status: str = "open"):
         status = status if status in ("open", "done", "all") else "open"
         today = board_date()
+        statements.refresh(store, settings)
         rows = store.list_actions(status=status if status != "all" else None)
         # Open tasks due before today, on every tab: the Done tab lists none of them.
         overdue = store.list_actions(status="open", due_on_or_before=(today - timedelta(days=1)).isoformat())
@@ -1584,6 +1605,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
 
     @app.get("/export/actions.csv")
     def export_csv():
+        statements.refresh(store, settings)
         return Response(
             content=export_actions_csv(store).encode("utf-8-sig"),  # with the mark that says it is UTF-8, for Excel (bills.csv)
             media_type="text/csv; charset=utf-8",

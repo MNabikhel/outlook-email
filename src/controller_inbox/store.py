@@ -229,6 +229,15 @@ CREATE TABLE IF NOT EXISTS cost_codings (
 
 CREATE INDEX IF NOT EXISTS idx_cost_codings_status ON cost_codings(status);
 
+-- "We have it" on a statement check (statements.py): an invoice the user has though it isn't in the mail, by the
+-- vendor's domain or address, so next month's statement remembers it. Stays when the mail is cleared, as trust does.
+CREATE TABLE IF NOT EXISTS statement_have (
+    vendor TEXT NOT NULL,
+    invoice TEXT NOT NULL,
+    at TEXT NOT NULL,
+    PRIMARY KEY (vendor, invoice)
+);
+
 -- A page the vision model read, beside the reading CloseDesk had of it (OCR's, or the PDF's own text): both are
 -- kept, and the page is shown as whichever holds up best (see vision.py).
 CREATE TABLE IF NOT EXISTS page_readings (
@@ -1543,6 +1552,69 @@ class Store:
                     held = _INVOICES_HELD.format(emails=f"WHERE id IN ({', '.join('?' for _ in chunk)})")
                     rows += conn.execute(f"SELECT DISTINCT email_id, number FROM ({held}) WHERE COALESCE(number, '') != ''", [*chunk, *chunk]).fetchall()
         return [(row["email_id"], row["number"]) for row in rows]
+
+    # What a vendor's statement is checked against (statements.py) --------------------------------------------
+
+    def invoice_files(self) -> list[tuple[str, str]]:
+        """Every invoice number read in a file filed as an AP invoice: (the email's id, the number as written)."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                """SELECT DISTINCT a.email_id, n.value AS number FROM (
+                       SELECT email_id, CASE WHEN json_valid(extracted_fields) THEN extracted_fields ELSE '{}' END AS fields
+                       FROM attachments WHERE document_type = 'ap_invoice'
+                   ) a, json_each(a.fields, '$.invoice_numbers') n"""
+            ).fetchall()
+        return [(row["email_id"], str(row["number"] or "")) for row in rows]
+
+    def received_days(self) -> list[tuple[str, str]]:
+        """The days (UTC) mail came on, with the time of the first that day, the latest day first."""
+        with self.connect() as conn:
+            return [tuple(row) for row in conn.execute(
+                "SELECT substr(received_at, 1, 10) AS day, MIN(received_at) FROM emails WHERE COALESCE(received_at, '') != '' GROUP BY day ORDER BY day DESC"
+            )]
+
+    def done_times(self, email_ids: list[str]) -> dict[str, str]:
+        """When each of these emails was marked done, by id; none for one that isn't."""
+        with self.connect() as conn:
+            rows = _in_chunks(conn, "SELECT id, done_at FROM emails WHERE COALESCE(done_at, '') != '' AND id IN ({})", email_ids)
+        return {row["id"]: row["done_at"] for row in rows}
+
+    def statement_haves(self, vendor: str) -> dict[str, str]:
+        """The invoices of this vendor the user said they have: the day they said so, by its key."""
+        with self.connect() as conn:
+            return dict(conn.execute("SELECT invoice, at FROM statement_have WHERE vendor = ?", (vendor,)).fetchall())
+
+    def set_statement_have(self, vendor: str, invoice: str, at: str) -> None:
+        """Remember that the user has this invoice since the day ``at``; "" forgets it."""
+        with self.connect() as conn:
+            conn.execute("DELETE FROM statement_have WHERE vendor = ? AND invoice = ?", (vendor, invoice))
+            if at:
+                conn.execute("INSERT INTO statement_have (vendor, invoice, at) VALUES (?, ?, ?)", (vendor, invoice, at))
+
+    def statement_tasks(self) -> list[sqlite3.Row]:
+        """The tasks to check a vendor's statement that aren't done: id, email_id, title, detail."""
+        with self.connect() as conn:
+            return conn.execute(
+                "SELECT id, email_id, title, detail FROM action_items WHERE source = 'vendor_statement' AND status != 'done' ORDER BY id"
+            ).fetchall()
+
+    def retitle_task(self, action_id: str, title: str, detail: str) -> None:
+        with self.connect() as conn:
+            conn.execute("UPDATE action_items SET title = ?, detail = ? WHERE id = ?", (title, detail, action_id))
+
+    def invoices_marker(self) -> str:
+        """Changes when mail comes or goes, is held or filed as something else, or when what was read in a file does:
+        whatever can change what a statement check finds. Ticking a task or marking an email done doesn't."""
+        with self.connect() as conn:
+            return repr([tuple(conn.execute(sql).fetchone()) for sql in (
+                "SELECT COUNT(*), total(rowid), MAX(received_at), total(rowid * (length(COALESCE(flags, '')) + length(COALESCE(category, '')))),"
+                " total(rowid * length(COALESCE(extracted, ''))) FROM emails",
+                "SELECT COUNT(*), total(rowid), total(rowid * (length(COALESCE(document_type, '')) + length(COALESCE(extracted_fields, '')))) FROM attachments",
+                "SELECT COUNT(*), MAX(created_at) FROM page_fixes",
+                "SELECT COUNT(*), total(rowid), MAX(created_at) FROM page_readings",
+                "SELECT COUNT(*), total(rowid), MAX(at) FROM statement_have",
+                "SELECT COUNT(*), total(rowid), MAX(at) FROM bill_marks",
+            )])
 
     def stored_order(self) -> dict[str, int]:
         """The order the emails were stored in, by id."""
@@ -2859,11 +2931,14 @@ class Store:
             rows = conn.execute(f"SELECT DISTINCT a.sha256 FROM attachments a JOIN emails e ON e.id = a.email_id WHERE {_held_sql('e')}")
             return {row["sha256"] for row in rows if row["sha256"]}
 
-    def email_ids_from(self, *, sender: str = "", domain: str = "") -> list[str]:
-        """Emails from one address, or from a domain and its subdomains."""
+    def email_ids_from(self, *, sender: str = "", domain: str = "", name: str | None = None) -> list[str]:
+        """Emails from one address (under one sender's ``name``, when given), or from a domain and its subdomains."""
         with self.connect() as conn:
             if sender:
-                rows = conn.execute("SELECT id FROM emails WHERE lower(sender_email) = ?", (sender.lower(),)).fetchall()
+                rows = conn.execute(
+                    "SELECT id FROM emails WHERE lower(sender_email) = ? AND (? IS NULL OR COALESCE(sender_name, '') = ? COLLATE NOCASE)",
+                    (sender.lower(), name, name),
+                ).fetchall()
             elif domain:
                 domain = domain.lower()
                 rows = conn.execute(
