@@ -55,7 +55,7 @@ def read(path: Path) -> list[dict]:
 
     def keep(classified, me, record, *, fraud, **said) -> bool:
         given = pipeline._weighed(classified, me, record, **said)
-        settled = worth_a_look.settled(subject=given["subject"], own=given["own"], files=given["files"], flags=classified.flags)
+        settled = worth_a_look.settled(subject=given["subject"], own=given["own"], files=given["files"], flags=classified.flags, colleague=given["colleague"])
         seen.append((worth_a_look.signs(**given), settled))
         return False
 
