@@ -30,7 +30,7 @@ from urllib.parse import quote
 
 import httpx
 
-from controller_inbox import agent, answer_check, asked, chats, documents, memo, model_fit, payment_questions, semantic, table_lookup, vision
+from controller_inbox import agent, answer_check, asked, bills_asked, chats, documents, memo, model_fit, payment_questions, semantic, table_lookup, vision
 from controller_inbox.asked import MONTH as _MONTH
 from controller_inbox.asked import WEEKDAY as _WEEKDAY
 from controller_inbox.asked import named_day as _named_day
@@ -1784,6 +1784,8 @@ def offline_answer(
     calendar_empty: str = "",
     count: Count | None = None,
     more: str = "",
+    stands: bills_asked.Stands | None = None,
+    standing: dict[str, str] | None = None,
 ) -> str:
     """The answer with no model: the emails, lines and file passages that match, as a list.
 
@@ -1795,15 +1797,17 @@ def offline_answer(
     ``sources`` are. ``follows``: a question about the last answer's emails, ``found``. ``added``: a question about the
     files added to the chat, ``sources``' only entry. ``more``: what still needs the
     reader beside the focus list. ``calendar_empty``: what to say to a question for a calendar with no meetings.
-    ``count``: how many emails match, when only the first of them are ``found``."""
-    found = found or set()
+    ``count``: how many emails match, when only the first of them are ``found``. ``stands``: what Bills to pay says, for a
+    question about holds, OKs, retainage or pay apps that don't match. ``standing``: how the bills of these emails stand
+    there, by email."""
+    found, standing = found or set(), standing or {}
     current = next((email for email in sources if email.id == current_id), None)
     numbers = {email.id: index for index, email in enumerate(sources, start=1)}
     files = current if current is not None and current.source == "chat" and not added else None
     if files is not None and listed is None:
         # Files added to the chat are no email on screen: a question they don't answer is answered as without them.
         without = {"about_today": about_today, "focus": focus, "found": found, "model_failed": model_failed, "today": today, "tz": tz,
-                   "meeting": meeting, "held": held, "follows": follows, "calendar_empty": calendar_empty, "count": count, "more": more}
+                   "meeting": meeting, "held": held, "follows": follows, "calendar_empty": calendar_empty, "count": count, "more": more, "stands": stands, "standing": standing}
         said = offline_answer(question, sources, **without)
         return "\n".join(part for part in (said, _not_in_added(files, question, f"[{numbers[files.id]}]")) if part)
     if asks_for_help(question, found, current):
@@ -1811,6 +1815,8 @@ def offline_answer(
     note = "Here's a straight lookup instead." if model_failed else "The local model isn't running, so this is a straight lookup."
     if meeting is not None:
         return _meeting_answer(note, question, sources, meeting, numbers, tz, held=held)
+    if stands is not None:
+        return bills_asked.answer(note, stands, numbers)
     calendar = next((email for email in sources if email.source == "calendar"), None)
     if calendar is not None:
         return f"{note} " + _meetings_for(question, calendar.body_text, today, f" [{numbers[calendar.id]}]", getattr(calendar, "read", (None, None)))
@@ -1829,6 +1835,8 @@ def offline_answer(
         lines = [f"{note} The email on screen [{numbers[current.id]}]:", f"**{current.subject}** from {_who(current)}."]
         if current.summary:
             lines.append(current.summary)
+        if current.id in standing:
+            lines.append(f"On Bills to pay: {standing[current.id]}")
         if tasks:
             lines.append("Open tasks: " + "; ".join(t.rstrip(".") for t in tasks[:3]) + ".")
         if is_fraud(current):
@@ -1901,8 +1909,9 @@ def offline_answer(
             summary = f" — {email.summary}" if email.summary else ""
             due = sorted(a.due_date for a in email.actions if a.status == ActionStatus.OPEN and a.due_date)
             when = f" · task due {day_words(due[0])}" if due else ""
+            stood = f" — **{standing[email.id]}**" if email.id in standing else ""
             lines.append(
-                f"- **{email.subject}** · {email.sender_name or email.sender_email}{when}{summary} [{index}]"
+                f"- **{email.subject}** · {email.sender_name or email.sender_email}{when}{summary}{stood} [{index}]"
             )
             if email.attachments and not agent.attachments_locked(email):
                 lines += [f"  - {line}" for line in agent.file_matches(email, question, limit=1, outline=False, tz=tz)[:2]]
@@ -2210,7 +2219,20 @@ def answer_stream(
     meeting = asked_meeting(store, settings, question, today, email_id)
     carried = store.get_emails(before[:MAX_DUE]) if before and not email_id and meeting is None else {}
     follows = follows_up(question, [carried[one] for one in before or [] if one in carried])
-    if follows:
+    stands = None
+    if meeting is None and today:
+        # "What is on hold?", "who approved SE-2201?", "how much retainage are we holding?": as Bills to pay has it.
+        stands = bills_asked.look(
+            store, settings, question, date.fromisoformat(today), about=[email.id for email in follows],
+            on_screen=store.get_email(email_id) if email_id else None, window=due_window(question, today), limit=amount_window(question),
+        )
+    if stands is not None:
+        brought = store.get_emails(stands.ids)
+        fits = [brought[one] for one in stands.ids if one in brought and one != email_id]
+        opened = store.get_email(email_id) if email_id else None
+        first = [opened] if opened is not None and not attachments_locked(opened) else []
+        sources, about_today, found, follows = first + fits, False, {email.id for email in fits}, []
+    elif follows:
         # "When is it due?" after "how much do we owe Northwind?": that answer's emails, not the focus list's top.
         sources, about_today, found = list(follows), False, {email.id for email in follows}
     elif meeting is not None:
@@ -2260,7 +2282,7 @@ def answer_stream(
     # Only a question about the held email itself gets the fixed answer: one about the calendar, today or other mail
     # is answered as usual, with the held email in it by its header alone.
     mail = [email for email in sources if email.source != "calendar"]
-    elsewhere = bool(_ELSEWHERE.search(question)) or about_today or asks_about_meetings(question)
+    elsewhere = bool(_ELSEWHERE.search(question)) or stands is not None or about_today or asks_about_meetings(question)
     if held_open is not None and (follows or len(mail) == 1 or on_screen_question(question) or not elsewhere):
         yield {"type": "sources", "sources": source_cards([held_open], settings), "mode": "lookup", "warning": FRAUD_WARNING}
         yield {"type": "delta", "text": held_answer(store, held_open)}
@@ -2273,6 +2295,8 @@ def answer_stream(
         return
     ask_again_if_silent(settings)
     use_model = llm_active(settings)
+    # Any other answer about a bill says how it stands, too: on hold, with an OK, or with figures that don't match.
+    standing = bills_asked.beside(store, settings, sources, date.fromisoformat(today)) if today and stands is None and searched.get("listed") is None else {}
     shown = [as_model_reads(store, email) for email in sources] if use_model else sources
     event: dict[str, Any] = {"type": "sources", "sources": source_cards(shown, settings), "mode": "model" if use_model else "lookup"}
     # Held mail the question itself is about (its words found it, it is open, or on the focus list the model answers
@@ -2291,6 +2315,8 @@ def answer_stream(
             *(str(row.get("id") or "") for row in ((listed.bills or []) + listed.not_compared if listed is not None else [])),
             *(email.id for email in (listed.emails if listed is not None else [])),
             *(calendar.brought_by if isinstance(calendar, CalendarSource) else []),
+            *(stands.drew_on if stands is not None else []),
+            *(one for rows in standing.values() for one in bills_asked.drawn_on(rows)),
         ]
         beside = [one for one in dict.fromkeys(beside) if one and one not in {email.id for email in sources}]
         held = held_among(store, beside)
@@ -2313,6 +2339,8 @@ def answer_stream(
         "calendar_empty": _calendar_empty(store) if for_calendar and calendar is None else "",
         "count": searched.get("count") if searched.get("listed") is None and calendar is None else None,
         "more": more if about_today else "",
+        "stands": stands,
+        "standing": {one: bills_asked.said_of(rows) for one, rows in standing.items()},
     }
     if not use_model:
         yield {"type": "delta", "text": offline_answer(question, sources, **lookup)}
@@ -2335,6 +2363,12 @@ def answer_stream(
         # works a due day or a total out for itself.
         head = "CloseDesk's Bills to pay page:" if listed.bills is not None else "CloseDesk's own list:"
         own.append(_listed_answer(head, listed, shown, numbers, for_model=True))
+        past = "\n\n".join(part for part in (own[-1], past) if part)
+    if stands is not None:
+        own.append(bills_asked.answer("CloseDesk's Bills to pay page:", stands, numbers, for_model=True))
+        past = "\n\n".join(part for part in (own[-1], past) if part)
+    if lookup["standing"]:
+        own.append("\n".join(["CloseDesk's Bills to pay page says:", *(f"- {said} [{numbers[one]}]" for one, said in lookup["standing"].items())]))
         past = "\n\n".join(part for part in (own[-1], past) if part)
     if lookup["more"]:
         own.append(f"Not on the focus list: {more}")
