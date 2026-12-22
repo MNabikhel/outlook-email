@@ -97,7 +97,7 @@ def kind_of(question: str) -> str:
         return "retainage"
     if _NOT_HOLD.search(question):
         rest = _NOT_HOLD.sub(" ", question)  # "approved but not on hold": what is approved
-        return "no_ok" if _NO_OK.search(rest) else "ok" if _OK.search(rest) and not _APPROVE_NEXT.search(rest) else "not_hold"
+        return "no_ok" if _NO_OK.search(rest) else "ok" if (_OK.search(rest) or re.search(r"\bapproved\b", rest, _I)) and not _APPROVE_NEXT.search(rest) else "not_hold"
     if _HOLD.search(question):
         return "hold"
     if _PAY_APP.search(question) and _DONT_MATCH.search(question):

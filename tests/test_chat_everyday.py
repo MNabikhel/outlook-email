@@ -542,7 +542,8 @@ def test_what_they_sent_with_an_email_open_is_what_its_sender_sent(talk):
 
 
 @pytest.mark.parametrize("question, listed", [
-    ("bills that are approved but not on hold", {"TC"}), ("which bills have an OK and are not on hold?", {"TC"}), ("which bills have no OK and are not on hold?", OWED - {"TC"}),
+    ("bills that are approved but not on hold", {"TC"}), ("approved bills not on hold", {"TC"}),
+    ("which bills have an OK and are not on hold?", {"TC"}), ("which bills have no OK and are not on hold?", OWED - {"TC"}),
 ])
 def test_an_ok_asked_for_beside_no_hold_is_not_dropped(talk, question, listed):
     talk(question)
