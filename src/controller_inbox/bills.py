@@ -284,7 +284,7 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
         # Whether it is in the totals, and why not (or what to look at) in a few words.
         "counted": not settled and not invoice.came_with,
         "note": ". ".join(notes),
-        "_retainage": bool(_RETAINAGE.search(invoice.text)),
+        "_retainage": _holds_back(invoice.text),
         "_from": source or _place(email.sender_email),
         "_sha256": invoice.file.sha256 if invoice.file is not None else "",
         "_conversation": email.conversation_id,
@@ -292,10 +292,22 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
     }
 
 
+def _holds_back(text: str) -> bool:
+    """Whether an invoice speaks of retainage; the plain words are looked for first, as most have neither."""
+    low = text.lower()
+    return ("retainage" in low or "retention" in low) and bool(_RETAINAGE.search(text))
+
+
 def _nothing_due(text: str) -> bool:
-    """Whether an invoice says nothing is due. Most have no "0.00" anywhere, and searching pages of terms for the words
-    in front of it took most of the page's time."""
-    return ("0.00" in text or "0,00" in text) and bool(_NOTHING_DUE.search(text))
+    """Whether an invoice says nothing is due. Few have a figure of just 0.00 ("1,500.00" isn't one), and searching pages
+    of terms for the words in front of it took most of the page's time."""
+    for zero in ("0.00", "0,00"):
+        at = text.find(zero)
+        while at >= 0:
+            if not (at and text[at - 1] in "0123456789.,"):
+                return bool(_NOTHING_DUE.search(text))
+            at = text.find(zero, at + 1)
+    return False
 
 
 def _po_said(orders: list[str]) -> str:

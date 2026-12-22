@@ -9,7 +9,7 @@ from datetime import date, datetime, timedelta
 import pytest
 from fastapi.testclient import TestClient
 
-from controller_inbox import bills, calendar_events, digest, extract, fraud, held_text, outlook_sync, pipeline, semantic, services, today, vision
+from controller_inbox import bills, calendar_events, digest, extract, fraud, held_text, invoices, outlook_sync, pipeline, semantic, services, today, vision
 from controller_inbox import store as store_module
 from controller_inbox.models import Changed, RawAttachment, RawMessage
 from controller_inbox.pipeline import process_message
@@ -293,4 +293,19 @@ def test_the_quick_look_for_held_words_leaves_out_nothing_the_whole_one_finds():
 
 
 def test_only_a_bill_with_nothing_due_is_read_as_one():
-    assert bills._nothing_due("Balance due: $0.00") and not bills._nothing_due("Balance due: $10.50")
+    for text, nothing in {"Balance due: $0.00": True, "Subtotal 1,500.00\nAmount due 0,00": True, "Balance due: $10.50": False, "Amount due: $1,500.00": False,
+                          "Discount 0.00\nAmount due: $12.00": False}.items():
+        assert bills._nothing_due(text) is nothing is bool(bills._NOTHING_DUE.search(text)), text
+
+
+def test_retainage_is_known_in_any_case():
+    assert bills._holds_back("Less RETAINAGE 10%") and bills._holds_back("Retention held") and not bills._holds_back("Net 30") and not bills._holds_back("retentions")
+
+
+def test_whose_an_invoice_is_is_worked_out_once(monkeypatch):
+    asked = []
+    real = invoices._vendor_name
+    monkeypatch.setattr(invoices, "_vendor_name", lambda *how: asked.append(how) or real(*how))
+    paper = "Tidal Towing LLC\nINVOICE\nInvoice number: TT-88\nBill to: Acme Builders\nAmount due: $180.00\n"
+    assert [invoices.vendor_name(paper, set()) for _ in range(3)] == ["Tidal Towing LLC"] * 3 and len(asked) == 1
+    assert invoices.vendor_name(paper, {"tidaltowing.com"}) == "" and len(asked) == 2, "another company's own papers are asked anew"
