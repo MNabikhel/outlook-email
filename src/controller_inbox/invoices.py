@@ -113,8 +113,7 @@ def _added_up(fields: ExtractedFields, text: str) -> float | None:
     """What the lines of an invoice that labels no total come to, where it prints that sum under them."""
     if not fields.invoice_numbers:
         return None
-    found = bill_lines.added_up(text)
-    return found if found is not None else plain_bills.column_total(text)
+    return bill_lines.added_up(text)
 
 
 def of_words(fields: ExtractedFields, subject: str, said: str, received: date | None = None) -> ExtractedFields:
