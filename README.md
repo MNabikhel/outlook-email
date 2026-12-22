@@ -105,7 +105,7 @@ Every address is a link you can keep, such as `/app/mail/<id>` for an email or `
 3. A loose PDF or workbook dropped straight into `inbox/incoming/` is classified on its own.
 4. Click **Process new mail** on the dashboard, or run `python -m controller_inbox run` (or `ingest` for the scripts only).
 
-Originals move to `inbox/processed/`. Unpacked copies are written to `inbox/extracted/`. A file that cannot be read moves to `inbox/failed/` with a `.why.txt` note instead of being retried forever.
+Originals move to `inbox/processed/`. Unpacked copies are written to `inbox/extracted/`. A file that cannot be read moves to `inbox/failed/` with a `.why.txt` note instead of being retried forever. When the disk is full or another program holds the database, the files stay in the drop folder and are read on the next run.
 
 Mail is identified by its `Message-ID`, so the same email saved twice — or once as `.msg` and once as `.eml` — is one record. A message the model already read, or that you corrected, is never reset by dropping it again.
 
@@ -509,6 +509,7 @@ src/controller_inbox/
   appearance.py     How the pages look: the colors for color blindness and the importance on each email, Settings → Appearance
   services.py       What a button does, the same from the classic pages and the workspace
   doctor.py         The self-check: `controller_inbox doctor`, or `CloseDesk --check`
+  trouble.py        A full disk or a database in use, told from a file that can't be read and said in plain words
   sort_again.py     Sort my mail again: after an update, the mail an older version read is read as this one reads it,
                     from what is stored, keeping what you did with it (asked once on Today; a button in Settings)
   backups.py        A copy of the database once a day (the newest 7, in data/backups), Settings → Backups → Back up now,

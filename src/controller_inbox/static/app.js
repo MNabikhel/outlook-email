@@ -481,8 +481,10 @@
       }).catch(() => null);
       if (!response) throw new Error(NOT_ANSWERING);
       if (!response.ok) {
-        const why = button.dataset.about ? await response.json().catch(() => null) : null;
-        throw new Error((why && why.detail) || `Couldn't write a draft: the server said ${response.status}.`);
+        const why = await response.json().catch(() => null);
+        const said = why && typeof why.detail === "string" ? why.detail : "";
+        // A letter asked for (a statement's, say) says why in whole sentences of its own.
+        throw new Error(said && button.dataset.about ? said : `Couldn't write a draft: ${said || `the server said ${response.status}.`}`);
       }
       const data = await response.json();
       fillReply(box, {
