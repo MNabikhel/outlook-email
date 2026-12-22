@@ -196,6 +196,21 @@ class LocalHostOnly:
         await self.app(scope, receive, send)
 
 
+class DatabaseKept:
+    """One request asks the database dozens of questions: it stays open from the first to the last."""
+
+    def __init__(self, app, store: Store) -> None:
+        self.app = app
+        self.store = store
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http" or scope["path"].startswith("/static/"):
+            await self.app(scope, receive, send)
+            return
+        with self.store.kept_open():
+            await self.app(scope, receive, send)
+
+
 def _no_framing(send):
     """No other site's page may frame CloseDesk (clickjacking). A response with a framing rule of its own (the
     original PDF, shown in CloseDesk's own Preview tab) keeps it."""
@@ -420,6 +435,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     if saved_context and saved_context.isdigit():
         set_min_context(settings, int(saved_context), starting=True)
     app = FastAPI(title="CloseDesk", docs_url=None, redoc_url=None)
+    app.add_middleware(DatabaseKept, store=store)
     app.add_middleware(LocalHostOnly, allowed=allowed_hosts(settings.host, settings.allowed_hosts))
     app.mount("/static", StaticFiles(directory=str(PACKAGE_DIR / "static")), name="static")
 
@@ -943,7 +959,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             suggestions=fraud.suggested_domains(store, settings),
             weights=[
                 {"key": key, "label": fraud.LABELS.get(key, key), "points": fraud.POINTS[key], "weight": weights.get(key, 1.0)}
-                for key in sorted(fraud.LEARNABLE, key=lambda item: -fraud.POINTS[item])
+                for key in sorted((item for item in fraud.POINTS if item in fraud.LEARNABLE), key=lambda item: -fraud.POINTS[item])
             ],
             flagged=fraud.flagged(store, limit=pages["page_size"], offset=pages["offset"]),
             flagged_counts=flagged_counts,
@@ -1140,21 +1156,22 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             raise
 
         def events():
-            return answer_stream(
-                store,
-                settings,
-                question,
-                history=history,
-                email_id=email_id,
-                focus=now["focus"],
-                more=more_said(now),
-                today=as_of.isoformat(),
-                uploads=uploads,
-                past=past,
-                before=before,
-                earlier=[(turn["text"], chats.last_cited(saved[:place])) for place, turn in enumerate(saved) if turn["role"] == "user"],
-                drew_on=drew_on,
-            )
+            with store.kept_open():  # in the thread that writes it, from its first question to the last
+                yield from answer_stream(
+                    store,
+                    settings,
+                    question,
+                    history=history,
+                    email_id=email_id,
+                    focus=now["focus"],
+                    more=more_said(now),
+                    today=as_of.isoformat(),
+                    uploads=uploads,
+                    past=past,
+                    before=before,
+                    earlier=[(turn["text"], chats.last_cited(saved[:place])) for place, turn in enumerate(saved) if turn["role"] == "user"],
+                    drew_on=drew_on,
+                )
 
         writing.write(answer, first, events)
         return answer

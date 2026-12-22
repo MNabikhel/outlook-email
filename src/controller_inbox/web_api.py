@@ -462,8 +462,12 @@ def register_workspace(
             only = ""
 
         def counted(filters: dict, sent: int) -> dict[str, Any]:
-            total = store.count_emails(**filters)
-            return {"total": total, **({"filters": store.quick_counts(**filters)} if only or offset + sent < total else {})}
+            if only:
+                return {"total": store.count_emails(**filters), "filters": store.quick_counts(**filters)}
+            if sent < limit and (sent or not offset) and not flag:  # the last of them: nothing is left to count
+                return {"total": offset + sent}
+            counts = store.quick_counts(**filters)  # one look through the mail for both: a search reads every email
+            return {"total": counts["all"], **({"filters": counts} if offset + sent < counts["all"] else {})}
 
         if folder:
             if folder not in FOLDER_LABELS:
