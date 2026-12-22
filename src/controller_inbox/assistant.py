@@ -1522,10 +1522,14 @@ _RIGHT_NOW = when_used(r"\b(?:right\s+now|at\s+the\s+moment|at\s+present|as\s+of
 MAX_DUE = 12  # emails a "what's due next week?" answer lists
 
 
+_IN_A_CURRENCY = when_used(r"\bin\s+(?:euros?|eur|pounds?(?:\s+sterling)?|sterling|gbp|(?:us|canadian)\s+dollars?|dollars?|usd|cad)\b", re.I)
+
+
 def _names_mail(question: str) -> list[str]:
     """The words of a question that say which mail it means, past the days, the amount and the kind it asks for:
     "Harbor" in "Harbor bills over $5,000 due by Friday", none in "what bills are due by Friday?"."""
     rest = _TODAY.sub(" ", _MY_DAY.sub(" ", _RIGHT_NOW.sub(" ", _SUM_OF.sub(" ", asked.without_order(asked.without_amount(asked.without_due(question)))))))
+    rest = _IN_A_CURRENCY.sub(" ", rest)  # "what do I owe in euros?": no vendor is called that
     for pattern in (_BILLS_ASKED, _OWED_ASKED, _PAYMENTS_ASKED, *(pattern for pattern, _kinds in _INTENTS)):
         rest = pattern.sub(" ", rest)
     return [term for term in keywords(rest) if term not in _SAYS_NOTHING]

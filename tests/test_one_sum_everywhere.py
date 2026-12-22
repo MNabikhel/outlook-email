@@ -196,3 +196,14 @@ def test_the_digest_and_today_say_what_is_on_hold_or_a_second_copy(filled, clien
     text = digest.render_markdown(made)
     assert "**On hold: Code and enter invoice TC-500 ($4,000.00)**" in text
     assert "**Another copy: Code and enter invoice SE-101 ($2,000.00)**" in text
+
+
+def test_a_vendor_whose_bill_is_held_is_said_to_be_held(client):
+    answer = Talk(client)("what do we owe Pinnacle Roofing?")
+    assert "held as possible payment fraud" in answer and "verify by phone" in answer and "8,888" not in answer, answer
+
+
+@pytest.mark.parametrize("question", ["how much do I owe in euros?", "how much do we owe in EUR?"])
+def test_a_currency_is_not_taken_for_a_vendor(client, question):
+    answer = Talk(client)(question)
+    assert "€1,200.00" in answer and "no bill from" not in answer, answer
