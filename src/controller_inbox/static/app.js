@@ -469,7 +469,7 @@
       fillReply(box, {
         text: data.text || before.text,
         ask: $(".draft-ask", box).value,
-        note: data.mode === "model" ? "Written by your local model. Check it before sending." : data.note || "",
+        note: [data.mode === "model" ? "Written by your local model. Check it before sending." : "", data.note].filter(Boolean).join(" "),
         mail: (data.mailto || "").split("&body=")[0],
         safety: data.mode === "safety",
       });

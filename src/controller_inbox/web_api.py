@@ -25,6 +25,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
+import httpx
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
@@ -656,10 +657,18 @@ def register_workspace(
             raise HTTPException(409, "Start the local model to have it look for related mail.")
         if fraud.attachments_locked(email):
             raise HTTPException(409, "This email is held as possible payment fraud, so it isn't shown to the model.")
-        verdicts = await run_in_threadpool(link_judge.judge, store, settings, email)
+        unanswered: list[str] = []
+        try:
+            verdicts = await run_in_threadpool(link_judge.judge, store, settings, email, unanswered=unanswered)
+        except (httpx.HTTPError, local_llm.ContextOverflow) as exc:
+            raise HTTPException(503, local_llm.failure_note(exc, settings).replace("ask again", "try again").replace("Ask again", "Try again")) from None
         same = sum(1 for verdict in verdicts if verdict["same"])
+        if unanswered and not verdicts:
+            raise HTTPException(503, "The local model gave no answer that could be used. Another model may do better: choose one in Settings → Local model.")
         if same:
             message = f"Found {same} more related email{'s' if same != 1 else ''}."
+        elif unanswered:
+            message = f"The local model gave no usable answer about {len(unanswered)} of the {len(unanswered) + len(verdicts)} likeliest emails; the others aren't about the same matter."
         elif verdicts:
             message = "Looked at the likeliest emails: none is about the same matter."
         else:

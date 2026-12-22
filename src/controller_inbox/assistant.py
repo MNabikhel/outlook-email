@@ -3039,6 +3039,9 @@ def _tool_loop(ws: agent.Workspace, messages: list[dict], budget: int, finished:
     return ""
 
 
+DRAFT_TOKENS = 640  # room for a longer reply than most, so it is rarely cut off
+
+
 def draft_reply(settings: Settings, email: EmailRecord, *, instructions: str = "", store: Store | None = None) -> dict[str, Any]:
     """A reply to copy or open in the mail app. Payment-change emails get safety advice instead. With ``store``, a
     reply quoting held mail is read without the quote (``fraud.as_model_reads``), as the chat reads it."""
@@ -3056,17 +3059,25 @@ def draft_reply(settings: Settings, email: EmailRecord, *, instructions: str = "
         if instructions.strip():
             ask += f"The reply should: {instructions.strip()[:300]}\n"
         ask += "Write the reply."
+        messages = [{"role": "system", "content": DRAFT_SYSTEM}, {"role": "user", "content": ask}]
+        status = check_model(settings)
+        finished: dict = {}
+
+        def wait_for(room: int) -> float:
+            # Nothing comes back until the whole draft is written: as long as this model needs, or the user's own wait.
+            return model_fit.background_wait(
+                store, settings, status.model, status, tokens=prompt_chars(messages) // agent.CHARS_PER_TOKEN, written=room
+            ).seconds
+
         try:
-            text = complete_text(
-                settings,
-                [{"role": "system", "content": DRAFT_SYSTEM}, {"role": "user", "content": ask}],
-                max_tokens=320,
-            )
+            text = complete_text(settings, messages, max_tokens=DRAFT_TOKENS, limit=wait_for, finished=finished)
             mode = "model"
+            if finished.get("reason") == "length":
+                note = "The draft was cut off at the end: finish it before you send it."
         except Exception as exc:  # any model failure falls back to the template
             why = failure_note(exc, settings).replace("Ask again", "Press Redo").replace("ask again", "press Redo")
             note = f"This is a starter template. {why}"
-        if text and ungrounded_amounts(text, email):
+        if text and ungrounded_amounts(text, email, also=instructions):
             text, mode = "", "template"
             note = "The model's draft quoted an amount that isn't in the email, so this is a starter template."
     if not text:
