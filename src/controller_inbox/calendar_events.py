@@ -38,7 +38,7 @@ MAX_ATTENDEES = 60  # listed per meeting
 MAX_PERSON = 200  # characters of a name or an address
 MAX_STEPS = 50_000  # occurrences of one rule looked at, from its first: a daily meeting from 1890 reaches today
 MAX_ICS_BYTES = 1_000_000  # of an invitation read: Outlook's for a year of a busy meeting is a few hundred kilobytes
-MAX_EVENTS = 200  # meetings (VEVENTs) read from one file
+MAX_EVENTS = 2000  # meetings (VEVENTs) read from one file: a year of filing deadlines, or of a busy calendar
 MAX_ROWS = 2000  # occurrences built from one email's invitations (store.MAX_INVITE_ROWS keeps as many)
 ICS_SECONDS = 3.0  # spent expanding one file's repeating meetings; those left are kept as their first occurrence
 # Methods whose file holds no meeting of its own: an attendee's answer, a proposed new time and the organizer's
@@ -428,6 +428,15 @@ def _split_value(line: str) -> tuple[str, str]:
         elif char == ":" and not quoted:
             return line[:index], line[index + 1 :]
     return line, ""
+
+
+def left_out(att, saved: int) -> str:
+    """What a calendar file's card says when one of the limits here kept some of its dates off the calendar; "" for one
+    whose dates are all on it. ``saved``: how many dates the email put there."""
+    listed = len(re.findall(r"(?im)^BEGIN:VEVENT\s*$", att.extracted_text or ""))
+    if listed > MAX_EVENTS or (listed and att.size_bytes > MAX_ICS_BYTES) or (listed and saved >= MAX_ROWS and saved != listed):
+        return "This calendar file is very long: not all of its dates are on the calendar. Open the file to see them all."
+    return ""
 
 
 def _blocks(lines: list[tuple[str, dict, str]], kind: str, *, limit: int | None = None) -> list[dict]:

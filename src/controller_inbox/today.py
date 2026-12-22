@@ -27,6 +27,8 @@ from controller_inbox.store import Store
 STATE = "today"
 # How many of the filed emails the pages list at a time (after weeks away there can be hundreds); the rest are counted.
 FILED_SHOWN = 100
+# How many rows of the list classic Today draws until all are asked for (the workspace draws more as one scrolls).
+FOCUS_SHOWN = 100
 # An email with one of these asks for a check before paying: it isn't marked done with the others.
 _CAUTIONS = {"payment_caution", "bank_change_caution", "gift_card_request", "reported_sender", "carries_held_mail", "quotes_held_mail"}
 
@@ -155,7 +157,8 @@ def mark_filed_done(store: Store, settings: Settings, today: date, ids: list[str
 def undo_filed(store: Store, today: date, ids: list[str] | None = None) -> None:
     """Put back the filed emails marked done together today: these ``ids`` of them, or all."""
     done = store.done_ids()
-    back = [one for one in _record(store, today)["filed"] if ids is None or one in ids]
+    wanted = None if ids is None else set(ids)
+    back = [one for one in _record(store, today)["filed"] if wanted is None or one in wanted]
     for one in back:
         if one in done:
             store.set_done(one, False)

@@ -44,6 +44,7 @@ from controller_inbox import (
     agent, answers, appearance, backups, bills, chats, cost_codes, documents, fraud, later, learn, links, local_llm, model_choice, model_fit, model_roles, ocr,
     outlook_sync, pay_word, payapp, payment_questions, same_bill, semantic, services, shortcut, sort_again, statements, table_finder, trouble, under_way, updates, version, vision,
 )
+from controller_inbox import calendar_events
 from controller_inbox import today as today_page
 from controller_inbox.assistant import MAX_QUESTION, answer_stream, draft_reply
 from controller_inbox.cli import DEMO_NOW, RealMail, export_actions_csv, files_read_said, load_sample
@@ -545,7 +546,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         return render(request, "error.html", page="", status_code=status, status=status, said=said, back=_came_from(request))
 
     @app.get("/", response_class=HTMLResponse)
-    def home(request: Request):
+    def home(request: Request, all: int = 0):
         if not store.list_emails(limit=1):
             return render(request, "empty.html", page="home", not_read=services.not_read(store, settings))
         today = board_date()
@@ -555,6 +556,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             "morning.html",
             day=today_page.board(store, settings, today, payload),
             first_rows=FOCUS_LIMIT,
+            # A mailbox with thousands of open tasks made this page five megabytes: the first of them, and a link to all.
+            most_rows=None if all else today_page.FOCUS_SHOWN,
             page="home",
             heading="Today",
             payload=payload,
@@ -669,7 +672,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         if undo:
             today_page.undo_filed(store, board_date())
             return RedirectResponse("/?notice=filed-back", status_code=303)
-        done = today_page.mark_filed_done(store, settings, board_date(), id[:5000])
+        done = today_page.mark_filed_done(store, settings, board_date(), id)
         return RedirectResponse(f"/?notice={'filed-done' if done else 'filed-none'}", status_code=303)
 
     @app.get("/later", response_class=HTMLResponse)
@@ -757,6 +760,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         cards = []
         states = semantic.file_states(store, settings, email)
         locked = {att.id for att in email.attachments} if fraud.attachments_locked(email) else fraud.held_files(store, email)
+        dated = len(store.email_meetings(email.id)) if any(agent.is_invitation(att) for att in email.attachments) else 0
         for index, att in enumerate(email.attachments, start=1):
             text = "" if why_unreadable(att) else att.extracted_text or ""  # a damaged file's is only the error
             suffix = Path(att.filename).suffix.lower()
@@ -774,6 +778,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
                     "no_text": no_text_said(att),
                     # A held email's file, on it or passed on by this one: named, not shown, opened or downloaded.
                     "locked": att.id in locked,
+                    # What a calendar file too long to put on the calendar whole left out.
+                    "left_out": calendar_events.left_out(att, dated) if att.id not in locked else "",
                 }
             )
         return cards
@@ -1163,8 +1169,10 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         return JSONResponse({"ok": True, "message": said})
 
     @app.get("/chats")
-    def chat_list(q: str = ""):
-        return JSONResponse({"chats": store.list_chats(q[:100])})
+    def chat_list(q: str = "", limit: int = 100):
+        """The past conversations, the newest ``limit`` of them, and how many there are (``total``)."""
+        rows = store.list_chats(q[:100], limit=-1)
+        return JSONResponse({"chats": rows[: max(1, limit)], "total": len(rows)})
 
     @app.post("/chats")
     def chat_new(request: Request):

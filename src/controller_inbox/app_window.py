@@ -124,6 +124,18 @@ UPDATING_CLOSE = (
 UPDATING = "CloseDesk opens again by itself in a minute or two, as the new version. Your mail and settings are kept."
 STOPPED = "CloseDesk stopped unexpectedly. What went wrong is written in {log}. Close this window and open CloseDesk again."
 NOT_OPEN = "CloseDesk didn't open in time. What went wrong is written in {log}. Close this window and open CloseDesk again."
+# Then the way forward when opening it again doesn't help (a new version that doesn't start, say), by what getting the
+# newest version came to when it was just tried: "" (not tried), "none" (there is no newer one), "failed".
+NEWEST_BUTTON = "Get the newest version"
+GET_NEWEST = {
+    "": "If that doesn't help, get the newest version with the button below, or double-click CloseDesk-Update in CloseDesk's "
+    "folder. Your mail and settings are kept.",
+    "none": "There is no newer version to get just now. Try the button below, or CloseDesk-Update in CloseDesk's folder, "
+    "again later. Your mail and settings are kept.",
+    "failed": "The newest version couldn't be fetched: most often the internet connection stopped it. Try again with the "
+    "button below, or double-click CloseDesk-Update in CloseDesk's folder. Your mail and settings are kept.",
+}
+GET_NEWEST_BY_HAND = "If that doesn't help, double-click CloseDesk-Update in CloseDesk's folder: it gets the newest version. Your mail and settings are kept."
 NO_PORT = "CloseDesk can't open: port {port} and the twenty after it are all in use. Set CONTROLLER_INBOX_PORT in the .env file in CloseDesk's folder to a free port."
 CANT_START = "CloseDesk can't start yet:\n\n{problems}\n\nThis is also written in {log}."
 DAMAGED = (
@@ -533,6 +545,8 @@ main { max-width: 34rem; text-align: center; }
   display: grid; place-items: center; font: 700 26px/1 Arial, sans-serif; letter-spacing: 0.5px; }
 h1 { font-size: 1.35rem; margin: 0 0 8px; }
 p { margin: 0 0 20px; color: var(--muted); overflow-wrap: anywhere; }
+button { font: inherit; padding: 8px 16px; border: 0; border-radius: 6px; background: var(--brand); color: var(--on-brand); cursor: pointer; }
+button:disabled { opacity: 0.6; cursor: default; }
 .bar { height: 4px; border-radius: 2px; background: var(--track); overflow: hidden; width: 16rem; max-width: 100%; margin: 0 auto; }
 .bar span { display: block; height: 100%; width: 40%; border-radius: 2px; background: var(--bar); animation: go 1.4s ease-in-out infinite; }
 @keyframes go { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
@@ -549,14 +563,21 @@ _FORWARD = (
 )
 
 
-def _page(heading: str, text: str, *, busy: bool = False) -> str:
+def _page(heading: str, text: str, *, busy: bool = False, newest: bool = False) -> str:
     bar = f'<div class="bar" role="progressbar" aria-label="{escape(heading)}"><span></span></div>' if busy else ""
     return (
         '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">'
         f"<title>{TITLE}</title><style>{_STYLE}</style>{_FORWARD if busy else ''}</head><body><main>"
         f'<div class="mark" aria-hidden="true">CD</div><h1>{escape(heading, quote=False)}</h1>'
-        f'<p role="status">{escape(text, quote=False)}</p>{bar}</main></body></html>'
+        f'<p role="status">{escape(text, quote=False)}</p>{bar}{_GET_NEWEST if newest else ""}</main></body></html>'
     )
+
+
+# The button on a page that says CloseDesk doesn't open (``Bridge.get_newest``).
+_GET_NEWEST = (
+    '<button type="button" onclick="if(window.pywebview&&pywebview.api){this.disabled=true;pywebview.api.get_newest()}">'
+    f"{NEWEST_BUTTON}</button>"
+)
 
 
 def opening_page() -> str:
@@ -567,12 +588,18 @@ def updating_page() -> str:
     return _page("Updating CloseDesk", UPDATING, busy=True)
 
 
-def stopped_page(log: Path) -> str:
-    return _page("CloseDesk stopped", STOPPED.format(log=app_log.shown(log)))
+def stopped_page(log: Path, *, newest: bool = False, tried: str = "") -> str:
+    """``newest``: with the button that gets the newest version; ``tried``: what that came to, when it was just done."""
+    return _doesnt_open("CloseDesk stopped", STOPPED, log, newest, tried)
 
 
-def not_open_page(log: Path) -> str:
-    return _page("CloseDesk didn't open", NOT_OPEN.format(log=app_log.shown(log)))
+def not_open_page(log: Path, *, newest: bool = False, tried: str = "") -> str:
+    return _doesnt_open("CloseDesk didn't open", NOT_OPEN, log, newest, tried)
+
+
+def _doesnt_open(heading: str, why: str, log: Path, newest: bool, tried: str) -> str:
+    way = GET_NEWEST[tried] if newest else GET_NEWEST_BY_HAND
+    return _page(heading, f"{why.format(log=app_log.shown(log))} {way}", newest=newest)
 
 
 # The window as a browser is (Windows) -------------------------------------------------------------------------------
@@ -628,6 +655,10 @@ class Bridge:
             return False
         self._app.open_url(url)
         return True
+
+    def get_newest(self) -> None:
+        """The button on the window's page that says CloseDesk doesn't open; heeded only while that is shown."""
+        self._app.newest_wanted.set()
 
     def page_ready(self, path: str = "", port: str = "") -> None:
         """CloseDesk's page loaded in the window (CI's check of the real window waits for this), from ``port``."""
@@ -785,6 +816,23 @@ def _environment(**more: str) -> dict:
     return env
 
 
+class Awake:
+    """A wait of so many seconds, of which only those the computer was awake count: on Windows the clock goes on while
+    a laptop sleeps, and a wait measured by it alone was over at the first look after waking, with CloseDesk (or the
+    update) given up on though nothing was wrong. Looked at (``over``) every few seconds at most."""
+
+    LONGEST_LOOK = 5.0  # a longer time between two looks was sleep
+
+    def __init__(self, seconds: float) -> None:
+        self.left, self._at = seconds, time.monotonic()
+
+    def over(self) -> bool:
+        now = time.monotonic()
+        self.left -= min(now - self._at, self.LONGEST_LOOK)
+        self._at = now
+        return self.left <= 0
+
+
 class App:
     """One CloseDesk window, with the CloseDesk it started (``owned``) or found already open at ``url``."""
 
@@ -796,6 +844,8 @@ class App:
         self.update = None  # the update under way, or the last one
         self.update_for = None  # the CloseDesk that update was for (it stopped for it)
         self.updating = False
+        self.newest_wanted = threading.Event()  # the button on a page that says CloseDesk doesn't open
+        self.tried = ""  # what that came to (GET_NEWEST's names), until CloseDesk opens
         self.closing = False  # the window is going: nothing starts again
         self.on_purpose = False  # CloseDesk closes the window itself: nothing is asked
         self.fallback: tuple[str, str] | None = None  # the window can't show CloseDesk: the browser does
@@ -834,7 +884,7 @@ class App:
         self.load_wait, self.up_wait, self.other_wait, self.poll = LOAD_WAIT, UP_WAIT, OTHER_WAIT, 0.25
         self.ask_every = 2.0  # seconds between looks at what is under way, on a Mac (``_until_stopped``)
         self.watch, self.gone_for_good, self.update_longest = WATCH_EVERY, GONE_FOR_GOOD, UPDATE_LONGEST
-        self._update_until = 0.0
+        self._update_wait = Awake(0)  # what is left of the longest an update may take
 
     # On the main thread -----------------------------------------------------------------------------------------
 
@@ -943,7 +993,7 @@ class App:
         """CloseDesk the window started stopped to update once the window had closed: the update runs all the same, as
         a program of its own (waited for as an update the window was closed during is: not on a Mac)."""
         print("CloseDesk stopped to update after its window was closed: the update runs by itself.", flush=True)
-        self._update_until = time.monotonic() + self.update_longest
+        self._update_wait = Awake(self.update_longest)
         self.update_for = server
         try:
             self.update = self._start_update()
@@ -976,16 +1026,20 @@ class App:
     def _wait_for_update(self, update) -> int:
         """The update's exit code once it ends; given up on (and ended) past ``update_longest``: something holds it
         that won't let go."""
-        try:
-            return update.wait(max(0.0, self._update_until - time.monotonic()))
-        except subprocess.TimeoutExpired:
-            print(f"The update was still running after {self.update_longest / 60:g} minutes: the window gave up on it.", flush=True)
+        while not self._update_wait.over():
             try:
-                update.terminate()
-                update.wait(10)
-            except (OSError, subprocess.TimeoutExpired):
+                return update.wait(min(1.0, self._update_wait.left))
+            except subprocess.TimeoutExpired:
                 pass
-            return 1
+        if update.poll() is not None:
+            return update.poll()
+        print(f"The update was still running after {self.update_longest / 60:g} minutes: the window gave up on it.", flush=True)
+        try:
+            update.terminate()
+            update.wait(10)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        return 1
 
     def _end(self, server) -> None:
         """Stop CloseDesk the window started, as Ctrl+C would: its input ends. Ended outright if it doesn't."""
@@ -1103,7 +1157,7 @@ class App:
                     return
                 if server.poll() is None:  # started, and never answered
                     self._end(server)
-                    self._failed(not_open_page(self.log))
+                    page = not_open_page
                 elif server.poll() in TAKEN and self._another_answers():
                     # Another CloseDesk opened on the port meanwhile (a second double-click raced the first, and this
                     # one found it there): shown, as one already open is, and left open when the window closes.
@@ -1117,16 +1171,22 @@ class App:
                     continue
                 else:
                     print(f"CloseDesk stopped as it started (exit code {server.poll()}).", flush=True)
-                    self._failed(stopped_page(self.log))
-                return
+                    page = stopped_page
+                if not self._get_newest(page):
+                    return
+                reopen = True
+                continue
+            self.tried = ""
             self._show_closedesk(again)
             code = self._until_stopped(server)
             if self.closing:
                 return
             if code != UPDATE:
                 print(f"CloseDesk stopped by itself (exit code {code}).", flush=True)
-                self._failed(stopped_page(self.log))
-                return
+                if not self._get_newest(stopped_page):
+                    return
+                reopen = True
+                continue
             # What the person was looking at, shown again as the new version (a browser tab loads it again too).
             again = self._page_shown()
             if not self._update():
@@ -1162,8 +1222,8 @@ class App:
             return self.server
 
     def _wait_up(self, server) -> bool:
-        deadline = time.monotonic() + self.up_wait
-        while time.monotonic() < deadline:
+        wait = Awake(self.up_wait)
+        while not wait.over():
             if self.closing or server.poll() is not None:
                 return False
             if self.answers(self.url):
@@ -1194,7 +1254,7 @@ class App:
         """The window shows a CloseDesk it didn't start. True when that one has gone for good: it stopped answering, its
         port is free, and no update runs in its folder (an update brings it back on the same port) for
         ``gone_for_good`` seconds. Back meanwhile (updated), it is shown again. False once the window closes."""
-        away = None
+        away: Awake | None = None
         while not self.closing:
             time.sleep(self.watch)
             if self.closing:
@@ -1214,9 +1274,9 @@ class App:
             if away is None:
                 print("The CloseDesk the window shows has stopped: the window waits a moment, since an update brings it back.", flush=True)
             if away is None or self.update_running():
-                away = time.monotonic()
+                away = Awake(self.gone_for_good)
                 continue
-            if time.monotonic() - away >= self.gone_for_good:
+            if away.over():
                 print("It didn't come back (closed with its own window): the window starts CloseDesk itself.", flush=True)
                 return True
         return False
@@ -1224,11 +1284,11 @@ class App:
     def _another_answers(self) -> bool:
         """Whether this CloseDesk, started by another window (or launcher), answers on the port in time. Another
         folder's, or another person's, doesn't count."""
-        deadline = time.monotonic() + self.other_wait
+        wait = Awake(self.other_wait)
         while not self.closing:
             if self.answers(self.url):
                 return True
-            if self.theirs() or time.monotonic() >= deadline:
+            if self.theirs() or wait.over():
                 return False
             time.sleep(self.poll)
         return False
@@ -1263,6 +1323,23 @@ class App:
         if self.smoke:
             self.code = 1
             self.close_on_purpose()
+
+    def _get_newest(self, page) -> bool:
+        """CloseDesk doesn't open, or stopped by itself: say so (``page``), with the button that gets the newest version,
+        the way back from a version that doesn't start. True once that was done and CloseDesk is to be started again;
+        False when the window closed instead. A developer's copy isn't updated this way: it is only said."""
+        before = version.installed()[0]
+        self.newest_wanted.clear()
+        self._failed(page(self.log, newest=bool(before), tried=self.tried))
+        while before and not self.closing:
+            if self.newest_wanted.wait(self.poll):
+                print("The newest version was asked for, since CloseDesk doesn't open.", flush=True)
+                if not self._update():
+                    return False
+                changed = version.installed()[0] != before
+                self.tried = "" if changed else "none" if _update_did_it(before) else "failed"
+                return True
+        return False
 
     def _page_shown(self) -> str:
         """The CloseDesk page the window shows now (its path, with what follows it), as the window reads its address,
@@ -1389,7 +1466,7 @@ class App:
             with self._lock:
                 if self.closing:
                     return False
-                self._update_until = time.monotonic() + self.update_longest
+                self._update_wait = Awake(self.update_longest)
                 self.update_for = self.server
                 self.update = self._start_update()
             if self.smoke_quit:
@@ -1413,6 +1490,7 @@ class App:
         finally:
             self.updating = False
             self._ask_on_close(BUSY_CLOSE)
+        updates.forget_stopped()  # heeded for this update only
         if code == REBUILD:
             # The environment has to be made again, which a Python running from it can't do: the launcher does, in its
             # window, then starts CloseDesk.
@@ -1459,7 +1537,7 @@ class App:
             if not self.update_running():
                 print("The other update is done.", flush=True)
                 return True
-            if time.monotonic() >= self._update_until:
+            if self._update_wait.over():
                 print(f"The other update was still running after {self.update_longest / 60:g} minutes: CloseDesk opens as it is.", flush=True)
                 return False
             time.sleep(self.watch)

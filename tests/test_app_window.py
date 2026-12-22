@@ -820,6 +820,53 @@ def test_closedesk_stopping_by_itself_says_so_in_the_window_and_where_to_look(co
     thread.join(10)
 
 
+@pytest.mark.parametrize("came", ["fixed", "none", "failed"])
+def test_a_new_version_that_doesnt_open_can_be_replaced_from_the_window(computer, tmp_path, monkeypatch, came):
+    # The window only said to open CloseDesk again, which failed the same way each time.
+    folder = tmp_path / "CloseDesk folder"
+    (folder / ".venv").mkdir(parents=True)
+    archival = folder / ".git_archival.txt"
+    archival.write_text(f"commit: {'a' * 40}\ndate: 2026-11-13\n", encoding="utf-8")
+    monkeypatch.setattr(version, "ROOT", folder)
+    computer.update_code = None
+    webview = FakeWebview()
+    app = make_app(webview, computer, tmp_path)
+    good = app.popen
+    broken = [True]
+
+    def popen(cmd, **options):
+        process = good(cmd, **options)
+        if broken[0] and "run" in cmd:
+            process.end(1)
+        return process
+
+    app.popen = popen
+    app.answers = lambda url: not broken[0] and computer.answers(url)
+    app.up_wait = 5
+    thread, _ = running(app)
+    window = window_of(webview)
+    until(lambda: app_window.NEWEST_BUTTON in window.htmls()[-1], what="the button")
+    assert "get_newest()" in window.htmls()[-1] and "CloseDesk-Update" in window.htmls()[-1]
+    window.js_api.get_newest()
+    until(lambda: computer.updates(), what="the update")
+    assert "Updating CloseDesk" in window.htmls()[-1]
+    if came == "fixed":
+        archival.write_text(f"commit: {'b' * 40}\ndate: 2026-11-16\n", encoding="utf-8")
+        broken[0] = False
+    elif came == "none":
+        (folder / ".venv" / updates.NEWEST_NOTE).write_text("a" * 40 + "\n", encoding="utf-8")
+    computer.updates()[0].end(1 if came == "failed" else 0)
+    if came == "fixed":
+        until(lambda: URL in window.urls(), what="the fixed version")
+    else:
+        why = {"none": "There is no newer version", "failed": "couldn't be fetched"}[came]
+        until(lambda: why in window.htmls()[-1], what="why it still doesn't open")
+        assert app_window.NEWEST_BUTTON in window.htmls()[-1], "offered again"
+    window.person_closes()
+    thread.join(10)
+    assert not thread.is_alive()
+
+
 def test_closedesk_that_never_answers_says_so_in_the_window(computer, tmp_path):
     computer.answers = lambda url: False
     webview = FakeWebview()
@@ -2417,6 +2464,66 @@ def test_an_update_that_never_ends_is_given_up_on_and_closedesk_opens_as_it_is(c
     (update,) = computer.updates()
     assert update.terminated and len(computer.servers()) == 2
     assert "gave up" in capsys.readouterr().out
+    window.person_closes()
+    thread.join(10)
+
+
+class SleepyClock:
+    """The clock of a laptop that slept an hour between two looks (Windows' goes on meanwhile)."""
+
+    def __init__(self) -> None:
+        self.slept = 0.0
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+    def monotonic(self) -> float:
+        return time.monotonic() + self.slept
+
+
+def test_a_laptop_that_slept_while_closedesk_opened_is_waited_for(computer, tmp_path, monkeypatch):
+    # The lid closed in the seconds CloseDesk takes to open: at the first look after waking, the window ended the
+    # CloseDesk that was about to answer and said it didn't open in time.
+    clock = SleepyClock()
+    monkeypatch.setattr(app_window, "time", clock)
+    webview = FakeWebview()
+    app = make_app(webview, computer, tmp_path)
+    looks: list = []
+
+    def answers(_url):
+        looks.append(1)
+        if len(looks) == 1:
+            clock.slept += 3600
+        return len(looks) > 2
+
+    app.answers = answers
+    thread, _ = running(app)
+    window = window_of(webview)
+    until(lambda: URL in window.urls(), what="CloseDesk")
+    assert not computer.servers()[0].terminated and len(computer.servers()) == 1
+    app.answers = computer.answers
+    window.person_closes()
+    thread.join(10)
+
+
+def test_a_laptop_that_slept_during_another_update_still_waits_for_it(computer, tmp_path, monkeypatch, capsys):
+    # CloseDesk opened then would run from a folder that update is about to replace.
+    clock = SleepyClock()
+    monkeypatch.setattr(app_window, "time", clock)
+    computer.update_code = app_window.UPDATE_UNDER_WAY
+    computer.updating = True
+    webview = FakeWebview()
+    app = make_app(webview, computer, tmp_path)
+    thread, _ = running(app)
+    window = window_of(webview)
+    until(lambda: URL in window.urls())
+    computer.servers()[0].end(updates.UPDATE_AND_RESTART)
+    until(lambda: "Another update runs" in capsys.readouterr().out, what="the wait")
+    clock.slept += 3600
+    time.sleep(0.3)
+    assert len(computer.servers()) == 1 and "still running" not in capsys.readouterr().out
+    computer.updating = False
+    until(lambda: len(computer.servers()) == 2, what="CloseDesk once that update is done")
     window.person_closes()
     thread.join(10)
 

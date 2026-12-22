@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from datetime import date, datetime, timezone
 
+import pytest
+
 from controller_inbox.actions import extract_actions
-from controller_inbox.extract import extract_fields
+from controller_inbox.extract import asked_by, extract_fields
 from controller_inbox.learn import record_correction
 from controller_inbox.models import DocumentType, ExtractedFields, Importance, RawMessage
 from controller_inbox.pipeline import ingest_demo, process_message
@@ -111,3 +113,35 @@ def test_a_closer_due_date_never_lowers_the_task_priority():
             soon = _invoice_task(due, importance).priority
             assert _ORDER.index(soon) >= _ORDER.index(later), (importance, due, soon, later)
     assert _invoice_task("2026-10-09", Importance.CRITICAL).priority == Importance.CRITICAL
+
+
+@pytest.mark.parametrize("said, day", [
+    ("Please check the 03-300 line and reply today.", 21), ("Can you get back to me today?", 21), ("Let me know this afternoon.", 21), ("I need you to approve this today.", 21),
+    ("Please send it EOD", 21), ("Please call Mike tomorrow", 22), ("Please reply today or tomorrow", 22), ("Please send the signed copy today.", 21), ("Please reply by Friday, not today.", 25),
+])
+def test_a_request_for_today_is_due_today(said, day):
+    assert asked_by(said, as_of=date(2026, 12, 21)) == f"2026-12-{day}"
+
+
+@pytest.mark.parametrize("said", [
+    "Please review the invoice I sent today.", "Please post the payment received today.", "Please check today's deposit.", "Please don't pay this today.", "We will send it tomorrow.",
+    "Please review the agenda for the meeting tomorrow.", "Please sign the papers that came today", "Please send the file you sent me today", "Please pay what we owe today.",
+])
+def test_a_day_of_something_else_is_no_deadline(said):
+    assert asked_by(said, as_of=date(2026, 12, 21)) is None
+
+
+def test_reply_today_stands_with_what_is_due_today(store, settings):
+    from datetime import timedelta
+
+    now = datetime(2026, 12, 21, 15, 0, tzinfo=timezone.utc)
+    process_message(RawMessage(id="ask", subject="Riverside job cost", sender_name="Mike Reyes", sender_email="mike@ridgeline.example", received_at=now - timedelta(hours=1),
+                               body_text="Dana,\n\nPlease check the 03-300 line and reply today.\n\nMike", body_preview="", has_attachments=False, attachments=[]), store, settings, now=now)
+    assert [(task.title, task.due_date) for task in store.get_email("ask").actions] == [("Please check the 03-300 line and reply today.", "2026-12-21")]
+
+
+@pytest.mark.parametrize("ask, due", [("Please enter the invoice today if possible.", "2027-01-15"), ("Please pay this invoice today.", "2026-12-21")])
+def test_a_bill_is_due_today_only_when_paying_it_today_is_asked(ask, due):
+    bill = ExtractedFields(invoice_numbers=["A-1"], due_dates=["2027-01-15"])
+    (task,) = extract_actions(email_id="a", subject="Invoice A-1", body=ask, category=DocumentType.AP_INVOICE, importance=Importance.MEDIUM, fields=bill, flags=[], as_of=date(2026, 12, 21))
+    assert task.due_date == due

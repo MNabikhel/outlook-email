@@ -261,7 +261,7 @@ def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Ma
         sender_name=raw.sender_name,
         sender_email=raw.sender_email,
         received_at=raw.received_at.astimezone(timezone.utc).isoformat(),
-        body_text=body_text[:50_000],
+        body_text=_kept_body(body_text),
         body_preview=clean.body_preview[:500],
         has_attachments=has_files,
         outlook_importance=raw.outlook_importance,
@@ -675,6 +675,17 @@ def _add_new_files(store: Store, settings: Settings, mailbox: Mailbox, raw: RawM
         return None
     write_extracted(settings, copy)
     return process_message(copy, store, settings, now=now)
+
+
+# Characters of an email's own text that are kept, as of a file's (documents.MAX_TEXT). The fraud check reads all of it when
+# the email comes, and what is kept each time it is checked again.
+MAX_BODY = 400_000
+
+
+def _kept_body(text: str) -> str:
+    if len(text) <= MAX_BODY:
+        return text
+    return f"{text[:MAX_BODY]}\n\n[This email goes on: CloseDesk keeps its first {MAX_BODY:,} characters. Open it in Outlook to read the rest.]"
 
 
 def invites(raw: RawMessage, email_id: str, now: datetime) -> list:

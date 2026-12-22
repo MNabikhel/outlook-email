@@ -11,7 +11,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from controller_inbox import answer_check, assistant, bills, fixes, folder_mail, fraud, links, ocr, overnight, page_view, teach, vision, web
+from controller_inbox import answer_check, assistant, bills, chats, fixes, folder_mail, fraud, links, ocr, overnight, page_view, teach, vision, web
 from controller_inbox.folder_mail import ingest_folder
 from controller_inbox.store import shown_text
 from helpers import PAGE
@@ -154,6 +154,17 @@ def test_a_scan_read_under_an_older_version_is_checked_after_the_update(arrive, 
     assert not fraud.attachments_locked(store.get_email(email.id))
     links.catch_up(store, settings)
     assert fraud.attachments_locked(store.get_email(email.id))
+
+
+def test_a_scan_added_to_a_conversation_is_read_too(arrive, read, store, settings, monkeypatch):
+    arrive("")
+    chat = chats.new_id()
+    chats.add_file(store, settings, chat, "scan.pdf", PDF, _scan_pdf(1))
+    monkeypatch.setattr(vision, "transcribe", lambda *_a, **_k: READ)
+    _can_read(monkeypatch, READER)
+    mail = chats.chat_mail(store, chat)
+    result = vision.read_pages(store, settings, mail, mail.attachments[0], _scan_pdf(1), [1])
+    assert result.pages == 1 and "2,673.54" in chats.chat_mail(store, chat).attachments[0].extracted_text
 
 
 # --- The bill
