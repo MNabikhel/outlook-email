@@ -711,7 +711,8 @@ function renderItems() {
   const undrawn = shown.length - S.rows;
   const ul = h(
     "ul",
-    { class: "items", role: "listbox", "aria-label": spec.title(S.list.data), tabindex: "0" },
+    // Where every row is of one category, saying it on each tells nothing.
+    { class: shown.length > 1 && shown.every((item) => item.data.category_label && item.data.category_label === shown[0].data.category_label) ? "items one-kind" : "items", role: "listbox", "aria-label": spec.title(S.list.data), tabindex: "0" },
     shown.slice(0, S.rows).map((item) => rowEl(item, spec, { selected: item.key === S.sel, open: item.emailId === openId && (item.kind !== "task" || item.key === S.sel || !S.sel), onDone: doneItem, onNotBill: (bill) => setBill(bill, "not_bill") }))
   );
   ul.addEventListener("focus", () => {

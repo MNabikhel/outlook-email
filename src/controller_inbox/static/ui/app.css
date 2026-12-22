@@ -2002,3 +2002,10 @@ dialog.update-ask progress { width: 100%; }
 dialog.sure { max-width: min(420px, 92vw); margin: auto; padding: 18px 20px; border-radius: 12px; background: var(--surface); color: var(--text); border: 1px solid var(--border-strong); }
 dialog.sure::backdrop { background: rgba(10, 16, 28, 0.55); }
 dialog.sure p { margin: 0 0 14px; overflow-wrap: anywhere; }
+
+.items.one-kind .item-kind { display: none; }
+/* Above a phone's list, the discounts take little room: a line for each name, in smaller letters. */
+.list-brief .pay-early { padding: 8px 12px; gap: 4px; font-size: calc(13px * var(--size)); }
+.list-brief .pay-early .plain-list li { padding-block: 3px; gap: 0; }
+.list-brief .pay-early a[href*="/mail/"] { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.list-brief .pay-early p { margin: 0; font-size: calc(12.5px * var(--size)); }

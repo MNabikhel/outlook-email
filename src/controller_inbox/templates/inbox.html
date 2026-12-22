@@ -28,8 +28,10 @@
 </section>
 
 {% if vendors_found %}<p class="lede">Vendor: {% for one in vendors_found %}<a href="/vendor/{{ one.key | key_in_path }}">{{ one.name }}</a>{% if one.name != one.where %} <span class="muted">{{ one.where }}</span>{% endif %}{% if not loop.last %} · {% endif %}{% endfor %}</p>{% endif %}
+{# Where every row is of one category, the column saying it is left out. #}
+{% set one_kind = emails | length > 1 and emails | map(attribute='category') | unique | list | length == 1 %}
 <section class="table-wrap">
-  <table class="mail">
+  <table class="mail{{ ' one-kind' if one_kind }}">
     <thead>
       <tr>
         {% if folder_name is defined %}<th aria-label="Done"></th>{% endif %}
@@ -37,7 +39,7 @@
         <th>Received</th>
         <th>From</th>
         <th>Subject / why it flagged</th>
-        <th>Category</th>
+        <th class="col-kind">Category</th>
         <th>Amount</th>
         <th>Files</th>
       </tr>
@@ -101,7 +103,7 @@
           </div>
           {% endif %}
         </td>
-        <td>{{ email.category.value | label_doc }}</td>
+        <td class="col-kind">{{ email.category.value | label_doc }}</td>
         <td class="nowrap">{{ email.amount_shown }}</td>
         <td data-label="Files"{% if not email.attachments %} class="empty"{% endif %}>{{ email.attachments | length }}</td>
       </tr>

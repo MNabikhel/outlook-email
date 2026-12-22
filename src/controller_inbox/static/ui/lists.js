@@ -292,7 +292,7 @@ function mailRow(d) {
       d.due ? chip(`Due ${d.due_label}`) : null,
       d.files ? chip(String(d.files), "", "clip") : null,
       d.open_tasks ? chip(plural(d.open_tasks, "task"), "", "tasks") : null,
-      h("span", { class: "item-cat" }, d.category_label)
+      h("span", { class: "item-cat item-kind" }, d.category_label)
     ),
   ];
 }
