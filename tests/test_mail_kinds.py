@@ -1172,3 +1172,15 @@ def test_a_banks_ready_notice_is_not_a_person_asking(loaded):
 def test_being_asked_something_is_not_critical_by_itself(loaded):
     invoice = loaded.get_email("demo-inv-10482")
     assert "asks_you" in invoice.flags and invoice.importance == Importance.HIGH, "an ordinary bill, due in two weeks"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "Amount due: $642.18. Due date: January 5, 2027. This account is on autopay; no action is needed.",
+        "Your amount due of $642.18 will be taken January 5, 2027. You're on AutoPay.",
+    ],
+)
+def test_a_statement_for_an_account_on_autopay_asks_for_nothing(drop, bills, body):
+    email = drop("Your December statement is ready", body, sender="Cedar Water <ebill@cedarwater.example>")
+    assert email.category == DocumentType.NOTIFICATION and tasks(email) == [] and email.id not in bills()
