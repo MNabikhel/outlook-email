@@ -369,3 +369,128 @@ def test_a_model_that_gives_the_right_sum_is_left_alone(talk, model, says):
 def test_the_sum_is_not_added_where_none_was_asked(talk, model):
     model.says = "Two bills are due [1] [2]."
     assert "own sum" not in talk("which bills are due tomorrow?")
+
+
+# What a second reader found ----------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("question", ["how much do we owe everyone except Summit?", "how much do we owe not counting Summit", "total AP excluding summit", "who do we owe besides Summit?"])
+def test_what_is_owed_to_all_but_one_leaves_that_one_out(talk, question):
+    said = talk(question)
+    assert "not from" in said and "$21,120.00" in said and "$101,200.00" not in said and not {"S1", "S2"} & set(talk.ids), said
+
+
+@pytest.mark.parametrize("question", ["sum of bills due this week", "add up the bills due this week"])
+def test_the_word_sum_is_no_vendor(talk, question):
+    said = talk(question)
+    assert "They add up to $20,710.00" in said and "No sum" not in said, said
+
+
+def test_what_a_vendor_is_owed_by_a_day(talk):
+    said = talk("how much do we owe Summit by Friday?")
+    assert "No Summit bill is due by Friday December 25" in said and "It comes to $52,500.00" in said, said
+    assert "$2,310.00" in talk("how much do we owe Lakeside by Friday?") and talk.ids == ["L1"]
+
+
+def test_days_named_after_what_is_owed_go_on_from_it(talk):
+    talk("how much do we owe?")
+    assert "HS-7731" in talk("and next week?") and talk.ids == ["H1"]
+    talk("how much do we owe Lakeside?")
+    said = talk("and by friday?")
+    assert talk.ids == ["L1"] and "$2,310.00" in said, said
+
+
+def test_two_vendors_compared_are_both_given(talk):
+    for question in ("how much do we owe Lakeside vs Tri-County?", "do we owe Lakeside more than Tri-County"):
+        said = talk(question)
+        assert "**Lakeside Tooling** $2,310.00" in said and "**Tri-County Concrete** $18,400.00" in said, said
+
+
+@pytest.mark.parametrize("question", ["how much are the Summit bills excluding SE-2201?", "how much do we owe Summit except SE-2201"])
+def test_a_bill_left_out_by_its_number_is_out_of_the_sum(talk, question):
+    said = talk(question)
+    assert talk.ids == ["S2"] and "$101,200.00" not in said and "not SE-2201" in said, said
+
+
+def test_a_pay_app_left_out_is_out():
+    row = {"vendor": "Summit", "who": "", "invoice": "", "pay_app": "Pay app 3"}
+    _rest, away, said = bills_asked._left_out("how much are summit's bills excluding pay app 3")
+    assert said == "not pay app 3" and bills_asked._is_left_out(row, away[0]) and not bills_asked._is_left_out({**row, "pay_app": "Pay app 4"}, away[0])
+
+
+def test_all_but_one_as_a_follow_up(talk):
+    talk("how much do we owe?")
+    said = talk("except Summit")
+    assert "$21,120.00" in said and not {"S1", "S2"} & set(talk.ids), said
+
+
+@pytest.mark.parametrize("question", ["how much do we owe Summit Electrical LLC?", "how much do we owe Lakeside, Inc."])
+def test_the_firms_form_in_a_name_is_no_other_firm(talk, question):
+    assert "You owe **" in talk(question)
+
+
+def test_what_was_owed_some_time_ago_is_not_said_from_todays_list(talk):
+    for question in ("how much did we owe Summit last month?", "how much did we owe Summit in November?"):
+        said = talk(question)
+        assert "has no bill from" not in said and "You owe" not in said, said
+
+
+def test_what_a_vendor_has_to_be_paid(talk):
+    assert "**Summit Electrical** $101,200.00 on 2 bills" in talk("how much do we have to pay summit")
+    assert "$122,320.00 in all" in talk("how much is in bills to pay?")
+    assert "$101,200.00 on 2 bills" in talk("what else do we owe them?", "S2")
+
+
+def test_an_answer_owed_is_not_money_owed(talk):
+    talk("who owes me a reply?")
+    assert "ASK" in talk.ids and "AR" not in talk.ids
+
+
+@pytest.mark.parametrize("question", ["did we pay any invoice twice?", "duplicate payment to lakeside?", "any invoices paid twice"])
+def test_what_was_paid_twice_is_not_answered_from_the_copies(talk, question):
+    said = talk(question)
+    assert "found to be a copy" not in said and "may be a copy" not in said and "may be copies" not in said, said
+
+
+@pytest.mark.parametrize("typed", [
+    "email that Priya sent about accruals", "email this week from Summit", "email the summit invoice was attached to", "pay off amount for the truck loan",
+    "pay attention to anything today?", "payment to summit", "pay history for summit", "approve list", "approve by friday?",
+])
+def test_words_that_look_for_mail_are_no_order(typed):
+    assert not assistant.asks_to_act(typed)
+
+
+@pytest.mark.parametrize("typed", ["email it to Mike", "email the summit bill to Mike", "e-mail them", "approve this", "pay off the summit bill"])
+def test_an_order_is_still_one(typed):
+    assert assistant.asks_to_act(typed)
+
+
+@pytest.mark.parametrize("typed", ["what does STMT-1101 say", "open stmt.pdf", "invoice TMR-204", "PO tmr/88"])
+def test_shorthand_inside_a_number_or_a_file_name_stays(typed):
+    assert asked.spelled_out(typed) == typed
+
+
+def test_the_largest_bill_is_not_the_sum_of_all(talk, model):
+    model.says = "The largest is Tri-County's, $18,400.00 [1]."
+    assert "own sum" not in talk("how much is the largest bill due tomorrow?")
+
+
+def test_the_sum_by_a_day_says_what_is_overdue_already(talk, model):
+    model.says = "You owe $1.00 [1]."
+    assert "$20,710.00 on 2 bills. Already overdue besides: $52,500.00." in talk("how much do we owe by friday?")
+
+
+def test_an_open_payables_aging_answers_for_the_vendor_it_names(filled, tmp_path, monkeypatch):
+    from shutil import copy
+
+    settings, store = filled
+    copy(settings.db_path, tmp_path / settings.db_path.name)
+    copied = Store(tmp_path / settings.db_path.name)
+    table = "Vendor,Current,31 - 60 Days,Total\nHarbor Steel,1000,22150,23150\n"
+    _take(copied, settings, "AP", "Owen Clark", "owen.clark@ridgelinebuild.example", 0.4, "AP aging November", "Dana,\n\nThe AP aging is attached.\n\nOwen",
+          [RawAttachment("ap", "AP aging Nov 2026.csv", "text/csv", len(table), table.encode())])
+    monkeypatch.setattr(services, "board_day", lambda *_args, **_more: TODAY)
+    talk = Talk(TestClient(web.create_app(settings, copied)))
+    assert "23150" in talk("how much do we owe Harbor Steel?", "AP")
+    assert "**Summit Electrical** $101,200.00" in talk("how much do we owe Summit?", "AP"), "it has no Summit"
+    assert "$12,640.00 on 1 bill" in talk("how much do we owe Harbor Steel?")

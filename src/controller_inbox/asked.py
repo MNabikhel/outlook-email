@@ -44,7 +44,8 @@ _SHORTHAND = {
     "receive": "recieve", "overdue": "over-due|ovedue|overdeu", "statement": "stmt|statment", "statements": "stmts|statments", "approved": "aproved|approvd",
 }
 _SHORT = {short: word for word, shorts in _SHORTHAND.items() for short in shorts.split("|")}
-_SHORT_WORD = re.compile(rf"\b(?:{'|'.join(sorted(_SHORT, key=len, reverse=True))})\b", re.I)
+# Not in a number or a file's name: "STMT-1101", "stmt.pdf".
+_SHORT_WORD = re.compile(rf"(?<![\w.#/-])(?:{'|'.join(sorted(_SHORT, key=len, reverse=True))})(?![\w#/-]|\.\w)", re.I)
 _WK = re.compile(r"\b(this|next|last)(\s+)wk\b", re.I)
 _BEFORE_DAY = re.compile(r"\bb4(?=\s+(?:the\s+)?(?:next|this|end|tomorrow|today|noon|\d|(?:mon|tue|wed|thu|fri|sat|sun|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|christmas|xmas|new\s+year)))")
 # A holiday where a question names a day by it: "due after new years", not "the Christmas party".
