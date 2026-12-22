@@ -192,10 +192,6 @@ def lessons_view(store: Store, *, limit: int = 200) -> list[dict]:
     ]
 
 
-def _read_afresh(email: EmailRecord) -> None:
-    email.model_status = "script_draft"  # the reading it had was made under the correction
-
-
 def forget(store: Store, settings: Settings, correction_id: str) -> int:
     """Take back what a correction teaches. The email you corrected stays as you filed it; the others it filed are filed
     again as they read. Returns how many those were."""
