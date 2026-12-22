@@ -543,7 +543,9 @@ def test_review_warning_on_a_bill_goes_to_the_fraud_check(desk, page):
 
 def test_a_double_click_opens_the_preview_and_leaves_it_open(desk, page):
     page.goto(f"{desk.url}/folder/important")
-    box = page.locator("tbody tr a.subj").nth(3).bounding_box()
+    subject = page.locator("tbody tr a.subj").nth(3)
+    subject.scroll_into_view_if_needed()
+    box = subject.bounding_box()
     _twice(page, box["x"] + 30, box["y"] + 8, 0)
     assert page.locator("#drawer").is_visible()
 
@@ -899,11 +901,16 @@ def test_a_list_printed_sideways_has_every_row(desk, page):
     from pypdf import PdfReader
 
     page.goto(f"{desk.url}/actions")
-    rows = page.locator("tbody tr").count()
-    assert rows > 20
-    text = "".join(sheet.extract_text() for sheet in PdfReader(io.BytesIO(page.pdf(format="Letter", landscape=True))).pages)
-    last = page.locator("tbody tr").last.locator("td.words a").inner_text()
-    assert " ".join(last.split())[:20] in " ".join(text.split())
+    rows = page.locator("tbody tr td.words a").all_inner_texts()
+    assert len(rows) == page.locator("tbody tr").count()
+    sheets = PdfReader(io.BytesIO(page.pdf(format="Letter", landscape=True))).pages
+    assert len(sheets) > 1, "the list runs over the first sheet"
+
+    def letters(text):  # the PDF's text leaves out some dashes and brackets
+        return "".join(filter(str.isalnum, text))
+
+    text = letters("".join(sheet.extract_text() for sheet in sheets))
+    assert [row for row in rows if text.count(letters(row)) < rows.count(row)] == []
 
 
 def test_the_box_for_why_a_category_was_wrong_looks_like_the_others(desk, page):

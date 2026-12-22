@@ -314,6 +314,8 @@ def test_back_from_an_email_finds_the_page_where_it_was_being_read(site, page, l
     page.goto(f"{site}/{path}")
     links = page.locator("#reader a[href^='/app/mail/']").locator("visible=true")
     links.first.wait_for()
+    if path == "app":  # what came in is folded away until asked for, and is still open on the way back
+        page.locator("#reader .came-in summary").click()
     page.wait_for_timeout(300)
     links.last.scroll_into_view_if_needed()
     at = _scrolled(page)
@@ -338,9 +340,10 @@ def test_esc_from_an_email_opened_in_the_digest_goes_back_to_it(site, page, load
 def test_the_overview_stays_where_it_is_read_while_mail_is_filed(site, page, loaded):
     page.set_viewport_size({"width": 1280, "height": 500})
     _ready(page, f"{site}/app/bills")
-    page.evaluate("document.querySelector('#reader').scrollTop = 120")
+    # Not at the very end of the page, where half a pixel less of it would move it too.
+    page.evaluate("document.querySelector('#reader').scrollTop = 60")
     at = _scrolled(page)
-    assert at > 20
+    assert at == 60
     loaded.set_done(next(email.id for email in loaded.list_emails() if email.subject == PARKING), True)
     page.evaluate("window.old = document.querySelector('#reader .page')")
     _awake(page)

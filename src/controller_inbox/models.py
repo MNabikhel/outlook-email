@@ -152,6 +152,22 @@ class ExtractedFields:
     currencies: dict[str, str] = field(default_factory=dict)
     # A subcontractor's pay application, as its form was read (payapp.py); empty for anything else.
     pay_app: dict[str, Any] = field(default_factory=dict)
+    # A scan read two ways: what the other reading has for "total", "due_date" and "invoice_number" where it differs,
+    # and "by", whose that reading is. {"alone": "OvisOCR2"} for one that only the page reader could read.
+    other_reading: dict[str, str] = field(default_factory=dict)
+
+    @property
+    def reading_note(self) -> str:
+        """What to check on a scan before its figures are used, in a sentence; "" when there is nothing."""
+        told = {key: value for key, value in self.other_reading.items() if (self.taught.get(key) or {}).get("by") != "you"}
+        names = {"total": "total", "due_date": "due date", "invoice_number": "invoice number"}
+        parts = [f"{told[key]} for the {name}" for key, name in names.items() if told.get(key)]
+        if parts:
+            said = parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
+            return f"This scan was read two ways, and {told.get('by') or 'the other reading'} read {said}: check it against the file"
+        if told.get("alone") and len([key for key in ("total", "due_date") if (self.taught.get(key) or {}).get("by") == "you"]) < 2:
+            return f"Only {told['alone']} could read this scan: check it against the file"
+        return ""
 
     def currency_of(self, amount: float | None) -> str:
         """"EUR", "GBP" or "CAD" for an amount the mail prints in it; "" for dollars, or when it doesn't say. A total
@@ -248,6 +264,7 @@ class ExtractedFields:
                 if key in TAUGHT_LISTS
             },
             currencies={**other.currencies, **self.currencies},
+            other_reading=self.other_reading or other.other_reading,
             pay_app=self.pay_app or other.pay_app,
         )
 

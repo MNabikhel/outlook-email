@@ -389,11 +389,12 @@ function attachments(d, ctx) {
 
 /* ---------- AP coding ---------- */
 
-const CODING_STATE = { confirmed: "Confirmed", suggested: "Suggested · check and confirm", unmatched: "No code found" };
+const CODING_STATE = { confirmed: "Confirmed", suggested: "Suggested · check and confirm", unmatched: "No code found", waiting: "Waiting for your codes" };
 
 function coding(d, ctx) {
   const c = d.coding;
   if (!c) return null;
+  const state = c.waiting && c.status === "unmatched" ? "waiting" : c.status;
   const save = async (body) => {
     try {
       const result = await postJSON(`/api/mail/${enc(d.id)}/coding`, body);
@@ -451,7 +452,7 @@ function coding(d, ctx) {
   }
   return section(
     "AP coding",
-    { id: "rd-coding", class: `coding coding-${c.status}`, aside: h("span", { class: `tag tag-coding-${c.status}` }, CODING_STATE[c.status] + (c.status === "confirmed" && c.decided_label ? ` · ${c.decided_label}` : "")) },
+    { id: "rd-coding", class: `coding coding-${c.status}`, aside: h("span", { class: `tag tag-coding-${state}` }, CODING_STATE[state] + (c.status === "confirmed" && c.decided_label ? ` · ${c.decided_label}` : "")) },
     c.codes.length
       ? h(
           "ul",
@@ -465,7 +466,7 @@ function coding(d, ctx) {
             )
           )
         )
-      : h("p", { class: "muted" }, c.codebook_size ? `None of your ${c.codebook_size} cost codes is written on this invoice, and no description matches what was bought.` : "Your cost code workbook is empty. Fill it in from the classic AP coding page."),
+      : h("p", { class: "muted" }, c.codebook_size ? `None of your ${c.codebook_size} cost codes is written on this invoice, and no description matches what was bought.` : ["Your cost code workbook is empty. Fill it in from ", h("a", { href: "/app/coding", dataset: { nav: "" } }, "AP coding"), ", and this invoice is checked against it."]),
     c.others && c.others.length && c.status !== "confirmed" ? h("p", { class: "small" }, "Also possible: ", c.others.map((item, i) => [i ? ", " : "", h("code", { class: "cost-code" }, item.code), ` ${item.description || ""}`, item.named ? ` (${item.source})` : ""])) : null,
     c.unlisted && c.unlisted.length ? h("p", { class: "note" }, "On the invoice but not in your workbook: ", c.unlisted.join(", ")) : null,
     h(
@@ -1214,7 +1215,8 @@ function visionBox(data, ctx, { brief = false } = {}) {
   if (ctx.visionReading(email.id, file.n)) {
     body = [h("p", null, "The vision model is reading this file now. Its reading shows here when it's done; the bar at the top can stop it.")];
   } else if (offer.available && offer.pages.length) {
-    const which = `${offer.pages.length === 1 ? "page" : "pages"} ${offer.pages.join(", ")}`;
+    const now = offer.pages.slice(0, offer.at_once);
+    const which = `${now.length === 1 ? "page" : "pages"} ${now.join(", ")}`;
     body = [
       h("p", null, `${offer.text} The model looks at ${which} itself, and its reading is compared with the first one figure by figure.`),
       h("div", { class: "vision-go" }, btn("Read with the vision model", { class: "btn-sm btn-primary", onclick: start(false) }, "eye"), status),

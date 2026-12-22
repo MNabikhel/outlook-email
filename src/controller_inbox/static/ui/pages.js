@@ -145,7 +145,7 @@ export function todayView(data, meta, actions) {
         kpi("Overdue", k.overdue_actions, k.overdue_actions ? "warn" : ""),
         kpi("Due today", k.due_today),
         kpi("Fraud flags", meta.counts.fraud_alerts, meta.counts.fraud_alerts ? "danger" : "", "/app/fraud"),
-        meta.coding.review ? kpi("AP to code", meta.coding.review, "", "/app/coding") : null
+        meta.coding.review && !meta.coding.waiting ? kpi("AP to code", meta.coding.review, "", "/app/coding") : null
       ),
       ...todayBrief(data, meta, actions),
       h(
@@ -324,8 +324,26 @@ export function fraudView(data) {
   );
 }
 
-export function codingView(data) {
+const codesExample = () => ["One row each in the workbook, for example ", h("b", null, "Office supplies"), " and ", h("code", { class: "cost-code" }, "1100.6110.100"), ". Save it, and CloseDesk suggests a code for every AP invoice."];
+
+const codingButtons = (first, { openCodes, check }) =>
+  h(
+    "div",
+    { class: "row-actions" },
+    h("button", { type: "button", class: `btn${first ? " btn-primary" : ""}`, onclick: (event) => openCodes(event.currentTarget) }, icon("external", 14), "Open workbook"),
+    h("button", { type: "button", class: "btn", onclick: (event) => check(event.currentTarget) }, icon("refresh", 14), "Check invoices again")
+  );
+
+/** The same above the list, where the window has no room for the page beside it. */
+export function codingBrief(data, actions) {
+  const first = data.counts.waiting;
+  return [first ? h("h2", { class: "card-h" }, "Add your cost codes to start.") : null, first ? h("p", { class: "small" }, ...codesExample()) : null, ...data.warnings.map((warning) => h("p", { class: "note" }, warning)), codingButtons(first, actions)].filter(Boolean);
+}
+
+/** ``openCodes`` opens the workbook in Excel, ``check`` looks for its codes on every invoice again. */
+export function codingView(data, { openCodes, check }) {
   const c = data.counts;
+  const first = c.waiting; // no code in the workbook yet: what to do, not what couldn't be done
   return h(
     "div",
     { class: "page" },
@@ -333,11 +351,13 @@ export function codingView(data) {
       "div",
       { class: "page-inner" },
       h("p", { class: "kicker" }, "AP coding"),
-      h("h1", { class: "page-title" }, c.review ? `${plural(c.review, "invoice")} to review.` : "Every AP invoice is confirmed."),
-      h("p", { class: "lede" }, "Codes come from your workbook: a code printed on the invoice, the one you last confirmed for the sender, or a description whose words are on it. Nothing is final until you confirm it."),
-      h("div", { class: "kpis" }, kpi("Suggested", c.suggested), kpi("No code found", c.unmatched, c.unmatched ? "warn" : ""), kpi("Confirmed", c.confirmed, "ok"), kpi("Codes in workbook", data.codebook_size)),
+      h("h1", { class: "page-title" }, first ? "Add your cost codes to start." : c.review ? `${plural(c.review, "invoice")} to review.` : "Every AP invoice is confirmed."),
+      first
+        ? h("p", { class: "lede" }, ...codesExample())
+        : h("p", { class: "lede" }, "Codes come from your workbook: a code printed on the invoice, the one you last confirmed for the sender, or a description whose words are on it. Nothing is final until you confirm it."),
+      first ? null : h("div", { class: "kpis" }, kpi("Suggested", c.suggested), kpi("No code found", c.unmatched, c.unmatched ? "warn" : ""), kpi("Confirmed", c.confirmed, "ok"), kpi("Codes in workbook", data.codebook_size)),
       data.warnings.map((warning) => h("p", { class: "note" }, warning)),
-      h("p", { class: "small" }, h("a", { href: "/coding" }, "Open the workbook and check invoices again"), " (classic AP coding page)")
+      codingButtons(first, { openCodes, check })
     )
   );
 }

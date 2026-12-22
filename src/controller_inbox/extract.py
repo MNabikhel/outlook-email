@@ -560,7 +560,10 @@ def is_ledger_account(match: re.Match[str]) -> bool:
     """Whether the number a pattern found after "account" is one of the books, not of a bank: named so just before
     ("GL account 615020", "code to account 615020") or written as an account with its sub-account ("6150-20"), in a
     sentence that says nothing of a bank."""
-    text, start, end = match.string, match.start(), match.end()
+    # 1,000 characters either side at most: a text with no full stop would be gone through whole for every number in it.
+    text = match.string[max(0, match.start() - 1_000) : match.end() + 1_000]
+    start = min(match.start(), 1_000)
+    end = start + match.end() - match.start()
     begins = max(text.rfind(mark, 0, start) for mark in ("\n", ". ", "! ", "? "))
     stops = [at for mark in ("\n", ". ", "! ", "? ") if (at := text.find(mark, end)) >= 0]
     if _BANK_WORD.search(text[begins + 1 : min(stops, default=len(text))]):
