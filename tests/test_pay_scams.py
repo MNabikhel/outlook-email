@@ -2,11 +2,13 @@
 mail that names the same things does not."""
 
 import time
+from datetime import timedelta
 
 import pytest
 from test_caution_everywhere import _open, _signals, put
 
 from controller_inbox import assistant, fraud, pay_scams
+from test_fraud import NOW
 
 ZELLE = "As our ACH is being updated this week, please send the funds by Zelle to 555-0177 (S. Marlow)."
 COINS = "You owe $7,912.44. Pay within 24 hours by prepaid debit card or Bitcoin to bc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh."
@@ -23,6 +25,12 @@ SIGN = "A payment authorization is waiting. Sign in with your company email pass
     ("Don't mail a check this time, send the $2,400 by Cash App.", "odd_payment"),
     ("Kindly settle invoice 4471 in bitcoin.", "odd_payment"),
     ("Please make the payment by Zelle this week.", "odd_payment"),
+    ("We've locked your card. Confirm the card number, expiry and security code by replying to this email.", "card_details"),
+    ("Can you send me the company card number, expiry and the code on the back?", "card_details"),
+    ("Your mailbox password will expire in 4 hours. Keep the same password by signing in here: https://m365.example/login", "mail_password"),
+    ("Verify your bank login within 24 hours to receive pending payments.", "bank_login"),
+    ("Scan the QR code with your phone to review and sign the wire authorization.", "scan_to_sign"),
+    ("We mistakenly sent you a check for $9,800. Please deposit it and wire the difference of $5,000 back to our agent.", "sent_too_much"),
 ])
 def test_a_common_scam_has_the_caution_and_a_call_to_make(store, settings, body, key):
     email = put(store, settings, "s1", subject="Harbor account", sender="ar@harborsteel.example", name="Harbor Steel", body=body)
@@ -51,6 +59,9 @@ GENUINE = [
     "Your new vendor portal is live. Log in to see your remittances.",
     "Use the new account portal for all payments.",
     "Bank recs are in the portal. Will chase the rest.",
+    "Scan the QR code to view and pay your bill, or mail a check.",
+    "We overpaid your invoice 1180 by $400. Could you mail us a check for the difference?",
+    "You asked to reset your online banking password. If this wasn't you, call us.",
     "Your password will expire on September 27. To change it, sign in as usual and go to Settings.",
     "First Prairie Bank will never ask for your password by email.",
     "The prepaid card balance on the statement is $212.40.",
@@ -135,3 +146,33 @@ def test_a_portal_to_send_invoices_to_is_no_scam(store, settings, body):
 def test_a_portal_to_pay_on_still_has_the_caution(store, settings, body):
     email = put(store, settings, "p2", subject="New portal", sender="ar@harbor-billing.example", name="Harbor", body=body)
     assert "new_portal" in _signals(store, email.id) and fraud.doubted(email)
+
+
+@pytest.mark.parametrize(("sender", "body"), [
+    ("billing@harborsteel.example.pay-desk.example", "Invoice HS-9 for $4,130.00 is overdue. Please pay the balance today."),
+    ("harborsteel.billing@gmail.com", "Please find invoice HS-9, $2,350.00. Reply here for our ACH details."),
+])
+def test_a_known_companys_name_on_someone_elses_address_has_the_caution(store, settings, sender, body):
+    for n in range(3):
+        put(store, settings, f"h{n}", subject=f"Invoice HS-{n}", sender="billing@harborsteel.example", name="Harbor Steel", body=f"Invoice HS-{n}, $100.00.", when=NOW - timedelta(minutes=900 - n))
+    assert fraud.doubted(put(store, settings, "x", subject="Invoice HS-9", sender=sender, name="Billing", body=body)), _signals(store, "x")
+
+
+def test_the_same_company_abroad_is_no_copy(store, settings):
+    for n in range(3):
+        put(store, settings, f"h{n}", subject=f"Invoice HS-{n}", sender="billing@harborsteel.com", name="Harbor Steel", body=f"Invoice HS-{n}, $100.00.", when=NOW - timedelta(minutes=900 - n))
+    assert fraud._stands_before("harborsteel.com.pay-desk.net", "harborsteel.com") and not fraud._stands_before("harborsteel.com.au", "harborsteel.com")
+
+
+@pytest.mark.parametrize("body", [
+    "The wire instructions for tomorrow's closing have been revised. Use the attached instructions and ignore the earlier ones.",
+    "Please post all future checks to our new lockbox: PO Box 88123, Reno NV 89510.",
+    "Your business will be dissolved. Pay the $295.00 filing fee by gift card today.",
+])
+def test_revised_wire_instructions_a_new_lockbox_and_a_fee_in_gift_cards_are_held(store, settings, body):
+    assert fraud.attachments_locked(put(store, settings, "r1", subject="Notice", sender="desk@firsttitle.example", name="Title desk", body=body)), _signals(store, "r1")
+
+
+def test_a_deposit_that_must_be_wired_in_secret_has_the_caution(store, settings):
+    body = "The deposit of $86,000 for the acquisition must be wired today. Do not mention it to colleagues. I'll send account details once you confirm."
+    assert fraud.doubted(put(store, settings, "a1", subject="Acquisition", sender="m.lyle@lylelegal.example", name="Mark Lyle", body=body))

@@ -1,5 +1,6 @@
 """Common payment scams that change no bank details: money asked for in a way that can't be taken back, a card's number
-with its security code, a new site to pay on, a file that opens with the password of your email.
+with its security code, a new site to pay on, a file that opens with the password of your email or by scanning a code, the
+sign-in to your bank, money sent by mistake that is to go back by wire.
 
 Each is worth a phone call and never holds an email: a small vendor may take Zelle. A sentence that only lists ways to pay
 ("you can pay by check, card or Zelle") asks for none of this, and nor does one that warns of it."""
@@ -14,7 +15,7 @@ from controller_inbox.classify import _negated
 # A sentence, over line ends but not over an empty line. Its length has a limit, so a long email is still read quickly.
 _SENTENCE = re.compile(r"(?:[^.!?\n]|\.(?=\S)|\n(?![ \t]*\n)){1,500}")
 _WORTH_READING = re.compile(
-    r"zelle|venmo|cash\s?app|bitcoin|\bbtc\b|crypto|ethereum|usd[tc]\b|tether|\bbc1|\b0x|prepaid|cvv|cvc|security\s+code|portal|website|page|link|password",
+    r"zelle|venmo|cash\s?app|bitcoin|\bbtc\b|crypto|ethereum|usd[tc]\b|tether|\bbc1|\b0x|prepaid|cvv|cvc|security\s+code|portal|website|page|link|password|code\s+on|bank\w*\s+(?:log|user|sign|pass|cred)|qr\s+code|difference|excess|remainder|overpa",
     re.I,
 )
 _WARNS = re.compile(r"\b(?:never|nobody|no\s+one|beware|scam\w*|phishing)\b", re.I)
@@ -41,7 +42,7 @@ _DONE = re.compile(r"\b(?:i|we|they|he|she|you)\s+(?:already\s+)?(?:paid|sent)\b
 _WALLET = re.compile(r"\b(?:bc1[a-z0-9]{8,80}|0x[a-f0-9]{20,40})\b", re.I)
 
 _CARD_CODE = re.compile(
-    r"\b(?:e-?mail|send|reply|text|fax|forward|give|provide)\b.{0,160}?\bcard\b.{0,120}?\b(?:cvv2?|cvc2?|security\s+code|3[- ]digit\s+code)\b", re.I | re.S
+    r"\b(?:e-?mail|send|reply|text|fax|forward|give|provide|confirm|verify)\b.{0,160}?\bcard\b.{0,120}?\b(?:cvv2?|cvc2?|security\s+code|3[- ]digit\s+code|code\s+on\s+the\s+(?:back|front))\b", re.I | re.S
 )
 _BY_PHONE = re.compile(r"\b(?:by|over\s+the)\s+(?:tele)?phone\b|\bwhen\s+you\s+call\b|\bcall\s+us\b", re.I)
 
@@ -58,6 +59,16 @@ _MAIL_PASSWORD = re.compile(
     r"|\b(?:enter|confirm|use|verify)\s+your\s+.{0,40}?\be-?mail\b.{0,30}?\bpassword\b",
     re.I | re.S,
 )
+# "Your mailbox password expires today … keep the same password by signing in here".
+_PASSWORD_ENDS = re.compile(r"\b(?:mailbox|e-?mail|outlook|office\s?365|microsoft\s?365)\s+(?:account\s+)?password\s+(?:will\s+|is\s+(?:about\s+to\s+)?|has\s+)?expir", re.I)
+_BY_LINK = re.compile(r"\b(?:sign|log)(?:ging|ing)?[\s-]*in\s+(?:here|below)\b|\bclick\s+(?:here|below|the)\b|\b(?:keep|retain)\s+(?:the|your)\s+(?:same|current)\s+password\b|https?://", re.I)
+_BANK_LOGIN = re.compile(
+    r"\b(?:verify|confirm|(?:re-?)?enter|provide|send|give|update|validate)\b[^.\n]{0,40}?\bbank(?:ing)?\s+(?:account\s+)?(?:log-?\s?ins?|user\s?names?|sign-?\s?in|passwords?|credentials)\b", re.I)
+_SCAN = re.compile(r"\bscan\b[^.\n]{0,40}\bqr\s+code\b", re.I)
+# "Wire the difference back to our agent": a refund by check, or credited to the next bill, is an ordinary one.
+_TOO_MUCH = re.compile(r"\b(?:over-?pa(?:id|yment)|mistakenly|by\s+mistake|in\s+error|accident\w*|too\s+much)\b", re.I)
+_BACK_BY_WIRE = re.compile(
+    r"\bwire\b[^.\n]{0,40}?\b(?:difference|excess|remainder|overpayment|extra|balance)\b|\b(?:difference|excess|remainder|overpayment|extra|balance)\b[^.\n]{0,60}?\b(?:by|via)\s+(?:wire|zelle)\b", re.I)
 _TO_SEE = re.compile(r"\b(?:view|open|see|access|review|sign|download|release)\b.{0,60}?\b(?:documents?|files?|invoices?|payments?|remittances?|authori[sz]ation|statements?|voicemail)\b", re.I | re.S)
 
 
@@ -98,7 +109,12 @@ def found_in(text: str, *, ours: bool = False, colleague: bool = False) -> Itera
             ("odd_payment", _odd_payment(sentence) and not (colleague and _everyday(f"{earlier} {sentence}", text[match.end() : match.end() + 300]))),
             ("card_details", not denied and _CARD_CODE.search(sentence) and not _BY_PHONE.search(sentence)),
             ("new_portal", _new_portal(sentence, earlier, text[match.end() : match.end() + 500])),
-            ("mail_password", not ours and not denied and _MAIL_PASSWORD.search(sentence) and _TO_SEE.search(f"{earlier} {sentence}")),
+            ("mail_password", not ours and not denied and (_MAIL_PASSWORD.search(sentence) and _TO_SEE.search(f"{earlier} {sentence}")
+                                                           or _PASSWORD_ENDS.search(sentence) and _BY_LINK.search(text[match.start() : match.end() + 300]))),
+            ("bank_login", not denied and _BANK_LOGIN.search(sentence)),
+            # Not "scan the QR code to view and pay your bill", as a utility prints it.
+            ("scan_to_sign", not ours and not denied and _SCAN.search(sentence) and _TO_SEE.search(sentence) and not re.search(r"\bpay\b", sentence, re.I)),
+            ("sent_too_much", _BACK_BY_WIRE.search(sentence) and _TOO_MUCH.search(f"{earlier} {sentence}")),
         ):
             if found and key not in said:
                 said.add(key)

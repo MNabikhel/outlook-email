@@ -8,7 +8,8 @@ bank words stand beside it: a routing number, "ACH", "wire", "bank".
 from __future__ import annotations
 
 import re
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Iterator
+from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -145,13 +146,85 @@ _ROUTED = re.compile(r"\brouting\s+\*{4}(\d{4})\b", re.IGNORECASE)
 def named(text: str) -> dict[str, str]:
     """The accounts a text names, by their last four digits: with the whole number where it was written out without the
     word that hides it (``extract.redact_financial_secrets``), else ""."""
-    text = text or ""
-    found = {match["last4"]: "" for match in _ENDING.finditer(text) if not _THEIRS.search(text, max(0, match.start() - 60), match.start())}
+    found: dict[str, str] = {}
+    for _match, last4, whole in _places(text or ""):
+        found.setdefault(last4, whole)
+    return found
+
+
+def _places(text: str, *, sending: bool = True) -> Iterator[tuple[re.Match[str], str, str]]:
+    """Where ``named`` finds each: the last four digits, and the whole number or "". ``sending``: only a long number
+    beside a word about sending money."""
+    for match in _ENDING.finditer(text):
+        if not _THEIRS.search(text, max(0, match.start() - 60), match.start()):
+            yield match, match["last4"], ""
     for match in _LONG.finditer(text):
         start, end = match.span()
-        if _SENDING.search(text, max(0, start - _NEAR), min(len(text), end + 60)) and not _NOT_AN_ACCOUNT.search(_without_list(text[max(0, start - _MOST_IN_LIST) : start], end - start)[-40:]):
-            found.setdefault(match.group(0)[-4:], match.group(0))
-    return found
+        if (not sending or _SENDING.search(text, max(0, start - _NEAR), min(len(text), end + 60))) and not _NOT_AN_ACCOUNT.search(_without_list(text[max(0, start - _MOST_IN_LIST) : start], end - start)[-40:]):
+            yield match, match.group(0)[-4:], match.group(0)
+
+
+# What says that the account beside it isn't the usual one, or is where somebody's money is to go from now on.
+_ANOTHER = re.compile(
+    r"\b(?:new|different|another|other|alternat(?:e|ive)|second(?:ary)?|personal|correct(?:ed)?|right|holding)\s+(?:[\w-]+\s+){0,2}?(?:accounts?|acct|bank(?:ing)?|one|details)\b"
+    r"|\b(?:accounts?|acct|bank)\b[^.\n]{0,40}?\b(?:wrong|incorrect|closed|(?:has|have|is)\s+(?:now\s+)?(?:moved|with|at))\b"
+    r"|\bclosed\s+(?:our|my|the)\s+(?:[\w-]+\s+){0,2}?(?:accounts?|acct)\b|\bno\s+longer\s+(?:us(?:e|ing)|with|bank\w*|at)\b"
+    r"|\bprepaid\s+card\b|\bresend\b|\binstead\b(?!\s+of\s+(?:(?:by|a|paper)\s+){0,2}(?:checks?|cheques?|cards?|cash)\b)|\bfollowing\s+(?:bank\s+)?account\s*,?\s+not\b"
+    r"|\b(?:disregard|ignore|do\s+not\s+use|don't\s+use)\s+(?:the|our|any|all|that)\s+(?:[\w-]+\s+){0,2}?(?:accounts?|acct|bank(?:ing)?|details)\b"
+    r"|\b(?:chang|switch|mov|updat)(?:e|ed|ing)\s+(?:[\w-]+\s+){0,3}?(?:banks?|accounts?|deposits?|dd|payroll)\b",
+    re.IGNORECASE,
+)
+_PAY = r"\b(?:pay|paid|send|sent|wire|transfer|remit|deposit|switch|direct|resend|refund|return)\b"
+_ASKS_TO_PAY = re.compile(_PAY + r"|\b(?:pay(?:roll|check|day)|wages|salary|put|update|change|use|key|set)\b", re.IGNORECASE)
+# "Pay the bill to their new account today, 55512345": no bank words, and still where the money goes.
+_PAY_INTO = re.compile(_PAY + r"[^.\n]{0,100}?\b(?:to|into)\s+(?:(?:[\w'-]+\s+){0,4}?(?:account|acct|bank)\b[^.\n]{0,40})?$", re.IGNORECASE)
+_NINE = re.compile(r"(?<!\d)\d{9}(?!\d)")
+_BOOKS = re.compile(r"\b(?:g/?l|ledger|cod(?:e|ed|ing)|post(?:ed|ing)?|book(?:ed)?|expensed?|charged?|reclass\w*|journal|accru\w*|cost\s+code)\b", re.IGNORECASE)
+
+
+def _routing_number(digits: str) -> bool:
+    """Nine digits that add up as a US bank's routing number does."""
+    return len(digits) == 9 and digits != "0" * 9 and sum(int(one) * weight for one, weight in zip(digits, (3, 7, 1) * 3)) % 10 == 0
+
+
+def _first_time(store: Store, email: EmailRecord) -> bool:
+    """Its sender wrote three times or more before, and never gave an account."""
+    from controller_inbox.fraud import FREEMAIL, domain_of
+
+    domain = domain_of(email.sender_email)
+    who = {"sender": email.sender_email} if domain in FREEMAIL or not domain else {"domain": domain}
+    before = email.received_at or ""
+    return bool(email.sender_email) and store.wrote_before(before, **who) >= 3 and not store.account_mail_before(before, exclude=email.id, **who, limit=1)
+
+
+def unseen(store: Store, email: EmailRecord, own: str, everything: str, *, colleague: bool) -> str:
+    """The email gives an account to pay that no ordinary mail named before it, and says that it isn't the usual one, or a
+    colleague asks to pay it, or its sender never gave one in all their mail before: "Gives an account ending 2345 to pay, which no earlier email has.", else "". No list of
+    wordings: a bill's own bank details, with nothing said of another account, stay quiet. ``own``: what the sender
+    wrote; ``everything``: the thread below it too, where a colleague's "please key it in" has the vendor's letter."""
+    first = lru_cache(maxsize=1)(lambda: _first_time(store, email))
+    for text, asked in ((own, colleague), (everything, False)):
+        read = set()
+        for match, last4, whole in _places(text, sending=False):
+            start, end = match.span()
+            if (last4, whole) in read or len(read) > 50:
+                continue
+            before, after = text[max(0, start - 240) : start], text[end : end + 80]
+            sentence = re.split(r"[.!?]\s|\n[ \t]*\n", before)[-1]
+            # "Ally 124003116, 1103384421": a routing number beside it that nobody called one.
+            beside = [*_NINE.findall(before[-25:]), *_NINE.findall(after[:25])]
+            if _routing_number(whole) and any(8 <= len(number) <= 17 for number in re.findall(r"\d+", before[-25:] + " " + after[:25])):
+                continue
+            banked = any(map(_routing_number, beside)) or _PAY_INTO.search(before[-160:]) or _ROUTING.search(before[-_NEAR:] + match.group(0) + after)
+            if not banked or _BOOKS.search(before[-_NEAR:]) or _MOVED.search(sentence + after):
+                continue
+            if not (_ANOTHER.search(before + match.group(0)) or _ANOTHER.search(after) or (asked and _ASKS_TO_PAY.search(before + after)) or (text is own and first())):
+                continue
+            read.add((last4, whole))
+            came = email.received_at or ""
+            if not (store.account_was_known(last4, came, exclude=email.id) or (whole and store.number_was_known({whole}, came))):
+                return f"Gives an account ending {last4} to pay, which no earlier email has."
+    return ""
 
 
 def _without_list(before: str, digits: int) -> str:

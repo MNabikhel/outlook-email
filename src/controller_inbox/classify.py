@@ -258,7 +258,7 @@ _BANK_DETAILS = (
     r"|routing\s+(?:and\s+account\s+)?numbers?|account\s+and\s+routing\s+numbers?"
     r"|(?:payment|remittance)\s+instructions|our\s+payment\s+(?:details|information|info))"
 )
-_CHANGED = r"(?:changed|changing|updated|amended|modified|replaced|moved|switched)"
+_CHANGED = r"(?:changed|changing|updated|amended|revised|modified|replaced|moved|switched)"
 # Up to 25 characters inside one sentence, but not across a "no", "not", "nicht", "pas"...: "datos bancarios no han
 # cambiado" says the details have NOT changed.
 _GAP = r"(?:(?!\b(?:no|not|nunca|jamas|pas|jamais|nicht|nie|kein\w*|nao|sin|sem)\b)[^.\n]){0,25}?"
@@ -384,7 +384,7 @@ _ELSEWHERE = (
     # ship: "our new address" on its own is no place to pay.
     r"(?:our|the)\s+(?:(?:mailing|postal|remit\w*)\s+)?address\s+for\s+" + _CHECKS + r"\s+(?:" + _HAS_CHANGED + r"|is\s+(?:now|changing|different))\b|"
     r"(?:send|mail|post|remit|make|address)\b[^.\n]{0,40}?\b(?:checks?|cheques?|payments?|remittances?)\b[^.\n]{0,40}?\bto\s+(?:our|this)\s+new\s+"
-    r"(?:(?:mailing|postal)\s+)?(?:address|p\.?\s?o\.?\s+box)\b|"
+    r"(?:(?:mailing|postal)\s+)?(?:address|lock\s?box|p\.?\s?o\.?\s+box)\b|"
     r"(?<!your )\bnew\s+(?:(?:mailing|postal)\s+)?address\s+for\s+" + _CHECKS + r"\b|"
     # "Our factoring company has changed", "payments should go to Apex Factors from now on". Not "payments should now go
     # to Jamie for approval".
@@ -403,7 +403,7 @@ _DEPOSIT_DETAILS = r"(?:information|info|details|accounts?)"
 _CHANGE_IT = r"(?:chang(?:e|ing)|updat(?:e|ing)|switch(?:ing)?|mov(?:e|ing)|amend(?:ing)?)"
 _PAYROLL = (
     r"" + _CHANGE_IT + r"\s+my\s+(?:payroll\s+)?" + _DEPOSIT + r"\b(?!\s+(?:slips?|stubs?|receipts?|reports?|statements?)\b)|"
-    r"" + _CHANGE_IT + r"\s+(?:the\s+(?:payroll\s+)?|payroll\s+)" + _DEPOSIT + r"\s+(?:" + _DEPOSIT_DETAILS + r"|to\s+the\s+following)\b"
+    r"" + _CHANGE_IT + r"\s+(?:the\s+(?:payroll\s+)?|payroll\s+)" + _DEPOSIT + r"\s+(?:" + _DEPOSIT_DETAILS + r"|to\s+the\s+following|for\s+me)\b"
     r"(?![^.\n]{0,40}\b(?:portal|website|self[- ]service|online)\b)|"
     r"my\s+(?:new|updated)\s+(?:payroll\s+)?" + _DEPOSIT + r"\s+" + _DEPOSIT_DETAILS + r"\b|"
     r"my\s+(?:payroll\s+)?" + _DEPOSIT + r"\s+" + _DEPOSIT_DETAILS + r"\s+" + _HAS_CHANGED + r"\b|"
@@ -441,7 +441,8 @@ PAYMENT_CHANGE_RE = re.compile(
     r"(?<!not a )(?<!not )\bchange[ds]?\s+(?:in|of|to)\s+(?:(?:our|the|my|its|their)\s+)?"
     r"(?:" + _BANK_DETAILS + r"|bank(?:ing|s)?(?=\s*(?:[.,;:!?)]|\n|$)))|"
     # "Our bank account has changed", "bank details were updated", "our bank is changing".
-    r"(?:" + _BANK_DETAILS + r"|our\s+bank(?:ing|s)?)\s+(?:has|have|had|was|were|is|are)\s+"
+    # "The wire instructions for tomorrow's closing have been revised".
+    r"(?:" + _BANK_DETAILS + r"|our\s+bank(?:ing|s)?)\s+(?:for\s+(?:[\w']+\s+){1,4}?)?(?:has|have|had|was|were|is|are)\s+"
     r"(?:(?:now|just|recently|also|all|since)\s+)?(?:been\s+)?" + _CHANGED + r"\b|"
     # "Our bank account change", "their bank details changed" (not "have your bank details changed?" or an
     # auditor's "the log of bank account changes": the details must be the writer's or the payee's own).
@@ -471,7 +472,7 @@ PAYMENT_CHANGE_RE = re.compile(
     # "Please pay invoice 5521 to the new account", "send this payment to a different account" (not "send the W-9 to
     # the new account manager").
     r"(?:pay|paid|paying|payments?|remit\w*|wire[ds]?|wiring|transfer\w*|deposit\w*|funds)\b[^.\n]{0,60}?"
-    r"\b(?:to|into)\s+(?:the|our|this|a|an)\s+(?:new|different|updated|alternate|alternative)\s+(?:bank\s+|beneficiary\s+)?account\b|"
+    r"\b(?:to|into)\s+(?:the|our|this|a|an|their|his|her|its)\s+(?:new|different|updated|alternate|alternative)\s+(?:bank\s+|beneficiary\s+)?account\b|"
     # "Our usual bank account is on hold", "our previous account can no longer receive payments". Not a credit
     # notice's "the current account is on hold until the balance is paid": that account is the customer's.
     r"(?:our|the)\s+(?:usual|previous|old|current|existing)\s+(?:bank|beneficiary)\s+account\s+is\s+(?:now\s+)?(?:on\s+hold|closed|"
