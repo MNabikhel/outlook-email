@@ -335,6 +335,16 @@ def test_a_bill_to_pay_that_the_statement_leaves_out(store: Store, settings):
     assert [bill["number"] for bill in _check(store, settings)["not_on_it"]] == ["RC-2188"], "one on hold is owed all the same"
 
 
+def test_a_bill_dated_after_the_statement_is_not_said_to_be_left_off(store: Store, settings):
+    """A statement sent days after its own date can't list an invoice raised in between: it isn't to be marked done."""
+    _mail(store, settings, "left", _invoice("RC-2188", "1,960.00", day="12/01/2026"), days=6)
+    _mail(store, settings, "later", _invoice("RC-2231", "888.00", day="12/15/2026"), days=2)
+    dated = _pdf("Statement.pdf", ["Ridge Concrete LLC", "STATEMENT OF ACCOUNT", "Statement Date: December 10, 2026", ["Invoice", "Date", "Balance"],
+                                   *[list(line) for line in LINES[2:]], ["Total Due", "", f"${sum(float(line[2].replace(',', '')) for line in LINES[2:]):,.2f}"]])
+    _sent(store, settings, dated)
+    assert [bill["number"] for bill in _check(store, settings)["not_on_it"]] == ["RC-2188"]
+
+
 def test_a_bill_the_statement_shows_as_paid_is_on_it(store: Store, settings):
     _mail(store, settings, "one", _invoice("RC-2188", "1,960.00", day="12/01/2026"), days=6)
     _sent(store, settings, _statement((("RC-2188", "12/01/2026", "1,960.00"), LINES[3]), total="6,120.00", extra=[("RC-2188 Payment", "12/11/2026", "-1,960.00")]))
