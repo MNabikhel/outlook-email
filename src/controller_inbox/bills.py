@@ -72,7 +72,7 @@ _WITH_ENDING = re.compile(r"(.*\d)-?[a-z]{1,3}")
 _CORRECTED = re.compile(
     r"\b(?:corrected|revised|amended)\s+(?:copy\s+of\s+(?:the\s+|our\s+)?)?(?:invoice|bill)\b(?!\s+(?:is|was|will|to\s+follow|follows|on\s+request))"
     r"|\b(?:invoice|bill)\s+(?:(?:no\.?|number|#)\s{0,3})?[\w-]{0,30}\d[\w-]{0,30}\s{0,3}[-,(]{0,2}\s{0,3}(?:corrected|revised|amended)\b"
-    r"|\b(?:replaces|supersedes|in\s+place\s+of|to\s+replace)\s+(?:the\s+|our\s+|your\s+)?(?:\w{1,20}\s+){0,2}?(?:invoice|bill|one|copy|version)\b",
+    r"|\b(?:replaces|supersedes)\s+(?:(?:no\.?|\#)\s{0,3})?[a-z]{0,4}-?\d{3}|\b(?:replaces|supersedes|in\s+place\s+of|to\s+replace)\s+(?:the\s+|our\s+|your\s+)?(?:\w{1,20}\s+){0,2}?(?:invoice|bill|one|copy|version)\b",
     re.I,
 )
 # One that is asked for, promised or ruled out: "if you need a corrected invoice", "this is not a corrected invoice".
@@ -503,6 +503,8 @@ def _vendor(email: EmailRecord, invoice: invoices.Invoice, ours: Collection[str]
     dropped = not email.sender_email
     colleague = company.colleague(email, ours)
     if not dropped and colleague is False:
+        if vendor := _passed_on_by_the_customer(email, invoice, ours):
+            return vendor, f"from {email.sender_name or email.sender_email}", ""
         return email.sender_name or email.sender_email, "", ""
     if dropped and email.sender_name != DROPPED:
         return email.sender_name or "(unknown sender)", "", ""
@@ -516,6 +518,21 @@ def _vendor(email: EmailRecord, invoice: invoices.Invoice, ours: Collection[str]
     if name := printed or sent_by:
         return name, who, _place(address)
     return f"Vendor not read ({who})", "", _place(address)
+
+
+def _passed_on_by_the_customer(email: EmailRecord, invoice: invoices.Invoice, ours: Collection[str]) -> str:
+    """The vendor's name on an invoice that somebody outside sends on to be paid for them, as a client does to their
+    bookkeeper: it is made out to the sender's own company, and the email quotes the one it came in, whose sender goes with the
+    name on it. "" for any other."""
+    domain = fraud.domain_of(email.sender_email)
+    paper = invoice.text if "#" in invoice.key else invoice.file.extracted_text or "" if invoice.file is not None else ""
+    if not paper or "rom:" not in (email.body_text or ""):
+        return ""
+    _name, address = invoices.forwarded_from(email.body_text or "", {*ours, domain})
+    if not address or not invoices.billed_to(paper, domain):
+        return ""
+    name = invoices.vendor_name(paper[:MOST_FOR_NAME], company.own_names(email, ours) | {domain}, hint=address)
+    return name if name and invoices.goes_with(name, fraud.domain_of(address)) else ""
 
 
 def _due_in(day: date | None, today: date) -> str:
@@ -550,7 +567,8 @@ def _mark_copies(store: Store, bills: list[dict[str, Any]], dealt: list[dict[str
         if key := invoice_key(bill["invoice"]):
             by_number[key].append(bill)
     done: dict[str, list[tuple[str, str]]] = defaultdict(list)  # by number, where each done one came from and its file
-    known = [one for one in store.done_invoices() if one[0] in by_number] if by_number else []
+    before = {plain.group(1) for bill in bills if bill["_corrects"] and (plain := _WITH_ENDING.fullmatch(invoice_key(bill["invoice"]) or ""))}
+    known = [one for one in store.done_invoices() if one[0] in by_number or one[0] in before] if by_number else []
     talk = _only_about_one(store, [email_id for _number, _address, _sha256, email_id in known])
     for number, address, sha256, email_id in known:
         if email_id not in talk:
@@ -596,11 +614,17 @@ def _mark_copies(store: Store, bills: list[dict[str, Any]], dealt: list[dict[str
         for bill in same:
             if bill["counted"] and any(alike(bill, place, sha256) for place, sha256 in done.get(key, [])):
                 bill["note"] = "You marked an email with this invoice number done: check it isn't paid already"
+            plain = _WITH_ENDING.fullmatch(key) if bill["counted"] and bill["_corrects"] and not bill["note"] else None
+            if plain and any(bill["_from"] and bill["_from"] == place for place, _sha256 in done.get(plain.group(1), [])):
+                bill["note"] = "You marked the invoice this one corrects done: check it isn't paid already"
     # "GC-1180R" beside "GC-1180": the retainage on it, or GC-1180 again, corrected. The invoice says which, or nobody does.
     for key, same in by_number.items():
         plain = _WITH_ENDING.fullmatch(key)
         for other in by_number.get(plain.group(1), []) if plain else []:
             for bill in same:
+                if bill["_corrects"] and bill["counted"] and other["counted"] and _replaces(bill, other, store.different_bills(other["id"])):
+                    _mark_replaced(other, bill)
+                    continue
                 if bill["counted"] and other["counted"] and not bill["note"] and bill["_from"] == other["_from"] and not bill["_retainage"]:
                     bill["note"], bill["_beside"] = f"{other['invoice']} is on this list too: check this isn't a corrected copy of it", other
     closed = {one[3] for one in store.done_invoices(copies=True) if one[0] in by_number} if by_number else set()
@@ -613,6 +637,15 @@ def _takes_the_place(newer: dict[str, Any], bill: dict[str, Any], apart: Collect
     return bool(
         newer["_corrects"] and newer["received_at"] > bill["received_at"] and newer["_from"] and newer["_from"] == bill["_from"] and None not in (newer["amount"], bill["amount"])
         and newer["amount"] != bill["amount"] and newer["currency"] == bill["currency"] and newer["id"] not in apart
+    )
+
+
+def _replaces(newer: dict[str, Any], bill: dict[str, Any], apart: Collection[str]) -> bool:
+    """Whether "55120-A", which says that it is a corrected invoice, takes the place of "55120": from the same sender, sent
+    later. For the same amount too, as with another number it is no copy of it. Not the retainage on it."""
+    return bool(
+        newer["received_at"] > bill["received_at"] and newer["_from"] and newer["_from"] == bill["_from"] and None not in (newer["amount"], bill["amount"])
+        and newer["currency"] == bill["currency"] and newer["id"] not in apart and not newer["_retainage"]
     )
 
 
