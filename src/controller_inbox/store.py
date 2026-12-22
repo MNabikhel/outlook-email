@@ -2252,7 +2252,7 @@ class Store:
         with self.connect() as conn:
             rows = conn.execute(
                 f"""SELECT id, subject, sender_name, sender_email, reply_to, received_at, created_at, body_text, flags, COALESCE(done_at, '') != '' AS done FROM emails
-                    WHERE lower(substr(sender_email, instr(sender_email, '@') + 1)) = ? AND received_at >= ? AND NOT {_HELD_SQL} ORDER BY received_at DESC LIMIT ?""",
+                    WHERE lower(substr(sender_email, instr(sender_email, '@') + 1)) = ? AND received_at >= ? AND NOT {_HELD_SQL} ORDER BY received_at DESC, rowid LIMIT ?""",
                 (domain, since, limit),
             ).fetchall()
         texts = ("subject", "sender_name", "sender_email", "reply_to", "received_at", "created_at", "body_text")
@@ -2331,7 +2331,7 @@ class Store:
         with self.connect() as conn:
             rows = conn.execute(
                 f"""SELECT e.id FROM emails e WHERE lower(substr(e.sender_email, instr(e.sender_email, '@') + 1)) IN ({', '.join('?' * len(domains))})
-                    AND e.category = 'ap_invoice' AND NOT EXISTS (SELECT 1 FROM attachments a WHERE a.email_id = e.id AND a.document_type = 'ap_invoice')""", domains).fetchall()
+                    AND e.category = 'ap_invoice' AND NOT EXISTS (SELECT 1 FROM attachments a WHERE a.email_id = e.id AND a.document_type = 'ap_invoice') ORDER BY e.rowid""", domains).fetchall()
         return [row[0] for row in rows]
 
     def unpaid_invoice_ids(self) -> list[str]:
@@ -3799,7 +3799,7 @@ class Store:
         with self.connect() as conn:
             rows = conn.execute(
                 """SELECT id FROM emails WHERE lower(substr(sender_email, instr(sender_email, '@') + 1)) = ?
-                   AND (flags LIKE '%"user_trained"%' OR model_status = 'corrected') ORDER BY received_at DESC""",
+                   AND (flags LIKE '%"user_trained"%' OR model_status = 'corrected') ORDER BY received_at DESC, rowid""",
                 (domain.lower(),),
             ).fetchall()
         return [row["id"] for row in rows]

@@ -1198,7 +1198,7 @@ def register_workspace(
         """One bill done, not a bill, or put back: ``{"id": its email, "bill": its key, "mark": "done"|"not_bill"|""}``."""
         with service_errors(missing="That email isn't here any more."):
             said = services.mark_bill(store, settings, str(data.get("id") or ""), str(data.get("bill") or ""), str(data.get("mark") or ""), board_date())
-        return {"ok": True, **said, "counts": store.counts()}
+        return {"ok": True, **said, "call": said["email_done"] and store.call_left(str(data["id"])), "counts": store.counts()}
 
     @api.post("/bills/pay")
     async def pay_mark(request: Request):

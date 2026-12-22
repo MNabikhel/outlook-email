@@ -223,6 +223,24 @@ def test_what_every_page_asks_reads_no_mail_through(store):
             assert wanted in step, (sql, step)
 
 
+
+def test_mail_of_the_same_second_stays_in_the_order_it_was_read(loaded):
+    """A colleague's "hold it" and "pay it" sent in one minute are told apart by which was read last, not by what else
+    the lookup by domain holds."""
+    with loaded.connect() as conn:
+        ids = [row[0] for row in conn.execute("SELECT id FROM emails ORDER BY rowid LIMIT 6")]
+        marks = ", ".join("?" * len(ids))
+        conn.execute(
+            f"UPDATE emails SET sender_email = 'sam@ours.example', received_at = '2026-09-20T10:00:00+00:00', category = 'ap_invoice', model_status = 'corrected' WHERE id IN ({marks})", ids)
+        conn.execute(f"DELETE FROM attachments WHERE email_id IN ({marks})", ids)
+        for n, email_id in enumerate(ids):  # as the lookup sorts them, the last read is the first
+            conn.execute("UPDATE emails SET flags = ? WHERE id = ?", (f'["{"zyxwvu"[n]}"]', email_id))
+    assert [row["id"] for row in loaded.mail_from_domain("ours.example", "2026-09-01", 9)] == ids
+    assert [row["id"] for row in loaded.mail_from_domain("ours.example", "2026-09-01", 3)] == ids[:3]
+    assert loaded.filed_by_lessons("ours.example") == ids
+    assert loaded.bills_without_file(["ours.example"]) == ids
+
+
 @pytest.mark.parametrize("asked", ["INV-001234", "inv 1234", "A-12/0045", "12-345", "123-45", "Ünit 77", "no digits", "0", "٣٤"])
 def test_a_repeat_is_found_as_when_every_number_is_read(loaded, asked):
     """Only what has the number's digits in it is looked into, which leaves none out."""
