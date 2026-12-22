@@ -2678,8 +2678,9 @@ class Store:
             rows = conn.execute("SELECT * FROM fraud_trust ORDER BY kind, value").fetchall()
         return [dict(row) for row in rows]
 
-    def set_trust(self, kind: str, value: str, verdict: str, *, source: str, note: str = "", at: str = "") -> None:
-        with self.connect() as conn:
+    def set_trust(self, kind: str, value: str, verdict: str, *, source: str, note: str = "", at: str = "",
+                  conn: sqlite3.Connection | None = None) -> None:
+        with self._use(conn) as conn:
             conn.execute(
                 """
                 INSERT INTO fraud_trust(kind, value, verdict, source, note, created_at) VALUES (?, ?, ?, ?, ?, ?)
@@ -2689,8 +2690,8 @@ class Store:
                 (kind, value.lower(), verdict, source, note, at),
             )
 
-    def remove_trust(self, kind: str, value: str) -> bool:
-        with self.connect() as conn:
+    def remove_trust(self, kind: str, value: str, *, conn: sqlite3.Connection | None = None) -> bool:
+        with self._use(conn) as conn:
             return conn.execute("DELETE FROM fraud_trust WHERE kind = ? AND value = ?", (kind, value.lower())).rowcount > 0
 
     def save_fraud_check(self, email_id: str, score: int, level: str, signals: list[dict], at: str) -> None:
@@ -2859,9 +2860,34 @@ class Store:
             rows = conn.execute(f"SELECT DISTINCT a.sha256 FROM attachments a JOIN emails e ON e.id = a.email_id WHERE {_held_sql('e')}")
             return {row["sha256"] for row in rows if row["sha256"]}
 
-    def email_ids_from(self, *, sender: str = "", domain: str = "") -> list[str]:
+    def hold_at_once(self, email_ids: Iterable[str], *, conn: sqlite3.Connection) -> list[str]:
+        """Hold these emails as possible payment fraud before each is checked and filed again, which takes a while: from
+        now on none of them opens or reaches the model. An earlier "Not fraud" is taken back. Which weren't held."""
+        turned = []
+        for email_id in email_ids:
+            row = conn.execute("SELECT flags, category FROM emails WHERE id = ?", (email_id,)).fetchone()
+            if row is None:
+                continue
+            was = _loads(row["flags"], [])
+            flags = [flag for flag in was if flag != "fraud_cleared"]
+            if "fraud_risk" not in flags and row["category"] != DocumentType.PAYMENT_INSTRUCTION_CHANGE.value:
+                flags.append("fraud_risk")
+                turned.append(email_id)
+            if flags != was:
+                conn.execute("UPDATE emails SET flags = ? WHERE id = ?", (_dumps(flags), email_id))
+        return turned
+
+    def undo_hold(self, email_id: str) -> None:
+        """Take back what ``hold_at_once`` did to an email that turned out not to be held."""
+        with self.transaction() as conn:
+            row = conn.execute("SELECT flags FROM emails WHERE id = ?", (email_id,)).fetchone()
+            if row is not None:
+                flags = [flag for flag in _loads(row["flags"], []) if flag != "fraud_risk"]
+                conn.execute("UPDATE emails SET flags = ? WHERE id = ?", (_dumps(flags), email_id))
+
+    def email_ids_from(self, *, sender: str = "", domain: str = "", conn: sqlite3.Connection | None = None) -> list[str]:
         """Emails from one address, or from a domain and its subdomains."""
-        with self.connect() as conn:
+        with self._use(conn) as conn:
             if sender:
                 rows = conn.execute("SELECT id FROM emails WHERE lower(sender_email) = ?", (sender.lower(),)).fetchall()
             elif domain:

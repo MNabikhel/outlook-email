@@ -1,4 +1,4 @@
-{% set stage_labels = {'starting': 'Starting', 'model': 'Loading a model in LM Studio', 'outlook': 'Copying mail from Outlook', 'importing': 'Reading files', 'rereading': 'Re-reading attachments', 'reading': 'Local model reading', 'summarizing': 'Summarizing attachments', 'vision': 'Reading scans with the vision model', 'indexing': 'Indexing for search', 'copying': 'Making a copy of your mail first', 'sorting': 'Sorting your mail again', 'linking': 'Looking for related mail', 'digest': 'Writing the digest'} %}
+{% set stage_labels = {'starting': 'Starting', 'model': 'Loading a model in LM Studio', 'outlook': 'Copying mail from Outlook', 'importing': 'Reading files', 'rereading': 'Re-reading attachments', 'reading': 'Local model reading', 'summarizing': 'Summarizing attachments', 'vision': 'Reading scans with the vision model', 'indexing': 'Indexing for search', 'copying': 'Making a copy of your mail first', 'sorting': 'Sorting your mail again', 'rechecking': 'Checking mail for fraud again', 'linking': 'Looking for related mail', 'digest': 'Writing the digest'} %}
 {% if job.state == 'running' %}
 {# How long the step has taken, once it is a minute: a file's summary can keep the same line up for many minutes. #}
 {% set step_minutes = (job.step_seconds or 0) // 60 %}
@@ -20,15 +20,15 @@
     var page = window.CloseDeskPage;
     if (!page || !page.inUse()) return location.replace('/');
     var kind = (s.result && s.result.kind) || (s.about && s.about.kind) || '';
-    var word = kind === 'sort' ? 'Sorting' : 'Processing';
+    var word = kind === 'sort' ? 'Sorting' : kind === 'recheck' ? 'Checking for fraud again' : 'Processing';
     document.querySelectorAll('form[action="/process"] button').forEach(function (button) { button.disabled = false; });
     var box = document.querySelector('.job.running');
     box.classList.replace('running', s.state === 'error' ? 'error' : 'done');
     box.setAttribute('role', 'status');
     box.innerHTML = '<strong></strong> <a href="/"></a>';
     // "idle": CloseDesk was closed meanwhile and has been started again, so what ran here didn't finish.
-    box.querySelector('strong').textContent = s.state === 'error' ? word + ' stopped.' : s.state === 'idle' ? 'CloseDesk was started again, so ' + word.toLowerCase() + ' stopped.' : kind === 'sort' ? 'Your mail is sorted again.' : 'Processed.';
-    box.querySelector('a').textContent = s.state === 'error' ? 'See why' : kind === 'vision' || kind === 'index' || kind === 'sort' ? 'See what was done' : 'Show the new mail';
+    box.querySelector('strong').textContent = s.state === 'error' ? word + ' stopped.' : s.state === 'idle' ? 'CloseDesk was started again, so ' + word.toLowerCase() + ' stopped.' : kind === 'sort' ? 'Your mail is sorted again.' : kind === 'recheck' ? 'The mail was checked for fraud again.' : 'Processed.';
+    box.querySelector('a').textContent = s.state === 'error' ? 'See why' : kind === 'vision' || kind === 'index' || kind === 'sort' || kind === 'recheck' ? 'See what was done' : 'Show the new mail';
   }
   var missed = 0; // looks in a row that CloseDesk didn't answer
   (function poll() {
@@ -74,6 +74,8 @@
 <section class="job done"><strong>Read with the vision model.</strong> <span>{{ job.result.message }} <a href="{{ job.result.href }}">See the file</a></span></section>
 {% elif job.state == 'done' and job.result and job.result.kind == 'index' %}
 <section class="job done"><strong>Indexed for search.</strong> <span>{% if job.result.indexed %}{{ job.result.indexed }} email{{ '' if job.result.indexed == 1 else 's' }} and file sections added.{% else %}Nothing new to index.{% endif %} <a href="/settings#search">See Setup</a></span></section>
+{% elif job.state == 'done' and job.result and job.result.kind == 'recheck' %}
+<section class="job done"><strong>{{ job.result.message }}</strong> <span><a href="/fraud">Go to Fraud check</a></span></section>
 {% elif job.state == 'done' and job.result and job.result.kind == 'sort' %}
 <section class="job done"><strong>{{ job.result.message }}</strong>{% if job.result.held %} <span><a href="/fraud">Go to Fraud check</a></span>{% endif %}</section>
 {% elif job.state == 'done' and job.result and job.result.kind == 'outlook' %}
@@ -105,5 +107,5 @@
   </span>
 </section>
 {% elif job.state == 'error' %}
-<section class="job error"><strong>{{ {'index': 'Indexing', 'sort': 'Sorting'}.get((job.about or {}).kind, 'Processing') }} stopped.</strong> <span>{{ job.error }}</span></section>
+<section class="job error"><strong>{{ {'index': 'Indexing', 'sort': 'Sorting', 'recheck': 'Checking for fraud again'}.get((job.about or {}).kind, 'Processing') }} stopped.</strong> <span>{{ job.error }}</span></section>
 {% endif %}

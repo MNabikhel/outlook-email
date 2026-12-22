@@ -196,8 +196,8 @@ def main(argv: list[str] | None = None) -> int:
         from controller_inbox.overnight import RunBusy
 
         try:
-            records, payload = load_sample(store, settings)
-        except RunBusy as exc:
+            records, payload = load_sample(store, settings, replace=args.force)
+        except (RunBusy, RealMail) as exc:
             print(exc)
             return 2
         _print_run_summary(records, payload)
@@ -451,14 +451,24 @@ def _open_database(*, look: bool = False) -> tuple[Settings, Store]:
     return settings, Store(settings.db_path)
 
 
-def load_sample(store: Store, settings: Settings):
-    """Replace the mail with the sample mailbox. Setup choices, the trust list and conversations stay.
-    Raises ``RunBusy`` while a run is reading mail, rather than clearing the database under it."""
+class RealMail(RuntimeError):
+    """There is mail of the user's own, which the sample mailbox never replaces."""
+
+    def __init__(self) -> None:
+        super().__init__("You have mail of your own in CloseDesk, so the sample mailbox wasn't loaded.")
+
+
+def load_sample(store: Store, settings: Settings, *, replace: bool = False):
+    """Load the sample mailbox, in place of an earlier one. Setup choices, the trust list and conversations stay.
+    Raises ``RunBusy`` while a run is reading mail, rather than clearing the database under it, and ``RealMail`` when
+    there is mail that isn't the sample's, unless it is to be erased (``replace``)."""
     from controller_inbox.overnight import RunBusy, run_lock
 
     with run_lock(settings) as locked:
         if not locked:
             raise RunBusy()
+        if not replace and store.real_mail_count():
+            raise RealMail()  # another run stored it since the page was asked
         store.clear_mail()
         records = ingest_demo(store, settings, now=DEMO_NOW)
         as_of = local_today(settings.tz, DEMO_NOW)
@@ -568,7 +578,7 @@ def _shortcut_beside_an_open_one() -> None:
 _STEPS = {
     "model": "Loading a model in LM Studio", "outlook": "Outlook", "importing": "Reading file", "rereading": "Re-reading file",
     "reading": "Model reading", "summarizing": "Summarizing attachments", "vision": "Reading scans with the vision model",
-    "indexing": "Indexing for search", "linking": "Looking for related mail", "digest": "Writing digest",
+    "indexing": "Indexing for search", "rechecking": "Checking for fraud again", "linking": "Looking for related mail", "digest": "Writing digest",
 }
 
 
@@ -937,7 +947,7 @@ def watch_tick(settings: Settings, store: Store, *, force_digest: bool = False, 
     """
     from controller_inbox import backups, outlook_sync
     from controller_inbox.folder_mail import ingest_folder
-    from controller_inbox.overnight import _sync_outlook, read_queue, run_lock
+    from controller_inbox.overnight import _sync_outlook, checked_again, graph_since, read_queue, run_lock
 
     records = []
     outlook: dict = {}
@@ -946,13 +956,13 @@ def watch_tick(settings: Settings, store: Store, *, force_digest: bool = False, 
     with run_lock(settings) as locked:
         if locked:
             at = now or datetime.now(timezone.utc)
+            checked_again(store, settings, now)
             if force_digest or outlook_sync.due(store, at):
                 outlook = _sync_outlook(store, settings, None, at, None, start=False)
                 records = [email for email in map(store.get_email, outlook.get("new_ids") or []) if email]
             if settings.graph_configured:
                 try:
-                    last = store.get_state("last_sync_at")
-                    after = parse_stamp(last) or datetime.now(timezone.utc) - timedelta(hours=settings.lookback_hours)
+                    after = graph_since(store, settings, datetime.now(timezone.utc))
                     records.extend(ingest_mailbox(_graph_mailbox(settings), store, settings, received_after=after))
                 except Exception as exc:  # Outlook being down must not stop the drop folder or the digest
                     log.warning("Outlook sync failed", exc_info=True)

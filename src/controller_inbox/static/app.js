@@ -464,7 +464,10 @@
         body: JSON.stringify({ instructions: $(".draft-ask", box).value }),
       }).catch(() => null);
       if (!response) throw new Error(NOT_ANSWERING);
-      if (!response.ok) throw new Error(`Couldn't write a draft: the server said ${response.status}.`);
+      if (!response.ok) {
+        const why = await response.json().catch(() => ({}));
+        throw new Error(`Couldn't write a draft: ${typeof why.detail === "string" && why.detail ? why.detail : `the server said ${response.status}.`}`);
+      }
       const data = await response.json();
       fillReply(box, {
         text: data.text || before.text,

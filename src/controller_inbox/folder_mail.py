@@ -19,7 +19,7 @@ from email.parser import BytesParser
 from email.utils import parseaddr, parsedate_to_datetime
 from pathlib import Path
 
-from controller_inbox import links, tnef
+from controller_inbox import links, tnef, trouble
 from controller_inbox.config import Settings
 from controller_inbox.documents import decode_text
 from controller_inbox.extract import _rtf_text, explode_archives, html_to_text, sha256_bytes
@@ -66,6 +66,7 @@ def ingest_folder(
     alone = list(report["waiting"])  # waiting for their message; what is added below is still in use
     busy = _still_copying([file for path, sidecars in batches for file in (path, *sidecars)])
     sample_checked = False
+    stopped = ""
     for index, (path, sidecars) in enumerate(batches, start=1):
         if on_progress:
             on_progress(index, len(batches), path.name)
@@ -111,6 +112,15 @@ def ingest_folder(
                 sample_checked = restore_sample(store, settings, report, now)
             continue
         except Exception as exc:
+            why = trouble.said(exc, settings.data_dir)
+            if why:
+                # The disk is full or the database is in use: nothing is wrong with the file, and the next ones would
+                # fail the same way. They all stay where they are for the next run.
+                log.warning("Stopped at %s", path.name, exc_info=True)
+                stopped = _stopped_said(len(batches) - index + 1, why)
+                if cleared:
+                    restore_sample(store, settings, report, now)
+                break
             log.warning("Couldn't read %s", path.name, exc_info=True)
             report["failed"].append({"file": path.name, "error": str(exc)[:300]})
             _quarantine(settings, owned, exc)
@@ -126,12 +136,18 @@ def ingest_folder(
             report["read"] += 1
         else:
             report["already_read"] += 1
-    report["left"] = left_said(alone, report["waiting"][len(alone):])
-    if records:
+    report["left"] = " ".join(filter(None, [stopped, left_said(alone, report["waiting"][len(alone):])]))
+    if records and not stopped:
         stamp = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat()
         # Not ``last_sync_at``: that is the Graph cursor, and a folder import must not move it.
         store.set_state("last_folder_ingest", stamp)
     return records
+
+
+def _stopped_said(count: int, why: str) -> str:
+    """What a run says when the computer's own trouble (trouble.py) stopped it before the last file."""
+    left = "1 file wasn't read and stays" if count == 1 else f"{count} files weren't read and stay"
+    return f"{left} in the drop folder. {why} {'It is' if count == 1 else 'They are'} read on the next run."
 
 
 def left_said(alone: list[str], in_use: list[str]) -> str:

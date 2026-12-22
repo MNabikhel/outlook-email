@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 import re
 import secrets
 import socket
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -19,7 +21,7 @@ from pathlib import Path
 from urllib.parse import quote, urlencode, urlsplit
 
 from jinja2 import pass_context
-from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.exception_handlers import http_exception_handler, request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import (
@@ -39,10 +41,10 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from controller_inbox import (
     agent, answers, appearance, backups, bills, chats, cost_codes, documents, fraud, later, links, local_llm, model_choice, model_fit, model_roles, ocr,
-    outlook_sync, semantic, services, shortcut, sort_again, updates, version, vision,
+    outlook_sync, semantic, services, shortcut, sort_again, trouble, updates, version, vision,
 )
 from controller_inbox.assistant import answer_stream, draft_reply
-from controller_inbox.cli import DEMO_NOW, export_actions_csv, files_read_said, load_sample
+from controller_inbox.cli import DEMO_NOW, RealMail, export_actions_csv, files_read_said, load_sample
 from controller_inbox.clock import (
     AUTO,
     apply_saved_timezone,
@@ -357,7 +359,7 @@ class ProcessJob:
             with local_llm.stop_slot(self._slot):
                 result, state, error = target(self.progress), "done", ""
         except Exception as exc:  # the page shows the error instead of a dead spinner
-            result, state, error = None, "error", str(exc)
+            result, state, error = None, "error", trouble.said(exc) or str(exc)
         self._finish(state, result, error)
 
     def _finish(self, state: str, result: dict | None, error: str) -> None:
@@ -486,6 +488,22 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
 
     app.add_exception_handler(StarletteHTTPException, refused)
     app.add_exception_handler(RequestValidationError, unreadable)
+
+    async def computer_trouble(request: Request, exc: Exception):
+        """The disk is full, or another program holds the database: said in words (trouble.py), not as a bare 500."""
+        said = trouble.said(exc, settings.data_dir)
+        if not said:
+            raise exc
+        logging.getLogger(__name__).warning("Couldn't answer %s: %s", request.url.path, exc)
+        if not _wants_page(request):
+            return JSONResponse({"detail": said}, status_code=503)
+        # The page itself reads nothing from the database. A form isn't sent again by "Try again".
+        here = _local_path(f"{request.url.path}?{request.url.query}", "/") if request.method == "GET" else "/"
+        html = templates.env.get_template("trouble.html").render(said=said, back=_came_from(request), again=here)
+        return HTMLResponse(html, status_code=503, headers={"Cache-Control": "no-store"})
+
+    app.add_exception_handler(sqlite3.OperationalError, computer_trouble)
+    app.add_exception_handler(OSError, computer_trouble)
 
     def refused_page(request: Request, status: int, said: str):
         return render(request, "error.html", page="", status_code=status, status=status, said=said, back=_came_from(request))
@@ -794,7 +812,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     def fraud_verdict(email_id: str, choice: str = Form(...), note: str = Form("")):
         try:
             with service_errors():
-                notice = services.fraud_verdict(store, settings, email_id, choice, note, now=board_now())
+                notice = services.fraud_verdict(store, settings, email_id, choice, note, now=board_now(), job=job)
         except Invalid as refused:
             notice = refused.notice
         return RedirectResponse(f"/inbox/{email_id}?notice={notice}#fraud", status_code=303)
@@ -828,27 +846,24 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     @app.post("/fraud/domain")
     def fraud_domain(domain: str = Form(...), verdict: str = Form("safe"), note: str = Form("")):
         try:
-            fraud.set_domain_trust(store, settings, domain, verdict="fraud" if verdict == "fraud" else "safe", note=note, now=board_now())
-            services.refresh_digest(store, settings)
+            going = services.trust_domain(store, settings, domain, "fraud" if verdict == "fraud" else "safe", note=note, now=board_now(), job=job)
         except ValueError as exc:
             notice = "fraud-freemail" if "free email" in str(exc) else "domain-invalid"
             return RedirectResponse(f"/fraud?notice={notice}", status_code=303)
-        return RedirectResponse(f"/fraud?notice={'trust-reported' if verdict == 'fraud' else 'trust-added'}", status_code=303)
+        return RedirectResponse(f"/fraud?notice={'trust-reported' if verdict == 'fraud' else 'trust-added'}{going}", status_code=303)
 
     @app.post("/fraud/domain/remove")
     def fraud_domain_remove(domain: str = Form(...)):
         try:
-            fraud.set_domain_trust(store, settings, domain, remove=True, now=board_now())
-            services.refresh_digest(store, settings)
+            going = services.trust_domain(store, settings, domain, "", now=board_now(), job=job)
         except ValueError:
             return RedirectResponse("/fraud?notice=domain-invalid", status_code=303)
-        return RedirectResponse("/fraud?notice=trust-removed", status_code=303)
+        return RedirectResponse(f"/fraud?notice=trust-removed{going}", status_code=303)
 
     @app.post("/fraud/sender/remove")
     def fraud_sender_remove(sender: str = Form(...)):
-        fraud.remove_sender_trust(store, settings, sender, now=board_now())
-        services.refresh_digest(store, settings)
-        return RedirectResponse("/fraud?notice=trust-removed", status_code=303)
+        going = services.forget_sender(store, settings, sender, now=board_now(), job=job)
+        return RedirectResponse(f"/fraud?notice=trust-removed{going}", status_code=303)
 
     @app.get("/fraud/log.csv")
     def fraud_log_csv():
@@ -1026,11 +1041,10 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         return JSONResponse({"stopped": await run_in_threadpool(writing.stop, chat_id, ask)})
 
     @app.post("/chat/wait")
-    async def chat_wait(request: Request):
+    def chat_wait(request: Request, data: dict = Depends(json_body)):
         """The chat's "Save and ask again": how long to wait for this model from now on, in minutes (1 to 120). The page
         then asks the question again."""
         require_page(request)
-        data = await json_body(request)
         model = str(data.get("model") or "").strip()[:200]
         try:
             minutes = model_fit.parse_minutes(data.get("minutes"))
@@ -1041,14 +1055,12 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         return JSONResponse({"ok": True, "seconds": minutes * 60, "message": f"Saved: CloseDesk waits up to {said} for {model}."})
 
     @app.post("/chat/step-back")
-    async def chat_step_back(request: Request):
+    def chat_step_back(request: Request, data: dict = Depends(json_body)):
         """The chat's "Reload and ask again" after the model ran out of memory: LM Studio loads it again with the
         smaller context offered. The page then asks the question again."""
         require_page(request)
-        data = await json_body(request)
         try:
-            # Loading a model in LM Studio can take minutes: off the event loop.
-            said = await run_in_threadpool(local_llm.step_back_asked, settings, data)
+            said = local_llm.step_back_asked(settings, data)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from None
         except local_llm.StepBackRefused as exc:
@@ -1114,7 +1126,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             except ValueError as exc:
                 problems.append(str(exc))
             except Exception as exc:  # a damaged file is reported, the others still go in
-                problems.append(f"{name}: couldn't be read ({type(exc).__name__}).")
+                why = trouble.said(exc, settings.data_dir)
+                problems.append(f"{name} wasn't added. {why}" if why else f"{name}: couldn't be read ({type(exc).__name__}).")
         for upload in files[chats.MAX_FILES :]:
             problems.append(f"{upload.filename or 'file'} wasn't added: up to {chats.MAX_FILES} files can be added at once.")
         return JSONResponse({"files": chats.file_cards(store, chat_id), "problems": problems})
@@ -1476,6 +1489,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             load_sample(store, settings)
         except RunBusy:
             return "sample-busy"
+        except RealMail:
+            return "sample-blocked"
         job.forget()  # what the last run did was to the mail that is gone
         return ""
 
@@ -1607,11 +1622,15 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     @app.get("/health")
     def health():
         model = check_model(settings)
+        try:
+            emails = store.counts()["emails"]
+        except sqlite3.OperationalError:  # the disk is full, say: CloseDesk is open all the same, and says it is this one
+            emails = None
         return {
             "ok": True,
             # Says this is CloseDesk, to a second CloseDesk started while this one is open.
             "app": "closedesk",
-            "emails": store.counts()["emails"],
+            "emails": emails,
             "graph": settings.graph_configured,
             "model": model.model if model.active else "",
             # Which version answers, and which start of it: the page that asked for an update reloads when another
