@@ -839,12 +839,16 @@ class Store:
             self._quiet(conn, email.id)
         elif done:
             now = conn.execute("SELECT id, status, COALESCE(source, '') AS source FROM action_items WHERE email_id = ?", (email.id,)).fetchall()
-            let_go = _waits_for_a_check(_loads(filed["flags"], []), filed["category"]) and not _waits_for_a_check(email.flags, email.category.value)
+            waits = _waits_for_a_check(email.flags, email.category.value)
+            # Done before it was held: its tasks went while it is, and are done with it again once it is let go. One
+            # marked done while it was held gets them for the first time, open.
+            was_done = with_it - {row["id"] for row in rows}
+            let_go = _waits_for_a_check(_loads(filed["flags"], []), filed["category"]) and not waits and not was_done
             new = [] if let_go else [
                 row["id"] for row in now if row["status"] == "open" and row["id"] not in status and row["source"] not in _PHONE_SOURCES
             ]
             conn.executemany("UPDATE action_items SET status = 'done' WHERE id = ?", [(task,) for task in new])
-            kept = [row["id"] for row in now if row["id"] in with_it]
+            kept = sorted(with_it) if waits else [row["id"] for row in now if row["id"] in with_it]
             conn.execute("UPDATE emails SET done_tasks = ? WHERE id = ?", (json.dumps(kept + new), email.id))
 
     def _file_keys(self, conn: sqlite3.Connection, email: EmailRecord) -> None:

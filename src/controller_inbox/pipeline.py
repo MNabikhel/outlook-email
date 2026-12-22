@@ -936,6 +936,13 @@ def _holders(store: Store, invoice: str | None) -> list[str]:
     return store.find_duplicate_invoices(invoice, "") if invoice else []
 
 
+def _as_when_first_read(me) -> None:
+    """Forget how a stored email was filed: held until now, it would else count as held while it is let go, and be
+    called a duplicate of the scam that names its invoice."""
+    me.flags = []
+    me.__dict__.pop("category", None)
+
+
 def _repeats(store: Store, me, holders: list[str], conversation: set[str], *, own_file: bool, fraud: str = "", asks: bool = False) -> list[str]:
     """The other emails with ``me``'s invoice number (``holders``: all that have it), as possible duplicates.
 
@@ -1151,7 +1158,7 @@ def score_again(
                                                 invoice_key="")
     me.invoice_key = invoice_key(fields.primary_invoice)
     me.invoice_file = any(c.document_type == DocumentType.AP_INVOICE for c in attachments)
-    me.flags = []  # judged under ``check``, the level it is filed again under
+    _as_when_first_read(me)  # judged under ``check``, the level it is filed again under
     holders = numbers.holders(fields.primary_invoice) if numbers else _holders(store, fields.primary_invoice)
     # What its invitation is: its .ics file, else the meetings saved from it (an Outlook meeting request has no file).
     meetings = store.email_meetings(email.id)
@@ -1258,7 +1265,7 @@ def repeats(store: Store, email: EmailRecord, *, fraud: str = "") -> list[str]:
 
     conversation = conversation_members(store, email.id, email.threading, email.internet_message_id, email.conversation_id)
     me = heads[0]
-    me.flags = []
+    _as_when_first_read(me)
     return _repeats(store, me, _holders(store, email.extracted.primary_invoice), conversation, own_file=me.invoice_file, fraud=fraud, asks=_asks_when_paid(email))
 
 
