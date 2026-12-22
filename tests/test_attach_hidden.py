@@ -1,10 +1,12 @@
-"""Word text marked hidden is never an amount, a day or an invoice number, and still counts for payment fraud. All names and figures are made up."""
+"""Word text marked hidden is never an amount, a day or an invoice number, and still counts for payment fraud; a zip's
+damaged file is named on the email's line. All names and figures are made up."""
 
 from __future__ import annotations
 
 import io
 import os
 import time
+import zipfile
 from datetime import datetime, timezone
 
 import pytest
@@ -138,6 +140,53 @@ def test_a_hidden_bank_change_is_checked_as_a_shown_one_is(store, settings, hidd
 
     record = _mail(store, settings, [("inv.docx", _bill(add), DOCX)])
     assert "bank_change_caution" in record.flags
+
+
+GOOD = b"Northwind Electrical Supply\nINVOICE\nInvoice No: NW-7001\nTotal Due: $1,500.00"
+
+
+def _damaged_docx() -> bytes:
+    data = _bill(lambda document: None)
+    return data[: len(data) // 2]
+
+
+def _zip(*files) -> bytes:
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as archive:
+        for name, data in files:
+            archive.writestr(name, data)
+    return out.getvalue()
+
+
+@pytest.mark.parametrize("files", [
+    [("scan.docx", _damaged_docx())],
+    [("inv.txt", GOOD), ("scan.docx", _damaged_docx())],
+    [("inner.zip", _zip(("scan.docx", _damaged_docx())))],
+])
+def test_a_damaged_file_in_a_zip_is_named_on_the_line(store, settings, files):
+    record = _mail(store, settings, [("docs.zip", _zip(*files), "application/zip")])
+    assert "Couldn't read" in record.summary and "scan.docx" in record.summary
+
+
+def test_a_sound_zip_says_nothing(store, settings):
+    record = _mail(store, settings, [("docs.zip", _zip(("inv.txt", GOOD), ("inner.zip", _zip(("a.txt", GOOD)))), "application/zip")])
+    assert "Couldn't read" not in record.summary
+
+
+def _broken_entry(*good) -> bytes:
+    """A zip whose "scan.pdf" no longer matches its check value, beside any ``good`` files."""
+    data = _zip(*good, ("scan.pdf", b"%PDF-1.4 " + b"A" * 200))
+    return data.replace(b"A" * 200, b"B" * 200)
+
+
+@pytest.mark.parametrize("data", [
+    _broken_entry(),
+    _broken_entry(("inv.txt", GOOD)),
+    _zip(("inner.zip", _broken_entry())),
+])
+def test_an_entry_that_cannot_be_unpacked_is_named_on_the_line(store, settings, data):
+    record = _mail(store, settings, [("docs.zip", data, "application/zip")])
+    assert "Couldn't read" in record.summary and "scan.pdf" in record.summary
 
 
 def test_a_hidden_line_of_a_statement_is_not_listed_or_added(store, settings):

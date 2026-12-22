@@ -126,10 +126,12 @@ def script_summary(email: EmailRecord, said: str | None = None) -> str:
         or trick_shapes.words_for(email.flags)
     ):
         return line
-    unread = [
-        att.filename for att in email.attachments
-        if extraction_failed(att.extracted_text) or not_read(att.extracted_text) or _locked_zip(att.extracted_text) or (not att.size_bytes and not (att.extracted_text or "").strip())
-    ]
+    unread = []
+    for att in email.attachments:
+        inside = _damaged_inside(att.extracted_text)
+        unread += inside
+        if extraction_failed(att.extracted_text) or not_read(att.extracted_text) or _locked_zip(att.extracted_text) or (not att.size_bytes and not (att.extracted_text or "").strip()):
+            unread.append(att.filename)
     if not unread:
         return line
     what, them = (unread[0], "it") if len(unread) == 1 else (f"{len(unread)} of its files", "them")
@@ -140,6 +142,15 @@ def script_summary(email: EmailRecord, said: str | None = None) -> str:
 def _locked_zip(text: str) -> bool:
     """A zip's own text, naming a file in it that wasn't opened for its password (``extract.zip_text``)."""
     return (text or "").startswith("[Zip file with ") and "(password-protected)" in text
+
+
+_DAMAGED_ENTRY = re.compile(r"(?m)^- (.+) \(damaged\)$")
+
+
+def _damaged_inside(text: str) -> list[str]:
+    """The files a zip's own text says are damaged, so weren't unpacked (``extract.zip_text``)."""
+    text = text or ""
+    return _DAMAGED_ENTRY.findall(text) if text.startswith("[Zip file with ") else []
 
 
 def _line(email: EmailRecord, said: str | None) -> str:
