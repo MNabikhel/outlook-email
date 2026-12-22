@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import ast
 import json
+import re
 from datetime import timedelta
 from pathlib import Path
 
@@ -37,6 +38,7 @@ SECRETS = ("QUOKKA", "27,615", "27615", "OF-7731", "Harborline", "0043")
 
 def _leaks(value) -> list[str]:
     said = value if isinstance(value, str) else json.dumps(value, default=str, ensure_ascii=False)
+    said = re.sub(r"\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b", "", said)  # a task's own id, made at random, can have "0043" in it
     return [secret for secret in SECRETS if secret.lower() in said.lower()]
 
 
