@@ -429,27 +429,27 @@ def _with_marks(store: Store, page: dict[str, Any]) -> None:
                                     amount=said.get("amount"), earlier=said.get("earlier", []), refs=said.get("refs", []), ticked=bool(mark["ticked_at"]), ticked_at=mark["ticked_at"][:10], note=mark["note"],
                                     item="|".join((mark["kind"], mark["email_id"], mark["bill"]))))
     if page["off"]:
-        _say_what_came(store, page)
+        _say_what_came(page, marks)
     every = [row for _section, row in rows_of(page)]
     page["count"], page["ticked"] = len(every), sum(1 for row in every if row["ticked"])
 
 
-def _say_what_came(store: Store, page: dict[str, Any]) -> None:
+def _say_what_came(page: dict[str, Any], marks: list[dict[str, Any]]) -> None:
     """A vendor's bill that came after you ticked it as missing: which one, when it is on the page."""
     late = page["late"]
     for row in page["off"]:
-        said = next((mark["said"].get("names", []) for mark in store.month_marks(page["month"]) if row["kind"] == mark["kind"] == "missing" and mark["email_id"] == row["email_id"]), [])
+        said = next((mark["said"].get("names", []) for mark in marks if row["kind"] == mark["kind"] == "missing" and mark["email_id"] == row["email_id"]), [])
         came = next((one for one in late if set(one["names"]) & set(said)), None)
         row["changed"] = f"Came {came['came']}: {came['amount_label'] or 'no amount read'}" if came else ""
 
 
-def mark(*args, **kwargs):
-    with _MARKING:
-        return _mark(*args, **kwargs)
-
-
-def _mark(store: Store, settings: Settings, today: date, month: str, which: str, *, ticked: bool | None = None, note: str | None = None) -> dict[str, Any]:
+def mark(store: Store, settings: Settings, today: date, month: str, which: str, *, ticked: bool | None = None, note: str | None = None) -> dict[str, Any]:
     """Tick or note a row of a month's page (None leaves that as it is). What the row has now, and how many are ticked."""
+    with _MARKING:  # a tick and a note sent at once: each reads what the other saved
+        return _mark(store, settings, today, month, which, ticked=ticked, note=note)
+
+
+def _mark(store: Store, settings: Settings, today: date, month: str, which: str, *, ticked: bool | None, note: str | None) -> dict[str, Any]:
     if _MONTH.fullmatch(month or "") is None:
         raise Invalid(notice="month-gone")
     page = board(store, settings, today, month_of(month, today))

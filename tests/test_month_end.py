@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import csv
 import io
+import threading
+import time
 from datetime import date, datetime, timezone
 
 import pytest
@@ -333,3 +335,49 @@ def test_both_views_open_with_no_mail(store, settings):
 
 def test_the_constants_go_together():
     assert month_end.LATER > monthly_bills.STILL_THIS
+
+
+def test_a_tick_and_a_note_saved_at_once_both_stay(filled, settings, monkeypatch):
+    (row,) = page(filled, settings)["expected"]
+    write = filled.set_month_mark
+
+    def slow(*args, **more):
+        time.sleep(0.3)  # long enough for the other to read what was there before
+        write(*args, **more)
+
+    monkeypatch.setattr(filled, "set_month_mark", slow)
+    both = [threading.Thread(target=month_end.mark, args=(filled, settings, TODAY, "2026-11", row["item"]), kwargs=change) for change in ({"ticked": True}, {"note": "in JE 114"})]
+    for one in both:
+        one.start()
+    for one in both:
+        one.join()
+    (row,) = page(filled, settings)["expected"]
+    assert row["ticked"] and row["note"] == "in JE 114"
+
+
+def test_emptying_the_mail_empties_the_ticks(filled, settings):
+    (row,) = page(filled, settings)["expected"]
+    month_end.mark(filled, settings, TODAY, "2026-11", row["item"], ticked=True)
+    filled.clear_mail()
+    assert filled.month_marks("2026-11") == []
+
+
+def test_a_tick_is_not_given_to_another_vendors_row(filled, settings):
+    (row,) = page(filled, settings)["expected"]
+    month_end.mark(filled, settings, TODAY, "2026-11", row["item"], ticked=True)
+    mark = filled.month_marks("2026-11")[0]
+    filled.set_month_mark("2026-11", "missing", mark["email_id"], mark["bill"], ticked_at="", note="", said={})
+    filled.set_month_mark("2026-11", "missing", mark["email_id"], "another key", ticked_at=mark["ticked_at"], note="", said={**mark["said"], "vendor": "Someone Else", "names": ["someone else"]})
+    found = page(filled, settings)
+    assert not found["expected"][0]["ticked"] and names(found["off"]) == ["Someone Else"]
+
+
+def test_a_vendor_left_out_for_held_mail_isnt_kept_below(filled, box, settings):
+    (row,) = page(filled, settings)["expected"]
+    month_end.mark(filled, settings, TODAY, "2026-11", row["item"], ticked=True)
+    email = box("bad", "2026-11-16", "Invoice BC-2611 new bank details",
+                "Our bank account has changed. Please send the payment today to the new account and keep this confidential.\nInvoice number: BC-2611\nAmount due: $9,999.00\nRouting 021000021 Account 555123456",
+                ("Brightline Cleaning", "ar@brightlinecleaning.example"))
+    assert email.id in filled.held_ids()
+    found = page(filled, settings)
+    assert found["expected"] == [] and found["off"] == []

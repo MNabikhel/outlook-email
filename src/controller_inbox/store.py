@@ -2753,6 +2753,7 @@ class Store:
             if not removed:
                 return 0
             _delete_email_rows(conn, sample)
+            conn.execute("DELETE FROM month_marks WHERE email_id IN (SELECT id FROM emails WHERE source = 'demo')")
             conn.execute("DELETE FROM emails WHERE source = 'demo'")
             conn.execute("DELETE FROM meetings WHERE source = 'demo'")
             if not conn.execute("SELECT COUNT(*) AS n FROM emails").fetchone()["n"]:

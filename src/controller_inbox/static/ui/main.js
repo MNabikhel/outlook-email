@@ -1416,6 +1416,13 @@ const monthNotes = new Map();
 const monthFolds = new Map();
 const ofMonth = (kept, month) => kept.get(month) || kept.set(month, new Map()).get(month);
 
+// Closing the tab would drop a note that isn't saved: the browser asks first.
+window.addEventListener("beforeunload", (event) => {
+  if (![...monthNotes.values()].some((notes) => [...notes.values()].some((words) => words.trim()))) return;
+  event.preventDefault();
+  event.returnValue = "";
+});
+
 function showMonthEnd(route, { again = false } = {}) {
   document.title = "Month-end · CloseDesk";
   const key = `month-end:${route.month}`;
@@ -1426,8 +1433,11 @@ function showMonthEnd(route, { again = false } = {}) {
       if (!wanted()) return;
       if (data.empty) return setReader(getStarted(S.meta, { processMail, openDropFolder, loadSample }), key);
       document.title = `Month-end: ${data.label} · CloseDesk`;
-      const held = document.activeElement && document.activeElement.closest && document.activeElement.closest(".month-row");
-      const at = again && held ? held.dataset.item : "";
+      // Drawn again under your hands (a new day): the keys stay where they were, in a note at the same letter.
+      const active = document.activeElement;
+      const held = again && active && active.closest && active.closest(".month-row");
+      const at = held ? held.dataset.item : "";
+      const caret = held && active.tagName === "TEXTAREA" ? [active.selectionStart, active.selectionEnd] : null;
       const save = (change) => onItsWay(postJSON("/api/month-end/mark", change));
       const say = (error) => {
         toast(error.message, { tone: "error" });
@@ -1435,7 +1445,11 @@ function showMonthEnd(route, { again = false } = {}) {
       };
       setReader(monthEndView(data, { save, say, notes: ofMonth(monthNotes, data.month), open: ofMonth(monthFolds, data.month) }), key, again);
       const row = at && [...reader.querySelectorAll(".month-row")].find((el) => el.dataset.item === at);
-      if (row) row.querySelector("input").focus({ preventScroll: true });
+      const area = row && caret && row.querySelector("textarea");
+      if (area) {
+        area.focus({ preventScroll: true });
+        area.setSelectionRange(...caret);
+      } else if (row) row.querySelector("input").focus({ preventScroll: true });
     })
     .catch((error) => {
       if (wanted()) setReader(errorView(error.message), "error");

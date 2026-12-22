@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from datetime import date
+
 import pytest
 
+from controller_inbox import services
 from controller_inbox.web import create_app
 from liveserver import chromium_path, serving
 from test_month_end import bill, box, every_day, filled  # noqa: F401  (fixtures)
@@ -109,3 +112,24 @@ def test_the_classic_page_goes_back_to_the_row(page, url):
     page.get_by_role("button", name="Save note").first.click()
     page.wait_for_selector(".month-note")
     assert page.locator(".month-note").inner_text() == "JE 114"
+
+
+LEAVING = "!window.dispatchEvent(new Event('beforeunload', { cancelable: true }))"  # whether closing the tab is asked about first
+
+
+def test_a_half_written_note_keeps_the_keys_over_midnight_and_is_asked_about_on_closing(page, url, monkeypatch):
+    monkeypatch.setattr(services, "local_today", lambda tz, now=None: date(2026, 12, 7))
+    _open(page, url)
+    assert not page.evaluate(LEAVING)
+    page.locator("#month-expected .month-row button").click()
+    page.keyboard.type("half a note")
+    page.keyboard.press("ArrowLeft")
+    assert page.evaluate(LEAVING)
+    page.evaluate("document.querySelector('.month-end').dataset.old = '1'")
+    monkeypatch.setattr(services, "local_today", lambda tz, now=None: date(2026, 12, 8))
+    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    page.wait_for_selector(".month-end:not([data-old])")
+    page.keyboard.type("!")
+    assert page.locator("#month-expected textarea").input_value() == "half a not!e"
+    page.locator("#month-expected .month-noting button", has_text="Cancel").click()
+    assert not page.evaluate(LEAVING)
