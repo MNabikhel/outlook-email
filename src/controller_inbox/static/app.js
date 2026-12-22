@@ -1348,7 +1348,8 @@
     } catch (error) {
       lost = error.name !== "AbortError" && !(error.status > 0);
       if (error.name === "AbortError") answer.stopped = true;
-      else if (error.status === 409) refused = error.message; // another answer is being written: nothing was asked
+      // Another answer is being written (409), or the database couldn't take the question (503): nothing was asked.
+      else if (error.status === 409 || error.status === 503) refused = error.message;
       // CloseDesk not answering says so, and what to do, in its own words: not in brackets, nor with "Try again".
       else answer.text = (answer.text ? answer.text + "\n\n" : "") + (error.status === 0 ? error.message : `Something went wrong (${error.message}). Try again.`);
     }
