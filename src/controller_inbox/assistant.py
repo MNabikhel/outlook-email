@@ -729,7 +729,7 @@ def pick_sources(
         # but here the rest of the question is about the open email.
         today = about_today and not _due_here(current, question) and not _points_here(current, question)
         here = not _ELSEWHERE.search(question) and (answered_here(current, question) or (about_today and not today))
-        if on_screen_question(question) or (here and not today):
+        if on_screen_question(question) or (here and not today) or (_HOW_MUCH_DUE.match(question) and _points_here(current, question)):
             if not _missing(named, [current]):
                 return [current], False, set()
             # "Did Purchasing issue a PO for this?": the email, then the mail that names what it doesn't.
@@ -1038,6 +1038,8 @@ def _points_here(email: EmailRecord, question: str) -> bool:
     """"What is the first item on the PBC list?", "when is the response due?": the question's words, past those that
     can ask about today ("first", "due", "tasks", "behind"), are in the open email. Not "what's due today?" or "what
     should I do first?", which ask about the whole inbox."""
+    if _HOW_MUCH_DUE.match(question) and (_due_on(email) is not None or email.extracted.primary_amount is not None or attachments_locked(email)):
+        return True
     if _MY_DAY.search(question) or _INBOX_WIDE.search(question):
         return False
     rest = _TODAY.sub(" ", asked.without_due(question))
@@ -1054,6 +1056,16 @@ def _points_here(email: EmailRecord, question: str) -> bool:
     return len(found) == len(terms) or answered_here(email, rest) or bool(named)
 
 
+# "How much is due?", "how much is due and when?", "what do we owe them?", and nothing more: with an invoice open, that
+# invoice's. "What's due?" and "how much is due this week?" ask about all of them.
+_HOW_MUCH_DUE = re.compile(
+    r"\W*(?:(?:so|and|ok|okay|then|but)\W+)*(?:when\s+and\s+)?"
+    r"(?:how\s+much(?:\s+money)?(?:\s+(?:is|are|was))?|(?:what|which)(?:['’]?s|\s+(?:is|was))?(?:\s+the)?\s+(?:(?:total|full|exact|open|remaining|outstanding)\s+)?(?:amount|total|balance|sum)(?:\s+is)?|what(?:\s+is|(?=\s+do\b)))"
+    r"\s+(?:(?:still\s+)?(?<!what\sis\s)(?:due|payable)|(?:still\s+)?(?:owed|owing|outstanding)|do\s+(?:we|i)\s+(?:still\s+)?(?:owe|have\s+to\s+pay|need\s+to\s+pay))"
+    r"(?:\s+(?:them|him|her|here|now|right\s+now|still|in\s+total|total|exactly))*"
+    r"(?:\W+(?:and\s+)?(?:by\s+)?(?:when|what\s+(?:day|date))(?:\s+is\s+it\s+due)?)?\W*$",
+    re.I,
+)
 _WHEN_DUE = re.compile(r"\bwhen(?:['’]s| is| are| was| were)?\b[^?.!]*\bdue\b", re.I)
 
 

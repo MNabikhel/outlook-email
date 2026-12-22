@@ -298,3 +298,22 @@ def test_a_vendors_overdue_bill_is_told_of_when_nothing_else_is_due(talk, questi
 def test_this_week_tells_of_what_is_overdue_already(talk):
     assert "3 more are already overdue" in talk("which bills are due this week?")
     assert "overdue" not in talk("which bills are due next week?")
+
+
+# One invoice open --------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("question", [
+    "how much is due?", "how much is due and when?", "What amount is due?", "how much do we owe?", "what do we owe them?", "so how much is due now?",
+])
+def test_how_much_is_due_with_an_invoice_open_is_about_that_invoice(talk, question):
+    said = talk(question, "HS")
+    assert talk.ids == ["HS"] and "$12,640.00" in said and "Dec 25" in said and "On hold" in said, said
+
+
+def test_what_is_due_is_still_about_all_mail_with_an_invoice_open(talk):
+    assert "Your focus list" in talk("what's due?", "HS")
+    assert "Nothing is due today" in talk("what's due today?", "HS")
+    assert "GR" in [talk("how much is due this week?", "HS"), *talk.ids]
+    assert "Your focus list" in talk("how much is due?", "NEWS"), "a newsletter has no amount and no day"
+    assert "held as possible payment fraud" in talk("how much is due?", "HELD") and talk.ids == ["HELD"]
