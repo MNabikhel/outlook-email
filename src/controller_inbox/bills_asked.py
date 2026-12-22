@@ -87,12 +87,14 @@ class Stands:
     said: str = ""  # "due this week", when it asks only for those
     but: str = ""  # "not from Summit"
     checks: dict[str, list[str]] = field(default_factory=dict)  # by email, what comparing its pay app says
+    written: list[dict[str, Any]] = field(default_factory=list)  # for "ok" with none: bills a colleague wrote about
 
     @property
     def ids(self) -> list[str]:
         """The emails the answer draws on: the bills', then those that say to hold or pay them."""
         shown = self.rows[:MOST]
         words = [one["email_id"] for row in shown for one in (row.get("hold"), row.get("ok")) if one and one["email_id"]]
+        words += [row["wrote"]["email_id"] for row in self.written[:MOST] if row["wrote"]["email_id"]]
         return list(dict.fromkeys([*(row["id"] for row in shown), *words]))[: MOST + 1]
 
     @property
@@ -249,11 +251,13 @@ def look(store: Store, settings: Settings, question: str, today: date, *, about:
         "but": lambda row: bills.is_owed(row) or bool(row["hold"]),
     }[kind]
     wanted = [row for row in rows if fits(row) and not (kind == "ok" and row["hold"] and _NOT_HOLD.search(question))]
+    written = [row for row in rows if row.get("wrote")] if kind == "ok" and not wanted else []
     if (asks_which or kind == "copy") and (wanted or not named or kind == "copy"):
         rows, named = wanted, False
     out = Stands(kind, sorted(rows, key=lambda row: row["due"] or "9999"), named, board)
     out.said = " and ".join(part.said for part in (limit, window) if part is not None)
     out.but = but
+    out.written = written
     if kind == "check" and named:
         for email in store.get_emails(out.ids).values():
             cards = payapp.view(store, settings, email)
@@ -307,6 +311,9 @@ def answer(note: str, stands: Stands, numbers: dict[str, int], *, for_model: boo
             "check": (f"{'This pay app has' if one else f'These {len(rows)} pay apps have'} figures that don't match{also_is}:", f"No pay app has figures known not to match{fell}."),
         }[stands.kind]
         lines.append(f"{note} {some if rows else none}")
+        if stands.kind == "ok" and not rows:
+            # "Checked out, OK to pay it" isn't counted as an OK with more said beside it, but it was written.
+            lines += [f"- **{row['vendor']}** · {' '.join(part for part in (row['invoice'], row['amount_label']) if part)}: {row['wrote']['line']}" for row in stands.written[:MOST]]
         lines += [_bill_line(row, numbers) for row in rows[:MOST]]
         if len(rows) > MOST:
             lines.append(f"The first {MOST} are listed: Bills to pay, in the left menu, has them all.")
@@ -355,7 +362,8 @@ _OWED_SAYS = set("""owe owed owing pay paid payable payment money cash dollar am
     each every per least still currently open unpaid outstanding due breakdown break list show rank have
     first most anyone anybody anything everything else together altogether overall figure number sum add added everyone all current currently account subs""".split())
 # "Did we pay Lakeside?", "is TC-20418 paid?", not "what is there to be paid?" nor "what do we have to pay?".
-_PAID = re.compile(r"\bdid\b[^?.!\n]{0,60}\bpay\b|\b(?:ha(?:ve|s|d)|is|was|were|are|got|get|when)\b(?![^?.!\n]{0,60}\b(?:to\s+)?be\s+paid\b)[^?.!\n]{0,60}\bpaid\b", _I)
+_PAID = re.compile(r"\bdid\b[^?.!\n]{0,60}\bpay\b|\b(?:ha(?:ve|s|d)|is|was|were|are|got|get|when)\b(?![^?.!\n]{0,60}\b(?:to\s+)?be\s+paid\b)[^?.!\n]{0,60}\bpaid\b"
+                   r"|\b(?:did|has|have)\b[^?.!\n]{0,60}\b(?:payment|check|cheque|wire)\b[^?.!\n]{0,40}\b(?:go(?:ne)?\s+(?:out|through)|clear(?:ed)?)\b", _I)
 
 
 # What goes out: "pay run for Friday", "cash needed next 2 weeks".
@@ -384,12 +392,21 @@ _SHORT_SAYS = _OWED_SAYS | set("amt amount left goes going out run check cheque 
 _SAYS_MORE = re.compile(r"\b(?:(?:to|amounts?)\s+(?:finish|date|paid)|completed|not|no|except|excluding|besides|but|without|other|another|new|if|average|last|latest|recent|them|they|their|those|these|him|her|first\s+(?:bill|invoice)|was|were|did|had|when\s+(?:did|will|can|do))\b|n['’]t\b", _I)
 
 
+_AND_IS_IT_LATE = re.compile(
+    r"(?P<owe>[^?.!]*\b(?:owe|owed|outstanding)\b[^?.!]*?)\s*[,?]?\s+(?:and|also)\s+(?:is|are)\s+(?:any(?:thing|\s+of\s+(?:it|them|that))?|it|some\s+of\s+(?:it|them))\s+(?:over\s?due|late|past[- ]due)\W*",
+    re.IGNORECASE,
+)
+
+
 def in_full(store: Store, settings: Settings, question: str, today: date) -> str:
     """A question typed short, put as the whole one that Bills to pay answers: "summit balance" as "how much do we owe
     summit?", "pay run for Friday" as "how much are the bills due by Friday?". Only when every word of it is a vendor
     there, a day, an amount or about owing; one that says anything more is given back as it is."""
     from controller_inbox.assistant import _as_typed, asks_about_meetings, keywords
 
+    if two := _AND_IS_IT_LATE.fullmatch(question):
+        # "What do we owe them, and is any of it overdue?": the first half lists each bill and marks the late ones.
+        return in_full(store, settings, f"{two['owe']}?", today)
     a_bill = bool(re.search(rf"\b{_BILLS}\b|\bbill\b", question, _I))
     if len(question) > 120 or (a_bill and asked.names_due(question) == "due") or asks_who_is_owed(question) or kind_of(question) or _NOT_THEIRS.search(question) or _PAID.search(question) or asked.on_a_document(question) or asks_about_meetings(question) or asked.names_came(question):
         return question

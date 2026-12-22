@@ -335,6 +335,16 @@ def test_a_bill_to_pay_that_the_statement_leaves_out(store: Store, settings):
     assert [bill["number"] for bill in _check(store, settings)["not_on_it"]] == ["RC-2188"], "one on hold is owed all the same"
 
 
+def test_a_bill_dated_after_the_statement_is_not_said_to_be_left_off(store: Store, settings):
+    """A statement sent days after its own date can't list an invoice raised in between: it isn't to be marked done."""
+    _mail(store, settings, "left", _invoice("RC-2188", "1,960.00", day="12/01/2026"), days=6)
+    _mail(store, settings, "later", _invoice("RC-2231", "888.00", day="12/15/2026"), days=2)
+    dated = _pdf("Statement.pdf", ["Ridge Concrete LLC", "STATEMENT OF ACCOUNT", "Statement Date: December 10, 2026", ["Invoice", "Date", "Balance"],
+                                   *[list(line) for line in LINES[2:]], ["Total Due", "", f"${sum(float(line[2].replace(',', '')) for line in LINES[2:]):,.2f}"]])
+    _sent(store, settings, dated)
+    assert [bill["number"] for bill in _check(store, settings)["not_on_it"]] == ["RC-2188"]
+
+
 def test_a_bill_the_statement_shows_as_paid_is_on_it(store: Store, settings):
     _mail(store, settings, "one", _invoice("RC-2188", "1,960.00", day="12/01/2026"), days=6)
     _sent(store, settings, _statement((("RC-2188", "12/01/2026", "1,960.00"), LINES[3]), total="6,120.00", extra=[("RC-2188 Payment", "12/11/2026", "-1,960.00")]))
@@ -533,3 +543,23 @@ def test_a_statement_is_compared_with_the_revised_pay_app(store: Store, settings
     assert _task(store, settings).title.endswith("1 invoice for a different amount")
     _sent(store, settings, _statement((("SE-1104", "11/30/2026", "36,900.00"),), name="Later.pdf"), name="later")
     assert _states(_check(store, settings, "later")) == {"SE-1104": "same"}
+
+
+@pytest.mark.parametrize("on_statement", ["18,400.00", "18,900.00"])
+def test_an_invoice_is_compared_with_its_corrected_one(store: Store, settings, on_statement):
+    _mail(store, settings, "first", _invoice("RC-2201", "18,400.00"), days=20)
+    corrected = _pdf("Invoice RC-2201 corrected.pdf", ["Ridge Concrete LLC", "CORRECTED INVOICE", "Invoice Number: RC-2201", "Invoice Date: 11/05/2026", "Total Due: $17,000.00"])
+    _mail(store, settings, "second", corrected, subject="Corrected invoice RC-2201", days=10)
+    _sent(store, settings, _statement((("RC-2201", "11/05/2026", on_statement),)))
+    (row,) = _check(store, settings)["rows"]
+    assert row["state"] == "other" and row["email_id"] == "second" and row["theirs"] == "$17,000.00", row
+
+
+@pytest.mark.parametrize("footer", ["Please remit to our new address as of January 1, 2026.", "Late fees apply to balances as of 06/30/2026."])
+def test_another_day_the_statement_prints_hides_no_bill_left_off_it(store: Store, settings, footer):
+    _earlier(store, settings)
+    _mail(store, settings, "left", _invoice("RC-2188", "1,960.00", day="12/01/2026"), days=6)
+    pdf = _pdf("Statement.pdf", ["Ridge Concrete LLC", "STATEMENT OF ACCOUNT", footer, ["Invoice", "Date", "Balance"],
+                                 *[list(line) for line in LINES[2:]], ["Total Due", "", f"${sum(float(line[2].replace(',', '')) for line in LINES[2:]):,.2f}"]])
+    _sent(store, settings, pdf)
+    assert [bill["number"] for bill in _check(store, settings)["not_on_it"]] == ["RC-2188"]

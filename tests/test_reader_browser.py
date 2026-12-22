@@ -382,3 +382,25 @@ def test_a_zipped_file_opens_and_an_empty_one_says_so(files, page):
     zipped.locator("a:has-text('Page')").click()
     page.locator(".pv-where", has_text="Page 1 of 1").wait_for()
     page.locator(".pv-box[aria-label='Came in a zip']").wait_for()
+
+
+def test_what_the_keyboard_reaches_going_back_up_is_not_under_the_bar(site, page):
+    """A small laptop at 200%: the bar stays at the top of the pane, and Shift+Tab went to controls hidden under it."""
+    page.set_viewport_size({"width": 683, "height": 384})
+    _drafted(page, site)
+    page.focus("#reader .rd-tasks button, #reader .rd-tasks a, #reader summary >> nth=0")
+    page.locator(".reader-pane").evaluate("pane => pane.scrollTop = 420")
+    hidden = []
+    for _ in range(14):
+        page.keyboard.press("Shift+Tab")
+        covered = page.evaluate(
+            """() => {
+              const at = document.activeElement, bar = document.querySelector('.reader-pane .rd-bar');
+              if (!at.closest('.reader-pane') || bar.contains(at)) return null;
+              const top = at.getBoundingClientRect().top;
+              return top < bar.getBoundingClientRect().bottom ? (at.getAttribute('aria-label') || at.textContent || at.tagName) : null;
+            }"""
+        )
+        if covered:
+            hidden.append(covered)
+    assert hidden == []

@@ -1,7 +1,8 @@
 """That a bill is on hold, said where its task and its line are: Today, Tasks, the digest and the statement check.
 
 What stands is Bills to pay's to say (pay_word.py). Here it is worked out once and kept until something it depends on
-changes. The task to enter a bill on hold stays, and says On hold. The task a colleague's "please hold" got is closed
+changes. The task to enter a bill on hold stays, and says On hold; one to enter what Bills to pay counts as another
+copy of a bill says that, so it isn't entered twice. The task a colleague's "please hold" got is closed
 once that hold is over, or its bill is done, and is open again when the hold is back (Undo)."""
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ from controller_inbox.store import Store
 
 STATE_KEY = "bills_on_hold"
 SOURCE = "pay_hold"
-VERSION = 2  # what is kept is worked out again after an update that changes what it holds
+VERSION = 3  # what is kept is worked out again after an update that changes what it holds
 log = logging.getLogger(__name__)
 
 
@@ -39,8 +40,9 @@ def refresh(store: Store, settings: Settings, today: date | None = None) -> None
         listed = [bill for group in found["groups"] for bill in group["bills"]]
         held = [bill for bill in listed if bill["hold"]]
         replaced = _entering(store, settings, [bill for bill in listed if bill["replaced"]], today, lambda bill: bill["replaced"])
+        copies = _entering(store, settings, [bill for bill in listed if bill["note"].startswith("Another copy")], today, lambda bill: bill["note"])
         closed = _settle(store, settings, found, set(was.get("closed", [])), today)
-        now = {"marker": marker, "tasks": _entering(store, settings, held, today, lambda bill: bill["hold"]["line"]), "replaced": replaced, "bills": {_name(bill["id"], bill["invoice"]): bill["hold"]["line"] for bill in held if bill["invoice"]}, "closed": sorted(closed)}
+        now = {"marker": marker, "tasks": _entering(store, settings, held, today, lambda bill: bill["hold"]["line"]), "replaced": replaced, "copies": copies, "bills": {_name(bill["id"], bill["invoice"]): bill["hold"]["line"] for bill in held if bill["invoice"]}, "closed": sorted(closed)}
         store.set_state(STATE_KEY, json.dumps(now))
     except Exception:  # the page or digest is shown either way, and Bills to pay says what is on hold
         log.warning("Couldn't work out which bills are on hold", exc_info=True)
@@ -50,7 +52,11 @@ def titled(store: Store, tasks: list[ActionItem]) -> list[ActionItem]:
     """The tasks as they are shown: one to enter a bill on hold says so, and who stopped it; one to enter an invoice that
     a corrected one replaced says not to."""
     kept = _kept(store) if tasks else {}
-    held, replaced = kept.get("tasks", {}), kept.get("replaced", {})
+    held, replaced, copies = kept.get("tasks", {}), kept.get("replaced", {}), kept.get("copies", {})
+    tasks = [
+        replace(task, title=f"Another copy: {task.title}")  # which one it copies stands under it, with a link (bills.copies)
+        if task.id in copies and task.status != ActionStatus.DONE else task for task in tasks
+    ]
     tasks = [
         replace(task, title=f"Don't enter {task.title.removeprefix('Code and enter ')}: {replaced[task.id]}")
         if task.id in replaced and task.status != ActionStatus.DONE else task for task in tasks

@@ -123,7 +123,8 @@ def settled(subject: str, own: str) -> bool:
 _BILLED_BY_US = re.compile(
     r"\byour\s+(?:pay(?:ment)?\s+app\w*|application\s+for\s+payment|draw(?:\s+request)?|requisition)\b|"
     r"\b(?:we|i|my\s+(?:wife|husband|office|boss))(?:'ve|\s+have)?\s+(?:just\s+|only\s+)?(?:got|received|have|opened)\s+(?:(?:the|your|a|this|an?)\s+)(?:[\w#.-]+\s+){0,2}?(?:bill|invoice)\b" + _REST + r"{0,80}|"
-    r"\byou\s+(?:have\s+|had\s+|'ve\s+)?(?:billed|charged|invoiced)\s+(?:us|me|for)\b|\b(?:revised|corrected|amended|updated|new)\s+(?:invoice|bill|one)\b|"
+    r"\byou\s+(?:have\s+|had\s+|'ve\s+)?(?:billed|charged|invoiced)\s+(?:us|me|for)\b|"
+    r"\b(?:we|i)(?:'ve|\s+have)?\s+(?:were|was|been|got)\s+(?:\w+\s+)?(?:billed|charged|invoiced)\b|\b(?:revised|corrected|amended|updated|new)\s+(?:invoice|bill|one)\b|"
     r"\b(?:on|from|with|against)\s+your\s+(?:[\w#.-]+\s+){0,2}?invoices?\b|\byour\s+(?:[\w#.-]+\s+){0,2}?invoices?\b",
     re.IGNORECASE,
 )

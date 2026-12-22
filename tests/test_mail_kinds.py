@@ -1172,3 +1172,39 @@ def test_a_banks_ready_notice_is_not_a_person_asking(loaded):
 def test_being_asked_something_is_not_critical_by_itself(loaded):
     invoice = loaded.get_email("demo-inv-10482")
     assert "asks_you" in invoice.flags and invoice.importance == Importance.HIGH, "an ordinary bill, due in two weeks"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "Amount due: $642.18. Due date: January 5, 2027. This account is on autopay; no action is needed.",
+        "Your amount due of $642.18 will be taken January 5, 2027. You're on AutoPay.",
+    ],
+)
+def test_a_statement_for_an_account_on_autopay_asks_for_nothing(drop, bills, body):
+    email = drop("Your December statement is ready", body, sender="Cedar Water <ebill@cedarwater.example>")
+    assert email.category == DocumentType.NOTIFICATION and tasks(email) == [] and email.id not in bills()
+
+
+def test_an_email_of_yours_that_bounced_is_to_send_again_not_to_answer(drop):
+    email = drop("Undeliverable: Re: statement", "Your message to ap@oldvendor.example couldn't be delivered.", sender="Microsoft Outlook <postmaster@taz.com>")
+    assert [title for title in tasks(email)] == ["Send it again: Re: statement didn't get through"]
+
+
+def test_a_mileage_form_to_approve_is_one_task(drop):
+    email = drop("Mileage for December", "Dana, my December mileage form is attached, $94.30 total. Could you approve it when you get a minute?",
+                 sender="Mara Jensen <mara@harborpointgroup.com>", files=[("Mileage.txt", b"Mileage Reimbursement\nEmployee: Mara Jensen\nTotal: $94.30\n")])
+    assert len(tasks(email)) == 1, (email.category, tasks(email))
+
+
+@pytest.mark.parametrize(
+    "footer",
+    [
+        "Once you are on autopay you will never miss a due date.",
+        "When your account is on autopay, payments post on the 1st.",
+        "Please confirm whether your account is on autopay.",
+    ],
+)
+def test_talk_of_autopay_does_not_hide_a_bill(drop, bills, footer):
+    email = drop("Your December statement is ready", f"Amount due: $642.18. Due date: January 5, 2027. {footer}", sender="Cedar Water <ebill@cedarwater.example>")
+    assert email.id in bills()

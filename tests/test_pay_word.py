@@ -1083,3 +1083,37 @@ def test_both_of_these_puts_both_on_hold_in_the_browser(store, settings, page, p
         page.get_by_role("button", name="Both of these").click()
         page.get_by_text("On hold, each of them").first.wait_for()
     assert bills.board(store, settings, now.date())["on_hold"]["count"] == 2
+
+
+def test_a_vendor_asking_whether_the_invoice_came_is_no_second_bill_to_ok(store, settings):
+    """The chaser names the number and gives no amount: listed as a second bill, it left the OK with two to choose from."""
+    printed = RawAttachment(id="f1", size_bytes=80, filename="TCC-20418.txt", content_type="text/plain", content=b"Invoice number: TCC-20418\nAmount due: $6,315.00\nDue date: December 23, 2026")
+    _bill(store, settings, files=[printed])
+    _mail(store, settings, "chase", "Invoice TCC-20418", "Hi, just checking you received TCC-20418.", sender=CONCRETE, days=4)
+    _mail(store, settings, "stop", "Payment", "Please hold payment on TCC-20418 until the delivery is in.", days=3)
+    _mail(store, settings, "over", "Payment", "OK to pay TCC-20418 now.", days=1)
+    found = bills.board(store, settings, TODAY)
+    rows = [bill for group in found["groups"] for bill in group["bills"]]
+    assert [(bill["amount"], bool(bill["hold"]), bool(bill["ok"])) for bill in rows if bill["counted"]] == [(6315.0, False, True)]
+    assert found["count"] - found["uncounted"] == 1 and found["no_amount"] == 0
+    # Paid and marked done, the chaser doesn't come back as a bill of its own, on hold.
+    services.mark_done(store, "bill-TCC-20418", True)
+    found = bills.board(store, settings, TODAY)
+    assert found["totals"] == [] and found["on_hold"]["count"] == 0 and found["no_amount"] == 0
+    assert [bill["counted"] for group in found["groups"] for bill in group["bills"] if bill["hold"]] == []
+
+
+def test_what_a_colleague_wrote_about_a_bill_quotes_the_sentence_that_names_it(store, settings):
+    _bill(store, settings)
+    _mail(store, settings, "list", "Run list", "Don't forget, the list is wanted by noon today. And leave TCC-20418 off until Marcus releases it.")
+    _found, listed = _page(store, settings)
+    said, = listed["TCC-20418"]["said"]
+    assert said["kind"] == "wrote" and "TCC-20418" in said["line"] and "noon today" not in said["line"], said["line"]
+
+
+def test_a_corrected_invoice_with_no_amount_is_not_just_a_mention_of_the_old_one(store, settings):
+    _bill(store, settings)
+    _mail(store, settings, "fix", "Corrected invoice TCC-20418", "Our earlier TCC-20418 was wrong. The corrected invoice TCC-20418 is in the portal.", sender=CONCRETE, days=3)
+    rows = [bill for group in bills.board(store, settings, TODAY)["groups"] for bill in group["bills"]]
+    again, = [bill for bill in rows if bill["id"] == "fix"]
+    assert again["counted"] and "check" in again["note"], again

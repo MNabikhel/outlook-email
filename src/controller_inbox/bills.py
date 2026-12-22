@@ -411,6 +411,7 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
         # For a bill with no number: the same words again, and whether it only asks again for an earlier one.
         "_said": hashlib.sha1(" ".join(invoice.text.split()).encode("utf-8", "replace")).hexdigest(),
         "_reminds": not locked and plain_bills.reminds(email.subject or "", own_words(email.body_text or "")),
+        "_words": "" if locked else f"{email.subject or ''}\n{own_words(email.body_text or '')}",
         "_copy_of": None,
         "_done_copy": None,  # the one marked done that this is another copy of, and the words for it
         # Said on its task: {"words", "id" of the other email}, or None (``copies``).
@@ -604,6 +605,11 @@ def _mark_copies(store: Store, bills: list[dict[str, Any]], dealt: list[dict[str
             if first := next((other for other in theirs if (other["amount"], other["currency"]) == what), None):
                 bill["counted"], bill["note"], bill["_copy_of"] = False, ONE_COUNTED, (first["id"], first["key"])
                 continue
+            # Their own mail that names the number again, with no file and no amount ("did you get it?"), is that bill:
+            # as a second one, an OK or the end of a hold had two to choose from, and was for neither.
+            if bill["amount"] is None and not bill["_sha256"] and not bill["_corrects"] and (first := next((other for other in others if other["amount"] is not None and _same_source(bill, other)), None)):
+                bill["counted"], bill["note"], bill["_copy_of"] = False, "Only names this invoice again, counted once", (first["id"], first["key"])
+                continue
             if theirs and None in (bill["amount"], *(other["amount"] for other in theirs)):
                 bill["note"] = "Same invoice number as another bill: check it isn't the same one"
             elif theirs:
@@ -754,7 +760,12 @@ ALIKE = "Same sender and amount as another bill: check it isn't the same one"
 
 def _asks_again(bill: dict[str, Any], first: dict[str, Any]) -> bool:
     """Whether a later bill, one of the two without a number, is the earlier one again: the same email or file, or a reminder.
-    Never with another day due: next month's rent is a bill of its own."""
+    Never with another day due (next month's rent is a bill of its own), but for a reminder that names the earlier one's
+    number: "we have not received rent KP-4471" asks for that one, by a day near its own. A month on, it is next month's bill."""
+    number = first["invoice"]
+    soon = not (bill["due"] and first["due"]) or abs((date.fromisoformat(bill["due"]) - date.fromisoformat(first["due"])).days) <= 20
+    if soon and bill["_reminds"] and len(number) > 3 and re.search(r"\d", number) and re.search(rf"(?<![\w-]){re.escape(number)}(?![\w-])", bill["_words"], re.IGNORECASE):
+        return True
     if bill["due"] and first["due"] and bill["due"] != first["due"]:
         return False
     near = (date.fromisoformat(bill["received_on"]) - date.fromisoformat(first["received_on"])).days <= _SAME_MONTH
@@ -808,7 +819,7 @@ def _mark_done_copies(store: Store, bills: list[dict[str, Any]], done: list[dict
     """A copy of a bill marked done, the same amount from the same sender, isn't to pay when it was here already then,
     and neither is the one that a corrected invoice you marked done replaced.
     One that came later is counted, and says that you marked one done: it may ask for the money again."""
-    counted = {invoice_key(bill["invoice"]) for bill in bills if bill["counted"] and bill["invoice"] and bill["amount"] is not None}
+    counted = {invoice_key(bill["invoice"]) for bill in bills if bill["counted"] and bill["invoice"]}
     done = [bill for bill in done if bill["mark"] == "done" and invoice_key(bill["invoice"]) in counted]
     if not done:
         return
@@ -823,8 +834,12 @@ def _mark_done_copies(store: Store, bills: list[dict[str, Any]], done: list[dict
         apart = store.different_bills(bill["id"])
         for other, at in others:
             same = _same_source(bill, other) and (bill["amount"], bill["currency"]) == (other["amount"], other["currency"]) and other["id"] not in apart
-            if same and pay_word._stamp(bill["received_at"]) <= pay_word._stamp(at):
+            # The same amount again, or their mail that only names it (no file, no amount).
+            names = _same_source(bill, other) and other["id"] not in apart and bill["amount"] is None and not bill["_sha256"] and not bill["_corrects"]
+            if (same or names) and pay_word._stamp(bill["received_at"]) <= pay_word._stamp(at):
                 bill["counted"], bill["note"], bill["_done_copy"] = False, COPY_OF_DONE, (other["id"], COPY_OF_DONE)
+                if bill["amount"] is None:
+                    bill["_copy_of"] = (other["id"], other["key"])  # what was written about paying it is about this
                 break
             if same and bill["amount"] is not None:
                 bill["_done_copy"] = other["id"], CAME_AFTER_DONE

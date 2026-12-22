@@ -348,6 +348,10 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "export":
+        from controller_inbox import on_hold, statements
+
+        statements.refresh(store, settings)  # as the page's download does, so both say the same of a bill
+        on_hold.refresh(store, settings)
         text = export_actions_csv(store, board_day(store, settings).isoformat())
         if args.output:
             try:

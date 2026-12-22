@@ -395,3 +395,24 @@ def test_a_due_date_is_written_as_a_day_in_the_list_and_the_email(site, page):
     page.wait_for_selector(".rd-subject")
     facts = page.locator("#reader").inner_text()
     assert "Thu Oct 1" in facts and "2026-10-01" not in facts
+
+
+def test_enter_that_searches_all_mail_leaves_the_keyboard_on_the_results(site, page):
+    """The results have their own filter box: focus was lost with the one Enter was pressed in."""
+    _ready(page, f"{site}/app/all")
+    page.fill(".list-search", "invoice")
+    page.keyboard.press("Enter")
+    page.wait_for_url("**/app/all?q=invoice")
+    page.wait_for_function("() => document.activeElement?.matches('.list-pane .items')")
+    page.keyboard.press("Enter")
+    page.wait_for_url("**/app/mail/**")
+
+
+def test_processing_new_mail_from_the_keys_gives_them_back_to_the_button(site, page):
+    """The button is off while it runs, which dropped the focus, and it never came back."""
+    _ready(page, f"{site}/app/all")
+    button = page.locator("#process-btn")
+    button.focus()
+    page.keyboard.press("Enter")
+    page.locator(".toast", has_text="Processing new mail").wait_for()
+    page.wait_for_function("() => !document.querySelector('#process-btn').disabled && document.activeElement?.id === 'process-btn'")

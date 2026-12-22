@@ -30,7 +30,7 @@ from urllib.parse import quote
 
 import httpx
 
-from controller_inbox import agent, answer_check, asked, bills_asked, chats, documents, memo, model_fit, pay_accounts, payment_questions, semantic, table_lookup, vision
+from controller_inbox import agent, answer_check, asked, bills_asked, chats, documents, memo, model_fit, on_hold, pay_accounts, payment_questions, semantic, table_lookup, vision
 from controller_inbox.asked import MONTH as _MONTH
 from controller_inbox.asked import WEEKDAY as _WEEKDAY
 from controller_inbox.asked import named_day as _named_day
@@ -1218,7 +1218,13 @@ def follows_up(question: str, before: list[EmailRecord]) -> list[EmailRecord]:
     rest = asked.without_amount(asked.without_due(question))
     if of_those and _BUT_NOT.search(rest) and (_BUT_NOT.search(past := _past_the_day(question)) or not _named_terms(past)):
         return before  # "which of those are not from Harbor?", when none is
-    if _missing(_named_terms(rest), before) and not all(attachments_locked(email) for email in before):
+    named = _named_terms(rest)
+    if all(attachments_locked(email) for email in before):
+        # Held mail's text isn't read, so only a name ("Fernway") that isn't its sender's or in its subject says the
+        # question is about someone else.
+        if any(re.search(rf"\b{re.escape(term.capitalize())}", rest) and not any(_is_about(email, [term]) for email in before) for term in named):
+            return []
+    elif _missing(named, before):
         return []
     if (nth := _NTH.search(question)) and len(before) > 1:
         place = _PLACE[nth[1].lower()]
@@ -1621,6 +1627,8 @@ def _with_due(question: str) -> str:
     miss?" with its day (``asked.missed``), shorthand written out (``asked.spelled_out``), and "how much cash do I need by
     Friday?" as what is to be paid by then."""
     question = asked.missed(asked.spelled_out(question))
+    if re.search(r"\b(?:owe[ds]?|outstanding)\b", question, re.I):  # "what do we owe them as of today?": now, not what falls due today
+        question = re.sub(r"\s*\bas\s+(?:of|at)\s+(?:today|now|this\s+(?:morning|afternoon|evening))\b", "", question, flags=re.I)
     question = re.sub(r"\bcan\s+wait\s+(?=(?:until|till?|before)\b)", "is not due ", question, flags=re.I)
     question = re.sub(r"\bcan(?:['’]?t|\s*not)\s+wait\s+(?:until|till?|before)\b", "is due before", question, flags=re.I)
     question = _PAYING_OUT.sub("how much do we have to pay", question)
@@ -1702,6 +1710,8 @@ class Listed:
     among: int = 0  # asked of the last answer's bills ("which of those are overdue?"): how many it had
     fits: bool = False  # with ``among``: it also asks from whom or of what kind, and only those are here
     overdue_sums: str = ""  # what those add up to
+    undated: int = 0  # asked "by" a day: how many bills print no due date, so they aren't among these
+    undated_sums: str = ""
     together: bool = False  # with ``owes``: it names several, so their sum is asked for too
     none_from: list[str] = field(default_factory=list)  # of those, the ones with no bill
     owes: bool = False  # it asks what one vendor is owed: ``bills_asked.owes_answer`` says it
@@ -1980,6 +1990,9 @@ def _bills_listed(store: Store, settings: Settings, window: asked.Due | None, li
     if not order[0] and among is None:
         found.overdue = len(overdue)
         found.overdue_sums = " and ".join(bills.totals(overdue))
+        if window is not None and window.up_to and limit is None and not (window.other or window.undated):
+            undated = [bill for bill in rows if not bill["due"] and bills.is_owed(bill)]
+            found.undated, found.undated_sums = len(undated), " and ".join(bills.totals(undated))
     elif overdue:
         found.late = f"{found.said} or already overdue"
     wanted = list(dict.fromkeys([bill["id"] for bill in (*found.bills[:MAX_DUE], *not_compared[:MAX_UNCOMPARED])] + found.others[:MAX_UNCOMPARED]))
@@ -2089,6 +2102,11 @@ def _also(listed: Listed) -> list[str]:
         which = "what is overdue?" if listed.bills is None else f"which {listed.who + ' ' if listed.who else ''}bills are overdue?"
         sums = f" {'It comes' if n == 1 else 'They come'} to {listed.overdue_sums}." if listed.overdue_sums else ""
         lines.append(f"{n}{' more' if listed.emails else ''} {'is' if n == 1 else 'are'} already overdue: ask *{which}* to see {'it' if n == 1 else 'them'}.{sums}")
+    if n := listed.undated:
+        sums = f" {'It comes' if n == 1 else 'They come'} to {listed.undated_sums}." if listed.undated_sums else ""
+        which = f"which {listed.who + ' ' if listed.who else ''}bills have no due date?"
+        counted = "has no due date and isn't" if n == 1 else "have no due date and aren't"
+        lines.append(f"{n} bill{'' if n == 1 else 's'} {counted} counted: ask *{which}* to see {'it' if n == 1 else 'them'}.{sums}")
     if n := listed.held:
         lines.append(f"{n} email{' held as possible payment fraud is' if n == 1 else 's held as possible payment fraud are'} left out: verify by phone before paying anything.")
     return lines
@@ -2942,6 +2960,9 @@ def answer_stream(
             sources = sources[:1] + [uploads] + sources[1:]
         if _in_added(uploads, question):
             found = found | {uploads.id}
+    # A task to enter a bill says it is on hold, or replaced by a corrected one, here as on Today and in Tasks.
+    on_hold.refresh(store, settings, day)
+    sources = [replace(email, actions=on_hold.titled(store, email.actions)) if email.actions else email for email in sources]
     # Mail held as possible payment fraud: its text and files never reach the model. Asked about while it is open,
     # the answer is a fixed one (why it is held, and what to do); among other mail, the model is told only that it
     # is there (who sent it, when, its subject) and that it is held (``_source_block``).

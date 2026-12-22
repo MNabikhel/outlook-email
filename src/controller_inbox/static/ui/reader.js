@@ -22,6 +22,17 @@ function btn(label, attrs = {}, iconName = "") {
     mouse by then is another email's button, or the one that undoes it. */
 const once = (act) => (event) => (event.detail > 1 ? undefined : act(event));
 
+/* The bar stays at the top of the reading pane, over what scrolls under it: the keyboard reaching something there
+   (Shift+Tab, going back up) scrolls it out from under. Not while the mouse is pressing it. */
+document.addEventListener("focusin", (event) => {
+  const at = event.target;
+  const pane = at.closest?.(".reader-pane");
+  const bar = pane?.querySelector(".rd-bar");
+  if (!bar || bar.contains(at) || !at.matches(":focus-visible") || at.matches(":active")) return;
+  const under = bar.getBoundingClientRect().bottom + 6 - at.getBoundingClientRect().top;
+  if (under > 6) pane.scrollTop -= under;
+});
+
 /* ---------- Header and toolbar ---------- */
 
 /** "4 of 12" and its arrows: where the open email stands in the list beside it. Drawn again as the list loads or
@@ -1131,6 +1142,8 @@ function askVendor(d, root) {
   if (!box.isConnected) $(".rd-head", root).after(box);
   $(".draft-text", box).focus({ preventScroll: true });
   box.write({ about: "statement" });
+  // The button is left far below the draft: the keyboard goes with what it asked for.
+  $(".draft-text", box).focus({ preventScroll: true });
   box.scrollIntoView({ block: "center" });
 }
 

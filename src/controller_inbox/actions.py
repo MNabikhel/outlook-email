@@ -157,6 +157,10 @@ _SAID_BETTER = frozenset({"audit", "tax", "payroll", "bank_rec", "close", "bank_
 _SET_UP_RE = re.compile(r"\bset(?:ting)?\s+(?:(?:him|her|them|us|me|it|this|the\s+\w+)\s+)?up\b|\badd\s+(?:him|her|them|us|me)\s+(?:as\s+a|to\s+the)\s+vendor", re.IGNORECASE)
 
 
+_BOUNCED = re.compile(r"\s*(?:undeliverable|undelivered mail|delivery status notification \(failure\)|returned mail)\b\s*:?", re.IGNORECASE)
+_MAIL_SYSTEM = re.compile(r"postmaster|mailer-daemon|mail delivery|microsoft outlook", re.IGNORECASE)
+
+
 def _only_sets_up(sentence: str, items: list[ActionItem]) -> bool:
     """ "Can you set him up so I can pay him?", with the W-9 whose task that is. "Get them set up and also ask for the
     insurance certificate" asks for more, and stays a task."""
@@ -485,7 +489,9 @@ def extract_actions(
             asked = [f"{part.rstrip('.')}." for part in mail_words.requests(subject or "")]  # "Please book the audit accrual", and an empty email
         found = _sentences(own if theirs else f"{subject}.\n{own}")
         reports: set[str] = set()  # whose expense report the task for one is about
-        days = {day for part in found if (part in asked or ACTION_RE.search(part)) and (day := day_asked(part))}
+        # "Please reply by Monday" is the day for what was asked, not a day of its own.
+        answer_by = category in (DocumentType.REPLY_NEEDED, DocumentType.APPROVAL_REQUEST)
+        days = {day for part in found if (part in asked or ACTION_RE.search(part)) and not (answer_by and mail_words.only_wants_an_answer(part)) and (day := day_asked(part))}
         before = ""
         for sentence in found:
             earlier, before = before, sentence
@@ -526,7 +532,7 @@ def extract_actions(
                 continue  # the task to enter the invoice, or to decide on the quote, says as much
             whose = mail_words.expense_report_of(sentence) if "receipts" not in flags else None
             report = next((n for n, item in enumerate(items) if item.source == "expense"), None)
-            if whose is None and report is not None and "receipts" not in flags and mail_words.approves_it(sentence) and re.search(r"\bexpenses?\b", earlier, re.IGNORECASE):
+            if whose is None and report is not None and "receipts" not in flags and mail_words.approves_it(sentence) and re.search(r"\b(?:expenses?|mileage)\b", earlier, re.IGNORECASE):
                 whose = next(iter(reports), "")  # "Attached is my expense report. Please approve it by Friday."
             if whose is not None and report is not None and whose in (reports := reports or {whose}):
                 # "Could you please approve my expense report for November?" is the task it has, for the day it gives.
@@ -657,6 +663,13 @@ def extract_actions(
     if "worth_a_look" in flags and not items and not held and not waits:
         add(f"Look at: {mail_words.without_lead(subject) or subject or f'the email from {who}'}", "It reads like mail that needs you, though it asks nothing plainly.",
             due, _due_priority(due, as_of, Importance.MEDIUM), "look")
+
+    if (lost := _BOUNCED.match(subject or "")) and _MAIL_SYSTEM.search((sender or "").split("<")[0]):
+        # Nobody to answer: the mail system says your own email never arrived.
+        for n, item in enumerate(items):
+            if item.source == "reply":
+                about = subject[lost.end():].strip() or "your email"
+                items[n] = replace(item, title=f"Send it again: {about} didn't get through", detail="The mail system couldn't deliver your email. Check the address, then send it again.", due_date=None)
 
     return items
 

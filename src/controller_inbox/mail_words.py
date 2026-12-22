@@ -709,6 +709,8 @@ def paid_already(head: str, text: str) -> bool:
 
 _AUTO_PAY = r"auto(?:matic)?[\s-]?(?:pay(?:ments?)?|debit|draft)"
 _PAYS_ITSELF = re.compile(
+    # Said as a fact ("This account is on autopay", "You're on AutoPay"), not "once you are on" or "whether your account is on".
+    r"(?:^\W*|[.;:!,]\s*|\b(?:because|since|as|note\s+that)\s+)(?:(?:this|your|the|our)\s+(?:account|bill)\s+is|you\s+are|you're|we\s+are|we're)\s+(?:already\s+|currently\s+)?on\s+" + _AUTO_PAY + r"\b(?!\s+(?:hold|pause))|"
     r"\benrolled\s+in\s+(?:our\s+|the\s+)?" + _AUTO_PAY + r"\b|\b" + _AUTO_PAY + r"\s*:?\s+(?:date|amount|is\s+(?:on|active|set|scheduled)|scheduled|will)\b|"
     r"\bautomatically\s+(?:be\s+)?(?:deducted|debited|withdrawn|drafted|paid)\b|\b(?:deducted|debited|withdrawn|drafted|paid)\s+automatically\b|"
     r"\b(?:scheduled|set\s+up)\s+(?:for|on)\s+" + _AUTO_PAY + r"\b|\bpaid\s+(?:by|through|via|with)\s+" + _AUTO_PAY + r"\b|\b" + _AUTO_PAY + r"\s*(?::|is)\s*(?:on|enabled|active)\b|"

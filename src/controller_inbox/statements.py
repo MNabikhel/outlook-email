@@ -25,7 +25,7 @@ from urllib.parse import quote
 from controller_inbox import bills, company, fraud, invoices, links, on_hold, payapp, statement_lines
 from controller_inbox.actions import received_day, statement_task
 from controller_inbox.config import Settings
-from controller_inbox.extract import currencies_in, extraction_failed
+from controller_inbox.extract import _ANY_DATE, currencies_in, extraction_failed, parse_due_date, reads_day_first
 from controller_inbox.file_kinds import not_read
 from controller_inbox.later import day_label
 from controller_inbox.models import AttachmentRecord, DocumentType, EmailRecord
@@ -81,6 +81,14 @@ class _Mail:
         return {(one.email_id, one.key): newer for one in every if (newer := payapp.replaced_by(one, every)) is not None}
 
     @cached_property
+    def superseded(self) -> tuple[set[tuple[str, str]], set[str]]:
+        """The invoices a corrected one replaced, by email and number (Bills to pay), and the emails you closed as
+        another copy of a bill: none of them is what a statement's line is compared with."""
+        found = bills.board(self.store, self.settings, board_day(self.store, self.settings))
+        replaced = {(bill["id"], bill["key"]) for group in found["groups"] for bill in group["bills"] if bill["replaced"]}
+        return replaced, self.store.closed_copies()
+
+    @cached_property
     def since(self) -> date | None:
         """The first day of the mail here, going back from the last as long as no gap is over ``GAP_DAYS``."""
         first, stamp = None, ""
@@ -109,7 +117,7 @@ class _Vendor:
 class _Hit:
     """An invoice of the statement found in an email."""
 
-    rank: int  # how good a find it is
+    rank: float  # how good a find it is
     state: str
     text: str
     email: EmailRecord
@@ -130,10 +138,14 @@ class _Read:
     forward: Decimal | None = None
     file_n: int = 0  # the file that couldn't be read
     currency: str = ""
+    dated: date | None = None  # the day it says it was drawn up
 
     @property
     def owed(self) -> dict[str, Line]:
         return {key_of(line.number): line for line in self.lines if line.kind == "invoice"}
+
+
+_DRAWN_UP = re.compile(rf"\b(?:statement\s+date|statement\s+as\s+(?:of|at)|as\s+(?:of|at))\b[\s:|]{{0,20}}({_ANY_DATE})", re.I)
 
 
 def _is_statement(email: EmailRecord) -> bool:
@@ -157,7 +169,17 @@ def _read(email: EmailRecord) -> _Read | None:
     lines = {(line.kind, key_of(line.number) or (line.amount, line.date, line.words)): line for _n, _text, found in reversed(read) for line in found.lines} if len(read) > 1 else None
     everything = list(reversed(lines.values())) if lines is not None else read[0][2].lines
     marks = {mark for _n, text, _found in read for mark in currencies_in(text).values()}
-    return _Read(everything, {key for _n, _text, found in read for key in found.named}, currency=marks.pop() if len(marks) == 1 else "")
+    sent = date.fromisoformat((email.received_at or date.today().isoformat())[:10])
+    newest = max((day for line in everything if (day := _day_of(line, sent))), default=None)
+    # "New address as of January 1" is no day of the statement: it was drawn up after its newest line, and shortly before it came.
+    dated = max((day for _n, text, _found in read for day in _drawn_up(text, sent) if (newest is None or day >= newest) and day >= sent - timedelta(days=45)), default=None)
+    return _Read(everything, {key for _n, _text, found in read for key in found.named}, currency=marks.pop() if len(marks) == 1 else "", dated=dated)
+
+
+def _drawn_up(text: str, sent: date) -> list[date]:
+    """The days a statement may print as its own ("Statement Date: April 30, 2027", "as of 04/30/27")."""
+    found = [parse_due_date(match.group(1), as_of=sent, day_first=reads_day_first(text, sent), past=True) for match in _DRAWN_UP.finditer(text)]
+    return [date.fromisoformat(day) for day in found if day]
 
 
 def listed(email: EmailRecord) -> int:
@@ -296,6 +318,10 @@ class _Finder:
         for one in brought:
             if key_of(one.number) == key:
                 hit = self._compared(key, one, other, received, done, marks)
+                replaced, copies = self.mail.superseded
+                if (other.id, one.key) in replaced or other.id in copies:
+                    # Below the invoice that took its place, whatever each one's amount; above an email that only names it.
+                    return replace(hit, rank=1.5)
                 if theirs or hit.state == SAME:
                     return hit
                 if not links.one_senders(one.number):
@@ -428,7 +454,7 @@ def check(store: Store, settings: Settings, email: EmailRecord, today: date, *, 
     counts = _counted(rows, symbol)
     for row in rows:
         del row["amount"]  # said in ``amount_label``
-    not_on_it, more = _not_on_it(store, settings, email, vendor, wanted.keys() | read.named | finder.other_names, today) if bills_too else ([], 0)
+    not_on_it, more = _not_on_it(store, settings, email, vendor, wanted.keys() | read.named | finder.other_names, today, read.dated) if bills_too else ([], 0)
     return {
         "why": "",
         "file_n": 0,
@@ -561,9 +587,17 @@ def _short(day: date, today: date) -> str:
     return f"{day:%b} {day.day}" + ("" if day.year == today.year else f", {day.year}")
 
 
-def _not_on_it(store: Store, settings: Settings, email: EmailRecord, vendor: _Vendor, listed: set[str], today: date) -> tuple[list[dict[str, str]], int]:
+def _raised_later(store: Store, settings: Settings, bill: dict[str, Any], dated: date, today: date) -> bool:
+    """Whether a bill's own date is after the day the statement was drawn up, so it couldn't be on it."""
+    email = store.get_email(bill["id"])
+    received = received_day(email.received_at, settings.tz, fallback=today)
+    return any(one.key == bill["key"] and (day := invoices.invoice_date(one.text, received, one.number)) is not None and day > dated
+               for one in bills.of_email(store, settings, email, today))
+
+
+def _not_on_it(store: Store, settings: Settings, email: EmailRecord, vendor: _Vendor, listed: set[str], today: date, dated: date | None = None) -> tuple[list[dict[str, str]], int]:
     """This vendor's bills to pay, received before the statement, that it doesn't list: the first few, and how many more.
-    One on hold is owed all the same.
+    One on hold is owed all the same. Not one dated after the statement was drawn up (``dated``).
     Not those due so long ago that Bills to pay sets them apart as most likely paid."""
     ids = set(vendor.ids)
     if not ids:
@@ -573,6 +607,7 @@ def _not_on_it(store: Store, settings: Settings, email: EmailRecord, vendor: _Ve
         for group in bills.board(store, settings, today, only=ids)["groups"] for bill in group["bills"]
         if bill["id"] in ids and bill["counted"] and bill["group"] != "old" and bill["invoice"] and key_of(bill["invoice"]) not in listed
         and (bill["received_at"] or "") < (email.received_at or "")
+        and not (dated and _raised_later(store, settings, bill, dated, today))
     ]
     return found[:MOST_BILLS], max(0, len(found) - MOST_BILLS)
 

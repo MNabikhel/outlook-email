@@ -100,9 +100,9 @@
 <section class="split">
   <article class="panel">
     <h3>Overdue</h3>
-    {{ item_list(payload.overdue_actions, 'Nothing overdue.', False) }}
+    {{ item_list(payload.overdue_actions, 'Only the check of held email, listed above.' if payload.kpis.overdue_actions else 'Nothing overdue.', False) }}
     <h3>Due today</h3>
-    {{ item_list(payload.due_today, 'Nothing due today.', False) }}
+    {{ item_list(payload.due_today, 'Only the check of held email, listed above.' if payload.kpis.due_today else 'Nothing due today.', False) }}
     <h3>Also coming up in the next 7 days</h3>
     {% include "_coming_up.html" %}
   </article>
