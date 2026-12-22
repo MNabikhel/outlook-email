@@ -246,7 +246,7 @@
     const tasks = closed ? `, with its ${closed === 1 ? "open task" : `${closed} open tasks`}` : "";
     const off = billsOff ? `Its ${billsOff === 1 ? "bill is" : `${billsOff} bills are`} off Bills to pay too` : "";
     // A task that ends in "?" or "!" needs no full stop before what follows (static/ui/main.js: stop).
-    const said = [`Marked done${tasks}: ${what}`, callLeft && "The call to make before paying stays in Action items", LAST, off].filter(Boolean).reduce((all, next) => `${all}${/[.?!…]$/.test(all) ? "" : "."} ${next}`);
+    const said = [`Marked done${tasks}: ${what}`, callLeft && "The call to make before paying stays in Tasks", LAST, off].filter(Boolean).reduce((all, next) => `${all}${/[.?!…]$/.test(all) ? "" : "."} ${next}`);
     toast(mark === "not_bill" ? `Taken off, not a bill: ${what}` : said, 8000, () =>
       sendUndo(`${undo}${undo.includes("?") ? "&" : "?"}next=${encodeURIComponent(here())}`, what, mark ? [["bill", bill], ["mark", ""]] : [])
     );
@@ -402,7 +402,7 @@
 
   // A refused request says why in "detail" (for example, files open only on the computer running CloseDesk).
   const refusal = (response, data) =>
-    typeof data.detail === "string" && data.detail ? data.detail : `That didn't work (the server said ${response.status}).`;
+    typeof data.detail === "string" && data.detail ? data.detail : `That didn't work (CloseDesk had error ${response.status}).`;
 
   /* A download as a link with "download" is one: the page stays, and the CloseDesk window saves it (going to it
      instead, the macOS window would show a file it can show, with no way back). */
@@ -720,7 +720,7 @@
     const note = $(".draft-note", box);
     const back = $("[data-action='undo-draft']", box);
     box.hidden = false;
-    // A reply is there already: back to it, as it was left. Redo asks for another.
+    // A reply is there already: back to it, as it was left. Write it again asks for another.
     // The request to a vendor (about a statement) is another text: what is there can be brought back.
     if (text.value.trim() && !box.contains(button) && !button.dataset.about) return text.focus({ preventScroll: true });
     if (button.dataset.about) box.scrollIntoView({ block: "center" });
@@ -743,7 +743,7 @@
         const why = await response.json().catch(() => null);
         const said = why && typeof why.detail === "string" ? why.detail : "";
         // A letter asked for (a statement's, say) says why in whole sentences of its own.
-        throw new Error(said && button.dataset.about ? said : `Couldn't write a draft: ${said || `the server said ${response.status}.`}`);
+        throw new Error(said && button.dataset.about ? said : `Couldn't write a draft: ${said || `CloseDesk had an error (${response.status}).`}`);
       }
       const data = await response.json();
       fillReply(box, {
@@ -1408,7 +1408,7 @@
         body: JSON.stringify({ model: form.dataset.model, minutes: $("input", form).value.trim() }),
       });
       const reply = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(reply.detail || `the server said ${response.status}`);
+      if (!response.ok) throw new Error(reply.detail || `CloseDesk had an error (${response.status})`);
       status.textContent = reply.message || "Saved.";
       // The same question about the same email, or about all mail (null) if it was: not whatever is open now.
       ask(form.dataset.question, form.dataset.email || null);
@@ -1465,7 +1465,7 @@
         body: JSON.stringify({ model: box.dataset.model, size: Number(box.dataset.size), chat_id: chatId }),
       });
       const reply = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(reply.detail || `the server said ${response.status}`);
+      if (!response.ok) throw new Error(reply.detail || `CloseDesk had an error (${response.status})`);
       status.textContent = reply.message || "Reloaded.";
       buttons.forEach((each) => each.remove());
       settled();
@@ -1503,7 +1503,7 @@
       const response = await fetch(button.dataset.href, { method: "POST", headers: { "X-CloseDesk": "1" } });
       const reply = await response.json().catch(() => ({}));
       if (!reply.started) {
-        say(reply.message || `It didn't start (the server said ${response.status}).`);
+        say(reply.message || `It didn't start (CloseDesk had error ${response.status}).`);
         button.disabled = false;
         return;
       }
@@ -1589,7 +1589,7 @@
     const query = historySearch.value.trim();
     const response = await fetch(`/chats?q=${encodeURIComponent(query)}&limit=${limit}`).catch(() => null);
     if (!response || !response.ok) {
-      const why = response ? `Past conversations couldn't be loaded (the server said ${response.status}).` : NOT_ANSWERING;
+      const why = response ? `Past conversations couldn't be loaded (CloseDesk had error ${response.status}).` : NOT_ANSWERING;
       historyList.innerHTML = `<li class="chat-history-empty" role="status">${escapeHtml(why)}</li>`;
       return;
     }
@@ -1687,7 +1687,7 @@
     if (making && making.round === round) return making.id;
     const made = (async () => {
       const response = await fetch("/chats", { method: "POST", headers: JSON_HEADERS });
-      if (!response.ok) throw new Error(`the server said ${response.status}`);
+      if (!response.ok) throw new Error(`CloseDesk had error ${response.status}`);
       const { id } = await response.json();
       for (const upload of adding) if (!upload.id && upload.round === round) upload.id = id;
       if (!chatId && round === chatRound) rememberChat(id);
@@ -1717,7 +1717,7 @@
       const form = new FormData();
       files.forEach((file) => form.append("files", file, file.name));
       const response = await fetch(`/chats/${encodeURIComponent(id)}/files`, { method: "POST", headers: { "X-CloseDesk": "1" }, body: form });
-      if (!response.ok) throw new Error(`the server said ${response.status}`);
+      if (!response.ok) throw new Error(`CloseDesk had error ${response.status}`);
       const result = await response.json();
       added = result.files || [];
       if (live && live.id === id) live.files = added;

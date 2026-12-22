@@ -552,18 +552,20 @@ MODEL_FLAGS = """() => [...document.querySelectorAll('table.mail tbody tr')].map
   const flag = cell.querySelector('.flag.needs_model:not(.flags:not(.model-flags) .flag), .flag.bionic, .flag.user_trained');
   return { subject: tr.querySelector('a.subj').textContent,
            gap: flag && above ? flag.getBoundingClientRect().top - above.getBoundingClientRect().bottom : null,
-           waiting: [...cell.querySelectorAll('.flag')].filter((f) => /^(script draft|needs model)$/i.test(f.innerText.trim())).map((f) => f.innerText.trim()) };
+           waiting: [...cell.querySelectorAll('.flag')].filter((f) => /^(not read by the model yet|needs model)$/i.test(f.innerText.trim())).map((f) => f.innerText.trim()) };
 })"""
 
 
 @pytest.mark.parametrize("width", [1280, 390])
 def test_the_classic_inbox_says_once_that_an_email_waits_for_the_model_with_room_above_it(browser, settings, loaded, width):
-    """The dashed "Script draft" box sat flush against the summary line above it (0px: its top edge touched the
+    """The dashed "Not read by the model yet" box sat flush against the summary line above it (0px: its top edge touched the
     descenders of "Confirm by phone before any payment."), and the same row had a second, identical dashed box, "Needs
     Model", saying the email waits for the model too."""
     context = _context(browser, "light")
     page = context.new_page()
     page.set_viewport_size({"width": width, "height": 900})
+    with loaded.connect() as conn:  # a model has read one, so the others say they wait for it
+        conn.execute("UPDATE emails SET model_status = 'bionic' WHERE id = 'demo-newsletter'")
     with serving(web.create_app(settings, loaded)) as base:
         page.goto(f"{base}/inbox")
         rows = page.evaluate(MODEL_FLAGS)
@@ -790,7 +792,7 @@ FRAUD_ROWS = """() => [...document.querySelectorAll('.items .item.kind-fraud')].
 @pytest.mark.parametrize("colors", ["standard", "color-blind"])
 def test_the_fraud_check_list_marks_critical_high_and_held_as_the_lists_do(browser, settings, loaded, colors):
     """A Caution email on the Fraud check list that is Critical or High had neither the colored edge nor, with the
-    importance words ticked, its word: the list's rows had no importance. A Blocked one, held, says "Blocked", and not
+    importance words ticked, its word: the list's rows had no importance. A held one says "Held", and not
     "Held for fraud" beside it."""
     from controller_inbox import appearance
     from test_appearance import CAUTIONS
@@ -807,13 +809,13 @@ def test_the_fraud_check_list_marks_critical_high_and_held_as_the_lists_do(brows
         assert set(rows) == {HELD, *CAUTIONS}, rows
         for email_id, row in rows.items():
             assert row["edge"] == _edge_of(loaded, email_id, colors), row
-            assert row["words"] == (["Blocked"] if email_id == HELD else ["Caution"]), row
+            assert row["words"] == (["Held"] if email_id == HELD else ["Caution"]), row
         appearance.save(loaded, importance_words=True)
         page.reload()
         page.wait_for_selector(".items .item.kind-fraud .item-level")
         rows = {row["email"]: row for row in page.evaluate(FRAUD_ROWS)}
         assert {email_id: row["words"] for email_id, row in rows.items()} == {
-            HELD: ["Blocked"], CAUTIONS[0]: ["Caution", "Critical"], CAUTIONS[1]: ["Caution", "High"]}, rows
+            HELD: ["Held"], CAUTIONS[0]: ["Caution", "Critical"], CAUTIONS[1]: ["Caution", "High"]}, rows
         # Cleared by you: no longer held (and checked again, a Caution), so it has its importance's edge and word, as
         # in the other lists.
         cleared = page.request.post(f"{base}/inbox/{HELD}/fraud", form={"choice": "safe"}, headers={"origin": base})

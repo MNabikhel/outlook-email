@@ -24,7 +24,6 @@
   {% if showing_done %}<a class="ghost" href="/folder/{{ folder_name }}">Back to open mail</a>
   {% elif done_count %}<a class="ghost" href="/folder/{{ folder_name }}?done=1">Show {{ done_count }} done</a>{% endif %}
   {% endif %}
-  <a class="ghost" href="/export/actions.csv" download>Export actions CSV</a>
 </section>
 
 <section class="table-wrap">
@@ -71,11 +70,12 @@
         </td>
         <td class="words long">
           <a class="subj" href="/inbox/{{ email.id }}">{{ email.titled }}</a>
-          {% set flags = email.flags | reject('equalto', 'needs_model') | list %}
+          {# Who waits is in the line under the subject; the cautions are said in words. #}
+          {% set flags = email.flags | reject('in', ['needs_model', 'asks_you', 'act_by']) | list %}
           {% if flags %}
           <div class="flags">
             {% for flag in flags %}
-            <span class="flag {{ flag }}">{{ flag.replace('_', ' ') }}</span>
+            <span class="flag {{ flag }}">{{ {'call_first': 'Call first', 'payment_caution': 'Check before paying', 'pay_hold': 'Asked to hold payment'}.get(flag) or flag.replace('_', ' ') }}</span>
             {% endfor %}
           </div>
           {% endif %}
@@ -86,10 +86,11 @@
           {% endif %}
           {# On a line of its own with room above it, not against the summary's last line. A held email is no draft for
              the model to finish: it never reads it. #}
-          {% if email.model_status in ('bionic', 'corrected') or (email.model_status == 'script_draft' and email is not held) %}
+          {% set waiting = email.model_status == 'script_draft' and counts.read_by_bionic and email is not held %}
+          {% if email.model_status in ('bionic', 'corrected') or waiting %}
           <div class="flags model-flags">
-          {% if email.model_status == 'script_draft' %}
-          <span class="flag needs_model">Script draft</span>
+          {% if waiting %}
+          <span class="flag needs_model">Not read by the model yet</span>
           {% elif email.model_status == 'bionic' %}
           <span class="flag bionic">Read by local model</span>
           {% else %}

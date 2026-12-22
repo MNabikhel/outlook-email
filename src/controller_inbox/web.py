@@ -419,7 +419,11 @@ class ProcessJob:
             with local_llm.stop_slot(self._slot):
                 result, state, error = target(self.progress), "done", ""
         except Exception as exc:  # the page shows the error instead of a dead spinner
-            result, state, error = None, "error", trouble.said(exc) or str(exc)
+            result, state, error = None, "error", trouble.said(exc)
+            if not error:
+                error = str(exc)
+                if self.about is None:  # Process new mail: the computer's known troubles say what to do, this one doesn't
+                    error = f"{error.rstrip('. ')}. Press Process new mail to try again. If it stops again, close CloseDesk and open it again."
         self._finish(state, result, error)
 
     def _finish(self, state: str, result: dict | None, error: str) -> None:
@@ -2070,13 +2074,13 @@ def _done_said(params) -> str:
     if "notice" in params:
         return ""
     if params.get("last") in _TICKED:
-        return f"Task done.{_TICKED[params['last']]} It is under Action items, Done, if you want it back."
+        return f"Task done.{_TICKED[params['last']]} It is under Tasks, Done, if you want it back."
     if not params.get("closed", "").isdigit():
         return ""
     tasks, bills = int(params["closed"]), params.get("bills", "")
     along = f", with its {'open task' if tasks == 1 else f'{tasks} open tasks'}" if tasks else ""
     off = " Its bill is off Bills to pay too." if bills == "1" else f" Its {int(bills)} bills are off Bills to pay too." if bills.isdigit() and int(bills) else ""
-    call = " The call to make before paying stays in Action items." if params.get("call") == "1" else ""
+    call = " The call to make before paying stays in Tasks." if params.get("call") == "1" else ""
     return f"Marked done{along}.{call}{off} It is in All mail, where Undo done puts it back."
 
 

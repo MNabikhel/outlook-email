@@ -47,7 +47,7 @@ def test_held_mail_has_no_amount_to_pay_under_its_sender(store, client):
 
 def test_the_message_comes_after_the_tasks_and_before_the_files_and_the_codes(client):
     page = client.get("/inbox/demo-inv-10482").text
-    places = [page.index(words) for words in ("<h3>Action items</h3>", "<h3>Email body</h3>", 'id="files"', 'id="coding"', "<h3>Why it is here</h3>", 'id="correct"')]
+    places = [page.index(words) for words in ("<h3>Tasks</h3>", "<h3>Email body</h3>", 'id="files"', 'id="coding"', "<h3>Why it is here</h3>", 'id="correct"')]
     assert places == sorted(places)
 
 

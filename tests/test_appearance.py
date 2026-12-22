@@ -473,7 +473,7 @@ def test_a_held_email_says_held_for_fraud_wherever_its_importance_is_written(cli
     for path, times in (("/", 2), ("/digest", 3)):
         html = client.get(path).text
         assert _words_on(html, HELD) == [("pill held item-level", "Held for fraud")] * times, path
-        assert html.count(">Held for fraud<") == times, path
+        assert html.count(">Held for fraud<") == times + 1, path  # and the count of them above the page
 
 
 def test_a_digest_saved_before_it_said_which_emails_are_held_says_so_too(client, demo):

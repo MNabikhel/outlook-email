@@ -40,6 +40,8 @@ def test_it_is_named_on_today_until_ok(store, settings, client):
     drop(store, settings, "Later.msg")
     client.post("/api/files-not-read/ok", json={"to": row["files_to"]})
     assert [item["title"] for item in panel(store, settings)["items"]] == ["Later.msg"]
+    today = TestClient(create_app(settings, store)).get("/").text
+    assert 'title="The files stay in their folder.">Take off Today</button>' in today and ">OK</button>" not in today
     client.post("/files-not-read/ok", data={"to": panel(store, settings)["files_to"]})
     assert panel(store, settings) is None
     assert (settings.inbox_failed / "RE Budget.msg").exists(), "OK removes nothing"

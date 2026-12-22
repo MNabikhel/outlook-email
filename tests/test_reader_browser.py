@@ -105,11 +105,11 @@ def test_redo_keeps_the_reply_until_the_new_one_has_come_and_can_be_undone(site,
         waiting.set()
 
     page.route("**/draft", slowly)
-    page.click(".draft button:has-text('Redo')")
+    page.click(".draft button:has-text('Write it again')")
     page.wait_for_function("() => document.querySelector('.draft-note').textContent.startsWith('Writing')")
     # Nothing typed now could be written over: the box waits.
     assert page.input_value(DRAFT) == MINE and page.get_attribute(DRAFT, "readonly") is not None
-    assert page.is_disabled(".draft button:has-text('Redo')")
+    assert page.is_disabled(".draft button:has-text('Write it again')")
     answers.pop().fulfill(json={"mode": "model", "text": "A new draft.", "mailto": "mailto:a@b.com?subject=Re&body=A%20new%20draft.", "note": ""})
     page.wait_for_function(f"() => document.querySelector('{DRAFT}').value === 'A new draft.'")
     assert page.get_attribute(DRAFT, "readonly") is None
@@ -117,11 +117,11 @@ def test_redo_keeps_the_reply_until_the_new_one_has_come_and_can_be_undone(site,
     assert page.input_value(DRAFT) == MINE and _mail_link(page)[2] == MINE
 
     # One that fails leaves it alone.
-    page.click(".draft button:has-text('Redo')")
+    page.click(".draft button:has-text('Write it again')")
     page.wait_for_function("() => document.querySelector('.draft-note').textContent.startsWith('Writing')")
     answers.pop().fulfill(status=500, json={"detail": "The model stopped."})
     page.wait_for_function("() => document.querySelector('.draft-note').textContent.startsWith('Couldn')")
-    assert page.input_value(DRAFT) == MINE and page.is_enabled(".draft button:has-text('Redo')")
+    assert page.input_value(DRAFT) == MINE and page.is_enabled(".draft button:has-text('Write it again')")
 
 
 def test_a_closed_reply_can_be_brought_back_and_does_not_come_back_by_itself(site, page):

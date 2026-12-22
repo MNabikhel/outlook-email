@@ -353,7 +353,7 @@ def test_without_scripts_done_says_what_it_did_and_no_button_does_nothing(browse
     page.locator("#focus-rest > summary").click()
     page.locator("li[data-email=demo-inv-10482] form[action*='/complete'] button").click()
     page.wait_for_url("**/?last=*")
-    assert page.locator("noscript .notice").all_inner_texts() == ["Task done. The bill stays in Bills to pay until you mark it done there. It is under Action items, Done, if you want it back."]
+    assert page.locator("noscript .notice").all_inner_texts() == ["Task done. The bill stays in Bills to pay until you mark it done there. It is under Tasks, Done, if you want it back."]
     page.goto(f"{desk.url}/inbox/demo-missing-att")
     assert "off Bills to pay" in page.locator(".preview-done").first.inner_text()
     shown = [button.inner_text() for button in page.locator("button[type=button]").all() if button.is_visible()]
@@ -436,7 +436,7 @@ def test_a_reply_typed_in_the_preview_is_kept_and_is_what_the_mail_app_gets(desk
     page.wait_for_timeout(300)
     assert page.input_value(f"{box} .draft-text") == "My own words, Dana & co.", "back to it, not a new draft over it"
 
-    page.click(f"{box} button:has-text('Redo')")
+    page.click(f"{box} button:has-text('Write it again')")
     page.wait_for_function("box => document.querySelector(box + ' .draft-text').value === 'Second draft.'", arg=box)
     page.click(f"{box} button:has-text('Bring back what I had')")
     assert page.input_value(f"{box} .draft-text") == "My own words, Dana & co."

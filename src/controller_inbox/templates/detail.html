@@ -15,7 +15,7 @@
 <article class="detail">
   <header class="detail-head">
     <div>
-      <span class="pill {{ email.importance.value }}">{{ email.importance.value | label_imp }} · {{ email.importance_score }}</span>
+      <span class="pill {{ email.importance.value }}">{{ email.importance.value | label_imp }}</span>
       <h2>{{ email.titled }}</h2>
       <p>{{ email.sender_name or email.sender_email }}{% if email.sender_name and email.sender_email %} &lt;{{ email.sender_email }}&gt;{% endif %} · {{ email.received_at | shortdt }}{% if sent_to %} · <span title="{{ sent_to | join(', ') }}">to {{ sent_to[0] }}{% if sent_to | length > 1 %}, +{{ sent_to | length - 1 }}{% endif %}</span>{% endif %}</p>
       {% if in_short %}<p class="in-short">{{ in_short }}</p>{% endif %}
@@ -33,7 +33,7 @@
   {% for app in pay_apps %}{% include "_pay_app.html" %}{% endfor %}
   {% if wrote.any %}{% include "_paying_panel.html" %}{% endif %}
   <section class="panel">
-    <h3>Action items</h3>
+    <h3>Tasks</h3>
     {% if tasks %}
     <ul class="actions">
       {% for action in tasks %}
@@ -52,7 +52,7 @@
       {% endfor %}
     </ul>
     {% else %}
-    <p class="muted">No action items extracted.</p>
+    <p class="muted">No tasks found in this email.</p>
     {% endif %}
   </section>
   <section class="panel" id="message">
@@ -65,7 +65,7 @@
     <div class="files-head">
       <h3>Attachments{% if files %} <small>{{ files | length }} file{{ '' if files | length == 1 else 's' }}</small>{% endif %}</h3>
       {% if files | selectattr('search', 'in', ['waiting', 'changed']) | list %}
-      <form method="post" action="/inbox/{{ email.id }}/index"><button type="submit" class="tiny ghost">Index for search</button></form>
+      <form method="post" action="/inbox/{{ email.id }}/index"><button type="submit" class="tiny ghost">Add to search by meaning</button></form>
       {% endif %}
     </div>
     {{ say(files_said) }}
@@ -83,7 +83,7 @@
           {% include "_search_state.html" %}
         </div>
         <p class="file-type">
-          <span class="tag">{{ att.document_type.value | label_doc }} · {{ '%.0f'|format(att.document_confidence * 100) }}%</span>
+          <span class="tag">{{ att.document_type.value | label_doc }} · {{ '%.0f'|format(att.document_confidence * 100) }}% sure</span>
           {% if att.number_label %}<span class="tag">{{ '' if att.extracted_fields.several or att.extracted_fields.pay_app or att.document_type.value == 'credit_memo' else 'Invoice ' }}{{ att.number_label }}</span>{% endif %}
           {% if att.extracted_fields.primary_amount %}<span class="tag">{{ att.extracted_fields.primary_amount_text }}</span>{% endif %}
         </p>
@@ -137,14 +137,14 @@
       {% if flags %}
       <div class="flags big">
         {% for flag in flags %}
-        <span class="flag {{ flag }}">{{ flag.replace('_', ' ') }}</span>
+        <span class="flag {{ flag }}">{{ {'call_first': 'Call first', 'payment_caution': 'Check before paying', 'pay_hold': 'Asked to hold payment'}.get(flag) or flag.replace('_', ' ') }}</span>
         {% endfor %}
       </div>
       {% endif %}
       {% if email.model_status == 'script_draft' and locked %}
-      <p class="note">Held as possible payment fraud, so the local model doesn't read it. Its folder and summary are from the fast scripts.</p>
+      <p class="note">Held as possible payment fraud, so the local model doesn't read it. Its folder and summary are from CloseDesk's own rules.</p>
       {% elif email.model_status == 'script_draft' %}
-      <p class="note">Sorted by the fast scripts. When a local model is running, it reads this and may refine the folder and summary.</p>
+      <p class="note">Sorted by CloseDesk's own rules. When a local model is running, it reads this too and may change the folder and summary.</p>
       {% elif email.model_status == 'bionic' %}
       <p class="note">Read by the local model.</p>
       {% elif email.model_status == 'corrected' %}

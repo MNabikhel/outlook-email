@@ -11,8 +11,8 @@
       <tbody>
         {% for row in flagged %}
         <tr class="{{ 'critical' if row.level == 'high' else 'high' }}" data-email="{{ row.email_id }}">
-          <td class="nowrap"><span class="tag {{ 'fraud' if row.level == 'high' else 'caution' }}">{{ 'Blocked' if row.level == 'high' else 'Caution' }}</span>
-            {% if 'fraud_cleared' in row.flags %}<small class="muted">you cleared it</small>{% endif %}</td>
+          <td class="nowrap"><span class="tag {{ 'fraud' if row.level == 'high' and 'fraud_cleared' not in row.flags else 'caution' }}">{{ 'Caution' if row.level != 'high' else 'Cleared' if 'fraud_cleared' in row.flags else 'Held' }}</span>
+            {% if 'fraud_cleared' in row.flags and row.level != 'high' %}<small class="muted">you cleared it</small>{% endif %}</td>
           <td class="words long"><a class="subj" href="/inbox/{{ row.email_id }}">{{ row.subject or '(no subject)' }}</a><small class="why">{{ row.sender_name or row.sender_email }} · {{ row.received_at | shortdt }}</small></td>
           <td><small>{{ row.why | join(' · ') }}</small></td>
           <td>{{ row.score }}</td>
@@ -28,7 +28,7 @@
 </section>
 
 <p class="lede">
-  An email is blocked as possible payment fraud when its sender asks, in their own words, to change bank details or to buy gift cards and you haven't said you trust them,
+  An email is held as possible payment fraud when its sender asks, in their own words, to change bank details or to buy gift cards and you haven't said you trust them,
   when such a request in a file or a quoted email comes with other warning signs, or when you report it or have taught its sender's mail as a payment-instruction change. Nothing on it is processed and its files are locked.
   Other signs add up to a score: from {{ caution_at }}, and for any other word of changed bank details, an email gets a “double-check before paying” note that doesn't block work.
   Trusted domains and senders count against the score, and every

@@ -200,6 +200,7 @@ table.mail tr.high { box-shadow: inset 3px 0 0 var(--imp-high); }
 .flag.month_end, .flag.audit, .flag.tax { background: var(--navy); color: #fff; }
 /* Waiting for the local model: a dashed outline, apart from the High pill's amber on the same row. */
 .flag.needs_model { background: var(--card); border: 1px dashed var(--muted); padding: 1px 5px; }
+.flag.needs_model, .flag.call_first, .flag.pay_hold, .flag.payment_caution { text-transform: none; }  /* said as a sentence */
 .flag.bionic { background: var(--green); color: #fff; }
 .flag.user_trained { background: var(--navy); color: #fff; }
 .summary { display: block; color: var(--muted); margin-top: 4px; }

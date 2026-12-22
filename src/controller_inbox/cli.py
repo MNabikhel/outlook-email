@@ -98,7 +98,7 @@ def main(argv: list[str] | None = None) -> int:
     ingest = sub.add_parser("ingest", help="Read .msg/.eml files and attachments dropped in the inbox folder.")
     ingest.add_argument("--serve", action="store_true", help="Open the dashboard after reading the folder.")
 
-    export = sub.add_parser("export", help="Write open action items to CSV (stdout).")
+    export = sub.add_parser("export", help="Write open tasks to CSV (stdout).")
     export.add_argument("--output", default=None)
 
     export_fixes = sub.add_parser(

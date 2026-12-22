@@ -269,7 +269,7 @@ function facts(d, ctx) {
   return h(
     "div",
     { class: "rd-grid2" },
-    section(d.locked || d.caution ? "Why it was flagged" : "Why it is here", {}, reasons, lesson, flags.length ? h("div", { class: "rd-flags" }, flags.map((flag) => h("span", { class: `flag flag-${flag}` }, flag.replace(/_/g, " ")))) : null),
+    section(d.locked || d.caution ? "Why it was flagged" : "Why it is here", {}, reasons, lesson, flags.length ? h("div", { class: "rd-flags" }, flags.map((flag) => h("span", { class: `flag flag-${flag}` }, flag === "payment_caution" ? "Check before paying" : flag.replace(/_/g, " ")))) : null),
     rows.length
       ? section(
           "What was read from it",
@@ -394,7 +394,7 @@ function statementCheck(d, ctx) {
 
 // The files whose pages can be pictures of text (agent.file_kind); any other without text is no scan.
 const PICTURED = /^(pdf|picture|heic|heif|webp)$/i;
-const SEARCH_STATE = { indexed: "Indexed for search", waiting: "Not indexed yet", changed: "Changed since indexed" };
+const SEARCH_STATE = { waiting: "Not in search by meaning yet", changed: "Changed since it was added" };
 
 /** What can be done with a file: to look at it and to download it in sight, the rest under More. */
 function fileActions(d, file, base, ctx) {
@@ -1006,7 +1006,7 @@ function newReply(id, name, left) {
   const text = h("textarea", { class: "draft-text", rows: "8", "aria-label": "Reply draft" });
   const askFor = h("input", { type: "text", maxlength: "300", placeholder: "Optional: what should it say? (e.g. yes, Friday)", "aria-label": "What the reply should say" });
   const note = h("span", { class: "draft-note muted small", "aria-live": "polite" });
-  const redo = btn("Redo", { class: "btn-sm", onclick: () => box.write() });
+  const redo = btn("Write it again", { class: "btn-sm", onclick: () => box.write() });
   // The address and subject for the mail app; the link always carries the words in the box, not the first draft's.
   let mail = left.mail || "";
   let locked = false;
@@ -1126,7 +1126,7 @@ export function draftReply(d, root) {
   const box = replyBox(d, { open: true });
   if (!box.isConnected) $(".rd-head", root).after(box);
   const text = $(".draft-text", box);
-  // A reply is there already: back to it, as it was left. Redo asks for another.
+  // A reply is there already: back to it, as it was left. Write it again asks for another.
   const there = text.value.trim();
   // The keys are in the box either way: left on the button, what is typed next would be the list's keys (e is Done).
   text.focus({ preventScroll: true });

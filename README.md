@@ -121,7 +121,7 @@ Supported attachments: PDF, Excel (`.xlsx`, `.xlsm`, `.xls`), Word (`.docx`, wit
 ## Scripts extract. The local model decides.
 
 - **Scripts** read every file and pull invoice numbers, amounts, due dates, and the payment-instruction check. They also draft a folder and a summary, so the board works before — or without — a model. A "please wire this to the new account" message stays critical even if a model would call it routine.
-- **The local model** (LM Studio / Bionic, or Ollama) reads a short plain-text packet — never the raw PDF — and chooses the category, the folder, a one-line summary, and the action items. The most important mail is read first.
+- **The local model** (LM Studio / Bionic, or Ollama) reads a short plain-text packet — never the raw PDF — and chooses the category, the folder, a one-line summary, and the tasks. The most important mail is read first.
 - **Learning** is the correction box on each message. Say what it should be and why. Mail like it from that sender is classified that way next time, the model never overwrites the message you fixed, and the example is appended to `data/training/corrections.jsonl`. A saved correction does not silence a new payment-instruction warning, and never files away an invoice, a request or a question as a newsletter. An address that sends many companies' mail (QuickBooks, Bill.com, a scanner, a colleague passing mail on) isn't taken for one vendor. An email filed by a correction of another one says which, with **Stop filing mail this way**; **Settings → Teaching it** lists them all, each with **Remove**.
 
 ### Built for a small model on a laptop
@@ -341,7 +341,7 @@ Open [http://127.0.0.1:8765](http://127.0.0.1:8765). The sample is a September 2
 | `python -m controller_inbox serve` | Dashboard |
 | `python -m controller_inbox digest` | Rebuild today's digest (`--date`, `--json`, `--history`) |
 | `python -m controller_inbox demo` | Load the sample mailbox and print a digest |
-| `python -m controller_inbox export` | CSV of action items |
+| `python -m controller_inbox export` | CSV of open tasks |
 | `python -m controller_inbox watch` | Keep running: drop folder (and Outlook if connected), digest each morning |
 | `python -m controller_inbox status` | Counts, model status (`--json`) |
 | `python -m controller_inbox tool …` | JSON tools for the Bionic agent: `queue_status`, `prepare_queue`, `save_reading`, `list_folder`, `build_digest`, `focus`, `digest_history` |
@@ -353,9 +353,9 @@ When a message arrives, CloseDesk:
 1. Reads the body and attachments from the drop folder or from Microsoft Graph.
 2. Extracts text from PDF, Excel, Word, PowerPoint, CSV, and HTML. Account and routing numbers are stored as last-4 only.
 3. Drafts a category, a folder (important, informational, or reference), and a one-line summary from those facts. This step is fast and never waits on a model.
-4. When a local model is answering, it reads the waiting messages — Important first — and replaces the draft: category, folder, importance, summary, and action items. The guard rails above apply to every reading.
+4. When a local model is answering, it reads the waiting messages — Important first — and replaces the draft: category, folder, importance, summary, and tasks. The guard rails above apply to every reading.
 5. Scores importance from due dates, dollar amount, sender, month-end proximity, and Outlook’s own importance flag when the model has not read the message yet.
-6. Turns the message into action items you can complete in the dashboard or export to Excel.
+6. Turns the message into tasks you can complete in the dashboard or export to Excel.
 7. Leaves the message in Outlook as it was: nothing is written back.
 8. Builds the daily focus digest you can open locally, print, email to yourself, or leave for the morning from `overnight`.
 

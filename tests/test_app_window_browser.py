@@ -159,7 +159,7 @@ def test_the_chat_in_its_own_window_opens_in_the_browser(site, window):
 def test_downloads_stay_with_the_window_which_saves_them(site, window):
     window.goto(f"{site}/actions")
     with window.expect_download() as got:
-        window.click("a:has-text('Download CSV')")
+        window.click("a:has-text('Download all tasks as a spreadsheet (CSV)')")
     assert got.value.suggested_filename == "closedesk-actions.csv"
     window.goto(f"{site}/app/mail/demo-payroll")
     with window.expect_download() as got:
