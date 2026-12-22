@@ -65,3 +65,12 @@ def test_the_words_alone():
     assert not invoices.reads_as_credit_total("Total 1,234.50 - thank you", 1234.5)
     assert not invoices.reads_as_credit_total("Total $1,234.50\nTotal credit $1,234.50", 1234.5)
     assert not invoices.reads_as_credit_total("", 10.0)
+
+
+def test_a_credit_has_a_task_to_check_it_and_no_day_to_pay_by(listed, store):
+    found, bill = listed("AC-108", "Amount due: -$450.00", "Due date: December 1, 2026")
+    assert bill["group"] == "undated" and bill["due"] == ""
+    email = store.get_email("AC-108")
+    (task,) = email.actions
+    assert task.title.startswith("Check credit AC-108") and task.due_date is None
+    assert email.due_day == ""

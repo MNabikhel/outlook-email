@@ -341,6 +341,9 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
         day = None
     fields = invoice.fields
     app = invoice.pay_app
+    credited = not app and not _nothing_due(invoice.text) and invoices.reads_as_credit_total(on_show(invoice.text), invoice.amount)
+    if credited:
+        day = None  # nothing is to be paid by it
     settled = invoice.amount is not None and invoice.amount <= 0 if app else _nothing_due(invoice.text)
     locked = fraud.attachments_locked(email)
     sender = email.sender_name or email.sender_email or "(unknown sender)"
@@ -354,7 +357,6 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
     elif printed:
         who = f"the invoice says {printed}"
     notes = ["It says nothing is due"] if settled else []
-    credited = not settled and not app and invoices.reads_as_credit_total(on_show(invoice.text), invoice.amount)
     if credited:
         notes.append(IS_CREDIT)
     # Of several invoices in one email, each has the PO it prints itself: the email's may be another's.
@@ -400,7 +402,7 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
         "due": day.isoformat() if day else "",
         "due_label": day_label(day, today) if day else "",
         "due_in": _due_in(day, today),
-        "due_note": invoice.due_note,
+        "due_note": "" if credited else invoice.due_note,
         # "21 days past due" is said of one still to pay, however long ago that was.
         "group": "overdue" if day and invoice.due_note.startswith("They say") and day < today and (today - received).days <= OLD_DAYS else _group(day, received, today),
         "received_at": email.received_at,
