@@ -207,6 +207,45 @@ def reads_as_credit_total(text: str, amount: float | None) -> bool:
     return credit
 
 
+# What is left to pay, as a line says it: "Balance due: -$25.00", "(25.00)", "25.00 CR". A dash glued to the word before
+# it or standing apart from the figure only separates them.
+_LEFT_DUE = when_used(r"\b(?:(?:amount|balance|total)(?:[ \t]+now)?[ \t]+due|please[ \t]+(?:pay|remit))\b", re.I)
+_LEFT_FIGURE = when_used(
+    r"[ \t:=|]{0,20}(?:(?:(?<=[A-Za-z])-|[-\u2013\u2014](?=[ \t]))[ \t]{0,3})?(?P<minus>(?<=[ \t:=|])[-\u2212](?=[$\u20ac\u00a3\d]|US\$|CA\$))?"
+    r"(?P<open>\()?(?:(?:US\$|CA\$|[$\u20ac\u00a3]|USD|CAD|EUR|GBP)[ \t]{0,3})?(?P<minus2>[-\u2212](?=\d))?"
+    r"(?P<figure>\d[\d,]{0,15}\.\d{2})(?!\d)(?P<close>\))?(?P<cr>[ \t]{0,3}CR\b)?",
+    re.I,
+)
+_LINE_STARTS = when_used(r"(?:^|\|)[ \t]*(?:(?:invoice|net|total)[ \t]+)?$", re.I)
+
+
+def nothing_left(text: str) -> bool:
+    """Whether the balance due is nothing or less: every line that says what is due says so. One after other words
+    ("Previous balance due") isn't what this paper asks for."""
+    below = False
+    for found in _LEFT_DUE.finditer(text):
+        before = text[text.rfind("\n", 0, found.start()) + 1 : found.start()]
+        figure = _LEFT_FIGURE.match(text, found.end())
+        if figure is None or not _LINE_STARTS.search(before):
+            continue
+        less = figure["minus"] or figure["minus2"] or figure["cr"] or (figure["open"] and figure["close"])
+        if not less and float(figure["figure"].replace(",", "")):
+            return False
+        below = True
+    return below
+
+
+def overpaid(text: str) -> bool:
+    """Whether a paper gives a total to pay and then a balance of less than nothing: it is paid, and no credit note."""
+    totals = any(
+        not (found["credit"] or found["sign"] or found["sign2"] or (found["tail"] or "").strip(" \t)"))
+        and found.group(0).lstrip(" \t|.!?").lower().startswith(("total", "invoice total", "grand total")) and float(found["figure"].replace(",", ""))
+        for found in _TOTAL_LINE.finditer(text)
+        if "due" not in found.group(0).lower()
+    )
+    return totals and nothing_left(text)
+
+
 # --- Terms -------------------------------------------------------------------------------------------------------
 
 # Only the terms businesses use: "net 118" is a weight or a figure, not terms.

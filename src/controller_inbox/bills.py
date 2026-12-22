@@ -349,12 +349,13 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
         day = None
     fields = invoice.fields
     app = invoice.pay_app
-    credited = not app and not _nothing_due(invoice.text) and invoices.reads_as_credit_total(on_show(invoice.text), invoice.amount)
+    overpaid = not app and invoices.overpaid(on_show(invoice.text))
+    credited = not app and not overpaid and not _nothing_due(invoice.text) and invoices.reads_as_credit_total(on_show(invoice.text), invoice.amount)
     # The email that says an invoice is cancelled, and brings no file: nothing is to be paid by it.
     voided = invoice.file is None and not app and cancelled.takes_back(invoice.number, email.subject or "", email.body_text or "", email.flags)
     if credited or voided:
         day = None  # nothing is to be paid by it
-    settled = invoice.amount is not None and invoice.amount <= 0 if app else _nothing_due(invoice.text)
+    settled = invoice.amount is not None and invoice.amount <= 0 if app else _nothing_due(invoice.text) or overpaid or (not credited and invoices.nothing_left(on_show(invoice.text)))
     locked = fraud.attachments_locked(email)
     sender = email.sender_name or email.sender_email or "(unknown sender)"
     vendor, via, source, vendor_key = (sender, "", "", "") if locked else _vendor(email, invoice, ours, sent)

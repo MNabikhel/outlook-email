@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from controller_inbox import bills, cancelled, fraud, invoices, services
+from controller_inbox.demo import make_pdf
 from controller_inbox.extract import currencies_in, extract_fields
 from controller_inbox.models import DocumentType, ExtractedFields, RawAttachment, RawMessage
 from controller_inbox.pipeline import process_message
@@ -843,3 +844,40 @@ def test_a_bill_that_takes_back_another_number_is_still_to_pay(store, settings):
     _bill(store, settings, "INV-2612", "Please disregard invoice INV-2611, it was issued in error.\nAmount due: $450.00\nDue date: October 5, 2026")
     found, _ = _groups(store, settings)
     assert [(bill["invoice"], bill["counted"]) for group in found["groups"] for bill in group["bills"]] == [("INV-2612", True)]
+
+
+def _pdf(text):
+    return RawAttachment(id="pdf", filename="invoice.pdf", content_type="application/pdf", size_bytes=1, content=make_pdf([text.splitlines()]))
+
+
+@pytest.mark.parametrize(
+    "tail",
+    ["Balance due: -$25.00", "Balance due: ($25.00)", "Balance due: (25.00)", "Balance due: $25.00 CR", "Amount due  -25.00", "Balance due: $-25.00", "Total due: -$25.00"],
+)
+def test_a_balance_of_nothing_or_less_is_nothing_to_pay(store, settings, tail):
+    _bill(store, settings, "BD-401", "", files=(_pdf(f"INVOICE\nInvoice number: BD-401\nTotal $900.00\n{tail}"),))
+    found, _ = _groups(store, settings)
+    (bill,) = [bill for group in found["groups"] for bill in group["bills"]]
+    assert not bill["counted"] and bill["note"].startswith("It says nothing is due")
+    assert found["totals"] == []
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "Previous balance: -$25.00\nBalance due: $900.00",
+        "Previous balance due: -$25.00",
+        "Balance due: -$25.00\nAmount due: $900.00",
+        "Balance due: $900.00\nBalance due: (25.00)",
+        "Balance due: (25 units at 36.00)",
+        "Credit balance available: -$25.00",
+        "Balance due - $900.00",
+        "Balance due-$900.00",
+        "Balance due: -$25.00\nBalance due - $900.00",
+    ],
+)
+def test_other_negative_figures_leave_the_bill_to_pay(store, settings, tail):
+    _bill(store, settings, "BD-402", "", files=(_pdf(f"INVOICE\nInvoice number: BD-402\nTotal $900.00\n{tail}"),))
+    found, _ = _groups(store, settings)
+    (bill,) = [bill for group in found["groups"] for bill in group["bills"]]
+    assert bill["counted"] and found["totals"] == ["$900.00"]
