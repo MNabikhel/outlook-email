@@ -1157,6 +1157,10 @@ _THEIR_DAYS = when_used(
     r"discount|shortages?|damag\w*|was|were|usually|typically|normally|invoices|policy|disagree|appeal)\b|%")
 
 
+# "So we can get it reviewed in good time, could you send it in 3 days?": why it is asked, not a day of theirs.
+_SO_THAT_WE_CAN = when_used(r"(?i)\bso\s+(?:that\s+)?(?:we|i)\s+can\b[^,.\n]*,")
+
+
 _FOR_LESS = when_used(r"(?i)\bdiscount\b|\d\s*%|\bsave\b")  # "pay within 10 days to take the discount": the bill has longer
 
 
@@ -1165,6 +1169,7 @@ def within_days(sentence: str, *, as_of: date, written: date | None = None) -> s
     this message". They count from the day the email came, or from the letter's own date (``written``) where it says so."""
     for match in _WITHIN_DAYS.finditer(sentence[:1500]):
         before = re.split(r"[;\n]|\.\s", sentence[max(0, match.start() - 200) : match.start()])[-1]
+        before = _SO_THAT_WE_CAN.sub(" ", before)
         count = int(match.group("count") or _DAY_COUNTS.get(" ".join((match.group("word") or "").lower().split()).replace(" ", "-"), 0))
         if not count or not _TOLD_TO.search(before) or _THEIR_DAYS.search(before) or _FOR_LESS.search(sentence[match.end("unit") : match.end("unit") + 80]):
             continue

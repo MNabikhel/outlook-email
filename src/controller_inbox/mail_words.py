@@ -349,11 +349,20 @@ _THEY_WANT = when_used(
 )
 
 
+# "If there have been any new loans, send over copies": asked, though only in that case. "If you have questions, send us a
+# note" is a courtesy, and stays one.
+_IF_THEN_SEND = when_used(
+    r"^\W*(?:[a-z]+\s*[,-]\s*)?(?:(?:and|also|oh,?\s+and)\s+)?if\s+(?!you\s+(?:have\s+(?:any\s+)?(?:questions?|concerns?|problems?|trouble|issues?)|need|would|want|wish|like|prefer|require))"
+    r"[^.?!\n]{3,120}?,\s*(?:(?:then|please|pls)\s+)?(?:send|forward|e-?mail|get)\s+(?:(?:over|me|us)\s+){0,2}(?:(?:a\s+)?cop(?:y|ies)\b|(?:over\s+)?the\s+(?:agreements?|paperwork|contracts?|details|documents?)\b)",
+    re.IGNORECASE,
+)
+
+
 def asks_for_something(sentence: str) -> bool:
     """Whether a sentence asks the reader to do a piece of work: "please book the entry", "go ahead and post it", "I need
     the lease schedule". Not a courtesy ("please find attached", "if you have any questions, please call")."""
     text = _straight(sentence)
-    if (_IF_YOU_COULD.search(text) or _IF_I_CAN_HAVE.search(text)) and not _ASKS.search(text):
+    if (_IF_YOU_COULD.search(text) or _IF_I_CAN_HAVE.search(text) or _IF_THEN_SEND.search(text)) and not _ASKS.search(text):
         return True
     if _ONLY_IF.search(text) or _ASKS.search(text) or _is_a_compliment(text):
         return False
@@ -396,11 +405,17 @@ _CAN_YOU = when_used(
 )
 # Where a second piece of work begins in a sentence: "... on small tools, and send me the August job cost". What only
 # finishes the first ("sign the form and return the copy", "check it and tell me if ...") begins none.
-_AND_DO = when_used(
-    r"(?:\s*[,;])?\s+(?:and|then|plus)\s+(?:(?:also|then|please|pls|just|kindly|can\s+you|could\s+you)\s+)*(?="
+# What a next piece of work looks like, from its verb on.
+_NEXT_JOB = (
+    r"(?="
     r"(?!(?:let|tell|give|show)\s+(?:me|us|him|her|them)\s+(?:know\s+)?(?:if|whether|what\s+you|when|that|your)\b|(?:confirm|return|make\s+sure|get\s+back|move\s+on|take\s+care)\b)"
-    + _JOB + r"\s+(?:(?:me|us|him|her|them|out|over|up|down)\s+)*(?:the|a|an|your|my|our|his|her|their|any|all|some|who|where|how|why|what|which|to\s+the|for\s+the|\$?\d[\w,.]*|[A-Z][a-z]+)\s+\S)",
+    + _JOB + r"\s+(?:(?:me|us|him|her|them|out|over|up|down)\s+)*(?:the|a|an|your|my|our|his|her|their|any|all|some|who|where|how|why|what|which|to\s+the|for\s+the|\$?\d[\w,.]*|[A-Z][a-z]+)\s+\S)"
 )
+_AND_DO = when_used(
+    r"(?:\s*[,;])?\s+(?:and|then|plus)\s+(?:(?:also|then|please|pls|just|kindly|can\s+you|could\s+you)\s+)*" + _NEXT_JOB
+)
+# "Send me the schedule, confirm the balance and chase the waiver": a comma parts them too, when an "and" ends the list.
+_COMMA_DO = when_used(r"\s*,\s+(?:(?:also|then|please|pls|just|kindly)\s+)*(?:" + _NEXT_JOB + r"|(?=confirm\s+(?:the|your|our|a|an)\s+\S))")
 # The first half is no whole job of its own: "sign the form and mail the original", "pull the tickets and send me the total".
 _FIRST_HALF = when_used(r"\b(?:find|reach\s+out|sign|print|complete|fill|download|open|pull|gather|take|go|try|review|look|check|correct|fix|update|revise|stop\s+by|log\s*in|copy|scan)\b", re.IGNORECASE)
 _FINISHES = when_used(r"(?:find\s+out|sign|return|send|e-?mail|forward|mail|give|let|tell|show|fix|submit|upload|attach)\b", re.IGNORECASE)
@@ -421,7 +436,12 @@ def asks_apart(sentence: str) -> list[str]:
     ask = _PLEASE.search(sentence) or _CAN_YOU.search(sentence)
     start = ask.start() if ask else 0
     pieces: list[str] = []
-    for match in _AND_DO.finditer(sentence, start):
+    joins = list(_AND_DO.finditer(sentence, start))
+    if joins:
+        joins = sorted([*(comma for comma in _COMMA_DO.finditer(sentence, start) if comma.start() < joins[-1].start()), *joins], key=lambda match: match.start())
+    for match in joins:
+        if match.start() < start:
+            continue
         before = sentence[start : match.start()]
         if len(before.split()) < 3 or re.search(r"\b(?:so|because|which|who|before|after|until|when|if)\b", before, re.IGNORECASE) or (
             (_FIRST_HALF.search(before) and _FINISHES.match(sentence, match.end())) or _OF_THE_FIRST.match(sentence, match.end())
