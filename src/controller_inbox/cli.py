@@ -1144,7 +1144,7 @@ def _watch(settings: Settings, store: Store, *, once: bool) -> int:
             else:
                 print(f"{stamp} read {len(result['records'])} message(s); model read {result['read']}")
             if result.get("graph_note"):
-                print(f"{stamp} Outlook could not be read ({result['graph_note']}); the drop folder was still read.", flush=True)
+                print(f"{stamp} {result['graph_note']} The drop folder was still read.", flush=True)
             note = result.get("outlook_note") or ""
             if note and note != said:
                 print(f"{stamp} {note} The drop folder was still read.", flush=True)

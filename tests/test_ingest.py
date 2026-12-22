@@ -1223,7 +1223,7 @@ def test_watch_reads_the_drop_folder_while_outlook_is_down(settings: Settings, s
     assert "too busy" in result["graph_note"] and result["digest"] is not None
     assert not list(settings.inbox_incoming.iterdir())
     assert cli._watch(settings, store, once=True) == 0
-    assert "Outlook could not be read (Graph 503" in capsys.readouterr().out
+    assert "too busy to answer just now" in capsys.readouterr().out
 
 
 # Reading attachments again never gives a zipped file another file's text --------------------
