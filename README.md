@@ -164,7 +164,7 @@ PDFs are read from where each character sits on the page, not as a text stream, 
 
 A list of emails holds the six that fit best. When more match, the answer says how many there are (*25 emails are from “Maya”*): CloseDesk counts them itself, and gives the count to the model. A question can hold 4,000 characters, a pasted email or list included; the box says when it is longer, and doesn't send it cut.
 
-Files added to the chat are read for each question about them; other questions are about your mail as before. Two files with the same name added together are both kept (*invoice.pdf*, *invoice (2).pdf*). A file added later under a name the chat already has replaces that one, and the chat says so.
+Files added to the chat are read for each question about them; other questions are about your mail as before. Two files with the same name added together are both kept (*invoice.pdf*, *invoice (2).pdf*). A file added later under a name the chat already has replaces that one, and the chat says so. *This file*, *the workbook* or its name means the added file, also after an answer that listed an email. A damaged file, or one locked with a password, is not added, and the chat says so.
 
 In the chat, a reference such as [1] opens the file it is about: the file named in the same sentence, or the email's only file when the sentence cites a page, sheet or cell. A PDF opens in a new tab at the cited page; other files open in the text view at the cited page, slide or sheet, with the cited cell's row marked. File names in an answer are links too.
 

@@ -196,3 +196,38 @@ def test_a_file_of_a_held_email_is_not_what_a_name_finds(filled, tmp_path):
     with copied.connect() as conn:
         conn.execute("UPDATE emails SET flags = '[\"fraud_risk\"]', category = 'payment_instruction_change' WHERE id = 'AGING'")
     assert [email.id for email in copied.search_ranked(["bayview"])] == ["VISIT"]
+
+
+# A file added to the chat ------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("question", [
+    "what does this file say?", "what are the columns in this workbook?", "what is the total on this spreadsheet?", "explain that file", "summarize the workbook",
+    "what's in aging.xlsx?",
+])
+def test_this_file_is_the_one_added_though_the_last_answer_had_an_email_too(talk, question):
+    talk.add("aging.xlsx", AGING)
+    talk("how much does Bayview owe?")
+    assert "VISIT" in talk.ids
+    said = talk(question)
+    assert talk.ids == [f"chat-{talk.chat}".replace("chat-chat-", "chat-")] and "aging.xlsx" in said, said
+    assert "Customer" in said or "56,930" in said, said
+
+
+def test_a_follow_up_on_the_email_beside_an_added_file_is_still_one(talk):
+    talk.add("aging.xlsx", AGING)
+    talk("how much does Bayview owe?")
+    assert "Bayview site visit" in talk("when did that email come?") and talk.ids[0] == "VISIT"
+
+
+def test_a_damaged_file_is_not_added_and_the_other_one_is(talk, filled):
+    talk("hello")
+    added = talk.client.post(f"/chats/{talk.chat}/files", headers=PAGE, files=[
+        ("files", ("broken.pdf", b"%PDF-1.4\n1 0 obj")), ("files", ("note.txt", b"The total is $40.00"))]).json()
+    assert [card["name"] for card in added["files"]] == ["note.txt"], added
+    problem, = added["problems"]
+    assert problem.startswith("broken.pdf: this file couldn't be read") and "extraction error" not in problem
+    # One added before CloseDesk refused them.
+    filled[1].add_chat_file(talk.chat, {"filename": "old.pdf", "content_type": "", "size_bytes": 16, "sha256": "x", "text": "[extraction error: Stream has ended unexpectedly]"})
+    said = talk("what is the total on old.pdf?")
+    assert "couldn't be read" in said and "extraction error" not in said, said

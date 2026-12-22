@@ -37,6 +37,7 @@ from controller_inbox.asked import named_day as _named_day
 from controller_inbox.classify import own_words
 from controller_inbox.clock import day_words
 from controller_inbox.config import Settings
+from controller_inbox.extract import extraction_failed
 from controller_inbox.fraud import as_model_reads, attachments_locked, held_among, left_out_held, rows_as_model_reads
 from controller_inbox.local_llm import (
     AskedAgain,
@@ -974,6 +975,20 @@ def _about_added(files: EmailRecord, question: str) -> bool:
     if _named_terms(question):  # "what do we owe Ridge Paving?": its mail too
         return False
     return any(table_lookup.answer(att.extracted_text or "", question) for att in files.attachments)
+
+
+# "What does this file say?", "summarize the workbook", "what is late on this statement?": a file, not an email.
+_A_FILE = re.compile(
+    r"\b(?:this|that|the|these|those|my|our)\s+(?:[\w-]+\s+){0,2}?(?:files?|documents?|docs?|workbooks?|spreadsheets?|sheets?|excel|csv|pdfs?|attachments?)\b|"
+    r"\b(?:this|these)\s+(?:statements?|aging|ageing|reports?|lists?|registers?|ledgers?|tables?)\b",
+    re.I,
+)
+
+
+def _means_added(files: EmailRecord, question: str) -> bool:
+    """A question that says "this file" or names one, in a chat files were added to: about those, though the last
+    answer had an email in it too."""
+    return bool(_A_FILE.search(question) or agent.named_files(files.attachments, question)) and _about_added(files, question)
 
 
 # A question that names mail, whatever was added to the chat: "how much did we approve?", "which invoices are open?".
@@ -1996,6 +2011,8 @@ def _added_answer(note: str, question: str, files: EmailRecord, numbers: dict, t
         said: list[str] = []
         if not (att.extracted_text or "").strip():
             said = ["no text could be read from it"]
+        elif extraction_failed(att.extracted_text):
+            said = [chats.DAMAGED[0].lower() + chats.DAMAGED[1:]]
         elif about_due and (due := _due_lines(att)):
             late_said = True
             said = [line if len(line) <= 240 else line[:240].rsplit(" ", 1)[0] + " …" for line in due[:MAX_DUE_LINES]]
@@ -2007,7 +2024,8 @@ def _added_answer(note: str, question: str, files: EmailRecord, numbers: dict, t
         elif past := _past_the_rows_read(att, question):
             said = [past]
         else:
-            lines += [f"- {line}" for line in agent.file_matches(replace(files, attachments=[att]), question, tz=tz)]
+            # "Summarize the workbook": how the file starts, not the line that has the word "workbook".
+            lines += [f"- {line}" for line in agent.file_matches(replace(files, attachments=[att]), _A_FILE.sub(" ", question), tz=tz)]
             continue
         lines += [f"In {att.filename}:", *(f"- {line}" for line in said)]
     if about_due:
@@ -2258,6 +2276,8 @@ def answer_stream(
     meeting = asked_meeting(store, settings, question, today, email_id)
     carried = store.get_emails(before[:MAX_DUE]) if before and not email_id and meeting is None else {}
     follows = follows_up(question, [carried[one] for one in before or [] if one in carried])
+    if follows and uploads is not None and _means_added(uploads, question):
+        follows = []
     stands = None
     if meeting is None and today:
         # "What is on hold?", "who approved SE-2201?", "how much retainage are we holding?": as Bills to pay has it.
