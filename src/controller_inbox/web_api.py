@@ -38,7 +38,7 @@ from controller_inbox.local_llm import check_model
 from controller_inbox.models import DOCUMENT_LABELS, FOLDER_LABELS, IMPORTANCE_LABELS, ActionStatus, EmailRecord
 from controller_inbox.overnight import GRAPH_NOTE_KEY
 from controller_inbox.profile import active_profile, set_profile
-from controller_inbox.clock import day_words, effective_timezone, format_when, offset_label, on_daylight_time, set_timezone, zone_name
+from controller_inbox.clock import clock_time, day_words, effective_timezone, format_when, now_words, offset_label, on_daylight_time, set_timezone, zone_name
 from controller_inbox.config import PROFILES
 from controller_inbox.services import Invalid, Missing
 from controller_inbox.web_common import (
@@ -124,25 +124,25 @@ def _local(value: str, tz) -> datetime | None:
 
 
 def short_when(value: str, tz, today: date) -> str:
-    """``10:30`` today, ``Sep 22`` this year, ``Sep 22, 2025`` before."""
+    """``10:30am`` today, ``Sep 22`` this year, ``Sep 22, 2025`` before."""
     local = _local(value, tz)
     if local is None:
         return value or ""
     if local.date() == today:
-        return local.strftime("%H:%M")
+        return clock_time(local)
     if local.year == today.year:
         return f"{local.strftime('%b')} {local.day}"
     return f"{local.strftime('%b')} {local.day}, {local.year}"
 
 
 def written_at(value: str, tz) -> str:
-    """When a digest was written: ``Written at 21:54`` today, ``Written Dec 20 at 21:54`` before."""
+    """When a digest was written: ``Written at 9:54pm`` today, ``Written Dec 20 at 9:54pm`` before."""
     local = _local(value, tz)
     if local is None:
         return ""
     now = datetime.now(tz)
     day = "" if local.date() == now.date() else f" {short_when(value, tz, now.date())}"
-    return f"Written{day} at {local:%H:%M}"
+    return f"Written{day} at {clock_time(local)}"
 
 
 def due_label(due: str, today: date, *, done: bool = False) -> str:
@@ -1201,6 +1201,8 @@ def register_workspace(
             "history": view["dates"][:12],
             "newer": view["newer"],
             "older": view["older"],
+            # Each of those days as it is said: "Mon Dec 21".
+            "said": {day: day_words(day, board_date()) for day in {current, view["newer"], view["older"], *view["dates"][:12]} if day},
             "printable": f"/digest/{current}.html" if current else "",
             # Only today's can be written again; what was done since it was written is still on it.
             "today": current == board_date().isoformat(),
@@ -1341,7 +1343,7 @@ def register_workspace(
                 "zone_name": zone_name(effective_timezone(settings.timezone)),
                 "offset": offset_label(settings.tz),
                 "daylight": on_daylight_time(settings.tz),
-                "now_local": datetime.now(settings.tz).strftime("%a, %b %d, %Y · %H:%M"),
+                "now_local": now_words(settings.tz),
             },
             "model": {
                 "mode": model.mode,

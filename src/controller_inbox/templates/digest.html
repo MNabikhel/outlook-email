@@ -28,9 +28,9 @@
 
 <section class="toolbar">
   <div class="tabs">
-    {% if older %}<a href="/digest?date={{ older }}">← {{ older }}</a>{% endif %}
-    {% if payload %}<a class="on" href="/digest?date={{ payload.date }}">{{ payload.date }}</a>{% endif %}
-    {% if newer %}<a href="/digest?date={{ newer }}">{{ newer }} →</a>{% endif %}
+    {% if older %}<a href="/digest?date={{ older }}">← {{ older | shortday }}</a>{% endif %}
+    {% if payload %}<a class="on" href="/digest?date={{ payload.date }}">{{ payload.date | shortday }}</a>{% endif %}
+    {% if newer %}<a href="/digest?date={{ newer }}">{{ newer | shortday }} →</a>{% endif %}
     <a href="/digests">All past digests</a>
   </div>
   <div class="tabs">

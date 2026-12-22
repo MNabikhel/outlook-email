@@ -743,7 +743,7 @@ def test_each_app_formats_times_in_its_own_zone_even_when_another_renders_mid_pa
     app_ny, store_ny = _zoned_app(tmp_path / "ny", "America/New_York")
     app_la, _ = _zoned_app(tmp_path / "la", "America/Los_Angeles")
     client_ny, client_la = TestClient(app_ny), TestClient(app_la)
-    assert "· 09:00" in client_la.get("/").text
+    assert ", 9am" in client_la.get("/").text
 
     real_get_state = store_ny.get_state
     interleaved = []
@@ -756,8 +756,8 @@ def test_each_app_formats_times_in_its_own_zone_even_when_another_renders_mid_pa
     store_ny.get_state = get_state_with_other_render
     page = client_ny.get("/").text
     assert interleaved == [200]
-    assert "· 12:00" in page
-    assert "· 09:00" not in page
+    assert ", 12pm" in page
+    assert ", 9am" not in page
     assert 'data-tz="America/New_York"' in page
 
 
@@ -935,7 +935,7 @@ def test_mail_from_an_earlier_year_says_the_year(settings, loaded):
     assert "Sep 22, 2026" not in client.get("/inbox").text  # the sample's day: its own year isn't written
     with loaded.connect() as conn:
         conn.execute("UPDATE emails SET received_at = '2025-12-22T20:09:00+00:00' WHERE id = 'demo-newsletter'")
-    assert "Dec 22, 2025 · 15:09" in client.get("/inbox").text
-    assert "Dec 22, 2025 · 15:09" in client.get("/inbox/demo-newsletter").text
+    assert "Dec 22, 2025, 3:09pm" in client.get("/inbox").text
+    assert "Dec 22, 2025, 3:09pm" in client.get("/inbox/demo-newsletter").text
     detail = client.get("/api/mail/demo-newsletter", headers=PAGE).json()
-    assert detail["when_full"] == "Dec 22, 2025 · 15:09"
+    assert detail["when_full"] == "Dec 22, 2025, 3:09pm"

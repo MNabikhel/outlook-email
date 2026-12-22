@@ -4,6 +4,7 @@
    server says now, with a line under the change saying what happened. */
 
 import { $, $$, h, icon, plural, replace, saveFrom, skeletonReader, toast } from "./dom.js";
+import { clockTime } from "./format.js";
 import { getJSON, inSentence, postJSON, unanswered } from "./api.js";
 
 const SHORTCUTS = [
@@ -43,13 +44,13 @@ const code = (text) => h("code", null, text);
 function zoneNow(zone) {
   const parts = {};
   try {
-    new Intl.DateTimeFormat("en-US", { timeZone: zone, weekday: "short", month: "short", day: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
+    new Intl.DateTimeFormat("en-US", { timeZone: zone, weekday: "short", month: "short", day: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
       .formatToParts(new Date())
       .forEach((part) => (parts[part.type] = part.value));
   } catch (error) {
     return "";
   }
-  return `${parts.weekday}, ${parts.month} ${parts.day}, ${parts.year} · ${parts.hour}:${parts.minute}`;
+  return `${parts.weekday} ${parts.month} ${parts.day}, ${parts.year}, ${clockTime(`2000-01-01T${parts.hour}:${parts.minute}`)}`;
 }
 
 /**
