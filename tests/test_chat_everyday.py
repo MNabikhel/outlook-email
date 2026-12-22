@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from openpyxl import Workbook
 
 from conftest import _test_settings
-from controller_inbox import assistant, services, web
+from controller_inbox import assistant, bills, services, web
 from controller_inbox.demo import make_pdf
 from controller_inbox.models import RawAttachment, RawMessage
 from controller_inbox.pipeline import process_message
@@ -231,3 +231,70 @@ def test_a_damaged_file_is_not_added_and_the_other_one_is(talk, filled):
     filled[1].add_chat_file(talk.chat, {"filename": "old.pdf", "content_type": "", "size_bytes": 16, "sha256": "x", "text": "[extraction error: Stream has ended unexpectedly]"})
     said = talk("what is the total on old.pdf?")
     assert "couldn't be read" in said and "extraction error" not in said, said
+
+
+# The biggest bill --------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("question", [
+    "What's the biggest bill due this month?", "what is the largest bill we have to pay this month?", "which bill due this month is the most expensive?",
+    "what's our biggest bill this month?", "what's the highest payment due this month?",
+])
+def test_the_biggest_bill_is_the_biggest_that_is_owed(talk, question):
+    said = talk(question)
+    assert talk.ids == ["APP3", "TC", "GR", "LT", "MW", "HS"], "the largest first, one already overdue too, and the one on hold not counted"
+    assert "These 5 bills are due this month or already overdue, the largest first:" in said and "On hold" in said
+    assert "bank details" not in said, "the held email is no bill"
+
+
+def test_the_smallest_and_the_top_few(talk):
+    talk("what is our smallest open bill?")
+    assert talk.ids[:3] == ["MW", "LT", "GR"]
+    said = talk("top 3 bills due this month")
+    assert "The 3 largest of the 5 bills" in said and talk.ids == ["APP3", "TC", "GR", "HS"]
+    talk("show me the largest invoices")
+    assert talk.ids[:3] == ["APP3", "APP4", "PR"]
+
+
+def test_amounts_in_two_currencies_are_not_compared(monkeypatch, filled, talk):
+    real = bills.board
+
+    def with_euros(*args, **kwargs):
+        board = real(*args, **kwargs)
+        for group in board["groups"]:
+            for bill in group["bills"]:
+                if bill["id"] == "LT":
+                    bill["currency"] = "€"
+                if bill["id"] == "MW":
+                    bill["amount"] = None
+        return board
+
+    monkeypatch.setattr(bills, "board", with_euros)
+    said = talk("what is our biggest bill due this month?")
+    assert "different currencies aren't compared" in said and "The amount of 1 of them couldn't be read, so it is last" in said
+
+
+# One vendor's bills ------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("question, says", [
+    ("Harbor Steel bills over $5,000", "Apart from what isn't counted, no Harbor Steel bill is over $5,000."),
+    ("Harbor Steel bills due by Friday", "Apart from what isn't counted, no Harbor Steel bill is due by Friday December 25."),
+    ("Metro Waste bills over $5,000", "No Metro Waste bill is over $5,000."),
+    ("Tri-County bills due next week", "No Tri-County bill is due next week."),
+])
+def test_no_bill_of_one_vendor_says_whose(talk, question, says):
+    assert says in talk(question)
+
+
+@pytest.mark.parametrize("question", ["Tri-County bills due by Friday", "Tri-County bills due this week", "what do we owe Tri-County this week?"])
+def test_a_vendors_overdue_bill_is_told_of_when_nothing_else_is_due(talk, question):
+    said = talk(question)
+    assert "No Tri-County bill is due" in said and "1 is already overdue: ask *which Tri-County bills are overdue?*" in said
+    talk("which Tri-County bills are overdue?")
+    assert talk.ids == ["TC"]
+
+
+def test_this_week_tells_of_what_is_overdue_already(talk):
+    assert "3 more are already overdue" in talk("which bills are due this week?")
+    assert "overdue" not in talk("which bills are due next week?")

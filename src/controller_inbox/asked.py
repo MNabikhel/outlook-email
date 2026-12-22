@@ -163,7 +163,8 @@ class Due:
     """The days something is to fall due in, and how to say it ("due by Friday September 25", "overdue").
 
     ``spans``: the days, as (first, last) pairs with both ends in ("tomorrow or Friday" is two). ``up_to``: asked by a
-    day ("by Friday"), so what is overdue already is worth a word."""
+    day ("by Friday"), or of what is still to come of a period ("this month", from today on), so what is overdue
+    already is worth a word."""
 
     spans: tuple[tuple[date, date], ...]
     said: str
@@ -311,7 +312,7 @@ def due(question: str, today: date) -> Due | None:
         spans.insert(0, (date.min, today - timedelta(days=long + (0 if least and long else 1))))
         how = f"{'at least' if least else 'more than'} {long} day{'' if long == 1 else 's'} overdue" if long else "overdue"
         words = f"{how} or {words}" if words else how
-    return Due(tuple(spans), words, up_to=late is None and any(part[3] for part in parts)) if spans else None
+    return Due(tuple(spans), words, up_to=late is None and any(up_to or first == today < last for first, last, _said, up_to in parts)) if spans else None
 
 
 _EACH = re.compile(rf"(?:{_NEXT_ONE})?(?P<one>{_ONE})", re.I)
@@ -749,3 +750,32 @@ def _shown(value: float, currency: str | None) -> str:
 def without_amount(question: str) -> str:
     """The question less the limits it puts on an amount."""
     return _cut(question or "", [match.span() for _kind, match, _figures in _limits(question)])
+
+
+# The largest and the smallest -----------------------------------------------------------------------------------
+
+_HOW_FEW = r"(?:\d{1,2}|two|three|four|five|six|seven|eight|nine|ten)"
+_ORDER = (
+    ("smallest", re.compile(rf"\b(?:(?P<few>{_HOW_FEW})\s+)?(?:smallest|lowest|cheapest|littlest|least\s+expensive)\b(?:\s+(?P<few2>{_HOW_FEW})\b)?", re.I)),
+    ("largest", re.compile(
+        rf"\btop\s+(?:(?P<few3>{_HOW_FEW})\b|(?=bills?\b|invoices?\b|payments?\b))(?:\s+(?:biggest|largest|highest))?|"
+        rf"\b(?:(?P<few>{_HOW_FEW})\s+)?(?:biggest|largest|highest|greatest|costliest|priciest|(?:the\s+)?most\s+expensive)\b(?:\s+(?P<few2>{_HOW_FEW})\b)?|"
+        r"\bthe\s+most\s+(?=(?:we|i)\s+(?:still\s+)?(?:owe|have\s+to\s+pay|need\s+to\s+pay|must\s+pay)\b)|\b(?:sorted\s+|ordered\s+|ranked\s+)?by\s+(?:amount|size)\b", re.I)),
+)
+
+
+def order(question: str) -> tuple[str, int]:
+    """Whether a question asks for the "largest" or the "smallest" of something ("our biggest bill", "the 3 cheapest"),
+    and how many of them (0: it doesn't say); ("", 0) when it asks for neither."""
+    for which, pattern in _ORDER:
+        if match := pattern.search(question or ""):
+            few = next((value for key, value in match.groupdict().items() if value), "").lower()
+            return which, int(few) if few.isdigit() else _COUNTS.get(few, 0)
+    return "", 0
+
+
+def without_order(question: str) -> str:
+    """The question less the words that ask for the largest or the smallest."""
+    for _which, pattern in _ORDER:
+        question = pattern.sub(" ", question or "")
+    return question

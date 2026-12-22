@@ -705,14 +705,14 @@ def pick_sources(
     there or the email answers it, on the email and its conversation when their words do. When all mail was looked at
     for what falls due or has an amount, ``report`` gets the words ("terms") and the kinds of mail ("kinds") it names.
     """
-    deadline, limit = _names_deadline(question), amount_window(question)
+    deadline, limit, ordered = _names_deadline(question), amount_window(question), bool(bill_order(question)[0])
     about_today = bool(_TODAY.search(question) or _MY_DAY.search(question) or deadline)
     picked: dict[str, EmailRecord] = {}
     current = store.get_email(email_id) if email_id else None
     if current is not None:
         picked[current.id] = current
     # "What's due by Friday?", "bills over $5,000": every email there is, whichever is open.
-    if current is not None and not ((deadline or limit) and not _names_mail(question) and not on_screen_question(question)):
+    if current is not None and not ((deadline or limit or ordered) and not _names_mail(question) and not on_screen_question(question)):
         named = _named_terms(asked.without_amount(asked.without_due(question)))
         if _HISTORY.search(question):
             matter, thread, held = _matter(store, current)
@@ -742,6 +742,7 @@ def pick_sources(
     # "What is due next week?", "bills over $5,000": the days and the amount are no search words (``_list_of`` reads them).
     stripped = _TODAY.sub(" ", _MY_DAY.sub(" ", asked.without_due(question) if deadline else question)) if about_today else question
     stripped = asked.without_amount(stripped) if limit else stripped
+    stripped = _RIGHT_NOW.sub(" ", asked.without_order(stripped)) if ordered else stripped
     kinds: list[DocumentType] = []
     for pattern, categories in _INTENTS:
         if pattern.search(question):
@@ -751,7 +752,7 @@ def pick_sources(
     terms = keywords(_HOW.sub(" ", _HELP.sub(" ", stripped)) if _HELP.search(stripped) else stripped)
     if terms:
         terms = keywords(stripped)
-    if report is not None and (deadline or limit):
+    if report is not None and (deadline or limit or ordered):
         report.update(terms=[term for term in terms if term not in _SAYS_NOTHING], kinds=kinds)
     by_search, by_meaning, how = semantic.find_mail(store, settings, stripped, terms, limit=MAX_SOURCES)
     if terms and report is not None:
@@ -774,6 +775,8 @@ def pick_sources(
         matches = [*(email for email in of_kind if _has_words(email, said)), *by_search, *of_kind] or by_kind
     found = list({email.id: email for email in [*matches, *by_search, *by_kind]}.values())[:MAX_SOURCES]
     hits = {email.id for email in matches} & {email.id for email in found}
+    if absent and report is not None and (deadline or limit):
+        report["count"] = Count(0, asked=False, absent=tuple(_as_typed(term, question) for term in absent))
     if hits and report is not None and not (about_today or deadline or limit):
         count = count_mail(store, question, [term for term in terms if term not in absent], kinds, listed=len(hits))
         count.absent = tuple(_as_typed(term, question) for term in absent)
@@ -1439,13 +1442,14 @@ _SAYS_NOTHING = _ONLY_PAYING | {
     "item", "thing", "stuff", "task", "date", "work", "job", "left", "come", "coming", "upcoming", "fall", "falling", "still", "finish", "complete",
     "completed", "done", "submit", "file", "send", "handle", "approve", "sign", "amount", "worth", "deadline", "due",
 }
+_RIGHT_NOW = re.compile(r"\b(?:right\s+now|at\s+the\s+moment|at\s+present|as\s+of\s+(?:now|today))\b", re.I)
 MAX_DUE = 12  # emails a "what's due next week?" answer lists
 
 
 def _names_mail(question: str) -> list[str]:
     """The words of a question that say which mail it means, past the days, the amount and the kind it asks for:
     "Harbor" in "Harbor bills over $5,000 due by Friday", none in "what bills are due by Friday?"."""
-    rest = _TODAY.sub(" ", _MY_DAY.sub(" ", asked.without_amount(asked.without_due(question))))
+    rest = _TODAY.sub(" ", _MY_DAY.sub(" ", _RIGHT_NOW.sub(" ", asked.without_order(asked.without_amount(asked.without_due(question))))))
     for pattern in (_BILLS_ASKED, _OWED_ASKED, _PAYMENTS_ASKED, *(pattern for pattern, _kinds in _INTENTS)):
         rest = pattern.sub(" ", rest)
     return [term for term in keywords(rest) if term not in _SAYS_NOTHING]
@@ -1486,6 +1490,21 @@ def amount_window(question: str) -> asked.Amount | None:
     if _BILLS_ASKED.search(question):
         return limit
     return limit if _AMOUNTS_OF.search(question) and not _ROWS_ASKED.search(question) else None
+
+
+def bill_order(question: str) -> tuple[str, int]:
+    """"largest" or "smallest", and how many, when a question asks that of the bills to pay ("what's our biggest bill?",
+    "the 3 largest payments due this month"); ("", 0) otherwise."""
+    if asked.on_a_document(question) or not (_BILLS_ASKED.search(question) or re.search(r"\bpayments?\b[^?.!]*\bdue\b|\bowe\b|\b(?:have|need)\s+to\s+pay\b", question, re.I)):
+        return "", 0
+    return asked.order(question)
+
+
+def _with_due(question: str) -> str:
+    """"What's our biggest bill this month?" and "What do we owe Harbor this week?" as "… due this month?"."""
+    if not (bill_order(question)[0] or re.search(r"\b(?:do|will)\s+we\s+(?:still\s+)?(?:owe|have\s+to\s+pay|need\s+to\s+pay)\b", question, re.I)) or asked.names_due(question):
+        return question
+    return re.sub(r"\b(?:(?:in|for)\s+)?((?:this|next)\s+(?:week|month|quarter|year)|tomorrow|today)\b", r"due \1", question, count=1, flags=re.I)
 
 
 def _said(window: asked.Due | None, limit: asked.Amount | None) -> str:
@@ -1545,6 +1564,11 @@ class Listed:
     others: list[str] = field(default_factory=list)
     overdue: int = 0  # asked "by" a day: how many more are overdue already
     held: int = 0  # emails held as possible payment fraud whose amount fits: counted, never listed
+    who: str = ""  # whose bills or mail it asks for, as typed: "Harbor Steel"
+    order: str = ""  # "largest" or "smallest", when it asks for those: the bills by amount, not by day
+    few: int = 0  # how many of those it asks for
+    known: bool = False  # Bills to pay has a bill of ``who``'s, whether it fits or not
+    late: str = ""  # with ``order``, ``said`` when bills overdue already are among ``bills``: "due this month or already overdue"
 
     @property
     def said(self) -> str:
@@ -1578,12 +1602,15 @@ def _list_of(store: Store, settings: Settings, question: str, searched: dict[str
     """The mail that falls due when a question asks, or whose amount is what it asks, in all mail: of the kind and with
     the names the question has (``pick_sources``'s report). None when it asks for neither, or when it names a kind or
     someone and none of it fits: the search's matches answer that."""
-    window, limit = due_window(question, today), amount_window(question)
-    if window is None and limit is None:
+    window, limit, order = due_window(question, today), amount_window(question), bill_order(question)
+    if window is None and limit is None and not order[0]:
         return None
-    if _about_bills(question, window):
-        found = _bills_listed(store, settings, window, limit, _names_mail(question), today)
-        return found if found.emails or not _names_mail(question) else None
+    if order[0] or _about_bills(question, window):
+        names = _names_mail(question)
+        found = _bills_listed(store, settings, window, limit, names, today, order=order)
+        found.who = " ".join(_as_typed(name, question) for name in names)
+        # "No Harbor Steel bill is over $5,000", when there is a bill of theirs at all.
+        return found if found.emails or not names or found.known else None
     terms, kinds = list(searched.get("terms", [])), set(searched.get("kinds", []))
     held = 0
     if window is not None:
@@ -1603,18 +1630,18 @@ def _list_of(store: Store, settings: Settings, question: str, searched: dict[str
         return (not kinds or email.category in kinds) and _is_about(email, terms)
 
     emails = [email for email in emails if wanted(email)]
-    if not emails and (terms or kinds):
-        return None
     overdue = 0
     if window is not None and window.up_to and limit is None:
         ids = {email.id for email in emails}
         overdue = sum(1 for email in due_mail(store, asked.due("overdue", date.fromisoformat(today))) if email.id not in ids and wanted(email))
-    return Listed(window, limit, emails[: MAX_DUE + 1], overdue=overdue, held=held)
+    if not emails and not overdue and (terms or kinds):
+        return None
+    return Listed(window, limit, emails[: MAX_DUE + 1], overdue=overdue, held=held, who=" ".join(_as_typed(term, question) for term in terms))
 
 
-def _bills_listed(store: Store, settings: Settings, window: asked.Due | None, limit: asked.Amount | None, terms: list[str], today: str) -> Listed:
-    """The bills due in ``window`` with an amount in ``limit``, soonest first, as Bills to pay lists them (bills.py),
-    from the vendor ``terms`` name when they name one."""
+def _bills_listed(store: Store, settings: Settings, window: asked.Due | None, limit: asked.Amount | None, terms: list[str], today: str, *, order: tuple[str, int] = ("", 0)) -> Listed:
+    """The bills due in ``window`` with an amount in ``limit``, soonest first or in the ``order`` asked for, as Bills to
+    pay lists them (bills.py), from the vendor ``terms`` name when they name one."""
     from controller_inbox import bills
     from controller_inbox.store import invoice_key
 
@@ -1628,9 +1655,24 @@ def _bills_listed(store: Store, settings: Settings, window: asked.Due | None, li
         return limit is None or (bill["amount"] is not None and limit.compares(bill["currency"]))
 
     then = [bill for bill in rows if window is None or (bill["due"] and window.holds(date.fromisoformat(bill["due"])))]
+    overdue: list[dict[str, Any]] = []
+    if window is not None and window.up_to:
+        late, ids = asked.due("overdue", date.fromisoformat(today)), {bill["id"] for bill in then}
+        overdue = [bill for bill in rows if bill["group"] == "overdue" and bill["counted"] and bill["id"] not in ids
+                   and late.holds(date.fromisoformat(bill["due"])) and (limit is None or (compared(bill) and limit.holds(bill["amount"])))]
+    if order[0]:  # "our biggest bill due this month": one that fell due on the 3rd and isn't paid is not left out of it
+        then = then + overdue
     fit = [bill for bill in then if compared(bill) and (limit is None or limit.holds(bill["amount"]))]
     not_compared = [bill for bill in then if not compared(bill) and bill["counted"]]
-    found = Listed(window, limit, [], bills=_copies_once(sorted(fit, key=lambda bill: (not bills.is_owed(bill), bill["due"] or "9999"))), not_compared=not_compared)
+
+    def place(bill: dict[str, Any]) -> tuple:
+        if not order[0]:
+            return not bills.is_owed(bill), bill["due"] or "9999"
+        # One currency after the other: €900 is no more nor less than $1,000. One with no amount that could be read is last.
+        amount = bill["amount"]
+        return not bills.is_owed(bill), amount is None, bill["currency"] or "", (amount or 0) * (1 if order[0] == "smallest" else -1)
+
+    found = Listed(window, limit, [], bills=_copies_once(sorted(fit, key=place)), not_compared=not_compared, order=order[0], few=order[1], known=bool(terms and rows))
     if limit is not None:
         found.held = sum(1 for bill in board["held"] if limit.compares(bill["currency"]) and limit.holds(bill["amount"])) if not terms else 0
         # An invoice in a wire request, say, has no line in Bills to pay: the question asked for it all the same.
@@ -1648,11 +1690,10 @@ def _bills_listed(store: Store, settings: Settings, window: asked.Due | None, li
         others = store.get_emails(found.others)
         found.others = [one for one in found.others if one in others and _is_about(others[one], terms)
                         and (window is None or any(window.holds(day) for day in _due_dates(others[one])))]
-    if window is not None and window.up_to:
-        late = asked.due("overdue", date.fromisoformat(today))
-        ids = {bill["id"] for bill in then}
-        found.overdue = sum(1 for bill in rows if bill["group"] == "overdue" and bill["counted"] and bill["id"] not in ids
-                            and late.holds(date.fromisoformat(bill["due"])) and (limit is None or (compared(bill) and limit.holds(bill["amount"]))))
+    if not order[0]:
+        found.overdue = len(overdue)
+    elif overdue:
+        found.late = f"{found.said} or already overdue"
     wanted = list(dict.fromkeys([bill["id"] for bill in (*found.bills[:MAX_DUE], *not_compared[:MAX_UNCOMPARED])] + found.others[:MAX_UNCOMPARED]))
     by_id = store.get_emails(wanted)
     found.emails = [by_id[one] for one in wanted if one in by_id]
@@ -1698,15 +1739,26 @@ def _bills_answer(note: str, listed: Listed, sources: list[EmailRecord], numbers
     # Told apart as the page does: what it adds up, then the copies, what says nothing is due, and the long past due.
     rows = [bill for bill in listed.bills or [] if bills.is_owed(bill)]
     rest = [bill for bill in listed.bills or [] if not bills.is_owed(bill)]
+    said = listed.late or said or "in Bills to pay"
     if rows:
-        lines = [f"{note} {'This bill is' if len(rows) == 1 else f'These {len(rows)} bills are'} {said}:"]
-        lines += [_bill_line(bill, numbers) for bill in rows[:MAX_DUE]]
+        head = "This bill is" if len(rows) == 1 else f"These {len(rows)} bills are"
+        every, rows = len(rows), rows[: listed.few or len(rows)]
+        if len(rows) < every:
+            head = f"The {f'{len(rows)} ' if len(rows) > 1 else ''}{listed.order} of the {every} bills that are"
+        first = f", the {listed.order} first" if listed.order and len(rows) == every > 1 else ""
+        lines = [f"{note} {head} {said}{first}:"]
+        lines += [_bill_line(bill, numbers, "overdue" if listed.late and bill["group"] == "overdue" else "") for bill in rows[:MAX_DUE]]
         if len(rows) > MAX_DUE:
             lines.append(f"The first {MAX_DUE} are listed: Bills to pay, in the left menu, has them all.")
+        if listed.order and len({bill["currency"] for bill in rows if bill["amount"] is not None}) > 1:
+            lines.append("Amounts in different currencies aren't compared: each currency has its own order.")
+        if listed.order and (unread := sum(1 for bill in rows if bill["amount"] is None)):
+            lines.append(f"The amount of {unread} of them couldn't be read, so {'it is' if unread == 1 else 'they are'} last.")
         if len(rows) > 1 and (totals := bills.totals(rows)):
             lines.append(f"They add up to {' and '.join(totals)}.")
     else:
-        lines = [f"{note} No bill is {said}."]
+        whose = f"{listed.who} bill" if listed.who else "bill"
+        lines = [f"{note} No {whose} is {said}." if not rest else f"{note} Apart from what isn't counted, no {whose} is {said}."]
     if rest:
         room = max(MAX_UNCOMPARED, MAX_DUE - len(rows))
         lines.append("Not counted, as in Bills to pay:")
@@ -1735,8 +1787,8 @@ def _also(listed: Listed) -> list[str]:
     """What an answer about a day or an amount leaves out, said under it: what is overdue already, and held mail."""
     lines = []
     if n := listed.overdue:
-        which = "what is overdue?" if listed.bills is None else "which bills are overdue?"
-        lines.append(f"{n} more {'is' if n == 1 else 'are'} already overdue: ask *{which}* to see {'it' if n == 1 else 'them'}.")
+        which = "what is overdue?" if listed.bills is None else f"which {listed.who + ' ' if listed.who else ''}bills are overdue?"
+        lines.append(f"{n}{' more' if listed.emails else ''} {'is' if n == 1 else 'are'} already overdue: ask *{which}* to see {'it' if n == 1 else 'them'}.")
     if n := listed.held:
         lines.append(f"{n} email{' held as possible payment fraud is' if n == 1 else 's held as possible payment fraud are'} left out: verify by phone before paying anything.")
     return lines
@@ -1756,7 +1808,7 @@ def _listed_answer(note: str, listed: Listed, sources: list[EmailRecord], number
     wanted = {email.id for email in listed.emails}
     emails = [email for email in sources if email.id in wanted and email.id != current_id]
     if not emails:
-        return "\n".join([f"{note} Nothing is {listed.said}.", *([] if for_model else _also(listed))])
+        return "\n".join([f"{note} Nothing {f'with “{listed.who}” ' if listed.who else ''}is {listed.said}.", *([] if for_model else _also(listed))])
     lines = [f"{note} {'This is' if len(emails) == 1 else 'These are'} {listed.said}:"]
     for email in emails[:MAX_DUE]:
         what = ""
@@ -1924,6 +1976,8 @@ def offline_answer(
     if found:
         window, limit = due_window(question, today), amount_window(question)
         narrowed = window is not None or limit is not None
+        if narrowed and count is not None and count.absent:
+            return f"{note} {count.none_has}, so nothing of theirs is {_said(window, limit)}."
         if narrowed:
             # "Due this week" keeps the matches that fall due then; one with no due date isn't. "Over $5,000", the ones
             # whose amount is; held mail's is not looked at.
@@ -2270,6 +2324,7 @@ def answer_stream(
         half = MAX_QUESTION // 2 - 20
         yield {"type": "step", "text": f"The question is too long: read its first and last {half:,} characters of {len(question):,}"}
         question = f"{question[:half]}\n[… left out …]\n{question[-half:]}"
+    question = _with_due(question)
     focus = focus or []
     searched: dict[str, Any] = {}
     asked_about = email_id  # as the page sent it: the offer of more time asks again about the same email
