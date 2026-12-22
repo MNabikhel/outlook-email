@@ -31,7 +31,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from controller_inbox import (
-    agent, appearance, backups, bills, calendar_events, company, cost_codes, documents, fixes, fraud, later, learn, link_judge, links, local_llm, model_choice, model_fit, model_roles, ocr, on_hold, open_email, outlook_desktop, outlook_sync, page_details, page_view, pay_word, payapp, payment_questions,
+    agent, appearance, backups, bills, calendar_events, company, cost_codes, documents, fixes, fraud, later, learn, link_judge, links, local_llm, model_choice, model_fit, model_roles, month_end, ocr, on_hold, open_email, outlook_desktop, outlook_sync, page_details, page_view, pay_word, payapp, payment_questions,
     same_bill, semantic, senders, services, shortcut, sort_again, statements, table_finder, table_lookup, unread_files, updates, version, vision,
 )
 from controller_inbox.local_llm import check_model
@@ -1199,6 +1199,21 @@ def register_workspace(
         with service_errors(missing="That email isn't here any more."):
             said = services.mark_bill(store, settings, str(data.get("id") or ""), str(data.get("bill") or ""), str(data.get("mark") or ""), board_date())
         return {"ok": True, **said, "call": said["email_done"] and store.call_left(str(data["id"])), "counts": store.counts()}
+
+    @api.get("/month-end")
+    def month_end_page(month: str = ""):
+        """What to look at before a month is closed: not here yet, came later, still open (month_end.py)."""
+        today = board_date()
+        return month_end.view(month_end.board(store, settings, today, month_end.month_of(month, today)))
+
+    @api.post("/month-end/mark")
+    def mark_month_end(data: dict = Depends(json_body)):
+        """Tick a row of a month's page, or keep a note on it: ``{"month": "2026-11", "item": the row's, "ticked": true or
+        false, "note"}``; what is left out stays."""
+        ticked, note = data.get("ticked"), data.get("note")
+        with service_errors():
+            found = month_end.mark(store, settings, board_date(), str(data.get("month") or ""), str(data.get("item") or ""), ticked=ticked if isinstance(ticked, bool) else None, note=note if isinstance(note, str) else None)
+        return {"ok": True, **found}
 
     @api.post("/bills/pay")
     async def pay_mark(request: Request):

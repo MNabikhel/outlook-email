@@ -51,6 +51,7 @@
         <a href="/attachments" class="{{ 'on' if page == 'attachments' else '' }}" data-icon="clip">Attachments</a>
         <a href="/coding" class="{{ 'on' if page == 'coding' else '' }}" data-icon="coding">AP coding{% if coding_counts.review and not coding_counts.waiting %} <i>{{ coding_counts.review }}</i>{% endif %}</a>
         <a href="/bills" class="{{ 'on' if page == 'bills' else '' }}" data-icon="bills">Bills to pay</a>
+        <a href="/month-end" class="{{ 'on' if page == 'month-end' else '' }}" data-icon="month">Month-end</a>
         <a href="/fraud" class="{{ 'on' if page == 'fraud' else '' }}" data-icon="fraud">Fraud check{% if counts.fraud_alerts %} <i>{{ counts.fraud_alerts }}</i>{% endif %}</a>
         <a href="/settings" class="{{ 'on' if page == 'settings' else '' }}" data-icon="settings">Settings</a>
       </nav>

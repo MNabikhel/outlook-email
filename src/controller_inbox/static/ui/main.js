@@ -12,6 +12,7 @@ import { createChat } from "./chat.js";
 import { createOverlays } from "./palette.js";
 import { traceView } from "./trace.js";
 import { calendarView, isDay, rangeOf } from "./calendar.js";
+import { monthEndView } from "./month_end.js";
 import { OTHER_HERE, SLOW, askOnOpening, isMine, waitForCloseDesk } from "./update_ask.js";
 // In the CloseDesk window, what leaves CloseDesk opens where it would from a browser.
 import { pageLoaded } from "./in_window.js";
@@ -78,6 +79,10 @@ function parse() {
   else if (first === "bills") route.list = "bills";
   else if (first === "coding") route.list = `coding:${q.get("status") || "review"}`;
   else if (first === "digest" || first === "settings") route.list = null;
+  else if (first === "month-end") {
+    route.list = null;
+    route.month = q.get("month") || "";
+  }
   else if (first === "calendar") {
     route.list = null;
     route.calView = q.get("view") || "week";
@@ -104,6 +109,7 @@ function classicUrl() {
   const [key, value = ""] = (list || "").split(":");
   if (emailId || traceId) return `/inbox/${enc(emailId || traceId)}${file ? `/files/${file}` : ""}`;
   if (view === "digest") return date ? "/digests" : "/digest";
+  if (view === "month-end") return `/month-end${S.route.month ? `?month=${enc(S.route.month)}` : ""}`;
   if (key === "search") return `/inbox?q=${enc(list.slice(7))}`;
   if (view === "folder") return `/folder/${enc(value)}${list.endsWith(":done") ? "?done=1" : ""}`;
   if (view === "tasks") return `/actions?status=${enc(value)}`;
@@ -147,6 +153,7 @@ const NAV = [
   { id: "fraud", label: "Fraud check", icon: "fraud", url: "/app/fraud", count: (m) => m.counts.fraud_alerts, tone: "danger" },
   { id: "coding", label: "AP coding", icon: "coding", url: "/app/coding", count: (m) => (m.coding.waiting ? 0 : m.coding.review) },
   { id: "bills", label: "Bills to pay", icon: "bills", url: "/app/bills" },
+  { id: "month-end", label: "Month-end", icon: "month", url: "/app/month-end" },
   { heading: "" },
   { id: "digest", label: "Daily digest", icon: "digest", url: "/app/digest" },
   { id: "settings", label: "Settings", icon: "settings", url: "/app/settings" },
@@ -836,7 +843,7 @@ function loadMore(spec) {
   return ensureList(spec.key, { force: true, quiet: true });
 }
 
-const navId = () => (S.route && !S.route.list && ["digest", "settings", "calendar"].includes(S.route.view) ? S.route.view : S.list ? listSpec(S.list.spec.key).nav : "");
+const navId = () => (S.route && !S.route.list && ["digest", "settings", "calendar", "month-end"].includes(S.route.view) ? S.route.view : S.list ? listSpec(S.list.spec.key).nav : "");
 
 /* ---------- Moving and opening ---------- */
 
@@ -895,13 +902,15 @@ function closeEmail() {
     S.focus = { emailId: S.route.traceId, at: "matter" };
     return navigate(`/app/mail/${enc(S.route.traceId)}`);
   }
-  if (S.route.view === "calendar" || S.route.view === "settings" || S.route.view === "digest") {
+  if (["calendar", "settings", "digest", "month-end"].includes(S.route.view)) {
     // The back arrow on a page of its own: to the list left open behind it.
     return navigate(S.list ? S.list.spec.url : "/app");
   }
   if (S.route.emailId) {
     // Opened from the daily digest: back to it, where it was being read.
     if (openedFrom().startsWith("/app/digest")) return history.back();
+    // Opened from the month's list: back to it, where it was being read.
+    if (openedFrom().startsWith("/app/month-end")) return history.back();
     // Opened from a meeting: back to the calendar, with the meeting open.
     if (openedFrom().startsWith("/app/calendar")) return navigate(openedFrom());
     navigate(S.list ? S.list.spec.url : "/app");
@@ -1402,6 +1411,37 @@ function showCalendar(route) {
     });
 }
 
+// What was being written on the Month-end page and isn't saved, and what was folded away, by month: kept while other pages are open.
+const monthNotes = new Map();
+const monthFolds = new Map();
+const ofMonth = (kept, month) => kept.get(month) || kept.set(month, new Map()).get(month);
+
+function showMonthEnd(route, { again = false } = {}) {
+  document.title = "Month-end · CloseDesk";
+  const key = `month-end:${route.month}`;
+  if (S.shown !== key) setReader(skeletonReader(), "", { animate: false });
+  const wanted = () => S.route.view === "month-end" && S.route.month === route.month;
+  getJSON(`/api/month-end${route.month ? `?month=${enc(route.month)}` : ""}`)
+    .then((data) => {
+      if (!wanted()) return;
+      if (data.empty) return setReader(getStarted(S.meta, { processMail, openDropFolder, loadSample }), key);
+      document.title = `Month-end: ${data.label} · CloseDesk`;
+      const held = document.activeElement && document.activeElement.closest && document.activeElement.closest(".month-row");
+      const at = again && held ? held.dataset.item : "";
+      const save = (change) => onItsWay(postJSON("/api/month-end/mark", change));
+      const say = (error) => {
+        toast(error.message, { tone: "error" });
+        if (error.status === 400 && wanted()) showMonthEnd(route, { again: true }); // the row went: the page as it is now
+      };
+      setReader(monthEndView(data, { save, say, notes: ofMonth(monthNotes, data.month), open: ofMonth(monthFolds, data.month) }), key, again);
+      const row = at && [...reader.querySelectorAll(".month-row")].find((el) => el.dataset.item === at);
+      if (row) row.querySelector("input").focus({ preventScroll: true });
+    })
+    .catch((error) => {
+      if (wanted()) setReader(errorView(error.message), "error");
+    });
+}
+
 function showSettings() {
   document.title = "Settings · CloseDesk";
   settings.open();
@@ -1418,7 +1458,7 @@ async function sync() {
   S.route = route;
   // No email in the address now: one still on its way (a slow email, or its file) is dropped when it lands.
   if (!route.emailId) S.emailToken += 1;
-  const doc = route.view === "digest" || route.view === "settings" || route.view === "trace" || route.view === "calendar";
+  const doc = route.view === "digest" || route.view === "settings" || route.view === "trace" || route.view === "calendar" || route.view === "month-end";
   ws.classList.toggle("doc", doc);
   ws.classList.toggle("wide", Boolean(route.file));
   ws.classList.toggle("reading", Boolean(route.emailId) || doc);
@@ -1430,6 +1470,7 @@ async function sync() {
     updateRail(route.view);
     if (route.view === "trace") return showTrace(route.traceId);
     if (route.view === "calendar") return showCalendar(route);
+    if (route.view === "month-end") return showMonthEnd(route);
     return route.view === "digest" ? showDigest(route.date) : showSettings();
   }
   if (before && (before.view === "digest" || before.view === "settings") && S.list) {
@@ -2198,6 +2239,7 @@ function newDay(was, today) {
     else showCalendar(S.route);
   }
   else if (S.route.view === "digest") showDigest(S.route.date);
+  else if (S.route.view === "month-end") showMonthEnd(S.route, { again: true });
   else if (S.route.view === "trace") showTrace(S.route.traceId);
 }
 
@@ -2564,7 +2606,7 @@ document.addEventListener("click", (event) => {
 });
 
 let goPending = 0;
-const GO = { t: "/app", m: "/app/calendar", i: "/app/folder/important", n: "/app/folder/informational", r: "/app/folder/reference", a: "/app/all", k: "/app/tasks", l: "/app/later", f: "/app/fraud", c: "/app/coding", b: "/app/bills", d: "/app/digest", s: "/app/settings" };
+const GO = { t: "/app", m: "/app/calendar", i: "/app/folder/important", n: "/app/folder/informational", r: "/app/folder/reference", a: "/app/all", k: "/app/tasks", l: "/app/later", f: "/app/fraud", c: "/app/coding", b: "/app/bills", e: "/app/month-end", d: "/app/digest", s: "/app/settings" };
 
 document.addEventListener("keydown", (event) => {
   if (S.updating) return; // nothing to go to or start while CloseDesk is down to update

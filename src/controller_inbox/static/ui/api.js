@@ -64,7 +64,7 @@ export async function getBlob(path, { signal } = {}) {
 }
 
 // Small changes that are saved at once as a rule. What a model or a file is waited for says so by itself.
-const SAVED_AT_ONCE = /^\/api\/(tasks|bills|today)\/|^\/api\/mail\/[^/]+\/(done|later|copy|statement|coding|fraud|category|needs-me)$/;
+const SAVED_AT_ONCE = /^\/api\/(tasks|bills|today|month-end)\/|^\/api\/mail\/[^/]+\/(done|later|copy|statement|coding|fraud|category|needs-me)$/;
 const SLOW = 3000;
 let onSlow = null;
 

@@ -1062,6 +1062,9 @@ def _link_stored_mail(settings: Settings, store: Store) -> None:
         calendar_events.catch_up_invites(store, settings)
     except Exception:
         log.warning("Couldn't read the stored invitations yet", exc_info=True)
+    from controller_inbox import month_end, services
+
+    month_end.ready(store, settings, services.board_day(store, settings))  # so the page opens at once the first time too
 
 
 # How Outlook can be connected (outlook_sync.routes), as the commands say it.

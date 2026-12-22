@@ -1924,3 +1924,31 @@ dialog.update-ask progress { width: 100%; }
 .same-bill p { margin: 0 0 6px; color: var(--text); }
 .same-bill .row-actions { margin-top: 8px; }
 .not-same { background: var(--warn-soft); color: var(--warn); font-weight: 600; padding: 1px 5px; border-radius: 4px; }
+
+/* The Month-end page (month_end.js): a list to work down, a tick and a note on each row. */
+.month-end .month-held { margin: 0; color: var(--text-2); }
+.month-end .month-held .ico, .month-end .month-held svg { vertical-align: -2px; }
+.month-section > p { margin: 4px 0 0; }
+.month-section details { margin-top: 10px; }
+.month-section summary { cursor: pointer; font-weight: 600; padding: 4px 0; }
+.month-section details > p { margin: 0 0 2px; }
+.month-rows { list-style: none; margin: 6px 0 0; padding: 0; }
+.month-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; gap: 2px 12px; align-items: start; padding: 8px 0; border-top: 1px solid var(--border); }
+.month-rows > .month-row:first-child { border-top: 0; }
+.month-tick input { width: 18px; height: 18px; margin: 1px 0 0; accent-color: var(--accent); cursor: pointer; }
+.month-words { min-width: 0; overflow-wrap: anywhere; display: flex; flex-direction: column; gap: 1px; }
+.month-words small { color: var(--muted); font-size: calc(12.5px * var(--size)); }
+.month-words small[hidden], .month-note[hidden] { display: none; }
+.month-words .month-why { color: var(--text-2); }
+.month-words .month-changed { color: var(--warn); font-weight: 600; }
+.month-amount { font-variant-numeric: tabular-nums; font-weight: 600; white-space: nowrap; }
+.month-note { margin: 3px 0 0; padding-left: 8px; border-left: 2px solid var(--border-strong); white-space: pre-wrap; color: var(--text-2); }
+.month-row > .btn { grid-column: 4; margin-top: -4px; }
+.month-row > .month-noting { grid-column: 2 / -1; }
+.month-noting textarea { width: 100%; box-sizing: border-box; font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); padding: 6px 8px; resize: vertical; }
+.month-row.ticked .month-words > b { color: var(--muted); font-weight: 500; }
+@media (max-width: 640px) {
+  .month-row { grid-template-columns: auto minmax(0, 1fr) auto; }
+  .month-row > .btn { grid-column: 2; justify-self: start; margin-left: -8px; }
+  .month-tick { padding: 3px 6px 6px 0; }
+}
