@@ -548,7 +548,7 @@ NEWEST_NOTE = "closedesk-newest.txt"
 # The version CloseDesk was when it stopped to update, said in this file in .venv for the update that follows
 # (launch.py's STOPPED_NOTE): CloseDesk-Update can have replaced the folder's files under the CloseDesk that stopped,
 # and then those are opened, not downloaded again. Heeded for this long after CloseDesk stopped (the update follows
-# at once), and gone when CloseDesk opens again.
+# at once), and gone once that update has read it.
 STOPPED_NOTE = "closedesk-stopped-as.txt"
 STOPPED_FRESH = 10 * 60
 # How long after CloseDesk opens an answer to the asking may come and still be put to the person: the asking's few
@@ -709,6 +709,15 @@ def stopped_as() -> str:
     return commit if commit and 0 <= time.time() - at < STOPPED_FRESH else ""
 
 
+def forget_stopped() -> None:
+    """``STOPPED_NOTE`` is for the one update that follows the stop. Left there after a version that doesn't open, it
+    kept CloseDesk-Update from getting the next one ("already updated")."""
+    try:
+        (version.ROOT / ".venv" / STOPPED_NOTE).unlink()
+    except OSError:
+        pass
+
+
 def update_unfinished(store) -> bool:
     """Whether CloseDesk stopped to update and opened again as the same version (``after_update``'s "failed")."""
     return after_update(store) == "failed"
@@ -728,10 +737,7 @@ def after_update(store) -> str:
         return ""
     if before:
         store.set_state(ASKED_FROM_KEY, "")
-    try:
-        (version.ROOT / ".venv" / STOPPED_NOTE).unlink()
-    except OSError:
-        pass
+    forget_stopped()
     note = version.ROOT / ".venv" / NEWEST_NOTE
     try:
         newest = note.read_text(encoding="utf-8").strip().lower()

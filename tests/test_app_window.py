@@ -820,6 +820,53 @@ def test_closedesk_stopping_by_itself_says_so_in_the_window_and_where_to_look(co
     thread.join(10)
 
 
+@pytest.mark.parametrize("came", ["fixed", "none", "failed"])
+def test_a_new_version_that_doesnt_open_can_be_replaced_from_the_window(computer, tmp_path, monkeypatch, came):
+    # The window only said to open CloseDesk again, which failed the same way each time.
+    folder = tmp_path / "CloseDesk folder"
+    (folder / ".venv").mkdir(parents=True)
+    archival = folder / ".git_archival.txt"
+    archival.write_text(f"commit: {'a' * 40}\ndate: 2026-11-13\n", encoding="utf-8")
+    monkeypatch.setattr(version, "ROOT", folder)
+    computer.update_code = None
+    webview = FakeWebview()
+    app = make_app(webview, computer, tmp_path)
+    good = app.popen
+    broken = [True]
+
+    def popen(cmd, **options):
+        process = good(cmd, **options)
+        if broken[0] and "run" in cmd:
+            process.end(1)
+        return process
+
+    app.popen = popen
+    app.answers = lambda url: not broken[0] and computer.answers(url)
+    app.up_wait = 5
+    thread, _ = running(app)
+    window = window_of(webview)
+    until(lambda: app_window.NEWEST_BUTTON in window.htmls()[-1], what="the button")
+    assert "get_newest()" in window.htmls()[-1] and "CloseDesk-Update" in window.htmls()[-1]
+    window.js_api.get_newest()
+    until(lambda: computer.updates(), what="the update")
+    assert "Updating CloseDesk" in window.htmls()[-1]
+    if came == "fixed":
+        archival.write_text(f"commit: {'b' * 40}\ndate: 2026-11-16\n", encoding="utf-8")
+        broken[0] = False
+    elif came == "none":
+        (folder / ".venv" / updates.NEWEST_NOTE).write_text("a" * 40 + "\n", encoding="utf-8")
+    computer.updates()[0].end(1 if came == "failed" else 0)
+    if came == "fixed":
+        until(lambda: URL in window.urls(), what="the fixed version")
+    else:
+        why = {"none": "There is no newer version", "failed": "couldn't be fetched"}[came]
+        until(lambda: why in window.htmls()[-1], what="why it still doesn't open")
+        assert app_window.NEWEST_BUTTON in window.htmls()[-1], "offered again"
+    window.person_closes()
+    thread.join(10)
+    assert not thread.is_alive()
+
+
 def test_closedesk_that_never_answers_says_so_in_the_window(computer, tmp_path):
     computer.answers = lambda url: False
     webview = FakeWebview()
