@@ -516,6 +516,7 @@ def _short(day: date, today: date) -> str:
 
 def _not_on_it(store: Store, settings: Settings, email: EmailRecord, vendor: _Vendor, listed: set[str], today: date) -> tuple[list[dict[str, str]], int]:
     """This vendor's bills to pay, received before the statement, that it doesn't list: the first few, and how many more.
+    One on hold is owed all the same.
     Not those due so long ago that Bills to pay sets them apart as most likely paid."""
     ids = set(vendor.ids)
     if not ids:
@@ -523,7 +524,7 @@ def _not_on_it(store: Store, settings: Settings, email: EmailRecord, vendor: _Ve
     found = [
         {"email_id": bill["id"], "number": bill["invoice"], "amount_label": bill["amount_label"], "due_label": bill["due_label"]}
         for group in bills.board(store, settings, today, only=ids)["groups"] for bill in group["bills"]
-        if bill["id"] in ids and bills.is_owed(bill) and bill["invoice"] and key_of(bill["invoice"]) not in listed
+        if bill["id"] in ids and bill["counted"] and bill["group"] != "old" and bill["invoice"] and key_of(bill["invoice"]) not in listed
         and (bill["received_at"] or "") < (email.received_at or "")
     ]
     return found[:MOST_BILLS], max(0, len(found) - MOST_BILLS)

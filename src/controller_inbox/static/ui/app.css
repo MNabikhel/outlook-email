@@ -1866,6 +1866,31 @@ dialog.update-ask progress { width: 100%; }
 .bill-week span, .bill-week small { font-size: 11.5px; color: var(--muted); font-weight: 550; }
 .bill-week b { font-size: 17px; font-weight: 650; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .bill-week.late b { color: var(--danger); }
+.bill-week.hold b { color: var(--warn); }
+.bills-hold { margin: 2px 0 0; font-weight: 550; color: var(--warn); }
+.ask-which + .ask-which { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border); }
+.ask-which p { margin: 6px 0; overflow-wrap: anywhere; }
+.ask-which .btn { max-width: 100%; }
+.ask-which .ask-pick { width: auto; max-width: 340px; min-width: 0; }
+.ask-which .btn { white-space: normal; height: auto; text-align: left; }
+/* What colleagues wrote about paying a bill: on its row in at most two lines, whole on its page. */
+.bill-said { display: flex; gap: 5px; margin-top: 3px; font-size: 12.5px; line-height: 1.4; color: var(--muted); overflow-wrap: anywhere; }
+.bill-said svg { flex: none; margin-top: 2px; }
+.bill-said.hold { color: var(--warn); }
+.bill-said.ok { color: var(--ok); }
+.item .bill-said span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.item .bill-said[data-said]:hover span { text-decoration: underline; }
+.pay-said { list-style: none; margin: 0 0 10px; padding: 0; }
+.pay-said .bill-said { font-size: 13.5px; margin-top: 5px; }
+.pay-said.earlier .bill-said { color: var(--muted); }
+.pay-earlier { margin: 10px 0 0; font-size: 12px; font-weight: 600; color: var(--muted); }
+.pay-form { display: grid; gap: 8px; margin: 10px 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius); }
+.pay-form[hidden] { display: none; }
+.pay-field { display: grid; gap: 3px; font-size: 12.5px; }
+.pay-field input { max-width: 420px; width: 100%; height: 32px; padding: 0 9px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); }
+.pay-bill { padding: 8px 0; border-bottom: 1px solid var(--border); }
+.pay-bill summary { cursor: pointer; }
+.rd-body mark { background: var(--warn-soft); color: inherit; border-radius: 3px; padding: 1px 2px; scroll-margin: 80px; }
 /* Above the list, in a window too narrow for the overview beside it. */
 .list-brief .bill-weeks { grid-template-columns: repeat(auto-fit, minmax(138px, 1fr)); margin: 0; }
 .list-brief .bill-week { padding: 8px 10px; }

@@ -255,7 +255,7 @@ def notes(store: Store, settings: Settings, today: date, *, near: Any = None) ->
     for row in store.mail_from_domain(domain, (today - timedelta(days=MOST_DAYS)).isoformat(), MOST_NOTES):
         if not _counts(row, domain) or _AUTOMATIC.match(row["subject"]):
             continue
-        own = _without_footers(typed(row["body_text"])[:MOST_TEXT])
+        own = _own(row["body_text"])
         said = read(row["subject"], row["body_text"])
         if not own and not said:
             continue
@@ -267,6 +267,12 @@ def notes(store: Store, settings: Settings, today: date, *, near: Any = None) ->
     return sorted(found, key=lambda note: note.at)
 
 
+@lru_cache(maxsize=2000)
+def _own(body: str) -> str:
+    """What the sender typed, without the footers."""
+    return _without_footers(typed(body)[:MOST_TEXT])
+
+
 def _stamp(text: str) -> datetime:
     from controller_inbox.clock import parse_stamp
 
@@ -276,10 +282,11 @@ def _stamp(text: str) -> datetime:
 # --- Which bill --------------------------------------------------------------------------------------------------
 
 _LABELLED = re.compile(
-    r"\b(?:job|project|phase|acct|account|p\.?o\.?|cod(?:e|ed|ing)(?:\s+(?:it|this))?(?:\s+(?:to|as|against))?)\s{0,3}(?:#|no\.?|number)?\s{0,3}[\w-]{0,20}\d[\w-]{0,20}(?:\s\d{2,3}-\d{2,6})?"
+    r"\b(?:job|project|check|cheque|ck|phase|acct|account|p\.?o\.?|cod(?:e|ed|ing)(?:\s+(?:it|this))?(?:\s+(?:to|as|against))?)\s{0,3}(?:#|no\.?|number)?\s{0,3}[\w-]{0,20}\d[\w-]{0,20}(?:\s\d{2,3}-\d{2,6})?"
     r"|(?<![\w-])\d{3,6}\s(?:job|account)\b",
     _I,
 )
+_WRITTEN_CHECK = re.compile(r"\bvoid\b|\b(?:check|cheque|ck)\s{0,3}(?:#|no\.?|number)?\s{0,3}\d{3,}", _I)
 _MONEY = re.compile(r"(?:US\$|CA\$|[$\u20ac\u00a3])\s?\d[\d,]*(?:\.\d+)?|(?<![\w-])\d{1,3}(?:,\d{3})+(?:\.\d+)?|(?<![\w.-])\d+\.\d{2}(?![\w.-])")
 _DAY = re.compile(
     r"\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]{0,6}\.?\s\d{1,2}(?:st|nd|rd|th)?(?:,?\s\d{4})?\b|(?<![\w/-])\d{1,2}/\d{1,2}(?:/\d{2,4})?(?![\w/-])|\b\d{1,2}(?:st|nd|rd|th)\b", _I
@@ -303,13 +310,22 @@ def _unlabelled(text: str) -> str:
     return text
 
 
-def _names(key: str, written: set[str], text: str) -> str:
-    """How ``text`` (``_unlabelled``, with the numbers ``written`` in it) names an invoice number: "whole", "part" for
-    its digits alone ("20418" for TCC-20418), or ""."""
+@lru_cache(maxsize=4000)
+def _numbers_of(text: str) -> tuple[str, frozenset[str], frozenset[str]]:
+    """The text ``_unlabelled``, the numbers written in it, and those of four digits or more that stand alone."""
+    left = _unlabelled(text)
+    return left, frozenset(links._numbers_written(left)), frozenset(digits.lstrip("0") for digits in re.findall(r"(?<![\w-])\d{4,}(?![\w-])", left))
+
+
+def _names(key: str, written: frozenset[str], digits: frozenset[str]) -> str:
+    """How a text (``_numbers_of``) names an invoice number: "whole", "part" for its digits alone ("20418" for
+    TCC-20418), or ""."""
     if key in written:
         return "whole"
+    if not digits or key.isdigit():
+        return ""
     tail = re.search(r"\d{4,}$", key)
-    return "part" if tail and tail.group(0) != key and re.search(rf"(?<![\w-])0*{tail.group(0)}(?![\w-])", text) else ""
+    return "part" if tail and tail.group(0).lstrip("0") in digits else ""
 
 
 def _vendor_named(bill: dict[str, Any], text: str) -> bool:
@@ -342,14 +358,13 @@ def _several(found: list[dict[str, Any]]) -> bool:
 def _named_in(text: str, note: Note, pool: list[dict[str, Any]], today: date) -> list[dict[str, Any]]:
     """The bills whose number ``text`` names. A number of digits alone could be anyone's: it is this bill's when it is
     written as an invoice's, or the note is in the bill's conversation or names its vendor or amount."""
-    left = _unlabelled(text)
-    if not re.search(r"\d", left):
+    left, written, digits_alone = _numbers_of(text)
+    if not written and not digits_alone:
         return []
     by_number: dict[str, list[dict[str, Any]]] = {}
-    written = links._numbers_written(left)
     for bill in pool:
         key = bill["_number"]
-        if not key or not (how := _names(key, written, left)):
+        if not key or not (how := _names(key, written, digits_alone)):
             continue
         if how == "part" or links.one_senders(bill["invoice"]):
             borne_out = _in_talk(note, bill) or _vendor_named(bill, note.text) or (bill["amount"] is not None and bill["amount"] in _fields(note.text, today).amounts)
@@ -442,6 +457,7 @@ def attach(store: Store, settings: Settings, bills: list[dict[str, Any]], today:
     pool = [*bills, *dealt]
     for bill in pool:
         bill["_number"] = links.number_key(bill["invoice"])
+        bill["label"] = " \u00b7 ".join(part for part in (bill["invoice"] or bill["file"] or bill["subject"], bill["vendor"], bill["amount_label"]) if part)
         bill.update(said=[], hold=None, ok=None, wrote=None, credit=None, undo=None)
     if not pool:
         return {"asks": [], "any_ok": False}
@@ -707,7 +723,7 @@ def _asked(store: Store, asks: list[tuple[Note, Said, list[dict[str, Any]]]], bi
     for note, said, about in reversed(asks):
         if note.done or (today - note.day).days > ASK_DAYS:
             continue
-        if {match.group(0).lower() for match in HOLD.finditer(normalize_text(said.words)[:1000])} <= {"dispute", "disputed", "disputing"}:
+        if _not_a_bills(said):
             continue
         offered = about or [bill for bill in bills if _vendor_named(bill, note.text) or (bill["amount"] is not None and bill["amount"] in _fields(note.text, today).amounts)]
         numbers = set() if about else _unknown_number(said.words, today) or _another_invoice(note.text, [], today)
@@ -722,9 +738,35 @@ def _asked(store: Store, asks: list[tuple[Note, Said, list[dict[str, Any]]]], bi
         offered = [bill for bill in offered if any(bill is one for one in bills)]
         out.append({
             "id": note.id, "who": note.who, "day": note.day.isoformat(), "day_label": _day(note.day, today), "words": said.words, "line": f'{note.who}, {_day(note.day, today)}: "{_quoted(said.words, 300)}"',
-            "bills": [{"id": bill["id"], "key": bill["key"]} for bill in _one_of_each(offered)[:3]],
+            "bills": [{"id": bill["id"], "key": bill["key"], "label": bill["label"]} for bill in _one_of_each(offered)[:3]],
         })
     return out
+
+
+def _not_a_bills(said: Said) -> bool:
+    """Whether it asks for no bill to be held: its only word of a hold is that something is disputed, or it is about a
+    check that is written already ("void check 10502 and stop payment on it")."""
+    return bool(_WRITTEN_CHECK.search(said.words)) or {match.group(0).lower() for match in HOLD.finditer(normalize_text(said.words)[:1000])} <= {"dispute", "disputed", "disputing"}
+
+
+def holds_asked(subject: str, body: str, numbers: list[str] = ()) -> list[tuple[str, str]]:
+    """What an email asks to hold: each invoice's number ("" when it gives none) and the sentence. ``numbers`` are the
+    invoice numbers read in it."""
+    found: dict[str, tuple[str, str]] = {}
+    for said in read(subject, body or ""):
+        if said.kind != "hold" or _not_a_bills(said):
+            continue
+        written = links._numbers_written(_unlabelled(said.words))
+        named = [number for number in numbers if links.number_key(number) in written] or [
+            token for token in _numbers_beside(said.words, []) if len(re.sub(r"\D", "", token)) >= 4 and not re.fullmatch(r"20[2-4]\d", token)
+        ]
+        if not named and not _ABOUT_PAYING.search(f"{subject}\n{said.words}"):
+            continue  # "Please hold this Thursday for the close meeting."
+        for number in named or ([numbers[0]] if len(numbers) == 1 else [""]):
+            found.setdefault(links.number_key(number), (number, said.words))
+    if len(found) > 1:
+        found.pop("", None)  # "Don't pay RC-2207. Hold it until we hear back." is one
+    return list(found.values())
 
 
 def _one_of_each(bills: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -754,3 +796,14 @@ def said_in(store: Store, settings: Settings, email: Any) -> list[str]:
     if not _counts({"flags": email.flags, "reply_to": email.reply_to}, domain):
         return []
     return [said.words for said in read(email.subject, email.body_text or "") if said.words in (email.body_text or "")]
+
+
+def with_said(body: str | None, said: list[str]) -> list[tuple[str, int]]:
+    """A message in pieces, for the page to mark the sentences ``said_in`` gives: 0 for the rest, 1 for the first."""
+    body, out, at = body or "", [], 0
+    for words in said:
+        start = body.find(words, at)
+        if start >= 0:
+            out += [(body[at:start], 0), (words, 1 if not any(n for _part, n in out) else 2)]
+            at = start + len(words)
+    return [*out, (body[at:], 0)]

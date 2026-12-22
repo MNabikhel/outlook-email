@@ -41,7 +41,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from controller_inbox import (
     agent, answers, appearance, backups, bills, chats, cost_codes, documents, fraud, later, learn, links, local_llm, model_choice, model_fit, model_roles, ocr,
-    outlook_sync, payment_questions, semantic, services, shortcut, sort_again, statements, table_finder, trouble, updates, version, vision,
+    outlook_sync, pay_word, payment_questions, semantic, services, shortcut, sort_again, statements, table_finder, trouble, updates, version, vision,
 )
 from controller_inbox import today as today_page
 from controller_inbox.assistant import MAX_QUESTION, answer_stream, draft_reply
@@ -125,6 +125,7 @@ templates.env.globals["appearance_attrs"] = _appearance_attrs
 # The classic chat formats answers with the workspace's own module (static/ui/classic.js loads it).
 templates.env.globals["ui_import_map"] = ui_import_map()
 templates.env.globals["coding_choices"] = cost_codes.choices
+templates.env.filters["with_said"] = pay_word.with_said
 templates.env.filters["money"] = lambda value: "" if value is None else f"${value:,.2f}"
 templates.env.filters["files_read"] = files_read_said
 templates.env.tests["held"] = fraud.attachments_locked
@@ -674,6 +675,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         if not email:
             raise HTTPException(status_code=404, detail="Message not found")
         cost_codes.refresh(store, settings, email_ids=[email.id])
+        paying, codebook = bills.paying(store, settings, email, board_date()), cost_codes.load(settings)
         return render(
             request,
             "detail.html",
@@ -682,8 +684,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             done=store.is_done(email.id),
             lesson=learn.lesson_view(store, email),
             known=payment_questions.known(store, settings, email, board_date()),
-            coding=store.cost_coding(email.id),
-            codebook=cost_codes.load(settings),
+            coding=cost_codes.with_named(store, codebook, store.cost_coding(email.id), paying),
+            codebook=codebook,
             has_original=original_path(email) is not None,
             original_downloads=original_downloads(original_path(email)),
             original_locked=fraud.why_original_locked(store, email),
@@ -691,6 +693,9 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             files=file_cards(email),
             locked=fraud.attachments_locked(email),
             findings=services.findings(store, email),
+            paying=paying,
+            said=pay_word.said_in(store, settings, email),
+            today=board_date().isoformat(),
             statement=statements.check(store, settings, email, board_date()),
             sender_domain=fraud.domain_of(email.sender_email),
             freemail=fraud.domain_of(email.sender_email) in fraud.FREEMAIL,
@@ -1267,6 +1272,20 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     @app.get("/bills", response_class=HTMLResponse)
     def bills_page(request: Request):
         return render(request, "bills.html", page="bills", found=bills.board(store, settings, board_date()), warned=bills.WARNED)
+
+    @app.post("/bills/pay")
+    def pay_mark(
+        id: str = Form(""), bill: str = Form(""), state: str = Form(""), who: str = Form(""), day: str = Form(""), reason: str = Form(""),
+        note: str = Form(""), pick: str = Form(""), next: str = Form("/bills"),
+    ):
+        """What the user says about paying one bill (``services.mark_paying``). ``pick`` is a bill chosen in a list: its
+        email's id and its key."""
+        if pick:
+            id, _, bill = pick.rpartition(" ")
+        anchor = "paying" if next.startswith("/inbox/") else ""
+        with service_errors(invalid=400, back=lambda why: _with_notice(next, "/bills", why, anchor)):
+            notice = services.mark_paying(store, settings, id, bill, state, board_date(), who=who, day=day, reason=reason, note_id=note)
+        return RedirectResponse(_with_notice(next, "/bills", notice, anchor), status_code=303)
 
     @app.post("/bills/{email_id}/mark")
     def mark_bill(email_id: str, bill: str = Form(""), mark: str = Form("")):
