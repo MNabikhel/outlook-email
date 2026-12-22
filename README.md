@@ -500,6 +500,7 @@ src/controller_inbox/
   mail_asks.py      What one sentence doesn't say: the day another one gives, an answer you waited for, a bill or receipts passed on
   worth_a_look.py   Mail the rules would file away that reads like mail needing someone: small weights for its words (worth_a_look.json, learned from made-up mail by scripts/train_worth_a_look.py) bring it up
   plain_bills.py    Bills that never say "invoice" with a number: what a vendor says you owe, by when, and what makes it no bill (a quote, a paid one, your own money)
+  part_payments.py  A bill in words alone that is payable in parts (deposit now, balance later): one bill and task for each
   asked_sums.py     Mail and papers that ask for a sum under any name: a portal notice, a table of accounts, a fee or deposit with its day
   mail_words.py     What an email's own words say it is for: a question, a request, a thank-you, a receipt, a quote
   sent_to_many.py   Mail sent to many at once: its general advice is no work for you, what it says of your own account is
