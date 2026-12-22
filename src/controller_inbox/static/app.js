@@ -1806,6 +1806,8 @@
       else delete html.dataset.colors;
       if (look.importance_words) html.dataset.importanceWords = "on";
       else delete html.dataset.importanceWords;
+      if (look.text_size) html.dataset.textSize = look.text_size;
+      else delete html.dataset.textSize;
       // Setup → Colors: its boxes show the change too, and what they show is what Save compares with (the form's
       // _was fields). A box ticked or unticked here and not saved yet stays as it is.
       const form = $("#colors form");

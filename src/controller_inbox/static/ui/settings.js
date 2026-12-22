@@ -22,15 +22,15 @@ const SHORTCUTS = [
 
 // The page's sections, in the order of the side list, grouped as it shows them.
 const SECTIONS = [
+  ["Mail", [["mail-in", "Getting mail in"], ["outlook", "Sync inbox"], ["schedule", "Every morning"], ["cost-codes", "AP cost codes"], ["teaching", "Teaching it"], ["sample", "Sample mailbox"]]],
   ["Workspace", [["appearance", "Appearance"], ["profile", "Inbox profile"], ["timezone", "Time zone"]]],
-  ["Local model", [["model", "Model and status"], ["context", "Context length"], ["vision", "Reading scans"], ["search", "Search by meaning"]]],
-  ["Mail", [["mail-in", "Getting mail in"], ["schedule", "Every morning"], ["cost-codes", "AP cost codes"], ["teaching", "Teaching it"], ["outlook", "Sync inbox"], ["sample", "Sample mailbox"]]],
   ["Help", [["backups", "Backups"], ["about", "This copy and its check"], ["keys", "Keyboard"], ["classic", "Classic view"]]],
+  ["Local model", [["model", "Model and status"], ["context", "Context length"], ["vision", "Reading scans"], ["search", "Search by meaning"]]],
 ];
 
 const STATE_LABELS = { on: "Ready", fallback: "Older method", off: "Off" };
 // The section a change's message shows in, when it isn't the change's own name.
-const SECTION_OF = { "step-back": "context", "outlook-more": "outlook", "sort-again": "outlook", colors: "appearance", "table-finder": "vision" };
+const SECTION_OF = { "step-back": "context", "outlook-more": "outlook", "sort-again": "outlook", colors: "appearance", "text-size": "appearance", "table-finder": "vision" };
 // Sections whose changes are never held back by a redraw: a box there saves as it is ticked, and Advanced under Sync
 // inbox keeps what was chosen in ``draft``.
 const ALWAYS_DRAWN = new Set(["appearance", "outlook"]);
@@ -53,7 +53,7 @@ function zoneNow(zone) {
 }
 
 /**
- * ctx: appearance() → { theme, railCollapsed, colors, importanceWords } as the page shows them now, setTheme(value),
+ * ctx: appearance() → { theme, railCollapsed, colors, importanceWords, textSize } as the page shows them now, setTheme(value),
  * toggleRail(), processMail(), job() → the job now, show(node, { keepScroll }) puts the page in the reading pane,
  * isShown() says it is still there, and changed(reply) is told about a change the rest of the workspace should pick up
  * (a new time zone, profile or colors).
@@ -350,7 +350,9 @@ export function createSettings(ctx) {
   /* ---------- Sections ---------- */
 
   function appearance() {
-    const { theme, railCollapsed, colors, importanceWords } = ctx.appearance();
+    const { theme, railCollapsed, colors, importanceWords, textSize } = ctx.appearance();
+    const size = (value, label) =>
+      h("button", { type: "button", id: `set-appearance-text-${value}`, class: `seg${textSize === value ? " on" : ""}`, "aria-pressed": String(textSize === value), onclick: (event) => save("text-size", "/api/settings/text-size", { size: value }, event.currentTarget) }, label);
     const segment = (value, label) => h("button", { type: "button", id: `set-appearance-${value}`, class: `seg${theme === value ? " on" : ""}`, "aria-pressed": String(theme === value), onclick: () => ctx.setTheme(value) }, label);
     // Saved on the server the moment a box is ticked, like the calendar's box; the page changes colour at once. Each
     // box shows what the page shows now, which a settings answer still on its way when the page was left can't undo,
@@ -369,7 +371,8 @@ export function createSettings(ctx) {
       "appearance",
       "Appearance",
       "sun",
-      "The theme and side bar are saved in this browser only. The two boxes under Colors are saved for CloseDesk on this computer, and the classic pages follow them too.",
+      "The text size and the two boxes under Colors are saved for CloseDesk on this computer, and the classic pages follow them too. The theme and side bar are saved in this browser only.",
+      h("div", { class: "set-row" }, h("span", { class: "set-row-label" }, "Text size"), h("div", { class: "segs", role: "group", "aria-label": "Text size" }, size("normal", "Normal"), size("large", "Large"), size("larger", "Larger")), status("text-size")),
       h("div", { class: "set-row" }, h("span", { class: "set-row-label" }, "Theme"), h("div", { class: "segs", role: "group", "aria-label": "Theme" }, segment("system", "Match the computer"), segment("light", "Light"), segment("dark", "Dark"))),
       h("div", { class: "set-row" }, h("span", { class: "set-row-label" }, "Side bar"), h("button", { type: "button", id: "set-appearance-rail", class: "btn btn-sm", onclick: ctx.toggleRail }, icon("sidebar", 14), railCollapsed ? "Show labels" : "Collapse to icons")),
       h(
@@ -1377,7 +1380,7 @@ export function createSettings(ctx) {
       h(
         "div",
         { class: "page-inner set-layout" },
-        h("header", { class: "set-head" }, h("p", { class: "kicker" }, "Settings"), h("h1", { class: "page-title" }, "Settings and setup"), h("p", { class: "lede" }, "How the workspace looks, and how CloseDesk reads your mail on this computer.")),
+        h("header", { class: "set-head" }, h("p", { class: "kicker" }, "Settings"), h("h1", { class: "page-title" }, "Settings and setup"), h("p", { class: "lede" }, "How CloseDesk gets and reads your mail on this computer, and how it looks.")),
         nav(),
         main
       )
@@ -1395,24 +1398,25 @@ export function createSettings(ctx) {
     return node;
   }
 
+  // In the order of SECTIONS.
   const BUILDERS = {
-    appearance,
-    profile,
-    timezone,
-    model: modelSection,
-    context,
-    vision: visionSection,
-    search,
     "mail-in": mailIn,
+    outlook,
     schedule,
     "cost-codes": costCodes,
     teaching,
-    outlook,
     sample,
+    appearance,
+    profile,
+    timezone,
     backups,
     about,
     keys,
     classic,
+    model: modelSection,
+    context,
+    vision: visionSection,
+    search,
   };
 
   // The side list marks the section being read: the last one whose top is above a line a third of the way down

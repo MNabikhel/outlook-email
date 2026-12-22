@@ -340,18 +340,21 @@ function themeButton() {
 
 window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", themeButton);
 
-/** The colors and importance words chosen in Settings (saved on the server, which writes them on <html> as it sends
+/** The colors, importance words and text size chosen in Settings (saved on the server, which writes them on <html> as it sends
     the page): put on <html> again when they change here (``mine``), or in another window or the classic pages. */
 function applyAppearance(look, { mine = false } = {}) {
   if (!look) return;
   if (mine) S.lookSeq += 1;
-  const before = `${root.dataset.colors}|${root.dataset.importanceWords}`;
+  const shown = () => [root.dataset.colors, root.dataset.importanceWords, root.dataset.textSize].join("|");
+  const before = shown();
   if (look.colors === "color-blind") root.dataset.colors = "color-blind";
   else delete root.dataset.colors;
   if (look.importance_words) root.dataset.importanceWords = "on";
   else delete root.dataset.importanceWords;
+  if (look.text_size) root.dataset.textSize = look.text_size;
+  else delete root.dataset.textSize;
   // Changed elsewhere while Settings is open here: its boxes say so.
-  if (!mine && before !== `${root.dataset.colors}|${root.dataset.importanceWords}` && S.route && S.route.view === "settings") settings.redraw();
+  if (!mine && before !== shown() && S.route && S.route.view === "settings") settings.redraw();
 }
 
 async function toggleColors() {
@@ -1150,6 +1153,7 @@ const settings = createSettings({
     railCollapsed: root.dataset.rail === "collapsed",
     colors: root.dataset.colors === "color-blind" ? "color-blind" : "standard",
     importanceWords: root.dataset.importanceWords === "on",
+    textSize: root.dataset.textSize || "normal",
   }),
   setTheme,
   toggleRail,
@@ -1164,7 +1168,7 @@ const settings = createSettings({
     if (keepScroll) reader.scrollTop = top;
   },
   changed(reply) {
-    // New colors or importance words: on <html> at once. Nothing else follows from them.
+    // New colors, importance words or text size: on <html> at once. Nothing else follows from them.
     if (reply.appearance) return applyAppearance(reply.appearance, { mine: true });
     // A new time zone shows in every date the workspace writes; a new profile in the top bar and Today.
     if (reply.tz) document.body.dataset.tz = reply.tz;

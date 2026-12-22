@@ -1420,6 +1420,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             request,
             "settings.html",
             page="settings",
+            text_sizes=appearance.TEXT_SIZES,
             model=model,
             llm_enabled=model.active,
             context_steps=[agent.context_capacity(tokens, settings.chat_max_tokens) for tokens in agent.CONTEXT_STEPS],
@@ -1653,6 +1654,14 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         )
         notice = "importance-words" if now["colors"] == before["colors"] and now != before else "colors"
         return RedirectResponse(f"/settings?notice={notice}#colors", status_code=303)
+
+    @app.post("/settings/text-size")
+    def save_text_size(size: str = Form("")):
+        try:
+            appearance.save(store, text_size=size)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        return RedirectResponse("/settings?notice=text-size#text-size", status_code=303)
 
     @app.post("/settings/profile")
     def save_profile(profile: str = Form(...)):

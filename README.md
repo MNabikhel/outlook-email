@@ -84,6 +84,7 @@ A second view of the same mailbox that works like a mail app: nothing reloads as
 - **Ask CloseDesk:** the chat docks on the right and shows its sources, steps and checks as it answers; on an email it asks about that email.
 - **Keys:** `j`/`k` move, `Enter` opens, `e` marks done (opens a held message for review in Today and mail lists), `l` puts away until later, `/` filters the list, `c` opens the chat, `Ctrl/Cmd+K` searches mail and jumps anywhere, `?` lists them all.
 - **Light or dark:** follows the computer, or pick one with the moon/sun button or in Settings.
+- **Text size:** Settings → Appearance (Settings → Text size on the classic pages) makes all the text Normal, Large or Larger, in both views. Saved for CloseDesk on this computer. A file is shown as it is.
 - **Colors for color blindness:** Settings → Appearance (Settings → Colors on the classic pages) uses colors people with color blindness can tell apart (Critical and fraud turn crimson, done blue-green, and High and warnings stay amber), and can write Critical, High, Medium or Low on each email in the lists: the workspace's lists and digest, and Today and the digest on the classic pages (whose Inbox and folder lists show it in a column either way). An email held as possible fraud says Held for fraud instead, and says it is held with the box unticked too. With a Windows contrast theme (high contrast) on, Critical, High and held emails keep their edge, the same for all three, and the words tell them apart. Saved for CloseDesk on this computer.
 
 Every address is a link you can keep, such as `/app/mail/<id>` for an email or `/app/mail/<id>/file/1?tab=tables` for its first attachment's tables. Everything is served from this computer; nothing is loaded from the internet.
@@ -508,7 +509,7 @@ src/controller_inbox/
   web.py            Local dashboard
   web_api.py        The workspace page (/app) and the JSON it is built from (/api)
   web_common.py     What both share: notices, which files download, same-page checks, finding an attachment
-  appearance.py     How the pages look: the colors for color blindness and the importance on each email, Settings → Appearance
+  appearance.py     How the pages look: how large the text is, the colors for color blindness and the importance on each email, Settings → Appearance
   services.py       What a button does, the same from the classic pages and the workspace
   doctor.py         The self-check: `controller_inbox doctor`, or `CloseDesk --check`
   trouble.py        A full disk or a database in use, told from a file that can't be read and said in plain words

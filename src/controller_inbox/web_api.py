@@ -1618,6 +1618,15 @@ def register_workspace(
         look = appearance.save(store, colors=colors, importance_words=None if words is None else _yes(words))
         return saved("colors" if colors is not None else "importance-words", appearance=look)
 
+    @api.post("/settings/text-size")
+    def settings_text_size(data: dict = Depends(json_body)):
+        """Settings → Appearance → Text size, saved as it is clicked."""
+        try:
+            look = appearance.save(store, text_size=str(data.get("size") or ""))
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Choose Normal, Large or Larger.") from None
+        return saved("text-size", appearance=look)
+
     @api.post("/settings/outlook/calendar")
     def settings_outlook_calendar(data: dict = Depends(json_body)):
         must_be_connected()
