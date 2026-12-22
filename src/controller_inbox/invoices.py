@@ -402,7 +402,8 @@ def _in_files(files: Files, received: date) -> tuple[list[Invoice], tuple[str, .
     unread = [
         one.file_name for one in every
         if id(one) not in kept and not one.number and one.amount is None and not is_data_file(one.file.filename, one.file.content_type)
-        and (not one.fields.amounts and len(one.text) < 200 or re.search(r"(?i)(?<![^\W_])invoice(?!\s+date)", f"{one.file_name}\n{one.text[:400]}"))
+        # A short text file with no figure was read whole: it is a note, not a scan with little read from it.
+        and (not one.fields.amounts and len(one.text) < 200 and not one.file.filename.lower().endswith((".txt", ".md")) or re.search(r"(?i)(?<![^\W_])invoice(?!\s+date)", f"{one.file_name}\n{one.text[:400]}"))
     ]
     return found, tuple(dict.fromkeys(unread))
 
@@ -592,7 +593,7 @@ _FROM_LINE = re.compile(r"^[ \t>*]*From:[ \t*]{0,20}\"?([^<\[\n\"]{0,120}?)\"?[ 
 
 def _name(raw: str) -> str:
     """A company's or person's name in what is written where one goes; "" for an address, a number or a heading."""
-    text = re.split(r"\s{3,}|,\s*(?=\d|P\.?\s?O\b|Suite\b|Attn\b)|\s+[\u2013\u2014-]\s+|\s+(?=\d{2,}\s+[A-Z])", raw.strip())[0].strip(" \t.,:;*#-")
+    text = re.split(r"\s{3,}|,\s*(?=\d|P\.?\s?O\b|Suite\b|Attn\b)|\s+[\u2013\u2014\u00b7\u2022-]\s+|\s+(?=\d{2,}\s+[A-Z])", raw.strip())[0].strip(" \t.,:;*#-")
     words = re.findall(r"[^\W\d_][\w'\u2019&.-]*", text)
     if not 2 <= len(text) <= 60 or len(words) > 7 or not text[0].isalnum() or _ADDRESS.search(text) or _SENTENCE.search(text) or re.search(r"\d{4}|[$€£%:/]", text):
         return ""

@@ -4,7 +4,7 @@ and how to see it. The fraud check reads everything. And a page looks as much up
 from __future__ import annotations
 
 import time
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 from fastapi.testclient import TestClient
@@ -309,3 +309,18 @@ def test_whose_an_invoice_is_is_worked_out_once(monkeypatch):
     paper = "Tidal Towing LLC\nINVOICE\nInvoice number: TT-88\nBill to: Acme Builders\nAmount due: $180.00\n"
     assert [invoices.vendor_name(paper, set()) for _ in range(3)] == ["Tidal Towing LLC"] * 3 and len(asked) == 1
     assert invoices.vendor_name(paper, {"tidaltowing.com"}) == "" and len(asked) == 2, "another company's own papers are asked anew"
+
+
+def test_a_name_ends_where_its_address_begins():
+    paper = "RECHNUNG / INVOICE Nr. 2026-4471\nKessler Teile GmbH · Industriestraße 12 · 70565 Stuttgart\nGesamtbetrag / Total: 9.236,78 €\n"
+    assert invoices.vendor_name(paper, set()) == "Kessler Teile GmbH"
+
+
+def test_a_note_beside_an_invoice_is_not_an_invoice_that_couldnt_be_read(store, settings):
+    from controller_inbox.demo import make_pdf
+
+    paper = make_pdf([["Ridge Concrete LLC", "INVOICE", "Invoice Number: RC-88", "Total Due: $1,250.00"]])
+    email = got(store, settings, datetime(2026, 9, 22, 14, tzinfo=timezone.utc), "zip", "Invoice RC-88", "Our invoice RC-88 is attached.",
+                files=[("RC-88.pdf", "application/pdf", paper), ("notes.txt", "text/plain", b"See both files.")])
+    [bill] = [row for group in bills.board(store, settings, date(2026, 9, 22))["groups"] for row in group["bills"] if row["id"] == email.id]
+    assert "couldn't be read" not in str(bill)
