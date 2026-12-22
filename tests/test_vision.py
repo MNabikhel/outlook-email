@@ -810,6 +810,29 @@ def test_a_read_can_be_stopped_between_pages(store, settings, monkeypatch, seein
     assert client.post("/api/process/stop", headers=PAGE).json() == {"ok": True, "stopping": False}, "nothing running"
 
 
+@pytest.mark.parametrize("how", ["chat", "job"])
+def test_a_page_whose_read_was_stopped_is_not_counted_as_failed(store, settings, monkeypatch, seeing, how):
+    """Two failures leave a page out for good: pressing Stop twice isn't the page failing."""
+    email = _ingest_scan(store, settings, monkeypatch, pages=2)
+    att = email.attachments[0]
+    data = agent.original_file(settings, email, att).read_bytes()
+    asked = []
+    for _time in range(2):
+        handle, stop = local_llm.HangUp(), []
+
+        def hung_up_on(*_args, **_kwargs):
+            asked.append(1)
+            handle.now() if how == "chat" else stop.append(True)
+            raise RuntimeError("the connection was closed")
+
+        monkeypatch.setattr(vision, "transcribe", hung_up_on)
+        with local_llm.hanging_up(handle):
+            result = vision.read_pages(store, settings, email, att, data, [1, 2], should_stop=lambda: bool(stop))  # noqa: B023 - called now
+        assert result.stopped and not result.failed and not result.pages
+    assert len(asked) == 2, "the next page isn't tried once stopped"
+    assert vision.unread_pages(store, att, data) == [1, 2]
+
+
 def _read_stopping(store, settings, email_id, asked):
     email = store.get_email(email_id)
     att = email.attachments[0]
