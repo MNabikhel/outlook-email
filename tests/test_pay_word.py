@@ -1109,3 +1109,11 @@ def test_what_a_colleague_wrote_about_a_bill_quotes_the_sentence_that_names_it(s
     _found, listed = _page(store, settings)
     said, = listed["TCC-20418"]["said"]
     assert said["kind"] == "wrote" and "TCC-20418" in said["line"] and "noon today" not in said["line"], said["line"]
+
+
+def test_a_corrected_invoice_with_no_amount_is_not_just_a_mention_of_the_old_one(store, settings):
+    _bill(store, settings)
+    _mail(store, settings, "fix", "Corrected invoice TCC-20418", "Our earlier TCC-20418 was wrong. The corrected invoice TCC-20418 is in the portal.", sender=CONCRETE, days=3)
+    rows = [bill for group in bills.board(store, settings, TODAY)["groups"] for bill in group["bills"]]
+    again, = [bill for bill in rows if bill["id"] == "fix"]
+    assert again["counted"] and "check" in again["note"], again

@@ -580,7 +580,7 @@ def _mark_copies(store: Store, bills: list[dict[str, Any]], dealt: list[dict[str
                 continue
             # Their own mail that names the number again, with no file and no amount ("did you get it?"), is that bill:
             # as a second one, an OK or the end of a hold had two to choose from, and was for neither.
-            if bill["amount"] is None and not bill["_sha256"] and (first := next((other for other in others if other["amount"] is not None and _same_source(bill, other)), None)):
+            if bill["amount"] is None and not bill["_sha256"] and not bill["_corrects"] and (first := next((other for other in others if other["amount"] is not None and _same_source(bill, other)), None)):
                 bill["counted"], bill["note"], bill["_copy_of"] = False, "Only names this invoice again, counted once", (first["id"], first["key"])
                 continue
             if theirs and None in (bill["amount"], *(other["amount"] for other in theirs)):
@@ -746,7 +746,7 @@ def _mark_done_copies(store: Store, bills: list[dict[str, Any]], done: list[dict
         apart = store.different_bills(bill["id"])
         for other, at in others:
             # The same amount again, or their mail that only names it (no file, no amount).
-            again = (bill["amount"], bill["currency"]) == (other["amount"], other["currency"]) or (bill["amount"] is None and not bill["_sha256"])
+            again = (bill["amount"], bill["currency"]) == (other["amount"], other["currency"]) or (bill["amount"] is None and not bill["_sha256"] and not bill["_corrects"])
             if _same_source(bill, other) and again and other["id"] not in apart and pay_word._stamp(bill["received_at"]) <= pay_word._stamp(at):
                 bill["counted"], bill["note"] = False, "Another copy of one you marked done: not added up"
                 if bill["amount"] is None:
