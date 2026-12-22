@@ -346,6 +346,17 @@
     }
   }
 
+  // The folder with the files that couldn't be read, opened on this computer.
+  async function openFailed() {
+    try {
+      const response = await fetch("/files-not-read/open", { method: "POST", headers: JSON_HEADERS });
+      const data = (await response.json().catch(() => null)) || {};
+      toast(response.ok ? data.message || "Opened the folder." : refusal(response, data), 6000);
+    } catch (error) {
+      toast(NOT_ANSWERING, 8000);
+    }
+  }
+
   // Revise: narrow the list of cost codes as you type.
   document.addEventListener("input", (event) => {
     const filter = event.target.closest("[data-code-filter]");
@@ -1693,6 +1704,8 @@
           return openOriginal(id);
         case "open-codes":
           return openCodes();
+        case "open-failed":
+          return openFailed();
         case "draft":
           return draftReply(id, actionButton);
         case "copy-draft":
