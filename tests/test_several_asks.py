@@ -162,3 +162,10 @@ def test_long_text_takes_no_time(piece):
     mail_words.only_about_the_bill(f"Please send payment {text}")
     for_whom.given_to(text, ["lea@quarrybend.example"])
     assert time.perf_counter() - start < 4
+
+
+def test_the_last_thing_in_a_sentence_loses_its_full_stop(store, us):
+    """"(1) ..., (2) ..., and (3) AP aging." ends the sentence, not the task's title; "Acme Inc." keeps its own."""
+    titles = [title for title, _ in tasks(store, us, "PBC list", "Hi Pat, please provide by September 25, 2026: (1) August bank recs, (2) inventory rollforward, and (3) AP aging. Lea")]
+    assert any(title.endswith("AP aging") for title in titles) and any(title.endswith("August bank recs") for title in titles)
+    assert mail_words.item_title("the W-9 for Acme Inc.", "Lea") == "Lea needs: the W-9 for Acme Inc."
