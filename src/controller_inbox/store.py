@@ -344,6 +344,11 @@ CREATE INDEX IF NOT EXISTS idx_meetings_email ON meetings(email_id);
 CREATE TABLE IF NOT EXISTS outlook_dropped (
     uid TEXT PRIMARY KEY
 );
+-- The emails deleted in Outlook that had invited to a meeting: answered there (or thrown away), so whether the meeting is
+-- on is what Outlook's calendar says.
+CREATE TABLE IF NOT EXISTS requests_gone (
+    email_id TEXT PRIMARY KEY
+);
 
 CREATE TABLE IF NOT EXISTS outlook_items (
     entry_id TEXT PRIMARY KEY,
@@ -430,6 +435,7 @@ EMAIL_ROWS = (
     ("ai_links", "b"),
     ("ai_link_checks", "email_id"),
     ("meetings", "email_id"),
+    ("requests_gone", "email_id"),
     ("findings", "email_id"),
     ("action_items", "email_id"),
     ("fraud_checks", "email_id"),
@@ -444,7 +450,7 @@ EMAIL_ROWS = (
 # stays the record of what was flagged.
 # Kept when an email is deleted in Outlook: what the user taught, the fraud log, and the meetings its invitation
 # named (Outlook deletes a meeting request once it is answered; the meeting is still on).
-HISTORY_TABLES = frozenset({"corrections", "fraud_log", "meetings"})
+HISTORY_TABLES = frozenset({"corrections", "fraud_log", "meetings", "requests_gone"})
 # The calendar's meetings for a window (meetings_between): those starting from ``LONGEST_MEETING`` before it, read by
 # their start; and the few begun before that which end in the window, read by their end.
 LONGEST_MEETING = timedelta(days=31)
@@ -549,6 +555,7 @@ class Store:
             conn.execute("DELETE FROM digests")
             conn.execute("DELETE FROM outlook_items")
             conn.execute("DELETE FROM meetings")  # Outlook's calendar comes back on its next sync
+            conn.execute("DELETE FROM requests_gone")
             keep = ", ".join("?" for _ in SETTING_KEYS)
             conn.execute(f"DELETE FROM sync_state WHERE key NOT IN ({keep})", sorted(SETTING_KEYS))
         return removed
@@ -927,6 +934,16 @@ class Store:
             # A meeting Outlook had in the window and has no more was declined or deleted there: its invitation
             # (kept when Outlook deletes the request it answered) doesn't bring it back.
             now_on = sorted({meeting.uid for meeting in meetings})
+            # Nor does the invitation of one declined before Outlook's calendar was next read, so never read from it: its
+            # request is deleted in Outlook, as declining does, and the calendar doesn't have it. (One accepted has its
+            # request deleted too, and is on the calendar.)
+            conn.execute(
+                """INSERT OR IGNORE INTO outlook_dropped (uid)
+                   SELECT DISTINCT m.uid FROM meetings m JOIN requests_gone gone ON gone.email_id = m.email_id
+                   WHERE m.source = 'invite' AND m.start >= ? AND m.start <= ? AND NOT EXISTS (
+                       SELECT 1 FROM meetings other JOIN emails e ON e.id = other.email_id WHERE other.uid = m.uid AND other.source = 'invite')""",
+                (start, end),
+            )
             conn.executemany("INSERT OR IGNORE INTO outlook_dropped (uid) VALUES (?)", [(uid,) for uid in before - set(now_on)])
             conn.executemany("DELETE FROM outlook_dropped WHERE uid = ?", [(uid,) for uid in now_on])
         return len(meetings)
@@ -992,6 +1009,25 @@ class Store:
             if row is None or not _shown_meetings(conn, [row], outlook=outlook):
                 return None
         return _meeting_row(row)
+
+    def all_day_as_hours(self) -> list[str]:
+        """The emails with an invitation kept as a meeting of whole days by the hour (midnight to midnight, a day with
+        a clock change an hour less): an all-day event Outlook wrote, as a version before read it."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                """SELECT DISTINCT email_id FROM meetings WHERE source = 'invite' AND all_day = 0 AND email_id != ''
+                   AND julianday("end") - julianday(start) > 0.95"""
+            ).fetchall()
+        return [row[0] for row in rows]
+
+    def senders_between(self, start: str, end: str, *, limit: int = 2000) -> list[tuple[str, str, str]]:
+        """Who wrote between two moments (ISO, UTC), the latest first: (email id, sender's address, sender's name)."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT id, sender_email, sender_name FROM emails WHERE received_at >= ? AND received_at < ? ORDER BY received_at DESC LIMIT ?",
+                (start, end, limit),
+            ).fetchall()
+        return [(row[0], row[1] or "", row[2] or "") for row in rows]
 
     def forget_meetings(self, source: str) -> None:
         with self.connect() as conn:
@@ -1899,6 +1935,7 @@ class Store:
             ]
             for email_id in held:
                 self.hold_invites(email_id, conn=conn)
+            conn.execute(f"INSERT OR IGNORE INTO requests_gone (email_id) SELECT DISTINCT email_id FROM meetings WHERE source = 'invite' AND email_id IN ({marks})", ids)
             _delete_email_rows(conn, marks, ids, keep=HISTORY_TABLES)
             return conn.execute(f"DELETE FROM emails WHERE id IN ({marks})", ids).rowcount
 

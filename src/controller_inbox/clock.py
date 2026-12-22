@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import time
+import warnings
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -334,11 +335,25 @@ def _named_zone() -> str:
     return _from_tzlocal() or _from_localtime() or _matching_offset()
 
 
+_ZONE_EVERY = 60.0  # seconds: the zone is read many times for one page
+_zone_read_at: float | None = None
+
+
 def _from_tzlocal() -> str:
-    """tzlocal reads the Windows registry, macOS, and Linux settings, with the full Windows name map."""
+    """tzlocal reads the Windows registry, macOS, and Linux settings, with the full Windows name map. It remembers what
+    it read for as long as the program runs, so it is asked to look again, for a laptop that has changed time zone."""
+    global _zone_read_at
     try:
         import tzlocal
 
+        now = time.monotonic()
+        if _zone_read_at is None or now - _zone_read_at >= _ZONE_EVERY:
+            _zone_read_at = now
+            if hasattr(time, "tzset"):  # Mac and Linux: the program's own local time too
+                time.tzset()
+            with warnings.catch_warnings():  # it warns while the two differ
+                warnings.simplefilter("ignore")
+                tzlocal.reload_localzone()
         return tzlocal.get_localzone_name() or ""
     except Exception:
         return ""

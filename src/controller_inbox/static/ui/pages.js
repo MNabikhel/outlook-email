@@ -185,7 +185,7 @@ function meetingsCard(meetings) {
             },
             m.subject
           ),
-          h("small", null, [meetingTime(m), m.location, m.cancelled ? "cancelled" : ""].filter(Boolean).join(" · ")),
+          h("small", null, [meetingTime(m), m.location, m.cancelled ? "cancelled" : "", m.off_calendar ? "not on your Outlook calendar" : ""].filter(Boolean).join(" · ")),
           m.caution ? h("p", { class: "tag tag-due_soon cal-caution-note", "aria-hidden": "true" }, icon("alert", 13), " ", m.caution) : null
         )
       )
