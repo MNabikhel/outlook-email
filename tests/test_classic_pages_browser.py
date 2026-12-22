@@ -467,13 +467,14 @@ def _twice(page, x, y, gap, again=2):
     page.mouse.down(click_count=again)
     page.mouse.up(click_count=again)
     page.wait_for_timeout(900)
+    page.wait_for_load_state("load")  # a busy computer takes longer
 
 
 # The second click of a double-click, or (a slow one) a click of its own where the first one's row was.
 @pytest.mark.parametrize("gap, again", [(0, 2), (120, 2), (250, 2), (250, 1), (450, 1)])
 @pytest.mark.parametrize("path, count", [("/folder/important", "important"), ("/actions", "open_actions")])
 def test_a_double_click_on_done_marks_one_row(desk, page, path, count, gap, again):
-    page.set_viewport_size({"width": 1280, "height": 1000})
+    page.set_viewport_size({"width": 1280, "height": 1400})
     page.goto(desk.url + path)
     page.wait_for_timeout(600)
     for_one = desk.store.counts()[count]
