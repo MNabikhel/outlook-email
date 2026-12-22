@@ -19,7 +19,7 @@ from collections.abc import Iterable
 from functools import lru_cache
 from pathlib import Path
 
-from controller_inbox import mail_words
+from controller_inbox import mail_words, sent_to_many
 from controller_inbox.mail_asks import names_of
 from controller_inbox.models import DocumentType, ExtractedFields
 
@@ -100,14 +100,18 @@ def signs(
     return found | {f"={name}" for name, true in said.items() if true}
 
 
-def settled(*, subject: str, own: str, files: Iterable[str], flags: list[str]) -> bool:
+def settled(*, subject: str, own: str, files: Iterable[str], flags: list[str], colleague: bool = True) -> bool:
     """Whether the rules know there is nothing to do, not only that they saw nothing: a thank-you, a receipt, news of what
     is done or on its way, a bill that pays itself, a signed waiver, what
-    the sender does alone. How it reads counts for nothing then."""
+    the sender does alone, advice sent to many, a stranger's sales letter. How it reads counts for nothing then."""
+    if sent_to_many.only_advice(subject, own) and (sent_to_many.bulletin(own) or not (mail_words.open_question(own) or mail_words.requests(own))):
+        return True  # a newsletter's advice, a letter to all customers
+    if not colleague and mail_words.pitches(own[:BODY_CHARS]):
+        return True
     own = own[:BODY_CHARS]
     return "for_information" in flags or bool(_THEIRS_TO_DO.search(own.replace("\u2019", "'"))) or any(
-        says(subject, own) for says in (mail_words.only_thanks, mail_words.ends_the_thread, mail_words.paid_already, mail_words.tells_only, mail_words.not_here_yet, mail_words.pays_you)
-    ) or mail_words.pays_itself(own) or any(mail_words.is_a_lien_waiver(name, text) for name, _line, text in (file[:FILE_CHARS].partition("\n") for file in files))
+        says(subject, own) for says in (mail_words.only_thanks, mail_words.ends_the_thread, mail_words.paid_already, mail_words.tells_only, mail_words.says_it_is_over, mail_words.not_here_yet, mail_words.pays_you)
+    ) or mail_words.paid_and_told(own) or mail_words.pays_itself(own) or any(mail_words.is_a_lien_waiver(name, text) for name, _line, text in (file[:FILE_CHARS].partition("\n") for file in files))
 
 
 @lru_cache(maxsize=1)

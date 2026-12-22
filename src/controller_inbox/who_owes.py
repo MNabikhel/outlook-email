@@ -52,6 +52,44 @@ def ends_at_zero(text: str) -> bool:
     return zero
 
 
+_BUCKET = re.compile(r"\bcurrent\b|\b\d{1,3}\s?-\s?\d{2,3}\b|\b(?:over|past)\s?\d{2,3}\b|\b\d{2,3}\s?\+", re.IGNORECASE)
+_AGED_SUM = re.compile(r"(?P<minus>[-(\u2212]\s?)?\$?\s?(?P<sum>\d[\d,]{0,14}(?:\.\d{1,2})?)(?P<after>\s?(?:-|CR\b))?", re.IGNORECASE)
+
+
+def nothing_open_by_age(text: str) -> bool:
+    """Whether the ages at the foot of a statement ("Current | 1-30 | 31-60 | Over 60 | Total") are all zero or a credit:
+    there is nothing to pay on it. Only when a figure stands under every one of them."""
+    lines = [line for line in (text or "")[:60_000].split("\n") if line.strip()]
+    nothing = False
+    for head, under in zip(lines, lines[1:]):
+        if len(head) > 600 or len(under) > 600 or not re.search(r"\bcurrent\b", head, re.IGNORECASE):
+            continue
+        ages = len(_BUCKET.findall(re.sub(r"\d{1,2}/\d{1,2}/\d{2,4}", " ", head)))
+        if ages < 3:
+            continue
+        figures = " ".join(cell.rpartition(":")[2] for cell in under.split("|"))
+        found = list(_AGED_SUM.finditer(figures))
+        if len(found) < ages or re.search(r"[a-z]", _AGED_SUM.sub(" ", figures).replace("not listed", " "), re.IGNORECASE):
+            continue
+        if any(float(one.group("sum").replace(",", "")) and not (one.group("minus") or one.group("after")) for one in found):
+            return False
+        nothing = True
+    return nothing
+
+
+# "I already ticked it to AP", "checked against the ledger, all three are in".
+_CHECKED = re.compile(
+    r"\b(?:already|i(?:'ve|\s+have)?|we(?:'ve|\s+have)?|been|is|are|it's|and)\s+(?:(?:already|just|all)\s+)?(?:ticked|checked|reconciled|matched|tied|agreed|compared|went\s+through|gone\s+through)\b" + _REST
+    + r"{0,60}?\b(?:a/?p|ledger|books|system|quickbooks|invoices|statement|ours?|off)\b|\balready\s+(?:ticked|checked|reconciled|matched|tied)\b|\b(?:ties|agrees|matches)\s+(?:out\b|to\s+(?:a/?p|the\s+ledger|our)|with\s+(?:a/?p|the\s+ledger|our))", re.IGNORECASE)
+_NOT_CHECKED = re.compile(r"\b(?:owed?|owing|pay|due|not|never|but|except|until|if|once|when|before|only|missing|short|off\s+by|some|half|most|can\s+you|please|still|need\w*)\b|n't\b|\?", re.IGNORECASE)
+
+
+def checked_by_a_colleague(own: str) -> bool:
+    """Whether a colleague who passes on a statement has checked it already, and found nothing."""
+    parts = _parts("", own)
+    return any(_CHECKED.search(part) for part in parts) and not any(_NOT_CHECKED.search(part) for part in parts)
+
+
 def _parts(subject: str, own: str) -> list[str]:
     return [part for part in sentences(f"{_straight(subject)}\n{_straight(unwrap(own))}")[:80] if len(part) <= 500]
 
@@ -210,6 +248,53 @@ _YOU_WANT_IT = re.compile(r"\byou(?:'ll|'d|\s+will|\s+would|\s+may|\s+do)?\s+(?:
 
 # "Please send them by Monday": the papers, where "please send a check" is a bill.
 _SEND_PAPERS = re.compile(r"\b(?:please|kindly)\s+(?:send|mail|submit)\s+(?:(?:me|us)\s+)?(?:them|both|it|those|these|(?:an?|your|the)\s+(?:[\w-]+\s+){0,2}?(?:invoice|w-?9))\b", re.IGNORECASE)
+
+
+# "¿Me la puede mandar otra vez?" under "nunca recibió la factura": they want it from the reader, in their own language.
+_SEND_IT_ELSEWHERE = re.compile(
+    r"\b(?:me|nos)\b" + _REST + r"{0,30}?\b(?:puede[ns]?|podr[ií]an?|podr[ií]as)\b" + _REST + r"{0,30}?\b(?:re)?(?:mandar|enviar)|\b(?:puede[ns]?|podr[ií]an?|podr[ií]as)\b" + _REST + r"{0,20}?\b(?:re)?(?:mandar|enviar)(?:me|nos)|\b(?:m[aá]nd|env[ií])e?(?:me|nos)(?:la|lo)?\b|"
+    r"\b(?:pouvez|pourriez)-vous\b" + _REST + r"{0,20}?\b(?:r?envoyer|transmettre)\b|\b(?:k[oö]nnen|k[oö]nnten)\s+sie\b" + _REST + r"{0,60}?\b(?:zu)?(?:schicken|senden)\b",
+    re.IGNORECASE,
+)
+_INVOICE_ELSEWHERE = re.compile(r"\b(?:factura|facture|rechnung)\b", re.IGNORECASE)
+# "Adjunto la factura. ¿Me puede enviar el comprobante?": theirs is here, or what they want back is something else.
+_HERE_OR_ELSE = re.compile(
+    r"\b(?:adjunt\w*|anex\w*|ci-joint\w*|veuillez\s+trouver|anbei|anhang|comprobante|pago|confirmaci[oó]n|r[eè]glement|paiement|virement|best[aä]tigung|zahlung\w*)\b", re.IGNORECASE
+)
+
+
+def wants_a_copy_elsewhere(own: str) -> bool:
+    """Whether someone writing Spanish, French or German asks the reader to send an invoice: it is the reader's, not theirs."""
+    parts = _parts("", (own or "")[:20_000])
+    return bool(_INVOICE_ELSEWHERE.search((own or "")[:20_000])) and not _HERE_OR_ELSE.search((own or "")[:20_000]) and any(_SEND_IT_ELSEWHERE.search(part) for part in parts)
+
+
+_LAID_BY_YOU = re.compile(r"\binvoice\b(?:" + _REST + r"){0,60}?\b(?:is|are)\s+(?:attached|enclosed|below)\b|\b(?:attached|enclosed|here)\s+(?:is|are|you\s+will\s+find)\s+(?:the\s+|our\s+|an?\s+)?(?:\w+\s+)?invoice\b|\bour\s+invoice\b", re.IGNORECASE)
+_TO_LINE = re.compile(r"^[ \t>*]{0,6}to:\*?[ \t]*([^\n]{2,300})$", re.IGNORECASE | re.MULTILINE)
+
+
+_A_DESK = {"account", "accounts", "accounting", "billing", "payable", "payables", "invoice", "invoices", "info", "office", "admin", "sales", "team", "service", "support"}
+
+
+def answers_your_invoice(sender: str, body: str, own: str) -> bool:
+    """Whether an email answers one that sent its writer an invoice: the email right under it went to them, and says "invoice
+    2093 is attached". Then the number and the sum in the thread are the reader's own bill."""
+    text = (body or "")[len(own) :][:6_000] if (body or "").startswith(own) else (body or "")[:12_000]
+    to = _TO_LINE.search(text)
+    if to is None:
+        return False
+    address = (sender or "").lower().strip(" <>")
+    name = re.sub(r"[^a-z]", "", address.rpartition("@")[0])
+    sent_to = to.group(1).lower()
+    # "To: Pat Lee" gives only a name. A desk's name ("accounts", "billing") is anybody's.
+    first = sent_to.split(";")[0]
+    by_name = "@" not in first and any(word in name for word in re.findall(r"[a-z]{4,}", first) if word not in _A_DESK)
+    if not address or not (address in sent_to or by_name):
+        return False
+    if any(address in line for line in re.findall(r"from:([^\n]{0,300})", text[: to.start()].lower())[-1:]):
+        return False  # the email under it is their own, sent to the reader
+    under = re.split(r"\n[ \t>*]{0,6}from:", text[to.end() :], maxsplit=1, flags=re.IGNORECASE)[0]
+    return any(_LAID_BY_YOU.search(part) and not re.search(r"\byour\b" + _REST + r"{0,30}\binvoice\b", part, re.IGNORECASE) for part in sentences(_straight(unwrap(under))))
 
 
 def lists_papers(subject: str, own: str) -> bool:

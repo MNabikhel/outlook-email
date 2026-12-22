@@ -16,7 +16,7 @@ from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone, tzinfo
 from functools import cached_property
 
-from controller_inbox import answer_check, documents, table_lookup
+from controller_inbox import answer_check, documents, table_lookup, trick_shapes
 from controller_inbox.actions import BANK_CHANGE_HELD, CARRIED_SUMMARY, FOLLOWS_SUMMARY, HANDING_ON_RE, HELD_FOR, VERIFY_TITLE, held_words, received_day, tasks_before
 from controller_inbox.classify import QUOTE_START_RE
 from controller_inbox.clock import day_words
@@ -134,6 +134,8 @@ def script_summary(email: EmailRecord, said: str | None = None) -> str:
         return "Asks for gift cards. Call the person on a number you already have before you buy any or send codes."
     from controller_inbox import statements
 
+    if trick := trick_shapes.words_for(email.flags):
+        return trick.summary
     label = DOCUMENT_LABELS.get(email.category, email.category.value)
     lead = lead_sentence(email.body_text)
     # A certificate's figures are limits of cover, not an amount to show.
@@ -443,7 +445,7 @@ def overlay_reading(
                 email.importance = Importance.MEDIUM
                 email.importance_score = _score(Importance.MEDIUM, False)
             guard_notes.append(f"Kept in Important: “{pressing[0].title}” is due {day_words(pressing[0].due_date)}.")
-    if not fraud and {"bank_change_caution", "gift_card_request", "follows_held_mail"} & set(email.flags) and "carries_held_mail" not in email.flags and any(
+    if not fraud and {"bank_change_caution", "gift_card_request", "follows_held_mail", *trick_shapes.TRICKS} & set(email.flags) and "carries_held_mail" not in email.flags and any(
         item.source == "caution_rule" and item.status != ActionStatus.DONE for item in email.actions
     ):
         email.summary = script_summary(email)  # the call to make, until it is made: not the model's line instead
