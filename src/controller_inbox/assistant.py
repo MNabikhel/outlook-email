@@ -30,7 +30,7 @@ from urllib.parse import quote
 
 import httpx
 
-from controller_inbox import agent, answer_check, asked, bills_asked, chats, documents, memo, model_fit, pay_accounts, payment_questions, semantic, table_lookup, vision
+from controller_inbox import agent, answer_check, asked, bills_asked, chats, documents, memo, model_fit, on_hold, pay_accounts, payment_questions, semantic, table_lookup, vision
 from controller_inbox.asked import MONTH as _MONTH
 from controller_inbox.asked import WEEKDAY as _WEEKDAY
 from controller_inbox.asked import named_day as _named_day
@@ -2942,6 +2942,9 @@ def answer_stream(
             sources = sources[:1] + [uploads] + sources[1:]
         if _in_added(uploads, question):
             found = found | {uploads.id}
+    # A task to enter a bill says it is on hold, or replaced by a corrected one, here as on Today and in Tasks.
+    on_hold.refresh(store, settings, day)
+    sources = [replace(email, actions=on_hold.titled(store, email.actions)) if email.actions else email for email in sources]
     # Mail held as possible payment fraud: its text and files never reach the model. Asked about while it is open,
     # the answer is a fixed one (why it is held, and what to do); among other mail, the model is told only that it
     # is there (who sent it, when, its subject) and that it is held (``_source_block``).

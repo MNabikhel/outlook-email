@@ -7,7 +7,7 @@ import re
 import pytest
 from test_pay_word import CONCRETE, MARCUS, NOW, TODAY, _bill, _file, _mail
 
-from controller_inbox import bills, fraud, on_hold, services, statements
+from controller_inbox import assistant, bills, fraud, on_hold, services, statements
 from controller_inbox.cli import export_actions_csv
 from controller_inbox.models import DocumentType
 from helpers import PAGE
@@ -163,3 +163,12 @@ def test_the_task_of_another_copy_of_a_bill_says_so(store, settings):
     services.mark_done(store, "rent", True)
     (left, detail), = _tasks(store, settings).items()
     assert left.startswith("Another copy: ") and detail.startswith("Another copy of one you marked done"), (left, detail)
+
+
+def test_ask_closedesk_lists_a_bill_on_hold_as_on_hold(store, settings):
+    _bill(store, settings)
+    services.mark_paying(store, settings, f"bill-{NUMBER}", "", "hold", TODAY, reason="waiver missing")
+    events = list(assistant.answer_stream(store, settings, "What is due by December 31?", today=TODAY.isoformat()))
+    said = "".join(event["text"] for event in events if event["type"] == "delta")
+    assert f"On hold: Code and enter invoice {NUMBER}" in said, said
+    assert store.get_email(f"bill-{NUMBER}").actions[0].title.startswith("Code and enter")
