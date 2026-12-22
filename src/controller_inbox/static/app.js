@@ -159,13 +159,19 @@
       return (how === "complete" ? "done" : how) === kind && (kind !== "mark" || button.value === mark);
     });
 
+  /* The same form on the page that comes back: where it goes, and the hidden values that say which row it is. */
+  const formSaid = (form) => [actionOf(form), ...$$("input[type='hidden']", form).filter((field) => field.name !== "next").map((field) => `${field.name}=${field.value}`)].join(" ");
+  const buttonsOf = (form) => $$("button, input[type='submit']", form);
+
   function keysAfter(form, action, button) {
     if (/\/fraud(\/|$)|\/correct$/.test(action.pathname)) return { say: true };
     // Buttons that change the whole page (the sample, new mail, today's digest, the cost codes): to what it says, else its heading.
     // Loading the sample comes back on the dashboard, also when it was pressed in Settings.
     if (/^\/(demo\/reload|process|digest\/rebuild|coding\/check)$/.test(action.pathname)) return { say: true, anywhere: true };
     const [, item, how] = action.pathname.match(ROW_ACTION) || [];
-    if (!item) return null;
+    // Any other form (a setting, a month-end tick or note): back to what sent it. Paying and statement rows see to
+    // their own (KEYS_AT).
+    if (!item) return action.pathname === "/bills/pay" || /\/statement$/.test(action.pathname) || form.hidden ? null : { same: formSaid(form), at: buttonsOf(form).indexOf(button) };
     if (form.hidden) return { item }; // an Undo from the message
     const later = button?.closest("details.later");
     const kind = later ? "later" : how === "complete" ? "done" : how;
@@ -176,9 +182,21 @@
     return { kind, mark, inRow, row, at: sameButtons(kind, mark, inRow).indexOf(control) };
   }
 
-  function giveKeys({ say, item, row, kind, mark, inRow, at }) {
+  function giveKeys({ say, same, item, row, kind, mark, inRow, at }) {
     let to = null;
-    if (say) to = $("#fraud .notice", main) || $(".main > .notice") || $("#fraud h3", main);
+    if (same) {
+      const form = $$("form", main).find((one) => !one.hidden && formSaid(one) === same);
+      to = form && buttonsOf(form)[Math.max(0, at)];
+      // In a part that is shut again (a note): its heading.
+      const shut = to?.closest("details:not([open])");
+      if (shut) to = $("summary", shut);
+      // What happened is read with it.
+      const notice = $(".main > .notice");
+      if (to && notice) {
+        notice.id ||= "what-happened";
+        to.setAttribute("aria-describedby", notice.id);
+      }
+    } else if (say) to = $("#fraud .notice", main) || $(".main > .notice") || $("#fraud h3", main);
     else if (item) {
       const form = $$("form", main).find((one) => !one.hidden && actionOf(one).includes(`/${item}/`));
       const later = form?.closest("details.later");
