@@ -487,6 +487,7 @@ src/controller_inbox/
   pay_word.py       What colleagues wrote about paying a bill, and the holds and OKs set by hand
   open_email.py     What stands under an open email's subject, and how much of a long message shows at first
   unread_files.py   Dropped files that couldn't be read, on Today until OK, and Outlook archives, which aren't read
+  pay_sentences.py  What one email says about paying: an OK, a stop, or the end of one, a clause at a time
   same_bill.py      Two emails with one invoice number: which, what differs, and what you said of them
   payment_questions.py  "Where is our payment?": what is known about the invoices it names, and the reply that starts from it
   asked_numbers.py  Which invoices such an email names, one by one, in a list or by a pay app's number, and what it says each is
