@@ -175,3 +175,24 @@ def test_a_very_long_text_is_read_quickly(piece):
     started = time.process_time()
     pay_accounts.endings(piece * (200_000 // len(piece)))
     assert time.process_time() - started < 1.5
+
+
+# The same invoice again with another account is the strongest sign: one earlier copy is enough.
+def test_an_invoice_that_comes_again_with_another_account(store, settings):
+    _month(store, settings, 1)
+    _month(store, settings, 0, NEW, files=_bill(101, NEW))
+    said = _said(store, "m0")
+    assert said.startswith("Invoice LS-101 came before with an account ending 4417. This copy asks for one ending 7788.")
+    assert NEW not in said and "payment_caution" in store.get_email("m0").flags
+
+
+def test_the_same_invoice_again_with_the_same_account_is_quiet(store, settings):
+    _month(store, settings, 1)
+    assert not _said(store, _month(store, settings, 0, files=_bill(101, KNOWN)).id)
+
+
+def test_one_digit_off_is_said_to_look_like_a_misread(store, settings):
+    for n in (3, 2, 1):
+        _month(store, settings, n)
+    _month(store, settings, 0, "8800124418")
+    assert "Only one digit differs" in _said(store, "m0")

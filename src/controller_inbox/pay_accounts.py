@@ -91,6 +91,11 @@ def given(email: EmailRecord, own: str, *, leave_out: Iterable[str] = ()) -> lis
     return found or [got for got in [endings(own)] if got]
 
 
+def _bill_numbers(email: EmailRecord) -> set[str]:
+    """The invoice numbers its files give, as compared."""
+    return {number.upper() for att in email.attachments for number in att.extracted_fields.invoice_numbers}
+
+
 def changed(store: Store, email: EmailRecord, *, ours: Collection[str] = (), leave_out: Iterable[str] = (), own: str | None = None) -> str:
     """Why an email's account isn't the one its sender's earlier mail gave ("Asks for payment to an account ending 7788.
     The last 3 from this sender gave 4417."), or "" when it is, or when that can't be told.
@@ -112,6 +117,7 @@ def changed(store: Store, email: EmailRecord, *, ours: Collection[str] = (), lea
     ids = store.account_mail_before(email.received_at or "", exclude=email.id, **({"sender": sender} if domain in FREEMAIL or not domain else {"domain": domain}))
     known: set[str] = set()
     before: list[list[str]] = []  # the latest first
+    reissued: tuple[str, str] | None = None
     earlier = store.get_emails(ids)
     for email_id in ids:
         other = earlier.get(email_id)
@@ -119,19 +125,29 @@ def changed(store: Store, email: EmailRecord, *, ours: Collection[str] = (), lea
             continue
         if "fraud_cleared" not in other.flags and {"fraud_risk", "payment_caution", "do_not_process"} & set(other.flags):
             continue
-        before += given(other, own_words(other.body_text or ""))
+        theirs = given(other, own_words(other.body_text or ""))
+        before += theirs
+        # The same invoice again, to be paid somewhere else: one earlier copy is enough.
+        again = _bill_numbers(email) & _bill_numbers(other)
+        had = {last4 for one in theirs for last4 in one}
+        if again and had and not now & had and not now & known:
+            reissued = reissued or (min(again), " or ".join(sorted(had)))
         # Every account it names, whatever for: the customer's own number with the vendor is no new account either.
         for text in [other.body_text, *(att.extracted_text for att in other.attachments)]:
             known |= {match["last4"] for match in _ENDING.finditer(text or "")}
     if not before or (now | set(endings(own))) & (known | {last4 for one in before for last4 in one}):
         return ""
+    if reissued:
+        return f"Invoice {reissued[0]} came before with an account ending {reissued[1]}. This copy asks for one ending {' or '.join(sorted(now))}."
     count, usual = 0, ""
     for last4 in before[0]:
         same = next((n for n, one in enumerate(before) if last4 not in one), len(before))
         count, usual = max((count, usual), (same, last4))
     if count < 2:
         return ""
-    return f"Asks for payment to an account ending {' or '.join(sorted(now))}. The last {count} from this sender gave {usual}."
+    misread = any(sum(a != b for a, b in zip(one, usual)) == 1 for one in now)
+    hint = " Only one digit differs, as a file read wrongly would: open it and look." if misread else ""
+    return f"Asks for payment to an account ending {' or '.join(sorted(now))}. The last {count} from this sender gave {usual}.{hint}"
 
 
 # A long number beside a word about sending money is an account too, though nobody wrote "account" before it ("switch
