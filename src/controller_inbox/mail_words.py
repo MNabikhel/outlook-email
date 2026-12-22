@@ -1269,7 +1269,7 @@ def says_nothing_alone(sentence: str) -> bool:
 _LEANS = re.compile(
     r"\byou(?:'ll|\s+will|\s+may|\s+might)?\s+(?:(?:\w+\s+)?(?:need|want)\s+to|should|must|have\s+to|(?:'ve|have)\s+got\s+to|still\s+(?:owe|have|need))\b|\b(?:unless|until|till|whenever|as\s+soon\s+as|once)\s+(?:i\s+hear|we\s+hear|you(?:'re|\s+(?!see\b|need\b|want\b))|your)|"
     r"\b(?:i|we)(?:'d|\s+would)\s+(?:really\s+)?(?:like|love|appreciate|rather|need|prefer)\b|\b(?:hoping|wondering|was\s+going\s+to\s+ask|need\s+(?:a\s+hand|help|you|someone|somebody))\b|"
-    r"\b(?:your\s+(?:call|thoughts?|say|pick|take|move|side)|up\s+to\s+you|say\s+the\s+word|(?:ok|okay|fine|good|works?)\s+(?:with|by|for)\s+you|on\s+your\s+(?:desk|plate|list|end)|in\s+your\s+court|over\s+to\s+you)\b|"
+    r"\b(?:your\s+(?:call|thoughts?|say|pick|take|move|side)|up\s+to\s+you|say\s+the\s+word|(?:ok|okay|fine|good|works?)\s+(?:with|by|for)\s+you|on\s+your\s+(?:desk|chair|plate|list|end)|in\s+your\s+court|over\s+to\s+you)\b|"
     r"\b(?:still\s+(?:need|missing|haven't|hasn't|waiting|open|outstanding|don't\s+have|no\s+word)|(?:is|are|it's|we're|i'm)\s+(?:stuck|missing|on\s+hold|held\s+up|blocked|short)|haven't\s+(?:heard|seen|received|gotten|got)|doesn't\s+(?:match|add\s+up|tie|look\s+right)|can't\s+find)\b|"
     r"\b(?:deadline|due\s+back|asap|urgent)\b",
     re.IGNORECASE,
@@ -1285,7 +1285,7 @@ _TROUBLE = re.compile(
 )
 _NOT_WANTED = re.compile(
     r"\b(?:fyi|f\.y\.i|for\s+your\s+(?:records?|files?|information|reference)|just\s+(?:so|to\s+let)\s+you|no\s+(?:rush\s+and\s+no|need|worries|prep)|never\s*mind|all\s+(?:set|good|done|clear)|(?:don't|do\s+not|doesn't)\s+(?:need|have)\s+(?:to\s+)?(?:anything|do|you|reply)|"
-    r"nothing\s+(?:\w+\s+){0,2}?(?:needed|required|to\s+do|else|outstanding|more|further|from\s+you)|(?:that's|thats|that\s+is)\s+(?:all|everything|exactly|perfect|what)|(?:we're|we\s+are)\s+good|(?:hi|hello|hey|dear|morning)\s+(?:all|everyone|everybody|team|folks)|"
+    r"nothing\s+(?:\w+\s+){0,2}?(?:needed|required|left|to\s+do|else|outstanding|more|further|from\s+you)|(?:that's|thats|that\s+is)\s+(?:all|everything|exactly|perfect|what)|(?:we're|we\s+are)\s+good|(?:hi|hello|hey|dear|morning)\s+(?:all|everyone|everybody|team|folks)|"
     r"^(?:all|team|everyone|everybody|folks)\s*[,:!])",
     re.IGNORECASE | re.MULTILINE,
 )
@@ -1296,7 +1296,7 @@ def leans_on_you(subject: str, own: str) -> str:
     text = _straight(unwrap(own))
     if _NOT_WANTED.search(f"{_straight(subject)}\n{text}") or sells(own) or _SELLS.search(text) or only_thanks(subject, own):
         return ""
-    over = bool(re.search(r"\b(?:fixed|sorted|solved|resolved|corrected|found\s+(?:it|them|the|his|her)|scratch\s+that|took\s+care|taken\s+care|moved\s+(?:it|them)|by\s+mistake|back\s+(?:up|to\s+normal))\b", text, re.IGNORECASE))
+    over = bool(re.search(r"\b(?:fixed|sorted|solved|resolved|corrected|found\s+(?:it|them|the|his|her)|scratch\s+that|good\s+news|no\s+longer|took\s+care|taken\s+care|moved\s+(?:it|them)|by\s+mistake|back\s+(?:up|to\s+normal))\b", text, re.IGNORECASE))
     return next((part for part in sentences(text)[:40] if len(part) <= 400 and (_LEANS.search(part) or (not over and _TROUBLE.search(part))) and not _ONLY_IF.search(part) and not _FOR_QUESTIONS.search(part)), "")
 
 
@@ -1401,13 +1401,21 @@ _OWN_PLAN = re.compile(
 )
 
 
+_TO_EVERYBODY = re.compile(r"\b(?:dear|hello|hi|to|attention)\s+(?:all\s+)?(?:our\s+)?(?:valued\s+)?(?:customers|members|clients|tenants|friends|neighbou?rs|owners|vendors|suppliers|subscribers|residents|guests)\b", re.IGNORECASE)
+
+
+def to_everybody(own: str) -> bool:
+    """Whether it is a letter to all customers or tenants at once."""
+    return bool(_TO_EVERYBODY.search(_straight(own)[:400]))
+
+
 def is_news(subject: str, own: str) -> bool:
     """Whether a person's email sounds like news: how something went, what the writer will do, something for everybody."""
     text = _straight(unwrap(own))
     return says_nothing_is_wanted(subject, own) or bool(_HOW_IT_WENT.search(text) or _OWN_PLAN.search(text))
 
 
-_WAYS_TO_PAY = re.compile(r"\b(?:venmo|zelle|paypal|cash|checks?|card|wire|ach)\b" + _REST + r"{0,30}?\b(?:is\s+fine|works|is\s+ok|are\s+fine|to\s+the|at\s+the|to\s+(?:me|us)|either)\b|\b(?:you\s+can|please|pls|just|could\s+you|can\s+you)\s+(?:just\s+)?(?:drop|mail|send|leave|cut|write)\s+(?:(?:me|us)\s+)?(?:a|the)\s+check\b", re.IGNORECASE)
+_WAYS_TO_PAY = re.compile(r"\b(?:venmo|zelle|paypal|cash|checks?|card|wire|ach)\b" + _REST + r"{0,30}?\b(?:is\s+fine|works|is\s+ok|are\s+fine|to\s+(?:me|us)|either)\b|\b(?:you\s+can|please|pls|just|could\s+you|can\s+you)\s+(?:just\s+)?(?:drop|mail|send|leave|cut|write)\s+(?:(?:me|us)\s+)?(?:(?:a|the|my)\s+check\b|it\s+to\b)", re.IGNORECASE)
 _THE_PRICE = re.compile(r"\b(?:total|each|comes?\s+to|came\s+to|altogether|that's|deposit|balance|owe|owed|for\s+the\s+(?:job|work))\b", re.IGNORECASE)
 
 

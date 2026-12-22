@@ -11,7 +11,7 @@ from controller_inbox import for_whom, mail_asks, mail_words, payapp, who_owes
 from controller_inbox.clock import day_words
 from controller_inbox.models import DocumentType, ExtractedFields, Importance
 from controller_inbox.sealed import not_opened
-from controller_inbox.the_day import the_day
+from controller_inbox.the_day import days_said, the_day
 
 
 @dataclass
@@ -1409,6 +1409,8 @@ def _settle_mail(scores: dict, subject: str, own: str, attachments: list[Classif
         for kind in FOR_INFORMATION | {DocumentType.WORKPAPER, DocumentType.BANK_RECONCILIATION, DocumentType.CONTRACT, DocumentType.INSURANCE}:
             if kind in scores and "sender" not in scores[kind][1]:
                 scores.pop(kind)  # what it writes about, not what it is
+    if not attachments and DocumentType.AP_INVOICE in scores and scores[DocumentType.AP_INVOICE][1][0].startswith("keyword:net") and re.search(r"\b(?:limit|account\s+is\s+open)\b", own, re.IGNORECASE):
+        scores.pop(DocumentType.AP_INVOICE)  # "net 30" alone: the terms of an account
     if mail_words.invoice_to_come(own):
         scores.pop(DocumentType.AP_INVOICE, None)
     if not colleague and mail_words.pitches(own) and not mail_words.requests(own):
@@ -1736,10 +1738,9 @@ def classify_email(
             told = ["asks_you"]
             kind = DocumentType.REPLY_NEEDED if kind in _SAY_NOTHING_OF_IT else kind
         elif (
-            kind in _SAY_NOTHING_OF_IT and not invitation and len(own.split()) >= 7 and not colleague and not (
-                mail_words.is_news(subject, own) if len(own.split()) < 25 else mail_words.says_nothing_is_wanted(subject, own)
-            ) and not mail_words.BULK_ADDRESS.search(sender)
-            and not who_owes.settled(subject, own) and not mail_words.sells(own) and not mail_words.pitches(own) and not AUTO_REPLY_RE.search(subject)
+            kind in _SAY_NOTHING_OF_IT and not (colleague or invitation or mail_words.BULK_ADDRESS.search(sender) or AUTO_REPLY_RE.search(subject)) and len(own.split()) >= 7
+            and not (who_owes.settled(subject, own) or mail_words.sells(own) or mail_words.pitches(own) or mail_words.to_everybody(own) or mail_words.says_nothing_is_wanted(subject, own))
+            and (len(own.split()) >= 25 or not mail_words.is_news(subject, own) or any(one.weight == 3 for one in days_said(own, as_of=as_of)))
         ):
             told = ["asks_you"]  # someone outside writes to the reader and it doesn't sound like news: better read than missed
     if to_another and not told and category in _SAY_NOTHING_OF_IT | {DocumentType.AP_INVOICE, DocumentType.CREDIT_MEMO} and not (set(attachment_types) & INVOICE_DOCUMENTS):
