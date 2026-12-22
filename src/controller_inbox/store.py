@@ -1196,8 +1196,8 @@ class Store:
     def email_heads(self, email_ids: list[str]) -> list[SimpleNamespace]:
         """What the invoice checks need of each email, without its text or files: id, the order it was stored in,
         subject, sender, Reply-To, Message-ID, threading, when it was stored and sent, flags, category, its invoice
-        numbers, the one it is about (``invoice_key``: its primary invoice as the duplicate check compares it) and
-        whether it brings an invoice file. In the order asked."""
+        numbers, the one it is about (``invoice_key``: its primary invoice as the duplicate check compares it), its
+        amount, its files (their SHA-256) and whether it brings an invoice file. In the order asked."""
         found: dict[str, SimpleNamespace] = {}
         ids = list(dict.fromkeys(email_ids))
         with self.connect() as conn:
@@ -1206,12 +1206,14 @@ class Store:
                 rows = conn.execute(
                     f"""SELECT e.rowid AS stored, e.id, e.subject, e.sender_name, e.sender_email, e.reply_to, e.internet_message_id, e.threading,
                                e.created_at, e.received_at, e.flags, e.category, e.extracted,
-                               EXISTS(SELECT 1 FROM attachments a WHERE a.email_id = e.id AND a.document_type = ?) AS invoice_file
+                               EXISTS(SELECT 1 FROM attachments a WHERE a.email_id = e.id AND a.document_type = ?) AS invoice_file,
+                               (SELECT group_concat(a.sha256) FROM attachments a WHERE a.email_id = e.id) AS files
                         FROM emails e WHERE e.id IN ({", ".join("?" * len(chunk))})""",
                     [DocumentType.AP_INVOICE.value, *chunk],
                 ).fetchall()
                 for row in rows:
                     extracted = _loads(row["extracted"], {}) or {}
+                    fields = ExtractedFields.from_dict(extracted)
                     try:
                         category = DocumentType(row["category"])
                     except ValueError:
@@ -1230,8 +1232,10 @@ class Store:
                         flags=_loads(row["flags"], []) or [],
                         category=category,
                         invoice_numbers=list(extracted.get("invoice_numbers") or []),
-                        invoice_key=_invoice_key(ExtractedFields.from_dict(extracted).primary_invoice),
+                        invoice_key=_invoice_key(fields.primary_invoice),
                         invoice_file=bool(row["invoice_file"]),
+                        amount=fields.primary_amount,
+                        files={sha for sha in (row["files"] or "").split(",") if sha},
                     )
         return [found[i] for i in ids if i in found]
 

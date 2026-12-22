@@ -3,11 +3,12 @@
 from datetime import date, datetime, timedelta, timezone
 from email.message import EmailMessage
 from email.utils import format_datetime
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 
-from controller_inbox import bills, folder_mail, same_bill
+from controller_inbox import bills, folder_mail, fraud, pipeline, same_bill
 from controller_inbox.web import create_app
 
 START = datetime(2026, 9, 21, 14, tzinfo=timezone.utc)
@@ -33,6 +34,44 @@ def flagged(store, email_id):
 @pytest.fixture
 def client(store, settings):
     return TestClient(create_app(settings, store), headers={"X-CloseDesk": "1"})
+
+
+def test_two_vendors_own_invoice_1001_is_no_duplicate(store, settings):
+    """A plain number is any vendor's: another company's, for another amount, is another bill."""
+    rapid = "Rapid Plumbing <billing@rapidplumbing.example>"
+    first = read(store, settings, "a", number="1001", amount="640.00", sender=rapid)
+    zenith = read(store, settings, "b", number="1001", amount="5,230.00", sender="Zenith Glass <ar@zenithglass.example>", hours=2)
+    assert not flagged(store, zenith)[0] and not flagged(store, first)[0]
+    fraud.refile_checked(store, settings, store.get_email(first), now=START + timedelta(days=1), settle=False)
+    assert not flagged(store, first)[0]
+
+
+@pytest.mark.parametrize("more", [
+    {"sender": "Zenith Glass <ar@zenithglass.example>", "amount": "640.00"},  # the same amount
+    {"sender": "Rapid Plumbing <pay@rapid-plumbing-ar.example>"},  # the same name
+    {"sender": "Billing <pay@rapidplumbinq.example>"},  # a letter off
+    {"sender": "Zenith Glass <ar@zenithglass.example>", "number": "ZG-10441"},  # no vendor shares a number like this
+])
+def test_what_may_be_the_same_bill_is_still_flagged(store, settings, more):
+    more = {"number": "1001", "amount": "5,230.00", **more}
+    read(store, settings, "a", number=more["number"], amount="640.00", sender="Rapid Plumbing <billing@rapidplumbing.example>")
+    again = read(store, settings, "b", hours=2, **more)
+    email = store.get_email(again)
+    assert "duplicate_invoice" in email.flags or fraud.attachments_locked(email)
+
+
+@pytest.mark.parametrize("sender, another", [
+    ("ar@zenithglass.com", True), ("zenithglass@gmail.com", True), ("ar@rapidplumbing.net", False), ("ar@mail.rapidplumbing.com", False),
+    ("dana@taz.com", False),  # a colleague: whose vendor it is isn't said
+])
+def test_who_counts_as_another_vendor(sender, another):
+    def head(name, address, amount):
+        return SimpleNamespace(sender_name=name, sender_email=address, amount=amount, files=set(), threading={"to": ["ap@taz.com"]})
+
+    mine = head("Rapid Plumbing", "ar@rapidplumbing.com", 640.0)
+    assert pipeline._another_vendors(mine, head("Billing", sender, 5230.0)) is another
+    assert pipeline._another_vendors(head("Billing", sender, 5230.0), mine) is another
+    assert not pipeline._another_vendors(mine, head("Billing", sender, None))
 
 
 def test_the_box_names_the_other_email_and_what_differs(store, settings, client):
