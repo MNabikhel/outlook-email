@@ -1302,7 +1302,7 @@ def register_workspace(
     def task_status(action_id: str, data: dict = Depends(json_body)):
         status = str(data.get("status") or "")
         with service_errors(missing="That task isn't here any more."):
-            did = services.set_task_status(store, settings, action_id, status, board_date())
+            did = services.set_task_status(store, settings, action_id, status, board_date(), undo=bool(data.get("undo")))
         if did.get("waits"):
             day = later.day_label(date.fromisoformat(did["waits"]), board_date())
             return {"ok": True, "status": "snoozed", "message": f"Its email is put away until {day}: the task comes back with it.", "counts": store.counts()}

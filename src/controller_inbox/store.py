@@ -2161,8 +2161,14 @@ class Store:
             if row is None:
                 return False
             self.set_action_status(action_id, "open", conn=conn)
+            self.set_state(f"reopened:{action_id}", "", conn=conn)
             if not row["goes"] and action_id not in self._closed_with(conn, row["email_id"]):
                 return True
+            was = conn.execute(
+                "SELECT done_at, done_tasks, done_later, later_back FROM emails WHERE id = ? AND COALESCE(done_at, '') != ''", (row["email_id"],)
+            ).fetchone()
+            if was:  # for Undo (``undo_reopen``)
+                self.set_state(f"reopened:{action_id}", json.dumps(dict(was)), conn=conn)
             # One that had come back from Later says so again, and is on Today however old it is.
             back = self._put_by(conn, row["email_id"])["done_later"][1]
             conn.execute(
@@ -2170,6 +2176,22 @@ class Store:
                 " WHERE id = ? AND COALESCE(done_at, '') != ''", (back, row["email_id"]),
             )
         return True
+
+    def undo_reopen(self, action_id: str) -> str | None:
+        """Take back ``reopen_task``: the email is done again as it was, with the same tasks, and no bill of it is to
+        pay again. Its email's id; None when putting the task back didn't change a done email, or it has been marked
+        done or put away since."""
+        with self.transaction() as conn:
+            was = _loads(self.get_state(f"reopened:{action_id}", conn=conn), None)
+            row = conn.execute("SELECT a.email_id AS id FROM action_items a JOIN emails e ON e.id = a.email_id WHERE a.id = ?"
+                               " AND COALESCE(e.done_at, '') = '' AND COALESCE(e.later_until, '') = ''", (action_id,)).fetchone()
+            if not was or row is None:
+                return None
+            conn.execute("UPDATE action_items SET status = 'done' WHERE id = ?", (action_id,))
+            conn.execute("UPDATE emails SET done_at = ?, done_tasks = ?, done_later = ?, later_back = ? WHERE id = ?",
+                         (was["done_at"], was["done_tasks"], was["done_later"], was["later_back"], row["id"]))
+            self.set_state(f"reopened:{action_id}", "", conn=conn)
+            return row["id"]
 
     def bill_marks(self, email_ids: list[str]) -> dict[str, dict[str, dict[str, str]]]:
         """What was marked done or not a bill of emails that stay, by email, then by which of its bills."""
@@ -2222,10 +2244,11 @@ class Store:
         title a new reading gives it. An email marked whole ("email": none of its files was read as an invoice then) is
         that for whichever are now."""
         for row in conn.execute("SELECT bill, tasks FROM bill_marks WHERE email_id = ?", (email_id,)).fetchall():
+            closed = set(_ids(row["tasks"]))  # one of these that is open was opened again by the user
             again = [task["id"] for task in conn.execute(
                 "SELECT id FROM action_items WHERE email_id = ? AND status != 'done' AND (bill = ? OR (? = 'email' AND bill != ''))",
                 (email_id, row["bill"], row["bill"]),
-            )]
+            ) if task["id"] not in closed]
             if again:
                 conn.executemany("UPDATE action_items SET status = 'done' WHERE id = ?", [(task,) for task in again])
                 conn.execute("UPDATE bill_marks SET tasks = ? WHERE email_id = ? AND bill = ?", (json.dumps(_ids(row["tasks"]) + again), email_id, row["bill"]))
