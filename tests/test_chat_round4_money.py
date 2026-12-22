@@ -93,3 +93,22 @@ def test_a_discount_asked_by_invoice_number_is_that_ones(talk):
 
 def test_a_discount_from_someone_with_no_bill_is_not_everyone_elses(talk):
     assert "off if paid by" not in talk("any discounts from Bayview?")
+
+
+@pytest.mark.parametrize("question", ["what is overdue except acme", "overdue except acme"])
+def test_the_vendor_left_out_of_what_is_overdue_is_not_the_one_answered(talk, question):
+    said = talk(question)
+    assert "AF-101" not in said, said
+
+
+@pytest.mark.parametrize("question", ["what do we owe everyone but acme", "what do we owe everybody but acme"])
+def test_everyone_but_a_vendor_leaves_that_one_out(talk, question):
+    said = talk(question)
+    assert "NL-561" in said and "AF-1" not in said, said
+
+
+def test_the_vendor_left_out_of_what_is_due_is_not_the_one_answered(talk):
+    said = talk("what is due this week except northwind")
+    assert "NL-561" not in said, said
+    said = talk("what is due this week except acme")
+    assert "NL-561" in said, said
