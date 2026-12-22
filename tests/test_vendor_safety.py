@@ -5,7 +5,7 @@ from __future__ import annotations
 from controller_inbox import vendor_page
 from test_fraud import NOW
 from test_held_passed_on import _put
-from test_vendor_accounts import KNOWN, LAKE, NEW, _bill, _month
+from test_vendor_accounts import NEW, _month
 
 TODAY = NOW.date()
 KEY = "lakesidesupply.example"
