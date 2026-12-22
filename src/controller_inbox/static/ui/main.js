@@ -1197,7 +1197,11 @@ function visionDone(result) {
 
 function drawEmail({ keepScroll = false } = {}) {
   // Changed under the reader (a task ticked, a run read it): where it was being read, with the cursor where it was.
+  // A reply being written is one box, moved into the new view as that is built: where the keys and the cursor were is
+  // noted before. Lost, what is typed next would be the list's keys (e is Done).
+  const give = keepScroll ? keysIn() : null;
   setReader(emailView(S.email, ctx), `email:${S.email.id}`, { same: keepScroll });
+  if (give && document.activeElement === document.body) give();
 }
 
 async function showEmail(id, file, tab) {
@@ -1525,6 +1529,7 @@ function showMonthEnd(route, { again = false } = {}) {
       if (!wanted()) return;
       if (data.empty) return setReader(getStarted(S.meta, { processMail, openDropFolder, loadSample }), key);
       document.title = `Month-end: ${data.label} · CloseDesk`;
+      S.monthShown = data.month;
       // Drawn again under your hands (a new day): the keys stay where they were, in a note at the same letter.
       const active = document.activeElement;
       const held = again && active && active.closest && active.closest(".month-row");
@@ -2360,7 +2365,16 @@ function newDay(was, today) {
     else showCalendar(S.route);
   }
   else if (S.route.view === "digest") showDigest(S.route.date);
-  else if (S.route.view === "month-end") showMonthEnd(S.route, { again: true });
+  else if (S.route.view === "month-end") {
+    // Opened without a month, the page moves on to the next one after the 20th: not from under a note being written.
+    const writing = [...(monthNotes.get(S.monthShown) || new Map()).values()].some((words) => words.trim());
+    if (!S.route.month && writing) {
+      history.replaceState(history.state || {}, "", `/app/month-end?month=${enc(S.monthShown)}`);
+      S.route = parse();
+      S.shown = `month-end:${S.monthShown}`; // the same page still: no placeholder over the note on the way
+    }
+    showMonthEnd(S.route, { again: true });
+  }
   else if (S.route.view === "trace") showTrace(S.route.traceId);
   else if (S.route.view === "vendor") showVendor(S.route.vendor);
 }

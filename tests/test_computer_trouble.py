@@ -20,6 +20,7 @@ PAGE = {"X-CloseDesk": "1"}
 FULL = sqlite3.OperationalError("database or disk is full")
 NO_SPACE = OSError(errno.ENOSPC, "No space left on device")
 LOCKED = sqlite3.OperationalError("database is locked")
+READ_ONLY = sqlite3.OperationalError("attempt to write a readonly database")
 
 
 def drop(settings, count: int) -> list[str]:
@@ -31,7 +32,8 @@ def drop(settings, count: int) -> list[str]:
     return names
 
 
-@pytest.mark.parametrize("wrong, said", [(FULL, trouble.FULL), (NO_SPACE, trouble.FULL), (LOCKED, trouble.BUSY)], ids=["database full", "disk full", "busy"])
+@pytest.mark.parametrize("wrong, said", [(FULL, trouble.FULL), (NO_SPACE, trouble.FULL), (LOCKED, trouble.BUSY), (READ_ONLY, trouble.READ_ONLY)],
+                         ids=["database full", "disk full", "busy", "read-only"])
 def test_good_emails_stay_in_the_drop_folder_and_are_read_next_time(store, settings, monkeypatch, wrong, said):
     names = drop(settings, 4)
     real, tries = folder_mail.process_message, []
@@ -175,3 +177,57 @@ def test_a_press_that_came_to_nothing_is_said_to_be_so(client, monkeypatch):
     monkeypatch.setattr(Store, "counts", lambda self: (_ for _ in ()).throw(LOCKED))
     read = client.get("/inbox", headers={"accept": "text/html"})
     assert read.status_code == 503 and "may not have been saved" not in read.text
+
+
+def _read_only(monkeypatch):
+    """From here on no connection may write, as with a database or data folder set to read-only."""
+    real = Store._opened
+
+    def opened(self):
+        conn = real(self)
+        conn.execute("PRAGMA query_only = ON")
+        return conn
+
+    monkeypatch.setattr(Store, "_opened", opened)
+
+
+def test_a_click_on_a_read_only_database_says_so(settings, monkeypatch):
+    client = TestClient(create_app(settings), raise_server_exceptions=False)
+    _read_only(monkeypatch)
+    page = client.post("/settings/text-size", data={"size": "large"}, headers={**PAGE, "accept": "text/html"})
+    assert page.status_code == 503
+    assert "read-only" in page.text and "may not have been saved" in page.text
+    assert "Something went wrong in CloseDesk" not in page.text
+    asked = client.post("/chats", headers=PAGE)
+    assert asked.status_code == 503 and asked.json()["detail"] == trouble.READ_ONLY
+
+
+def test_a_read_only_disk_is_said_and_other_refusals_are_not_taken_for_it():
+    assert trouble.said(OSError(errno.EROFS, "Read-only file system")) == trouble.READ_ONLY
+    # One file another program holds, or a mistake of CloseDesk's own, is neither.
+    assert trouble.said(PermissionError(errno.EACCES, "Permission denied")) == ""
+    assert trouble.said(sqlite3.OperationalError("no such column: readonly")) == ""
+
+
+@pytest.mark.parametrize("wrong, said", [(LOCKED, trouble.BUSY), (READ_ONLY, trouble.READ_ONLY)], ids=["busy", "read-only"])
+def test_an_answer_that_could_not_be_saved_says_so(settings, monkeypatch, wrong, said):
+    app = create_app(settings)
+    client = TestClient(app, raise_server_exceptions=False)
+    real = Store.add_chat_turn
+
+    def add(self, chat_id, role, text, data=None):
+        if role == "assistant":
+            raise wrong
+        return real(self, chat_id, role, text, data)
+
+    monkeypatch.setattr(Store, "add_chat_turn", add)
+    lines = [json.loads(line) for line in client.post("/chat", json={"message": "What is due?"}, headers=PAGE).text.splitlines()]
+    shown = "".join(line.get("text", "") for line in lines if line["type"] == "delta")
+    assert "couldn't be saved" in shown and said in shown
+    assert lines[-1]["type"] == "done"
+
+
+def test_an_answer_that_was_saved_says_nothing_of_saving(settings):
+    client = TestClient(create_app(settings))
+    answered = client.post("/chat", json={"message": "What is due?"}, headers=PAGE).text
+    assert "couldn't be saved" not in answered

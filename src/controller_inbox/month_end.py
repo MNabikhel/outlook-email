@@ -189,11 +189,12 @@ def _read_bills(store: Store, settings: Settings, ids: list[str], today: date, n
 def _expected(store: Store, settings: Settings, page: dict[str, Any], month: date, today: date, days: list[date], every: list[Bill], told: list[Bill], others: list[Any], billing: set[str], near: Any, ours: Collection[str]) -> None:
     rows, names, loose, said = [], {}, [], []
     own_marks = {f"@{''.join(fraud._name_and_ending(domain))}" for domain in ours}
+    tz = settings.tz  # once: asked of the computer each time, and there is a row for every email
     for row in others:
         who = (row["sender_email"] or "", row["sender_name"] or "")
         if who not in names:
             names[who] = monthly_bills._goes_by(who[1], who[0])
-        day, colleague = received_day(row["received_at"], settings.tz, fallback=today), bool(names[who] & own_marks)
+        day, colleague = received_day(row["received_at"], tz, fallback=today), bool(names[who] & own_marks)
         said.append({"goes_by": names[who], "day": day, "received_at": row["received_at"] or "", "subject": row["subject"] or "", "body": row["body"] or ""})
         if row["id"] in billing:
             # A bill passed on or dropped in, with another file that couldn't be read: that one may be anyone's.
@@ -207,7 +208,7 @@ def _expected(store: Store, settings: Settings, page: dict[str, Any], month: dat
         })
     _without_passed_on(store, rows, _back(month, 2), near)
     seen = {monthly_bills.mailbox_of(row["sender_email"] or "") for row in others}
-    held = [(received_day(row["received_at"], settings.tz, fallback=today), monthly_bills.held_goes_by(row["sender_name"] or "", row["sender_email"] or "", seen)) for row in store.held_mail()]
+    held = [(received_day(row["received_at"], tz, fallback=today), monthly_bills.held_goes_by(row["sender_name"] or "", row["sender_email"] or "", seen)) for row in store.held_mail()]
     known = {name for one in every if one.day < month for name in one.goes_by}
     mail = monthly_bills.Mail(days, rows, held, every, known, loose, said)
     vendors = monthly_bills.by_vendor([*every, *told])

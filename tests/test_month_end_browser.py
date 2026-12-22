@@ -145,3 +145,26 @@ def test_a_note_for_a_row_that_went_is_still_there_to_copy(page, url, box):  # n
     assert "accrued in JE 114" in page.locator(".month-lost").inner_text()
     page.get_by_role("button", name="Throw it away").click()
     assert page.locator(".month-lost").count() == 0
+
+
+@pytest.mark.parametrize("words", ["half a note", ""])
+def test_a_note_being_written_keeps_its_month_when_the_page_would_move_on(page, url, monkeypatch, words):
+    """Left open (or asleep) over the night of the 20th, when the page starts to open on the month after: with a note
+    half written it stays on its month, and without one it moves on."""
+    day = [date(2026, 12, 20)]
+    monkeypatch.setattr(services, "local_today", lambda tz, now=None: day[0])
+    page.goto(url + "/app/month-end")
+    page.wait_for_selector(".month-section")
+    page.locator("#month-expected .month-row button").click()
+    page.keyboard.type(words)
+    day[0] = date(2026, 12, 21)
+    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    if words:
+        page.wait_for_url("**/app/month-end?month=2026-11")
+        page.wait_for_function("document.querySelector('#top-date').textContent.includes('21')")
+        page.wait_for_timeout(500)
+        page.keyboard.type(", e too")
+        assert page.locator(".page-title").inner_text() == "Month-end: November 2026"
+        assert page.locator("#month-expected textarea").input_value() == "half a note, e too"
+    else:
+        page.wait_for_selector(".page-title:has-text('December')")
