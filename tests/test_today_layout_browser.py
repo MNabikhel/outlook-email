@@ -180,3 +180,24 @@ def test_on_a_phone_what_came_in_is_under_the_list_and_nothing_goes_sideways(sit
     page.locator("#focus-rest > summary").click()
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     assert page.locator("#came-in").get_by_role("button", name="Needs me").first.is_visible()
+
+
+def test_due_today_is_one_number_on_the_workspaces_today(site, page, loaded):
+    page.goto(f"{site}/app")
+    said = page.locator("#list button.fchip[data-filter='today'] .fcount")
+    said.wait_for()
+    figure = page.locator(".kpis .kpi", has_text="Due today").locator("b")
+    assert int(said.inner_text()) == int(figure.inner_text()) > 0
+    # The held email's phone call is due today too, and the filter shows it.
+    page.locator("#list button.fchip[data-filter='today']").click()
+    assert page.locator(".kind-focus.is-locked").count() == 1
+    # An email with two tasks due today: the figure says that it counts tasks.
+    mail = next(email for action, email in loaded.list_actions(status="open") if action.source != "fraud_rule" and action.due_date)
+    first = loaded.get_email(mail.id).actions[0]
+    today = page.evaluate("async () => (await (await fetch('/api/day', { headers: { 'X-CloseDesk': '1' } })).json()).today")
+    with loaded.connect() as conn:
+        for n in range(2):
+            conn.execute("INSERT INTO action_items (id, email_id, title, detail, due_date, priority, status, source, created_at) VALUES (?, ?, ?, '', ?, 'high', 'open', 'body', ?)",
+                         (f"more-{n}", mail.id, f"One more {n}", today, first.created_at))
+    page.reload()
+    page.locator(".kpis .kpi", has_text="Tasks due today").wait_for()

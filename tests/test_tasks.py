@@ -145,3 +145,19 @@ def test_a_bill_is_due_today_only_when_paying_it_today_is_asked(ask, due):
     bill = ExtractedFields(invoice_numbers=["A-1"], due_dates=["2027-01-15"])
     (task,) = extract_actions(email_id="a", subject="Invoice A-1", body=ask, category=DocumentType.AP_INVOICE, importance=Importance.MEDIUM, fields=bill, flags=[], as_of=date(2026, 12, 21))
     assert task.due_date == due
+
+
+@pytest.mark.parametrize("subject, body, titles", [
+    ("Your statement is ready, please reconcile", "Your December statement ending in 4417 is ready. Please reconcile your account.", ["Please reconcile your account."]),
+    ("Please approve the PO by Friday", "Hi Dana, please approve the PO for Harbor by Friday. Thanks", ["Dana, please approve the PO for Harbor by Friday."]),
+    ("Please send invoice 101", "Please send invoice 102.", ["Please send invoice 101.", "Please send invoice 102."]),
+])
+def test_an_ask_said_in_the_subject_and_the_body_is_one_task(subject, body, titles):
+    found = extract_actions(email_id="a", subject=subject, body=body, category=DocumentType.REPLY_NEEDED, importance=Importance.MEDIUM, fields=ExtractedFields(), flags=[], as_of=date(2026, 12, 21))
+    assert [task.title for task in found] == titles
+
+
+def test_the_day_in_the_subject_goes_with_the_one_task():
+    (task,) = extract_actions(email_id="a", subject="Please review the accrual schedule by Friday", body="Dana, please review the accrual schedule. It is on the drive since Friday.", category=DocumentType.REPLY_NEEDED,
+                              importance=Importance.MEDIUM, fields=ExtractedFields(), flags=[], as_of=date(2026, 12, 21))
+    assert (task.title, task.due_date) == ("Dana, please review the accrual schedule.", "2026-12-25")
