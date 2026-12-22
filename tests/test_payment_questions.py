@@ -206,7 +206,7 @@ def test_each_way_to_name_an_invoice_and_its_amount(text, numbers):
 def test_each_line_says_what_is_known(drop, box, harbor):
     found = box(chase(drop))
     assert said(found) == {
-        "55120": "came in Nov 6, due Dec 5, on your bills, 16 days late",
+        "55120": "came in Nov 6, due Dec 5 (16 days late), on your bills",
         "55163": "not in your mail. They say $1,145.00",
     }
     assert found["lines"][0]["amount"] == "$2,310.00" and found["lines"][0]["id"] == harbor.id
@@ -220,7 +220,7 @@ def test_terms_no_day_done_and_put_away(store, settings, drop, box):
     store.set_done(paid.id, True)
     store.set_later(net.id, "2027-01-04")
     lines = said(box(drop("Payment", "When will invoices RC-2201 ($18,900.00), RC-2219 and RC-2220 be paid?")))
-    assert lines["RC-2219"] == "came in Dec 1, due Dec 31 (Net 30 from Dec 1), on your bills, in 10 days, put away until Mon Jan 4, 2027"
+    assert lines["RC-2219"] == "came in Dec 1, due Dec 31 (Net 30 from Dec 1; in 10 days), on your bills, put away until Mon Jan 4, 2027"
     assert lines["RC-2220"] == "came in Dec 2, no due date read, on your bills"
     assert re.fullmatch(r"came in Dec 3, due Dec 10\. You marked it done \w{3} \d+(, \d{4})?\. They say \$18,900\.00", lines["RC-2201"])
 
@@ -280,7 +280,7 @@ def test_a_corrected_invoice_tells_both_and_the_reply_neither(drop, box, reply):
     drop("Revised invoice 77002", "Attached, corrected.", sender=HARBOR, day=4, files=invoice("77002", "$700.00", "Due Date: 01/15/2027"))
     email = drop("Invoice 77002", "When will invoice 77002 ($700.00) be paid?", sender=HARBOR)
     line, = box(email)["lines"]
-    assert line["text"] == "came in Dec 1, due Dec 5, on your bills, 16 days late. Another came in Dec 4: $700.00, due Jan 15, 2027. Check which one holds"
+    assert line["text"] == "came in Dec 1, due Dec 5 (16 days late), on your bills. Another came in Dec 4: $700.00, due Jan 15, 2027. Check which one holds"
     answer = reply(email)
     assert "We're checking 77002 and will get back to you by [day]." in answer["text"] and "Dec" not in answer["text"]
     assert "Look at 77002 in What you know first." in answer["note"]

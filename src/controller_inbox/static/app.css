@@ -118,7 +118,7 @@ table.mail tr:hover td { background: #fbf8f1; }
 .panel h2, .panel h3 { font-family: var(--serif); margin: 0 0 10px; font-size: calc(18px * var(--size)); font-weight: 600; }
 .panel .day-h { margin: 14px 0 2px; font-size: calc(14px * var(--size)); font-weight: 650; }
 .panel h3 + .day-h { margin-top: 0; }
-.panel.not-read { margin: 16px 0; }
+.panel.not-read { margin: 16px 0; overflow-wrap: anywhere; }
 .panel.alert { background: var(--danger); color: #fff; border-color: var(--danger-deep); }
 .panel.alert a { color: #fff; }
 .panel.alert small, .panel.alert .muted { color: #f3c5cc; }
@@ -990,6 +990,16 @@ table.bills .uncounted td.num { text-decoration: line-through; color: var(--mute
   /* The column of buttons. */
   table.bills th:nth-child(6), table.bills td:nth-child(6) { display: none; }
 }
+
+/* The invoice, amount and due day under the sender; the first lines of a long message; a file's other actions. */
+.detail > .panel + .panel { margin-top: 12px; }
+.in-short { font-weight: 600; font-variant-numeric: tabular-nums; }
+pre.body { max-height: none; }
+.preview pre.body:has(+ .show-all:not([open])), pre.body:has(+ .show-all:not([open])) { max-height: calc(14 * 1.45em); overflow: hidden; }
+.show-all { margin-top: 8px; }
+.show-all summary, .file-more summary { cursor: pointer; font-weight: 600; color: var(--link, inherit); }
+.show-all[open] .when-shut, .show-all:not([open]) .when-open { display: none; }
+@media print { pre.body:has(+ .show-all:not([open])) { max-height: none; } .show-all { display: none; } }
 
 /* The other email with the same invoice number, and what differs. */
 .same-bill p { margin: 0 0 8px; }

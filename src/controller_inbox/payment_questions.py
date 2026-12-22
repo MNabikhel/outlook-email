@@ -416,13 +416,14 @@ def _said(asked: _Asked, card: EmailRecord, bill: dict[str, Any], number: str, s
     """The line of an invoice that is here."""
     came = asked.day(card.received_at)
     due = _day(date.fromisoformat(bill["due"]), asked.today) if bill["due"] else ""
-    parts = [f"came in {came}", f"due {due}{' (' + bill['due_note'] + ')' if bill['due_note'] else ''}" if due else "no due date read"]
+    parts = [f"came in {came}", f"due {due}" if due else "no due date read"]
     state = {"done": "done", "not_bill": "off"}.get(bill["mark"], "bill")
+    # The time to go stands beside the day it is about, not after a hold.
+    if due and (beside := "; ".join(part for part in (bill["due_note"], bill["due_in"] if state == "bill" else "") if part)):
+        parts[1] += f" ({beside})"
     hold = asked.hold(bill) if state == "bill" and card.id in on_bills else ""
     if state == "bill":
         parts.append(f"on hold ({hold})" if hold else "on your bills" if card.id in on_bills else "not on your bills")
-        if bill["due_in"]:
-            parts.append(bill["due_in"])
         if not bill["counted"]:
             parts.append("it says nothing is due")
         if until := asked.store.later_day(card.id):

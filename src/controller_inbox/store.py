@@ -1938,11 +1938,12 @@ class Store:
         with self.connect() as conn:
             return {row["id"]: row["rowid"] for row in conn.execute("SELECT rowid, id FROM emails")}
 
-    def done_invoices(self) -> list[tuple[str, str, str, str]]:
+    def done_invoices(self, *, copies: bool = False) -> list[tuple[str, str, str, str]]:
         """The invoices of the bills marked done, as ``find_duplicate_invoices`` finds them, in one go: (number, its
         sender's address, the file's SHA-256, the email's id). Not of mail that only names one (a colleague's question),
-        nor of mail held as possible payment fraud: marking those done says nothing about the bill."""
-        done = _INVOICES_HELD.format(emails=f"WHERE COALESCE(done_at, '') != '' AND {_BRINGS_INVOICE} AND NOT {_HELD_SQL} AND NOT ({_CLOSED_COPY})")
+        nor of mail held as possible payment fraud: marking those done says nothing about the bill.
+        ``copies``: those closed as another copy of a bill instead."""
+        done = _INVOICES_HELD.format(emails=f"WHERE COALESCE(done_at, '') != '' AND {_BRINGS_INVOICE} AND NOT {_HELD_SQL} AND {'' if copies else 'NOT '}({_CLOSED_COPY})")
         with self.connect() as conn:
             rows = conn.execute(f"SELECT number, sender_email, sha256, email_id FROM ({done}) WHERE COALESCE(number, '') != ''").fetchall()
         return [(row["number"], row["sender_email"] or "", row["sha256"] or "", row["email_id"]) for row in rows]

@@ -184,6 +184,7 @@ def test_a_long_conversation_shows_the_emails_around_this_one_and_the_rest_when_
 def test_back_from_a_related_email_or_a_file_is_where_the_email_was_being_read(site, page, loaded):
     page.set_viewport_size({"width": 1280, "height": 520})
     _ready(page, f"{site}/app/mail/demo-inv-10482?in=all")
+    page.click(".file-more summary")
     for link, there in (('#rd-related a[href="/app/mail/demo-inv-10482-dup"]', '.rd[data-email="demo-inv-10482-dup"]'), (".file-actions a:has-text('Text')", ".doc-text, .rd-file, [role=tab]")):
         page.wait_for_selector('.rd[data-email="demo-inv-10482"]')
         page.locator(link).first.scroll_into_view_if_needed()
