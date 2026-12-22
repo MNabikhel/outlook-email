@@ -1,5 +1,5 @@
-"""What is wrong with the computer, not with an email or a file: its disk is full, or another program holds the
-database. Said in plain words wherever it shows, and never taken for a file that can't be read."""
+"""What is wrong with the computer, not with an email or a file: its disk is full, another program holds the database,
+or the database is damaged. Said in plain words wherever it shows, and never taken for a file that can't be read."""
 
 from __future__ import annotations
 
@@ -23,6 +23,10 @@ _LITTLE = 1024 * 1024  # with less than this free, a database that can't be open
 def said(exc: BaseException, folder: Path | None = None) -> str:
     """What to tell the user when ``exc`` is the computer's trouble, or "" when it is something else. ``folder``: the
     data folder, to tell a full disk from one that doesn't answer."""
+    from controller_inbox import backups
+
+    if backups.is_damage(exc):
+        return backups.damage_said()
     if isinstance(exc, sqlite3.OperationalError):
         text = str(exc).lower()
         if "disk is full" in text:

@@ -270,6 +270,8 @@ function renderTop() {
                   class: "btn btn-sm btn-quiet",
                   title: job.about && job.about.kind === "sort"
                     ? "Stop after the email being read now: what is sorted stays so, and Settings goes on from there"
+                    : job.stage === "rereading"
+                    ? "Stop after the file being read now: the rest of the run carries on, and the next one reads the files that are left"
                     : job.can_stop
                     ? "Stop the local model now: the rest of the run carries on, and what it didn't get to is done next run"
                     : "Stop reading pages with the vision model after the page being read now",
