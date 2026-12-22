@@ -454,6 +454,33 @@ def test_calculate_takes_one_date_from_another_as_the_days_between():
     assert agent.calculate("($1,200.00) - 300") == "($1,200.00) - 300 = -1,500"
 
 
+def test_calculate_adds_up_every_amount_of_a_long_sum():
+    """A sum was cut at 200 characters: 28 invoices came to the total of the first twenty."""
+    amounts = [1000 + n * 37.25 for n in range(28)]
+    expression = " + ".join(f"{amount:,.2f}" for amount in amounts)
+    said = agent.calculate(expression)
+    assert said.startswith(f"= {sum(amounts):,.2f}".rstrip("0").rstrip(".") + ", worked out from all 28 figures of 1,000.00 + ")
+    assert said.endswith(" … 2,005.75")
+    # Three hundred of them, and a cut in the note to the model keeps the total: it comes first.
+    many = agent.calculate(" + ".join(["1,234.50"] * 300))
+    assert many.startswith("= 370,350, worked out from all 300 figures")
+    assert "370,350" in agent.clip(many, 60)
+
+
+def test_calculate_says_so_when_a_sum_is_too_long_to_work_out():
+    for expression in ("+".join(["1234.50"] * 900), "-" * 5000 + "1", "(" * 3000 + "1" + ")" * 3000):
+        said = agent.calculate(expression)
+        assert "nothing was worked out" in said and "=" not in said, said
+    # Short enough, but nested too deep: an answer in words, not an error.
+    assert "=" not in agent.calculate("-" * 3900 + "1").split(".")[0]
+
+
+def test_the_step_shows_when_a_long_sum_goes_on(store, settings):
+    label = agent.step_label("calculate", {"expression": " + ".join(["1234.50"] * 28)}, agent.Workspace(store, settings, []))
+    assert label.endswith("+ 1234.50 + …") or label.endswith("1234.50 …") or label.endswith("+ …"), label
+    assert agent.step_label("calculate", {"expression": "2 + 2"}, agent.Workspace(store, settings, [])) == "Working out 2 + 2"
+
+
 def test_calculate_sends_cell_names_back_to_read_cells():
     assert agent.calculate("(E5 - B5) / B5").startswith("calculate needs the numbers, not cell names (E5, B5). Read those cells")
 

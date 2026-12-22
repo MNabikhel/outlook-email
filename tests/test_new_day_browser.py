@@ -1,0 +1,150 @@
+"""A page left open overnight, or on a laptop that slept: when the day changes, it moves to the new day by itself."""
+
+from __future__ import annotations
+
+from datetime import date, datetime, timedelta, timezone
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
+
+from controller_inbox import services, web
+from controller_inbox.calendar_events import from_ics
+from controller_inbox.models import RawMessage
+from controller_inbox.pipeline import process_message
+from helpers import PAGE
+from liveserver import serving
+
+MONDAY = datetime(2026, 9, 21, 14, tzinfo=timezone.utc)
+TUESDAY, WEDNESDAY = date(2026, 9, 22), date(2026, 9, 23)
+
+INVITE = (
+    "BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:{uid}\r\nORGANIZER:mailto:maya@taz.com\r\nSUMMARY:{uid}\r\n"
+    "DTSTART:{start}\r\nDTEND:{end}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+)
+
+
+@pytest.fixture
+def office(settings, store, monkeypatch):
+    """Two requests due Tuesday and Wednesday, a meeting on each day, and a clock to turn (``office.day``)."""
+    settings.ensure_data_dir()
+    for email_id, subject, body in [
+        ("accrual", "Accrual support", "Please send me the accrual support by Tuesday, September 22, 2026. Thanks, Maya"),
+        ("lease", "Lease schedule", "Please send me the lease schedule by Wednesday, September 23, 2026. Thanks, Maya"),
+    ]:
+        process_message(
+            RawMessage(id=email_id, subject=subject, sender_name="Maya Chen", sender_email="maya@taz.com", received_at=MONDAY,
+                       body_text=body, body_preview=body, has_attachments=False, source="folder", attachments=[]),
+            store, settings, now=MONDAY,
+        )
+    for n, (uid, start) in enumerate([("Tuesday standup", datetime(2026, 9, 22, 13)), ("Wednesday close review", datetime(2026, 9, 23, 14))]):
+        ics = INVITE.format(uid=uid, start=f"{start:%Y%m%dT%H%M%SZ}", end=f"{start + timedelta(hours=1):%Y%m%dT%H%M%SZ}")
+        store.save_invites(f"m{n}", from_ics(ics, email_id=f"m{n}", now=MONDAY), sender="maya@taz.com", received=MONDAY.isoformat())
+    clock = SimpleNamespace(day=TUESDAY, store=store, settings=settings, app=web.create_app(settings, store))
+    monkeypatch.setattr(services, "local_today", lambda tz, now=None: clock.day)
+    return clock
+
+
+@pytest.fixture
+def desk(office):
+    with serving(office.app) as base:
+        office.url = base
+        yield office
+
+
+def awake(page):
+    """The laptop is opened again: the page is shown, as the browser tells it."""
+    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+
+
+def test_the_version_changes_with_the_day_and_the_time_zone(office):
+    client = TestClient(office.app, headers=PAGE)
+    tuesday = client.get("/api/state").json()
+    assert client.get("/api/state").json()["version"] == tuesday["version"]
+    office.day = WEDNESDAY
+    wednesday = client.get("/api/state").json()
+    assert wednesday["counts"] == tuesday["counts"] and wednesday["version"] != tuesday["version"]
+    assert client.get("/api/day").json() == {"today": "2026-09-23", "today_long": "Wednesday, September 23, 2026"}
+    client.post("/api/settings/timezone", json={"timezone": "America/Los_Angeles"})
+    assert client.get("/api/state").json()["version"] != wednesday["version"]
+
+
+def test_what_comes_back_today_is_in_the_counts_of_the_first_look(office):
+    client = TestClient(office.app, headers=PAGE)
+    assert client.post("/api/mail/lease/later", json={"until": "2026-09-23"}).status_code == 200
+    assert client.get("/api/state").json()["counts"]["later"] == 1
+    office.day = WEDNESDAY
+    state = client.get("/api/state").json()
+    assert state["counts"]["later"] == 0 and state["counts"]["open_actions"] == 2
+
+
+def test_a_classic_list_opened_first_on_the_day_has_what_comes_back(office):
+    for path in ("/folder/important", "/actions", "/later"):
+        office.day = TUESDAY
+        client = TestClient(office.app, headers=PAGE)
+        client.post("/api/mail/lease/later", json={"until": "2026-09-23"})
+        assert client.get("/api/state").json()["counts"]["later"] == 1
+        office.day = WEDNESDAY
+        assert ("Lease schedule" in client.get(path).text) == (path != "/later"), path
+
+
+def test_today_left_open_overnight_moves_to_the_new_day(desk, page):
+    page.goto(f"{desk.url}/app")
+    overview = page.locator(".today-overview")
+    overview.wait_for()
+    assert "Tuesday standup" in overview.inner_text() and page.locator(".item .tag-due_today").count() == 1
+    desk.day = WEDNESDAY
+    awake(page)
+    page.locator(".item .tag-overdue").wait_for()
+    assert "Overdue 1 day" in page.inner_text("#list") and "Wednesday close review" in overview.inner_text()
+    assert "Tuesday standup" not in overview.inner_text() and "Wednesday, September 23" in page.inner_text("#top-date")
+
+
+@pytest.mark.parametrize(("path", "ready", "then"), [
+    ("/app/tasks", ".item .item-when", ".item .item-when.late"),
+    ("/app/calendar", ".cal-dayhead.today:has-text('22')", ".cal-dayhead.today:has-text('23')"),
+    ("/app/calendar?view=day", ".cal-dayhead.today:has-text('22'), .cal-col.today", ":text('Wednesday close review')"),
+])
+def test_the_other_pages_with_days_in_them_move_too(desk, page, path, ready, then):
+    page.goto(desk.url + path)
+    page.locator(ready).first.wait_for()
+    assert page.locator(then).count() == 0
+    desk.day = WEDNESDAY
+    awake(page)
+    page.locator(then).first.wait_for()
+
+
+def test_an_open_email_moves_too_and_keeps_what_is_typed(desk, page):
+    page.goto(f"{desk.url}/app/mail/accrual")
+    page.locator("#reader :text('Due today')").first.wait_for()
+    desk.day = WEDNESDAY
+    awake(page)
+    page.locator("#reader :text('Overdue')").first.wait_for()
+
+
+def test_the_digest_of_today_moves_to_the_new_one(desk, page):
+    services.write_digest(desk.store, desk.settings, TUESDAY, MONDAY)
+    page.goto(f"{desk.url}/app/digest")
+    page.locator(".page .kicker:has-text('September 22')").wait_for()
+    services.write_digest(desk.store, desk.settings, WEDNESDAY, MONDAY)
+    desk.day = WEDNESDAY
+    awake(page)
+    page.locator(".page .kicker:has-text('September 23')").wait_for()
+
+
+def test_a_classic_page_left_open_moves_too_but_not_under_what_is_typed(desk, page):
+    page.goto(f"{desk.url}/")
+    assert "Due today" in page.inner_text(".focus-list")
+    desk.day = WEDNESDAY
+    with page.expect_navigation():
+        awake(page)
+    assert "Overdue 1 day" in page.inner_text(".focus-list") and "September 23" in page.inner_text(".page-date")
+    page.fill(".top-search input", "lease sched")
+    desk.day = WEDNESDAY + timedelta(days=1)
+    page.wait_for_timeout(5100)  # asked at most every five seconds
+    awake(page)
+    page.wait_for_selector("#new-day")
+    assert page.input_value(".top-search input") == "lease sched" and "September 24" in page.inner_text("#new-day")
+    with page.expect_navigation():
+        page.click("#new-day a")
+    assert page.locator("#new-day").count() == 0 and "Overdue 2 days" in page.inner_text(".focus-list")

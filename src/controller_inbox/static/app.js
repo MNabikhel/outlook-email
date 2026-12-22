@@ -469,7 +469,7 @@
       fillReply(box, {
         text: data.text || before.text,
         ask: $(".draft-ask", box).value,
-        note: data.mode === "model" ? "Written by your local model. Check it before sending." : data.note || "",
+        note: [data.mode === "model" ? "Written by your local model. Check it before sending." : "", data.note].filter(Boolean).join(" "),
         mail: (data.mailto || "").split("&body=")[0],
         safety: data.mode === "safety",
       });
@@ -1725,6 +1725,41 @@
     followColors();
   });
   window.addEventListener("focus", followColors);
+
+  /* A page is written for the day it was opened on: left open overnight (or on a laptop that slept), "Due today" is
+     yesterday's. When the day has changed the page is loaded again, or, while it is being used, says so. */
+  const writtenOn = document.body.dataset.day;
+  let askedDay = 0;
+  async function followDay() {
+    if (!writtenOn || document.hidden || Date.now() - askedDay < 5000) return;
+    askedDay = Date.now();
+    try {
+      const response = await fetch("/api/day", { headers: { "X-CloseDesk": "1" }, cache: "no-store" });
+      if (!response.ok) return;
+      const now = await response.json();
+      if (now.today === writtenOn) return;
+      if (!inUse()) return location.reload();
+      if ($("#new-day")) return;
+      const said = document.createElement("p");
+      said.className = "notice";
+      said.id = "new-day";
+      said.setAttribute("role", "status");
+      said.innerHTML = `It is ${escapeHtml(now.today_long)} now, and this page is from an earlier day. <a href="">Show it as it is today</a>`;
+      $("a", said).addEventListener("click", (event) => {
+        event.preventDefault();
+        location.reload();
+      });
+      $(".main .top").after(said);
+    } catch (error) {
+      /* CloseDesk isn't answering: asked again later */
+    }
+  }
+  if (writtenOn) {
+    window.addEventListener("focus", followDay);
+    window.addEventListener("pageshow", (event) => event.persisted && followDay());
+    document.addEventListener("visibilitychange", followDay);
+    setInterval(followDay, 60000);
+  }
 
   /* Setup: show the time in the zone being chosen, before it is saved. */
   const tzSelect = $("[data-tz-select]");

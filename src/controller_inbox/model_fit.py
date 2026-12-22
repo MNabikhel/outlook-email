@@ -98,8 +98,13 @@ def auto_context(settings: Settings, status: ModelStatus, key: str, *, want: int
     """The context CloseDesk asks LM Studio for ``key``: ``want`` (Setup's minimum) and no more than the model
     supports, or for a model too big for that on this computer, the largest of Setup's steps that fits its memory
     (never under 4,096 tokens or the model's own most). 0 when Setup asks for none (the model as LM Studio loads it).
-    Setup's minimum as it is when the model's size, this computer's memory, or where LM Studio runs can't be told."""
+    Setup's minimum as it is when the model's size, this computer's memory, or where LM Studio runs can't be told. Never
+    more than the user had it loaded again with after it ran out of memory (``local_llm.most_context``)."""
+    from controller_inbox.local_llm import most_context  # it imports this module
+
     target, most = _wanted(settings, status, key, want)
+    if target and (accepted := most_context(key)):
+        target = min(target, accepted)
     if not target:
         return 0
     size = status.chat_sizes.get(key, 0)
@@ -433,6 +438,19 @@ def call_ran_out(
         _keep_set_aside(store, model, items)
     after = background_wait(store, settings, model, status, tokens=wait.tokens, written=written)
     return stopped_note(what, wait, waited, on, after)
+
+
+def failed_on(store: Store | None, model: str, item: str, key: str) -> int:
+    """The server gave an error on ``item`` (a file's id; ``key``: what it was asked from), not for want of time: it is
+    set aside so the next run does the others first, then tries it again. Returns how many runs that has happened on."""
+    if store is None or not model:
+        return 0
+    items = set_aside(store, model)
+    old = items.pop(item, {})
+    times = int(old.get("failed") or 0) + 1 if old.get("key") == key else 1
+    items[item] = {"key": key, "seconds": 0, "failed": times}  # any wait is longer than none: it is tried again
+    _keep_set_aside(store, model, items)
+    return times
 
 
 def stopped_note(what: str, wait: Wait, waited: float, on: str, after: Wait) -> str:

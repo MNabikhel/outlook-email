@@ -100,3 +100,30 @@ def write_msg(path: Path, subject: str, body: str, **kwargs) -> Path:
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 PDF = "application/pdf"
+
+
+def without_the_file(message, method: int, url: str = "") -> bytes:
+    """The .msg with its first attachment kept as Outlook keeps one it doesn't hold: no data, and PR_ATTACH_METHOD
+    ``method`` (7 is a link shared from OneDrive or SharePoint, whose address is ``url``)."""
+    import struct
+
+    from aspose.email_foss.msg import MsgWriter
+    from aspose.email_foss.msg.writer import MsgStream
+
+    document = message.to_msg_document()
+    attachment = next(storage for storage in document.root.storages if storage.name.startswith("__attach"))
+    properties = attachment.find_stream("__properties_version1.0")
+    kept = bytearray(properties.data[:8])
+    for at in range(8, len(properties.data), 16):
+        entry = bytearray(properties.data[at : at + 16])
+        (tag,) = struct.unpack_from("<I", entry)
+        if tag == 0x37050003:
+            struct.pack_into("<I", entry, 8, method)
+        if tag != 0x37010102:  # PR_ATTACH_DATA_BIN
+            kept += entry
+    properties.data = bytes(kept)
+    dropped = {"__substg1.0_37010102", "__substg1.0_370D001F"}
+    attachment.streams = [stream for stream in attachment.streams if stream.name not in dropped]
+    if url:
+        attachment.streams.append(MsgStream("__substg1.0_370D001F", url.encode("utf-16-le")))
+    return MsgWriter.to_bytes(document)

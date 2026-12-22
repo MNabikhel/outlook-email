@@ -191,10 +191,10 @@ def test_unusable_replies_say_what_came_back(auto, monkeypatch):
     reply = {"choices": [{"message": {"content": "I think this is an invoice."}}]}
     client = httpx.Client(transport=httpx.MockTransport(lambda _r: httpx.Response(200, json=reply)))
     reader = LocalReader(auto, model="tiny", client=client)
-    for subject in ("a", "b", "c"):
+    for subject in ("a", "b", "c", "d", "e"):
         assert reader.read({"subject": subject}) is None
     assert reader.stats.last_error == "reply was not the JSON shape: “I think this is an invoice.”", "for the log"
-    assert reader.stats.stopped_reason.startswith("the local model's answers for three emails in a row couldn't be used. ")
+    assert reader.stats.stopped_reason.startswith("the local model's answers for five emails in a row couldn't be used. ")
 
     assert local_llm.Reply("", "hmm", "length").why_unusable() == "the model used its whole reply budget thinking"
     assert local_llm.Reply("", "hmm", "stop").why_unusable() == "the model sent only its reasoning, no answer"
@@ -528,3 +528,53 @@ def test_a_known_lone_close_model_that_answers_without_thinking_still_gives_its_
     answer = "".join(p for p in stream_text(auto, messages, max_tokens=500, thoughts=True) if isinstance(p, str))
     assert answer == "It is due on Friday [1]."
     assert server.MODEL not in local_llm._opens_think
+
+
+# One crash of the model isn't a refusal of what the request asked for ------------------------------------------------
+CRASHED = "The model has crashed without additional information. (Exit code: 18446744072635812000)"
+
+
+def _crash_once(server, monkeypatch, said=CRASHED):
+    """The model's first answer is LM Studio's 400 about a crash; it is loaded again and answers from then on."""
+    left = [1]
+
+    def answer(request):
+        if request.url.path == "/v1/chat/completions" and left[0]:
+            left[0] -= 1
+            server.calls.append(json.loads(request.content))
+            return httpx.Response(400, json={"error": said})
+        return server(request)
+
+    return _serve(monkeypatch, answer)
+
+
+@pytest.mark.parametrize("said", [CRASHED, "Model unloaded.", "No models loaded. Please load a model in the developer page"])
+def test_a_crash_isnt_taken_for_a_model_that_refuses_to_be_told_not_to_think(auto, monkeypatch, said):
+    server = FakeLMStudio()
+    client = _crash_once(server, monkeypatch, said)
+    reader = LocalReader(auto, client=client)
+    for _email in range(3):
+        assert reader.read({"subject": "a"}) == READING
+    assert [call.get("reasoning_effort") for call in server.calls] == ["none"] * len(server.calls)
+    assert all("response_format" in call and call.get("stream") for call in server.calls[-2:]), "nor the format it answers in"
+    assert not local_llm._effort_rejected
+
+
+@pytest.mark.parametrize("ask", [
+    lambda settings, messages: "".join(stream_text(settings, messages)),
+    lambda settings, messages: complete_text(settings, messages),
+])
+def test_a_crash_in_the_chat_leaves_thinking_off_too(auto, monkeypatch, ask):
+    server = FakeLMStudio()
+    _crash_once(server, monkeypatch)
+    messages = [{"role": "system", "content": "chat"}, {"role": "user", "content": "hi"}]
+    assert ask(auto, messages) == ask(auto, messages) == "Start with [1]; it needs you today."
+    assert [call.get("reasoning_effort") for call in server.calls] == ["none"] * 3 and not local_llm._effort_rejected
+
+
+def test_a_model_that_refuses_the_setting_is_still_asked_without_it(auto, monkeypatch):
+    server = FakeLMStudio(rejects_effort=True, think_tokens=10)
+    _serve(monkeypatch, server)
+    messages = [{"role": "system", "content": "chat"}, {"role": "user", "content": "hi"}]
+    assert complete_text(auto, messages) == complete_text(auto, messages)
+    assert [call.get("reasoning_effort") for call in server.calls] == ["none", None, None]

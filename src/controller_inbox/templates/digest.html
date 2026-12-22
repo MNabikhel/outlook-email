@@ -75,9 +75,12 @@
       </div>
     </li>
     {% else %}
-    <li class="focus-empty">Nothing needed you.</li>
+    <li class="focus-empty">{{ 'Nothing new needed you.' if payload.more and (payload.more.tasks or payload.more.emails) else 'Nothing needed you.' }}</li>
     {% endfor %}
   </ol>
+  {% if payload.more and (payload.more.tasks or payload.more.emails) %}
+  <p class="muted focus-more">{{ [payload.more.tasks_said, payload.more.emails_said] | select | join(' · ') }}</p>
+  {% endif %}
 </section>
 {% endif %}
 

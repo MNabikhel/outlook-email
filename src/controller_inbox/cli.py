@@ -178,7 +178,7 @@ def main(argv: list[str] | None = None) -> int:
         print("\nCloseDesk opens now.\n")
     apply_saved_timezone(settings, store)
     apply_saved_mode(settings, store)
-    local_llm.remember_thinking(store)
+    local_llm.remember_learned(store)
 
     if args.cmd == "run":
         return _run(settings, store, args)
