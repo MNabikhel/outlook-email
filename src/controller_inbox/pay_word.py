@@ -1,22 +1,24 @@
 """What people at the user's own company wrote about paying a bill, and the holds and OKs the user set (Bills to pay).
 
-``read`` finds in one email the sentence that says to pay, to hold, or that a hold is over. ``attach`` ties what was
-read to the bills of the page and works out what stands for each: who wrote what, and when. CloseDesk itself never says
-that a bill is approved.
+``pay_sentences.read`` finds in one email the words that say to pay, to hold, or that a hold is over. ``attach`` ties what
+was read to the bills of the page and works out what stands for each: who wrote what, and when. CloseDesk itself never
+says that a bill is approved.
 
 A wrong "OK to pay" is worse than none, so an OK counts only when all of this is so, and is otherwise shown as "wrote
 about this" with the words:
 - it is from the user's own company (``home``), not from mail held or doubted as payment fraud, nor in the conversation
   of such mail, and no Reply-To points elsewhere;
-- the sender typed it: quoted text says nothing;
+- the sender typed it as their own: not quoted, not passed on from someone else, not signed by another;
 - the sentence says nothing besides the OK, the invoice, a job or code, names and thanks, and no word of doubt stands
   anywhere in the email;
-- it is clear which bill is meant, it came after that bill, and an amount in it is the bill's.
+- it is clear which bill is meant: no other vendor, number or pay app is named, it came after that bill, and an amount in
+  it is the bill's.
 A hold needs less: missing one costs more than showing one too many, and its words are there to read. One that names no
-bill of the page is asked about ("Which bill is this about?"), never guessed.
+bill of the page is asked about ("Which bill is this about?"), never guessed. What only may be a stop holds nothing, but
+an OK from before it doesn't stand any more.
 
 A hold stands until the person who wrote it says OK, anyone at the company writes that it is lifted, or the user lifts
-it or notes an OK.
+it or notes an OK. It is also on every copy of the bill and on a revised one, and says of which it was said.
 """
 
 from __future__ import annotations
@@ -30,170 +32,24 @@ from urllib.parse import quote
 
 from controller_inbox import fraud, links
 from controller_inbox.clock import aware_utc
-from controller_inbox.classify import DISCLAIMER_RE, QUOTE_START_RE, normalize_text
+from controller_inbox.classify import normalize_text
 from controller_inbox.config import Settings
 from controller_inbox.extract import extract_fields
 from controller_inbox.invoices import WHOLE_EMAIL
 from controller_inbox.money import fmt_money, symbol_for
+from controller_inbox.pay_sentences import HOLD, MOST_FOR_OK, MOST_TEXT, PLAIN, Said, clauses, read, sentences, typed, without_footers
 from controller_inbox.store import Store
 
 MOST_DAYS = 120  # older mail says nothing about a bill still to pay
 MOST_NOTES = 1500  # emails from the company looked at, the newest
 ASK_DAYS = 45  # a hold that names no bill here is asked about this long
-MOST_TEXT = 20_000  # what is read of an email's own text
-MOST_FOR_OK = 4_000  # a longer one is no plain OK
 STATES = ("hold", "ok", "lifted", "not", "undo")
 FOOT = "Read from emails sent by your own company. CloseDesk doesn't approve or pay anything."
 NOTHING = "No one has written about paying this bill in the mail CloseDesk has read."
 
 
-# --- Reading one email -------------------------------------------------------------------------------------------
-
 _I = re.I
-_NUM = r"(?<![\w-])[\w-]{0,30}\d[\w-]{0,30}"
-OK = re.compile(
-    r"(?<!\ban )(?<!\bthe )(?<!\ba )(?<!'s )\b(?:ok(?:ay)?|good|fine|cleared|approved|clear)\s+(?:to|for)\s+(?:pay(?!\s+attention)|process|release|payment)\b"
-    r"|\bgo\s+ahead\s+(?:and|&)\s+(?:pay|release|process)\b"
-    r"|\b(?:please|pls)\s+(?:pay|release\s+(?:payment|the\s+check))\b(?!\s+(?:attention|close))"
-    r"|\bsubmit\s+(?:it\s+)?for\s+payment\b|\bpay\s+(?:it|this\s+one|this)\b(?=\s*(?:[.!,]|$))"
-    r"|\bi(?:'ve|\s+have)?\s+approved?\s+(?:it|this|invoice|(?=[\w-]{0,30}\d))|\bi\s+approve\b"
-    r"|^\W{0,9}(?:(?:yes|yep|ok|okay|sure|\w{1,30})\s{0,9}[,.-]{1,9}\s{0,9})?approved\b(?!\s+(?:vendor|list|the|in|by\s+the\s+(?:bank|owner)))"
-    r"|" + _NUM + r"\s+(?:is\s+|are\s+|was\s+)?approved\b(?!\s+(?:in|by\s+the)\b)"
-    r"|\b(?:invoices?|bill|this|it)\s+(?:is|are)\s+(?:approved|ok(?:ay)?\s+to\s+pay)\b",
-    _I,
-)
-_TO = r"(?:do\s+not|don'?t|please\s+don'?t|not\s+to|never|hold\s+off\s+(?:on\s+)?)"
-HOLD = re.compile(
-    r"\b" + _TO + r"\s*(?:pay(?:ing)?|releas(?:e|ing)|process(?:ing)?|approv(?:e|ing)|cut(?:ting)?\s+(?:the|this|a|that|their)\s+check|send(?:ing)?\s+(?:the\s+|a\s+)?(?:check|payment))\b"
-    r"|\bhold\s+(?:off\b|payment|this|it\b|that|on\s+(?:payment|paying)|for\s+now|until|up\s+(?:payment|on\s+pay)"
-    r"|(?:the\s+|\w{1,30}(?:'s)?\s+){0,4}(?:invoices?|bills?|checks?|payments?|pay\s+app)\b|(?:\w{1,30}\s+){0,2}[\w-]{0,30}\d{3,30})"
-    r"|\b(?:is|are|put|keep|stays?|still)\s+(?!(?:us|me)\b)(?:\w{1,30}\s+){0,3}on\s+hold\b|\bnot\s+(?:ok(?:ay)?|approved)\b"
-    r"|\bnot\s+(?:good|ready)\s+(?:to|for)\s+(?:pay|payment|release)\b|\bnot\s+to\s+be\s+paid\b"
-    r"|\b(?:can'?t|cannot|can\s+not|won'?t|not\s+going\s+to)\s+(?:approve|pay|sign\s+off)\b|\bnot\s+cleared\s+(?:to|for)\s+pay"
-    r"|\b(?:not|isn'?t|aren'?t)\s+paying\s+(?:this|it|that|invoice)\b|\boff\s+(?:of\s+)?(?:the|this)\s+(?:week'?s\s+)?check\s+run\b"
-    r"|\b(?:pull|take|keep|leave)\s+(?:\w{1,30}\s+){1,4}(?:from|out\s+of|off)\s+(?:the|this|thursday'?s|friday'?s)\s+(?:check\s+)?run\b"
-    r"|\breject(?:ed|ing)?\b|\bstop\s+(?:the\s+)?payment\b|\b(?:disputing|dispute|disputed)\b|\bsit\s+on\s+(?:it|this)\b|\bsend\s+it\s+back\b",
-    _I,
-)
-LIFT = re.compile(
-    r"\b(?:release|lift|remove|take\s+off)\s+(?:the\s+)?hold\b|\b(?:take|took)\s+(?:it|this|" + _NUM + r")\s+off\s+hold\b|\b(?:off|no\s+longer\s+on)\s+hold\b",
-    _I,
-)
-# With one of these anywhere in the note, an OK is only "wrote about this".
-CARE = re.compile(
-    r"\bapproved\s+(?:to|for)\b(?!\s+(?:pay|payment|release|process)\b)|\b(?:not|never|no|but|except|excluding|besides|once|after|until|till|unless|only|when|if|though|although|however|"
-    r"provided|pending|subject\s+to|as\s+long\s+as|assuming|(?:ca|wo|do|does|did|is|are|was|were|has|have|had|could|would|should)n'?t|cannot|wrong|short|short[- ]?pay|partial(?:ly)?|half|less|"
-    r"minus|first|instead|hold\w*|disput\w*|waiv\w+|back\s?charg\w*|retainage|mistake|already|lines?|rest|balance|part|portion|check(?:ing)?\s+(?:with|w/)|on\s+my\s+end|confirm\w*|tomorrow|later|"
-    r"next\s+\w+|soon|then|yet|still|get|gets|got|ask(?:ed|ing)?|except(?:ion)?|deduct\w*|credit|revis\w+|correct(?:ed|ion)|whoever|someone|need(?:s|ed)?|leave|hopefully|think|guess|probably|"
-    r"maybe|might|should"
-    # What else is wrong with a bill, or what part of it is meant.
-    r"|duplicate\w*|double|twice|over\s?(?:bill|charg)\w*|cancel\w*|void\w*|return\w*|reject\w*|refus\w*|stop\w*|error\w*|incorrect\w*|missing|questions?|issues?|problems?|concerns?|discrepanc\w*|"
-    r"differ\w*|verify|wait\w*|fraud\w*|scam\w*|unless|without|freight|labou?r|materials?|tax|deposit|shipping|retention|withh\w*|net\s+of"
-    r")\b|\d\s?%|(?<!\w)(?:w/o|minus)(?!\w)",
-    _I,
-)
-ASKS = re.compile(
-    r"^\W{0,9}(?:(?:(?:hi|hey|hello)\s{1,9})?\w{1,30}\s{0,9}[,.:;-]{1,9}\s{0,9}|(?:hi|hey|hello)\s{1,9}(?:\w{1,30}\s{1,9})?)?(?:is|are|was|did|do|does|has|have|can|could|would|should|may|who|which|what|when|please\s+(?:confirm|advise|let|tell)|let\s+me\s+know|"
-    r"not\s+sure|need(?:s)?|waiting|i\s+need|we\s+need)\b(?!\s+(?:not|n't))",
-    _I,
-)
-ELSE = re.compile(
-    r"\b(?:pto|time\s?sheets?|time\s?cards?|payroll|vacation|time\s+off|meeting|invite|vendor\s+list|change\s+order|purchase\s+(?:order|request)|p\.?o\.?\s+(?:request|for)|requisition|draw|"
-    r"co\s{0,9}#?\s{0,9}\d+|expense\s+report|journal|\bje\b|budget)\b",
-    _I,
-)
-ANY = re.compile(r"\bok|pay|approv|hold|good\s+to|fine|clear|reject|disput|sit\s+on|send\s+it\s+back|releas|process|\brun\b|check", _I)
-WAITS = re.compile(r"\b(?:hold\w*|disput\w*|reject\w*|wait\w*|short[- ]?pay|cancel\w*|credit\s+(?:memo|note)|refus\w*)\b", _I)
-PLAIN = frozenset(
-    "this it the that invoice invoices inv bill bills one ones all both these them for from to on of and a please pls thanks thank you yes yep yeah ok okay sure hi hello job jobs code codes "
-    "coded coding against po out account is are was per i i've have in full payment pay today now friday monday tuesday wednesday thursday last week approved approve go ahead good process release "
-    "number asap by my me fine check run attached above sincerely regards cc phase cost trade shows".split()
-)
-_LIFT_LATER = re.compile(r"\b(?:not|do\s?n'?t|once|until|after|when|if|unless|but|before)\b", _I)
-_NO_HOLD = re.compile(r"\b(?:do\s+not|don'?t)\s+hold\b", _I)
-_ASIDE = re.compile(r"\blike\s+last\b|\btwice\b|\b(?:let\s+me\s+know|tell\s+me|advise)\b.{0,60}\b(?:if|whether)\b", _I)
-_CAN_YOU = re.compile(r"\W{0,9}(?:\w{1,30}\W{1,9})?(?:can|could|would|will)\s+you\b", _I)
-_ANSWERS = re.compile(r"\s*(?:\[[^\]\n]{1,30}\]\s*)?(?:re|fwd?)\s*:", _I)
 _AUTOMATIC = re.compile(r"\s*(?:automatic\s+reply|auto[- ]?reply|out\s+of\s+(?:the\s+)?office)\b", _I)
-# "Mike: OK to pay": pasted from a chat, or a greeting. Whose words they are can't be told.
-_SAID_BY = re.compile(r"\W{0,3}[A-Z][\w'.-]{1,30}(?:\s[A-Z][\w'.-]{1,30})?\s?:\s")
-_SPLIT = re.compile(r"(?<=[.!?])(?<!\b[Nn]o\.)(?<!\b[Ii]nv\.)\s+|\n(?=[^\S\n]*(?:\n|[A-Z0-9-]))")
-
-
-@dataclass(frozen=True)
-class Said:
-    kind: str  # "ok", "hold", "lift", or "wrote" when neither can be said
-    words: str  # the sentence as it stands in the email (or its subject)
-
-
-def typed(body: str) -> str:
-    """What the sender wrote above the first quoted line; "" for a bare forward, whose words are someone else's."""
-    text = (body or "").replace("\r\n", "\n")
-    quoted = QUOTE_START_RE.search(text)
-    return (text[: quoted.start()] if quoted else text).strip()
-
-
-def _without_footers(text: str) -> str:
-    """Without the legal footers: from the sentence that begins one to the end of its paragraph."""
-    kept = []
-    for paragraph in re.split(r"\n(?=[^\S\n]*\n)", text):
-        if footer := DISCLAIMER_RE.search(paragraph):
-            start = max((match.end() for match in _SPLIT.finditer(paragraph, 0, footer.start())), default=0)
-            paragraph = paragraph[:start]
-        kept.append(paragraph)
-    return "\n".join(kept).strip()
-
-
-@lru_cache(maxsize=4000)
-def read(subject: str, body: str) -> tuple[Said, ...]:
-    """What an email says about paying, a sentence at a time, in its sender's own words."""
-    whole = typed(body)
-    text = _without_footers(whole[:MOST_TEXT])
-    subject = subject or ""
-    out: list[Said] = []
-    if text and ANY.search(normalize_text(text)):
-        plain_text = normalize_text(text)
-        quoted = normalize_text((body or "")[len(whole) : len(whole) + 1500])
-        for raw in _SPLIT.split(text):
-            if (raw := raw.strip()) and (kind := _kind(normalize_text(raw)[:1000], subject, plain_text, quoted)):
-                out.append(Said(kind, raw))
-        if len(whole) > MOST_FOR_OK:
-            out = [Said("wrote", said.words) if said.kind == "ok" else said for said in out]
-    if subject and not any(said.kind == "hold" for said in out) and not _ANSWERS.match(subject) and "?" not in subject:
-        if HOLD.search(normalize_text(subject)[:500]) and not _NO_HOLD.search(subject):
-            out.append(Said("hold", subject))
-    return tuple(out)
-
-
-def _kind(sentence: str, subject: str, text: str, quoted: str) -> str:
-    hold = HOLD.search(sentence)
-    if "?" in sentence and not (hold and _CAN_YOU.match(sentence)):
-        return ""
-    if not ANY.search(sentence):
-        return ""
-    if LIFT.search(sentence):
-        return "wrote" if _LIFT_LATER.search(sentence) else "lift"
-    if _NO_HOLD.search(sentence):
-        return "wrote"
-    if hold:
-        return "wrote" if _ASIDE.search(sentence) else "hold"
-    if not OK.search(sentence) or ASKS.match(sentence):
-        return ""
-    # A bare "Approved" may answer a quoted question about holding it.
-    answered = re.compile(r"\bhold", _I) if re.search(r"\bpay|\brelease|\bprocess", sentence, _I) else WAITS
-    if ELSE.search(f"{subject}\n{text}") or CARE.search(text) or not _plain(sentence) or answered.search(quoted):
-        return "wrote"
-    return "ok"
-
-
-def _plain(sentence: str) -> bool:
-    """Whether nothing is in the sentence but the OK, the invoice, a job or code, names and thanks."""
-    if re.search(r"[\"\u201c\u201d]|(?<!\w)'|\.\.\.|\u2026", sentence) or _SAID_BY.match(sentence):
-        return False  # someone else's words, or a sentence that trails off
-    left = OK.sub(" ", sentence)
-    words = re.findall(r"[A-Za-z][A-Za-z'&]*(?:-[A-Za-z]+)*", re.sub(r"\S*\d\S*", " ", left))
-    shouted = sentence.upper() == sentence
-    return all(word.lower() in PLAIN or (word[0].isupper() and not shouted) for word in words)
 
 
 # --- Whose mail counts -------------------------------------------------------------------------------------------
@@ -270,7 +126,7 @@ def notes(store: Store, settings: Settings, today: date, *, near: Any = None) ->
 @lru_cache(maxsize=2000)
 def _own(body: str) -> str:
     """What the sender typed, without the footers."""
-    return _without_footers(typed(body)[:MOST_TEXT])
+    return without_footers(typed(body)[:MOST_TEXT])
 
 
 def _stamp(text: str) -> datetime:
@@ -299,13 +155,34 @@ _ABOUT_PAYING = re.compile(r"\b(?:invoices?|inv|bills?|checks?|payments?|pay(?:i
 # Words of many vendors' names, which name none.
 _ANY_VENDOR = frozenset(
     "the inc llc ltd company corp corporation supply supplies services service group and accounts account receivable billing invoices invoice payable vendor read file dropped from office national general "
-    "international american city county state north south east west first products systems solutions materials construction builders contractors".split()
+    "international american city county state north south east west first products systems solutions materials construction builders contractors payment payments check checks bill bills hold credit".split()
 )
+_NUMBER_WORDS = {word: n for n, word in enumerate("one two three four five six seven eight nine ten eleven twelve".split(), 1)}
+# "pay app 4", "application no. 4", "Pay Apps 3 and 4", "draw #4", "4th pay app".
+_APP = re.compile(
+    r"\b(?:pay(?:ment)?\s?(?:app(?:lication)?s?|req(?:uest|uisition)?s?|est(?:imate)?s?)|app(?:lication)?s?(?:\s+for\s+payment)?|draws?(?:\s+request)?|requisition|(?-i:PA))\b\.?\s{0,3}(?:(?:no|num|number)\b\.?\s{0,3})?#?\s{0,3}"
+    r"(\d{1,3}(?:\s{0,3}(?:,|&|and)\s{0,3}#?\d{1,3}(?![\w%-]|[.,/]\d)){0,9}|" + "|".join(_NUMBER_WORDS) + r")(?![\w%-]|[.,/]\d)"
+    r"|(?<![\w-])(\d{1,3})(?:st|nd|rd|th)\s+(?:pay\s?app(?:lication)?|application|draw)\b",
+    _I,
+)
+_HASH = re.compile(r"(?<![\w#])#\s?(\d{1,3})(?![\w-]|[.,/]\d)")
+# What a stop waits for is about something else: "until we have the waiver for pay app 3".
+_REASON = re.compile(r"\b(?:until|till|because|since|pending|once|unless|before|as\s+(?:we|they|the)|for\s+(?:lack|the\s+waiver))\b", _I)
+_REST = re.compile(r"\b(?:the\s+)?(?:others?|rest|remaining|everything\s+else)\b", _I)
+
+
+def _apps_in(text: str) -> frozenset[int]:
+    """The pay apps a text names, by number."""
+    found = set()
+    for match in _APP.finditer(text):
+        said = (match.group(1) or match.group(2)).lower()
+        found |= {_NUMBER_WORDS[said]} if said in _NUMBER_WORDS else {int(n) for n in re.findall(r"\d+", said)}
+    return frozenset(found)
 
 
 def _unlabelled(text: str) -> str:
     """The text without the numbers that are no invoice's: jobs, POs, codes, amounts and days."""
-    for pattern in (_MONEY, _LABELLED, _DAY):
+    for pattern in (_MONEY, _LABELLED, _DAY, _APP):
         text = pattern.sub(" ", text)
     return text
 
@@ -328,12 +205,42 @@ def _names(key: str, written: frozenset[str], digits: frozenset[str]) -> str:
     return "part" if tail and tail.group(0).lstrip("0") in digits else ""
 
 
-def _vendor_named(bill: dict[str, Any], text: str) -> bool:
-    words = {word for word in re.findall(r"[a-z]{4,}", f"{bill['vendor']} {bill['sender']}".lower()) if word not in _ANY_VENDOR}
+def _vendor_words(bill: dict[str, Any], least: int = 4) -> set[str]:
+    """The words that name a bill's vendor. Not those of a colleague who passed it on."""
+    names = "" if bill["vendor"].startswith("Vendor not read") else bill["vendor"]
+    if not bill["via"]:
+        names = f"{names} {bill['sender']}"
+    words = {word for word in re.findall(rf"[a-z0-9]{{{least},}}", names.lower()) if word not in _ANY_VENDOR and not word.isdigit()}
+    words |= {word.lower() for word in re.findall(r"\b[A-Z]{3}\b", names) if word.lower() not in _ANY_VENDOR}
     domain = fraud.domain_of(bill["vendor_email"])
     if domain and domain not in fraud.FREEMAIL and len(label := domain.split(".")[0]) > 3:
         words.add(label)
-    return bool(words) and bool(words & set(re.findall(r"[a-z0-9]{4,}", text.lower())))
+    return words
+
+
+def _vendor_named(bill: dict[str, Any], text: str) -> bool:
+    return bool(_vendor_words(bill) & set(re.findall(r"[a-z0-9]{3,}", text.lower())))
+
+
+def _vendors_in(text: str, pool: list[dict[str, Any]]) -> set[str]:
+    """The vendors of ``pool`` a text names (their names, in lower case). A word that several have ("concrete") names one
+    of them only when no other word tells which."""
+    written = set(re.findall(r"[a-z0-9]{3,}", text.lower()))
+    words: dict[str, set[str]] = {}
+    for bill in pool:
+        words.setdefault(bill["vendor"].casefold(), set()).update(_vendor_words(bill))
+    named = {vendor: mine & written for vendor, mine in words.items() if mine & written}
+    if len(named) < 2:
+        return set(named)
+    times: dict[str, int] = {}
+    for mine in words.values():
+        for word in mine:
+            times[word] = times.get(word, 0) + 1
+    return {vendor for vendor, mine in named.items() if any(times[word] == 1 for word in mine)} or set(named)
+
+
+def _from_them(bills: list[dict[str, Any]], vendors: set[str]) -> list[dict[str, Any]]:
+    return [bill for bill in bills if not vendors or bill["vendor"].casefold() in vendors]
 
 
 @lru_cache(maxsize=2000)
@@ -356,26 +263,36 @@ def _several(found: list[dict[str, Any]]) -> bool:
 
 
 def _named_in(text: str, note: Note, pool: list[dict[str, Any]], today: date) -> list[dict[str, Any]]:
-    """The bills whose number ``text`` names. A number of digits alone could be anyone's: it is this bill's when it is
-    written as an invoice's, or the note is in the bill's conversation or names its vendor or amount."""
+    """The bills whose number, or pay app, ``text`` names. A number of digits alone could be anyone's: it is this bill's
+    when it is written as an invoice's, or the note is in the bill's conversation or names its vendor or amount. With a
+    vendor's name beside it, it is that vendor's only."""
     left, written, digits_alone = _numbers_of(text)
-    if not written and not digits_alone:
+    apps = _apps_in(text)
+    if not written and not digits_alone and not apps:
         return []
+    vendors = _vendors_in(text, pool)
     by_number: dict[str, list[dict[str, Any]]] = {}
     for bill in pool:
         key = bill["_number"]
         if not key or not (how := _names(key, written, digits_alone)):
             continue
         if how == "part" or links.one_senders(bill["invoice"]):
+            if vendors and bill["vendor"].casefold() not in vendors:
+                continue
             borne_out = _in_talk(note, bill) or _vendor_named(bill, note.text) or (bill["amount"] is not None and bill["amount"] in _fields(note.text, today).amounts)
             digits = re.sub(r"\D", "", key)
             if not borne_out and not (how == "whole" and re.search(rf"\b(?:invoices?|inv|bill)\b\W{{0,3}}(?:no\.?|number)?\W{{0,3}}0*{digits}(?![\w-])", left, _I)):
                 continue
         by_number.setdefault(key, []).append(bill)
+    for bill in pool:
+        if bill["_app"] in apps and not any(bill is one for same in by_number.values() for one in same):
+            by_vendor = _from_them([bill], vendors or _vendors_in(note.text, pool))
+            if by_vendor and (vendors or _in_talk(note, bill) or _vendor_named(bill, note.text)):
+                by_number.setdefault(f"app {bill['_app']}", []).append(bill)
     found = []
     for same in by_number.values():
         if _several(same):  # one number of two vendors, or of two amounts: the one it is about, when the note tells
-            same = [bill for bill in same if _in_talk(note, bill)] or [bill for bill in same if _vendor_named(bill, note.text)] or same
+            same = (vendors and _from_them(same, vendors)) or [bill for bill in same if _in_talk(note, bill)] or [bill for bill in same if _vendor_named(bill, note.text)] or same
         found += same
     return found
 
@@ -394,13 +311,68 @@ def _another_invoice(text: str, known: list[dict[str, Any]], today: date) -> set
     return {number for number in named if not any(key.endswith(number) or number.endswith(key) for key in keys if key)}
 
 
+_TITLE_WORD = re.compile(r"[A-Z][A-Za-z&'-]+")
+_OPENS = re.compile(r"\W*(?:(?:hi|hey|hello|yes|yep|thanks|thank\s+you)\b[\s,]*)?(?:[A-Z][\w.'-]*(?:\s+[A-Z][\w.'-]*)?\s*[,:\u2013\u2014-]+\s+)?", _I)
+_CLOSES = re.compile(r"(?:\b(?:thanks|thank\s+you|thx|regards|cheers)\W*|[,\u2013\u2014-]\s*)(?:[A-Z][\w.'-]*\s*){0,2}\W*$", _I)
+_CODED = re.compile(r"\b(?:cod(?:e|ed|ing)|job|project|phase|p\.?o\.?)\b.*$", _I | re.S)
+_IS_FOR = re.compile(r"\b(?:this|that|it)\s*(?:is|was|'s)\s+(?:for|about|on|regarding)\s+[^\n.]{1,80}", _I)
+_PHONE = re.compile(r"\(?\b\d{3}\)?[\s.-]\d{3}[\s.-]\d{4}\b")
+_SIGNED = re.compile(r"[A-Z][a-z'-]+(?:\s+[A-Z]\.?)?(?:\s+[A-Z][A-Za-z'-]+){0,2}[,.]?")
+_THANKS = re.compile(r"\W*(?:thanks|thank\s+you|thx|many\s+thanks|regards|best(?:\s+regards)?|kind\s+regards|cheers|sincerely)\b[\s\w]{0,20}[,.!]*", _I)
+_SHORT_FOR = {"bob": "robert", "bobby": "robert", "bill": "william", "billy": "william", "jim": "james", "jimmy": "james", "jack": "john", "chuck": "charles", "ted": "edward", "ned": "edward", "peggy": "margaret", "tony": "anthony",
+              "betty": "elizabeth", "beth": "elizabeth", "liz": "elizabeth", "lisa": "elizabeth", "drew": "andrew", "hank": "henry", "sandy": "alexandra", "dick": "richard", "gene": "eugene", "alex": "alejandro", "pepe": "jose", "kate": "catherine"}
+
+
+def _strangers(text: str, bill: dict[str, Any], note: Note) -> set[str]:
+    """The names in a sentence about paying that aren't this bill's: another vendor's, perhaps, or a job's. A greeting,
+    thanks, and what follows a code or a job say nothing of whose bill it is."""
+    text = _CODED.sub(" ", _CLOSES.sub(" ", text[_OPENS.match(text).end():]))
+    its = _vendor_words(bill, 2) | set(re.findall(r"[a-z]{2,}", f"{bill['subject']} {bill['invoice']} {bill['pay_app']} {note.who}".lower()))
+    names = {word.lower().removesuffix("'s") for word in _TITLE_WORD.findall(re.sub(r"\S*\d\S*", " ", text))}
+    return {name for name in names if name not in PLAIN and name not in its}
+
+
+def _someone_elses(said: Said, note: Note) -> bool:
+    """Whether the words of an OK may be another person's: the text before it greets the sender themselves, or the text
+    after it is signed with another name."""
+    own = note.own
+    at = max(own.find(said.words), 0)
+    names = set(re.findall(r"[a-z]{2,}", f"{note.who} {note.sender.rpartition('@')[0]}".lower()))
+    first = next(iter(re.findall(r"[a-z]{2,}", note.who.lower())), "")
+    if first and re.search(rf"^\W*(?:(?:hi|hey|hello|dear)\s+{re.escape(first)}\b|{re.escape(first)}\s*[,:\u2013\u2014-])", own[: at + len(said.words)], _I | re.M):
+        return True
+    lines = [line.strip() for line in own[at + len(said.words):].splitlines() if line.strip()]
+    signed = [line for n, line in enumerate(lines) if _SIGNED.fullmatch(line) and not _THANKS.fullmatch(line) and (len(line.split()) > 1 or n == 0 or _THANKS.fullmatch(lines[n - 1]))
+              and not all(word.lower().strip(",.") in PLAIN for word in line.split())]
+    if not signed:
+        return False
+    name = set(re.findall(r"[a-z]{2,}", signed[0].lower()))
+    if name & names or (len(name) == 1 and any(one[0] == other[0] or _SHORT_FOR.get(one) == other or _SHORT_FOR.get(other) == one for one in name for other in names)):
+        return False
+    return not any(set(re.findall(r"[a-z]{2,}", line.lower())) & names for line in signed)
+
+
+def _beside_it(note: Note, said: Said, bills: list[dict[str, Any]]) -> bool:
+    """Whether a short line next to an OK names something that isn't among ``bills``: "Approved. #3", "This is 90234."."""
+    for sentence in sentences(note.own):
+        if sentence in said.words or len(sentence.split()) > 6 or _PHONE.search(sentence):
+            continue
+        words = re.findall(r"[A-Za-z][A-Za-z']*", re.sub(r"\S*\d\S*", " ", sentence))
+        if not all(word.lower() in PLAIN for word in words):
+            continue
+        hashes = {int(n) for n in _HASH.findall(sentence)}
+        if hashes - {bill["_app"] for bill in bills} or [token for token in _numbers_beside(_HASH.sub(" ", sentence), bills) if len(re.sub(r"\D", "", token)) >= 3 and not re.fullmatch(r"20[2-4]\d", token)]:
+            return True
+    return False
+
+
 def _to_pay(said: Said, note: Note, pool: list[dict[str, Any]], today: date, talked: dict[str, set[str]]) -> list[dict[str, Any]]:
     """The bills an OK is for: those it names, or the only one its email can be about. None when that isn't clear, when
-    it came before the bill, or when a figure in the email isn't the bill's."""
-    if note.doubted:
+    it came before the bill, or when a name, a pay app or a figure in the email isn't the bill's."""
+    if note.doubted or _someone_elses(said, note):
         return []
-    named = _named_in(said.words, note, pool, today)
-    if _numbers_beside(said.words, named):
+    named = _named_in(said.clause, note, pool, today)
+    if _numbers_beside(_HASH.sub(" ", said.words), _named_in(said.words, note, pool, today)):
         return []
     if not named:
         named = [bill for bill in pool if _in_talk(note, bill)]
@@ -410,35 +382,85 @@ def _to_pay(said: Said, note: Note, pool: list[dict[str, Any]], today: date, tal
             return []
         if talked.get(note.id, set()) - {bill["_number"] for bill in named if bill["_number"]}:
             return []  # its conversation has another invoice, dealt with already
+        if _beside_it(note, said, named):
+            return []
     figures = {bill["amount"] for bill in named}
     amounts = {*_fields(note.text, today).amounts, *(float(re.sub(r"[^\d.]", "", money).strip(".") or 0) for money in _MONEY.findall(note.text))}
     if amounts - figures:
         return []
     marks = {mark: currency for mark, currency in (("\u20ac", "EUR"), ("\u00a3", "GBP")) if mark in note.text}
+    # What it says it is about: this sentence, the subject, and "This is for ...".
+    about = " . ".join([said.words, *_IS_FOR.findall(note.own)])
+    vendors = _vendors_in(f"{about} . {note.subject}", pool)
+    apps = _apps_in(note.text) | {int(n) for n in _HASH.findall(about)}
     out = []
     for bill in named:
-        if _several([other for other in named if other["_number"] == bill["_number"]]):
+        if _several([other for other in named if other["_number"] == bill["_number"] and other["_app"] == bill["_app"]]):
             continue
         if bill["id"] != note.id and _stamp(bill["received_at"]) > note.at:
             continue
         if any(currency != bill["currency"] for currency in marks.values()):
             continue
+        if (vendors and bill["vendor"].casefold() not in vendors) or apps - {other["_app"] for other in named}:
+            continue
+        if any(_strangers(normalize_text(part), bill, note) for part in (said.words, *_IS_FOR.findall(note.own))):
+            continue
         out.append(bill)
     return out
 
 
+# "Hold Bayou's check", "Hold Bayou invoice 1001", "Put Riverside on hold": whose bill it is, as it is named.
+_WHOSE = re.compile(r"\b(?i:hold(?:ing)?(?:\s+off)?(?:\s+on)?|put|pay(?:ing)?|release|releasing|payment\s+to|check\s+to|pull)\s+(?i:the\s+)?((?:[A-Z][\w&.-]*\s?){1,4})(?=(?:'s)?(?:\s|\W*$))")
+
+
 def _on_hold(said: Said, note: Note, pool: list[dict[str, Any]], today: date) -> tuple[list[dict[str, Any]], bool]:
-    """The bills a hold (or its end) is for, and whether which one has to be asked."""
-    if named := _named_in(said.words, note, pool, today):
-        return named, False
-    if _unknown_number(said.words, today):
+    """The bills a hold (its end, or a doubt) is for, and whether which one has to be asked: then those it may be for."""
+    head = _REASON.split(said.clause, maxsplit=1)[0]
+    around = [bill for bill in pool if bill["id"] == note.id] or [bill for bill in pool if bill["id"] in note.talk]
+    if _REST.search(head) and (others := _named_in(said.words, note, pool, today)):
+        left = {_same(bill) for bill in others}
+        rest = [bill for bill in around if _same(bill) not in left]
+        return rest, not rest
+    named = _named_in(head, note, pool, today) or _named_in(said.clause, note, pool, today)
+    vendors, apps = _vendors_in(head, pool), _apps_in(head)
+    whose = {word.lower() for match in _WHOSE.findall(normalize_text(head)) for word in re.findall(r"[A-Za-z]{2,}", match)} - PLAIN - {"pay", "app", "payment", "do", "not", "friday", "monday"}
+
+    def strange(bill: dict[str, Any]) -> bool:
+        """Whether it names someone who isn't this bill's vendor."""
+        its = _vendor_words(bill, 2) | set(re.findall(r"[a-z]{2,}", f"{bill['subject']} {bill['invoice']} {bill['pay_app']}".lower()))
+        return bool(whose) and not whose & its
+
+    if named:
+        # "Hold Bayou 1001", when the only 1001 here is another vendor's.
+        doubted = [bill for bill in named if links.one_senders(bill["invoice"]) and strange(bill)]
+        return named, bool(doubted)
+    if _unknown_number(said.clause, today):
         return [], True
+    if vendors or whose:
+        fits = [bill for bill in (_from_them(around, vendors) if vendors else around) if not strange(bill) or vendors]
+        if apps:
+            fits = [bill for bill in fits if bill["_app"] is None or bill["_app"] in apps]
+        if fits:
+            return fits, _several(fits)
+        return _from_them(pool, vendors) if vendors else [], True
+    if apps:  # "hold pay app 3", in the conversation of another
+        fits = [bill for bill in around if bill["_app"] is None]
+        return fits, not fits or _several(fits)
+    if said.before and (named := _before(said, note, pool, today)):  # "7703 is wrong, don't pay it"
+        return named, False
     if named := _named_in(note.text, note, pool, today):
         return named, _several(named)
-    around = [bill for bill in pool if bill["id"] == note.id] or [bill for bill in pool if bill["id"] in note.talk]
     if around and not _another_invoice(note.text, around, today):
         return around, _several(around)
     return [], True
+
+
+def _before(said: Said, note: Note, pool: list[dict[str, Any]], today: date) -> list[dict[str, Any]]:
+    """The bills named last before a part of a sentence that names none."""
+    for part in reversed(clauses(said.before)):
+        if named := _named_in(part, note, pool, today):
+            return named
+    return []
 
 
 def _unknown_number(words: str, today: date) -> set[str]:
@@ -450,13 +472,17 @@ def _unknown_number(words: str, today: date) -> set[str]:
 # --- What stands -------------------------------------------------------------------------------------------------
 
 
-def attach(store: Store, settings: Settings, bills: list[dict[str, Any]], today: date, *, dealt: list[dict[str, Any]] = (), near: Any = None) -> dict[str, Any]:
+def attach(store: Store, settings: Settings, bills: list[dict[str, Any]], today: date, *, dealt: list[dict[str, Any]] = (), gone: list[dict[str, Any]] = (), near: Any = None) -> dict[str, Any]:
     """Give each bill what was written about paying it and what stands: ``said`` (all of it, the oldest first),
     ``hold``, ``ok``, ``wrote`` (the latest that says neither) and ``credit``. ``bills`` are those to pay, ``dealt``
-    the others an email can be about. What is left to ask, and whether the office's OKs are seen here at all."""
-    pool = [*bills, *dealt]
+    the others an email can be about, ``gone`` those of emails marked done that are one of ``bills`` again (``_kin``):
+    only a hold on them counts here. What is left to ask, and whether the office's OKs are seen here at all."""
+    pool = [*bills, *dealt, *gone]
     for bill in pool:
         bill["_number"] = links.number_key(bill["invoice"])
+        # Which pay app it is: as it was read, or as its subject says.
+        apps = _apps_in(bill["pay_app"]) or _apps_in(bill["subject"])
+        bill["_app"] = next(iter(apps)) if len(apps) == 1 else None
         bill["label"] = " \u00b7 ".join(part for part in (bill["invoice"] or bill["file"] or bill["subject"], bill["vendor"], bill["amount_label"]) if part)
         bill.update(said=[], hold=None, ok=None, wrote=None, credit=None, undo=None)
     if not pool:
@@ -480,14 +506,20 @@ def attach(store: Store, settings: Settings, bills: list[dict[str, Any]], today:
         unplaced = None
         for said in note.said:
             if said.kind == "ok":
-                tell(_to_pay(said, note, pool, today, talked), said, 2)
+                tell(_to_pay(said, note, pool, today, talked), said, _RANKS["ok"])
             elif said.kind in ("hold", "lift"):
                 about, ask = _on_hold(said, note, pool, today)
                 if not ask:
-                    tell(about, said, 4 if said.kind == "hold" else 3)
-                elif said.kind == "hold" and unplaced is None:
-                    unplaced = (note, said, about)
-        if unplaced and not any(rank == 4 for rank, _said in kinds.values()) and note.id not in settled:
+                    tell(about, said, _RANKS[said.kind])
+                elif said.kind == "hold":
+                    unplaced = unplaced or (note, said, about)
+                    # It may be this bill: no OK from before it stands.
+                    tell([*about, *(bill for bill in pool if _in_talk(note, bill))], said, _RANKS["doubt"])
+            elif said.doubt:
+                tell(_on_hold(said, note, pool, today)[0] or [bill for bill in pool if _in_talk(note, bill)], said, _RANKS["doubt"])
+            elif said.kind == "wrote":
+                tell(_named_in(said.clause, note, pool, today), said, _RANKS["wrote"])
+        if unplaced and not any(rank == _RANKS["hold"] for rank, _said in kinds.values()) and note.id not in settled:
             asks.append(unplaced)
         if note.own:
             about = [bill for bill in pool if bill["id"] in note.talk] + _named_in(note.text, note, pool, today)
@@ -498,9 +530,9 @@ def attach(store: Store, settings: Settings, bills: list[dict[str, Any]], today:
         for bill in pool:
             if id(bill) in kinds:
                 rank, said = kinds[id(bill)]
-                kind = {4: "hold", 3: "lift", 2: "ok", 1: "wrote"}[rank]
+                kind = next(kind for kind, its in _RANKS.items() if its == rank)
                 words = said.words if said else next((one.words for one in note.said), "") or _first_words(note.own)
-                events[id(bill)].append(dict(kind=kind, by="mail", who=note.who, person=note.sender, at=note.at, stored=note.stored, day=note.day, words=words, email_id=note.id, how=""))
+                events[id(bill)].append(dict(kind="wrote" if kind == "doubt" else kind, doubt=kind == "doubt", by="mail", who=note.who, person=note.sender, at=note.at, stored=note.stored, day=note.day, words=words, email_id=note.id, how=""))
     held = set(store.held_ids()) if marks else set()
     by_id = {note.id: note for note in found}
     for bill in pool:
@@ -514,15 +546,45 @@ def attach(store: Store, settings: Settings, bills: list[dict[str, Any]], today:
     for bill in pool:
         copies.setdefault(_same(bill), []).append(bill)
     credits = _credits(store, settings, pool, today)
-    for same in copies.values():
-        everything = sorted((event for bill in same for event in events[id(bill)]), key=lambda event: (event["at"], -_RANKS[event["kind"]]))
+    heard: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    kin: dict[tuple[str, str], list[tuple[str, str]]] = {}
+    for which, same in copies.items():
+        everything = sorted((event for bill in same for event in events[id(bill)]), key=_order)
         # One email about two copies of a bill says it once, by its strongest word.
-        once = [event for n, event in enumerate(everything) if event["by"] == "you" or not any(event["email_id"] == before["email_id"] and event["at"] == before["at"] for before in everything[:n])]
-        state = _standing(once, today)
+        heard[which] = [event for n, event in enumerate(everything) if event["by"] == "you" or not any(event["email_id"] == before["email_id"] and event["at"] == before["at"] for before in everything[:n])]
+        for root in {bill["_kin"] for bill in same}:
+            kin.setdefault(root, []).append(which)
+    # A hold on one of them is on its revised one, and on the one it was revised from, for as long as it stands there;
+    # lifted on one, it is over on all.
+    def taken(which: tuple[str, str], kinds: str, events_of) -> list[dict[str, Any]]:
+        said_here = {(event["email_id"], event["at"]) for event in heard[which] if event["by"] == "mail"}
+        return [
+            {**event, "on": _which(copies[other][0], today)}
+            for other in kin.get(copies[which][0]["_kin"], ()) if other != which
+            for event in events_of(other) if event["kind"] == kinds and (event["by"] == "you" or (event["email_id"], event["at"]) not in said_here)
+        ]
+
+    stands = {}
+    for which, once in heard.items():
+        if len(kin[copies[which][0]["_kin"]]) > 1:
+            stands[which] = _after(sorted([*once, *taken(which, "lift", heard.get)], key=_order))[0].values()
+    for which, same in copies.items():
+        theirs = [*taken(which, "lift", heard.get), *taken(which, "hold", stands.get)] if which in stands else []
+        state = _standing(sorted([*heard[which], *theirs], key=_order), today)
         for bill in same:
             bill.update(state)
             bill["credit"] = _credit(bill, credits, state["hold"], today)
     return {"asks": _asked(store, asks, bills, today), "any_ok": any_ok}
+
+
+def _order(event: dict[str, Any]) -> tuple[datetime, int]:
+    return event["at"], -_RANKS["doubt" if event.get("doubt") else event["kind"]]
+
+
+def _which(bill: dict[str, Any], today: date) -> str:
+    """Another version of a bill, as a hold taken over from it names it: "the $38,700.00 one that came Dec 15"."""
+    came = _day(date.fromisoformat(bill["received_on"]), today)
+    return f"the {bill['amount_label'] + ' ' if bill['amount_label'] else ''}one that came {came}{', which you marked done' if bill['_gone'] or bill['mark'] == 'done' else ''}"
 
 
 def _marks(marked: str, key: str) -> bool:
@@ -531,7 +593,7 @@ def _marks(marked: str, key: str) -> bool:
     return marked in (key, WHOLE_EMAIL) or (marked.split("#")[0] == key.split("#")[0] and not ("#" in marked and "#" in key))
 
 
-_RANKS = {"hold": 4, "lift": 3, "ok": 2, "wrote": 1}
+_RANKS = {"hold": 5, "lift": 4, "doubt": 3, "ok": 2, "wrote": 1}
 
 
 def _conversations(store: Store, found: list[Note], pool: list[dict[str, Any]]) -> dict[str, set[str]]:
@@ -561,7 +623,7 @@ def _conversations(store: Store, found: list[Note], pool: list[dict[str, Any]]) 
 
 def _first_words(text: str) -> str:
     """The first sentence with something in it, past a greeting."""
-    parts = [part.strip() for part in _SPLIT.split(text) if part.strip()]
+    parts = sentences(text)
     said = [part for part in parts if not re.fullmatch(r"(?:hi|hey|hello|dear|good\s+\w+)?[\s,]{0,3}[\w.' -]{0,30}[,:!.-]{0,2}", part, _I)]
     return (said or parts or [""])[0]
 
@@ -582,22 +644,36 @@ def _marked(mark: dict[str, Any], note: Note | None) -> dict[str, Any]:
                 how="" if theirs else mark["reason"], mark={"id": mark["email_id"], "bill": mark["bill"]}, n=mark["n"])
 
 
-def _standing(events: list[dict[str, Any]], today: date) -> dict[str, Any]:
-    """What stands after all that was said, the oldest first: a hold until the one who wrote it says OK, anyone writes
-    that it is lifted, or the user lifts it or notes an OK. An OK from before a hold is over."""
+def _after(events: list[dict[str, Any]]) -> tuple[dict[str, dict[str, Any]], dict[str, Any] | None, dict[str, Any] | None, dict[str, Any] | None]:
+    """The holds, the OK, the last word that is neither, and the doubt left after all that was said, the oldest first: a
+    hold until the one who wrote it says OK, anyone writes that it is lifted, or the user lifts it or notes an OK. An OK
+    from before a hold is over, and so is one from before what may be a stop."""
     holds: dict[str, dict[str, Any]] = {}
-    ok = wrote = None
+    ok = wrote = look = None
     for event in events:
         if event["kind"] == "hold":
             holds[event["person"]] = event
-            ok = None
+            ok = look = None
         elif event["kind"] == "ok":
             holds = _later_known(holds, event) if event["by"] == "you" else {who: hold for who, hold in holds.items() if who != event["person"]}
-            ok = event
+            # A doubt you can't have known when you noted it, as CloseDesk read it later, stands.
+            ok = event if event["by"] == "mail" or look is None or look["stored"] <= event["at"] else None
+            look = None if ok else look
         elif event["kind"] == "lift":
             holds = _later_known(holds, event)
+        elif event.get("doubt"):
+            wrote = look = event
+            event["over"], ok = ok, None
         else:
             wrote = event
+    if look is not None:
+        wrote = look  # what may be a stop isn't hidden behind a later "Thanks"
+    return holds, ok, wrote, look
+
+
+def _standing(events: list[dict[str, Any]], today: date) -> dict[str, Any]:
+    """What a bill says after all that was said of it (``_after``), and each thing that was."""
+    holds, ok, wrote, look = _after(events)
     hold = max(holds.values(), key=lambda event: event["at"]) if holds else None
     said = []
     for event in events:
@@ -609,6 +685,10 @@ def _standing(events: list[dict[str, Any]], today: date) -> dict[str, Any]:
             until = "you lift it" if hold["by"] == "you" else f"{hold['who']} says OK or you lift it"
             whose = "your hold" if hold["by"] == "you" else f"{hold['who']}'s hold"
             one["line"] += f" That is after {whose}: still on hold until {until}." if ok["at"] >= hold["at"] else ""
+        if event.get("on"):
+            one["line"] = f"{one['line'].rstrip('.')}. It was said of {event['on']}, and {'ends the hold on' if event['kind'] == 'lift' else 'holds'} this one too."
+        if event.get("over"):
+            one["line"] += " That may take back the OK before it, so there is none now: look before you pay."
         said.append(one)
         event["shown"] = one
     latest = events[-1] if events else None
@@ -616,7 +696,7 @@ def _standing(events: list[dict[str, Any]], today: date) -> dict[str, Any]:
         "said": said,
         "hold": hold and hold["shown"],
         "ok": ok["shown"] if ok and hold is None else None,
-        "wrote": wrote["shown"] if wrote and (wrote is latest or not (hold or ok)) else None,
+        "wrote": wrote["shown"] if wrote and (wrote is latest or wrote is look or not (hold or ok)) else None,
         # The last thing the user set, which Undo takes back.
         "undo": max((event for event in events if "mark" in event), key=lambda event: event["n"], default={}).get("mark"),
     }
