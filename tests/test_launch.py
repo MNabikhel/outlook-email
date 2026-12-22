@@ -1295,3 +1295,24 @@ def test_a_windows_launcher_calls_itself_so_a_percent_sign_in_the_folder_is_kept
     assert not calls, "name it through a variable: call \"%%CLOSEDESK_BAT%%\""
     assert any(line.startswith('call "%%CLOSEDESK_BAT%%"') for line in code)
     assert any(line.startswith('set "CLOSEDESK_BAT=%~') for line in code)
+
+
+@pytest.mark.parametrize("app", [False, True], ids=["launcher", "app"])
+def test_a_set_up_folder_moved_where_nothing_can_be_written_says_so(launch, monkeypatch, capsys, app):
+    """Moved to a read-only share (or a folder of another person's) after it was set up, the install that the move asks
+    for failed: it blamed the internet, and with a package missing went on to remove the environment."""
+    told: list = []
+    monkeypatch.setattr(launch, "runs_this_folder", lambda: False)
+    monkeypatch.setattr(launch, "cant_write", lambda: True)
+    monkeypatch.setattr(launch, "install", lambda *what, **k: False)
+    monkeypatch.setattr(launch, "in_venv", lambda: True)
+    monkeypatch.setattr(launch, "tell", lambda text, **k: told.append(text))
+    monkeypatch.setattr(launch, "notice", lambda text, **k: None)
+    monkeypatch.setattr(launch, "APP_LOGS", False)
+    monkeypatch.delenv("CLOSEDESK_APP", raising=False)
+    (launch.ROOT / "pyproject.toml").write_text(
+        '[project]\nname = "controller-inbox"\ndependencies = ["surely-not-installed>=1"]\n', encoding="utf-8")
+    assert launch.main(["--app"] if app else []) == 1
+    said = " ".join(told) if app else capsys.readouterr().out
+    assert "can't write in its folder" in said and "internet" not in said, said
+    os.environ.pop("CLOSEDESK_APP", None)

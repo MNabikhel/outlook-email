@@ -80,6 +80,7 @@ LOG = VENV / "closedesk-setup.log"
 REBUILD = 76
 UPDATE = 75
 UPDATE_UNDER_WAY = 77
+CANT_WRITE_HERE = -1  # ``ensure_packages``'s own, never an exit code: CloseDesk's folder takes no new files, as said
 
 WINDOWS = os.name == "nt"
 # The app (``--app``): set for what it runs, so none of it opens a console window. The names are
@@ -746,6 +747,10 @@ def ensure_packages() -> int:
     if not here and not wrong:
         say(moved)
         here = point_at_this_folder()
+    if (wrong or not here) and cant_write():
+        # Nothing installs there: said as it is, not as the internet's doing, and the environment is left alone.
+        (tell if app_mode() else say)(CANT_WRITE.format(folder=ROOT))
+        return CANT_WRITE_HERE
     if wrong or not here:
         installed = True
         if app_mode() and not _after_update:
@@ -1573,6 +1578,8 @@ def app(args: list[str]) -> int:
         say("CloseDesk's environment has to be made again: the double-click launcher does that, in its window.")
         open_launcher()
         return 0
+    if code == CANT_WRITE_HERE:  # said already
+        return 1
     if code:
         tell(f"CloseDesk couldn't install what it needs. {NO_ROOM}" if _installing_met_a_full_disk() else SETUP_FAILED.format(log=LOG))
         return code
@@ -1690,7 +1697,7 @@ def main(argv: list[str]) -> int:
         return started
     code = ensure_packages()
     if code:
-        return code
+        return 1 if code == CANT_WRITE_HERE else code
     module = [sys.executable, "-m", "controller_inbox"]
     if "--check" in args:
         return _hand_over([*module, "doctor"])
