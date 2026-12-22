@@ -6,8 +6,10 @@ import time
 from datetime import date
 
 import pytest
+from fastapi.testclient import TestClient
 
 from controller_inbox import invoices, teach
+from controller_inbox.web import create_app
 from test_plain_bills import US, drop, eml, rows
 
 
@@ -57,3 +59,11 @@ def test_long_text_takes_no_time(piece):
     start = time.perf_counter()
     invoices.said_apart(piece * (200_000 // len(piece)), date(2026, 9, 22))
     assert time.perf_counter() - start < 3
+
+
+def test_one_of_them_done_leaves_the_other(store, us):
+    [email] = drop(store, us, eml("Two open invoices", "Invoice 3301 ($4,480.00) is due 9/30 and invoice 3309 ($2,275.00) is due 10/15."))
+    first = rows(store, us)[0]
+    assert TestClient(create_app(us), base_url="http://127.0.0.1", headers={"X-CloseDesk": "1"}).post("/api/bills/mark", json={"id": email.id, "bill": first["key"], "mark": "done"}).status_code == 200
+    assert [bill["amount"] for bill in rows(store, us)] == [2275.0]
+    assert [task.title for task in store.get_email(email.id).actions if task.status == "open"] == ["Code and enter invoice 3309 ($2,275.00)"]
