@@ -4,6 +4,8 @@ a model, not about whatever mail shares a word with it. The sample's today is Tu
 from __future__ import annotations
 
 import io
+import re
+from datetime import date
 
 import pytest
 from openpyxl import Workbook
@@ -45,6 +47,7 @@ def ask(loaded, settings):
         return said, next(event for event in events if event["type"] == "sources")
 
     ask.add = add
+    ask.files = lambda: chats.chat_mail(loaded, chat_id)
     return ask
 
 
@@ -112,3 +115,65 @@ def test_summarize_on_a_file_reads_only_the_open_email(loaded, settings, email_i
     sources = next(event for event in events if event["type"] == "sources")["sources"]
     assert [card["id"] for card in sources] == [email_id]
     assert not any(event["type"] == "step" and "Searched" in event["text"] for event in events)
+
+
+# Every other question, with a file in the chat -------------------------------------------------------------------------
+def _without_file(loaded, settings, question, focus):
+    events = list(assistant.answer_stream(loaded, settings, question, today="2026-09-22", focus=focus))
+    return "".join(event["text"] for event in events if event["type"] == "delta")
+
+
+@pytest.mark.parametrize("question", ["what's urgent today?", "How do I set up LM Studio?", "thanks", "emails from Maya", "which bills have not been paid?"])
+def test_a_question_that_isnt_about_the_added_file_is_answered_as_without_it(ask, loaded, settings, question):
+    from controller_inbox import services
+
+    focus = services.digest_now(loaded, settings, date(2026, 9, 22))["focus"]
+    ask.add("AP aging.xlsx", AGING)
+    events = list(assistant.answer_stream(loaded, settings, question, today="2026-09-22", focus=focus, uploads=ask.files()))
+    said = "".join(event["text"] for event in events if event["type"] == "delta")
+    numbers = re.compile(r" \[\d+\]")  # the file is [1]
+    assert numbers.sub("", said) == numbers.sub("", _without_file(loaded, settings, question, focus)), said
+    assert "Files you added" not in said
+
+
+def test_a_table_question_is_answered_from_the_added_file(ask):
+    ask.add("AP aging.xlsx", _book(["Vendor", "Invoice", "Amount"], ["Harbor Steel", "991", 4000], ["Ridge Paving", "14", 7250]))
+    said, sources = ask("What is the total amount?")
+    assert 'Total of "Amount"' in said and "11,250" in said and len(sources["sources"]) == 1, said
+    assert said.splitlines()[-1] == "This looks at the file you added, not at your mail."
+    # Someone named: the file has them, and the mail is searched too.
+    said, _sources = ask("What do we owe Ridge Paving?")
+    assert "Files you added to this chat" in said and "7,250" in said, said
+
+
+def test_an_added_file_is_a_match_only_with_the_questions_words_in_it(ask):
+    ask.add("AP aging.xlsx", AGING)
+    said, _sources = ask("Is INV-10482 on this list?")
+    assert "Files you added to this chat" not in said and "Northwind" in said, said
+    assert said.splitlines()[-1] == "“INV-10482” isn't in the file you added [1].", said
+
+
+# Two files with one name -----------------------------------------------------------------------------------------------
+def _upload(client, chat_id, *files):
+    headers = {"X-CloseDesk": "1"}
+    return client.post(f"/chats/{chat_id}/files", headers=headers, files=[("files", (name, data, "text/plain")) for name, data in files]).json()
+
+
+def test_two_files_of_one_name_added_together_are_both_kept(client, loaded, settings):
+    chat_id = client.post("/chats", headers={"X-CloseDesk": "1"}).json()["id"]
+    reply = _upload(client, chat_id, ("invoice.txt", b"Harbor Steel invoice 991 total $4,000.00"), ("Invoice.txt", b"Ridge Paving invoice 14 total $7,250.00"))
+    assert [card["name"] for card in reply["files"]] == ["invoice.txt", "invoice (2).txt"] and not reply["problems"] and not reply["notes"]
+    folder = chats.files_dir(settings, chat_id)
+    assert (folder / "invoice.txt").read_bytes().startswith(b"Harbor") and (folder / "invoice (2).txt").read_bytes().startswith(b"Ridge")
+    # The same file twice is one.
+    reply = _upload(client, chat_id, ("scan.txt", b"The same"), ("scan.txt", b"The same"))
+    assert [card["name"] for card in reply["files"]] == ["invoice.txt", "invoice (2).txt", "scan.txt"] and not reply["notes"]
+
+
+def test_a_file_that_replaces_one_added_before_says_so(client, loaded):
+    chat_id = client.post("/chats", headers={"X-CloseDesk": "1"}).json()["id"]
+    _upload(client, chat_id, ("budget.txt", b"Marketing $10,000.00"))
+    assert _upload(client, chat_id, ("budget.txt", b"Marketing $10,000.00"))["notes"] == [], "the same file again"
+    reply = _upload(client, chat_id, ("budget.txt", b"Marketing $12,500.00"))
+    assert [card["name"] for card in reply["files"]] == ["budget.txt"] and not reply["problems"]
+    assert reply["notes"] == ["budget.txt replaced the file of that name you added before. To keep both, add it again under another name."]

@@ -12,8 +12,8 @@ from controller_inbox import agent, chats, fraud
 from controller_inbox.extract import extraction_failed
 
 NOTICES = {
-    "sample-blocked": "The sample mailbox was not loaded: it would erase your own mail. "
-    "Run the sample from a separate data folder instead (see README).",
+    "sample-blocked": "The sample mailbox was not loaded: your own mail is here, and the sample would replace it. "
+    "Nothing was changed.",
     "sample-busy": "The sample mailbox was not loaded: mail is being processed right now. Try again when it finishes.",
     "processing": "Processing started. This page updates as it goes.",
     "sorting": "Sorting your mail again. This page updates as it goes, and you can go on working.",
@@ -33,6 +33,12 @@ NOTICES = {
     "context": "Saved. If the model in LM Studio is loaded with less, the next question reloads it with this context.",
     "context-off": "Saved. CloseDesk now uses the model as LM Studio loaded it.",
     "context-reloaded": "Saved.",
+    # The same verdicts when there is much mail to check again: it goes on in the background.
+    "fraud-safe-going": "Saved as not fraud. The other mail it covers is being checked again now; you can carry on meanwhile.",
+    "fraud-reported-going": "Reported as fraud. The other mail it covers is held already and is being filed again now; you can carry on meanwhile.",
+    "trust-added-going": "Domain saved. Its mail is being checked again now; you can carry on meanwhile.",
+    "trust-reported-going": "Domain reported. Its mail is held already and is being filed again now; you can carry on meanwhile.",
+    "trust-removed-going": "Removed. Its mail is being checked again now; you can carry on meanwhile.",
     "fraud-safe": "Saved as not fraud. Mail it covers was checked again, and the fraud check learns from it.",
     "fraud-reported": "Reported as fraud. Its files stay locked, and the fraud check learns from it.",
     "fraud-freemail": "That is a free email service anyone can sign up for, so it can't be trusted as a whole. "
@@ -42,6 +48,10 @@ NOTICES = {
     "trust-added": "Domain saved. Its mail was checked again.",
     "trust-reported": "Domain reported. Its mail was checked again.",
     "trust-removed": "Removed. Its mail was checked again.",
+    "needs-me": "It is on Today until you mark it done.",
+    "filed-done": "Marked done: the filed emails you looked over. Undo is on the line they came from, until tomorrow.",
+    "filed-none": "Nothing was marked done: those emails changed since the page was opened. They are as they are now.",
+    "filed-back": "Put back: the filed emails you had marked done.",
     "later-away": "Put away until the day you picked. Until then it is under Later; on that day it is back on Today.",
     "later-past-due": "Put away until the day you picked, which is after it is due. It is under Later until then.",
     "later-back": "It is back: on Today, and in its folder.",

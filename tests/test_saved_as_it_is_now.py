@@ -175,6 +175,7 @@ WORK = {
     "refile": ("a", None, lambda w: fraud.refile_checked(w.store, w.settings, w.store.get_email("a"), now=NOW)),
     "recheck": ("a", None, lambda w: fraud.reassess_email(w.store, w.settings, w.store.get_email("a"), now=NOW)),
     "trust": ("a", None, lambda w: fraud.set_domain_trust(w.store, w.settings, DOMAIN, now=NOW)),
+    "report": ("a", None, lambda w: fraud.set_domain_trust(w.store, w.settings, DOMAIN, verdict="fraud", now=NOW)),
     "untrust": ("a", lambda w: w.store.set_trust("sender", SENDER, "safe", source="you"), lambda w: fraud.remove_sender_trust(w.store, w.settings, SENDER, now=NOW)),
     "same number": ("a", None, lambda w: fraud.record_fraud_verdict(w.store, w.settings, "c", verdict="fraud", now=NOW)),
     "copy gone": ("a", _copied, lambda w: fraud.held_email_gone(w.store, w.settings, "h", now=NOW)),
@@ -190,10 +191,10 @@ WORK = {
 # Where a stored email is written back, or filed again and written back, in the code: the work above that goes there.
 WHERE = {
     "calendar_events._refile_invitation": "invitation",
-    "fraud._check_and_file": "refile", "fraud._take_back_cleared": "report",
+    "fraud._check_and_file": "refile",
     "fraud.held_email_gone": "copy gone", "fraud.reassess_email": "recheck", "fraud.refile_checked": "refile",
     "fraud.recheck_passed_on": "same number", "fraud.record_fraud_verdict": "same number",
-    "fraud.set_domain_trust": "trust", "fraud.remove_sender_trust": "untrust",
+    "fraud._recheck_one": "report",
     "learn._file_corrected": "correct",
     "overnight._read_waiting": "model reads",
     "pipeline._add_files": "a file more", "pipeline._read_message": "another copy", "pipeline._refile_others": "same number",
@@ -218,7 +219,7 @@ def test_every_way_of_writing_an_email_back_is_walked():
             if named & WRITES and function.name != "upsert_email":
                 found.add(f"{path.stem}.{function.name}")
     assert found == set(WHERE), "add the new way to WORK, so each click is tried against it"
-    assert set(WHERE.values()) <= {*WORK, "report"}
+    assert set(WHERE.values()) <= set(WORK)
 
 
 # What the user does meanwhile: (what was so before, the click, what must be true afterwards).
@@ -278,7 +279,7 @@ CLICKS = {
     "teach": (None, lambda w, one: teach.teach_file(w.user, w.settings, w.user.get_email(one), 2, "invoice_number", "ZZ-772", label="Other ref"), _both_taught),
 }
 # Not a clash: the user's own two words about one thing, where the later one wins.
-SKIP = {("correct", "category"), ("trust", "report"), ("untaught", "teach")}
+SKIP = {("correct", "category"), ("trust", "report"), ("report", "category"), ("untaught", "teach")}
 
 
 @pytest.mark.parametrize("click", CLICKS)

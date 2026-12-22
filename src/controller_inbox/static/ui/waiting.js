@@ -11,6 +11,16 @@ const READING_MAIL = ["reading", "summarizing", "linking"];
 const LONGER = "Taking longer than usual…";
 const MAIL_FIRST = "The model is also reading new mail; your answer comes after the email it is on.";
 
+// The characters a question can have, with what is pasted into it (assistant.py's MAX_QUESTION).
+const MAX_QUESTION = 4000;
+/** What is said under a question too long to be sent, or "": it stays in the box whole, never cut without a word. */
+export function tooLong(text) {
+  const size = text.trim().length;
+  if (size <= MAX_QUESTION) return "";
+  const said = (n) => n.toLocaleString("en-US");
+  return `Too long to send: this is ${said(size)} characters, and a question can have ${said(MAX_QUESTION)}. Take out ${said(size - MAX_QUESTION)}.`;
+}
+
 // The conversation this tab asked in, while its answer is written: kept over a page load, as the answer goes on.
 const ASKED_KEY = "closedesk-chat-asked";
 export const asked = {

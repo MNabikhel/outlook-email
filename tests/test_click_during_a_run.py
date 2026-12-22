@@ -172,9 +172,9 @@ def test_a_task_ticked_or_opened_while_its_email_is_read_stays_so(store, setting
     email = _mail(store, settings, "a")
     task = email.actions[0]
     if status == "open":
-        services.set_task_status(store, task.id, "done")
+        services.set_task_status(store, settings, task.id, "done", NOW.date())
         email = store.get_email("a")
-    services.set_task_status(store, task.id, status)
+    services.set_task_status(store, settings, task.id, status, NOW.date())
     store.upsert_email(email)  # as it was read before the click
     assert next(item for item in store.get_email("a").actions if item.id == task.id).status.value == status
 

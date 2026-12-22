@@ -12,8 +12,12 @@ from __future__ import annotations
 
 import csv
 import io
+import json
+import logging
 import re
+import threading
 import unicodedata
+import uuid
 from bisect import bisect_left, bisect_right
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -42,6 +46,8 @@ if TYPE_CHECKING:
     from controller_inbox.config import Settings
     from controller_inbox.models import EmailRecord
     from controller_inbox.store import Store
+
+log = logging.getLogger(__name__)
 
 POINTS = {
     "bank_change": 50,
@@ -875,7 +881,7 @@ def assess(
     keys = {item.key for item in signals}
     verdict = "fraud" if "fraud_confirmed" in flags else "safe" if "fraud_cleared" in flags else ""
     if verdict == "fraud" or ("reported" in keys and verdict != "safe"):
-        # Reporting a sender takes back an earlier "Not fraud" on their mail (``_take_back_cleared``), so one that is
+        # Reporting a sender takes back an earlier "Not fraud" on their mail (``Store.hold_at_once``), so one that is
         # still here was given after the report, for this email.
         level = "high"
     elif verdict == "safe":
@@ -1535,9 +1541,10 @@ def save_check(store: "Store", email: "EmailRecord", check: FraudCheck, *, conn:
 
 
 def reassess_email(store: "Store", settings: "Settings", email: "EmailRecord", *, ctx: TrustContext | None = None,
-                   now: datetime | None = None, event: str = "") -> tuple["EmailRecord", FraudCheck]:
+                   now: datetime | None = None, event: str = "", at_once: bool = False) -> tuple["EmailRecord", FraudCheck]:
     """Run the check again on a stored email and refile it when it is held now or no longer, or when what the check
-    says about it changed: its summary and tasks say why it is held, or what to call about."""
+    says about it changed: its summary and tasks say why it is held, or what to call about. ``at_once``: it was held
+    before it was checked (``Store.hold_at_once``), and is let go again when the check doesn't hold it."""
     from controller_inbox.actions import held_words
 
     def said_otherwise(email: "EmailRecord", check: FraudCheck) -> bool:
@@ -1551,7 +1558,10 @@ def reassess_email(store: "Store", settings: "Settings", email: "EmailRecord", *
             or (held and email.model_status == "script_draft" and email.summary != held_words([*kept, *check.flags]).summary)
         )
 
-    return _check_and_file(store, settings, email, ctx=ctx, now=now, event=event, when=said_otherwise)
+    def not_held_yet(email: "EmailRecord") -> None:
+        email.flags = [flag for flag in email.flags if flag != "fraud_risk"]
+
+    return _check_and_file(store, settings, email, ctx=ctx, now=now, event=event, when=said_otherwise, change=not_held_yet if at_once else None)
 
 
 def refile_checked(store: "Store", settings: "Settings", email: "EmailRecord", *, ctx: TrustContext | None = None,
@@ -1605,7 +1615,7 @@ def _check_and_file(
                 caution = (check.level == "caution") != ("payment_caution" in email.flags)
                 if caution:
                     email.flags = [flag for flag in email.flags if flag not in CAUTION_FLAGS] + check.flags
-                save(email, caution)
+                save(email, caution or change is not None)
         except Changed:
             if (latest := store.get_email(email.id)) is None:
                 return email, check  # deleted in Outlook meanwhile
@@ -1617,15 +1627,111 @@ def _check_and_file(
     return email, check
 
 
-def _take_back_cleared(store: "Store", email_ids: list[str]) -> None:
-    """The user reported whoever sent these: an earlier "Not fraud" on one no longer opens it. Saved here, because the
-    check that follows writes the email only when its level changes."""
-    for email_id in dict.fromkeys(email_ids):
-        with store.transaction() as conn:
-            email = store.get_email(email_id, conn=conn)
-            if email is not None and "fraud_cleared" in email.flags:
-                email.flags = [flag for flag in email.flags if flag != "fraud_cleared"]
-                store.upsert_email(email, conn=conn)
+# What a verdict on a sender or a domain leaves to do: each of their emails checked and filed again. Kept in the
+# database, written with the verdict itself, so CloseDesk closed halfway through finishes it at its next run.
+_RECHECKS_KEY = "fraud_rechecks"  # [{"id", "kind": "sender" or "domain", "value", "held": [ids], "also": [ids]}]
+_RECHECKED_KEY = "fraud_rechecked_to"  # {"id": the one being done, "after": the last email of it that is done}
+RECHECK_NOW = 50  # with no more emails than this to check again, the click does it before it answers
+_KEEP_EVERY = 25  # emails between two notes of how far it got
+_finishing = threading.Lock()
+
+
+def _to_recheck(store: "Store", conn=None) -> list[dict]:
+    return json.loads(store.get_state(_RECHECKS_KEY, conn=conn) or "[]")
+
+
+def _note_recheck(store: "Store", conn, kind: str, value: str, *, hold: bool, also: "Iterable[str]" = (), but: str = "") -> str:
+    """Keep that this sender's or domain's mail is to be checked again, in the transaction (``conn``) that saves the
+    verdict. ``hold``: they were reported, so their mail is held at once, before it is checked. ``also``: other emails to
+    check with it. ``but``: the email the verdict was given on, which is checked straight away. Its id."""
+    notes, held = [], set()
+    for note in _to_recheck(store, conn):
+        if (note["kind"], note["value"]) == (kind, value):  # this takes the place of one not finished yet
+            held |= set(note["held"])
+            also = [*also, *note["also"]]
+        else:
+            notes.append(note)
+    if hold:
+        ids = store.email_ids_from(**{kind: value}, conn=conn)
+        held |= set(store.hold_at_once([email_id for email_id in ids if email_id != but], conn=conn))
+    note = {"id": uuid.uuid4().hex, "kind": kind, "value": value, "held": sorted(held), "also": sorted(set(also))}
+    store.set_state(_RECHECKS_KEY, json.dumps([*notes, note]), conn=conn)
+    return note["id"]
+
+
+def rechecks_waiting(store: "Store") -> bool:
+    """Whether mail of a sender or domain the user gave a verdict on is still to be checked again."""
+    return bool(_to_recheck(store))
+
+
+def finish_rechecks(store: "Store", settings: "Settings", *, now: datetime | None = None, on_progress=None) -> None:
+    """Check the mail again that verdicts on its sender or domain left to do. One that is at it already goes on alone.
+    ``on_progress(done, total, sender or domain)``."""
+    while rechecks_waiting(store):
+        if not _finishing.acquire(blocking=False):
+            return  # it looks again for more once it is done
+        try:
+            while notes := _to_recheck(store):
+                _recheck(store, settings, notes[0], now=now, on_progress=on_progress)
+        finally:
+            _finishing.release()
+
+
+def _recheck_or_leave(store: "Store", settings: "Settings", note_id: str, *, wait: bool, now: datetime | None) -> int:
+    """Check again what a verdict just left to do when it isn't much, or when asked to ``wait`` for it; else it is left
+    for ``finish_rechecks``. How many emails are held, cautioned or cleared by it."""
+    note = next((note for note in _to_recheck(store) if note["id"] == note_id), None)
+    if note is None or not (wait or len(_emails_of(store, note)) <= RECHECK_NOW):
+        return 0
+    return _recheck(store, settings, note, now=now)
+
+
+def _emails_of(store: "Store", note: dict) -> list[str]:
+    return sorted({*store.email_ids_from(**{note["kind"]: note["value"]}), *note["also"]})
+
+
+def _recheck(store: "Store", settings: "Settings", note: dict, *, now: datetime | None = None, on_progress=None) -> int:
+    from controller_inbox import trouble
+
+    ctx = trust_context(store, settings)
+    ids = _emails_of(store, note)
+    held = set(note["held"])
+    got = json.loads(store.get_state(_RECHECKED_KEY) or "{}")
+    after = got.get("after", "") if got.get("id") == note["id"] else ""
+    changed = 0
+    for index, email_id in enumerate(ids, start=1):
+        if email_id <= after:
+            continue  # done before CloseDesk was closed
+        if on_progress:
+            on_progress(index, len(ids), note["value"])
+        try:
+            changed += _recheck_one(store, settings, email_id, ctx=ctx, at_once=email_id in held, now=now)
+        except Exception as exc:
+            if trouble.said(exc):
+                raise  # a full disk, a busy database: it goes on at the next run
+            log.warning("Couldn't check %s again", email_id, exc_info=True)
+        if index % _KEEP_EVERY == 0:
+            with store.transaction() as conn:
+                if all(other["id"] != note["id"] for other in _to_recheck(store, conn)):
+                    return changed  # another verdict on them took its place, or the mail was cleared
+                store.set_state(_RECHECKED_KEY, json.dumps({"id": note["id"], "after": email_id}), conn=conn)
+    recheck_passed_on(store, settings, ids, ctx=ctx, now=now)
+    with store.transaction() as conn:
+        left = [other for other in _to_recheck(store, conn) if other["id"] != note["id"]]
+        store.set_state(_RECHECKS_KEY, json.dumps(left), conn=conn)
+    return changed
+
+
+def _recheck_one(store: "Store", settings: "Settings", email_id: str, *, ctx: TrustContext, at_once: bool, now: datetime | None) -> int:
+    """Check one email again; 1 when it is held, cautioned or cleared by it. ``at_once``: it was held before it was
+    checked (``Store.hold_at_once``), so it is filed from what it was, and what follows a hold is done."""
+    record = store.get_email(email_id)
+    if record is None:
+        return 0
+    at_once = at_once and "fraud_risk" in record.flags
+    before = "high" if "fraud_risk" in record.flags and not at_once else "caution" if "payment_caution" in record.flags else "none"
+    _, check = reassess_email(store, settings, record, ctx=ctx, now=now, at_once=at_once)
+    return check.level != before
 
 
 def record_fraud_verdict(
@@ -1637,8 +1743,11 @@ def record_fraud_verdict(
     scope: str = "email",
     note: str = "",
     now: datetime | None = None,
+    wait: bool = True,
 ) -> dict:
-    """The user says an email is (or is not) fraud, for this email, its sender, or the sender's domain."""
+    """The user says an email is (or is not) fraud, for this email, its sender, or the sender's domain. Their other
+    mail is held at once when it is fraud, then checked and filed again: before this returns, or with ``wait`` False
+    and much of it, by ``finish_rechecks``."""
     if verdict not in {"safe", "fraud"}:
         raise ValueError("Verdict must be 'safe' or 'fraud'.")
     if scope not in {"email", "sender", "domain"}:
@@ -1661,18 +1770,26 @@ def record_fraud_verdict(
     signals = before["signals"] if before else assess_email(store, ctx, email).signal_dicts()
 
     keep, drop = ("fraud_cleared", "fraud_confirmed") if verdict == "safe" else ("fraud_confirmed", "fraud_cleared")
+    also = []
+    if verdict == "safe" and domain:
+        # An account the user says is right is known from now on: later mail cautioned for giving it is checked again.
+        also = [row["email_id"] for row in store.flagged(limit=1000)
+                if domain_of(row["sender_email"]) == domain and any(item.get("key") == "account_changed" for item in row["signals"] or [])]
+    left = ""
     # On the email as it is this moment: a run may have read or filed it again while the check above was made.
     with store.transaction() as conn:
         email = store.get_email(email_id, conn=conn)
         if email is None:
             raise KeyError(email_id)
+        level_before = "high" if "fraud_risk" in email.flags else "caution" if "payment_caution" in email.flags else "none"
         email.flags = [flag for flag in email.flags if flag != drop]
         if keep not in email.flags:
             email.flags.append(keep)
         store.upsert_email(email, conn=conn)
-    if scope != "email":
-        value = sender if scope == "sender" else domain
-        store.set_trust(scope, value, verdict, source="you", note=note[:300], at=at)
+        if scope != "email":
+            value = sender if scope == "sender" else domain
+            store.set_trust(scope, value, verdict, source="you", note=note[:300], at=at, conn=conn)
+            left = _note_recheck(store, conn, scope, value, hold=verdict == "fraud", also=also, but=email.id)
     store.log_fraud(
         {
             "at": at,
@@ -1688,35 +1805,27 @@ def record_fraud_verdict(
     )
 
     ctx = trust_context(store, settings)
-    targets = [email.id]
-    if verdict == "safe" and domain:
-        # An account the user says is right is known from now on: later mail cautioned for giving it is checked again.
-        targets += [row["email_id"] for row in store.flagged(limit=1000)
-                    if domain_of(row["sender_email"]) == domain and any(item.get("key") == "account_changed" for item in row["signals"] or [])]
-    if scope == "sender":
-        targets += store.email_ids_from(sender=sender)
-    elif scope == "domain":
-        targets += store.email_ids_from(domain=domain)
-    if verdict == "fraud":
-        _take_back_cleared(store, targets)
+    targets = [email.id, *(also if not left else [])]
     changed = 0
-    turned = []
     for target in dict.fromkeys(targets):
         record = store.get_email(target)
         if record is None:
             continue
-        turned.append(target)
-        level_before = "high" if "fraud_risk" in record.flags else "caution" if "payment_caution" in record.flags else "none"
+        if target != email.id:
+            level_before = "high" if "fraud_risk" in record.flags else "caution" if "payment_caution" in record.flags else "none"
         _, check = reassess_email(store, settings, record, ctx=ctx, now=now)
         changed += check.level != level_before
-    recheck_passed_on(store, settings, turned, ctx=ctx, now=now)
+    recheck_passed_on(store, settings, targets, ctx=ctx, now=now)
+    if left:
+        changed += _recheck_or_leave(store, settings, left, wait=wait, now=now)
     email = store.get_email(email.id) or email
     return {"email": email, "check": store.fraud_check(email.id), "changed": changed, "scope": scope, "verdict": verdict}
 
 
 def set_domain_trust(store: "Store", settings: "Settings", domain: str, *, verdict: str = "safe", note: str = "",
-                     remove: bool = False, now: datetime | None = None) -> int:
-    """Add or remove a trusted (or reported) domain from the fraud page, then recheck its mail."""
+                     remove: bool = False, now: datetime | None = None, wait: bool = True) -> int:
+    """Add or remove a trusted (or reported) domain from the fraud page, then recheck its mail (``wait`` as in
+    ``record_fraud_verdict``). How many emails it has."""
     domain = domain.strip().lower().lstrip("@").strip(".")
     # What is on the list can always be taken off it: "Trust everyone at" keeps a domain as the email spells it, also
     # one with an accented letter or an underscore, which can't be typed in here.
@@ -1725,10 +1834,12 @@ def set_domain_trust(store: "Store", settings: "Settings", domain: str, *, verdi
     if not remove and verdict == "safe" and domain in FREEMAIL:
         raise ValueError(f"{domain} is a free email service anyone can use. Trust individual senders instead.")
     at = _stamp(now)
-    if remove:
-        store.remove_trust("domain", domain)
-    else:
-        store.set_trust("domain", domain, verdict, source="you", note=note[:300], at=at)
+    with store.transaction() as conn:
+        if remove:
+            store.remove_trust("domain", domain, conn=conn)
+        else:
+            store.set_trust("domain", domain, verdict, source="you", note=note[:300], at=at, conn=conn)
+        left = _note_recheck(store, conn, "domain", domain, hold=verdict == "fraud" and not remove)
     store.log_fraud(
         {
             "at": at,
@@ -1737,29 +1848,17 @@ def set_domain_trust(store: "Store", settings: "Settings", domain: str, *, verdi
             "note": note.strip()[:300],
         }
     )
-    ctx = trust_context(store, settings)
-    targets = store.email_ids_from(domain=domain)
-    if verdict == "fraud" and not remove:
-        _take_back_cleared(store, targets)
-    for email_id in targets:
-        record = store.get_email(email_id)
-        if record is not None:
-            reassess_email(store, settings, record, ctx=ctx, now=now)
-    recheck_passed_on(store, settings, targets, ctx=ctx, now=now)
-    return len(targets)
+    _recheck_or_leave(store, settings, left, wait=wait, now=now)
+    return len(store.email_ids_from(domain=domain))
 
 
-def remove_sender_trust(store: "Store", settings: "Settings", sender: str, *, now: datetime | None = None) -> None:
+def remove_sender_trust(store: "Store", settings: "Settings", sender: str, *, now: datetime | None = None, wait: bool = True) -> None:
     sender = sender.strip().lower()
-    store.remove_trust("sender", sender)
+    with store.transaction() as conn:
+        store.remove_trust("sender", sender, conn=conn)
+        left = _note_recheck(store, conn, "sender", sender, hold=False)
     store.log_fraud({"at": _stamp(now), "event": "untrusted", "sender_email": sender})
-    ctx = trust_context(store, settings)
-    targets = store.email_ids_from(sender=sender)
-    for email_id in targets:
-        record = store.get_email(email_id)
-        if record is not None:
-            reassess_email(store, settings, record, ctx=ctx, now=now)
-    recheck_passed_on(store, settings, targets, ctx=ctx, now=now)
+    _recheck_or_leave(store, settings, left, wait=wait, now=now)
 
 
 def suggested_domains(store: "Store", settings: "Settings", *, limit: int = 8) -> list[tuple[str, int]]:

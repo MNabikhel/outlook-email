@@ -412,7 +412,7 @@ def test_the_offer_says_why_it_cant_read(scan, store, settings, monkeypatch):
     reason = vision.offer(store, settings, email, att)["reason"]
     assert "No model in LM Studio can look at pictures" in reason and "Download OvisOCR2" in reason
     settings.vision_mode = "off"
-    assert "turned off in Setup" in vision.offer(store, settings, email, att)["reason"]
+    assert "turned off in Settings" in vision.offer(store, settings, email, att)["reason"]
 
 
 # How long it takes, and asking first ---------------------------------------------------------------------------
@@ -1223,7 +1223,7 @@ def test_a_model_chosen_in_setup_must_see_and_one_gone_is_said_so(scan, store, s
     settings.vision_model = "gemma-3-12b"
     email = store.get_email(scan.id)
     reason = vision.offer(store, settings, email, email.attachments[0])["reason"]
-    assert "The model chosen in Setup to read pages (gemma-3-12b) isn't in LM Studio now" in reason
+    assert "The model chosen in Settings to read pages (gemma-3-12b) isn't in LM Studio now" in reason
     # Gone in the middle of a read: the read stops, and the pages aren't counted as failed.
     result = _read(store, settings, scan.id)
     assert result.pages == 0 and result.failed == ["no model that can look at pictures is answering"]
@@ -1535,7 +1535,7 @@ def test_with_no_model_that_can_see_the_answer_says_it_used_ocr_only(scan, store
     assert used["text"].startswith("balance sheet.pdf was read with the older method (OCR only).")
     settings.vision_mode = "off"
     [used] = [event for event in assistant.answer_stream(store, settings, "What is the cash for 2026?", email_id=scan.id) if event["type"] == "reading"]
-    assert "Reading scans with a vision model is turned off in Setup." in used["text"]
+    assert "Reading scans with a vision model is turned off in Settings." in used["text"]
 
 
 def test_a_question_not_about_the_files_gets_no_reading_note(scan, store, settings, monkeypatch):

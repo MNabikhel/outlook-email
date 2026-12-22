@@ -99,7 +99,7 @@ def build(path: Path) -> None:
         slide,
         [
             "A **Windows or Mac** laptop.",
-            "**Python 3.11 or newer** (free, from python.org).",
+            "**Python 3.12** (free, from python.org).",
             "The **CloseDesk folder** from GitHub.",
             "Outlook: classic, new, web, or Mac. Any of them works.",
             "**Optional:** LM Studio and a small model, for written summaries and chat answers.",
@@ -132,7 +132,7 @@ def build(path: Path) -> None:
     _rich(
         slide,
         [
-            "Go to **python.org/downloads** and click the big yellow **Download Python** button.",
+            "Open **python.org/downloads/release/python-31210** and pick the installer for your computer under **Files**. (Not the newest Python: with 3.13 or later, CloseDesk can't read scans and pictures yet.)",
             "Run the installer.",
             "**Windows: tick “Add python.exe to PATH”** at the bottom of the first screen, then click **Install Now**. This one box is the most common setup problem.",
             "Mac: open the downloaded .pkg and click through.",
@@ -158,8 +158,9 @@ def build(path: Path) -> None:
         slide,
         [
             "Open the CloseDesk page on GitHub.",
-            "Click the green **Code** button, then **Download ZIP**.",
-            "**Unzip it** somewhere permanent, for example **Documents**. (Windows: right-click the ZIP → **Extract All**.)",
+            "**Mac:** paste the install line from **docs/SETUP.md** into Terminal instead. It does this step and the next.",
+            "**Windows:** click the green **Code** button, then **Download ZIP**.",
+            "**Unzip it** somewhere permanent, for example **Documents**: right-click the ZIP → **Extract All**.",
             "The folder is called **outlook-email-main**. Rename it **CloseDesk** if you like.",
             "Don't run it from inside the ZIP; unzip first.",
             "Your mail and settings live in this folder, in **inbox** and **data**. Keep the folder when you update.",
@@ -185,16 +186,16 @@ def build(path: Path) -> None:
         _text(slide, note, Inches(8.85), y + Inches(0.3), Inches(3.8), Inches(0.3), size=12, color=RGB_SOFT)
 
     # 5 first launch
-    slide = _page(prs, "Step 3", "Double-click CloseDesk.", 5)
+    slide = _page(prs, "Step 3", "Open CloseDesk.", 5)
     _step(slide, "3")
     _rich(
         slide,
         [
-            "Windows: **CloseDesk.bat**.\nMac: **CloseDesk.command**.",
+            "Windows: double-click **CloseDesk.bat**.\nMac: the install line opens it.",
             "The first run sets itself up (a minute or two), then opens the dashboard in your browser.",
-            "**Leave the black window open** while you use it.",
+            "After that, open it with the **CloseDesk** shortcut: Desktop or Start menu (Windows), Applications (Mac).",
             "Windows “protected your PC”? Click **More info → Run anyway**.",
-            "Mac “can't be opened”? **Right-click → Open → Open** once.",
+            "Mac “can't be opened”? In Terminal type **bash** and a space, drag **CloseDesk.command** in, press Return.",
             "Click **Load sample mailbox** to look around first.",
         ],
         Inches(0.55),
@@ -207,16 +208,16 @@ def build(path: Path) -> None:
     _shot(slide, "get_started.jpg", "The first page. The sample is removed as soon as your own mail comes in.")
 
     # 6 add mail
-    slide = _page(prs, "Step 4", "Drag your mail in, then Process new mail.", 6)
+    slide = _page(prs, "Step 4", "Bring your mail in.", 6)
     _step(slide, "4")
     _rich(
         slide,
         [
-            "**Classic Outlook (Windows):** select yesterday's mail (click the first, Shift+click the last) and drag it onto the **inbox\\incoming** folder.",
+            "**Classic Outlook (Windows), once:** **Open the new workspace** (bottom left) → **Settings → Sync inbox → Connect to Outlook**. No dragging after that.",
+            "**Or drag:** select yesterday's mail (click the first, Shift+click the last) and drag it onto the **inbox\\incoming** folder.",
             "**New Outlook / web:** open a message → **… → Save as** → save the .eml into **inbox/incoming**.",
             "**Mac:** drag messages into **inbox/incoming** in Finder.",
             "Click **Process new mail**.",
-            "Tip: pin **inbox\\incoming** to Quick Access.",
         ],
         Inches(0.55),
         Inches(1.5),
@@ -286,7 +287,7 @@ def build(path: Path) -> None:
     _rich(
         slide,
         [
-            "The button at the **bottom-right** of every page.",
+            "The button at the **top** of the page or email.",
             "Try: **what's urgent today?** · **what needs a reply?** · **anything from Maya?** · **invoice 10482**",
             "Click a **[number]** to open that email.",
             "No model: it looks things up and lists the matching emails. With a model: it writes the answer.",
@@ -302,14 +303,14 @@ def build(path: Path) -> None:
     _shot(slide, "chat.jpg", "With no model running, answers are a lookup with links to each email.")
 
     # 10 profile
-    slide = _page(prs, "Make it yours", "Pick the kind of inbox on Setup.", 10)
+    slide = _page(prs, "Make it yours", "Pick the kind of inbox in Settings.", 10)
     _rich(
         slide,
         [
             "**General** (default) suits anyone: replies, approvals, meetings, deadlines, notifications.",
             "**Finance & accounting** adds the month-end countdown and close sections.",
             "Invoices and payment-change warnings are caught either way.",
-            "The Setup page also shows whether a local model is running.",
+            "The Settings page also shows whether a local model is running.",
         ],
         Inches(0.55),
         Inches(1.5),
@@ -323,8 +324,8 @@ def build(path: Path) -> None:
     # 11 every morning
     slide = _page(prs, "Every morning", "Three steps, about five minutes.", 11)
     steps = [
-        ("1", "Drag", "Yesterday's mail from Outlook into inbox/incoming."),
-        ("2", "Double-click", "CloseDesk. It reads the mail and opens today's page."),
+        ("1", "Drag", "Yesterday's mail from Outlook into inbox/incoming. Connected to classic Outlook? Skip this."),
+        ("2", "Open", "CloseDesk, with its shortcut. It reads the mail and opens today's page."),
         ("3", "Work the list", "Top to bottom. Click Done as you go; past digests are kept."),
     ]
     for index, (num, title, body) in enumerate(steps):
@@ -349,7 +350,7 @@ def build(path: Path) -> None:
     # 12 ready + troubleshooting
     slide = _page(prs, "Check it works", "You're ready when…", 12)
     checks = [
-        "Double-clicking CloseDesk opens the dashboard.",
+        "The CloseDesk shortcut opens the dashboard.",
         "An email dragged into inbox/incoming shows up after Process new mail.",
         "The header says Local AI: Off (fine), or the bottom-left shows your model.",
     ]
@@ -360,8 +361,8 @@ def build(path: Path) -> None:
         _text(slide, line, Inches(1.15), y + Inches(0.14), Inches(4.85), Inches(0.6), size=14, color=INK)
     _text(slide, "Full guide: docs/SETUP.md in the CloseDesk folder.", Inches(0.55), Inches(4.35), Inches(5.6), Inches(0.4), size=14, color=MUTED)
     fixes = [
-        ("“Python 3.11 or newer is needed”", "Reinstall Python and tick Add python.exe to PATH."),
-        ("The page doesn't open", "Keep the black window open; go to http://127.0.0.1:8765."),
+        ("“Python 3.11 or newer is needed”", "Install Python 3.12.10 and tick Add python.exe to PATH."),
+        ("The page doesn't open", "Keep CloseDesk open; go to http://127.0.0.1:8765."),
         ("Local AI: Off", "Fine. Start LM Studio's server for written answers."),
         ("A file went to inbox/failed", "Read the .why.txt beside it; re-save from Outlook."),
         ("A category is wrong", "Open it → Wrong category? → one sentence why."),

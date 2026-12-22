@@ -68,7 +68,7 @@ def test_undoing_later_puts_an_email_back_as_it_was(store, settings, first):
     """One marked done was not done after Later and Undo, its tasks open again."""
     email = _mail(store, settings, "a")
     if first == "done":
-        services.set_task_status(store, email.actions[0].id, "done")  # ticked by itself, before
+        services.set_task_status(store, settings, email.actions[0].id, "done", TODAY)  # ticked by itself, before
         services.mark_done(store, "a", True)
     elif first == "away":
         later.put_away(store, "a", "2026-10-20", TODAY)
@@ -127,7 +127,7 @@ def test_a_task_ticked_before_a_reading_stays_done(store, settings):
     email = _mail(store, settings, "a")
     later.put_away(store, "a", "2026-09-28", TODAY)
     ticked = email.actions[0]
-    services.set_task_status(store, ticked.id, "done")
+    services.set_task_status(store, settings, ticked.id, "done", TODAY)
     apply_bionic_reading(store, "a", READING, settings.tz)
     store.wake_later("2026-09-28")
     assert next(item for item in store.get_email("a").actions if item.id == ticked.id).status.value == "done"
