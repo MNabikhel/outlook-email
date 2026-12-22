@@ -555,12 +555,12 @@ def _filed_as(row: sqlite3.Row, files: Iterable[sqlite3.Row]) -> bytes:
     held = [row["category"], row["flags"], _col(row, "model_status", ""), row["extracted"]]
     for file in sorted(files, key=lambda file: file["id"]):
         held += [file["id"], file["extracted_fields"], file["extracted_text"]]
-    return hashlib.blake2b("\0".join(item or "" for item in held).encode(errors="replace"), digest_size=16).digest()
+    return row["id"].encode() + b"\0" + hashlib.blake2b("\0".join(item or "" for item in held).encode(errors="replace"), digest_size=16).digest()
 
 
 def _filed_now(conn: sqlite3.Connection, email_id: str) -> bytes | None:
     """The mark of an email as it is filed at this moment; None when it is gone."""
-    row = conn.execute("SELECT category, flags, model_status, extracted FROM emails WHERE id = ?", (email_id,)).fetchone()
+    row = conn.execute("SELECT id, category, flags, model_status, extracted FROM emails WHERE id = ?", (email_id,)).fetchone()
     return _filed_as(row, conn.execute("SELECT id, extracted_fields, extracted_text FROM attachments WHERE email_id = ?", (email_id,)).fetchall()) if row else None
 
 
@@ -767,8 +767,9 @@ class Store:
             email.read_as = _filed_now(conn, email.id) or b""
 
     def still_as_read(self, email: EmailRecord, conn: sqlite3.Connection) -> None:
-        """Raises ``Changed`` when a loaded email isn't filed any more as it was then, or is gone."""
-        if email.read_as and _filed_now(conn, email.id) != email.read_as:
+        """Raises ``Changed`` when a loaded email isn't filed any more as it was then, or is gone. Not of a copy of it
+        under an id of its own: that is another email."""
+        if email.read_as.startswith(email.id.encode() + b"\0") and _filed_now(conn, email.id) != email.read_as:
             raise Changed(email.id)
 
     def _put_tasks(self, conn: sqlite3.Connection, email: EmailRecord, filed: sqlite3.Row | None) -> None:
