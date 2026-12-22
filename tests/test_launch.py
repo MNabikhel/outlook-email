@@ -437,9 +437,10 @@ def test_an_update_stopped_at_any_moment_is_undone_by_the_next_start(launch, mon
     a start nor CloseDesk-Update put it right."""
     before = _whole_folder(launch)
     monkeypatch.setenv("CLOSEDESK_UPDATE_URL", _download(tmp_path, extra=FULL).as_uri())
+    (launch.ROOT / "CloseDesk.command").chmod(0o755)
     handed: list = []
     monkeypatch.setattr(launch, "_hand_over", lambda cmd: handed.append(cmd) or 0)
-    real, really_put_back = os.replace, launch._put_back
+    real = os.replace
     stopped = 0
     for moment in range(100):
         for when in ("before", "after"):
@@ -462,7 +463,8 @@ def test_an_update_stopped_at_any_moment_is_undone_by_the_next_start(launch, mon
                 break
             finally:
                 monkeypatch.setattr(os, "replace", real)
-            assert (launch.ROOT / "scripts" / "launch.py").is_file() and (launch.ROOT / "CloseDesk.command").is_file()
+            assert (launch.ROOT / "scripts" / "launch.py").is_file()
+            assert os.access(launch.ROOT / "CloseDesk.command", os.X_OK), "a double-click still opens it"
             # The next start is stopped half way too, and the one after it does what is left.
             monkeypatch.setattr(os, "replace", replace)
             left[0] = 2
@@ -482,9 +484,20 @@ def test_an_update_stopped_at_any_moment_is_undone_by_the_next_start(launch, mon
         else:
             continue
         break
-    assert stopped > 10 and really_put_back is launch._put_back
+    assert stopped > 10
     assert launch.installed_commit() == "b" * 40, "not stopped, it is done"
     assert launch.undo_stopped_update([]) is None and handed == []
+
+
+def test_files_marked_read_only_are_updated_too(launch, monkeypatch, tmp_path):
+    before = _whole_folder(launch)
+    for name in ("CloseDesk.command", "scripts/launch.py", "docs/a.md"):
+        (launch.ROOT / name).chmod(0o444)  # Windows replaces no such file
+    monkeypatch.setenv("CLOSEDESK_UPDATE_URL", _download(tmp_path, extra=FULL).as_uri())
+    assert launch.update() == 0
+    after = _files(launch)
+    assert after["CloseDesk.command"] == "#!/bin/bash\n# new\n" and after["scripts/launch.py"] == "# the new launcher\n"
+    assert after[".previous/CloseDesk.command"] == before["CloseDesk.command"]
 
 
 def test_an_older_closedesks_stopped_update_is_undone_too(launch, monkeypatch, capsys):
