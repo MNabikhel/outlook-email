@@ -1345,7 +1345,9 @@ async function openCodes(button) {
 
 /** The workbook read again, and its codes looked for on every invoice. */
 async function checkCoding(button) {
-  button.disabled = true;
+  // Busy, not switched off: switching it off would drop the keyboard off the page.
+  if (button.getAttribute("aria-disabled") === "true") return;
+  button.setAttribute("aria-disabled", "true");
   try {
     const reply = await postJSON("/api/coding/check");
     toast(reply.counts.waiting ? "There are no codes in the workbook yet." : reply.message, { ms: 6000 });
@@ -1354,7 +1356,7 @@ async function checkCoding(button) {
   } catch (error) {
     toast(error.message, { tone: "error", ms: 8000 });
   }
-  button.disabled = false;
+  button.removeAttribute("aria-disabled");
 }
 
 /** Write today's digest again: what was done since it was written comes off it. */

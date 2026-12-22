@@ -77,3 +77,15 @@ def test_a_button_that_loads_the_page_again_keeps_the_keys_on_it(site, page, pat
         page.keyboard.press("Enter")
     page.wait_for_load_state("load")
     page.wait_for_function(KEYS_PLACED, timeout=5000)
+
+
+@pytest.mark.parametrize("path, name", [("/app/coding", "Check invoices again"), ("/app/settings", "Process new mail")])
+def test_a_workspace_button_busy_with_its_work_keeps_the_keys(site, page, path, name):
+    """The button was switched off while it worked, which dropped the keyboard off the page."""
+    page.goto(site + path)
+    button = page.locator("#reader").get_by_role("button", name=name)
+    button.focus()
+    with page.expect_response(lambda r: r.request.method == "POST"):
+        page.keyboard.press("Enter")
+    page.wait_for_timeout(1500)
+    assert page.evaluate("document.activeElement.textContent.trim()") == name

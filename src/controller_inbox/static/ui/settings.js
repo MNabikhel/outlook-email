@@ -900,7 +900,7 @@ export function createSettings(ctx) {
         pathRow("Attachments saved apart", `${f.attachments}/<same name as the message>/`),
       ]),
       h("p", { class: "set-help" }, "Anything that cannot be read goes to the folder above with a note saying why."),
-      h("div", { class: "set-actions" }, h("button", { type: "button", class: "btn btn-primary btn-sm", disabled: running, onclick: () => ctx.processMail() }, icon("play", 13), running ? "Processing…" : "Process new mail"), h("button", { type: "button", class: "btn btn-sm", onclick: () => ctx.openDropFolder() }, icon("folder", 13), "Open the drop folder"))
+      h("div", { class: "set-actions" }, h("button", { type: "button", id: "set-process-mail", class: "btn btn-primary btn-sm", "aria-disabled": running ? "true" : null, onclick: () => running || ctx.processMail() }, icon("play", 13), running ? "Processing…" : "Process new mail"), h("button", { type: "button", class: "btn btn-sm", onclick: () => ctx.openDropFolder() }, icon("folder", 13), "Open the drop folder"))
     );
   }
 
