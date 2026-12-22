@@ -4,7 +4,7 @@
 {% block body %}
 <p class="lede">
   An email is blocked as possible payment fraud when its sender asks, in their own words, to change bank details or to buy gift cards and you haven't said you trust them,
-  when such a request in a file or a quoted email comes with other warning signs, or when you report it. Nothing on it is processed and its files are locked.
+  when such a request in a file or a quoted email comes with other warning signs, or when you report it or have taught its sender's mail as a payment-instruction change. Nothing on it is processed and its files are locked.
   Other signs add up to a score: from {{ caution_at }}, and for any other word of changed bank details, an email gets a “double-check before paying” note that doesn't block work.
   Trusted domains and senders count against the score, and every
   “not fraud” or “this is fraud” you give is logged here and changes how much each signal counts next time.
@@ -87,7 +87,7 @@
           <td class="nowrap"><span class="tag {{ 'fraud' if row.level == 'high' else 'caution' }}">{{ 'Blocked' if row.level == 'high' else 'Caution' }}</span>
             {% if 'fraud_cleared' in row.flags %}<small class="muted">you cleared it</small>{% endif %}</td>
           <td class="words long"><a class="subj" href="/inbox/{{ row.email_id }}">{{ row.subject or '(no subject)' }}</a><small class="why">{{ row.sender_name or row.sender_email }} · {{ row.received_at | shortdt }}</small></td>
-          <td><small>{% for signal in row.signals if signal.points > 0 %}{{ signal.label }}{{ '' if loop.last else ' · ' }}{% endfor %}</small></td>
+          <td><small>{{ row.why | join(' · ') }}</small></td>
           <td>{{ row.score }}</td>
         </tr>
         {% endfor %}

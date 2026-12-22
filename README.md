@@ -25,10 +25,11 @@ Drag emails out of Outlook into a folder and open **CloseDesk**. You get a ranke
 - **Ask a question:** use **Ask CloseDesk** at the top of the page or email preview, for example *what's urgent today?* On an email, ask about it and its attachments: *summarize the draft*, *is the Q4 total right?*
 - **Read an attachment:** on the email page, **Read text** shows every page, sheet, or slide; **Summarize** and **Ask…** send it to the chat.
 - **Fraud check:** a flagged email says why, with points per signal. Answer **Not fraud**, **Trust** the sender or their domain, or **This is fraud**; it learns from that, and everything is logged on the **Fraud check** page.
-- **Later:** puts an email away until a day you pick (tomorrow, next week, after the month closes, the day before it is due, or any date). It leaves Today, its folder and the open tasks, and is back on Today by itself on that day. Mail held as possible payment fraud can't be put away.
+- **Later:** puts an email away until a day you pick (tomorrow, next week, after the month closes, the day before it is due, or any date). It leaves Today, its folder and the open tasks, and is back on Today by itself on that day. **Undo**, after **Done** or (in the workspace) after **Later**, puts the email and its tasks back exactly as they were. Mail held as possible payment fraud can't be put away.
 - **Bills to pay:** the invoices vendors sent you, by the week they are due, with what each week adds up to. Another copy of a bill is counted once, currencies are added up separately, and mail held as possible payment fraud is never counted. CloseDesk can't see what has been paid, so mark a bill done once it is. Every invoice of an email has its own row. **Not a bill** takes a receipt, a quote or your own invoice off the list; it can be put back. **Download as a spreadsheet** gives the list as a CSV file.
 - **Search:** press `/` to search everything.
 - **Draft a reply:** open an email and click **Draft a reply**.
+- **"Where is our payment?":** an email that asks opens with **What you know**: each invoice it names, when it came in, when it is due, and whether it is on your bills or marked done, or that it never came. The reply starts from that, with a blank for the pay day. It never has an amount or a colleague's words, and somebody the invoices aren't from is told nothing.
 - **Choose your inbox type:** **Setup** → *General* or *Finance*.
 
 The full guide and troubleshooting are in [docs/SETUP.md](docs/SETUP.md). Prefer slides? The [quick setup deck](docs/CloseDesk-quick-setup.pptx) walks through the same steps with screenshots.
@@ -42,7 +43,7 @@ The full guide and troubleshooting are in [docs/SETUP.md](docs/SETUP.md). Prefer
 | One-line summaries | The email's key sentence | Written by the model |
 | Tasks, due dates, fraud warnings, digest | Yes | Yes |
 | **Ask CloseDesk** | Finds the emails, today's focus list, and the matching lines in them and their files; on an open email, its conversation step by step; for a meeting, the mail about it | Reads the email and its files (and other emails if needed), notes what it finds, checks its answer, and cites the emails |
-| **Draft a reply** | A starter template | A written draft; payment-change emails get safety advice instead |
+| **Draft a reply** | A starter template; for "where is our payment?" a reply with what is known | A written draft; payment-change emails get safety advice instead |
 
 </details>
 
@@ -78,7 +79,7 @@ A second view of the same mailbox that works like a mail app: nothing reloads as
 - **Preview:** each attachment on an email shows a small picture of itself (a PDF's first page, the picture, the top of a workbook's first sheet, the start of a Word document); click it, or **Preview**, to see the whole file as it came. A PDF opens in the browser's own viewer (every page, zoom, find, print); a workbook or CSV as a grid like Excel's, with its sheet tabs, number formats, merged cells and fills (click a cell to see its formula); a Word document as its headings, paragraphs and tables. Nothing in the file runs.
 - **Teach a field:** on a PDF or scan's **Page** tab, pick **Teach a field…** (invoice number, total, due date, invoice date, PO number or vendor) and drag a box round the value on the page. The email uses it at once (its total, due date and tasks follow), and CloseDesk remembers the label printed beside it ("Ref #", "Balance payable") for that sender: their other emails here are read again, and their next invoice is read the same way, marked *learnt* on the email page. The label is only remembered when it leads to the value you showed on that same file (a "Total" that also heads the line items' column is taken at the foot), and what one vendor's file taught doesn't replace what another vendor's bill, sent from the same address, says itself. Click the green box on the page to take it back.
 - **Tables:** an attachment's **Tables** button shows each table CloseDesk read as a grid, with a badge saying whether its printed totals add up. A total that doesn't is highlighted, with the difference spelled out.
-- **Page view:** a PDF or picture attachment opens on its **Page** tab: the page itself, with a box over every piece of text CloseDesk read there. Point at a box (or tab to it) to see what was read. On a PDF made by a program the text is the file's own, so it is exact. On a scan or photo the box shows OCR's reading and how sure OCR was (for example *99% sure*), and, once the vision model has read the page, what OvisOCR2 read there, how sure it was, and whether the two agree. Green means they agree or the text is exact, amber (a dotted edge) means OCR was less than 80% sure, the vision model was less than 90% sure, or its reading doesn't clearly cover the box, and red (a heavier edge) means the vision model read a different figure. How sure the vision model was comes from the chance it gave each word as it wrote it (a figure is as sure as its least sure digit). CloseDesk asks the model server for those chances (`logprobs`); llama.cpp sends them, and a server that doesn't still reads the page, with agreement with OCR shown instead. Above the page, **Key details** lists the invoice number, dates, PO, vendor, subtotal, tax and total; click one to jump to it on the page. Tables CloseDesk read are outlined; click one to see it as a table, and point at a cell to see where it sits on the page. **Next to check** steps through the amber and red boxes, and the page zooms to fit, 100% or 150%. On a scan, tables are found by a small layout model (see *Finding tables on a page*), and anything read wrong can be fixed right there (see *Fixing what was read*).
+- **Page view:** a PDF or picture attachment opens on its **Page** tab: the page itself, with a box over every piece of text CloseDesk read there. Point at a box (or tab to it) to see what was read. On a PDF made by a program the text is the file's own, so it is exact. On a scan or photo the box shows OCR's reading and how sure OCR was (for example *99% sure*), and, once the vision model has read the page, what OvisOCR2 read there, how sure it was, and whether the two agree. Green means they agree or the text is exact, amber (a dotted edge) means OCR was less than 80% sure, the vision model was less than 90% sure, or its reading doesn't clearly cover the box, and red (a heavier edge) means the vision model read a different figure. How sure the vision model was comes from the chance it gave each word as it wrote it (a figure is as sure as its least sure digit). CloseDesk asks the model server for those chances (`logprobs`); llama.cpp sends them, and a server that doesn't still reads the page, with agreement with OCR shown instead. Above the page, **Key details** lists the invoice number, dates, PO, vendor, subtotal, tax and total; click one to jump to it on the page. Tables CloseDesk read are outlined; click one to see it as a table, and point at a cell to see where it sits on the page. **Next to check** steps through the amber and red boxes, and the page zooms to fit, 100% or 150%. On a scan, tables are found where the text lines up in columns, or by a small layout model once you download it in Settings (see *Finding tables on a page*), and anything read wrong can be fixed right there (see *Fixing what was read*).
 - **Ask CloseDesk:** the chat docks on the right and shows its sources, steps and checks as it answers; on an email it asks about that email.
 - **Keys:** `j`/`k` move, `Enter` opens, `e` marks done (opens a held message for review in Today and mail lists), `l` puts away until later, `/` filters the list, `c` opens the chat, `Ctrl/Cmd+K` searches mail and jumps anywhere, `?` lists them all.
 - **Light or dark:** follows the computer, or pick one with the moon/sun button or in Settings.
@@ -91,9 +92,10 @@ Every address is a link you can keep, such as `/app/mail/<id>` for an email or `
 **Settings → Sync inbox** copies mail straight from classic Outlook on this computer, through Outlook's own programming interface: no Microsoft 365 app, no IT approval, nothing leaves the computer.
 
 - **Read only.** CloseDesk lists Outlook's folders, reads each folder's list of messages, and saves a `.msg` copy of each new one into `inbox/processed/outlook/`. It never moves, marks read, flags, categorizes, changes or deletes anything in Outlook (`tests/test_outlook_desktop.py` checks the code for any such call).
-- **What it follows.** Each sync copies new mail from the folders you pick (the Inbox by default, with subfolders if you like) received in the last 7, 30, 90 or 365 days. Read/unread, flags and moves between folders follow Outlook. Mail you delete in Outlook (in Deleted Items, Junk, or gone for good) is removed from CloseDesk; your corrections and the fraud log are kept. Mail moved to a folder that isn't synced stays.
+- **What it follows.** Each sync copies new mail from the folders you pick (the Inbox by default, with subfolders if you like) received in the last 7, 30, 90 or 365 days. Read/unread, flags and moves between folders follow Outlook. Mail you delete in Outlook (in Deleted Items, Junk, or gone for good) is removed from CloseDesk; what you taught CloseDesk on it (a correction, a field, a fix on a page, a cost code) and the fraud log are kept. Mail moved to a folder that isn't synced stays.
 - **When.** **Sync automatically** syncs when CloseDesk starts and every 5, 15, 30 or 60 minutes while it's open; between starts it waits for Outlook to be open rather than starting Outlook in the background. With it off, **Sync now** syncs whenever you click it. **Process new mail** also syncs when automatic sync is on.
 - **Safe on a bad day.** A folder Outlook can't read this time removes nothing. A message counts as deleted only when it's in Deleted Items or Junk (in any language), or Outlook no longer has it anywhere: one archived or moved to another folder, even where Outlook gives it a new id, is found by its Message-ID and kept. A folder you picked that was renamed or deleted in Outlook is reported. The mail of a shared mailbox or archive that isn't open in Outlook just now stays as it is, with what you marked done, and its folder stays picked.
+- **Nothing left out unsaid.** A message Outlook wouldn't give is tried again at each sync, and until one works it is named on **Today** (its subject, folder and when it came) with the reason, so you can open it in Outlook.
 - If Outlook asks whether to allow a program to access it, choose **Allow**. Outlook starts in the background if it isn't open. The New Outlook has no such interface: use the drop folder there.
 
 ## Laptop drop folder
@@ -106,6 +108,8 @@ Every address is a link you can keep, such as `/app/mail/<id>` for an email or `
 Originals move to `inbox/processed/`. Unpacked copies are written to `inbox/extracted/`. A file that cannot be read moves to `inbox/failed/` with a `.why.txt` note instead of being retried forever. When the disk is full or another program holds the database, the files stay in the drop folder and are read on the next run.
 
 Mail is identified by its `Message-ID`, so the same email saved twice — or once as `.msg` and once as `.eml` — is one record. A message the model already read, or that you corrected, is never reset by dropping it again.
+
+A picture in the body of an email (a photo of a receipt, a pasted screenshot, a letter sent as a picture) is listed, read and checked for payment fraud like an attached one; logos, signature pictures and tracking pixels are left out. A zip's files are read, and those of zips inside it, three deep. What an email only links to (a file shared from OneDrive) or holds in a form that can't be opened is listed by name with a note that says so. An encrypted email says that it is, and stays with what needs you.
 
 Supported attachments: PDF, Excel (`.xlsx`, `.xlsm`, `.xls`), Word (`.docx`), PowerPoint (`.pptx`), CSV, TSV, TXT, RTF, HTML, and ZIP. Scanned PDF pages and pictures are read with OCR on the laptop: the launchers install the RapidOCR add-on (`pip install -e ".[ocr]"`, Python 3.12 or older), and Tesseract is used instead if that's what is installed. A page fed sideways or saved in strips is read as a viewer shows it, and one with only a line typed on it ("Scanned with CamScanner", a fax's header) is read as the scan it is. A scanned page says so in the text, so figures from it can be checked against the file. **Setup** shows which OCR is in use.
 
@@ -225,7 +229,7 @@ On their own, before the comparison with OCR, OvisOCR2 read 0 figures that aren'
 
 ### Finding tables on a page
 
-On a scan, the Page tab outlines each table with a small layout model that looks at the page itself: RapidAI's YOLOv8n "general6" layout model (12 MB, Apache-2.0, about a quarter of a second a page on a laptop's processor). It runs with ONNX Runtime, which the OCR add-on installs, and is fetched once from its published address the first time a page is shown (checked against its SHA-256) into `data/models/`. Without it, a table is found only where OCR's boxes line up in columns, as before. A table the model sees is made from the OCR boxes inside it; a totals line printed just under it is taken in.
+On a scan, the Page tab outlines each table with a small layout model that looks at the page itself: RapidAI's YOLOv8n "general6" layout model (12 MB, Apache-2.0, about a quarter of a second a page on a laptop's processor). It runs with ONNX Runtime, which the OCR add-on installs, and nothing fetches it unasked: **Settings → Reading scans** says what it is, its size and where it comes from (modelscope.cn), and its button downloads it once (checked against its SHA-256) into `data/models/`; the same place removes it. Without it, a table is found only where OCR's boxes line up in columns, as before. A table the model sees is made from the OCR boxes inside it; a totals line printed just under it is taken in.
 
 Measured on 84 scanned pages none of this was tuned on, against the cells known to be in each table (the share of them inside a table found, and the share of what was inside found tables that is a table cell):
 
@@ -274,9 +278,9 @@ A bank-detail change or a request to buy gift cards **in the sender's own words*
 
 It also remembers the account a sender is paid to, by its last four digits (the full number is never kept). When an invoice or email gives another account than the last two or more from that sender did, it gets the *double-check before paying* note and a phone-call task, however ordinary it looks: "Asks for payment to an account ending 7788. The last 3 from this sender gave 4417." Only a number beside bank words (routing, ACH, wire, IBAN) counts, not a customer number or a card, and mail that was held or cautioned teaches it nothing until you mark it **Not fraud**.
 
-An email that passes on a held one (a forward, a reply that quotes it, or its file sent on) waits with it: its one task is to check the held email by phone, and its own tasks are back when you mark the held email **Not fraud**.
+An email that passes on a held one (a forward, a reply that quotes it, or its file sent on) waits with it: its one task is to check the held email by phone, and its own tasks are back when you mark the held email **Not fraud**. Deleting the held email in Outlook, or reporting it there as junk, doesn't open its copies: mark the email that passes it on **Not fraud** once you have checked.
 
-Tell it when it is wrong: **Not fraud**, **Trust sender**, **Trust everyone at @domain**, **This is fraud**, **Report this sender**. Each answer is logged and changes how much each signal counts; no number of **Not fraud** answers weakens the bank-change or gift-card block. The **Fraud check** page lists trusted and reported domains, what it has learned, the flagged mail, and the full log (CSV export). From a terminal: `python -m controller_inbox trust taz.com` and `python -m controller_inbox fraud-log`.
+Tell it when it is wrong: **Not fraud**, **Trust sender**, **Trust everyone at @domain**, **This is fraud**, **Report this sender**. Each answer is logged and changes how much each signal counts (one email counts once, by your last answer on it); no number of **Not fraud** answers weakens the bank-change or gift-card block. The **Fraud check** page lists trusted and reported domains, what it has learned, the flagged mail, and the full log (CSV export). From a terminal: `python -m controller_inbox trust taz.com` and `python -m controller_inbox fraud-log`.
 
 ```env
 # Optional overrides (see .env.example)
@@ -380,6 +384,8 @@ python -m controller_inbox sync --hours 72
 python -m controller_inbox serve
 ```
 
+**Process new mail** and each start read Microsoft 365 too from then on. When the sign-in has run out, they don't wait for a new one: they say so, and `python -m controller_inbox auth` signs in again.
+
 Leave it running in the background:
 
 ```bash
@@ -443,7 +449,9 @@ src/controller_inbox/
   links.py          Which emails belong together (one conversation, the same invoice, PO or file), a whole matter, what changed
   link_judge.py     The local model's view of which emails are about the same matter where nothing they carry says so
   calendar_events.py Meetings from Outlook's calendar and from invitations in mail, for the calendar page and the chat
-  tnef.py           The files inside a winmail.dat
+  body_pictures.py  Which pictures in an email's body are files someone sent, and which are logos and decoration
+  sealed.py         Encrypted mail (says so) and mail signed with its text inside (read from the signed file)
+  tnef.py           The files and emails inside a winmail.dat
   demo.py           Sample mailbox
   pipeline.py       Ingest → classify → store (scripts only, fast)
   extract.py        Attachment text + invoice/amount/due-date parsing
@@ -458,6 +466,7 @@ src/controller_inbox/
   cost_codes.py     AP invoice cost coding against your own workbook of JDE codes
   invoices.py       The invoices an email brings: each one's number, amount, day due by its terms, and vendor
   bills.py          Bills to pay: the invoices not marked done, by when they are due, added up a week at a time
+  payment_questions.py  "Where is our payment?": what is known about the invoices it names, and the reply that starts from it
   statements.py     A vendor's statement checked against the mail: which of its invoices are here, with the request for the rest
   statement_lines.py  The lines of a vendor's statement, read only when they add up to the total it prints
   later.py          Emails put away until a day, and brought back on it
@@ -586,6 +595,8 @@ The suite classifies the demo mailbox end-to-end (including the fraud wire and d
 
 - Mail is processed on the machine that runs CloseDesk and stored in local SQLite.
 - The daily copies of that database stay on the same computer, in `data/backups`, and hold what it held: mail held as possible payment fraud stays held in them, and an email or conversation deleted since stays in the copies made before, for as long as they are kept (the newest 7). Deleting the data folder deletes them too. Settings → Backups → **Back up now** makes a zip of the database, `.env` (with any keys in it) and the AP cost codes, and hands it to the browser as a download; nothing is sent anywhere.
+- An email deleted in Outlook is removed from CloseDesk too. Of one held as possible payment fraud, its text, who sent it, and the fingerprints of its files are kept in the database, only to know a copy of it that someone passes on: that copy stays locked. Nothing shows them, and the model never gets them.
+- Mail text goes only to the model's own address, never through a proxy set on the computer. If you point `CONTROLLER_INBOX_LLM_BASE_URL` at another computer, the text of your mail is sent there: Settings, the set-up check and Ask CloseDesk then say so.
 - Routing / account / IBAN values are redacted in stored bodies; only last-4 is kept for matching.
 - Outlook and Microsoft 365 are only read: CloseDesk asks Microsoft only to sign in and read mail, and never changes, files, flags or sends anything in the mailbox.
 - When CloseDesk opens, and once a day while it is open, a downloaded copy asks `api.github.com` for the newest version's number (one request; nothing about your mail is in it), so its first page can ask whether to update and Settings can say when an update is out. `CONTROLLER_INBOX_UPDATE_CHECK=false` in `.env` turns it off.

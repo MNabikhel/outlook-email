@@ -943,7 +943,7 @@
     if (!response || !response.ok) return;
     const { model } = await response.json();
     line.toggleAttribute("data-active", Boolean(model.active));
-    line.textContent = model.active ? `Answers from ${model.name} on this computer` : "No local model running: I'll look things up instead";
+    line.textContent = model.active ? `Answers from ${model.name} ${model.where}` : "No local model running: I'll look things up instead";
   }
 
   /* The email the words in the box are about (null: all mail), when it isn't simply the one open: as long as they

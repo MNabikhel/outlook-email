@@ -448,7 +448,7 @@ a.rail-chip:hover { background: var(--surface-3); text-decoration: none; }
 .cost-code { font: 600 12px var(--mono); padding: 1px 5px; border-radius: 4px; background: var(--surface-3); color: var(--text); }
 .flag { display: inline-block; padding: 1px 6px; border-radius: 4px; font-size: 11.5px; background: var(--surface-3); color: var(--text-2); text-transform: capitalize; }
 .flag-fraud_risk, .flag-do_not_process, .flag-reported_sender, .flag-gift_card_request { background: var(--danger-soft); color: var(--danger); }
-.flag-payment_caution, .flag-bank_change_caution, .flag-carries_held_mail, .flag-duplicate_invoice, .flag-missing_attachment { background: var(--warn-soft); color: var(--warn); }
+.flag-payment_caution, .flag-bank_change_caution, .flag-carries_held_mail, .flag-duplicate_invoice, .flag-missing_attachment, .flag-not_read { background: var(--warn-soft); color: var(--warn); }
 .note { padding: 8px 10px; border-radius: var(--radius-sm); background: var(--warn-soft); border: 1px solid var(--warn-line); color: var(--text); font-size: 13px; }
 .warn-text { color: var(--warn); }
 .ok-text { color: var(--ok); }
@@ -651,6 +651,16 @@ a.fchip:hover { text-decoration: none; }
 .rd-fold[open] > summary { margin-bottom: 8px; }
 .rd-fold[open] > summary::before { transform: rotate(90deg); }
 .rd-grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; }
+.rd-known :is(p, ul) { margin: 0; }
+.rd-known ul { padding: 0; list-style: none; }
+.rd-known > * + * { margin-top: 8px; }
+.rd-known li { padding: 5px 0; overflow-wrap: anywhere; }
+.rd-known li + li { border-top: 1px solid var(--line); }
+.rd-known a { color: inherit; text-decoration: underline; text-underline-offset: 3px; }
+.known-none > span, .known-named > span, .known-held > span, .known-other > span { color: var(--danger); }
+.known-warn { display: flex; gap: 8px; color: var(--danger); font-weight: 550; overflow-wrap: anywhere; }
+.known-warn .ic { flex: none; margin-top: 3px; }
+.rd-known .known-note { margin: 4px 0 2px; padding-left: 10px; border-left: 2px solid var(--line); font-size: 12.5px; color: var(--text-2); }
 .rd-why { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 3px; }
 .rd-flags { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 10px; }
 .rd-facts { display: grid; grid-template-columns: max-content 1fr; gap: 5px 14px; margin: 0; }
@@ -808,6 +818,7 @@ a.tr-card:hover, a.tr-card:focus-visible { background: var(--surface-2); }
 .draft.safety { border-color: var(--danger); }
 .draft-head { display: flex; align-items: center; gap: 10px; }
 .draft-head .icon-btn { margin-left: auto; }
+.draft-head > b { white-space: nowrap; }
 .draft-text { width: 100%; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-2); line-height: 1.5; resize: vertical; }
 .draft-row { display: flex; gap: 6px; flex-wrap: wrap; }
 .draft-row input { flex: 1; min-width: 180px; height: 27px; padding: 0 8px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); }

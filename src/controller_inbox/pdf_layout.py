@@ -1062,11 +1062,17 @@ def _table_blocks(lines: list[Line]) -> list[tuple[int, int]]:
             start = i - 1 if i > 0 and free(i - 1) and _labels_above(lines[i - 1], lines[i:end]) else i
             if start == i and i >= 2 and free(i - 2) and free(i - 1) and _section_under_names(lines, i, end):
                 start = i - 2
+            if start == i and (heading := _one_heading_above(lines, i, end, floor)) is not None:
+                start = heading
             blocks.append((start, end))
             i = end
         else:
             i += 1
     return blocks
+
+
+# How many lines after a blank row are looked at for the first with figures: a section's label, its groups' labels.
+_LABELS_IN_A_ROW = 4
 
 
 def _continues(lines: list[Line], start: int, index: int) -> bool:
@@ -1094,12 +1100,14 @@ def _continues(lines: list[Line], start: int, index: int) -> bool:
     if line.size > median * limit:
         return False
     data_started = any(not ln.bold for ln in block)
-    words = [word.text for seg in line.segments for word in seg]
+    # An aging's ranges ("1-30 days", "Over 90") are names of columns, not figures.
+    ranges = sum(map(_days_late, line.segments))
+    words = [word.text for seg in line.segments if not _days_late(seg) for word in seg]
     # A new bold header (several cells, no figures) starts a new table. A single bold label
-    # is a group row inside this table ("Employees", "Contractors").
+    # is a group row inside this table ("Employees", "Contractors"). An aging's header under a statement's lines starts
+    # one whether it is bold or not.
     if (
-        data_started
-        and line.bold
+        (data_started and line.bold or ranges >= 2 and _figures_started(block))
         and len(line.segments) >= 2
         and words
         and not any(tables.is_value(word) for word in words)
@@ -1135,16 +1143,28 @@ def _continues(lines: list[Line], start: int, index: int) -> bool:
         return False
     if gap <= 1.6 * usual + 1:
         return True
-    # A section label after a blank row ("Operating Expenses") still belongs when rows on the same
-    # columns follow it.
-    nxt = lines[index + 1] if index + 1 < len(lines) else None
-    return (
-        nxt is not None
-        and len(nxt.segments) >= 2
-        and line.mid - nxt.mid <= 1.6 * usual + 1
-        and _fits_columns(nxt, columns)
-        and any(_amount_cell(word.text) for segment in nxt.segments for word in segment)
-    )
+    # A section label after a blank row ("Operating Expenses") still belongs when rows on the same columns follow it,
+    # right under it or under labels of its own ("LIABILITIES AND EQUITY", then "Current Liabilities:").
+    above = line
+    for nxt in lines[index + 1 : index + 1 + _LABELS_IN_A_ROW]:
+        if above.mid - nxt.mid > 1.6 * usual + 1 or nxt.size > median * 1.35:
+            return False
+        if len(nxt.segments) >= 2:
+            return _fits_columns(nxt, columns) and any(_amount_cell(word.text) for segment in nxt.segments for word in segment)
+        if not any(nxt.segments[0][0].x0 < right and nxt.segments[0][-1].x1 > left for left, right in columns[:1]):
+            return False
+        above = nxt
+    return False
+
+
+def _days_late(segment: list[Word]) -> bool:
+    """An aging's column name ("1-30 days", "Over 90"), which is no figure."""
+    return tables.is_range_of_days(" ".join(word.text for word in segment))
+
+
+def _figures_started(block: list[Line]) -> bool:
+    """A row of the block has an amount in it."""
+    return any(_amount_cell(word.text) for line in block for seg in line.segments[1:] if not _days_late(seg) for word in seg)
 
 
 def _under_first_heading(x0: float, x1: float, block: list[Line], columns: list[tuple[float, float]]) -> bool:
@@ -1203,6 +1223,33 @@ def _section_under_names(lines: list[Line], start: int, end: int) -> bool:
     if not (_outdented(section, columns) or columns[0][0] <= x0 < x1 <= columns[0][1]):
         return False
     return _labels_above(lines[start - 2], lines[start - 1 : end])
+
+
+def _one_heading_above(lines: list[Line], start: int, end: int, floor: int = 0) -> int | None:
+    """The line that heads the figures of a statement with one column of them ("TOTAL" over a balance sheet's amounts),
+    above the names of its first sections ("ASSETS", "Current Assets:"); None when there is none."""
+    block = lines[start:end]
+    rows = [line for line in block if len(line.segments) == 2]
+    figures = [row for row in rows if any(_amount_cell(word.text) for word in row.segments[1])]
+    if len(figures) < 4 or len(figures) < 0.9 * len(rows) or any(len(line.segments) > 2 for line in block):
+        return None
+    columns = _columns(block)
+    if len(columns) != 2:
+        return None
+    names, amounts = columns
+    usual = statistics.median(above.mid - below.mid for above, below in zip(block, block[1:]))
+    for at in range(start - 1, max(floor, start - 1 - _LABELS_IN_A_ROW) - 1, -1):
+        line = lines[at]
+        if len(line.segments) != 1 or line.mid - lines[at + 1].mid > max(2.2 * usual, 3.0 * line.size):
+            return None
+        words = line.segments[0]
+        x0, x1 = words[0].x0, words[-1].x1
+        if x0 > (names[0] + amounts[0]) / 2 and x0 < amounts[1] and x1 > amounts[0]:
+            named = len(words) <= 5 and not words[-1].text.endswith(":") and not any(_amount_cell(word.text) for word in words)
+            return at if named else None
+        if not (_outdented(line, columns) or names[0] <= x0 < x1 <= amounts[0]):
+            return None
+    return None
 
 
 def _new_header(line: Line) -> bool:
@@ -1443,9 +1490,10 @@ def _is_table(rows: list[Line]) -> bool:
         return True
     if len(rows) != 2 or len(rows[0].segments) < 2 or len(rows[1].segments) < 2:
         return False
-    top = [word.text for segment in rows[0].segments for word in segment]
+    top = [word.text for segment in rows[0].segments if not _days_late(segment) for word in segment]
     bottom = [word.text for segment in rows[1].segments for word in segment]
-    # A year or a date in the top row is a column name. An amount there means this is not a header.
+    # A year, a date or an aging's range of days in the top row is a column name. An amount there means this is not a
+    # header.
     if not top or any(word.endswith(":") for word in top) or any(_amount_cell(word) for word in top):
         return False
     return any(tables.is_value(word) for word in bottom)
@@ -1978,6 +2026,10 @@ def _absorbed(rows: list[list[str]], index: int) -> bool:
 
 
 def _table(block: list[Line], previous: list[Table] | None) -> tuple[list[str], Table | None, list[str]]:
+    first = next((index for index, line in enumerate(block) if len(line.segments) > 1), 0)
+    heading, top = "", block[0].mid
+    if first and _one_heading_above(block, first, len(block)) == 0:
+        heading, block = " ".join(word.text for word in block[0].segments[0]), block[1:]
     columns = _columns(block)
     # Columns found across the page can be empty in this block (another table's columns).
     used = sorted({_place(segment, columns) for line in block for segment in line.segments})
@@ -2052,10 +2104,12 @@ def _table(block: list[Line], previous: list[Table] | None) -> tuple[list[str], 
     heads = _header_depth(grid) if not peeled else 1
     details = _only_details(grid)
     spanned = _span_labels(seg_rows[:heads], columns) if not peeled and not details else None
-    header_mid = None if continued is not None else mids[0]
+    header_mid = None if continued is not None else top if heading else mids[0]
     if continued is not None:
         # More rows of the table on the page before, under its column names.
         labels = list(continued.labels)
+    elif heading and len(columns) == 2:
+        labels = ["Line", heading]
     elif spanned and (_usable_header(spanned, grid[heads:], bold_first) or heads > 1):
         labels = spanned
         grid, bolds, mids, row_x, cell_x, cell_end, sizes = (
