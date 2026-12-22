@@ -553,3 +553,13 @@ def test_an_invoice_is_compared_with_its_corrected_one(store: Store, settings, o
     _sent(store, settings, _statement((("RC-2201", "11/05/2026", on_statement),)))
     (row,) = _check(store, settings)["rows"]
     assert row["state"] == "other" and row["email_id"] == "second" and row["theirs"] == "$17,000.00", row
+
+
+@pytest.mark.parametrize("footer", ["Please remit to our new address as of January 1, 2026.", "Late fees apply to balances as of 06/30/2026."])
+def test_another_day_the_statement_prints_hides_no_bill_left_off_it(store: Store, settings, footer):
+    _earlier(store, settings)
+    _mail(store, settings, "left", _invoice("RC-2188", "1,960.00", day="12/01/2026"), days=6)
+    pdf = _pdf("Statement.pdf", ["Ridge Concrete LLC", "STATEMENT OF ACCOUNT", footer, ["Invoice", "Date", "Balance"],
+                                 *[list(line) for line in LINES[2:]], ["Total Due", "", f"${sum(float(line[2].replace(',', '')) for line in LINES[2:]):,.2f}"]])
+    _sent(store, settings, pdf)
+    assert [bill["number"] for bill in _check(store, settings)["not_on_it"]] == ["RC-2188"]

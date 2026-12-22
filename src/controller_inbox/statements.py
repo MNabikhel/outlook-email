@@ -170,16 +170,16 @@ def _read(email: EmailRecord) -> _Read | None:
     everything = list(reversed(lines.values())) if lines is not None else read[0][2].lines
     marks = {mark for _n, text, _found in read for mark in currencies_in(text).values()}
     sent = date.fromisoformat((email.received_at or date.today().isoformat())[:10])
-    dated = max((day for _n, text, _found in read if (day := _drawn_up(text, sent))), default=None)
+    newest = max((day for line in everything if (day := _day_of(line, sent))), default=None)
+    # "New address as of January 1" is no day of the statement: it was drawn up after its newest line, and shortly before it came.
+    dated = max((day for _n, text, _found in read for day in _drawn_up(text, sent) if (newest is None or day >= newest) and day >= sent - timedelta(days=45)), default=None)
     return _Read(everything, {key for _n, _text, found in read for key in found.named}, currency=marks.pop() if len(marks) == 1 else "", dated=dated)
 
 
-def _drawn_up(text: str, sent: date) -> date | None:
-    """The day a statement prints as its own ("Statement Date: April 30, 2027", "as of 04/30/27")."""
-    if not (match := _DRAWN_UP.search(text)):
-        return None
-    found = parse_due_date(match.group(1), as_of=sent, day_first=reads_day_first(text, sent), past=True)
-    return date.fromisoformat(found) if found else None
+def _drawn_up(text: str, sent: date) -> list[date]:
+    """The days a statement may print as its own ("Statement Date: April 30, 2027", "as of 04/30/27")."""
+    found = [parse_due_date(match.group(1), as_of=sent, day_first=reads_day_first(text, sent), past=True) for match in _DRAWN_UP.finditer(text)]
+    return [date.fromisoformat(day) for day in found if day]
 
 
 def listed(email: EmailRecord) -> int:
