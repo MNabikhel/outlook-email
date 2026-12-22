@@ -133,3 +133,17 @@ def test_a_hidden_sheets_old_invoice_is_not_the_bill(store, settings):
     kept = store.get_email("m").attachments[0]
     assert "99,999.99" in kept.extracted_text, "it is still read, for questions about the file"
     assert "0021" in kept.extracted_fields.account_last4, "and a bank number there still counts"
+
+
+@pytest.mark.parametrize("label", ["Net amount due this invoice", "Amount due this period", "Balance due on this invoice", "Total due this billing", "Amount payable for this invoice"])
+@pytest.mark.parametrize("row", ["{} $45,000.00", "{}: $45,000.00", "{} | $45,000.00", "Qty: {} | Amount: $45,000.00"])
+def test_what_this_invoice_asks_for_is_what_is_owed(label, row):
+    """A subcontractor's bill with the retainage off: the gross billing, larger and with the same sign, isn't owed."""
+    text = f"Invoice No. TE-77\n\n[table]\nQty | Amount\nQty: Gross billing | Amount: $50,000.00\nQty: Less 10% retainage | Amount: ($5,000.00)\n{row.format(label)}\n"
+    fields = extract_fields(text, as_of=SENT)
+    assert (fields.primary_amount, fields.payable) == (45000.0, 45000.0)
+
+
+@pytest.mark.parametrize("text", ["Inv. No. | VG-5590\nDate | 09/01/2026", "Inv # | Inv Date | Due Date\nVG-5590 | 09/01/2026 | 10/01/2026"])
+def test_inv_for_invoice_labels_its_number_in_a_table_too(text):
+    assert extract_fields(text, as_of=SENT).invoice_numbers == ["VG-5590"]

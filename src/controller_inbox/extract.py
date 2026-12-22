@@ -316,10 +316,10 @@ _ANY_DATE = (
 )
 _DAY_CELL = re.compile(_ANY_DATE, re.IGNORECASE)
 _COLUMNS = (
-    (r"(?:invoice|bill|pro)\s*(?:#|no\.?(?!\w)|number|id\b)", r"(?=[\w/.-]*\d)[\w/.-]+"),
+    (r"(?:invoice|inv\.?|bill|pro)\s*(?:#|no\.?(?!\w)|number|id\b)", r"(?=[\w/.-]*\d)[\w/.-]+"),
     (r"(?:(?:customer|cust\.?|client|your)\s+)?p\.?o\.?(?:\s*(?:#|no\.?(?!\w)|number))?", r"(?=[\w/.-]*\d)[\w/.-]+"),
     (r"(?:customer|account|order|reference|ref\.?)\s*(?:#|no\.?(?!\w)|number|id\b)", r"[*\w/.-]+"),
-    (r"(?:payment\s+|net\s+)?due\s+date|date\s+due|(?:(?:invoice|bill(?:ing)?|statement|issued?|order|ship(?:ping|ped)?|service|posting)\s+)?date|tax\s+point", _ANY_DATE),
+    (r"(?:payment\s+|net\s+)?due\s+date|date\s+due|(?:(?:invoice|inv\.?|bill(?:ing)?|statement|issued?|order|ship(?:ping|ped)?|service|posting)\s+)?date|tax\s+point", _ANY_DATE),
     (r"(?:(?:total|invoice)\s+)?(?:amount|balance)(?:\s+due)?|(?:grand\s+)?total(?:\s+amount)?(?:\s+due)?", _FIGURE),
     (r"(?:payment\s+)?terms", r"net\s*-?\s*\d+(?:\s+days)?|due\s+(?:up)?on\s+receipt|\d+/\d+,?\s+net\s+\d+"),
 )
@@ -340,7 +340,7 @@ _HEADING = re.compile("|".join(f"(?P<c{n}>{label})" for n, (label, _under) in en
 _DUE_BOX = (r"(?:payment|net|now)\s+due|due(?:\s+(?:by|on))?|pay(?:able)?\s+by", _ANY_DATE)
 _BOXES = tuple((re.compile(label, re.IGNORECASE), re.compile(under, re.IGNORECASE)) for label, under in (*_COLUMNS, _DUE_BOX))
 # The rows that say what an invoice is: a number or a day it is due. Any other table is left alone.
-_SAYS_WHICH = re.compile(r"(?:invoice|bill|pro)\s*(?:#|no\.?|number|id)|.*\bdue\b.*|pay(?:able)?\s+by", re.IGNORECASE)
+_SAYS_WHICH = re.compile(r"(?:invoice|inv\.?|bill|pro)\s*(?:#|no\.?|number|id)|.*\bdue\b.*|pay(?:able)?\s+by", re.IGNORECASE)
 # The words of headings that aren't known, between those that are: "Invoice # Customer Invoice Date Due Date Amount".
 _ONE_HEADING = re.compile(r"(?<![\w#])(?:" + "|".join(label for label, _under in _COLUMNS) + r")(?!\w)", re.IGNORECASE)
 _HEADING_WORDS = re.compile(r"(?:[\s|]+[A-Z][A-Za-z.&/#()'-]{0,20}(?!\w)){0,3}[\s|]+")
@@ -354,8 +354,8 @@ _HEADINGS = re.compile(r"(?<![\w#])(?:(?:" + "|".join(label for label, _under in
 # named after the worksheet's ("A3: Due date | B3: 2027-01-08") or the block's first row ("Ref #: Pay by | KP-1: 11/15/2026").
 _PAIR = re.compile(r"^(?:[^|:\n]{1,60}:[ \t]*)?([A-Za-z][A-Za-z.# /-]{2,40}?)[ \t]*:?[ \t]*\|[ \t]*(?:[^|:\n]{1,60}:[ \t]*)?([^|\n:]{1,60})$", re.MULTILINE)
 _PAIR_LABEL = re.compile(
-    r"(?:invoice|bill|(?:(?:customer|cust\.?|client|your)\s+)?p\.?o\.?|purchase\s+order|credit\s+(?:memo|note))\s*(?:#|no\.?|num\.?|number)?|"
-    r"(?:(?:invoice|bill(?:ing)?|issue)\s+)?date|(?:payment\s+)?due(?:\s+(?:date|by|on))?|date\s+due|"
+    r"(?:invoice|inv\.?|bill|(?:(?:customer|cust\.?|client|your)\s+)?p\.?o\.?|purchase\s+order|credit\s+(?:memo|note))\s*(?:#|no\.?|num\.?|number)?|"
+    r"(?:(?:invoice|inv\.?|bill(?:ing)?|issue)\s+)?date|(?:payment\s+)?due(?:\s+(?:date|by|on))?|date\s+due|"
     r"(?:pay(?:ment)?|remit|respond)\s+by|(?:sub-?\s?|grand\s+|invoice\s+)?total(?:\s+(?:amount\s+)?(?:due|payable))?|"
     r"(?:(?:total|net|current|outstanding)\s+)?(?:amount|balance)\s+(?:due|payable|owing|owed|outstanding)|pay\s+this\s+amount|"
     r"final\s+amount|(?:credit|final)\s+total|(?:invoice|total)\s+amount|net\s+(?:due|payable)|total\s+(?:for\s+)?this\s+invoice|"
@@ -365,7 +365,7 @@ _PAIR_LABEL = re.compile(
 _MONEY_LABEL = re.compile(r"(?i)total|amount|balance|limit|received|year|net\s|minimum")
 # A worksheet's label in one cell and its value in the next, with more cells after: "A1: Invoice number | B1: SF-11802 | …".
 _LABEL_CELL = re.compile(
-    r"(?:^|\|)[ \t]*[A-Z]{1,3}\d{1,6}:[ \t]*(invoice[ \t]*(?:number|no\.?|num\.?|#)|(?:payment[ \t]+)?due[ \t]+date|date[ \t]+due|p\.?o\.?[ \t]*(?:number|no\.?|#))"
+    r"(?:^|\|)[ \t]*[A-Z]{1,3}\d{1,6}:[ \t]*(inv(?:oice|\.)?[ \t]*(?:number|no\.?|num\.?|#)|(?:payment[ \t]+)?due[ \t]+date|date[ \t]+due|p\.?o\.?[ \t]*(?:number|no\.?|#))"
     r"[ \t]*:?[ \t]*\|[ \t]*[A-Z]{1,3}\d{1,6}:[ \t]*([^|\n]{1,60})",
     re.IGNORECASE | re.MULTILINE,
 )
@@ -1371,8 +1371,8 @@ _SHEET_CELL = re.compile(r"([A-Z]{1,3})\d{1,7}(?: \([^\n]*\))?")
 # A label beside its value in a row of several: "Invoice Number | LS-88214 | Invoice Date | 12/18/2026".
 _BESIDE = tuple((re.compile(label, re.IGNORECASE), re.compile(under, re.IGNORECASE)) for label, under in (
     (r"(?:customer|cust\.?|client|your)\s+p\.?o\.?(?:\s*(?:#|no\.?|number))?|p\.?o\.?\s*(?:#|no\.?|number)", r"(?=[\w/.-]*\d)[\w/.-]+"),
-    (r"(?:invoice|bill|pro)\s*(?:#|no\.?|number|id)", r"(?=[\w/.-]*\d)[\w/.-]+"),
-    (r"(?:payment\s+|net\s+)?due\s+date|date\s+due|(?:invoice|bill(?:ing)?|issue)\s+date", _ANY_DATE),
+    (r"(?:invoice|inv\.?|bill|pro)\s*(?:#|no\.?|number|id)", r"(?=[\w/.-]*\d)[\w/.-]+"),
+    (r"(?:payment\s+|net\s+)?due\s+date|date\s+due|(?:invoice|inv\.?|bill(?:ing)?|issue)\s+date", _ANY_DATE),
 ))
 
 
@@ -1745,6 +1745,8 @@ def _without_periods(text: str, amounts: list[float], placed: list[tuple[int, fl
     return amounts
 
 
+# "Net amount due this invoice: $45,000.00", after the gross billing and the retainage: what is owed, as "Amount due" is.
+_DUE_ON_THIS = re.compile(r"\b(due|payable|owed|owing)\s+(?:(?:on|for)\s+)?this\s+(?:invoice|bill(?:ing)?|period|application|draw|month)\b(?=[ \t]*(?:[:|=$€£\d\n-]|$))", re.IGNORECASE)
 _HIDDEN_SHEET = re.compile(r'^\[sheet "[^\n]* hidden\]\n(?:(?!\[sheet ")[^\n]*(?:\n|\Z))*', re.MULTILINE)
 
 
@@ -1754,6 +1756,7 @@ def extract_fields(text: str, *, as_of: date, extra_vendor: str | None = None) -
         # Last year's invoice or a price list, hidden in the workbook and not gone: only its bank numbers count.
         hidden = _one_row_tables("\n".join(_HIDDEN_SHEET.findall(text)))
         text = _HIDDEN_SHEET.sub("", text)
+    text = _DUE_ON_THIS.sub(r"\1", text)
     text = money.with_commas(without_deletions(in_english(text)))  # a figure struck out under Track Changes isn't the invoice's
     if reads_as_credit(text):
         text = _IN_BRACKETS.sub(r"\1\2", text)  # a credit memo's figures are taken off: "Credit Total (405.94)"
