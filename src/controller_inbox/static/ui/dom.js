@@ -65,6 +65,27 @@ export function keepTabIn(box, event) {
   return true;
 }
 
+const KEYS_KEY = "closedesk-keys";
+
+/** Before the page loads again because of a button: the page that comes takes the keys (keysWereAsked). */
+export function keysAfterReload() {
+  try {
+    sessionStorage.setItem(KEYS_KEY, "1");
+  } catch (error) {
+    /* no storage: the keys start at the top of the page */
+  }
+}
+
+export function keysWereAsked() {
+  try {
+    const asked = sessionStorage.getItem(KEYS_KEY);
+    sessionStorage.removeItem(KEYS_KEY);
+    return Boolean(asked);
+  } catch (error) {
+    return false;
+  }
+}
+
 export const escapeHtml = (text) =>
   String(text ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
