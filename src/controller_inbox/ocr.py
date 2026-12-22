@@ -142,14 +142,35 @@ def _pixels(data: bytes) -> int:
         return image.width * image.height
 
 
+def _rapid_engine():
+    """RapidOCR, its threads asleep between two pieces of work. As it comes they wait for the next one at full speed: a page
+    took over three times the processor's work for the same text, and twice as long beside a busy Excel."""
+    from rapidocr_onnxruntime import RapidOCR
+    from rapidocr_onnxruntime.utils import infer_engine
+
+    usual = getattr(infer_engine, "SessionOptions", None)
+    if usual is None:  # a later version, made otherwise: as it comes
+        return RapidOCR()
+
+    def asleep():
+        options = usual()
+        options.add_session_config_entry("session.intra_op.allow_spinning", "0")
+        options.add_session_config_entry("session.inter_op.allow_spinning", "0")
+        return options
+
+    infer_engine.SessionOptions = asleep  # RapidOCR has no setting for it
+    try:
+        return RapidOCR()
+    finally:
+        infer_engine.SessionOptions = usual
+
+
 def _read(data: bytes):
     """RapidOCR's lines for the picture (box, text, score, and each character's box), one read at a time."""
     global _engine
     with _engine_lock:
         if _engine is None:
-            from rapidocr_onnxruntime import RapidOCR
-
-            _engine = RapidOCR()
+            _engine = _rapid_engine()
         result, _elapsed = _engine(data, return_word_box=True)
     return result
 

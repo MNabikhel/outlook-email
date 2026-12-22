@@ -17,6 +17,7 @@ from controller_inbox.config import Settings
 from controller_inbox.documents import MAX_TEXT, cap
 from controller_inbox.extract import (
     ATTACHMENT_MENTION_RE,
+    bank_accounts,
     explode_archives,
     extract_fields,
     extract_text_from_bytes,
@@ -459,12 +460,8 @@ def _file_record(raw: RawMessage, raw_att, anchor, ours: Collection[str]) -> tup
     fields = extract_fields(f"{raw_att.filename}\n{text}", as_of=anchor, extra_vendor=_vendor_hint(raw))
     # The masked text holds no bank number to read, so a bank letter's account is read before masking. Only its
     # last four are kept; every other field comes from the masked text, so no whole number is stored.
-    bank = extract_fields(unmasked[:MAX_TEXT], as_of=anchor)
-    fields = replace(
-        fields,
-        account_last4=bank.account_last4,
-        mentions_routing_or_account=fields.mentions_routing_or_account or bank.mentions_routing_or_account,
-    )
+    account_last4, has_account = bank_accounts(unmasked[:MAX_TEXT])
+    fields = replace(fields, account_last4=account_last4, mentions_routing_or_account=fields.mentions_routing_or_account or has_account)
     fields = payapp.with_pay_app(fields, raw_att.filename, text)
     classified = _classify_file(raw, raw_att.filename, raw_att.content_type, text, raw_att.size_bytes or len(raw_att.content), ours)
     record = AttachmentRecord(

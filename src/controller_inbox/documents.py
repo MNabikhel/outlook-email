@@ -199,7 +199,8 @@ def pdf_text(data: bytes) -> str:
         layout = miner.layout(mined) if miner is not None and mined is not None else None
         text = ""
         if layout is not None:
-            laid_out = pdf_layout.page_text(pdf_layout.glyphs_of(layout), previous, pdf_layout.rules_of(layout))
+            turn = pdf_layout.page_turn(layout)
+            laid_out = pdf_layout.page_text(pdf_layout.glyphs_of(layout, turn), previous, pdf_layout.rules_of(layout, turn))
             text, previous = laid_out.text, laid_out.tables
             if text.strip():
                 laid_pages[number] = text.strip()

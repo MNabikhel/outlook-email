@@ -1786,17 +1786,41 @@ def without_long_blanks(text: str) -> str:
     return _LONG_BLANK.sub(r"\1\2", text)
 
 
-def extract_fields(text: str, *, as_of: date, extra_vendor: str | None = None) -> ExtractedFields:
+def _for_fields(text: str) -> tuple[str, str]:
+    """A text as its fields are read from it, and that of its hidden sheets, of which only the bank numbers count."""
     text = without_long_blanks(text)
     hidden = ""
     if " hidden]\n" in text:
-        hidden = _one_row_tables("\n".join(_HIDDEN_SHEET.findall(text)))  # only its bank numbers count
+        hidden = _one_row_tables("\n".join(_HIDDEN_SHEET.findall(text)))
         text = on_show(text)
     text = _DUE_ON_THIS.sub(r"\1", text)
     text = money.with_commas(without_deletions(in_english(text)))  # a figure struck out under Track Changes isn't the invoice's
     if reads_as_credit(text):
         text = _IN_BRACKETS.sub(r"\1\2", text)  # a credit memo's figures are taken off: "Credit Total (405.94)"
-    text = _one_row_tables(text)
+    return _one_row_tables(text), hidden
+
+
+def bank_accounts(text: str) -> tuple[list[str], bool]:
+    """The last four digits of the bank numbers in a text, and whether it has one: those two of ``extract_fields``'
+    fields alone, for a text whose other fields aren't wanted."""
+    return _bank_accounts("\n".join(_for_fields(text)))
+
+
+def _bank_accounts(text: str) -> tuple[list[str], bool]:
+    last4: list[str] = []
+    numbers = [m.group(1) for m in list(ACCOUNT_RE.finditer(text)) + list(ROUTING_RE.finditer(text)) if not is_ledger_account(m)]
+    # The bank numbers that are masked are bank numbers here too: an IBAN or account number written in groups
+    # ("DE89 3704 0044 0532 0130 00"), or after a dash. Its label holds no digits, so the match's digits are the number's.
+    numbers += [m.group(0) for m in BANK_SECRET_RE.finditer(text) if not m.group("card") and not (m.group("account") and is_ledger_account(m))]
+    for number in numbers:
+        digits = re.sub(r"\D", "", number)
+        if len(digits) >= 4:
+            last4.append(digits[-4:])
+    return _unique(last4)[:6], bool(numbers)
+
+
+def extract_fields(text: str, *, as_of: date, extra_vendor: str | None = None) -> ExtractedFields:
+    text, hidden = _for_fields(text)
     invoices = _invoice_numbers(text, as_of=as_of)
     invoices += [v for v in _unique(_normalize_id(m.group(1)) for m in INVOICE_BARE_RE.finditer(text)) if v not in invoices]
     invoices = invoices or _unique(_normalize_id(m.group(1)) for m in _PRO_RE.finditer(text))
@@ -1841,18 +1865,7 @@ def extract_fields(text: str, *, as_of: date, extra_vendor: str | None = None) -
     vendors = _unique(m.group(1).strip(" \t-,.") for m in VENDOR_RE.finditer(text))
     if extra_vendor:
         vendors = _unique([extra_vendor, *vendors])
-    last4: list[str] = []
-    mentions_account = False
-    whole = f"{text}\n{hidden}"
-    numbers = [m.group(1) for m in list(ACCOUNT_RE.finditer(whole)) + list(ROUTING_RE.finditer(whole)) if not is_ledger_account(m)]
-    # The bank numbers that are masked are bank numbers here too: an IBAN or account number written in groups
-    # ("DE89 3704 0044 0532 0130 00"), or after a dash. Its label holds no digits, so the match's digits are the number's.
-    numbers += [m.group(0) for m in BANK_SECRET_RE.finditer(whole) if not m.group("card") and not (m.group("account") and is_ledger_account(m))]
-    for number in numbers:
-        mentions_account = True
-        digits = re.sub(r"\D", "", number)
-        if len(digits) >= 4:
-            last4.append(digits[-4:])
+    account_last4, mentions_account = _bank_accounts(f"{text}\n{hidden}")
     return ExtractedFields(
         invoice_numbers=invoices[:8],
         po_numbers=pos[:8],
@@ -1863,7 +1876,7 @@ def extract_fields(text: str, *, as_of: date, extra_vendor: str | None = None) -
         currencies={key: code for key, code in _currencies(marked, text).items() if key in {f"{amount:.2f}" for amount in amounts[:8]}},
         due_dates=due_dates[:6],
         vendor_candidates=vendors[:6],
-        account_last4=_unique(last4)[:6],
+        account_last4=account_last4,
         mentions_routing_or_account=mentions_account,
         mentions_attachment=bool(ATTACHMENT_MENTION_RE.search(text)),
     )
