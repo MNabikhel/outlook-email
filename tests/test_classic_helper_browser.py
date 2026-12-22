@@ -68,13 +68,13 @@ def test_enter_held_or_pressed_twice_does_not_delete_a_conversation(site, page, 
     page.goto(f"{site}/{path}")
     page.click("#chat-toggle" if path == "inbox" else "#chat-btn")
     page.click(history)
-    button = page.locator("#chat [aria-label='Delete this conversation']")
+    button = page.locator("#chat [aria-label^='Delete conversation:']")
     button.wait_for()
     _enter_held_then_pressed_twice(page, button, asked)
     assert loaded.chat_files(chat)
 
 
-def test_enter_held_or_pressed_twice_does_not_disconnect_outlook(settings, store, page, outlook):
+def test_enter_held_or_pressed_twice_does_not_disconnect_outlook(settings, store, page, outlook):  # noqa: F811
     outlook_sync.connect(store, calendar=False)
     asked = _questions(page)
     with serving(web.create_app(settings, store)) as base:
@@ -84,7 +84,7 @@ def test_enter_held_or_pressed_twice_does_not_disconnect_outlook(settings, store
         assert button.is_visible()
 
 
-def test_enter_pressed_twice_on_connect_to_outlook_does_not_agree_to_it(settings, store, page, outlook):
+def test_enter_pressed_twice_on_connect_to_outlook_does_not_agree_to_it(settings, store, page, outlook):  # noqa: F811
     posted = []
     page.on("request", lambda request: posted.append(request.url) if request.url.endswith("/outlook/connect") else None)
     with serving(web.create_app(settings, store)) as base:
