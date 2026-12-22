@@ -41,7 +41,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from controller_inbox import (
     agent, answers, appearance, backups, bills, chats, cost_codes, documents, fraud, later, learn, links, local_llm, model_choice, model_fit, model_roles, ocr,
-    outlook_sync, pay_word, payment_questions, semantic, services, shortcut, sort_again, statements, table_finder, trouble, updates, version, vision,
+    outlook_sync, pay_word, payapp, payment_questions, semantic, services, shortcut, sort_again, statements, table_finder, trouble, updates, version, vision,
 )
 from controller_inbox import today as today_page
 from controller_inbox.assistant import MAX_QUESTION, answer_stream, draft_reply
@@ -688,6 +688,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             known=payment_questions.known(store, settings, email, board_date()),
             coding=cost_codes.with_named(store, codebook, store.cost_coding(email.id), paying),
             codebook=codebook,
+            pay_apps=payapp.view(store, settings, email),
             has_original=original_path(email) is not None,
             original_downloads=original_downloads(original_path(email)),
             original_locked=fraud.why_original_locked(store, email),

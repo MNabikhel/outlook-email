@@ -388,15 +388,17 @@ function billRow(d) {
       d.amount_label ? h("span", { class: `item-amount${d.counted ? "" : " uncounted"}` }, d.amount_label) : null
     ),
     h("div", { class: "item-subj" }, d.vendor),
-    h("div", { class: "item-snip" }, [d.invoice, d.file || d.subject, d.via].filter(Boolean).join(" · ")),
+    h("div", { class: "item-snip" }, [d.pay_app, d.invoice, d.file || d.subject, d.via].filter(Boolean).join(" · ")),
     [d.hold, d.ok, d.wrote, d.credit && { ...d.credit, kind: "credit" }].filter(Boolean).map(saidLine),
-    d.locked || d.note || d.warned || d.caution || d.later || d.due_note || d.codes.length
+    d.locked || d.note || d.check || d.retainage_label || d.warned || d.caution || d.later || d.due_note || d.codes.length
       ? h(
           "div",
           { class: "item-meta" },
           d.locked ? heldChip(d) : null,
           d.warned ? chip(d.warned, "chip-danger", "fraud") : null,
+          d.check ? chip(d.check, "chip-warn", "alert") : null,
           d.note ? chip(d.note, "chip-warn", "info") : null,
+          d.retainage_label ? chip(d.retainage_label) : null,
           d.caution ? chip("Check before paying", "chip-warn", "alert") : null,
           d.later ? chip(`Back ${d.later}`, "chip-later", "later") : null,
           d.due_note ? chip(d.due_note) : null,
@@ -455,7 +457,7 @@ export function rowEl(item, spec, { selected, open, onDone, onNotBill }) {
         // Tab stops at the chosen row's buttons only (e does the same), not at every row's on its way to the email.
         tabindex: selected ? "0" : "-1",
         title: act === onDone ? `${label} (e)` : label,
-        "aria-label": [label, d.title || (item.kind === "bill" && d.invoice) || d.subject, d.sender || d.vendor].filter(Boolean).join(", "),
+        "aria-label": [label, d.title || (item.kind === "bill" && (d.pay_app || d.invoice)) || d.subject, d.sender || d.vendor].filter(Boolean).join(", "),
         onclick: (event) => {
           event.preventDefault();
           event.stopPropagation();

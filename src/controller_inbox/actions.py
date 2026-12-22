@@ -7,7 +7,7 @@ from datetime import date, datetime, timezone, tzinfo
 from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
-from controller_inbox import mail_words
+from controller_inbox import mail_words, payapp
 from controller_inbox.classify import POSITIVE_PAY_RE, own_words
 from controller_inbox.clock import aware_utc, day_words, parse_stamp
 from controller_inbox.extract import asked_by
@@ -291,11 +291,16 @@ def extract_actions(
     elif category == DocumentType.AP_INVOICE:
         for bill in bills or [None]:
             number, figure, day, note, key = (bill.number, bill.amount_text, bill.due, bill.due_note, bill.key) if bill else (invoice, fields.primary_amount_text, due, "", "")
-            title = _named("Code and enter", "invoice", number, bill.file_name if bill and len(bills) > 1 else subject)
+            app = payapp.label(bill.pay_app) if bill else ""
+            if app:
+                title = f"Code and enter {app}{f', invoice {number}' if number else ''}{f', {bill.file_name}' if len(bills) > 1 else ''}"
+            else:
+                title = _named("Code and enter", "invoice", number, bill.file_name if bill and len(bills) > 1 else subject)
             if figure:
                 title += f" ({figure})"
             said = f"{day_words(day) or 'unspecified'}{f' ({note})' if note else ''}"
-            add(title, f"Vendor invoice ready for AP. Due {said}.", day or None, _due_priority(day, as_of, importance), "invoice", key)
+            what = "Pay application ready for AP" if app else f"It came with {bill.came_with}: its backup, or a bill of its own" if bill and bill.came_with else "Vendor invoice ready for AP"
+            add(title, f"{what}. Due {said}.", day or None, _due_priority(day, as_of, importance), "invoice", key)
     elif category == DocumentType.CREDIT_MEMO:
         add(
             _named("Enter", "credit memo", fields.credit_number or (f"for invoice {invoice}" if invoice else None), subject),
@@ -484,7 +489,7 @@ def keep_task_status(fresh: list[ActionItem], stored: list[ActionItem]) -> list[
             pairs[n] = old
     for n, item in enumerate(fresh):  # one of several invoices, whose amount is read differently now
         if n not in pairs and item.bill:
-            old = next((key for key, old in held.items() if old.bill == item.bill or (not old.bill and _unpriced(key) == _unpriced(item.title))), None)
+            old = next((key for key, old in held.items() if old.source != payapp.SOURCE and (old.bill == item.bill or (not old.bill and _unpriced(key) == _unpriced(item.title)))), None)
             if old is not None:
                 pairs[n] = held.pop(old)
     for n, item in enumerate(fresh):

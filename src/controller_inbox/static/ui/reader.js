@@ -972,6 +972,60 @@ function askVendor(d, root) {
   box.scrollIntoView({ block: "center" });
 }
 
+/* ---------- A pay application ---------- */
+
+// Its lines as the form was read, each a click from its place on the page, and what re-adding them and last month's
+// pay app say (payapp.py): the server writes the words, so the classic page says the same.
+const CHECK_LOOK = { wrong: ["chip-warn", "alert"], look: ["", "info"], ok: ["chip-ok", "check"], none: ["faint", "info"] };
+
+function payApp(d, ctx) {
+  return (d.pay_apps || []).map((app) => {
+    const file = d.attachments.find((one) => one.n === app.file) || {};
+    const tab = file.preview && app.page ? "page" : file.tables && !app.page ? "tables" : "text";
+    // The page and the line it is opened for: pageView scrolls to its box and marks it, once.
+    const go = (key) => () => {
+      if (tab !== "page") return;
+      keep(d.id, `page-${app.file}`, app.page > 1 ? app.page : null);
+      keep(d.id, `box-${app.file}`, key);
+    };
+    const link = (key, words, attrs) => h("a", { href: ctx.fileUrl(app.file, tab), dataset: { nav: "" }, onclick: go(key), ...attrs }, words);
+    return section(
+      app.title,
+      { class: "pay-app", aside: app.period ? h("span", { class: "rd-h-aside" }, app.period) : null },
+      app.several ? h("p", { class: "muted small" }, app.name) : null,
+      app.said ? h("p", { class: "pay-said" }, app.said) : null,
+      app.trouble ? h("p", { class: "note" }, app.trouble) : null,
+      app.lines.length
+        ? h(
+            "table",
+            { class: "pay-lines" },
+            h(
+              "tbody",
+              null,
+              app.lines.map((line) =>
+                h("tr", { class: line.key === "due" ? "is-due" : null }, h("td", { class: "pay-no" }, line.line), h("th", { scope: "row" }, line.label), h("td", { class: "num" }, link(line.key, line.value, { title: "Show where it is on the page" })))
+              )
+            )
+          )
+        : null,
+      app.checks.length
+        ? h(
+            "ul",
+            { class: "pay-checks" },
+            app.checks.map((check) => {
+              const [look, sign] = CHECK_LOOK[check.level];
+              const at = check.email_id ? check.text.indexOf(check.named) : -1;
+              const words = at < 0 ? check.text : [check.text.slice(0, at), h("a", { href: `/app/mail/${encodeURIComponent(check.email_id)}`, dataset: { nav: "" } }, check.named), check.text.slice(at + check.named.length)];
+              return h("li", { class: `is-${check.level}` }, h("span", { class: `chip ${look}`, "aria-hidden": "true" }, icon(sign, 12)), h("span", null, words, check.note ? h("small", null, check.note) : null));
+            })
+          )
+        : null,
+      app.notes.map((note) => h("p", { class: "muted small" }, note)),
+      app.trouble ? h("p", null, link(null, "Open the page", { class: "btn btn-sm" })) : null
+    );
+  });
+}
+
 /* ---------- The email ---------- */
 
 export function emailView(d, ctx) {
@@ -990,6 +1044,7 @@ export function emailView(d, ctx) {
         replyBox(d),
         alertBox(d),
         d.summary ? h("p", { class: "rd-summary" }, d.summary) : null,
+        payApp(d, ctx),
         knownBox(d),
         payingCard(d, ctx),
         facts(d, ctx),
@@ -1896,6 +1951,13 @@ function pageView(data, ctx) {
       )
     );
     keys.hidden = !fields.length;
+    // Opened from a figure of the email's pay app card: its box, once.
+    const wanted = kept(email.id, `box-${file.n}`);
+    if (wanted) {
+      keep(email.id, `box-${file.n}`, null);
+      const line = fields.find((field) => field.key === wanted);
+      if (line && line.region !== null) reveal(line.region);
+    }
 
     const told = [];
     if (view.source === "text") told.push("Read from the file's own text (exact): each box is exactly what the file says.");

@@ -417,7 +417,7 @@ function billsNotes(data) {
       ? h(
           "p",
           { class: "muted small" },
-          [data.uncounted ? `${plural(data.uncounted, "more email")} not added up: another copy of a bill, or one that says nothing is due.` : "", data.no_amount ? `No amount was read on ${plural(data.no_amount, "bill")}.` : ""].filter(Boolean).join(" ")
+          [data.uncounted ? `${plural(data.uncounted, "more bill")} not added up: ${data.uncounted_said}.` : "", data.no_amount ? `No amount was read on ${plural(data.no_amount, "bill")}.` : ""].filter(Boolean).join(" ")
         )
       : null,
     data.count || data.on_hold.count || (old && old.count) ? h("p", { class: "small" }, h("a", { href: "/bills.csv", download: true }, "Download as a spreadsheet (CSV)")) : null,
@@ -439,10 +439,29 @@ function takenOff(data, putBack) {
   );
 }
 
+/** What the pay applications say is held back: one line, opened to a row for each contract. */
+function retainageHeld(data) {
+  const held = data.retainage;
+  if (!held || !held.rows.length) return null;
+  return h(
+    "details",
+    { class: "card retainage" },
+    h("summary", null, held.title),
+    h("p", { class: "muted small" }, held.about),
+    itemList(held.rows, "", (row) => [
+      mailLink(row.id, row.vendor, "bills"),
+      " ",
+      h("b", { class: "num" }, row.amount_label),
+      h("small", null, [row.percent, row.contract, row.pay_app, row.period && `to ${row.period}`].filter(Boolean).join(" · ")),
+      row.note ? h("small", null, row.note) : null,
+    ])
+  );
+}
+
 /** Bills to pay above its list, in a window too narrow for the overview beside it: the total, the weeks, what the
     total leaves out and the spreadsheet, and what was taken off. */
 export function billsBrief(data, { show, putBack, pay }) {
-  return [data.count ? h("p", { class: "bills-total" }, billsTotal(data)) : null, holdSaid(data), askWhich(data, pay), billWeeks(data, show), ...billsNotes(data), takenOff(data, putBack)].filter(Boolean);
+  return [data.count ? h("p", { class: "bills-total" }, billsTotal(data)) : null, holdSaid(data), askWhich(data, pay), billWeeks(data, show), ...billsNotes(data), retainageHeld(data), takenOff(data, putBack)].filter(Boolean);
 }
 
 /** Bills to pay: what each week adds up to, the ones not to pay, and what is long past due. ``clearOld`` marks
@@ -487,6 +506,7 @@ export function billsView(data, { clearOld, show, putBack, pay }) {
             data.old_to_clear < old.count ? h("p", { class: "muted small" }, `${old.count - data.old_to_clear} put away until later ${old.count - data.old_to_clear === 1 ? "stays" : "stay"} here.`) : null
           )
         : null,
+      retainageHeld(data),
       takenOff(data, putBack),
       csv
     )
