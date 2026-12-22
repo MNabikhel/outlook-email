@@ -34,6 +34,7 @@ from urllib.parse import urlparse
 
 import httpx
 
+from controller_inbox import pay_accounts
 from controller_inbox.config import Settings
 from controller_inbox.models import FOLDERS, DocumentType, ExtractedFields, Importance
 
@@ -1227,7 +1228,7 @@ class LocalReader:
             "max_tokens": self._max_tokens,
             "messages": [
                 {"role": "system", "content": SYSTEM},
-                {"role": "user", "content": user},
+                {"role": "user", "content": pay_accounts.without_held(self.settings, user)},
             ],
         }
         if self._streams:
@@ -1337,7 +1338,7 @@ def _chat_request(
         "model": model or check_model(settings).model or settings.llm_model,
         "temperature": 0.2,
         "max_tokens": max_tokens,
-        "messages": messages,
+        "messages": pay_accounts.messages_without_held(settings, messages),
         "stream": stream,
     }
     return url, payload

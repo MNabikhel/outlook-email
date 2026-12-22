@@ -61,9 +61,24 @@ _MAIL_PASSWORD = re.compile(
 _TO_SEE = re.compile(r"\b(?:view|open|see|access|review|sign|download|release)\b.{0,60}?\b(?:documents?|files?|invoices?|payments?|remittances?|authori[sz]ation|statements?|voicemail)\b", re.I | re.S)
 
 
-def found_in(text: str, *, ours: bool = False) -> Iterator[tuple[str, re.Match[str]]]:
+# "Can you pay the $50 lunch with Venmo and expense it?": a colleague's small everyday spending, by an app.
+_EVERYDAY = re.compile(
+    r"\b(?:lunch(?:es)?|dinners?|breakfasts?|coffees?|drinks|pizzas?|donuts|doughnuts|bagels|snacks|catering|parking|tolls?|taxi|cab|uber|lyft|tips?|flowers|birthday|office\s+supplies|"
+    r"expense\s+(?:it|this|that|them)|expense\s+report)\b", re.I)
+_NOT_EVERYDAY = re.compile(r"\b(?:invoices?|balance|deposit|vendors?|suppliers?|contractors?|subs?|customers?|clients?|urgent\w*|confidential\w*|wire)\b|" + _COIN + r"\b|" + _PREPAID, re.I)
+_AMOUNT = re.compile(r"\$\s?(\d[\d,]*(?:\.\d+)?)|(?<![\w.,])(\d[\d,]*(?:\.\d+)?)\s*(?:dollars|bucks|usd)\b", re.I)
+_SMALL = 250
+
+# A portal to send invoices to, where nothing is paid.
+_SENDS_INVOICES = re.compile(r"\b(?:submit|upload|send|enter|file|deliver)(?:ting|ing)?\s+(?:\w+\s+){0,4}?(?:invoices?|bills|w-?9s?|documents?|paperwork)\b", re.I)
+_ONLY_LOOKS = re.compile(r"\bpayment\s+(?:status|history|dates?)\b|\b(?:view|see|check|track|follow)(?:ing)?\s+(?:\w+\s+)?payments?\b", re.I)
+_PAYS = re.compile(r"\b(?:pay(?:ments?|ing)?|remit(?:tances?)?|wir(?:e|es|ing)|ach|bank(?:ing)?|cards?|deposits?|balance|funds)\b", re.I)
+
+
+def found_in(text: str, *, ours: bool = False, colleague: bool = False) -> Iterator[tuple[str, re.Match[str]]]:
     """Each scam the sender's words show, with the sentence it is in. ``ours``: from a domain the user trusts, where a
-    sign-in with the work password is how the company's own programs open."""
+    sign-in with the work password is how the company's own programs open. ``colleague``: from the user's own company, where a small lunch paid by
+    Venmo is only that."""
     if not _WORTH_READING.search(text):
         return
     said: set[str] = set()
@@ -75,9 +90,9 @@ def found_in(text: str, *, ours: bool = False) -> Iterator[tuple[str, re.Match[s
             continue
         denied = _DENIES.search(sentence)
         for key, found in (
-            ("odd_payment", _odd_payment(sentence)),
+            ("odd_payment", _odd_payment(sentence) and not (colleague and _everyday(f"{earlier} {sentence}"))),
             ("card_details", not denied and _CARD_CODE.search(sentence) and not _BY_PHONE.search(sentence)),
-            ("new_portal", _new_portal(sentence, earlier)),
+            ("new_portal", _new_portal(sentence, earlier, text[match.end() : match.end() + 500])),
             ("mail_password", not ours and not denied and _MAIL_PASSWORD.search(sentence) and _TO_SEE.search(f"{earlier} {sentence}")),
         ):
             if found and key not in said:
@@ -95,6 +110,15 @@ def _odd_payment(sentence: str) -> bool:
     return not _OTHER_WAYS.search(re.sub(_PREPAID, " ", sentence[asked.start() :], flags=re.I))
 
 
-def _new_portal(sentence: str, earlier: str) -> bool:
+def _everyday(said: str) -> bool:
+    amounts = [float((one or other).replace(",", "")) for one, other in _AMOUNT.findall(said)]
+    return bool(_EVERYDAY.search(said)) and not _NOT_EVERYDAY.search(said) and not _WALLET.search(said) and all(amount <= _SMALL for amount in amounts)
+
+
+def _new_portal(sentence: str, earlier: str, after: str) -> bool:
     both = f"{earlier} {sentence}"
-    return bool(_USE_LINK.search(sentence) and _NEW_PORTAL.search(both) and _FROM_NOW.search(both))
+    if not (_USE_LINK.search(sentence) and _NEW_PORTAL.search(both) and _FROM_NOW.search(both)):
+        return False
+    # "Use the portal to submit invoices" asks for no payment, unless something else around it does.
+    rest = _ONLY_LOOKS.sub(" ", _NEW_PORTAL.sub(" ", _USE_LINK.sub(" ", f"{both}. {after}")))
+    return not _SENDS_INVOICES.search(sentence) or bool(_PAYS.search(rest))

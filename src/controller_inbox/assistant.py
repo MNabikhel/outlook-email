@@ -30,7 +30,7 @@ from urllib.parse import quote
 
 import httpx
 
-from controller_inbox import agent, answer_check, asked, bills_asked, chats, documents, memo, model_fit, payment_questions, semantic, table_lookup, vision
+from controller_inbox import agent, answer_check, asked, bills_asked, chats, documents, memo, model_fit, pay_accounts, payment_questions, semantic, table_lookup, vision
 from controller_inbox.asked import MONTH as _MONTH
 from controller_inbox.asked import WEEKDAY as _WEEKDAY
 from controller_inbox.asked import named_day as _named_day
@@ -3530,6 +3530,9 @@ def _read_material(ws: agent.Workspace, *, history, today: str, focus: list[dict
             # An invitation is shown to the model as the meeting it holds, in the app's time zone.
             material += [agent.invitation_text(att, getattr(ws.settings, "tz", None)) for att in email.attachments if agent.is_invitation(att)]
         material.append(_source_block(0, email, len(email.body_text or "") + 1, on_screen=False, tz=getattr(ws.settings, "tz", None)))
+    # A held email's account number reached the model as its last four digits: an answer that gives those read them.
+    read = [*material, *(text for _name, text in files)]
+    material += [cut for text, cut in zip(read, pay_accounts.texts_without_held(ws.settings, read)) if cut != text]
     return {"material": material, "files": files}
 
 

@@ -379,7 +379,7 @@ def extract_actions(
         add("Review payroll register and post payroll JE", subject, due or as_of.isoformat(), Importance.HIGH, "payroll")
     elif category == DocumentType.REMITTANCE_ADVICE:
         add(
-            _named("Apply cash from", "remittance", invoice, subject),
+            _named("Apply cash from", "remittance", _listed([invoice, *fields.invoice_numbers]) if invoice else None, subject),
             "Match the remittance to open AR and post cash.",
             due or as_of.isoformat(),
             Importance.HIGH,
@@ -435,6 +435,7 @@ def extract_actions(
         if open_kind and not plain and not mail_words.REPLY_SUBJECT.match(subject or ""):
             asked = [f"{part.rstrip('.')}." for part in mail_words.requests(subject or "")]  # "Please book the audit accrual", and an empty email
         found = _sentences(own if theirs else f"{subject}.\n{own}")
+        reports: set[str] = set()  # whose expense report the task for one is about
         days = {day for part in found if (part in asked or ACTION_RE.search(part)) and (day := day_asked(part))}
         for sentence in found:
             if not ACTION_RE.search(sentence) and sentence not in asked:
@@ -463,6 +464,14 @@ def extract_actions(
                     continue  # entering the invoice is the first step of paying it
             if mail_words.only_says_review(sentence) and (quote or category == DocumentType.NOTIFICATION or any(item.source == "invoice" for item in items)):
                 continue  # the task to enter the invoice, or to decide on the quote, says as much
+            whose = mail_words.expense_report_of(sentence) if "receipts" not in flags else None
+            report = next((n for n, item in enumerate(items) if item.source == "expense"), None)
+            if whose is not None and report is not None and whose in (reports := reports or {whose}):
+                # "Could you please approve my expense report for November?" is the task it has, for the day it gives.
+                items[report] = replace(items[report], detail=sentence.strip())
+                if (day := day_asked(sentence)) and items[report].due_date in (None, due):
+                    items[report] = replace(items[report], due_date=day, priority=_due_priority(day, as_of, items[report].priority))
+                continue
             if (w9 and mail_words.sends_the_w9(sentence)) or (renewal and mail_words.says_no_in_time(sentence)):
                 continue
             if category in (DocumentType.REPLY_NEEDED, DocumentType.APPROVAL_REQUEST) and mail_words.only_wants_an_answer(sentence):
@@ -518,10 +527,8 @@ def extract_actions(
         title = _named("Decide on", mail_words.quote_word(subject), None, subject) + (f" ({amount_txt})" if amount is not None else "")
         add(title, "A quote, not a bill: nothing is owed until you order.", due, _due_priority(due, as_of, importance), "quote")
     elif chaser and not body_tasks:
-        named = list(dict.fromkeys([invoice, *fields.invoice_numbers])) if invoice else []
-        if len(named) > 1:
-            listed = ", ".join(named) if len(named) < 5 else ", ".join([*named[:3], f"{len(named) - 3} more"])
-            about = f"when will invoices {' and '.join(listed.rsplit(', ', 1))} be paid"
+        if invoice and len(set(named := [invoice, *fields.invoice_numbers])) > 1:
+            about = f"when will invoices {_listed(named)} be paid"
         else:
             about = f"when will invoice {invoice} be paid" if invoice else subject
         add(f"Reply to {who}: {about}", "They asked when it will be paid.", None, _due_priority(None, as_of, importance), "reply")
@@ -634,6 +641,13 @@ def keep_task_status(fresh: list[ActionItem], stored: list[ActionItem]) -> list[
 def _unpriced(title: str) -> str:
     """A task's title without the amount it ends with."""
     return re.sub(r"\s*\([^()]*\)$", "", title.strip().lower())
+
+
+def _listed(numbers: list[str]) -> str:
+    """Invoice numbers as a task names them: "INV-1 and INV-2", and past four the first three and how many more."""
+    named = list(dict.fromkeys(numbers))
+    listed = ", ".join(named) if len(named) < 5 else ", ".join([*named[:3], f"{len(named) - 3} more"])
+    return " and ".join(listed.rsplit(", ", 1))
 
 
 def _named(verb: str, noun: str, number: str | None, subject: str) -> str:

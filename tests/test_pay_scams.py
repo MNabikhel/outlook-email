@@ -75,3 +75,55 @@ def test_a_very_long_email_is_read_quickly(piece):
     start = time.perf_counter()
     list(pay_scams.found_in(body))
     assert time.perf_counter() - start < 3, piece
+
+
+OURS = "ridgelinebuild.example"
+
+
+@pytest.mark.parametrize("body", [
+    "Can you pay the $50 lunch with Venmo and expense it?",
+    "The team lunch was $48.20. Can you pay it with Venmo and expense it?",
+    "Could you send Sam $20 by Venmo for parking?",
+    "Please pay for the coffee through Cash App, I will add it to my expense report.",
+])
+def test_a_colleagues_lunch_is_no_scam(store, settings, body):
+    fraud.set_domain_trust(store, settings, OURS)
+    email = put(store, settings, "l1", subject="Thursday", sender=f"tom.alvarez@{OURS}", name="Tom Alvarez", body=body)
+    assert not fraud.doubted(email) and "caution_rule" not in {task.source for task in email.actions}, _signals(store, email.id)
+
+
+@pytest.mark.parametrize(("sender", "body"), [
+    (f"tom.alvarez@{OURS}", "Please pay the $7,912 balance by Zelle to 555-0177 and expense it."),
+    (f"tom.alvarez@{OURS}", "Can you send $900 by Venmo for the client dinner?"),
+    (f"tom.alvarez@{OURS}", "Can you send the money by Zelle? I will pay you back."),
+    (f"tom.alvarez@{OURS}", "Please pay the lunch invoice in Bitcoin."),
+    ("tom@stranger.example", "Can you pay the $50 lunch with Venmo and expense it?"),
+])
+def test_a_colleagues_larger_ask_or_a_strangers_still_has_the_caution(store, settings, sender, body):
+    fraud.set_domain_trust(store, settings, OURS)
+    email = put(store, settings, "l2", subject="Thursday", sender=sender, name="Tom Alvarez", body=body)
+    assert "odd_payment" in _signals(store, email.id) and fraud.doubted(email)
+
+
+@pytest.mark.parametrize("body", [
+    "We are moving to a new payment portal. Going forward, please use the portal to submit invoices.",
+    "We have a new vendor payment portal. From now on, use this link to upload your invoices and W-9: https://portal.client.example",
+    "Our new payment portal is live. Going forward, to submit an invoice please use the portal.",
+    "We have a new payment portal. Going forward use the portal for submitting invoices and checking payment status.",
+])
+def test_a_portal_to_send_invoices_to_is_no_scam(store, settings, body):
+    email = put(store, settings, "p1", subject="New portal", sender="ap@client.example", name="Client AP", body=body)
+    assert not fraud.doubted(email) and "caution_rule" not in {task.source for task in email.actions}, _signals(store, email.id)
+
+
+@pytest.mark.parametrize("body", [
+    "We are moving to a new payment portal. Going forward, please use the portal to pay invoices.",
+    "We have a new payment portal. Going forward, please use the portal to submit invoices and payments.",
+    "All payments now go to our new payment portal. From now on, use the portal to submit invoices.",
+    "We have a new payment portal. Going forward use the portal to submit invoices. Please make your payments there too.",
+    "We have a new payment portal. From now on use this link to submit payment for your invoices.",
+    "We have a new payment portal. Going forward use the portal to submit invoices and confirm your bank details.",
+])
+def test_a_portal_to_pay_on_still_has_the_caution(store, settings, body):
+    email = put(store, settings, "p2", subject="New portal", sender="ar@harbor-billing.example", name="Harbor", body=body)
+    assert "new_portal" in _signals(store, email.id) and fraud.doubted(email)
