@@ -435,6 +435,7 @@
     try {
       drawerBody.innerHTML = html;
       bringBackReplies(drawerBody);
+      bringBackCorrection(drawerBody);
       sayRelease(drawerBody);
       drawerBody.scrollTop = 0;
       $(".drawer-close", drawer).focus({ preventScroll: true });
@@ -454,6 +455,72 @@
     markOpen(null);
     if (returnFocus && document.contains(returnFocus)) returnFocus.focus({ preventScroll: true });
     return true;
+  }
+
+  /* "Wrong category?" typed in the preview and not saved: it stays when the preview is closed, and when the save fails.
+     The workspace keeps it in the same place (ui/kept.js). */
+  const CORRECTING_KEY = "closedesk-correcting";
+  const CORRECT_PATH = /^\/inbox\/([^/]+)\/correct$/;
+  const correctionOf = (form) => `correction:${decodeURIComponent((form.getAttribute("action") || "").match(CORRECT_PATH)[1])}`;
+  const correcting = (root) => $$("form[action$='/correct']", root).filter((form) => CORRECT_PATH.test(form.getAttribute("action")));
+
+  function keepCorrection(event) {
+    const form = event.target.closest?.("form[action$='/correct']");
+    if (!form || !CORRECT_PATH.test(form.getAttribute("action"))) return;
+    const { category, reason } = form.elements;
+    const chosen = category.options[category.selectedIndex].defaultSelected ? "" : category.value;
+    const notes = keptNotes();
+    if (chosen || reason.value) notes.set(correctionOf(form), { open: true, category: chosen, reason: reason.value });
+    else notes.delete(correctionOf(form));
+    try {
+      sessionStorage.setItem(KEPT_KEY, JSON.stringify([...notes]));
+    } catch (error) {
+      /* no storage: it lasts as long as the preview */
+    }
+  }
+  drawer?.addEventListener("input", keepCorrection);
+  drawer?.addEventListener("change", keepCorrection);
+
+  function bringBackCorrection(root) {
+    const notes = keptNotes();
+    for (const form of correcting(root)) {
+      const left = notes.get(correctionOf(form));
+      if (!left) continue;
+      if (left.category) form.elements.category.value = left.category;
+      form.elements.reason.value = left.reason || "";
+      if (left.open) form.closest("details").open = true;
+    }
+  }
+
+  // Which one was sent, for the page that comes next: saved, its words go; not saved, Back opens the preview again.
+  document.addEventListener("submit", (event) => {
+    const form = event.target;
+    if (event.defaultPrevented || !CORRECT_PATH.test(form.getAttribute("action") || "")) return;
+    try {
+      sessionStorage.setItem(CORRECTING_KEY, JSON.stringify({ kept: correctionOf(form), at: here(), preview: Boolean(drawer?.contains(form)) }));
+    } catch (error) {
+      /* no storage here */
+    }
+  });
+
+  function afterCorrection() {
+    let sent = null;
+    try {
+      sent = JSON.parse(sessionStorage.getItem(CORRECTING_KEY));
+      sessionStorage.removeItem(CORRECTING_KEY);
+    } catch (error) {
+      return;
+    }
+    if (!sent) return;
+    if (arrived.redirectCount && ["corrected", "corrected-safe"].includes(noticed)) {
+      const notes = keptNotes();
+      notes.delete(sent.kept);
+      try {
+        sessionStorage.setItem(KEPT_KEY, JSON.stringify([...notes]));
+      } catch (error) {
+        /* no storage here */
+      }
+    } else if (sent.preview && arrived.type === "back_forward" && sent.at === here()) openPreview(sent.kept.slice("correction:".length));
   }
 
   /* ---------- Open original, draft a reply ---------- */
@@ -691,6 +758,29 @@
     }
   }
 
+  // The month-long copy of each reply as this tab last saw or wrote it: one that reads otherwise was written somewhere
+  // else, and isn't written over (ui/kept.js does the same).
+  const seen = new Map();
+  const words = (one) => (one && (one.text.trim() || one.ask.trim()) ? JSON.stringify([one.text, one.ask]) : "");
+
+  function sayApart(box, apart) {
+    let said = $(".draft-apart", box);
+    if (!said) {
+      if (!apart) return;
+      said = Object.assign(document.createElement("p"), { className: "note draft-apart", textContent: "This reply was changed somewhere else, in another tab say. What you type here is kept in this tab only. " });
+      said.setAttribute("role", "status");
+      const mine = Object.assign(document.createElement("button"), { type: "button", className: "tiny ghost", textContent: "Keep this one instead" });
+      mine.addEventListener("click", () => {
+        seen.set(replyKey(box), words(keptReplies().get(replyKey(box))));
+        box.dataset.typed = "1";
+        keepReply(box);
+      });
+      said.append(mine);
+      $(".draft-text", box).before(said);
+    }
+    said.hidden = !apart;
+  }
+
   function keptReplies() {
     try {
       return new Map(JSON.parse(localStorage.getItem(REPLIES_KEY) || "[]").filter(([, one]) => Date.now() - one.at < REPLY_DAYS * 86400000));
@@ -721,11 +811,15 @@
       safety: box.classList.contains("safety"),
       typed: Boolean(box.dataset.typed),
     };
-    notes.set(replyKey(box), reply);
+    const replies = keptReplies();
+    const theirs = words(replies.get(replyKey(box)));
+    const apart = reply.typed && Boolean(theirs) && theirs !== seen.get(replyKey(box)) && theirs !== words(reply);
+    notes.set(replyKey(box), apart ? { ...reply, apart } : reply);
+    sayApart(box, apart);
     try {
       sessionStorage.setItem(KEPT_KEY, JSON.stringify([...notes]));
-      if (!reply.typed) return;
-      const replies = keptReplies();
+      if (!reply.typed || apart) return;
+      seen.set(replyKey(box), words(reply));
       replies.delete(replyKey(box));
       // Emptied, there are no words of yours left to stay.
       if (reply.text.trim() || reply.ask.trim()) replies.set(replyKey(box), { ...reply, at: Date.now() });
@@ -749,14 +843,19 @@
     const notes = keptNotes();
     const replies = keptReplies();
     $$(".draft-box[data-draft-for]", root).forEach((box) => {
-      const reply = replies.get(replyKey(box)) || notes.get(replyKey(box)); // typed in another tab since: the newer one
+      const own = notes.get(replyKey(box));
+      const reply = (!own?.apart && replies.get(replyKey(box))) || own; // typed in another tab since: the newer one
+      seen.set(replyKey(box), reply?.apart ? null : words(replies.get(replyKey(box))));
       if (!reply || !(reply.text || "").trim()) return;
       fillReply(box, reply);
       if (reply.typed) box.dataset.typed = "1";
+      sayApart(box, Boolean(reply.apart));
       box.hidden = false;
     });
   }
   bringBackReplies();
+  // Come back to with Back, the browser puts what was in the boxes then over that: filled again with what is kept now.
+  window.addEventListener("pageshow", () => bringBackReplies());
 
   document.addEventListener("input", (event) => {
     const box = event.target.closest(".draft-box[data-draft-for]");
@@ -2328,4 +2427,5 @@
     above.push({ tag, level });
     if (level !== tag) heading.setAttribute("aria-level", String(level));
   }
+  afterCorrection(); // last: opening the preview again needs all of the page's parts
 })();

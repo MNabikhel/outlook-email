@@ -4,7 +4,7 @@
 import { h, icon, replace, toast, plural, isTyping, keepTabIn, reducedMotion, saveFrom, $ } from "./dom.js";
 import { getJSON, getBlob, postJSON, mailPath, filePath, inSentence } from "./api.js";
 import { previewPane, thumb } from "./preview.js";
-import { keep, kept } from "./kept.js";
+import { keep, keepThisOne, saw, kept } from "./kept.js";
 import { toReview } from "./lists.js";
 import { findInParts, piecesFound } from "./find.js";
 import { vendorLink } from "./vendor.js";
@@ -1026,6 +1026,13 @@ function newReply(id, name, left) {
   let locked = false;
   let writing = false;
   let typed = Boolean(left.typed); // words of yours: kept when CloseDesk is closed too (kept.js)
+  saw(id, name, left);
+  // Said when the reply was written somewhere else meanwhile: what is here stays in this tab until it is chosen.
+  const apart = h("p", { class: "note draft-apart", role: "status", hidden: !left.apart }, "This reply was changed somewhere else, in another tab say. What you type here is kept in this tab only. ",
+    h("button", { type: "button", class: "btn btn-sm", onclick: () => {
+      typed = true;
+      apart.hidden = !keepThisOne(id, name, now());
+    } }, "Keep this one instead"));
   const mailto = h("a", { class: "btn btn-sm", hidden: true, onclick: () => {
     if ([...text.value].length > MAIL_CHARS) toast(`A mail app gets only the first ${MAIL_CHARS.toLocaleString("en-US")} characters of a reply this long. Use Copy for all of it.`, { ms: 9000 });
   } }, "Open in mail app");
@@ -1035,9 +1042,10 @@ function newReply(id, name, left) {
     const words = [...text.value].slice(0, MAIL_CHARS).join("").replace(/\r?\n/g, "\r\n");
     if (mail) mailto.setAttribute("href", `${mail}&body=${encodeURIComponent(words)}`);
   };
+  const now = () => ({ text: text.value, ask: askFor.value, note: note.textContent, mail, safety: box.classList.contains("safety"), typed });
   const changed = () => {
     link();
-    keep(id, name, { text: text.value, ask: askFor.value, note: note.textContent, mail, safety: box.classList.contains("safety"), typed });
+    apart.hidden = !keep(id, name, now());
   };
   const typing = () => {
     typed = true;
@@ -1066,6 +1074,7 @@ function newReply(id, name, left) {
     "section",
     { class: `draft${left.safety ? " safety" : ""}` },
     h("div", { class: "draft-head" }, h("b", null, "Reply draft"), note, h("button", { type: "button", class: "icon-btn", "aria-label": "Close the draft", onclick: close }, icon("x", 14))),
+    apart,
     text,
     h(
       "div",
