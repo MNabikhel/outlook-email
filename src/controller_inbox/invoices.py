@@ -182,6 +182,11 @@ _MARKER = re.compile(r"\[[a-z]+(?: [^\]\n]{0,80})?\][ \t]*$")
 _LONGEST_AGO, _LONGEST_AHEAD = 366, 62
 
 
+# The day after an invoice's number: "9003318821 / 12/15/2026", and "Invoice TF-0912      12 Sept 2026" with nothing else on
+# the line (and no heading over it that calls it the due date).
+_DATE_BESIDE = re.compile(rf"\s*(?:/|,?\s*(?:date[d:]?|of)(?![a-z]))\s*({_ANY_DATE})", re.I)
+_ENDS_IN_DATE = re.compile(rf"[ \t]*[,|\u2013-]?[ \t]*({_ANY_DATE})(?:[ |\t]+(?:terms:?[ \t]*)?net[ \t]*\d+(?:[ \t]+days)?)?[ \t]*$", re.I | re.M)
+_DATE_BEFORE = re.compile(rf"[ \t|]*({_ANY_DATE})[ \t|]+(?:(?:invoice|inv|bill)\b\.?[ \t|]*#?[ \t]*)?", re.I)
 _FROM_THE_WORK = re.compile(r"\s*(?:from|of|after)\s+(?:the\s+)?(?:date\s+of\s+)?(?:delivery|service|completion|pickup|shipment|installation)\b", re.I)
 # The day those terms count from: "Delivered 08/18/26", "completed on September 21"; or said beside them ("net 10, we finished yesterday").
 _WORK_DONE = re.compile(r"\b(?:delivered|delivery\s+date|date\s+of\s+(?:delivery|service|completion)|service\s+date|completed|completion\s+date|finished|installed|picked\s+up|shipped|ship(?:ped|ment)?\s+date)\b[\s:|]*(?:on\s+)?(?P<day>" + _A_DAY_SAID + r"|yesterday\b)", re.I)
@@ -329,10 +334,9 @@ def invoice_date(text: str, received: date, number: str = "") -> date | None:
         lines = [line for line in text[:4000].split("\n") if line.strip() and not _MARKER.match(line)]
         return [match.group(1) for line in lines[:16] if (match := _DATE_LINE.fullmatch(line))]
 
-    beside = re.compile(rf"(?<![\w-]){re.escape(number)}\s*(?:/|,?\s*(?:date[d:]?|of)(?![a-z]))\s*({_ANY_DATE})", re.I) if number else None
-    first = re.compile(rf"^[ \t|]*({_ANY_DATE})[ \t|]+(?:(?:invoice|inv|bill)\b\.?[ \t|]*#?[ \t]*)?{re.escape(number)}(?![\w-])", re.I | re.M) if number else None
-    # "Invoice TF-0912      12 Sept 2026": nothing else on the line, and no heading over it that calls it the due date.
-    ends = re.compile(rf"^[^\n]{{0,40}}(?<![\w-]){re.escape(number)}[ \t]*[,|\u2013-]?[ \t]*({_ANY_DATE})(?:[ |\t]+(?:terms:?[ \t]*)?net[ \t]*\d+(?:[ \t]+days)?)?[ \t]*$", re.I | re.M) if number else None
+    # Where the number stands. The days beside it are patterns of their own, made once: a long one for each number took longer
+    # than the reading.
+    named = re.compile(rf"(?<![\w-]){re.escape(number)}", re.I) if number else None
 
     def at_the_end() -> Iterable[str]:
         # "Ridgeline Build                         9/21/26": beside who it is billed to, with nothing to say it is another day.
@@ -346,18 +350,28 @@ def invoice_date(text: str, received: date, number: str = "") -> date | None:
                 yield day.isoformat()
 
     def with_number() -> Iterable[str]:
-        for match in ends.finditer(text[:4000]) if ends else ():
-            above = text[: match.start()].rstrip().rpartition("\n")[2]
-            if not re.search(r"(?i)\bdue\b", f"{above}\n{match.group(0)}"):
-                yield match.group(1)
-        for match in first.finditer(text) if first else ():  # "08/05/26  Inv 55102       246.80   terms net 30"
-            above = text[: match.start()].rstrip().rpartition("\n")[2]
-            if not re.search(r"(?i)\bdue\b", above):
-                yield match.group(1)
+        near = text[:4000]
+        for match in named.finditer(near) if named else ():
+            if not (ends := _ENDS_IN_DATE.match(near, match.end())):
+                continue
+            starts = near.rfind("\n", 0, match.start()) + 1
+            if match.start() - starts <= 40:
+                above = near[:starts].rstrip().rpartition("\n")[2]
+                if not re.search(r"(?i)\bdue\b", f"{above}\n{near[starts : ends.end()]}"):
+                    yield ends.group(1)
+        for match in named.finditer(text) if named else ():  # "08/05/26  Inv 55102       246.80   terms net 30"
+            before = max(0, match.start() - 200)
+            starts = text.rfind("\n", before, match.start()) + 1
+            if (not starts and before) or re.match(r"[\w-]", text[match.end() : match.end() + 1]):
+                continue
+            if found := _DATE_BEFORE.fullmatch(text, starts, match.start()):
+                above = text[max(0, starts - 400) : starts].rstrip().rpartition("\n")[2]
+                if not re.search(r"(?i)\bdue\b", above):
+                    yield found.group(1)
 
     for given in (
         labelled(),
-        [match.group(1) for match in beside.finditer(text)] if beside else [],
+        [found.group(1) for match in named.finditer(text) if (found := _DATE_BESIDE.match(text, match.end()))] if named else [],
         with_number(),
         plain(),
         alone(),

@@ -4,11 +4,13 @@ import hashlib
 import json
 import re
 import sqlite3
+import threading
 import unicodedata
 import uuid
 from collections import Counter
 from types import SimpleNamespace
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import lru_cache
 from datetime import date, datetime, timedelta, timezone
@@ -469,10 +471,11 @@ SETTING_KEYS = frozenset(
 BUSY_TIMEOUT_SECONDS = 30.0
 
 # The invoices each email holds, a row for each number: (email_id, sender_email, sha256 of its file, number as
-# ``invoice_key`` gives it). ``emails`` narrows it to some of them.
+# ``invoice_key`` gives it). ``emails`` narrows it to some of them; ``fields`` and ``files`` leave out the emails' own
+# fields and the files that can't hold a number looked for, before anything is read in them.
 _INVOICES_HELD = """
     SELECT e.id AS email_id, e.sender_email, '' AS sha256, invoice_key(n.value) AS number
-    FROM (SELECT id, sender_email, category, CASE WHEN json_valid(extracted) THEN extracted ELSE '{{}}' END AS extracted FROM emails {emails}) e,
+    FROM (SELECT id, sender_email, category, CASE WHEN json_valid(extracted) THEN extracted ELSE '{{}}' END AS extracted FROM emails {emails}{fields}) e,
         json_each(e.extracted, '$.invoice_numbers') n
     -- A credit memo holds a repeat of its own number only, and a vendor's statement of none it lists.
     WHERE COALESCE(e.category, '') != 'vendor_statement'
@@ -483,7 +486,7 @@ _INVOICES_HELD = """
     SELECT e.id, e.sender_email, a.sha256, invoice_key(n.value)
     FROM (SELECT id, sender_email FROM emails {emails}) e JOIN (
             SELECT email_id, filename, document_type, sha256, CASE WHEN json_valid(extracted_fields) THEN extracted_fields ELSE '{{}}' END AS extracted_fields
-            FROM attachments
+            FROM attachments{files}
         ) a ON a.email_id = e.id, json_each(a.extracted_fields, '$.invoice_numbers') n
     WHERE COALESCE(a.document_type, '') != 'vendor_statement'
         AND NOT (COALESCE(a.document_type, '') = 'credit_memo' AND COALESCE(invoice_key(json_extract(a.extracted_fields, '$.credit_number')), '') != invoice_key(n.value))
@@ -494,7 +497,7 @@ _INVOICES_HELD = """
             OR lower(a.filename) LIKE '%.csv' OR lower(a.filename) LIKE '%.tsv'))
         AND NOT (COALESCE(a.document_type, '') NOT IN ('ap_invoice', 'credit_memo') AND json_array_length(a.extracted_fields, '$.invoice_numbers') > 1)
 """
-_EVERY_INVOICE = _INVOICES_HELD.format(emails="")
+_EVERY_INVOICE = _INVOICES_HELD.format(emails="", fields="", files="")
 # Whether an email is to enter in AP, over the emails table: filed as an AP invoice, or bringing one, unless you filed it
 # as something else yourself ("this is a credit memo"). One you filed as an approval, a payment to release or changed bank
 # details can still bring a bill.
@@ -587,6 +590,38 @@ def _filed_now(conn: sqlite3.Connection, email_id: str) -> bytes | None:
     return _filed_as(row, conn.execute("SELECT id, extracted_fields, extracted_text FROM attachments WHERE email_id = ?", (email_id,)).fetchall()) if row else None
 
 
+class _Kept:
+    """The connections of one piece of work (``Store.kept_open``) that are free to be used again."""
+
+    def __init__(self, store: Store) -> None:
+        self.store = store
+        self._free: list[sqlite3.Connection] = []
+        self._over = False
+        self._lock = threading.Lock()
+
+    def take(self) -> sqlite3.Connection | None:
+        with self._lock:
+            return self._free.pop() if self._free else None
+
+    def put(self, conn: sqlite3.Connection) -> bool:
+        """Whether it is kept: not once the work is over."""
+        with self._lock:
+            if not self._over:
+                self._free.append(conn)
+            return not self._over
+
+    def close(self) -> None:
+        with self._lock:
+            self._over = True
+            free, self._free = self._free, []
+        for conn in free:
+            conn.close()
+
+
+# Of the work that runs now, in whichever thread it goes on.
+_KEPT: ContextVar[_Kept | None] = ContextVar("kept_open", default=None)
+
+
 class Store:
     def __init__(self, path: Path):
         self.path = Path(path)
@@ -604,10 +639,10 @@ class Store:
             _migrate(conn)
             _watch_bills(conn)
 
-    @contextmanager
-    def connect(self) -> Iterator[sqlite3.Connection]:
+    def _opened(self) -> sqlite3.Connection:
         # Another process (the scheduled run, the dashboard) may be writing; wait for it instead of failing.
-        conn = sqlite3.connect(self.path, timeout=BUSY_TIMEOUT_SECONDS)
+        # A page is made in worker threads, one after the other, that hand the connection on (``kept_open``).
+        conn = sqlite3.connect(self.path, timeout=BUSY_TIMEOUT_SECONDS, check_same_thread=False)
         conn.row_factory = sqlite3.Row
         # SQLite's lower() and LIKE only fold A-Z; search compares fold(column) with a folded pattern instead.
         conn.create_function("fold", 1, _fold, deterministic=True)
@@ -615,25 +650,40 @@ class Store:
         conn.create_function("has_word", 2, _has_word, deterministic=True)
         conn.execute(f"PRAGMA busy_timeout = {int(BUSY_TIMEOUT_SECONDS * 1000)}")
         conn.execute("PRAGMA foreign_keys = ON")
+        return conn
+
+    @contextmanager
+    def connect(self) -> Iterator[sqlite3.Connection]:
+        kept = _KEPT.get()
+        if kept is None or kept.store is not self:
+            kept = None
+        conn = (kept and kept.take()) or self._opened()
+        done = False
         try:
             yield conn
             conn.commit()
+            done = True
         finally:
-            conn.close()
+            if not (done and kept and kept.put(conn)):
+                conn.close()
 
     @contextmanager
     def kept_open(self) -> Iterator[None]:
-        """The database stays open for a long run of changes. Whenever its last connection closes, SQLite packs its
-        journal away, and doing that after every single change took most of the time of saving mail."""
-        conn = sqlite3.connect(self.path, timeout=BUSY_TIMEOUT_SECONDS)
+        """The database stays open for a long run of work, or for one page, from its first use to the end. Whenever its last connection closes, SQLite
+        packs its journal away, and doing that after every single change took most of the time of saving mail. And a new
+        connection reads the whole list of tables before its first question, which took half the time of reading an
+        email, so the connections are used again here; one that something went wrong on isn't."""
+        kept = _KEPT.get()
+        if kept is not None and kept.store is self:  # inside another one
+            yield
+            return
+        kept = _Kept(self)
+        token = _KEPT.set(kept)
         try:
-            try:
-                conn.execute("SELECT COUNT(*) FROM sync_state").fetchone()  # it counts as open from its first read
-            except sqlite3.DatabaseError:
-                pass  # what is wrong with it is said by the first change itself
             yield
         finally:
-            conn.close()
+            _KEPT.reset(token)
+            kept.close()
 
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
@@ -1889,11 +1939,15 @@ class Store:
     def find_duplicate_invoices(self, invoice_number: str, exclude_email_id: str) -> list[str]:
         if not invoice_number:
             return []
+        key = _invoice_key(invoice_number)
+        # The key keeps the digits as they are written: what doesn't have its longest run of them isn't looked into.
+        digits = max(re.findall("[0-9]+", key), key=len, default="")
+        held = _INVOICES_HELD.format(emails="", fields=" WHERE instr(extracted, ?)", files=" WHERE instr(extracted_fields, ?)") if digits else _EVERY_INVOICE
         with self.connect() as conn:
             rows = conn.execute(
-                f"SELECT DISTINCT email_id FROM ({_EVERY_INVOICE}) WHERE number = ? AND email_id != ?",
+                f"SELECT DISTINCT email_id FROM ({held}) WHERE number = ? AND email_id != ?",
                 # Only an invoice number counts: the same digits as a PO number or an account ending are not a repeat.
-                (_invoice_key(invoice_number), exclude_email_id),
+                (*([digits] * 2 if digits else []), key, exclude_email_id),
             ).fetchall()
         return [row["email_id"] for row in rows]
 
@@ -1906,7 +1960,7 @@ class Store:
             else:
                 rows = []
                 for chunk in _chunks(list(dict.fromkeys(email_ids))):
-                    held = _INVOICES_HELD.format(emails=f"WHERE id IN ({', '.join('?' for _ in chunk)})")
+                    held = _INVOICES_HELD.format(emails=f"WHERE id IN ({', '.join('?' for _ in chunk)})", fields="", files="")
                     rows += conn.execute(f"SELECT DISTINCT email_id, number FROM ({held}) WHERE COALESCE(number, '') != ''", [*chunk, *chunk]).fetchall()
         return [(row["email_id"], row["number"]) for row in rows]
 
@@ -2041,7 +2095,7 @@ class Store:
         sender's address, the file's SHA-256, the email's id). Not of mail that only names one (a colleague's question),
         nor of mail held as possible payment fraud: marking those done says nothing about the bill.
         ``copies``: those closed as another copy of a bill instead."""
-        done = _INVOICES_HELD.format(emails=f"WHERE COALESCE(done_at, '') != '' AND {_BRINGS_INVOICE} AND NOT {_HELD_SQL} AND {'' if copies else 'NOT '}({_CLOSED_COPY})")
+        done = _INVOICES_HELD.format(emails=f"WHERE COALESCE(done_at, '') != '' AND {_BRINGS_INVOICE} AND NOT {_HELD_SQL} AND {'' if copies else 'NOT '}({_CLOSED_COPY})", fields="", files="")
         with self.connect() as conn:
             rows = conn.execute(f"SELECT number, sender_email, sha256, email_id FROM ({done}) WHERE COALESCE(number, '') != ''").fetchall()
         return [(row["number"], row["sender_email"] or "", row["sha256"] or "", row["email_id"]) for row in rows]
@@ -2204,7 +2258,7 @@ class Store:
         with self.connect() as conn:
             rows = conn.execute(
                 f"""SELECT id, subject, sender_name, sender_email, reply_to, received_at, created_at, body_text, flags, COALESCE(done_at, '') != '' AS done FROM emails
-                    WHERE lower(substr(sender_email, instr(sender_email, '@') + 1)) = ? AND received_at >= ? AND NOT {_HELD_SQL} ORDER BY received_at DESC LIMIT ?""",
+                    WHERE lower(substr(sender_email, instr(sender_email, '@') + 1)) = ? AND received_at >= ? AND NOT {_HELD_SQL} ORDER BY received_at DESC, rowid LIMIT ?""",
                 (domain, since, limit),
             ).fetchall()
         texts = ("subject", "sender_name", "sender_email", "reply_to", "received_at", "created_at", "body_text")
@@ -2283,7 +2337,7 @@ class Store:
         with self.connect() as conn:
             rows = conn.execute(
                 f"""SELECT e.id FROM emails e WHERE lower(substr(e.sender_email, instr(e.sender_email, '@') + 1)) IN ({', '.join('?' * len(domains))})
-                    AND e.category = 'ap_invoice' AND NOT EXISTS (SELECT 1 FROM attachments a WHERE a.email_id = e.id AND a.document_type = 'ap_invoice')""", domains).fetchall()
+                    AND e.category = 'ap_invoice' AND NOT EXISTS (SELECT 1 FROM attachments a WHERE a.email_id = e.id AND a.document_type = 'ap_invoice') ORDER BY e.rowid""", domains).fetchall()
         return [row[0] for row in rows]
 
     def unpaid_invoice_ids(self) -> list[str]:
@@ -3032,6 +3086,13 @@ class Store:
             )
             return len(tasks)
 
+    def call_left(self, email_id: str) -> bool:
+        """Whether an email marked done still has the call to make before a payment open (``set_done`` leaves it so)."""
+        with self.connect() as conn:
+            return conn.execute(
+                f"SELECT 1 FROM action_items WHERE email_id = ? AND status = 'open' AND NOT {_GOES_WITH_DONE} LIMIT 1", (email_id,)
+            ).fetchone() is not None
+
     @staticmethod
     def _put_by(conn: sqlite3.Connection, email_id: str) -> dict[str, Any]:
         """Whether an email is done or put away, and what each would be undone to: when it was marked done, the tasks
@@ -3750,7 +3811,7 @@ class Store:
         with self.connect() as conn:
             rows = conn.execute(
                 """SELECT id FROM emails WHERE lower(substr(sender_email, instr(sender_email, '@') + 1)) = ?
-                   AND (flags LIKE '%"user_trained"%' OR model_status = 'corrected') ORDER BY received_at DESC""",
+                   AND (flags LIKE '%"user_trained"%' OR model_status = 'corrected') ORDER BY received_at DESC, rowid""",
                 (domain.lower(),),
             ).fetchall()
         return [row["id"] for row in rows]
@@ -4647,12 +4708,19 @@ def _migrate(conn: sqlite3.Connection) -> None:
         "CREATE INDEX IF NOT EXISTS idx_emails_created ON emails(created_at)",
         "CREATE INDEX IF NOT EXISTS idx_emails_message_id ON emails(internet_message_id, source)",
         "CREATE INDEX IF NOT EXISTS idx_emails_sender ON emails(lower(sender_email))",
-        "CREATE INDEX IF NOT EXISTS idx_emails_domain ON emails(lower(substr(sender_email, instr(sender_email, '@') + 1)))",
+        # By domain, with what tells whether an email counts: who mail comes from is counted for every email read,
+        # without going through what the emails say.
+        "CREATE INDEX IF NOT EXISTS idx_emails_from ON emails(lower(substr(sender_email, instr(sender_email, '@') + 1)), flags, source, sender_email)",
+        "DROP INDEX IF EXISTS idx_emails_domain",  # that one, without the rest
         "CREATE INDEX IF NOT EXISTS idx_corrections_email ON corrections(email_id)",
         "CREATE INDEX IF NOT EXISTS idx_corrections_sender ON corrections(lower(sender_email))",
         "CREATE INDEX IF NOT EXISTS idx_fraud_log_email ON fraud_log(email_id)",
         "CREATE INDEX IF NOT EXISTS idx_cost_codings_sender ON cost_codings(sender_email)",
         "CREATE INDEX IF NOT EXISTS idx_embeddings_email ON embeddings(model, email_id)",
+        # Asked for every page or every email read, and mostly few: the held mail, what is put away, what is done.
+        f"CREATE INDEX IF NOT EXISTS idx_emails_held ON emails(id) WHERE {_HELD_SQL}",
+        "CREATE INDEX IF NOT EXISTS idx_emails_later ON emails(later_until) WHERE COALESCE(later_until, '') != ''",
+        "CREATE INDEX IF NOT EXISTS idx_emails_done ON emails(done_at) WHERE COALESCE(done_at, '') != ''",
     ):
         conn.execute(sql)
 

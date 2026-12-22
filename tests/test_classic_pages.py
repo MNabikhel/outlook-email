@@ -299,3 +299,17 @@ def test_a_narrow_window_names_the_figures_of_a_row(client, settings, loaded):
     assert [m for m in re.findall(r'<td data-label="([^"]+)">\d', row)] == ["New mail", "Needed you", "Open tasks", "Overdue"]
     folder = client.get("/folder/important").text
     assert re.search(r'<td data-label="Files">[1-9]', folder) and re.search(r'<td data-label="Files" class="empty">0', folder)
+
+
+def test_done_says_the_call_before_paying_is_still_to_make(client, loaded):
+    """Marked done, an email says that its task goes with it. Its other one, the call to make before the money moves, stays
+    open: that has to be said too, or it looks as if both were done."""
+    wire = "demo-wire-legit"
+    done = client.post(f"/inbox/{wire}/done?next=/folder/important")
+    assert done.headers["location"] == "/folder/important?closed=1&call=1"
+    assert "Marked done, with its open task. The call to make before paying stays in Action items." in client.get(done.headers["location"]).text
+    assert [action.status.value for action in loaded.get_email(wire).actions if action.source == "caution_rule"] == ["open"]
+    client.post(f"/inbox/{wire}/done?undo=1&next=/")
+    assert client.post(f"/api/mail/{wire}/done", json={"done": True}).json()["call"] is True
+    assert client.post(f"/api/mail/{wire}/done", json={"done": False}).json()["call"] is False
+    assert client.post("/api/mail/demo-newsletter/done", json={"done": True}).json()["call"] is False

@@ -485,6 +485,25 @@ def test_marking_one_bill_on_both_pages(store, settings, monkeypatch):
     assert refused.headers.get("location") == "/bills?notice=bill-changed", "it says why, on the page it was sent from"
 
 
+@pytest.mark.parametrize("call", [True, False])
+def test_a_bill_marked_done_says_the_call_before_paying_is_still_to_make(store, settings, call):
+    """As marking its email done does: its task to enter it goes with it, the call to make before the money moves doesn't."""
+    from fastapi.testclient import TestClient
+
+    from controller_inbox.web import create_app
+
+    email = _bill(store, settings, "A-101", "Amount due: $100.00\nDue date: September 25, 2026")
+    if call:
+        with store.connect() as conn:
+            conn.execute("INSERT INTO action_items (id, email_id, title, source, status, priority) VALUES ('call', ?, 'Call them first', 'caution_rule', 'open', 'high')", (email.id,))
+    client, key = TestClient(create_app(settings, store), headers=PAGE, follow_redirects=False), _to_pay(store, settings)["A-101"]["key"]
+    said = client.post("/api/bills/mark", json={"id": email.id, "bill": key, "mark": "done"}).json()
+    assert said["email_done"] and said["tasks"] == 1 and said["call"] is call
+    assert client.post("/api/bills/mark", json={"id": email.id, "bill": key, "mark": ""}).json()["call"] is False
+    back = client.post(f"/bills/{email.id}/mark", data={"bill": key, "mark": "done"}).headers["location"]
+    assert back == "/bills?notice=bill-done&closed=1" + ("&call=1" if call else "")
+
+
 # The same number, another vendor ----------------------------------------------------------------------------
 
 

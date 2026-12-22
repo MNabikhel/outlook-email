@@ -198,6 +198,21 @@ class LocalHostOnly:
         await self.app(scope, receive, send)
 
 
+class DatabaseKept:
+    """One request asks the database dozens of questions: it stays open from the first to the last."""
+
+    def __init__(self, app, store: Store) -> None:
+        self.app = app
+        self.store = store
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http" or scope["path"].startswith("/static/"):
+            await self.app(scope, receive, send)
+            return
+        with self.store.kept_open():
+            await self.app(scope, receive, send)
+
+
 def _no_framing(send):
     """No other site's page may frame CloseDesk (clickjacking). A response with a framing rule of its own (the
     original PDF, shown in CloseDesk's own Preview tab) keeps it."""
@@ -422,6 +437,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     if saved_context and saved_context.isdigit():
         set_min_context(settings, int(saved_context), starting=True)
     app = FastAPI(title="CloseDesk", docs_url=None, redoc_url=None)
+    app.add_middleware(DatabaseKept, store=store)
     app.add_middleware(LocalHostOnly, allowed=allowed_hosts(settings.host, settings.allowed_hosts))
     app.mount("/static", StaticFiles(directory=str(PACKAGE_DIR / "static")), name="static")
 
@@ -652,8 +668,9 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             bills_off = 0 if undo else services.bills_leaving(store, settings, email_id, board_date())
             tasks = services.mark_done(store, email_id, not undo)
         # How many of its tasks were closed with it, and of its bills are off Bills to pay, goes along for the page to say
-        # (app.js, and ``_done_said`` without scripts).
-        back = _local_path(next, "/") if undo else _with_notice(next, "/", f"{tasks}&bills={bills_off}" if bills_off else str(tasks), said="closed")
+        # (app.js, and ``_done_said`` without scripts), and whether the call to make before paying is still open.
+        along = f"{tasks}{f'&bills={bills_off}' if bills_off else ''}{'&call=1' if not undo and store.call_left(email_id) else ''}"
+        back = _local_path(next, "/") if undo else _with_notice(next, "/", along, said="closed")
         if undo and later.shown(store, email_id, board_date()):  # as it was before it was done
             back = _with_notice(next, "/", "later-again")
         return RedirectResponse(back, status_code=303)
@@ -961,7 +978,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             suggestions=fraud.suggested_domains(store, settings),
             weights=[
                 {"key": key, "label": fraud.LABELS.get(key, key), "points": fraud.POINTS[key], "weight": weights.get(key, 1.0)}
-                for key in sorted(fraud.LEARNABLE, key=lambda item: -fraud.POINTS[item])
+                for key in sorted((item for item in fraud.POINTS if item in fraud.LEARNABLE), key=lambda item: -fraud.POINTS[item])
             ],
             flagged=fraud.flagged(store, limit=pages["page_size"], offset=pages["offset"]),
             flagged_counts=flagged_counts,
@@ -1166,21 +1183,22 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             raise
 
         def events():
-            return answer_stream(
-                store,
-                settings,
-                question,
-                history=history,
-                email_id=email_id,
-                focus=now["focus"],
-                more=more_said(now),
-                today=as_of.isoformat(),
-                uploads=uploads,
-                past=past,
-                before=before,
-                earlier=[(turn["text"], chats.last_cited(saved[:place])) for place, turn in enumerate(saved) if turn["role"] == "user"],
-                drew_on=drew_on,
-            )
+            with store.kept_open():  # in the thread that writes it, from its first question to the last
+                yield from answer_stream(
+                    store,
+                    settings,
+                    question,
+                    history=history,
+                    email_id=email_id,
+                    focus=now["focus"],
+                    more=more_said(now),
+                    today=as_of.isoformat(),
+                    uploads=uploads,
+                    past=past,
+                    before=before,
+                    earlier=[(turn["text"], chats.last_cited(saved[:place])) for place, turn in enumerate(saved) if turn["role"] == "user"],
+                    drew_on=drew_on,
+                )
 
         writing.write(answer, first, events)
         return answer
@@ -1420,8 +1438,11 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         """Done, Not a bill or Put back, on one row."""
         notice = {"done": "bill-done", "not_bill": "bill-off"}.get(mark, "bill-back")
         with service_errors(invalid=400, back=lambda why: _with_notice("/bills", "/bills", why)):
-            tasks = services.mark_bill(store, settings, email_id, bill, mark, board_date())["tasks"]
-        return RedirectResponse(f"/bills?notice={notice}" + (f"&closed={tasks}" if mark == "done" and tasks else ""), status_code=303)
+            said = services.mark_bill(store, settings, email_id, bill, mark, board_date())
+        along = f"&closed={said['tasks']}" if mark == "done" and said["tasks"] else ""
+        if mark == "done" and said["email_done"] and store.call_left(email_id):  # as from the inbox (``mark_done``)
+            along += "&call=1"
+        return RedirectResponse(f"/bills?notice={notice}{along}", status_code=303)
 
     @app.post("/bills/old/done")
     def old_bills_done():
@@ -2016,8 +2037,8 @@ def _from_header(name: str, sender: str) -> str:
 
 
 # What an address says of the action just done: a notice's name, how many tasks were closed with an email and how many
-# bills went off Bills to pay with it, and what ticking a task did.
-_SAID = ("notice", "closed", "bills", "last")
+# bills went off Bills to pay with it, whether a call is still to make, and what ticking a task did.
+_SAID = ("notice", "closed", "bills", "call", "last")
 _TICKED = {
     "task": "",
     "email": " It was the last task, so the email is done too.",
@@ -2037,7 +2058,8 @@ def _done_said(params) -> str:
     tasks, bills = int(params["closed"]), params.get("bills", "")
     along = f", with its {'open task' if tasks == 1 else f'{tasks} open tasks'}" if tasks else ""
     off = " Its bill is off Bills to pay too." if bills == "1" else f" Its {int(bills)} bills are off Bills to pay too." if bills.isdigit() and int(bills) else ""
-    return f"Marked done{along}.{off} It is in All mail, where Undo done puts it back."
+    call = " The call to make before paying stays in Action items." if params.get("call") == "1" else ""
+    return f"Marked done{along}.{call}{off} It is in All mail, where Undo done puts it back."
 
 
 def _in_workspace(request: Request) -> str:
