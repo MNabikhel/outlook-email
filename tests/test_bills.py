@@ -992,3 +992,35 @@ def test_a_reply_that_asks_for_money_or_is_not_a_colleagues_stays(store, setting
     _note(store, settings, body, to="", **more)
     _original(store, settings)
     assert "note" in _listed(store, settings)
+
+
+def _copies(store):
+    return [action.email_id for action, *_ in store.list_actions() if action.title.startswith("Review possible duplicate")]
+
+
+def _cancel(store, settings, *, sender="ap@harbor.example", days=1, body="We have cancelled invoice HB-77."):
+    return _bill(store, settings, "HB-77", body, sender=sender, days=days, subject="Invoice HB-77")
+
+
+@pytest.mark.parametrize("first", ["invoice", "cancellation"])
+def test_a_cancellation_beside_its_invoice_is_no_duplicate(store, settings, first):
+    steps = [lambda: _bill(store, settings, "HB-77", "Amount due: $450.00", days=3), lambda: _cancel(store, settings)]
+    for step in steps if first == "invoice" else reversed(steps):
+        step()
+    assert _copies(store) == []
+
+
+@pytest.mark.parametrize(
+    "more",
+    [
+        {"sender": "ap@harb0r.example"},
+        {"sender": "billing@other.example"},
+        {"body": "Amount due: $450.00"},
+        {"body": "We have cancelled invoice HB-77.\nAmount due: $450.00"},
+        {"body": "We have not cancelled invoice HB-77."},
+    ],
+)
+def test_another_senders_or_another_word_is_still_looked_at(store, settings, more):
+    _bill(store, settings, "HB-77", "Amount due: $450.00", days=3)
+    _cancel(store, settings, **more)
+    assert _copies(store)
