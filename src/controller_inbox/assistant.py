@@ -2871,59 +2871,60 @@ def warned_when_cited(stream):
 
 
 _ASKS_SUM = when_used(r"\b(?:how\s+much|totals?|sum|add\b[^?.!]{0,30}\bup)\b", re.I)
+_ONE_BILL = when_used(r"\b(?:due|owed?|owing|overdue|payable|how\s+much|amount|total)\b", re.I)
 
 
-def _sum_left_out(question: str, answer: str, listed: Listed | None, owed: bills_asked.Owed | None) -> str:
-    """The sum of the bills a question asks the total of, when the model's answer hasn't got it; or ""."""
-    from controller_inbox import bills
+def _one_bill(store: Store, settings: Settings, question: str, current: EmailRecord | None, today: str) -> list[dict[str, Any]]:
+    """The bills in Bills to pay a question asks the day or the sum of: by invoice number ("is TC-20418 due Friday?"),
+    or the open email's ("when is this due?", "when does the discount end?")."""
+    discount = current is not None and re.search(r"\bdiscounts?\b", question, re.I)
+    keys = {key for one in re.findall(r"[\w/-]*\d{3,}[\w/-]*", question) if (key := invoice_key(one.strip("-/")))}
+    if not (discount or (_ONE_BILL.search(question) and (keys or (current is not None and (_WHEN_DUE.search(question) or _HOW_MUCH_DUE.match(question)))))):
+        return []
+    if not discount and re.search(r"\b(?:draft|reply|write|who|why)\b", question, re.I):
+        return []
+    rows = _bills_listed(store, settings, None, None, [], today).bills or []
+    if keys and not discount:
+        named = [row for row in rows if row["invoice"] and invoice_key(row["invoice"]) in keys][:MAX_DUE]
+        if named:
+            return named
+    if current is None or not (discount or _WHEN_DUE.search(question) or _HOW_MUCH_DUE.match(question)):
+        return []
+    return [row for row in rows if row["id"] == current.id and (row["discount"] or not discount)][:MAX_DUE]
 
+
+def _known(store: Store, settings: Settings, question: str, sources: list[EmailRecord], numbers: dict, current: EmailRecord | None,
+           listed: Listed | None, owed: bills_asked.Owed | None, stands: bills_asked.Stands | None, away: dict[str, str], today: str) -> str:
+    """What CloseDesk says itself of a day or a sum it has: what is due, overdue or owed, retainage, or one bill's day.
+    It stands first, and the model's words after it: a model gets days and sums wrong. "" for any other question."""
+    head = "CloseDesk's Bills to pay page:"
     if owed is not None:
-        groups = [("", [bill for theirs in [*owed.vendors, owed.unread] for bill in theirs])] if owed.whole else [(f"**{theirs[0]['vendor']}** ", theirs) for theirs in owed.vendors[: min(asked.order(question)[1], 3) or 1]]  # who is owed the most
-    elif listed is not None and listed.bills and (listed.owes or (_ASKS_SUM.search(question) and not listed.order)):  # not "how much is the largest?"
-        rows = [bill for bill in listed.bills if bills.is_owed(bill)]
-        every = bills.by_vendor(rows)
-        groups = [(f"**{bills.vendor_said(theirs, every)}** ", theirs) for theirs in every] if listed.owes else [("", rows)]
-    else:
+        return bills_asked.owed_answer(head, owed, numbers)
+    if listed is not None:
+        return _listed_answer(head if listed.bills is not None else "CloseDesk's own list:", listed, sources, numbers, away=away)
+    if stands is not None:
+        return bills_asked.answer(head, stands, numbers) if stands.kind == "retainage" else ""
+    if not today or not (rows := _one_bill(store, settings, question, current, today)):
         return ""
-    said = [(name, sums, len(rows)) for name, rows in groups if (sums := bills.totals(rows))]
-
-    def has(total: str) -> bool:
-        figure = re.sub(r"[^\d.]", "", total).removesuffix(".00")
-        return re.search(rf"(?<![\d.]){re.escape(figure)}(?:\.00)?(?!\d|\.\d)", re.sub(r"(?<=\d),(?=\d{3})", "", answer)) is not None
-
-    if not said or all(has(total) for _name, sums, _count in said for total in sums):
-        return ""
-    each = "; ".join(f"{name}{' and '.join(sums)} on {count} bill{'' if count == 1 else 's'}" for name, sums, count in said)
-    late = f" Already overdue besides: {listed.overdue_sums}." if listed is not None and listed.overdue_sums else ""
-    return f"\n\nCloseDesk's own sum, from Bills to pay: {each}." + late
+    lines = [head]
+    for row in rows:
+        off = f" {row['discount']['line']}" if row["discount"] else ""
+        lines.append(_bill_line(row, numbers) + off)
+    return "\n".join(lines)
 
 
-_SAYS_NONE = when_used(
-    r"\W*(?:(?:there\s+(?:are|is)|you\s+(?:have|owe)|we\s+(?:have|owe))\s+)?(?:no|none|nothing)\b"
-    r"|\W*(?:you|we)\s+(?:do\s+not|don['’]?t)\s+(?:currently\s+)?(?:owe|have)\s+any", re.I)
-
-
-def _none_said(answer: str, listed: Listed | None, sources: list[EmailRecord], numbers: dict) -> str:
-    """CloseDesk's own list for a question, when a model's answer names nothing on it and either starts by saying there
-    is nothing or was asked what falls due in some days (an invented vendor, nonsense); or ""."""
-    from controller_inbox import bills
-
-    if listed is None or not (_SAYS_NONE.match(answer) or listed.window is not None):
-        return ""
-    if listed.bills is not None:
-        named = [(row["vendor"], row["invoice"], row["amount_label"]) for row in listed.bills if bills.is_owed(row)]
-        head = "CloseDesk's own list, from Bills to pay:"
-        named += [("", total) for total in bills.totals([row for row in listed.bills if bills.is_owed(row)])]
-    else:
-        named = [(email.sender_name, email.extracted.primary_invoice, email.extracted.primary_amount_text, email.subject) for email in listed.emails if email.id in numbers]
-        head = "CloseDesk's own list:"
-    said = answer.casefold()
-    # A vendor by its first word, an amount with or without its cents.
-    words = {word for row in named for word in (str(row[0] or "").split()[:1] + [str(one) for one in row[1:] if one])}
-    words |= {word.removesuffix(".00") for word in words}
-    if not named or any(word.casefold() in said for word in words):
-        return ""
-    return "\n\n" + _listed_answer(head, listed, sources, numbers, for_model=True)
+def _own_first(events: Iterator[dict[str, Any]], state: dict) -> Iterator[dict[str, Any]]:
+    """The model's events with CloseDesk's own words (``state["own"]``) ahead of its first ones, and kept ahead when the
+    answer is written over (``revise``)."""
+    for event in events:
+        if state.get("own") and (event["type"] == "revise" or (event["type"] == "delta" and event.get("text"))):
+            lead = f"{state['own']}\n\nThe local model adds:\n\n"
+            if event["type"] == "revise":
+                event = event | {"text": lead + event["text"]}
+            elif not state.get("led"):
+                yield {"type": "delta", "text": lead}
+            state["led"] = True
+        yield event
 
 
 _A_NUMBER = when_used(r"(?<![\w-])[A-Za-z]{1,6}\d{3,}(?![\w-])")
@@ -3284,6 +3285,9 @@ def answer_stream(
         "wrote": False, "text": "", "store": store, "wait": wait, "call": ws.call,
         "loaded": loaded_now(check_model(settings, use_cache=False), wait.model),
     }
+    state["own"] = _known(store, settings, question, sources, numbers, current, searched.get("listed"), owed, stands, lookup["away"], today) if uploads is None else ""
+    if state["own"]:
+        own.append(state["own"])  # read too, so the figures in it are no surprise to the answer check
     ws.call["loading"] = not state["loaded"]
     offer = None
     if current is not None and _should_read_files(ws, question, focus if about_today else None):
@@ -3349,7 +3353,7 @@ def answer_stream(
             if reloaded := ensure_context(settings):
                 yield {"type": "step", "text": reloaded}
                 _wait_again(store, settings, ws, state)  # for the longer prompt the longer context takes
-        yield from _model_answer(ws, question, state, history=history, focus=focus if about_today else None, today=today)
+        yield from _own_first(_model_answer(ws, question, state, history=history, focus=focus if about_today else None, today=today), state)
     except Exception as exc:  # any model failure falls back to the lookup answer
         if hung_up():  # the user stopped the answer: the call failed for that, and nobody reads what would follow
             return
@@ -3379,12 +3383,16 @@ def answer_stream(
                     "shorter question, answers sooner."
                 )
             yield {"type": "mode", "mode": "lookup", "note": note}
+            if state.get("led"):
+                yield {"type": "revise", "text": ""}  # the lookup answer says CloseDesk's words itself
             yield {"type": "delta", "text": offline_answer(question, sources, model_failed=True, **lookup)}
         if more_time:
             yield more_time
     else:
         if not state["wrote"]:
             yield {"type": "mode", "mode": "lookup", "note": "The local model sent an empty answer."}
+            if state.get("led"):
+                yield {"type": "revise", "text": ""}
             yield {"type": "delta", "text": offline_answer(question, sources, model_failed=True, **lookup)}
         else:
             if ws.shown and (missing := agent.missing_points(ws.points, state["text"], exact=ws.exact)):
@@ -3402,20 +3410,13 @@ def answer_stream(
                 added = f"\n\nCloseDesk's own count: {count.said}."
                 state["text"] += added
                 yield {"type": "delta", "text": added}
-            if own_sum := _sum_left_out(question, state["text"], searched.get("listed"), owed):
-                # Asked how much, a small model adds up wrong or gives one bill's amount: the page's own sum is added.
-                state["text"] += own_sum
-                yield {"type": "delta", "text": own_sum}
-            elif none := _none_said(state["text"], searched.get("listed"), shown, numbers):
-                state["text"] += none
-                yield {"type": "delta", "text": none}
             if owes_us := _aging_left_out(question, state["text"], [email for email in sources if email.id in found]):
                 state["text"] += owes_us
                 yield {"type": "delta", "text": owes_us}
             if against := bills_asked.against_paying(question, state["text"], stands, standing):
                 state["text"] += against
                 yield {"type": "delta", "text": against}
-            yield from _checked(ws, state["text"], history=history, today=today, focus=state.get("focus"))
+            yield from _own_first(_checked(ws, state["text"], history=history, today=today, focus=state.get("focus")), state)
             if beside_said and (beside_said == bills_asked.NO_BANK_DETAILS or not re.search(r"\b(?:Bills to pay|accounting system)\b", state["text"], re.I)):
                 yield {"type": "delta", "text": f"\n\n{beside_said}"}
     advice = agent.context_advice(context_length(settings), ws.left_out, model_server(settings), _cut_emails(ws, state["text"]) if state["wrote"] else [])

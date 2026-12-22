@@ -355,7 +355,8 @@ def test_a_question_that_starts_like_an_order_is_a_question(typed):
 def test_a_model_that_gives_another_sum_has_the_right_one_under_it(talk, model, question, own):
     model.says = "You owe $52,500.00 [1]."
     said = talk(question)
-    assert said.startswith(model.says) and f"CloseDesk's own sum, from Bills to pay: {own}." in said, said
+    first, then = said.split("The local model adds:")
+    assert first.startswith("CloseDesk's") and own.split(" on ")[0] in first and then.strip() == model.says, said
     assert own.split(" on ")[0] in model.prompts[-1], "it was told"
     assert "88812345" not in "".join(model.prompts), "nothing a held email says"
 
@@ -477,7 +478,8 @@ def test_the_largest_bill_is_not_the_sum_of_all(talk, model):
 
 def test_the_sum_by_a_day_says_what_is_overdue_already(talk, model):
     model.says = "You owe $1.00 [1]."
-    assert "$20,710.00 on 2 bills. Already overdue besides: $52,500.00." in talk("how much do we owe by friday?")
+    first = talk("how much do we owe by friday?").split("The local model adds:")[0]
+    assert "They add up to $20,710.00." in first and "already overdue" in first and "$52,500.00" in first, first
 
 
 def test_an_open_payables_aging_answers_for_the_vendor_it_names(filled, tmp_path, monkeypatch):
