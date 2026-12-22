@@ -1299,7 +1299,8 @@ class Store:
             mail = conn.execute(
                 "SELECT total(rowid * (1 + (COALESCE(done_at, '') != ''))), total(rowid * COALESCE(julianday(NULLIF(later_until, '')), 0)),"
                 " total(rowid * importance_score), total(rowid * (length(COALESCE(category, '')) + length(COALESCE(folder, '')))),"
-                " total(rowid * (length(COALESCE(flags, '')) + length(COALESCE(model_status, '')) + length(COALESCE(summary, '')))) FROM emails"
+                " total(rowid * (length(COALESCE(flags, '')) + length(COALESCE(model_status, '')) + length(COALESCE(summary, '')))),"
+                " total(rowid * (COALESCE(asked_on, '') != '')) FROM emails"
             ).fetchone()
             tasks = conn.execute("SELECT status, COUNT(*), total(rowid) FROM action_items GROUP BY status ORDER BY status").fetchall()
             bills = conn.execute("SELECT COUNT(*), total(rowid * length(mark)) FROM bill_marks").fetchone()
@@ -1559,6 +1560,45 @@ class Store:
         return [(row["number"], row["sender_email"] or "", row["sha256"] or "", row["email_id"]) for row in rows]
 
     # Bills dealt with one by one ------------------------------------------------------------------------------
+
+    def finish_task(self, action_id: str) -> dict[str, Any] | None:
+        """Tick a task off, and mark its email done with the last one (``close_ticked``). What that did: the email, how
+        many of its tasks are left, whether it is held, whether it brings an invoice, and whether it is done now. None
+        when there is no such task."""
+        with self.transaction() as conn:
+            row = conn.execute(
+                f"SELECT a.email_id AS id, {_held_sql('e')} AS held FROM action_items a JOIN emails e ON e.id = a.email_id WHERE a.id = ?", (action_id,)
+            ).fetchone()
+            if row is None:
+                return None
+            conn.execute("UPDATE action_items SET status = 'done' WHERE id = ?", (action_id,))
+            left = conn.execute("SELECT COUNT(*) FROM action_items WHERE email_id = ? AND status != 'done'", (row["id"],)).fetchone()[0]
+            bill = conn.execute(f"SELECT 1 FROM emails WHERE id = ? AND {_BRINGS_INVOICE}", (row["id"],)).fetchone() is not None
+            # One that brings an invoice waits: marked done, it would take a bill off Bills to pay that nobody paid.
+            closed = not bill and self.close_ticked(row["id"], action_id, conn=conn)
+            return {"email_id": row["id"], "left": left, "held": bool(row["held"]), "bill": bill, "closed": closed}
+
+    def close_ticked(self, email_id: str, action_id: str, *, conn: sqlite3.Connection | None = None) -> bool:
+        """The last task of an email was ticked: the email is done too, and its Undo opens that task again. Not one held
+        as possible payment fraud, put away until later or marked done already, nor one with a task still to do."""
+        with self._use(conn) as conn:
+            stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            return conn.execute(
+                f"UPDATE emails SET done_at = ?, done_tasks = ? WHERE id = ? AND {_TO_DO_SQL} AND NOT {_HELD_SQL}"
+                " AND NOT EXISTS (SELECT 1 FROM action_items a WHERE a.email_id = emails.id AND a.status != 'done')",
+                (stamp, json.dumps([action_id]), email_id),
+            ).rowcount > 0
+
+    def reopen_task(self, action_id: str) -> bool:
+        """Put a task back. Its email isn't done any more, or the task would be open where nobody sees it; the tasks
+        ticked before stay ticked."""
+        with self.transaction() as conn:
+            row = conn.execute("SELECT email_id FROM action_items WHERE id = ?", (action_id,)).fetchone()
+            if row is None:
+                return False
+            conn.execute("UPDATE action_items SET status = 'open' WHERE id = ?", (action_id,))
+            conn.execute("UPDATE emails SET done_at = '', done_tasks = '' WHERE id = ? AND COALESCE(done_at, '') != ''", (row["email_id"],))
+        return True
 
     def bill_marks(self, email_ids: list[str]) -> dict[str, dict[str, dict[str, str]]]:
         """What was marked done or not a bill of emails that stay, by email, then by which of its bills."""
@@ -2400,6 +2440,16 @@ class Store:
             )
             return {row["id"]: row["later_back"] for row in rows.fetchall()}
 
+    def set_asked(self, email_id: str, day: str) -> None:
+        """Keep an email on Today because the person asked for it there ("Needs me") on ``day``; "" takes that back."""
+        with self.connect() as conn:
+            conn.execute("UPDATE emails SET asked_on = ? WHERE id = ?", (day, email_id))
+
+    def asked_ids(self) -> set[str]:
+        """The emails the person asked to see on Today that are still to deal with."""
+        with self.connect() as conn:
+            return {row["id"] for row in conn.execute(f"SELECT id FROM emails WHERE COALESCE(asked_on, '') != '' AND {_TO_DO_SQL}")}
+
     def is_done(self, email_id: str) -> bool:
         with self.connect() as conn:
             row = conn.execute("SELECT COALESCE(done_at, '') AS d FROM emails WHERE id = ?", (email_id,)).fetchone()
@@ -2797,6 +2847,11 @@ class Store:
         """The emails held as possible payment fraud (as ``fraud.attachments_locked`` decides)."""
         with self.connect() as conn:
             return [row["id"] for row in conn.execute(f"SELECT id FROM emails WHERE {_HELD_SQL} ORDER BY id")]
+
+    def undecided_ids(self) -> set[str]:
+        """The held emails nobody has said are fraud (or not): one reported with This is fraud is decided."""
+        with self.connect() as conn:
+            return {row["id"] for row in conn.execute(f"SELECT id FROM emails WHERE {_HELD_SQL} AND flags NOT LIKE '%\"fraud_confirmed\"%'")}
 
     def held_mail(self) -> list[sqlite3.Row]:
         """What the emails held as possible payment fraud say, and who sent them when (``held_text.held_texts``)."""
@@ -3599,6 +3654,8 @@ def _migrate(conn: sqlite3.Connection) -> None:
     for name in ("later_until", "later_back"):  # put away until a day (later.py), and the day it came back
         if name not in cols:
             _add_column(conn, f"ALTER TABLE emails ADD COLUMN {name} TEXT DEFAULT ''")
+    if "asked_on" not in cols:  # the day "Needs me" put it on Today (today.py)
+        _add_column(conn, "ALTER TABLE emails ADD COLUMN asked_on TEXT DEFAULT ''")
     if "read_version" not in cols:  # 0: read before versions were kept
         _add_column(conn, "ALTER TABLE emails ADD COLUMN read_version INTEGER DEFAULT 0")
     if "reply_to" not in cols:

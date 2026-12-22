@@ -99,8 +99,8 @@ def test_today_page_leads_with_focus(loaded, settings):
     home = client.get("/")
     assert home.status_code == 200
     assert "Your focus today" in home.text
-    assert "need you" in home.text
-    assert "What came in since" in home.text
+    assert "13 left today." in home.text
+    assert "18 came in since Mon Sep 21: 13 need you, 5 filed." in home.text
     assert "Process new mail" in home.text
     assert home.text.index("Do not process") < home.text.index("Your focus today")
 

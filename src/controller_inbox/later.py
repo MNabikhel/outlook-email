@@ -36,7 +36,7 @@ def day_label(day: date, today: date) -> str:
     return said if day.year == today.year else f"{said}, {day.year}"
 
 
-def _working(day: date, step: int = 1) -> date:
+def working_day(day: date, step: int = 1) -> date:
     """``day``, or the next working day after it (before it, with ``step`` -1). New Year's Day isn't one anywhere."""
     while day.weekday() > 4 or (day.month, day.day) == (1, 1):
         day += timedelta(days=step)
@@ -46,16 +46,16 @@ def _working(day: date, step: int = 1) -> date:
 def choices(today: date, due: str | None = None) -> list[dict[str, str]]:
     """The days offered: the next working day, the day before it is due, the start of next week, and the first
     working day of next month (after the close). Each once, earliest first."""
-    tomorrow = _working(today + timedelta(days=1))
+    tomorrow = working_day(today + timedelta(days=1))
     monday = today + timedelta(days=7 - today.weekday())
-    next_month = _working((today.replace(day=1) + timedelta(days=32)).replace(day=1))
+    next_month = working_day((today.replace(day=1) + timedelta(days=32)).replace(day=1))
     found = [
         (tomorrow, "Tomorrow" if (tomorrow - today).days == 1 else f"{tomorrow:%A}"),
         (monday, "Next week"),
         (next_month, f"After {today:%B} closes"),
     ]
     try:
-        before = _working(date.fromisoformat(str(due or "")[:10]) - timedelta(days=1), -1)
+        before = working_day(date.fromisoformat(str(due or "")[:10]) - timedelta(days=1), -1)
     except (ValueError, OverflowError):  # no date, or the first there is (0001-01-01, how some software writes none)
         before = today
     if before > tomorrow:

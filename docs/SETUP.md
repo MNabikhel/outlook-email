@@ -175,9 +175,10 @@ To see the check without starting, run `CloseDesk.command --check` (Mac) or `Clo
    It reads the folder, lets the local model read the most important mail first, writes today's digest, and opens the dashboard in CloseDesk's window. Close the window when you're done; that closes CloseDesk. (Double-clicking `CloseDesk.bat` or `CloseDesk.command` does the same in your browser: leave the black window open while you use the dashboard, and close it when you're done.)
 
 3. **Read the Today page top to bottom.**
+   - The first line says how many emails are left for today, and the thin bar under it how far you are. When nothing is left it says **That's today done**, and what comes next: your first meeting and the bills due soon. If an email is still held as possible payment fraud, or a bill is past due, it says that first.
    - A red **Do not process — verify by phone** box means someone asked to change payment details. Call a number you already have before doing anything.
-   - **Your focus today** is the short ranked list. Click **Done** as you finish things; they drop off. A request nobody answered yet stays on it (*Waiting since Mon Sep 14*), and the line under it counts what else is open, with a link to it.
-   - **What came in since yesterday** (after days away, since you last had CloseDesk open) splits the rest into *Needs you*, *Worth knowing*, and *Filed for reference*, each with a one-line summary.
+   - **Your focus today** is the short ranked list. Click **Done** as you finish things; they drop off. An email with several tasks says *Task 1 of 2* and shows the next one; with its last task the email is marked done too (an email held as possible payment fraud, or with a bill still to pay, stays open). Seven rows show; **and 6 more after these** shows the rest. A request nobody answered yet stays on it (*Waiting since Mon Sep 14*), and the line under it counts what else is open, with a link to it.
+   - **One line on what came in** (*18 came in since Mon Sep 21: 13 need you, 5 filed*; after days away, since you last had CloseDesk open) accounts for every email. Click it to look over the filed ones. **Needs me** puts one on Today until you mark it done; **Mark all done** clears those with nothing left to do, and can be undone.
 
 Every day's digest is kept under **Past digests**, so you can look back at what came in last Tuesday.
 

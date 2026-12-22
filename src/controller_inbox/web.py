@@ -41,6 +41,7 @@ from controller_inbox import (
     agent, answers, appearance, backups, bills, chats, cost_codes, documents, fraud, later, links, local_llm, model_choice, model_fit, model_roles, ocr,
     outlook_sync, semantic, services, shortcut, sort_again, updates, version, vision,
 )
+from controller_inbox import today as today_page
 from controller_inbox.assistant import answer_stream, draft_reply
 from controller_inbox.cli import DEMO_NOW, export_actions_csv, files_read_said, load_sample
 from controller_inbox.clock import (
@@ -58,7 +59,7 @@ from controller_inbox.clock import (
     zone_option,
 )
 from controller_inbox.config import PROFILES, Settings
-from controller_inbox.digest import more_said, page_to_show
+from controller_inbox.digest import FOCUS_LIMIT, more_said, page_to_show
 from controller_inbox.local_llm import check_model, set_min_context, use_chat_model
 from controller_inbox.models import DOCUMENT_LABELS, FOLDER_LABELS, IMPORTANCE_LABELS, DocumentType, Importance
 from controller_inbox.profile import active_profile, set_profile
@@ -494,10 +495,13 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     def home(request: Request):
         if not store.list_emails(limit=1):
             return render(request, "empty.html", page="home")
-        payload = services.digest_now(store, settings, board_date())
+        today = board_date()
+        payload = services.digest_now(store, settings, today, whole=True)
         return render(
             request,
             "morning.html",
+            day=today_page.board(store, settings, today, payload),
+            first_rows=FOCUS_LIMIT,
             page="home",
             heading="Today",
             payload=payload,
@@ -584,6 +588,22 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         except Invalid as exc:
             notice = exc.notice
         return RedirectResponse(_with_notice(next, "/", notice), status_code=303)
+
+    @app.post("/inbox/{email_id}/needs-me")
+    def needs_me(email_id: str, next: str = Query("/")):
+        """Put an email CloseDesk filed on Today, until it is dealt with (today.py)."""
+        with service_errors(back=lambda why: _with_notice(next, "/", why)):
+            today_page.needs_me(store, email_id, True, board_date())
+        return RedirectResponse(_with_notice(next, "/", "needs-me"), status_code=303)
+
+    @app.post("/today/filed/done")
+    def filed_done(id: list[str] = Form([]), undo: int = Form(0)):
+        """Mark done the filed emails Today showed, or put back the ones it marked today."""
+        if undo:
+            today_page.undo_filed(store, board_date())
+            return RedirectResponse("/?notice=filed-back", status_code=303)
+        done = today_page.mark_filed_done(store, settings, board_date(), id[:5000])
+        return RedirectResponse(f"/?notice={'filed-done' if done else 'filed-none'}", status_code=303)
 
     @app.get("/later", response_class=HTMLResponse)
     def later_page(request: Request):
@@ -1257,13 +1277,15 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     @app.post("/actions/{action_id}/complete")
     def complete_action(action_id: str, next: str = Query("/actions")):
         with service_errors(missing="Task not found", gone="task-gone", back=lambda why: _with_notice(next, "/actions", why)):
-            services.set_task_status(store, action_id, "done")
-        return RedirectResponse(_local_path(next, "/actions"), status_code=303)
+            did = services.set_task_status(store, settings, action_id, "done", board_date())
+        # That its email was done with it, or why not, goes along for the page to say (app.js).
+        too = "email" if did["closed"] else "held" if did["held"] and not did["left"] else "bill" if did["bill"] else ""
+        return RedirectResponse(_with_notice(next, "/actions", too, said="last") if too else _local_path(next, "/actions"), status_code=303)
 
     @app.post("/actions/{action_id}/reopen")
     def reopen_action(action_id: str, next: str = Query("/actions?status=done")):
         with service_errors(missing="Task not found", gone="task-gone", back=lambda why: _with_notice(next, "/actions?status=done", why)):
-            services.set_task_status(store, action_id, "open")
+            services.set_task_status(store, settings, action_id, "open", board_date())
         return RedirectResponse(_local_path(next, "/actions?status=done"), status_code=303)
 
     @app.get("/attachments", response_class=HTMLResponse)
@@ -1730,8 +1752,9 @@ def _from_header(name: str, sender: str) -> str:
         return sender
 
 
-# What an address says of the action just done: a notice's name, and how many tasks were closed with an email.
-_SAID = ("notice", "closed")
+# What an address says of the action just done: a notice's name, how many tasks were closed with an email, and what
+# ticking the last task of an email did.
+_SAID = ("notice", "closed", "last")
 
 
 def _with_notice(next_path: str, fallback: str, notice: str, anchor: str = "", *, said: str = "notice") -> str:

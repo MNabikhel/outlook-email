@@ -67,8 +67,27 @@ def today_fields(as_of: date, *, sample: bool) -> dict:
     }
 
 
-def digest_now(store: Store, settings: Settings, as_of: date) -> dict:
-    """Today's digest as of ``as_of``, built fresh and not saved: the Today page, the focus list and the chat's."""
+def meetings_on(store: Store, settings: Settings, first: date, last: date) -> list[dict]:
+    """The meetings between two days, as the calendar shows them."""
+    from controller_inbox import calendar_events, outlook_sync
+
+    start, end = calendar_events.utc_range(first, last, settings.tz)
+    # Outlook's meetings only while it is connected with the calendar on: a sync still running at Disconnect may
+    # have written some after they were cleared.
+    meetings = calendar_events.with_cautions(store, store.meetings_between(start, end, outlook=outlook_sync.calendar_on(store)))
+    return [calendar_events.shown(meeting, settings.tz) for meeting in meetings if _meeting_overlaps(meeting, first, last)]
+
+
+def _meeting_overlaps(meeting: dict, first: date, last: date) -> bool:
+    """All-day meetings are kept by date: they overlap the days, whatever the time zone."""
+    if not meeting["all_day"]:
+        return True
+    return meeting["start"][:10] <= last.isoformat() and meeting["end"][:10] > first.isoformat()
+
+
+def digest_now(store: Store, settings: Settings, as_of: date, *, whole: bool = False) -> dict:
+    """Today's digest as of ``as_of``, built fresh and not saved: the chat's focus list, and (``whole``: all of it, with
+    where the mail that came in went) the Today pages'."""
     return build_digest(
         store,
         as_of=as_of,
@@ -77,6 +96,7 @@ def digest_now(store: Store, settings: Settings, as_of: date) -> dict:
         lookback_days=settings.digest_lookback_days,
         save=False,
         finance=is_finance(settings, store),
+        whole=whole,
     )
 
 
@@ -295,12 +315,30 @@ def restore_bills(store: Store, settings: Settings, marked: list, today: date) -
             continue
 
 
-def set_task_status(store: Store, action_id: str, status: str) -> None:
-    """Tick a task off ("done") or put it back ("open")."""
+def set_task_status(store: Store, settings: Settings, action_id: str, status: str, today: date) -> dict:
+    """Tick a task off ("done") or put it back ("open"). The email is marked done with its last task, unless it is held
+    as possible payment fraud or brings a bill that is still to pay; putting the task back puts the email back. What
+    ticking it did: how many of the email's tasks are ``left``, whether the email was ``closed``, and why not when it was
+    the last (``held``, or ``bill``: it stays in Bills to pay)."""
     if status not in TASK_STATUSES:
         raise Invalid("A task is either open or done.")
-    if not store.set_action_status(action_id, status):
+    if status == "open":
+        if not store.reopen_task(action_id):
+            raise Missing(action_id)
+        return {}
+    did = store.finish_task(action_id)
+    if did is None:
         raise Missing(action_id)
+    if did["bill"] and (did["left"] or did["held"] or not _on_bills(store, settings, did["email_id"], today)):
+        did["bill"] = False
+        did["closed"] = store.close_ticked(did["email_id"], action_id)  # a reply about an invoice, say: no bill itself
+    return did
+
+
+def _on_bills(store: Store, settings: Settings, email_id: str, today: date) -> bool:
+    from controller_inbox import bills
+
+    return any(bill["id"] == email_id for group in bills.board(store, settings, today)["groups"] for bill in group["bills"])
 
 
 def fraud_verdict(store: Store, settings: Settings, email_id: str, choice: str, note: str = "", *, now=None) -> str:

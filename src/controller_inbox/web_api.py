@@ -43,6 +43,7 @@ from controller_inbox.web_common import (
     DOWNLOADABLE, EMPTY, NOTICES, attachment_or_404, json_body, nearest_step, original_downloads, require_page, same_origin,
     why_unreadable,
 )
+from controller_inbox import today as today_page  # noqa: E402
 from controller_inbox import sheet_preview, teach  # noqa: E402 - the Preview tab and teaching a field
 from controller_inbox.store import QUICK_FILTERS  # noqa: E402
 
@@ -355,14 +356,12 @@ def register_workspace(
 
     @api.get("/focus")
     def focus():
-        payload = services.digest_now(store, settings, board_date())
         today = board_date()
+        payload = services.digest_now(store, settings, today, whole=True)
+        emails = store.get_emails([row["email_id"] for row in payload["focus"]])
         rows = []
         for row in payload["focus"]:
-            # "Needs a look" rows have no task to tick off; marking the email done is how they leave the list.
-            if not row.get("action_id") and store.is_done(row["email_id"]):
-                continue
-            email = store.get_email(row["email_id"])
+            email = emails.get(row["email_id"])
             rows.append(
                 {
                     **row,
@@ -375,6 +374,8 @@ def register_workspace(
             )
         return {
             "headline": payload["headline"],
+            # How many are left for the day, whether it is done, and where the mail that came in went (today.py).
+            "today": today_page.board(store, settings, today, payload),
             "date_long": payload["date_long"],
             "since_label": payload["window"]["since_label"],
             "kpis": payload["kpis"],
@@ -385,21 +386,8 @@ def register_workspace(
             "due_today": payload["due_today"],
             "due_this_week": payload["due_this_week"],
             "new_mail": {name: len(items) for name, items in payload["new_mail"].items()},
-            "meetings_today": meetings_on(today, today),
+            "meetings_today": services.meetings_on(store, settings, today, today),
         }
-
-    def meetings_on(first: date, last: date) -> list[dict[str, Any]]:
-        start, end = calendar_events.utc_range(first, last, settings.tz)
-        # Outlook's meetings only while it is connected with the calendar on: a sync still running at Disconnect may
-        # have written some after they were cleared.
-        meetings = calendar_events.with_cautions(store, store.meetings_between(start, end, outlook=outlook_sync.calendar_on(store)))
-        return [calendar_events.shown(meeting, settings.tz) for meeting in meetings if meeting_overlaps(meeting, first, last)]
-
-    def meeting_overlaps(meeting: dict, first: date, last: date) -> bool:
-        """All-day meetings are kept by date: they overlap the days, whatever the time zone."""
-        if not meeting["all_day"]:
-            return True
-        return meeting["start"][:10] <= last.isoformat() and meeting["end"][:10] > first.isoformat()
 
     # The days the calendar is asked for: before the first dates there are and after the last, no day can be counted.
     first_day, last_day = date(1970, 1, 1), date(2200, 12, 31)
@@ -421,7 +409,7 @@ def register_workspace(
         return {
             "today": today.isoformat(),
             "tz": getattr(settings.tz, "key", str(settings.tz)),
-            "meetings": meetings_on(first, last),
+            "meetings": services.meetings_on(store, settings, first, last),
             "source": {
                 "outlook_available": not outlook_desktop.available(),
                 "connected": cfg["consent"],
@@ -1187,8 +1175,27 @@ def register_workspace(
         data = await json_body(request)
         status = str(data.get("status") or "")
         with service_errors(missing="That task isn't here any more."):
-            services.set_task_status(store, action_id, status)
-        return {"ok": True, "status": status, "counts": store.counts()}
+            did = services.set_task_status(store, settings, action_id, status, board_date())
+        return {"ok": True, "status": status, **did, "counts": store.counts()}
+
+    @api.post("/mail/{email_id}/needs-me")
+    async def mail_needs_me(request: Request, email_id: str):
+        """Put an email CloseDesk filed on Today until it is dealt with (``{"on": true}``), or take that back."""
+        data = await json_body(request)
+        with service_errors():
+            today_page.needs_me(store, email_id, bool(data.get("on", True)), board_date())
+        return {"ok": True, "counts": store.counts()}
+
+    @api.post("/today/filed/done")
+    async def filed_done(request: Request):
+        """Mark done the filed emails the page showed (``ids``), or put back the ones it marked (``undo``)."""
+        data = await json_body(request)
+        undo, ids = data.get("undo"), data.get("ids")
+        if isinstance(undo, list):
+            today_page.undo_filed(store, board_date(), [str(one) for one in undo[:5000]])
+            return {"ok": True, "ids": [], "counts": store.counts()}
+        wanted = [str(one) for one in ids[:5000]] if isinstance(ids, list) else []
+        return {"ok": True, "ids": today_page.mark_filed_done(store, settings, board_date(), wanted), "counts": store.counts()}
 
     @api.post("/mail/{email_id}/fraud")
     async def mail_fraud(request: Request, email_id: str):

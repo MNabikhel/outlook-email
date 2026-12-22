@@ -53,9 +53,10 @@ More detail: [how it works, in slides](docs/CloseDesk-how-it-works.pptx) and the
 1. Drag yesterday's mail from Outlook into `inbox/incoming/` (`.msg` from classic Outlook, `.eml` from new Outlook, the web, or Mac).
 2. Open CloseDesk with its shortcut (the window), or double-click `CloseDesk.bat` (Windows) or `CloseDesk.command` (Mac/Linux) for the browser. The first run creates `.venv` and installs everything; later runs check it and install whatever an update added.
 3. The dashboard opens on **Today**:
+   - how many emails are left for the day, with a thin bar that fills as you go (*13 left today. 1 is held as possible payment fraud.*), and *That's today done* when nothing is left, with what comes next. What is overdue, held as possible payment fraud or a bill past due is always named first;
    - **Do not process — verify by phone** when someone asks to change payment details;
-   - **Your focus today** — a ranked list (fraud, overdue, due today, due soon, new decisions, and requests still waiting for an answer), one row per email, with **Done** buttons, and under it how many more tasks and emails wait, with a link to them;
-   - **What came in since yesterday** — *Needs you*, *Worth knowing*, *Filed for reference*, each with a one-line summary;
+   - **Your focus today** — a ranked list (fraud, overdue, due today, due soon, new decisions, and requests still waiting for an answer), one row per email, with **Done** buttons (the first seven, and the rest under *and 6 more after these*), and under it how many more tasks and emails wait, with a link to them. Ticking an email's last task marks the email done too, unless it is held or brings a bill still to pay;
+   - one closed line that accounts for every email that came in (*18 came in since Mon Sep 21: 13 need you, 5 filed*). Opened, it lists the filed ones: **Needs me** puts one on Today until you mark it done, and those with nothing left to do can be marked done together;
    - **Coming up** in the next 7 days.
 4. **Past digests** keeps every day (also written to `data/digests/YYYY-MM-DD.{md,html,json}`).
 
@@ -67,7 +68,7 @@ pip install -e ".[dev]"
 python -m controller_inbox run
 ```
 
-The digest covers mail since the start of the previous working day (Friday, on a Monday). After days away it goes back to the first mail that came in while CloseDesk was closed, up to a month. Open tasks and unverified payment-change warnings carry over until you mark them done: a request with no due date stays on the focus list for three weeks (*Waiting since Mon Sep 14*), and what is older, or past the list's seven rows, is counted under it. A page left open overnight moves to the new day by itself (a classic page in use says that the day has changed instead).
+The digest covers mail since the start of the previous working day (Friday, on a Monday). After days away it goes back to the first mail that came in while CloseDesk was closed, up to a month. Open tasks and unverified payment-change warnings carry over until you mark them done: a request with no due date stays on the focus list for three weeks (*Waiting since Mon Sep 14*), and what is older is counted under it, as is what is past the seven rows of the saved digest. A page left open overnight moves to the new day by itself (a classic page in use says that the day has changed instead).
 
 ## The workspace (/app)
 
@@ -485,6 +486,7 @@ src/controller_inbox/
   semantic.py       Search by meaning with a local embedding model
   overnight.py      One pass: drop folder → model → digest (run, overnight, watch, dashboard)
   digest.py         Daily focus digest
+  today.py          What Today says of the day: how many are left, when it is done, what came in and what comes next
   tools.py          JSON tools for the Bionic agent
   web.py            Local dashboard
   web_api.py        The workspace page (/app) and the JSON it is built from (/api)
