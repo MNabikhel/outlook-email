@@ -57,6 +57,12 @@ _CHANGE = re.compile("|".join((
     rf"\b{_PAPERS}\s+(?:are|is|will)\s+(?:now\s+)?(?:be\s+)?(?:(?:available|posted|found|viewed|moved|moving)\s+)?(?:only\s+)?(?:on|in|through|via|to)\s+(?:our\s+|the\s+)?(?:(?:new|customer|online|billing)\s+)*portal\b",
     r"\b(?:will|going\s+to|now)\s+(?:be\s+)?(?:bill(?:ed|ing)?|invoic(?:e|ed|ing))\s+(?:you\s+)?(?:quarterly|annually|yearly)\b",
     r"\b(?:this\s+(?:is|was|will\s+be)|that\s+was)\s+(?:our|the|your)\s+(?:last|final)\s+(?:invoice|bill)\b",
+    r"\b(?:charged|charge\s+was\s+run|run|billed)\s+(?:to|on)\s+(?:your|the)\s+card\s+on\s+file\b",
+    r"\b(?:moved|moving|switch(?:ed|ing))\s+to\s+(?:a\s+|our\s+)?(?:(?:new|online)\s+)*(?:billing|invoicing)\b",
+    r"\bauto[\s-]?pay\s+(?:is\s+now|has\s+been)\s+(?:set\s+up|activated|enabled|turned\s+on|active)\b",
+    rf"\b{_PAPERS}\s+(?:are\s+now|will\s+now\s+be)\s+(?:sent|issued|delivered)\s+(?:through|via|from|by)\b|\bdiscontinu\w+\s+(?:(?:paper|e-?mailed|monthly)\s+)*{_PAPERS}\b",
+    rf"\b(?:paus|suspend)(?:ed|ing)\s+(?:your|the)\s+(?:\w+\s+){{0,2}}{_THING}\b",
+    r"\bno\s+charge\s+(?:for|in)\s+(?:january|february|march|april|may|june|july|august|september|october|november|december)\b",
     rf"\b{_PAPERS}\s+(?:is|are|will|may|might)\s+(?:be\s+)?(?:going\s+to\s+be\s+)?(?:running\s+)?(?:late|delayed)\b",
 )), re.I)
 _CANCEL_OR_MOVE = re.compile(r"\b(?:cancell?(?:ed|ing|ation)?|portal|auto[\s-]?pay)\b", re.I)

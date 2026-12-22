@@ -168,6 +168,14 @@ def test_held_mail_from_a_look_alike_address_is_said_beside_the_vendor(box):
     ("2026-10-05", "Important change", "Starting November we will no longer email invoices. Please log in to our customer portal to view them."),
     ("2026-11-02", "New system", "From this month your invoices are available only on our new customer portal."),
     ("2026-10-31", "Thank you", "This was our last invoice to you. We are closing at the end of the month."),
+    ("2026-11-10", "Hello", "This month's charge was run on your card on file."),
+    ("2026-11-10", "Hello", "We have moved to a new billing system."),
+    ("2026-11-10", "Hello", "Autopay is now set up on your account."),
+    ("2026-11-10", "Hello", "We've moved to online billing."),
+    ("2026-11-10", "Hello", "Invoices are now sent through Bill.com."),
+    ("2026-11-10", "Hello", "Effective immediately, we are discontinuing paper invoices."),
+    ("2026-11-10", "Hello", "We are pausing your service for the winter."),
+    ("2026-11-10", "Hello", "There will be no charge for November."),
 ])
 def test_their_notice_that_the_bill_may_not_come(box, day, subject, body):
     box.history()
