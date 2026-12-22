@@ -351,7 +351,7 @@ function fraudRow(d) {
   ];
 }
 
-const CODING_STATE = { confirmed: "Confirmed", suggested: "Suggested", unmatched: "No code found" };
+const CODING_STATE = { confirmed: "Confirmed", suggested: "Suggested", unmatched: "No code found", waiting: "Waiting for your codes" };
 
 function codingRow(d) {
   return [
@@ -371,7 +371,7 @@ function codingRow(d) {
       // Critical one's, and a confirmed code beside it read as ready to enter.
       d.locked ? heldChip(d) : null,
       d.amount_label ? chip(d.amount_label, "chip-num") : null,
-      d.codes.length ? d.codes.map((c) => h("code", { class: "cost-code", title: c.description }, c.code)) : h("span", { class: "item-cat" }, "no code")
+      d.codes.length ? d.codes.map((c) => h("code", { class: "cost-code", title: c.description }, c.code)) : d.status === "waiting" ? null : h("span", { class: "item-cat" }, "no code")
     ),
   ];
 }
