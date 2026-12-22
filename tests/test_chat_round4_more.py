@@ -80,3 +80,26 @@ def test_held_mail_is_not_shown(talk):
 def test_other_questions_are_not_a_yes_or_no(talk, question):
     said = talk(question)
     assert not said.startswith(("Yes.", "No.")), said
+
+
+@pytest.mark.parametrize("first,question,opened", [
+    ("anything from Maya?", "what did Maya say about it", ""),
+    ("", "what did Maya say about it", "MY"),
+    ("", "what did maya say", "MY"),
+])
+def test_what_somebody_said_is_their_words_not_their_signature(talk, first, question, opened):
+    if first:
+        talk(first)
+    said = talk(question, opened)
+    assert "  - Let's release it" in said or "\n- Let's release it" in said, said
+    assert "- Maya Chen" not in said and "010-2000" not in said and "Project Manager" not in said, said
+
+
+def test_a_thank_you_in_the_middle_is_not_the_end_of_the_email():
+    from types import SimpleNamespace
+
+    from controller_inbox.assistant import _sentences
+
+    text = "Got it.\nThank you.\nPlease also send the signed W-9 before we release anything.\n\nBest,\nMaya\n\nP.S. The gate code changed."
+    said = _sentences(SimpleNamespace(sender_name="Maya Chen", body_text=text))
+    assert "Please also send the signed W-9 before we release anything." in said and "P.S." in " ".join(said) and "Maya" not in said, said

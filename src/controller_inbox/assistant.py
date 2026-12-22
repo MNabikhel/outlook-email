@@ -2690,15 +2690,37 @@ _GREETING = when_used(r"^(?:(?:hi|hello|hey|dear|greetings|good (?:morning|after
 _SENTENCE_END = when_used(r"(?<=[.!?])\s+(?=[A-Z0-9$])")
 
 
-def _sentences(email: EmailRecord) -> list[str]:
-    """The email's own text as sentences, without quoted replies (lines starting ">"), greetings or empty lines."""
-    out = []
+# "Thanks," or "Best regards" on a line of its own, and the "--" some mail programs put over a signature.
+_SIGN_OFF = when_used(r"^(?:--|(?:thanks(?: so much| again)?|thank you|many thanks|best(?: regards| wishes)?|kind regards|warm regards|regards|cheers|sincerely|respectfully)\s*[,!.]?)$", re.I)
+_PS = when_used(r"^p\.?\s?s\b", re.I)
+# "What did Maya say (about it)?": her words are asked for, whatever they are about.
+_SAID_ASKED = when_used(r"^\W*(?:(?:and|so|ok|okay)\W+)*what\s+(?:did|does|has)\s+(?P<who>[\w'’. ]{1,30}?)\s+(?:say|said|write|written|wrote)(?:\s+(?:to\s+(?:me|us)))?(?:\s+about\s+(?:it|that|this))?\W*$", re.I)
+
+
+def _unsigned(email: EmailRecord) -> list[str]:
+    """The lines the sender wrote: without quoted ones, the email replied to, and the signature under them (a P.S. stays)."""
+    lines = []
     for line in (email.body_text or "").splitlines():
         line = " ".join(line.split())
         if not line or line.startswith(">"):
             continue
         if re.match(r"^(?:On .{4,80} wrote:|-{2,} ?Original Message ?-{2,}|From: .+)$", line, re.I):
             break  # the email it replies to, quoted below: it has its own place in the conversation
+        lines.append(line)
+    name = (email.sender_name or "").casefold()
+    for at, line in enumerate(lines):
+        after = lines[at + 1] if at + 1 < len(lines) else ""
+        # A name is short and ends no sentence: "Thank you." with more to say after it is no sign-off.
+        signed = _SIGN_OFF.match(line) and (line == "--" or not after or (len(after.split()) <= 5 and not after.endswith((".", "?", "!"))))
+        if at and (signed or (name and line.casefold() == name)):
+            return lines[:at] + [later for later in lines[at:] if _PS.match(later)]
+    return lines
+
+
+def _sentences(email: EmailRecord) -> list[str]:
+    """The email's own text as sentences, without quoted replies (lines starting ">"), greetings or empty lines."""
+    out = []
+    for line in _unsigned(email):
         if _GREETING.match(line):
             continue
         out += [piece for piece in _SENTENCE_END.split(line) if piece]
@@ -2717,8 +2739,15 @@ def first_line(email: EmailRecord, width: int = 160) -> str:
 def body_lines(email: EmailRecord, question: str, *, limit: int = 2, width: int = 240) -> list[str]:
     """The sentences of the email's own text with the question's words, the ones with most of them first, in the
     email's order: "Payment schedule: 50% on December 1, 50% on December 15." None from held mail."""
+    if attachments_locked(email):
+        return []
+    if (asked_said := _SAID_ASKED.match(question)) is not None:
+        words = set(re.findall(r"\w+", asked_said["who"].lower()))
+        if words <= {"she", "he", "they", *re.findall(r"\w+", (email.sender_name or "").lower())}:
+            said = _sentences(email)[: max(limit, 3) if limit > 1 else 1]
+            return [sentence if len(sentence) <= width else sentence[:width].rsplit(" ", 1)[0] + " …" for sentence in said]
     terms = keywords(question)
-    if not terms or attachments_locked(email):
+    if not terms:
         return []
     scored = []
     for index, sentence in enumerate(_sentences(email)):
