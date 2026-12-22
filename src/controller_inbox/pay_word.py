@@ -257,9 +257,17 @@ def _several(found: list[dict[str, Any]]) -> bool:
     return len({_same(bill) for bill in found}) > 1
 
 
+def _with_its_letters(bill: dict[str, Any], text: str, pool: list[dict[str, Any]]) -> bool:
+    """Whether a text writes a number just as the invoice prints it, letters and all ("NO-1604", not "no. 1604"), and no
+    other vendor here has one like it."""
+    number = bill["invoice"].strip()
+    return bool(re.match(r"[A-Za-z]+-?\d", number) and re.search(rf"(?<![\w-]){re.escape(number)}(?![\w-])", text, _I)) and not any(
+        other["_number"] == bill["_number"] and other["vendor"].casefold() != bill["vendor"].casefold() for other in pool)
+
+
 def _named_in(text: str, note: Note, pool: list[dict[str, Any]], today: date) -> list[dict[str, Any]]:
     """The bills whose number, or pay app, ``text`` names. A number of digits alone could be anyone's: it is this bill's
-    when it is written as an invoice's, or the note is in the bill's conversation or names its vendor or amount. With a
+    when it is written as an invoice's or with the letters it has, or the note is in the bill's conversation or names its vendor or amount. With a
     vendor's name beside it, it is that vendor's only."""
     left, written, digits_alone = _numbers_of(text)
     apps = _apps_in(text)
@@ -274,7 +282,7 @@ def _named_in(text: str, note: Note, pool: list[dict[str, Any]], today: date) ->
         if how == "part" or links.one_senders(bill["invoice"]):
             if vendors and bill["vendor"].casefold() not in vendors:
                 continue
-            borne_out = _in_talk(note, bill) or _vendor_named(bill, note.text) or (bill["amount"] is not None and bill["amount"] in _fields(note.text, today).amounts)
+            borne_out = _in_talk(note, bill) or (how == "whole" and _with_its_letters(bill, text, pool)) or _vendor_named(bill, note.text) or (bill["amount"] is not None and bill["amount"] in _fields(note.text, today).amounts)
             digits = re.sub(r"\D", "", key)
             if not borne_out and not (how == "whole" and re.search(rf"\b(?:invoices?|inv|bill)\b\W{{0,3}}(?:no\.?|number)?\W{{0,3}}0*{digits}(?![\w-])", left, _I)):
                 continue

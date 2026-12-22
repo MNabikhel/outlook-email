@@ -58,6 +58,26 @@ def test_a_copy_of_a_bill_marked_done_stays_out_of_the_total(store, settings):
     assert found["totals"] == [] and rows["TCC-20418"]["note"] == "Another copy of one you marked done: not added up"
 
 
+@pytest.mark.parametrize("number", ["NO-1604", "IN-1604", "NO-77045", "TAX-3310", "PART-3310", "VOID-3310"])
+def test_a_number_whose_letters_read_as_a_word_is_found(store, settings, number):
+    _bill(store, settings, number)
+    _mail(store, settings, "ok", "Payment run", f"OK to pay {number}.", days=3)
+    assert _states(store, settings) == {number: "ok"}
+    _mail(store, settings, "stop", "Payment", f"Please hold payment on {number} until they fix the delivery.", days=2)
+    found, rows = _page(store, settings)
+    assert rows[number]["hold"] and found["totals"] == [] and found["asks"] == []
+    _mail(store, settings, "over", "Payment", f"The hold on {number} is over.", days=1)
+    assert not _page(store, settings)[1][number]["hold"]
+
+
+def test_such_a_number_of_two_vendors_is_asked_about(store, settings):
+    _bill(store, settings, "NO-1604")
+    _bill(store, settings, "NO-1604", "90.00", sender=("Nordic Tile", "ar@nordictile.example"), name="nordic")
+    _mail(store, settings, "stop", "Payment", "Please hold payment on NO-1604.", days=2)
+    found, _rows_ = _page(store, settings)
+    assert len(found["asks"]) == 1 and found["on_hold"]["count"] == 0
+
+
 # Reading one email -----------------------------------------------------------------------------------------------
 
 NOT_AN_OK = [
