@@ -140,6 +140,19 @@ export function monthEndView(data, { save, say, notes, open }) {
       one.folds.map((each) => fold(one, each))
     );
 
+  // A note that wasn't saved, of a row that has since gone from the page: its words stay here to copy.
+  const there = new Set(data.sections.flatMap((one) => [one, ...one.folds]).flatMap((one) => one.rows.map((d) => d.item)));
+  const lost = [...notes].filter(([item, words]) => !there.has(item) && words.trim()).map(([item, words]) => {
+    const el = h(
+      "div",
+      { class: "month-held month-lost" },
+      h("p", null, icon("info", 14), " This note wasn't saved: its row isn't on the page any more."),
+      h("p", { class: "month-note" }, words),
+      h("button", { type: "button", class: "btn btn-sm", onclick: () => { notes.delete(item); el.remove(); } }, "Throw it away")
+    );
+    return el;
+  });
+
   return h(
     "div",
     { class: "page month-end" },
@@ -157,6 +170,7 @@ export function monthEndView(data, { save, say, notes, open }) {
       data.held ? h("p", { class: "month-held" }, icon("fraud", 14), ` ${plural(data.held, "email")} ${data.held === 1 ? "is" : "are"} held as possible payment fraud and left out. `, h("a", { href: "/app/fraud", dataset: { nav: "" } }, "Open Fraud check")) : null,
       data.notes.map((words) => h("p", { class: "month-held" }, icon("info", 14), ` ${words}`)),
       said,
+      lost,
       data.sections.map(section)
     )
   );

@@ -133,3 +133,15 @@ def test_a_half_written_note_keeps_the_keys_over_midnight_and_is_asked_about_on_
     assert page.locator("#month-expected textarea").input_value() == "half a not!e"
     page.locator("#month-expected .month-noting button", has_text="Cancel").click()
     assert not page.evaluate(LEAVING)
+
+
+def test_a_note_for_a_row_that_went_is_still_there_to_copy(page, url, box):  # noqa: F811
+    _open(page, url)
+    page.locator("#month-expected .month-row button").click()
+    page.keyboard.type("accrued in JE 114")
+    bill(box, "BC", "2026-11-17", "$1,205.00")  # the bill comes while the note is being written
+    page.get_by_role("button", name="Save note").click()
+    page.wait_for_selector(".month-lost")
+    assert "accrued in JE 114" in page.locator(".month-lost").inner_text()
+    page.get_by_role("button", name="Throw it away").click()
+    assert page.locator(".month-lost").count() == 0
