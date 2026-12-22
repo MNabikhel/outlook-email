@@ -776,3 +776,24 @@ def test_stored_bills_are_read_again_once(store, settings):
         ("Code and enter invoice LS-7701 ($612.00)", "done"), ("Code and enter invoice LS-7702 ($1,044.50)", "open"), ("Code and enter invoice LS-7703 ($238.75)", "open"),
     ]
     assert store.get_state("figures_read") == f"{teach.FIGURES_VERSION}:all" and store.get_email(other.id).summary == other.summary
+
+
+@pytest.mark.parametrize("money", ["General", "$#,##0.00"])
+@pytest.mark.parametrize("last, amount", [(138999, None), (138095.5, 138095.5)])
+def test_one_months_column_total_is_not_the_amount(money, last, amount):
+    """A job cost sheet by month has a total for each month: only the column the others add up to is its total."""
+    from io import BytesIO
+
+    from openpyxl import Workbook
+
+    from controller_inbox.extract import extract_fields, extract_text_from_bytes
+
+    book, out = Workbook(), BytesIO()
+    for row in (["Cost code", "Description", "Oct", "Nov", "Dec", "Q4"], ["03-300", "Concrete", 45645, 40150.5, 9300, 95095.5], ["Total", None, 65645, 62150.5, 10300, last]):
+        book.active.append(row)
+    for row in book.active.iter_rows(min_row=2, min_col=3):
+        for cell in row:
+            cell.number_format = money
+    book.save(out)
+    text = extract_text_from_bytes("a.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", out.getvalue())
+    assert extract_fields(f"Riverside.xlsx\n{text}", as_of=date(2026, 12, 18)).primary_amount == amount

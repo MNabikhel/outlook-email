@@ -741,7 +741,7 @@ def _card(one: PayApp, others: list[PayApp], fields: ExtractedFields, several: b
             said.append(f"r{held[1:]}")
     trouble, notes = "", []
     if one.sure and one.lines.get("retainage") and not one.holds:
-        notes.append("It is only what this bill holds back, so the retainage held in all isn't shown." if app.get("kept") == "month"
+        notes.append("The retainage is only what this bill holds back, so the retainage held in all isn't shown." if app.get("kept") == "month"
                      else "It can't be told whether the retainage is this bill's alone or all that is held, so it isn't counted as held.")
     if app.get("several"):
         trouble = f"This file holds {app['several']} pay apps with different amounts, so none was taken. Open it to see."

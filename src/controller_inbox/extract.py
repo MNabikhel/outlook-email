@@ -5,6 +5,7 @@ import hashlib
 import io
 import re
 from datetime import date, datetime, timedelta
+from decimal import Decimal
 from html import unescape
 from typing import Iterable
 
@@ -12,7 +13,7 @@ from dateutil import parser as date_parser
 
 from controller_inbox import money
 from controller_inbox.classify import reads_as_credit, strip_html_comments
-from controller_inbox import file_kinds
+from controller_inbox import file_kinds, tables
 from controller_inbox.documents import TRACKED, cap, decode_text, extract_document, markup_table_text, without_deletions
 from controller_inbox.models import ExtractedFields
 from controller_inbox.ocr import image_text
@@ -1519,6 +1520,41 @@ def _invoice_numbers(text: str, *, as_of: date) -> list[str]:
     return [value for value in _unique([*sure, *less]) if not printed or value in printed or value not in in_name]
 
 
+_CELL_FIGURE = re.compile(r"-?" + _MARK + r"?\s?-?(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)(?: \(.*\))?")
+
+
+_QUARTER = re.compile(r"(?i)(?:q[1-4]|[1-4]q|(?:1st|2nd|3rd|4th)\s+q(?:uarter|tr))(?:\W{0,2}(?:fy)?\s?(?:20)?\d\d)?")
+
+
+def _by_period(line: str) -> list[Decimal]:
+    """The figures of a table's total row that stand under months, quarters or years ("Oct: 65,645 | Nov: 62,150.5"),
+    when they differ: none of them is the total. [] for any other line."""
+    if line.count(" | ") < 2 or not re.search(r"(?i)\btotal\b", line):
+        return []
+    cells = [re.sub(r"^[A-Z]{1,3}\d{1,7}(?: \((.*)\))?$", r"\1", head) + f"\n{value.strip()}" for head, _sep, value in (cell.strip().partition(": ") for cell in line.split(" | "))]
+    pairs = [tuple(cell.split("\n", 1)) for cell in cells]
+    if not any(is_total_word(value, due=False) for _head, value in pairs[:2]):
+        return []
+    found = [Decimal(figure.group(1).replace(",", "")) for head, value in pairs if (tables.is_period(head) or _QUARTER.fullmatch(head)) and (figure := _CELL_FIGURE.fullmatch(value))]
+    return found if len(set(found)) > 1 else []
+
+
+def _without_periods(text: str, amounts: list[float], placed: list[tuple[int, float]]) -> list[float]:
+    """The amounts, without those of a table by month whose total row has one total for each: only the column that is
+    the others' sum is the table's total, and with no such column no figure of it is the amount."""
+    if " | " not in text:
+        return amounts
+    for line in text.splitlines():
+        if not (found := _by_period(line)):
+            continue
+        whole = [figure for figure in found if len(found) > 2 and abs(sum(found) - 2 * figure) < 1]
+        if len(whole) == 1:
+            return [float(whole[0]), *(amount for amount in amounts if amount != float(whole[0]) and Decimal(str(amount)) not in found)]
+        apart = {amount for at, amount in placed if text[text.rfind("\n", 0, at) + 1 : text.find("\n", at) % (len(text) + 1)].count(" | ") < 2}
+        return [amount for amount in amounts if amount in apart]
+    return amounts
+
+
 def extract_fields(text: str, *, as_of: date, extra_vendor: str | None = None) -> ExtractedFields:
     text = without_deletions(in_english(text))  # a figure struck out under Track Changes isn't the invoice's
     if reads_as_credit(text):
@@ -1562,6 +1598,8 @@ def extract_fields(text: str, *, as_of: date, extra_vendor: str | None = None) -
     payable, not_owed = _owed(text, placed)
     if payable is not None and payable not in amounts[:8]:
         amounts = [payable, *[amount for amount in amounts if amount != payable]]
+    if payable is None:
+        amounts = _without_periods(text, amounts, placed)
     due_dates = _due_dates(text, as_of=as_of, billed=bool(invoices or amounts))
     vendors = _unique(m.group(1).strip(" \t-,.") for m in VENDOR_RE.finditer(text))
     if extra_vendor:

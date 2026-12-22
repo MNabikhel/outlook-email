@@ -423,7 +423,7 @@ def test_retainage_of_one_bill_is_not_taken_for_all_that_is_held(store, settings
     send(store, settings, pdf(own(3, 225000, 150000)), id="p3", days=30)
     send(store, settings, pdf(own(4, 268000, 225000)))
     (card,) = payapp.view(store, settings, store.get_email("p4"))
-    assert card["said"] == "This payment $38,700.00" and "It is only what this bill holds back" in card["notes"][0]
+    assert card["said"] == "This payment $38,700.00" and "The retainage is only what this bill holds back" in card["notes"][0]
     assert [line["label"] for line in card["lines"] if line["key"] in ("retainage", "earned")] == ["Retainage on this bill"]
     assert said(store, settings) == ["Adds up", "What this form says was billed is before retainage, so line 7 wasn't compared with pay app 3."]
     assert not [title for title in tasks(store) if title.startswith("Check")]
