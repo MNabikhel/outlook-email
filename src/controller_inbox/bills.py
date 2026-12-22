@@ -70,9 +70,9 @@ def board(store: Store, settings: Settings, today: date, *, also: EmailRecord | 
     emails = store.get_emails([email_id for email_id in store.unpaid_invoice_ids() if only is None or email_id in only])
     # Held mail that names an invoice is shown too, whatever it is filed as: "our bank details changed" about a bill
     # here is the reason not to pay it as that email says.
-    warnings = [email for email in store.list_emails(held=True, done=False, limit=200) if email.extracted.primary_invoice and email.id not in emails]
+    warnings = [email for email in store.list_emails(held=True, done=False, limit=-1, brief=True) if email.extracted.primary_invoice and email.id not in emails]
     # Marking a held email done doesn't make it safe: what it says of a bill here is still not to be followed.
-    put_aside = [email for email in store.list_emails(held=True, done=True, limit=200) if email.extracted.primary_invoice]
+    put_aside = [email for email in store.list_emails(held=True, done=True, limit=-1, brief=True) if email.extracted.primary_invoice]
     away = store.later_days()
     coded = store.cost_codings_for(list(emails))
     marks = store.bill_marks(list(emails))
@@ -189,7 +189,7 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
     except ValueError:
         day = None
     fields = invoice.fields
-    settled = bool(_NOTHING_DUE.search(invoice.text))
+    settled = _nothing_due(invoice.text)
     locked = fraud.attachments_locked(email)
     vendor, via, source = (email.sender_name or email.sender_email or "(unknown sender)", "", "") if locked else _vendor(email, invoice, settings)
     notes = ["It says nothing is due"] if settled else []
@@ -247,6 +247,12 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
         "_conversation": email.conversation_id,
         "_copy_of": None,
     }
+
+
+def _nothing_due(text: str) -> bool:
+    """Whether an invoice says nothing is due. Most have no "0.00" anywhere, and searching pages of terms for the words
+    in front of it took most of the page's time."""
+    return ("0.00" in text or "0,00" in text) and bool(_NOTHING_DUE.search(text))
 
 
 def _place(address: str) -> str:

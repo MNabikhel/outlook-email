@@ -364,21 +364,9 @@ def register_workspace(
     def focus():
         today = board_date()
         payload = services.digest_now(store, settings, today, whole=True)
-        emails = store.get_emails([row["email_id"] for row in payload["focus"]])
-        rows = []
-        for row in payload["focus"]:
-            email = emails.get(row["email_id"])
-            rows.append(
-                {
-                    **row,
-                    "importance": email.importance.value if email else "",
-                    "importance_label": IMPORTANCE_LABELS.get(email.importance, email.importance.value) if email else "",
-                    "files": len(email.attachments) if email else 0,
-                    "locked": fraud.attachments_locked(email) if email else False,
-                    "when": short_when(email.received_at, settings.tz, today) if email else "",
-                }
-            )
-        return {
+        rows = [{**row, "when": short_when(row["received_at"], settings.tz, today)} for row in payload["focus"]]
+        # Plain values already: sent as they are, without FastAPI encoding every one of thousands of rows.
+        return JSONResponse({
             "headline": payload["headline"],
             # How many are left for the day, whether it is done, and where the mail that came in went (today.py).
             "today": today_page.board(store, settings, today, payload),
@@ -393,7 +381,7 @@ def register_workspace(
             "coming_up": payload["coming_up"],
             "new_mail": {name: len(items) for name, items in payload["new_mail"].items()},
             "meetings_today": services.meetings_on(store, settings, today, today),
-        }
+        })
 
     # The days the calendar is asked for: before the first dates there are and after the last, no day can be counted.
     first_day, last_day = date(1970, 1, 1), date(2200, 12, 31)
@@ -548,6 +536,7 @@ def register_workspace(
                     preview=not broken and vision.readable_file(att.filename) and vision.can_render() and kept,
                     show=show_as(att) if kept and not broken else "",
                     zip=came_in(att),
+                    left_out=card["left_out"],
                 )
             files.append(item)
         coding = store.cost_coding(email.id)
@@ -1064,10 +1053,10 @@ def register_workspace(
     @api.get("/fraud")
     def fraud_overview():
         today = board_date()
-        checked = fraud.flagged(store, limit=1000)
+        checked = fraud.flagged(store, limit=-1)
         # Each email's importance, and whether it is held: a Caution email that is Critical or High has the edge of
         # its importance, and its word when Settings → Appearance asks, as in the mail lists.
-        emails = store.get_emails([row["email_id"] for row in checked])
+        emails = store.get_emails([row["email_id"] for row in checked], brief=True)
         flagged = [
             {
                 "id": row["email_id"],
@@ -1150,7 +1139,7 @@ def register_workspace(
         """Mark the long past due bills done, or put back the ones it marked (``undo``: those it answered with)."""
         undo = data.get("undo")
         if isinstance(undo, list):
-            services.restore_bills(store, settings, undo[:5000], board_date())
+            services.restore_bills(store, settings, undo, board_date())
             return {"ok": True, "bills": [], "counts": store.counts()}
         return {"ok": True, "bills": services.clear_old_bills(store, settings, board_date()), "counts": store.counts()}
 
@@ -1222,9 +1211,9 @@ def register_workspace(
         data = await json_body(request)
         undo, ids = data.get("undo"), data.get("ids")
         if isinstance(undo, list):
-            today_page.undo_filed(store, board_date(), [str(one) for one in undo[:5000]])
+            today_page.undo_filed(store, board_date(), [str(one) for one in undo])
             return {"ok": True, "ids": [], "counts": store.counts()}
-        wanted = [str(one) for one in ids[:5000]] if isinstance(ids, list) else []
+        wanted = [str(one) for one in ids] if isinstance(ids, list) else []
         return {"ok": True, "ids": today_page.mark_filed_done(store, settings, board_date(), wanted), "counts": store.counts()}
 
     @api.post("/mail/{email_id}/fraud")

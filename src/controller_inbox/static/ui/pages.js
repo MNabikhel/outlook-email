@@ -1,7 +1,7 @@
 /* What the reading pane shows when no email is open (the day's overview, the fraud and coding summaries),
    and the daily digest. The Settings page is settings.js. */
 
-import { h, icon, plural, toast } from "./dom.js";
+import { h, icon, plural, replace, toast } from "./dom.js";
 import { meetingTime } from "./format.js";
 import { edgeClass, levelTag } from "./lists.js";
 
@@ -483,6 +483,22 @@ export function digestView(data, { rebuild } = {}) {
       h("small", null, [item.sender || item.priority || "", item.due_label || item.due_date || item.due ? `due ${item.due_label || item.due_date || item.due}` : "", item.amount ? item.amount_label || `$${Number(item.amount).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : ""].filter(Boolean).join(" · ")),
       summary && item.summary ? h("p", { class: "muted small" }, item.summary) : null,
     ]);
+  // A card that lists the first few says how many more there are, and shows them: what was open on the digest's own day
+  // is only here.
+  const few = (items, most, ...how) => {
+    items = items || [];
+    if (items.length <= most) return [list(items, ...how)];
+    const box = h("div", null, list(items.slice(0, most), ...how));
+    const more = h("button", { type: "button", class: "btn btn-sm", onclick: () => {
+      replace(box, list(items, ...how));
+      more.remove();
+      const next = box.querySelectorAll("li")[most];
+      const link = next && next.querySelector("a");
+      if (link) link.focus({ preventScroll: true });
+    } }, `Show ${items.length - most} more`);
+    return [box, more];
+  };
+  const undated = p.undated_actions || [];
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(data.markdown || "");
@@ -524,7 +540,7 @@ export function digestView(data, { rebuild } = {}) {
             "div",
             { class: "cards3" },
             [["important", "Needs you"], ["informational", "Worth knowing"], ["reference", "Filed for reference"]].map(([key, label]) =>
-              card(`${label} (${(p.new_mail[key] || []).length})`, list((p.new_mail[key] || []).slice(0, 12), "None.", key !== "reference"))
+              card(`${label} (${(p.new_mail[key] || []).length})`, ...few(p.new_mail[key], 12, "None.", key !== "reference"))
             )
           )
         : null,
@@ -536,7 +552,7 @@ export function digestView(data, { rebuild } = {}) {
         comingUp(p.coming_up || []),
         p.finance || (p.invoices_to_enter || []).length || (p.cash_to_apply || []).length
           ? card("Invoices to enter", list(p.invoices_to_enter, "No new vendor invoices."), h("h2", { class: "rd-h" }, "Cash to apply"), list(p.cash_to_apply, "No remittances."))
-          : card("Open tasks with no due date", list((p.undated_actions || []).slice(0, 8), "Nothing undated is open."))
+          : card(`Open tasks with no due date${undated.length ? ` (${undated.length})` : ""}`, ...few(undated, 8, "Nothing undated is open."))
       ),
       data.markdown
         ? h("details", { class: "card" }, h("summary", { class: "rd-h" }, "Markdown copy"), h("div", { class: "row-actions" }, h("button", { type: "button", class: "btn btn-sm", onclick: copy }, icon("copy", 14), "Copy")), h("pre", { class: "md-copy" }, data.markdown))

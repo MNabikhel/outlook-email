@@ -111,10 +111,11 @@
   <details class="focus-rest" id="focus-rest">
     <summary>and {{ payload.focus | length - first_rows }} more after these</summary>
     <ol class="focus-list" start="{{ first_rows + 1 }}">
-      {% for row in payload.focus[first_rows:] %}
+      {% for row in payload.focus[first_rows:most_rows] %}
       {{ focus_item(row) }}
       {% endfor %}
     </ol>
+    {% if most_rows and payload.focus | length > most_rows %}<p class="muted">The first {{ most_rows }} of {{ payload.focus | length }}. <a href="/?all=1#focus-rest">Show all {{ payload.focus | length }}</a></p>{% endif %}
   </details>
   {% endif %}
   {% if payload.more.tasks or payload.more.emails %}

@@ -348,6 +348,7 @@ function attachments(d, ctx) {
         : file.clip
           ? h("p", { class: "file-clip" }, file.clip)
           : h("p", { class: "file-clip muted" }, PICTURED.test(file.kind) ? "No readable text (a scan or a picture)." : "No readable text."),
+      file.left_out ? h("p", { class: "small" }, file.left_out) : null,
       locked
         ? null
         : h(

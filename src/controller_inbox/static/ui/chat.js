@@ -882,11 +882,14 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
 
   /* ---------- Past conversations ---------- */
 
-  async function showHistory() {
+  async function showHistory(limit = 100) {
     const query = historySearch.value.trim();
     let saved = [];
+    let total = 0;
     try {
-      saved = (await getJSON(`/chats?q=${encodeURIComponent(query)}`)).chats || [];
+      const got = await getJSON(`/chats?q=${encodeURIComponent(query)}&limit=${limit}`);
+      saved = got.chats || [];
+      total = got.total || 0;
     } catch (error) {
       const why = inSentence(error, (said) => `Past conversations couldn't be loaded (${said}).`);
       replace(historyList, h("li", { class: "chat-history-empty", role: "status" }, why));
@@ -910,8 +913,18 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
           ),
           h("button", { type: "button", class: "icon-btn", title: "Delete this conversation", "aria-label": "Delete this conversation", onclick: () => remove(item.id) }, icon("x", 14))
         )
-      )
+      ),
+      total > saved.length
+        ? h("li", { class: "chat-history-empty" }, `The newest ${saved.length} of ${total}. `, h("button", { type: "button", class: "btn btn-sm", onclick: () => showMore(limit) }, "Show more"))
+        : null
     );
+  }
+
+  // The first conversation it brings has the focus, as the button pressed is gone.
+  async function showMore(limit) {
+    await showHistory(limit + 100);
+    const next = historyList.querySelectorAll(".chat-history-open")[limit];
+    if (next) next.focus();
   }
 
   async function remove(id) {
@@ -1006,7 +1019,7 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
   let searchTimer = 0;
   historySearch.addEventListener("input", () => {
     clearTimeout(searchTimer);
-    searchTimer = setTimeout(showHistory, 200);
+    searchTimer = setTimeout(() => showHistory(), 200);
   });
   // Another window (the classic pop-out or a second tab) switched conversations: follow it when idle. When it asked
   // something in this one, or its answer is there, look at the conversation again.

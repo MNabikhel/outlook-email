@@ -98,6 +98,7 @@ def build_digest(
         received_before=_utc_stamp(end),
         order="score",
         limit=-1,  # every email in the window, so the counts are right however busy the mailbox (SQLite: no limit)
+        brief=True,
     )
     total_emails = store.counts()["emails"]
     open_actions = store.list_actions(status="open")
@@ -116,7 +117,7 @@ def build_digest(
 
     emails_by_id: dict[str, EmailRecord] = {e.id: e for e in window_emails}
     # The emails of open tasks from before the window, read together rather than one at a time below.
-    emails_by_id.update(store.get_emails([stub.id for _action, stub in open_actions if stub.id not in emails_by_id]))
+    emails_by_id.update(store.get_emails([stub.id for _action, stub in open_actions if stub.id not in emails_by_id], brief=True))
 
     def full(email_id: str) -> EmailRecord | None:
         if email_id not in emails_by_id:
@@ -414,6 +415,8 @@ def _focus_row(email: EmailRecord, kind: str, label: str, score: int, *, action=
         "folder": email.folder,
         "model_status": email.model_status,
         "why": next((r for r in email.importance_reasons if r), ""),
+        "files": len(email.attachments),
+        "received_at": email.received_at,
     }
 
 
@@ -520,6 +523,12 @@ def render_markdown(payload: dict[str, Any]) -> str:
     else:
         lines.append(_nothing_said(payload))
     lines.append("")
+    for heading, tasks in _also_due(payload):
+        lines += [f"### {heading} ({len(tasks)})", ""]
+        lines += [f"- **{task['title']}** — due {task['due_label'] or day_words(task['due_date'])} · {task['subject']}" for task in tasks[:LISTED]]
+        if len(tasks) > LISTED:
+            lines.append(f"- …and {len(tasks) - LISTED} more in CloseDesk.")
+        lines.append("")
     lines += [f"## What came in since {since}", ""]
     for folder, heading in FOLDER_HEADINGS.items():
         rows = payload["new_mail"].get(folder, [])
@@ -567,6 +576,17 @@ def render_markdown(payload: dict[str, Any]) -> str:
         "",
     ]
     return "\n".join(lines)
+
+
+def _also_due(payload: dict[str, Any]) -> list[tuple[str, list[dict[str, Any]]]]:
+    """The overdue tasks and those due today that the focus list doesn't name (it has one row an email, and stops after
+    its first few): the digest page lists them, and so does the copy to print or to paste into an email."""
+    said = {row.get("action_id") for row in payload["focus"]} - {None, ""}
+    out = []
+    for heading, key in (("Also overdue", "overdue_actions"), ("Also due today", "due_today")):
+        if tasks := [task for task in payload.get(key) or [] if task.get("id") not in said]:
+            out.append((heading, tasks))
+    return out
 
 
 def _amount(item: dict[str, Any]) -> str:
@@ -632,6 +652,8 @@ def render_html(payload: dict[str, Any]) -> str:
         for row in payload["focus"]
     ) or f"<li class='empty'>{_esc(_nothing_said(payload))}</li>"
     more = f"<p class='empty'>{_esc(more_said(payload))}</p>" if payload["focus"] and more_said(payload) else ""
+    for heading, tasks in _also_due(payload):
+        more += f"<h3>{heading} <small>{len(tasks)}</small></h3>" + rows(tasks, "", summary=False, most=LISTED)
     alerts = ""
     if payload["critical_alerts"]:
         alerts = (
