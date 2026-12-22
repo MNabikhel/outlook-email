@@ -532,7 +532,7 @@ def register_workspace(
                 **file_type(att),
                 # A held email's file: on it, or passed on by this one, whose other files are shown as usual.
                 "locked": card["locked"],
-                "invoice": att.extracted_fields.invoice_label,
+                "invoice": "" if att.document_type.value == "vendor_statement" else att.extracted_fields.invoice_label,
                 "amount_label": att.extracted_fields.primary_amount_text,
                 "has_text": bool(card["chars"]) and not broken,
                 "sections": 0 if broken else card["sections"],
