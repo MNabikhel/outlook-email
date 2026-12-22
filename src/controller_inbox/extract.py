@@ -1114,6 +1114,8 @@ def asked_by(sentence: str, *, as_of: date, alone: bool = True) -> str | None:
     """The day a sentence asks for something by ("can you send it by EOD Wednesday"), or None. ``alone``: also "today" or
     "tomorrow" with no "by" ("please reply today")."""
     for match in _ASKED_RE.finditer(sentence or ""):
+        if re.search(r"\b(?:was|were)\s+$", sentence[max(0, match.start() - 12) : match.start()], re.IGNORECASE):
+            continue  # "it was due the 21st" names the day that has been
         if not _when_done(match, as_of) and (day := parse_due_date(match.group("day"), as_of=as_of)):
             return day
     return _today_or_tomorrow((sentence or "")[:600], as_of) if alone else None

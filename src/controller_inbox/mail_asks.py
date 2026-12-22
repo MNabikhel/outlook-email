@@ -64,6 +64,10 @@ def last_of_two_days(sentence: str, *, as_of: date) -> str | None:
     return max((day for words in match.groups() if (day := _day(words, as_of))), default=None) if match else None
 
 
+# "October 19 to 23", "from Monday to Friday": what an email is about, not when it is wanted.
+_FROM_TO = re.compile(r"(?:\b(?:jan|feb|mar|apr|may|june?|july?|aug|sept?|oct|nov|dec)[a-z]*\.?\s+\d{1,2}|\b(?:mon|tues|wednes|thurs|fri|satur|sun)day)\s*(?:-|to|through|thru)\s*(?:the\s+)?(?:\d|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|mon|tue|wed|thu|fri|sat|sun)[a-z]*\b)", re.IGNORECASE)
+
+
 def day_for_it(own: str, *, as_of: date, asked: Iterable[str] = ()) -> str | None:
     """The day what an email asks for is needed, when the asking sentence doesn't say it and another one does. None when
     they give more than one. ``asked``: the sentences that ask for something, whose own days are their own."""
@@ -73,7 +77,7 @@ def day_for_it(own: str, *, as_of: date, asked: Iterable[str] = ()) -> str | Non
     own_day = {" ".join(_straight(part).split()) for part in asked}
     found: list[str] = []
     for n, part in enumerate(parts):
-        if len(part) > 400:
+        if len(part) > 400 or _FROM_TO.search(part):
             continue
         if day := last_of_two_days(part, as_of=as_of):
             found.append(day)

@@ -23,7 +23,7 @@ _DAY = re.compile(
 # A limit, said before the day or right behind it.
 _LIMIT_BEFORE = re.compile(
     r"\b(?:by|before|until|till|til|no\s+later\s+than|not\s+later\s+than|deadline|cut[\s-]?off|due|expir\w*|lapses?|ends?|closes?|locks?|latest|not\s+(?:in|here|back|done|received)\s+by|respond|reply|needs?|needed|"
-    r"requires?|required|want|like|get|give\s+till|try\s+(?:again|it\s+again)|retry|release|goes?\s+out)\b[^.?!;\n]{0,60}$|\b(?:valid|good|open|hold\w*|current)\b[^.?!;\n]{0,30}\b(?:through|thru|to)\s*$",
+    r"requires?|required|want|like|get|give\s+till|try\s+(?:again|it\s+again)|retry|release|goes?\s+out|(?:i|we|they)\s+(?:close|lock|print|submit|file|run|post|cut|process|ship|order|meet|present))\b[^.?!;\n]{0,60}$|\b(?:valid|good|open|hold\w*|current)\b[^.?!;\n]{0,30}\b(?:through|thru|to)\s*$",
     re.IGNORECASE,
 )
 _LIMIT_AFTER = re.compile(r"^[^.?!;\n]{0,25}\b(?:deadline|cut[\s-]?off|at\s+the\s+latest|latest|or\s+(?:sooner|earlier|before))\b", re.IGNORECASE)
@@ -32,9 +32,9 @@ _HARD = re.compile(
 )
 # What the day belongs to instead: a payment's own date, a period, something that was, a time off, something to come by itself.
 _ELSEWHERE = re.compile(
-    r"\b(?:pay(?:ment)?\s+date|check\s+date|pay\s?day|notice\s+date|statement\s+date|dated|rejected|received|sent|posted|as\s+of|effective|period(?:\s+ending)?|ending|ended|since|from|between|week\s+of|starting|starts?|begin\w*|"
+    r"\b(?:pay(?:ment)?\s+date|check\s+date|pay\s?day|notice\s+date|statement\s+date|dated|rejected|received|sent|posted|as\s+of|effective|period\s+ending|ending|ended|since|from|between|week\s+of|starting|starts?|begin\w*|"
     r"delivered|shipped|billed|open\s+(?:mon|tue|wed|thu|fri)|hours|office\s+(?:is\s+)?(?:open|closed)|closed|happy|wedding|birthday|vacation|pto|invoice(?:d)?|worked|came|went|was|were|been|did|"
-    r"next\s+billing|renews?|print(?:ed)?|dates?|meeting|webinar|scheduled|arriv\w+|deliver\w*|every|each|last)\W+(?:\w+\W+){0,3}$",
+    r"next\s+billing|renews?|printed|dates?|meeting|webinar|scheduled|arriv\w+|deliver\w*|every|each|last)\W+(?:\w+\W+){0,3}$",
     re.IGNORECASE,
 )
 # The writer's own plan, or a time they are away: "I'll send it Thursday", "I'm out Friday", "we will ship Monday".
@@ -98,6 +98,8 @@ def days_said(own: str, *, as_of: date) -> list[Said]:
             before, after = part[: match.start()], part[match.end() :]
             if _WAS.search(before) or (match.group("near") and re.match(r"\s*,?\s*(?:on\s+)?(?:" + _WEEKDAY + "|" + _MONTH + r")\b", after, re.IGNORECASE)):
                 continue  # "end of day Wednesday"
+            if re.match(r"\s*(?:-|to|through|thru|and)\s*(?:the\s+)?(?:\d|" + _MONTH + "|" + _WEEKDAY + r"\b)", after, re.IGNORECASE) and not re.search(r"\b(?:by|before)\s+$", before, re.IGNORECASE):
+                continue  # "October 19 to 23": what it is about
             if re.search(r"\d\s*(?:-|to|through|thru)\s*(?:" + _WEEKDAY + r"\.?,?\s+)?$", before, re.IGNORECASE):
                 continue  # the second half of "Oct 12 - Oct 14"
             if re.search(r"\bbefore\s+you\s+(?:leave|go|head\s+out)\s*$", before, re.IGNORECASE):
@@ -116,9 +118,10 @@ def days_said(own: str, *, as_of: date) -> list[Said]:
     return found
 
 
-def the_day(own: str, *, as_of: date) -> str | None:
-    """The one day the email's work is for, or None when it names none or several that count as much."""
-    said = days_said(own, as_of=as_of)
+def the_day(own: str, *, as_of: date, subject: str = "") -> str | None:
+    """The one day the email's work is for, or None when it names none or several that count as much. A day in the subject
+    counts only as a limit: "Inventory count Sept 30" says what the email is about."""
+    said = [*days_said(own, as_of=as_of), *(one for one in days_said(subject, as_of=as_of) if one.weight > 1)]
     for weight in (3, 2, 1):
         days = {one.day for one in said if one.weight == weight}
         if days:

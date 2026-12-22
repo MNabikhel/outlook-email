@@ -270,7 +270,7 @@ _NEEDS_IT_BY = re.compile(r"\b(?:i|we|they)(?:'ll|\s+will)?\s+(?:just\s+|only\s+
 _WANTS_WORD = re.compile(
     r"\b(?:let\s+(?:me|us)\s+know|(?<!to )(?<!can )(?<!will )(?<!'ll )tell\s+(?:me|us))\s+(?:(?:please|asap|today|soon)\s+)*(?:which|what|whether|who|where|how\s+(?:you|many|much|to|we(?!\s+(?:did|do|are|can))|i|the)|when\s+(?:you|we|i|the|it|is|this)|your|by|"
     r"if\s+(?!you(?:'d|'ve|\s+(?:have|need|want|would|run|see|get|are|require|find|prefer))\b|there|anything|something|any\b|questions?|i\s+(?:can|may)\b|we\s+(?:can|may)\s+(?:help|be|assist|do)|this\s+(?:raises|causes)|more\b))\b|"
-    r"(?<!don't )(?<!doesn't )(?<!not )(?<!longer )(?<!may )(?<!might )\bneeds?\s+(?:to\s+get\s+|just\s+)?your\s+(?:\w+\s+){0,2}?(?:ok(?:ay)?|o\.k\.|approval|sign[\s-]?off|signature|go[\s-]?ahead|answer|decision|say[\s-]?so|input|blessing|pick|call|numbers?|help|initials|review|response|confirmation)\b|"
+    r"(?<!don't )(?<!doesn't )(?<!not )(?<!longer )(?<!may )(?<!might )\b(?:needs?|wants?)\s+(?:to\s+get\s+|just\s+)?your\s+(?:\w+\s+){0,2}?(?:yes|ok(?:ay)?|o\.k\.|approval|sign[\s-]?off|signature|go[\s-]?ahead|answer|decision|say[\s-]?so|input|blessing|pick|call|numbers?|help|initials|review|response|confirmation)\b|"
     r"\b(?:still\s+)?waiting\s+(?:on|for)\s+(?:you(?!r\s+(?:order|delivery|visit))\b|your\b)|\bfor\s+your\s+(?:ok(?:ay)?|sign[\s-]?off|say[\s-]?so)\b|"
     r"\b(?:i|we|they|he|she)\s+(?:just\s+|only\s+|really\s+|still\s+)?need\s+(?!to\b(?!\s+(?:know|have|hear|see|get)\b)|anything|nothing)\w+" + _REST + r"{0,80}?\b(?:by|before)\s+(?!(?:the\s+)?(?:way|hand|phone|email|mail)\b)\w|"
     r"\bplease\s+(?:call|phone|contact|e-?mail)\s+(?:me|us|our\s+\w+|the\s+\w+)\b" + _REST + r"{0,40}?\bto\s+(?:set|schedule|arrange|book|confirm|give|make|discuss|update|pay)\b|"
@@ -1280,7 +1280,7 @@ _TROUBLE = re.compile(
     r"(?:isn't|aren't|wasn't|not|never)\s+(?:been\s+)?(?:signed|dated|filled|attached|included|approved|entered|posted|paid|recorded|coded|filed)|"
     r"(?:won't|can't|cannot|can\s+not|couldn't|unable\s+to|not\s+able\s+to)\s+(?!wait\b|believe\b|thank\b|be\s+(?:in|there|reached)\b|make\s+it\b|come\b|say\b|stress\b)\w+|(?:didn't|did\s+not|don't|doesn't)\s+(?:make|order|match|recognize|tie|have\s+(?:a|the|your)|agree|show|see)|"
     r"without\s+(?:a|the|your|it|one|them|that)|(?:has|have)\s+to\s+come\s+from\s+you|should\s+(?:(?:have\s+)?(?:been|go|gone)|be\s+(?!there\b|here\b|in\b|with\b|ready\b|able\b|good\b|fine\b|ok\b|back\b))|belongs?\s+(?:to|in|on)|"
-    r"you(?:'re|\s+are)\s+the\s+(?:one|person)|asking\s+for\s+you|waiting\s+(?:here|at|in|for\s+you)|(?:once|when|until|after)\s+(?:we|i)\s+(?:have|get|receive)\s+(?:it|them|this|that|the|your)|problem\s+with|(?:dismissed|dissolved|forfeited))\b",
+    r"you(?:'re|\s+are)\s+the\s+(?:one|person)|asking\s+for\s+you|(?:wants?|asked|needs?)\s+to\s+know|supposed\s+to|(?<!we )(?<!i )(?<!you )(?<!no )needs\s+(?!to\b|no\b|nothing\b)\w+|(?:down|up)\s+to\s+\$|still\s+(?:has|shows?|says|\$|at\s+\$)|that's\s+you|if\s+(?:we|you)\s+miss|waiting\s+(?:here|at|in|for\s+you)|(?:once|when|until|after)\s+(?:we|i)\s+(?:have|get|receive)\s+(?:it|them|this|that|the|your)|problem\s+with|(?:dismissed|dissolved|forfeited))\b",
     re.IGNORECASE,
 )
 _NOT_WANTED = re.compile(
@@ -1304,7 +1304,7 @@ def leans_on_you(subject: str, own: str) -> str:
 # the reader, unless it adds that nothing is needed, or its subject says that it is over.
 _LEFT_OPEN = re.compile(
     r"\b(?:pending|awaiting|waiting\s+(?:for|on)|outstanding|incomplete|missing|overdue|past\s+due|not\s+(?:yet\s+)?(?:\w+\s+)?(?:received|submitted|completed|filed|approved|signed|paid|enrolled|on\s+file|matched?|cleared|verified|acknowledged)|"
-    r"unable\s+to|couldn't|could\s+not|failed|rejected|declined|returned|suspended|on\s+hold|past\s+its|expired|will\s+expire|expires\s+(?:on|in)|(?:is|are)\s+(?:now\s+)?(?:due|required|needed|open)|requires?\s+(?:your|a|an|action|attention)|"
+    r"unable\s+to|couldn't|could\s+not|failed|rejected|declined|returned|suspended|paused|stopped|on\s+hold|until\s+you|past\s+its|expired|will\s+expire|expires\s+(?:on|in)|(?:is|are)\s+(?:now\s+)?(?:due|required|needed|open)|requires?\s+(?:your|a|an|action|attention)|"
     r"needs?\s+(?:your|to\s+be|attention)|respon(?:d|se)\s+(?:by|due|needed|required)|due\s+(?:date|by|on)|deadline|no\s+later\s+than|must\s+be)\b",
     re.IGNORECASE,
 )
@@ -1321,7 +1321,7 @@ _PAY_LINE = re.compile(
     re.IGNORECASE | re.MULTILINE,
 )
 _HOW_TO_PAY = re.compile(
-    r"\blate\s+(?:fees?|charges?|payments?)\b|\bavoid\s+(?:\w+\s+){0,2}?(?:interest|penalt\w+|fees?|charges?)\b|\b(?:mail|send|drop\s+off|leave)\s+(?:me\s+|us\s+)?(?:a|the|your|it|my)\s*(?:check|payment)?\s+(?:to|with|at|payable)\b|\bchecks?\s+(?:payable\s+)?to\b|\bpayable\s+to\b|\bcoupon\b|\bremit\b|\bpay\s+(?:online|by\s+(?:phone|mail|check|card))\b",
+    r"\blate\s+(?:fees?|charges?|payments?)\b|\b(?:avoid|stop|prevent)\s+(?:\w+\s+){0,2}?(?:interest|penalt\w+|fees?|charges?)\b|\b(?:mail|send|drop\s+off|leave)\s+(?:me\s+|us\s+)?(?:a|the|your|it|my)\s*(?:check|payment)?\s+(?:to|with|at|payable)\b|\bchecks?\s+(?:payable\s+)?to\b|\bpayable\s+to\b|\bcoupon\b|\bremit\b|\bpay\s+(?:online|by\s+(?:phone|mail|check|card))\b",
     re.IGNORECASE,
 )
 
@@ -1351,7 +1351,7 @@ _LAID_OUT = re.compile(
     re.IGNORECASE,
 )
 _WANTS_IT_BACK = re.compile(
-    r"\b(?:reimburs\w*|pay\s+me\s+back|paid\s+back|get\s+(?:my\s+)?money\s+back|refund\s+me|owed\s+to\s+me|owes?\s+me|(?:cut|get)\s+me\s+(?:a|my)\s+check|add\s+(?:it|this|that)\s+to\s+my\s+(?:next\s+)?(?:pay\s?check|check|pay))\b", re.IGNORECASE
+    r"\b(?:reimburs\w*|pay\s+me\s+back|paid\s+back|get\s+(?:(?:my\s+|the\s+)?money|it|this|that)\s+back|refund\s+me|owed\s+to\s+me|owes?\s+me|(?:cut|get)\s+me\s+(?:a|my)\s+check|add\s+(?:it|this|that)\s+to\s+my\s+(?:next\s+)?(?:pay\s?check|check|pay))\b", re.IGNORECASE
 )
 
 
@@ -1384,3 +1384,35 @@ def says_nothing_is_wanted(subject: str, own: str) -> bool:
     """Whether an email tells how things stand ("fyi", "all set", "received", "shipped", "thanks") and leaves it there."""
     text = _straight(unwrap(own))
     return bool(_NOT_WANTED.search(text) or _NOTHING_WANTED.search(text) or _IS_OVER.search(f"{_straight(subject)}\n{text}") or re.search(r"\bthank(?:s\b(?!\s*(?:$|[,.!]?\n))|\s+you\s+(?:so|for|very)\b)|\blife\s?saver\b", text, re.IGNORECASE))
+
+
+# How news sounds: something was done, came, works or is as it should be; the writer's own plan or absence; something for
+# everybody. What a person writes to the reader and that sounds like none of these is most often left for the reader.
+_HOW_IT_WENT = re.compile(
+    r"\b(?:went|ran|came|arrived|landed|finished|agreed|counted|dropped|gave|took|told|spoke|talked|met|moved|swapped|changed|updated|added|sent|bought|picked|found|got|saw|heard|loved|liked|fixed|sorted|handled|cleared|matched|tied|"
+    r"(?:is|are|was|were|has\s+been|have\s+been|it's|they're)\s+(?:now\s+|all\s+|already\s+|both\s+|finally\s+)*(?:done|set|open|in|up|back|here|ready|live|fine|good|great|complete|finished|over|closed|available|online|attached|booked|dismissed|dropped|settled|paid|signed|installed|running|working)|"
+    r"works?\s+(?:now|again|fine|great)|already|welcome|congrat\w*|good\s+news|great\s+news|see\s+you|talk\s+soon|have\s+a\s+(?:great|good|nice)|looking\s+forward|nice\s+(?:work|job)|last\s+day)\b",
+    re.IGNORECASE,
+)
+_OWN_PLAN = re.compile(
+    r"\b(?:i|we|he|she|they|it)(?:'ll|\s+will|\s+may|\s+might|(?:'m|'re|\s+am|\s+are|'s|\s+is)\s+(?:going\s+to|out|off|away|in|at|on|running|heading|taking|planning|working))\b|\bwill\s+be\b|\b(?:running\s+late|start\s+without|reminder|lunch|birthday|cake|potluck|party|"
+    r"holiday|break\s*room|fridge|office\s+(?:is|will|closed)|parking|taco|coffee|if\s+you\s+(?:ever|want|like|can't)|(?:our|dear)\s+(?:customers?|members?|clients?|tenants?|friends)|read\s+(?:our|more)|online)\b",
+    re.IGNORECASE,
+)
+
+
+def is_news(subject: str, own: str) -> bool:
+    """Whether a person's email sounds like news: how something went, what the writer will do, something for everybody."""
+    text = _straight(unwrap(own))
+    return says_nothing_is_wanted(subject, own) or bool(_HOW_IT_WENT.search(text) or _OWN_PLAN.search(text))
+
+
+_WAYS_TO_PAY = re.compile(r"\b(?:venmo|zelle|paypal|cash|checks?|card|wire|ach)\b" + _REST + r"{0,30}?\b(?:is\s+fine|works|is\s+ok|are\s+fine|to\s+the|at\s+the|to\s+(?:me|us)|either)\b|\b(?:you\s+can|please|pls|just|could\s+you|can\s+you)\s+(?:just\s+)?(?:drop|mail|send|leave|cut|write)\s+(?:(?:me|us)\s+)?(?:a|the)\s+check\b", re.IGNORECASE)
+_THE_PRICE = re.compile(r"\b(?:total|each|comes?\s+to|came\s+to|altogether|that's|deposit|balance|owe|owed|for\s+the\s+(?:job|work))\b", re.IGNORECASE)
+
+
+def says_what_to_pay(own: str) -> bool:
+    """Whether someone names what their work costs and how they take the money: "175 each so 350 total. Check is fine"."""
+    text = _straight(unwrap(own))
+    said = _THE_PRICE.search(text) and any(_WAYS_TO_PAY.search(part) and not part.rstrip().endswith("?") for part in sentences(text)) and (_A_SUM.search(text) or re.search(r"\b\d{2,6}(?:\.\d\d)?\s+(?:total|each|altogether|even)\b", text, re.IGNORECASE))
+    return bool(said) and not re.search(r"\b(?:received|got|came\s+through|paid|thanks\s+for\s+the|your\s+(?:refund|credit)|(?:we|i)(?:'ll|\s+will|'m|\s+am|\s+can|'ve)|your\s+(?:invoice|bill|draw|pay\s+app))\b", text, re.IGNORECASE)

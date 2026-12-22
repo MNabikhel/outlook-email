@@ -314,7 +314,7 @@ def extract_actions(
         category in {DocumentType.PAYROLL, DocumentType.NOTIFICATION, DocumentType.OTHER, DocumentType.INSURANCE, DocumentType.PURCHASE_ORDER, DocumentType.SPREADSHEET, DocumentType.IMAGE_SCAN}
         or (category == DocumentType.APPROVAL_REQUEST and "asks_you" not in flags and mail_words.duty(subject, ""))  # the subject says it all
     ):
-        day = mail_words.duty_day(waits_for, as_of=read_from) or the_day(f"{subject}.\n{own}", as_of=read_from) or due
+        day = mail_words.duty_day(waits_for, as_of=read_from) or the_day(own, as_of=read_from, subject=subject or "") or due
         add(mail_words.without_lead(subject) or _title_from_sentence(waits_for), waits_for, day, _due_priority(day, as_of, importance), "deadline")
     elif category == DocumentType.TAX_DOCUMENT and "vendor_form" in flags:
         if "asks_you" not in flags or _SET_UP_RE.search(own):
@@ -412,7 +412,7 @@ def extract_actions(
         asked_day = mail_asks.day_for_it(own, as_of=read_from, asked=asked) if not told else None
         if asked_day is None and not told and not theirs and not any(day_asked(part) for part in _sentences(own) if part in asked or ACTION_RE.search(part)):
             handed_on = len(own.split()) < 40 and _ANSWERS_RE.match(subject or "") and not mail_words.REPLY_SUBJECT.match(subject or "")
-            asked_day = the_day(f"{subject}.\n{own}", as_of=read_from) or (the_day(body, as_of=read_from) if handed_on else None)
+            asked_day = the_day(own, as_of=read_from, subject=subject or "") or (the_day(body, as_of=read_from) if handed_on else None)
         listed = mail_words.AskedList()
         if not (told or theirs or waits or "bank_change_caution" in flags or category in _NO_LIST or any(item.source in ("invoice", "deadline") for item in items)):
             listed = mail_words.asked_list(own)

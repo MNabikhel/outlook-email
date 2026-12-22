@@ -1298,6 +1298,8 @@ _MONEY_MOVED = re.compile(
 A_QUOTE = "a quote, not an invoice"
 A_RECEIPT = "a receipt, not a bill"
 A_WAIVER = "a lien waiver, not a bill"
+BACK_PAY = "A colleague wants to be paid back"
+A_LATE_BILL = "A bill that is late, and no other email brings it"
 NOTHING_OPEN = "a statement that ends at 0.00"
 _BILLED_TO = re.compile(r"\b(?:bill(?:ed)?|sold|invoice|charge)\s*[- ]?to\b\s*:?|\bcustomer(?:\s+name)?\s*:", re.IGNORECASE)
 
@@ -1386,11 +1388,11 @@ def _settle_mail(scores: dict, subject: str, own: str, attachments: list[Classif
     if not attachments and (mail_words.ends_the_thread(subject, own) or mail_words.only_thanks(subject, own)):
         return only(DocumentType.INTERNAL_FYI, "A thank-you that asks for nothing")
     if colleague and mail_words.wants_money_back(own) and not kinds & {DocumentType.EXPENSE_REPORT}:
-        scores[DocumentType.EXPENSE_REPORT] = (86, ["A colleague wants to be paid back"], [])
-        if AMOUNT_RE.search(own) or AMOUNT_AFTER_RE.search(own):
-            scores[DocumentType.AP_INVOICE] = (87, ["A colleague wants to be paid back"], [])
+        scores[DocumentType.EXPENSE_REPORT] = (86, [BACK_PAY], [])
+        if AMOUNT_RE.search(own) or AMOUNT_AFTER_RE.search(own) or re.search(r"(?<![\d/.,-])\d[\d,]*\.\d\d(?!\d)", own):
+            scores[DocumentType.AP_INVOICE] = (87, [BACK_PAY], [])
         return
-    if not colleague and DocumentType.AP_INVOICE not in scores and mail_words.charges_you(subject, own):
+    if not colleague and DocumentType.AP_INVOICE not in scores and (mail_words.charges_you(subject, own) or mail_words.says_what_to_pay(own)):
         scores[DocumentType.AP_INVOICE] = (78, ["It says what you owe, when and how to pay it"], [])
         scores.pop(DocumentType.NEWSLETTER, None)
     if DocumentType.NEWSLETTER in scores and mail_words.owes_by_a_day(own):
@@ -1402,7 +1404,7 @@ def _settle_mail(scores: dict, subject: str, own: str, attachments: list[Classif
     if (scores.keys() & _NAMES_MONEY or not (scores or attachments)) and who_owes.owed_to_you(subject, own, colleague=colleague):
         return only(DocumentType.REPLY_NEEDED, "About money owed to you, not a bill to pay")
     if not colleague and not invoice_known and scores.keys() & {DocumentType.AP_INVOICE, DocumentType.VENDOR_STATEMENT} and who_owes.demands_a_late_bill(subject, own):
-        return only(DocumentType.AP_INVOICE, "A bill that is late, and no other email brings it", 88)
+        return only(DocumentType.AP_INVOICE, A_LATE_BILL, 88)
     if not attachments and DocumentType.NEWSLETTER in scores and not mail_words.is_yours(subject, own):
         for kind in FOR_INFORMATION | {DocumentType.WORKPAPER, DocumentType.BANK_RECONCILIATION, DocumentType.CONTRACT, DocumentType.INSURANCE}:
             if kind in scores and "sender" not in scores[kind][1]:
@@ -1451,6 +1453,8 @@ def _settle_mail(scores: dict, subject: str, own: str, attachments: list[Classif
         bare = not (AMOUNT_RE.search(own) or AMOUNT_AFTER_RE.search(own) or _BILLS_RE.search(own) or ATTACHMENT_MENTION_RE.search(own))
         if not attachments and bare and mail_words.tracks_a_parcel(own):
             return only(DocumentType.NOTIFICATION, "A parcel on its way")
+        if not attachments and bare and not re.search(r"\d", f"{subject} {own}") and mail_words.leans_on_you(subject, own):
+            return only(DocumentType.REPLY_NEEDED, "About invoices, and brings none")
         brings = _SENDS_INVOICE_RE.search(own) or ATTACHMENT_MENTION_RE.search(own)
         if (invoice_known and mail_words.asks_when_paid(subject, own)) or (not (attachments or brings) and mail_words.chases_an_invoice(subject, own)):
             return only(DocumentType.REPLY_NEEDED, "They ask when it will be paid")
@@ -1712,8 +1716,10 @@ def classify_email(
                     category = primary
         else:
             category = primary
-        if set(attachment_types) <= _NO_KIND and (email_type in _ASKS_FOR or (category == DocumentType.OTHER and email_type != DocumentType.AP_INVOICE)):
+        if set(attachment_types) <= _NO_KIND and (BACK_PAY in reasons or email_type in _ASKS_FOR or (category == DocumentType.OTHER and email_type != DocumentType.AP_INVOICE)):
             category = email_type  # the files say nothing of what the email is for, and its words do
+        if set(attachment_types) == {DocumentType.VENDOR_STATEMENT} and A_LATE_BILL in reasons:
+            category = email_type  # the statement lists it; the email asks for it to be paid
         confidence = max((item.confidence for item in attachments), default=0.5)
         reasons = [f"attachment:{item.document_type.value}" for item in attachments] + reasons
     else:
@@ -1730,10 +1736,12 @@ def classify_email(
             told = ["asks_you"]
             kind = DocumentType.REPLY_NEEDED if kind in _SAY_NOTHING_OF_IT else kind
         elif (
-            kind in _SAY_NOTHING_OF_IT and not colleague and not invitation and len(own.split()) >= 25 and not mail_words.BULK_ADDRESS.search(sender)
-            and not who_owes.settled(subject, own) and not mail_words.sells(own) and not mail_words.pitches(own) and not mail_words.says_nothing_is_wanted(subject, own) and not AUTO_REPLY_RE.search(subject)
+            kind in _SAY_NOTHING_OF_IT and not invitation and len(own.split()) >= 7 and not colleague and not (
+                mail_words.is_news(subject, own) if len(own.split()) < 25 else mail_words.says_nothing_is_wanted(subject, own)
+            ) and not mail_words.BULK_ADDRESS.search(sender)
+            and not who_owes.settled(subject, own) and not mail_words.sells(own) and not mail_words.pitches(own) and not AUTO_REPLY_RE.search(subject)
         ):
-            told = ["asks_you"]  # someone outside writes at length and nothing says it is only news: better read than missed
+            told = ["asks_you"]  # someone outside writes to the reader and it doesn't sound like news: better read than missed
     if to_another and not told and category in _SAY_NOTHING_OF_IT | {DocumentType.AP_INVOICE, DocumentType.CREDIT_MEMO} and not (set(attachment_types) & INVOICE_DOCUMENTS):
         told = ["for_information"]
         kind = kind if kind not in INVOICE_DOCUMENTS else DocumentType.INTERNAL_FYI
