@@ -727,6 +727,12 @@ _NOT_COME = re.compile(
     r"\b(?:we|i)\s+(?:still\s+)?(?:have\s+not|haven't|have\s+yet\s+to|never|did\s+not|didn't)\s+(?:yet\s+|still\s+)?(?:receiv\w*|got(?:ten)?|get|seen?)\s+(?:the\s+|your\s+|any\s+|a\s+)?(?:payment|remittance|check)\b",
     re.IGNORECASE,
 )
+# "Please let us know when it was mailed", "Please advise.": asked without a question mark. Not "let us know if you have questions".
+_LET_US_KNOW = re.compile(
+    r"\b(?:let\s+(?:us|me)\s+know|tell\s+(?:us|me)|(?:please|kindly)\s+(?:confirm|check))\s+(?:when|if|whether|what|where|how|why|the\s+(?:status|date)|on\s+(?:this|it))\b(?!\s+(?:you|there)\s+(?:have|has|need|are|is)\s+(?:any\s+)?(?:questions?|concerns?|anything|further|additional|a\b|copies|copy))"
+    r"|\b(?:please|kindly)\s+(?:advise|update\s+(?:us|me))\b",
+    re.IGNORECASE,
+)
 _ASKS_IN_SUBJECT = re.compile(r"\s*(?:(?:re|fwd?)\s*:\s*)*payment\s+(?:status|inquiry|enquiry|query|date)\b(?!\s*:?\s*(?:paid|sent|complete|processed|scheduled|approved|received)\b)", re.IGNORECASE)
 # A customer asking whether theirs came, and an approval that says when one goes out.
 _THEIRS_CAME = re.compile(
@@ -760,7 +766,7 @@ def asks_when_paid(subject: str, own: str) -> bool:
     if any(_asks_when(part) for part in parts) or _WHERE_IS_IT.search(_straight(subject)):
         return True
     asks = any(_ASKS.search(part) for part in parts)
-    return bool(asks and _NOT_COME.search(text)) or bool(_ASKS_IN_SUBJECT.match(_straight(subject)) and (asks or requests(own)))
+    return bool((asks or _LET_US_KNOW.search(text)) and _NOT_COME.search(text)) or bool(_ASKS_IN_SUBJECT.match(_straight(subject)) and (asks or requests(own)))
 
 
 # Parcels, taxes, renewals -----------------------------------------------------------------------------------------------

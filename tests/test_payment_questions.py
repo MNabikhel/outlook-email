@@ -103,6 +103,8 @@ def said(found) -> dict[str, str]:
         "status of invoice 7702 please",
         "Can you tell me when this will be paid?",
         "We have not received payment for invoice 7702. Can you check?",
+        "We have not received payment for invoice # VP-2051 dated 12/14/2026. Please let us know when it was mailed.",
+        "We still haven't received payment for invoice 7702. Please advise.",
     ],
 )
 def test_a_question_about_payment_is_one_however_it_is_put(body):
@@ -120,6 +122,8 @@ def test_a_question_about_payment_is_one_however_it_is_put(body):
         "Where is the payment supposed to go for invoice 77?",
         "When this invoice is paid we will release the lien.",
         "Are you able to pay invoice 12 by credit card?",
+        "We have not received payment for invoice 7702. Please remit.",
+        "We have not received payment for invoice 7702. Let us know if you have any questions.",
     ],
 )
 def test_mail_that_only_speaks_of_payment_is_no_question(body):
@@ -568,3 +572,9 @@ def test_a_long_email_is_read_quickly(store, settings, drop, box):
     email = drop("Invoices", "When will these be paid? invoices " + " and ".join(f"55{n:03}" for n in range(900)))
     assert len(box(email)["lines"]) == payment_questions.MOST_LINES and "more they name" in box(email)["more"]
     assert time.perf_counter() - begun < 20
+
+
+def test_a_chaser_that_asks_to_be_told_is_no_bill_of_its_own(store, settings, drop, harbor):
+    asked = drop("Payment", "We have not received payment for invoice # 55120 dated 11/06/2026. Please let us know when it was mailed.", sender=HARBOR)
+    assert asked.category != DocumentType.AP_INVOICE and "duplicate_invoice" not in asked.flags
+    assert not [task.title for task in asked.actions if "Code and enter" in task.title]
