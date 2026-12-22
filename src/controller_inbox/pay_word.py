@@ -442,6 +442,7 @@ def attach(store: Store, settings: Settings, bills: list[dict[str, Any]], today:
     pool = [*bills, *dealt]
     for bill in pool:
         bill["_number"] = links.number_key(bill["invoice"])
+        bill["label"] = " \u00b7 ".join(part for part in (bill["invoice"] or bill["file"] or bill["subject"], bill["vendor"], bill["amount_label"]) if part)
         bill.update(said=[], hold=None, ok=None, wrote=None, credit=None, undo=None)
     if not pool:
         return {"asks": [], "any_ok": False}
@@ -722,7 +723,7 @@ def _asked(store: Store, asks: list[tuple[Note, Said, list[dict[str, Any]]]], bi
         offered = [bill for bill in offered if any(bill is one for one in bills)]
         out.append({
             "id": note.id, "who": note.who, "day": note.day.isoformat(), "day_label": _day(note.day, today), "words": said.words, "line": f'{note.who}, {_day(note.day, today)}: "{_quoted(said.words, 300)}"',
-            "bills": [{"id": bill["id"], "key": bill["key"]} for bill in _one_of_each(offered)[:3]],
+            "bills": [{"id": bill["id"], "key": bill["key"], "label": bill["label"]} for bill in _one_of_each(offered)[:3]],
         })
     return out
 
@@ -754,3 +755,14 @@ def said_in(store: Store, settings: Settings, email: Any) -> list[str]:
     if not _counts({"flags": email.flags, "reply_to": email.reply_to}, domain):
         return []
     return [said.words for said in read(email.subject, email.body_text or "") if said.words in (email.body_text or "")]
+
+
+def with_said(body: str | None, said: list[str]) -> list[tuple[str, int]]:
+    """A message in pieces, for the page to mark the sentences ``said_in`` gives: 0 for the rest, 1 for the first."""
+    body, out, at = body or "", [], 0
+    for words in said:
+        start = body.find(words, at)
+        if start >= 0:
+            out += [(body[at:start], 0), (words, 1 if not any(n for _part, n in out) else 2)]
+            at = start + len(words)
+    return [*out, (body[at:], 0)]

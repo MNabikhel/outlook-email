@@ -31,6 +31,7 @@ from starlette.concurrency import run_in_threadpool
 
 from controller_inbox import (
     agent, appearance, backups, bills, calendar_events, cost_codes, documents, fixes, fraud, later, link_judge, links, local_llm, model_choice, model_fit, model_roles, ocr, outlook_desktop, outlook_sync, page_details, page_view,
+    pay_word,
     semantic, services, shortcut, sort_again, table_lookup, updates, version, vision,
 )
 from controller_inbox.local_llm import check_model
@@ -620,6 +621,10 @@ def register_workspace(
                 and "trusted_domain" not in signal_keys,
             },
             "coding": coding,
+            # What was written about paying each bill it brings, and the sentences of a colleague's email read that way.
+            "paying": bills.paying(store, settings, email, today),
+            "board_day": today.isoformat(),
+            "said": pay_word.said_in(store, settings, email),
             "findings": [
                 {**row, "when": format_when(row.get("at") or "", settings.tz)} for row in store.findings(email.id, limit=20)
             ],
@@ -1145,6 +1150,18 @@ def register_workspace(
         with service_errors(missing="That email isn't here any more."):
             said = services.mark_bill(store, settings, str(data.get("id") or ""), str(data.get("bill") or ""), str(data.get("mark") or ""), board_date())
         return {"ok": True, **said, "counts": store.counts()}
+
+    @api.post("/bills/pay")
+    async def pay_mark(request: Request):
+        """What you say about paying one bill (``services.mark_paying``): ``{"id": its email, "bill": its key, "state":
+        "hold"|"ok"|"lifted"|"not"|"undo", "who", "day", "reason", "note": the colleague's email a hold is taken from}``."""
+        data = await json_body(request)
+        text = {name: str(data.get(name) or "") for name in ("id", "bill", "state", "who", "day", "reason", "note")}
+        with service_errors():
+            notice = services.mark_paying(
+                store, settings, text["id"], text["bill"], text["state"], board_date(), who=text["who"], day=text["day"], reason=text["reason"], note_id=text["note"],
+            )
+        return {"ok": True, "message": NOTICES[notice], "counts": store.counts()}
 
     @api.get("/digest")
     def digest(date: str = ""):

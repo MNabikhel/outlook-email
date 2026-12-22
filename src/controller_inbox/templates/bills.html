@@ -7,7 +7,7 @@
       <tr class="{{ bill.importance }}{{ ' uncounted' if not bill.counted and not held }}" data-email="{{ bill.id }}">
         <td class="nowrap">{% if bill.due %}<b>{{ bill.due_label }}</b><small class="muted">{{ bill.due_in }}</small>{% else %}—{% endif %}{% if bill.due_note %}<small class="muted">{{ bill.due_note }}</small>{% endif %}</td>
         <td class="words"><div class="from">{{ bill.vendor }}</div>{% if bill.via or bill.vendor != bill.vendor_email %}<small class="muted">{{ bill.via or bill.vendor_email }}</small>{% endif %}</td>
-        <td class="words"><a class="subj" href="/inbox/{{ bill.id }}">{{ bill.invoice or bill.subject }}</a>{% if bill.invoice or bill.file %}<small class="muted">{{ bill.file or bill.subject }}</small>{% endif %}{% if bill.note %}<small class="bill-note">{{ bill.note }}</small>{% endif %}{% if bill.warned %}<small class="bill-note bad">{{ warned }}</small>{% endif %}{% if bill.caution %}<small class="bill-note">Check before paying</small>{% endif %}{% if bill.later %}<small class="muted">Put away until {{ bill.later }}</small>{% endif %}</td>
+        <td class="words"><a class="subj" href="/inbox/{{ bill.id }}">{{ bill.invoice or bill.subject }}</a>{% if bill.invoice or bill.file %}<small class="muted">{{ bill.file or bill.subject }}</small>{% endif %}{% if bill.note %}<small class="bill-note">{{ bill.note }}</small>{% endif %}{% if bill.warned %}<small class="bill-note bad">{{ warned }}</small>{% endif %}{% if bill.caution %}<small class="bill-note">Check before paying</small>{% endif %}{% if bill.later %}<small class="muted">Put away until {{ bill.later }}</small>{% endif %}{% for one in [bill.hold, bill.ok, bill.wrote] | select %}<small class="bill-said {{ one.kind }}">{% if one.email_id %}<a href="/inbox/{{ one.email_id }}#said" title="Open the email at this sentence">{{ one.line }}</a>{% else %}{{ one.line }}{% endif %}</small>{% endfor %}{% if bill.credit %}<small class="bill-said"><a href="/inbox/{{ bill.credit.email_id }}">{{ bill.credit.line }}</a></small>{% endif %}{% if not held %}<small><a class="pay-link" href="/inbox/{{ bill.id }}#paying">Paying this bill</a></small>{% endif %}</td>
         <td class="nowrap num">{{ bill.amount_label or '—' }}</td>
         <td{% if not bill.codes %} class="empty"{% endif %}>{% for code in bill.codes %}<code class="cost-code">{{ code }}</code> {% else %}<span class="muted">—</span>{% endfor %}{% if bill.codes_status == 'suggested' %}<small class="muted">suggested</small>{% endif %}</td>
         <td>{% if held %}<a class="review-warning" href="/inbox/{{ bill.id }}">Review warning</a>{% elif bill.mark %}<small class="muted">{{ 'Done' if bill.mark == 'done' else 'Not a bill' }}</small>{{ mark_form(bill, '', 'Put back') }}{% else %}{{ mark_form(bill, 'done', 'Done') }}{{ mark_form(bill, 'not_bill', 'Not a bill') }}{% endif %}</td>
@@ -27,14 +27,39 @@
   {% if found.count and found.count == found.uncounted %}Nothing here is added up: each bill says why.
   {% elif found.count %}<b>{{ found.totals | join(' + ') or 'No amounts read' }}</b> in {{ found.count - found.uncounted }} bill{{ '' if found.count - found.uncounted == 1 else 's' }}{% if found.no_amount %}, {{ found.no_amount }} with no amount read{% endif %}.
   {% else %}No bills to pay.{% endif %}
-  CloseDesk can't see what has been paid: mark a bill done once it is.
-  {% if found.count or found.old %}<a href="/bills.csv" download>Download as a spreadsheet (CSV)</a>{% endif %}
+  {% if found.on_hold.count %}<b class="bills-hold">{{ 'Another ' if found.count }}{{ found.on_hold.totals | join(' + ') or 'No amount read' }} in {{ found.on_hold.count }} bill{{ '' if found.on_hold.count == 1 else 's' }} is on hold{{ ' and not in this sum' if found.count }}.</b>{% endif %}
+  CloseDesk can't see what has been paid: mark a bill done once it is. What colleagues wrote about a bill is shown on it. CloseDesk reads the words; you decide.
+  {% if found.count or found.old or found.on_hold.count %}<a href="/bills.csv" download>Download as a spreadsheet (CSV)</a>{% endif %}
 </p>
 <section class="bill-totals" aria-label="What each week adds up to">
-  {% for group in found.groups if group.key != 'old' %}
-  <a class="{{ 'late' if group.key == 'overdue' and group.count }}" href="#bills-{{ group.key }}"><span>{{ group.label }}</span>{% for total in group.totals %}<b>{{ total }}</b>{% else %}<b>—</b>{% endfor %}<small>{{ group.owed }} bill{{ '' if group.owed == 1 else 's' }}</small></a>
+  {% for group in found.groups if group.key != 'old' and (group.key != 'hold' or group.count) %}
+  <a class="{{ 'late' if group.key == 'overdue' and group.count else 'hold' if group.key == 'hold' }}" href="#bills-{{ group.key }}"><span>{{ group.label }}</span>{% for total in group.totals %}<b>{{ total }}</b>{% else %}<b>—</b>{% endfor %}<small>{{ group.owed }} bill{{ '' if group.owed == 1 else 's' }}</small></a>
   {% endfor %}
 </section>
+{% if found.asks %}
+<section class="panel bill-asks" id="bills-asks">
+  <h3>Which bill is this about?</h3>
+  <p class="muted">A colleague asked to hold a payment. The bill you choose is put on hold with their words.</p>
+  {% for ask in found.asks[:3] %}
+  <div class="ask-which">
+    <p>{{ ask.line }} <a href="/inbox/{{ ask.id }}#said">Open the email</a></p>
+    <form method="post" action="/bills/pay">
+      <input type="hidden" name="note" value="{{ ask.id }}"/>
+      <input type="hidden" name="state" value="hold"/>
+      <select name="pick" aria-label="The bill to put on hold" required>
+        <option value="">Choose the bill…</option>
+        {% for bill in ask.bills %}<option value="{{ bill.id }} {{ bill.key }}">{{ bill.label }}</option>{% endfor %}
+        {% if ask.bills %}<option disabled>Another bill</option>{% endif %}
+        {% for group in found.groups %}{% for bill in group.bills if not (ask.bills | selectattr("id", "equalto", bill.id) | selectattr("key", "equalto", bill.key) | list) %}<option value="{{ bill.id }} {{ bill.key }}">{{ bill.label }}</option>{% endfor %}{% endfor %}
+      </select>
+      <button type="submit">Put on hold</button>
+    </form>
+    <form method="post" action="/bills/pay"><input type="hidden" name="id" value="{{ ask.id }}"/><button type="submit" name="state" value="not" class="ghost">Not one of these bills</button></form>
+  </div>
+  {% endfor %}
+  {% if found.asks | length > 3 %}<p class="muted">{{ found.asks | length - 3 }} more after these.</p>{% endif %}
+</section>
+{% endif %}
 {% if found.held %}
 <section class="panel bill-held">
   <h3>Do not pay: verify by phone first</h3>

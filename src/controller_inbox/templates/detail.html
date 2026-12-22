@@ -4,7 +4,8 @@
 {% set fraud_said = ["fraud-safe", "fraud-reported", "fraud-freemail", "fraud-invalid"] %}
 {% set files_said = ["indexed", "index-failed", "index-off"] %}
 {% set correct_said = ["correct-why"] %}
-{% set notices_in_place = coding_said + fraud_said + files_said + correct_said %}
+{% set paying_said = ["bill-on-hold", "bill-lifted", "bill-ok", "bill-undone", "bill-nothing", "bill-who", "bill-day", "bill-changed"] if paying else [] %}
+{% set notices_in_place = coding_said + paying_said + fraud_said + files_said + correct_said %}
 {% macro say(keys) %}{% if notice and notice_key in keys %}<p class="notice">{{ notice }}</p>{% endif %}{% endmacro %}
 {% block title %}{{ email.subject }} · CloseDesk{% endblock %}
 {% block heading %}Message{% endblock %}
@@ -51,6 +52,7 @@
   {% endif %}
   {% if check.level != 'none' or check.held %}<div id="fraud">{{ say(fraud_said) }}{% include "_fraud_panel.html" %}</div>{% endif %}
   {% with back="/inbox/" ~ email.id, coding_class="panel" %}{% include "_coding_panel.html" %}{% endwith %}
+  {% include "_paying_panel.html" %}
 
   {% if email.importance_reasons %}
   <section class="panel">
@@ -66,7 +68,7 @@
   <div class="split">
     <section class="panel">
       <h3>Email body</h3>
-      <pre class="body">{{ email.body_text }}</pre>
+      <pre class="body">{% for part, read in email.body_text | with_said(said) %}{% if read %}<mark{% if read == 1 %} id="said"{% endif %}>{{ part }}</mark>{% else %}{{ part }}{% endif %}{% endfor %}</pre>
     </section>
     <section class="panel">
       <h3>Action items</h3>
