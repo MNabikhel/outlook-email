@@ -15,7 +15,7 @@ from collections.abc import Callable, Collection
 from dataclasses import replace
 from datetime import datetime, timezone
 
-from controller_inbox import company, invoices, payapp, senders
+from controller_inbox import company, invoices, payapp, senders, worth_a_look
 from controller_inbox.actions import extract_actions, keep_task_status, local_today, received_day, tasks_before
 from controller_inbox.calendar_events import all_over, invitation_method
 from controller_inbox.classify import _INVOICE_TYPES as INVOICE_TYPES
@@ -240,6 +240,9 @@ def forget(store: Store, settings: Settings, correction_id: str) -> int:
 def apply_learned(classification: Classification, correction: dict, *, own: bool = False) -> Classification:
     """``own``: the correction is of this email itself."""
     corrected = DocumentType(correction["corrected_category"])
+    # Your word on what it is counts, not a guess that it may need you.
+    classification.flags = [flag for flag in classification.flags if flag != worth_a_look.FLAG]
+    classification.importance_reasons = [item for item in classification.importance_reasons if item != worth_a_look.REASON]
     if corrected != classification.document_type:
         # "Nothing to do" and "a W-9 to file" were said of the kind it was taken for.
         classification.flags = [flag for flag in classification.flags if flag not in {"for_information", "vendor_form"}]

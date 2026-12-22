@@ -577,6 +577,10 @@ def extract_actions(
             if question not in asked and not any(question.strip() in item.detail for item in items):
                 add(f"Answer: {_title_from_sentence(question)}", question.strip(), day_asked(question), importance if importance != Importance.LOW else Importance.MEDIUM, "reply")
 
+    if "worth_a_look" in flags and not items and not held and not waits:
+        add(f"Look at: {mail_words.without_lead(subject) or subject or f'the email from {who}'}", "It reads like mail that needs you, though it asks nothing plainly.",
+            due, _due_priority(due, as_of, Importance.MEDIUM), "look")
+
     return items
 
 

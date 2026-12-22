@@ -9,9 +9,9 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Protocol
 
-from controller_inbox import company, invoices, long_scans, mail_asks, mail_words, payapp, trouble
+from controller_inbox import company, invoices, long_scans, mail_asks, mail_words, payapp, trouble, worth_a_look
 from controller_inbox.actions import extract_actions, held_words, keep_task_status, received_day, tasks_before
-from controller_inbox.classify import Classification, classify_document, classify_email, is_data_file, own_words
+from controller_inbox.classify import QUOTE_START_RE, Classification, classify_document, classify_email, is_data_file, normalize_text, own_words
 from controller_inbox.clock import aware_utc, parse_stamp
 from controller_inbox.config import Settings
 from controller_inbox.documents import MAX_TEXT, cap
@@ -23,7 +23,7 @@ from controller_inbox.extract import (
     redact_financial_secrets,
     sha256_bytes,
 )
-from controller_inbox.models import AttachmentRecord, Changed, DocumentType, EmailRecord, ExtractedFields, RawMessage
+from controller_inbox.models import AttachmentRecord, Changed, DocumentType, EmailRecord, ExtractedFields, Importance, RawMessage
 from controller_inbox.calendar_events import all_over, invitation_method
 from controller_inbox.file_kinds import has_text
 from controller_inbox.fraud import (
@@ -822,7 +822,36 @@ def _classify(
         return apply_learned(classified, learned, own=own)
     if passed_over and record is not None and classified.document_type in PAYS and many_senders(record) != "service":
         classified.importance_reasons = [HELD_BEFORE, *classified.importance_reasons]
+    if record is not None and _worth_a_look(classified, me, record, subject=subject, body=body, fields=fields, ours=ours, fraud=fraud):
+        classified.flags.append(worth_a_look.FLAG)
+        classified.importance_reasons.insert(0, worth_a_look.REASON)
+        if classified.importance == Importance.LOW:
+            classified.importance = Importance.MEDIUM
     return classified
+
+
+def _worth_a_look(classified: Classification, me, record, *, fraud: str, **said) -> bool:
+    """Whether an email the rules file away reads like one that needs the reader. Never one the fraud check doubts: that
+    has its own warnings and its own place."""
+    from controller_inbox.reading import script_folder
+
+    if fraud in {"caution", "high"} or script_folder(classified.document_type, classified.importance, classified.flags) == "important":
+        return False
+    email = _weighed(classified, me, record, **said)
+    return worth_a_look.brings_up(**email) and not worth_a_look.settled(
+        subject=email["subject"], own=email["own"], files=email["files"], flags=classified.flags
+    )
+
+
+def _weighed(classified: Classification, me, record, *, subject: str, body: str, fields, ours: Collection[str]) -> dict:
+    """What ``worth_a_look.signs`` is given of an email."""
+    text = normalize_text(body)
+    own = own_words(text)
+    return dict(
+        subject=normalize_text(subject), own=own, files=[f"{att.filename}\n{att.extracted_text or ''}" for att in record.attachments],
+        category=classified.document_type, fields=fields, sender=record.sender_email or "",
+        colleague=company.likely(me, ours), quoted=bool(QUOTE_START_RE.search(text)), readers=_readers(me, ours),
+    )
 
 
 # "RE:" or "FW:" in any of the languages Outlook writes it (AW, WG, TR, SV, VS, RES, RV, ENC, ANTW, ODP, R, I), and
@@ -1098,7 +1127,9 @@ def _say_what_for(classified: Classification, check, verdicts: list[str]) -> Non
     for gift cards or a sender you reported), and give a held email that reason instead of a payment change."""
     said = {"fraud_risk", "do_not_process", "payment_caution"}
     if getattr(check, "passes_on", False) and "carries_held_mail" in check.flags:
-        classified.flags = [flag for flag in classified.flags if flag != "duplicate_invoice"]  # of the one it passes on
+        # Of the one it passes on, or judged by words it shares with it.
+        classified.flags = [flag for flag in classified.flags if flag not in ("duplicate_invoice", worth_a_look.FLAG)]
+        classified.importance_reasons = [item for item in classified.importance_reasons if item != worth_a_look.REASON]
     classified.flags = list(dict.fromkeys([*classified.flags, *verdicts, *(flag for flag in getattr(check, "flags", []) if flag not in said)]))
     if "fraud_risk" not in classified.flags:
         another = next((signal.detail for signal in getattr(check, "signals", []) if signal.key == "account_changed"), "")

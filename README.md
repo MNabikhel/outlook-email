@@ -483,6 +483,7 @@ src/controller_inbox/
   the_day.py        The one day an email's work is for, when the sentence that asks names none
   who_owes.py       Who owes whom, and whether anything is still owed: paid, taken back, ending at 0.00, money a customer owes you
   mail_asks.py      What one sentence doesn't say: the day another one gives, an answer you waited for, a bill or receipts passed on
+  worth_a_look.py   Mail the rules would file away that reads like mail needing someone: small weights for its words (worth_a_look.json, learned from made-up mail by scripts/train_worth_a_look.py) bring it up
   mail_words.py     What an email's own words say it is for: a question, a request, a thank-you, a receipt, a quote
   actions.py        Action-item extraction
   learn.py          Corrections that teach the classifier
