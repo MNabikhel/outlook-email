@@ -85,7 +85,7 @@ def test_digest_view_steps_between_saved_digests(store, settings):
         store.save_digest(day, NOW.isoformat(), f"# {day}", f"<p>{day}</p>", {"day": day})
     view = services.digest_view(store, date(2026, 9, 25), "2026-09-21")
     assert (view["current"], view["newer"], view["older"]) == ("2026-09-21", "2026-09-22", "2026-09-20")
-    assert view["payload"] == {"day": "2026-09-21"}
+    assert view["payload"] == {"day": "2026-09-21", "coming_up": []}, "as saved, and what was coming up then"
     latest = services.digest_view(store, date(2026, 9, 25))
     assert latest["current"] == "2026-09-22" and latest["newer"] == ""
     with pytest.raises(services.Missing):

@@ -50,7 +50,7 @@ def test_an_email_due_on_the_first_or_last_date_there_is_doesnt_stop_today(clien
 
 
 def test_an_email_put_away_leaves_today_its_folder_and_the_open_tasks_and_comes_back_on_its_day(loaded):
-    email = _find(loaded, "Payroll register")
+    email = _find(loaded, "Please wire $8,400.00")
     before, tasks = loaded.counts(), len([a for a in email.actions])
     assert email.id in {row["email_id"] for row in _digest(loaded)["focus"]} and tasks
     put = later.put_away(loaded, email.id, "2026-09-28", TODAY)
@@ -107,7 +107,7 @@ def test_a_day_that_isnt_one_or_is_past_or_years_away_is_refused(loaded):
 
 
 def test_putting_away_past_its_due_date_says_so(loaded):
-    email = _find(loaded, "Payroll register")
+    email = _find(loaded, "Please wire $8,400.00")
     put = later.put_away(loaded, email.id, "2026-10-20", TODAY)
     assert "It is due" in put.message and put.notice == "later-past-due"
 
@@ -144,14 +144,14 @@ def test_the_workspace_puts_away_lists_and_brings_back(client, loaded):
 
 
 def test_the_classic_pages_put_away_and_bring_back_without_javascript(client, loaded):
-    email, held = _find(loaded, "Payroll register"), _find(loaded, "Updated wiring instructions")
+    email, held = _find(loaded, "Please wire $8,400.00"), _find(loaded, "Updated wiring instructions")
     same = {"origin": "http://testserver"}
     assert f'action="/inbox/{email.id}/later"' in client.get("/").text
     assert f'action="/inbox/{held.id}/later"' not in client.get("/").text
     reply = client.post(f"/inbox/{email.id}/later", data={"until": "2026-09-28", "next": "/"}, headers=same, follow_redirects=False)
-    assert reply.status_code == 303 and reply.headers["location"] == "/?notice=later-past-due", "payroll is due today"
+    assert reply.status_code == 303 and reply.headers["location"] == "/?notice=later-past-due", "the payment is due today"
     page = client.get("/later").text
-    assert "Mon Sep 28" in page and "Payroll register" in page
+    assert "Mon Sep 28" in page and "Please wire $8,400.00" in page
     assert "Put away until Mon Sep 28" in client.get(f"/inbox/{email.id}").text
     reply = client.post(f"/inbox/{held.id}/later", data={"until": "2026-09-28", "next": f"/inbox/{held.id}#fraud"}, headers=same, follow_redirects=False)
     assert reply.headers["location"] == f"/inbox/{held.id}?notice=later-held#fraud"

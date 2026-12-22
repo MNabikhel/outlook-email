@@ -26,9 +26,10 @@ def test_due_next_week_lists_what_falls_due_then(loaded, settings):
 
 def test_due_this_month_lists_every_email_due_by_its_end(loaded, settings):
     text = _ask(loaded, settings, "What is due this month?")
-    for subject in ("PBC list", "Approval needed", "Q4 headcount", "Close calendar", "checking statement", "Payroll register"):
+    for subject in ("PBC list", "Approval needed", "Q4 headcount", "Close calendar", "checking statement", "Please wire $8,400.00"):
         assert subject in text, (subject, text)
     assert "CP2000" not in text, "due October 12"
+    assert "Payroll register" not in text, "its email gives no day to do it by"
 
 
 def test_the_focus_answer_keeps_to_the_period_asked_about(loaded, settings):
@@ -37,4 +38,4 @@ def test_the_focus_answer_keeps_to_the_period_asked_about(loaded, settings):
     tomorrow = _ask(loaded, settings, "What's due tomorrow?")
     assert "Nothing is due tomorrow" in tomorrow, tomorrow
     week = _ask(loaded, settings, "What is due this week?")
-    assert "PBC list" in week and "Payroll register" in week and "Close calendar" not in week, week
+    assert "PBC list" in week and "Please wire $8,400.00" in week and "Close calendar" not in week, week
