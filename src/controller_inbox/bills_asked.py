@@ -87,12 +87,14 @@ class Stands:
     said: str = ""  # "due this week", when it asks only for those
     but: str = ""  # "not from Summit"
     checks: dict[str, list[str]] = field(default_factory=dict)  # by email, what comparing its pay app says
+    written: list[dict[str, Any]] = field(default_factory=list)  # for "ok" with none: bills a colleague wrote about
 
     @property
     def ids(self) -> list[str]:
         """The emails the answer draws on: the bills', then those that say to hold or pay them."""
         shown = self.rows[:MOST]
         words = [one["email_id"] for row in shown for one in (row.get("hold"), row.get("ok")) if one and one["email_id"]]
+        words += [row["wrote"]["email_id"] for row in self.written[:MOST] if row["wrote"]["email_id"]]
         return list(dict.fromkeys([*(row["id"] for row in shown), *words]))[: MOST + 1]
 
     @property
@@ -249,11 +251,13 @@ def look(store: Store, settings: Settings, question: str, today: date, *, about:
         "but": lambda row: bills.is_owed(row) or bool(row["hold"]),
     }[kind]
     wanted = [row for row in rows if fits(row) and not (kind == "ok" and row["hold"] and _NOT_HOLD.search(question))]
+    written = [row for row in rows if row.get("wrote")] if kind == "ok" and not wanted else []
     if (asks_which or kind == "copy") and (wanted or not named or kind == "copy"):
         rows, named = wanted, False
     out = Stands(kind, sorted(rows, key=lambda row: row["due"] or "9999"), named, board)
     out.said = " and ".join(part.said for part in (limit, window) if part is not None)
     out.but = but
+    out.written = written
     if kind == "check" and named:
         for email in store.get_emails(out.ids).values():
             cards = payapp.view(store, settings, email)
@@ -307,6 +311,9 @@ def answer(note: str, stands: Stands, numbers: dict[str, int], *, for_model: boo
             "check": (f"{'This pay app has' if one else f'These {len(rows)} pay apps have'} figures that don't match{also_is}:", f"No pay app has figures known not to match{fell}."),
         }[stands.kind]
         lines.append(f"{note} {some if rows else none}")
+        if stands.kind == "ok" and not rows:
+            # "Checked out, OK to pay it" isn't counted as an OK with more said beside it, but it was written.
+            lines += [f"- **{row['vendor']}** · {' '.join(part for part in (row['invoice'], row['amount_label']) if part)}: {row['wrote']['line']}" for row in stands.written[:MOST]]
         lines += [_bill_line(row, numbers) for row in rows[:MOST]]
         if len(rows) > MOST:
             lines.append(f"The first {MOST} are listed: Bills to pay, in the left menu, has them all.")
