@@ -229,7 +229,7 @@ def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Ma
     )
     _say_what_for(classified_email, check, verdicts)
     if classified_email.document_type == DocumentType.AP_INVOICE and not _brings_a_bill(att_classifications):
-        fields = merged_fields = invoices.of_words(fields, clean.subject, said)
+        fields = merged_fields = invoices.of_words(fields, clean.subject, said, anchor)
 
     # If Graph said there were attachments but we still have none after fetch.
     has_files = bool(att_records)
@@ -1282,7 +1282,7 @@ def score_again(
     kept = [flag for flag in email.flags if flag in VERDICT_FLAGS | {"model_said_bank_change"}]
     _say_what_for(classified, check, kept)
     if classified.document_type == DocumentType.AP_INVOICE and not any(att.document_type == DocumentType.AP_INVOICE for att in email.attachments):
-        email.extracted = invoices.of_words(email.extracted, email.subject, said or "")  # its files' figures stay with its own
+        email.extracted = invoices.of_words(email.extracted, email.subject, said or "", anchor)  # its files' figures stay with its own
         fields = fields if check.passes_on else email.extracted
     email.category = classified.document_type
     email.category_confidence = classified.confidence
