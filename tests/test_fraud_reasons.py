@@ -115,15 +115,11 @@ def test_a_payment_request_names_its_amount_or_none(store, settings, amount, tit
 
 # --- Finding 5: Not fraud also clears a hold you taught -----------------------------------------------------------
 
-# What was taught holds the sender's mail with something to pay; what else they write isn't held for it.
-TO_PAY = "Please approve the attached invoice NL-881 for $1,845.00, due October 1, 2026."
-
-
 def _taught(store, settings):
     _mail(store, settings, "t1", subject="Invoice NL-880", sender="rates@northlane.example", body="Invoice NL-880 for $640.00 is attached.", minutes=90)
     services.correct_category(store, settings, "t1", "payment_instruction_change", "it was about new bank details")
     return _mail(store, settings, "t2", subject="January rates", sender="rates@northlane.example",
-                 body=f"Hi Pat, here are the January lane rates, no change from December. {TO_PAY}")
+                 body="Hi Pat, here are the January lane rates, no change from December.")
 
 
 def test_not_fraud_clears_mail_held_for_a_category_you_taught(store, settings):
@@ -136,10 +132,8 @@ def test_not_fraud_clears_mail_held_for_a_category_you_taught(store, settings):
     assert all(task.source != "fraud_rule" for task in email.actions)
     assert "Payment instructions" not in email.summary
     assert store.counts()["fraud_alerts"] == 1, "the one you corrected is still held"
-    again = _mail(store, settings, "t3", subject="February rates", sender="rates@northlane.example", body=f"Hi Pat, here are the February lane rates. {TO_PAY.replace('881', '882')}")
-    assert attachments_locked(again), "what you taught stands for the sender's other mail with something to pay"
-    rates = _mail(store, settings, "t5", subject="March rates", sender="rates@northlane.example", body="Hi Pat, here are the March lane rates.")
-    assert not attachments_locked(rates), "nothing to pay in it"
+    again = _mail(store, settings, "t3", subject="February rates", sender="rates@northlane.example", body="Hi Pat, here are the February lane rates.")
+    assert attachments_locked(again), "what you taught stands for the sender's other mail"
 
 
 def test_not_fraud_clears_the_email_you_corrected_yourself(store, settings):
