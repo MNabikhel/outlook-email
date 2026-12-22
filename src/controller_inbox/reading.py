@@ -147,9 +147,9 @@ def script_summary(email: EmailRecord, said: str | None = None) -> str:
         # The whole balance is not the first invoice's: it says how many there are instead.
         if invoices := statements.listed(email):
             bits.append(f"{invoices} {'invoice' if invoices == 1 else 'invoices'}")
-    elif email.extracted.invoice_label:
-        bits.append(email.extracted.invoice_label)
-    amount = email.extracted.primary_amount
+    elif email.invoice_shown:
+        bits.append(email.invoice_shown)
+    amount = None if email.amount_unclear else email.extracted.primary_amount
     if amount is not None:
         balance = "balance " if email.category == DocumentType.VENDOR_STATEMENT and email.extracted.payable is not None else ""
         bits.append(balance + email.extracted.primary_amount_text)

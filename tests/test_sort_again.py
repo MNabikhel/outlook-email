@@ -15,6 +15,7 @@ import pytest
 from controller_inbox import backups, fraud, learn, overnight, services, sort_again, teach
 from controller_inbox.folder_mail import ingest_folder
 from controller_inbox.models import READING_VERSION, ActionItem, ActionStatus, DocumentType, Importance
+from helpers import unwatched
 from pdffactory import Text, build_pdf
 
 NOW = datetime(2026, 12, 18, 14, 0, tzinfo=timezone.utc)
@@ -597,6 +598,7 @@ def test_a_mailbox_from_before_versions_were_kept_is_asked_about(store, settings
 
     drop("Invoice 7710", INVOICE)
     with store.connect() as conn:
+        unwatched(conn)
         conn.execute("DROP INDEX idx_emails_read_version")
         conn.execute("ALTER TABLE emails DROP COLUMN read_version")
     opened = Store(settings.db_path)

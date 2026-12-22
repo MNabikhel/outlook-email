@@ -2045,6 +2045,18 @@ def _lookalike(domain: str, ctx: TrustContext, *, established: bool = False, mon
     return ""
 
 
+def passes_for(domain: str, other: str) -> bool:
+    """Whether two domains could be taken for one another: one under the other, one name with another ending or inside
+    the other, or a letter or two apart. Two free mail addresses are told apart by the address, not here."""
+    if not domain or not other or (domain == other and domain in FREEMAIL):
+        return False
+    if same_or_under(domain, other) or same_or_under(other, domain):
+        return True
+    (mine, _), (theirs, _) = _name_and_ending(domain), _name_and_ending(other)
+    short, long = sorted((mine, theirs), key=len)
+    return short == long or (len(short) >= 4 and short in long) or _distance(mine, theirs, 2 if len(long) >= 7 else 1) <= (2 if len(long) >= 7 else 1)
+
+
 # How many of the domains that write most are compared as closely as the ones you trust.
 OFTEN = 200
 

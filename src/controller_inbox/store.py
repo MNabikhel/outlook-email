@@ -428,6 +428,13 @@ CREATE TABLE IF NOT EXISTS outlook_items (
     owned INTEGER NOT NULL DEFAULT 1
 );
 CREATE INDEX IF NOT EXISTS idx_outlook_email ON outlook_items(email_id);
+-- One row: another random word whenever anything that Bills to pay goes by changes, and another ``mail`` when that is
+-- more than a mark you made (``_watch_bills``).
+CREATE TABLE IF NOT EXISTS bills_word (
+    one INTEGER PRIMARY KEY CHECK (one = 1),
+    word TEXT NOT NULL,
+    mail TEXT NOT NULL
+);
 CREATE INDEX IF NOT EXISTS idx_emails_received ON emails(received_at);
 CREATE INDEX IF NOT EXISTS idx_emails_importance ON emails(importance);
 CREATE INDEX IF NOT EXISTS idx_emails_category ON emails(category);
@@ -595,6 +602,7 @@ class Store:
                 pass  # a filesystem without shared memory keeps the default journal
             conn.executescript(SCHEMA)
             _migrate(conn)
+            _watch_bills(conn)
 
     @contextmanager
     def connect(self) -> Iterator[sqlite3.Connection]:
@@ -1210,8 +1218,8 @@ class Store:
     def email_heads(self, email_ids: list[str]) -> list[SimpleNamespace]:
         """What the invoice checks need of each email, without its text or files: id, the order it was stored in,
         subject, sender, Reply-To, Message-ID, threading, when it was stored and sent, flags, category, its invoice
-        numbers, the one it is about (``invoice_key``: its primary invoice as the duplicate check compares it) and
-        whether it brings an invoice file. In the order asked."""
+        numbers, the one it is about (``invoice_key``: its primary invoice as the duplicate check compares it), its
+        amount, its files (their SHA-256) and whether it brings an invoice file. In the order asked."""
         found: dict[str, SimpleNamespace] = {}
         ids = list(dict.fromkeys(email_ids))
         with self.connect() as conn:
@@ -1220,12 +1228,14 @@ class Store:
                 rows = conn.execute(
                     f"""SELECT e.rowid AS stored, e.id, e.subject, e.sender_name, e.sender_email, e.reply_to, e.internet_message_id, e.threading,
                                e.created_at, e.received_at, e.flags, e.category, e.extracted,
-                               EXISTS(SELECT 1 FROM attachments a WHERE a.email_id = e.id AND a.document_type = ?) AS invoice_file
+                               EXISTS(SELECT 1 FROM attachments a WHERE a.email_id = e.id AND a.document_type = ?) AS invoice_file,
+                               (SELECT group_concat(a.sha256) FROM attachments a WHERE a.email_id = e.id) AS files
                         FROM emails e WHERE e.id IN ({", ".join("?" * len(chunk))})""",
                     [DocumentType.AP_INVOICE.value, *chunk],
                 ).fetchall()
                 for row in rows:
                     extracted = _loads(row["extracted"], {}) or {}
+                    fields = ExtractedFields.from_dict(extracted)
                     try:
                         category = DocumentType(row["category"])
                     except ValueError:
@@ -1244,8 +1254,10 @@ class Store:
                         flags=_loads(row["flags"], []) or [],
                         category=category,
                         invoice_numbers=list(extracted.get("invoice_numbers") or []),
-                        invoice_key=_invoice_key(ExtractedFields.from_dict(extracted).primary_invoice),
+                        invoice_key=_invoice_key(fields.primary_invoice),
                         invoice_file=bool(row["invoice_file"]),
+                        amount=fields.primary_amount,
+                        files={sha for sha in (row["files"] or "").split(",") if sha},
                     )
         return [found[i] for i in ids if i in found]
 
@@ -1930,6 +1942,12 @@ class Store:
                 "SELECT other_id FROM copy_answers WHERE email_id = ? AND answer = 'different'"
                 " UNION SELECT email_id FROM copy_answers WHERE other_id = ? AND answer = 'different'", (email_id, email_id))}
 
+    def closed_for(self, email_id: str) -> set[str]:
+        """The emails closed as a copy of this one, for as long as they are done."""
+        with self.connect() as conn:
+            return {row[0] for row in conn.execute(
+                f"SELECT id FROM emails WHERE {_CLOSED_COPY} AND id IN (SELECT email_id FROM copy_answers WHERE other_id = ? AND answer = 'same')", (email_id,))}
+
     def done_times(self, email_ids: list[str]) -> dict[str, str]:
         """When each of these emails was marked done, by id; none for one that isn't, or was closed as another copy."""
         with self.connect() as conn:
@@ -1969,6 +1987,19 @@ class Store:
                 "SELECT COUNT(*), total(rowid), MAX(done_at) FROM emails WHERE COALESCE(done_at, '') != ''",
                 "SELECT COUNT(*), total(rowid), total(rowid * length(title)) FROM action_items WHERE status != 'done' AND source IN ('invoice', 'bionic', 'pay_hold')",
             )])
+
+    def bills_word(self) -> tuple[str, str]:
+        """Two words: another first one whenever anything that Bills to pay goes by has changed, and another second one when
+        that is more than a mark (``_watch_bills``). Empty when it can't be told."""
+        with self.connect() as conn:
+            row = conn.execute("SELECT word, mail FROM bills_word").fetchone()
+        return (row["word"], row["mail"]) if row else ("", "")
+
+    def alone(self, email_ids: list[str]) -> set[str]:
+        """Those of these emails that share no conversation, reply or Message-ID with another: each is its conversation."""
+        with self.connect() as conn:
+            return {row["email_id"] for row in _in_chunks(conn, """SELECT k.email_id FROM email_keys k WHERE k.email_id IN ({}) GROUP BY k.email_id HAVING NOT MAX(
+                k.kind IN ('thread', 'msg') AND EXISTS (SELECT 1 FROM email_keys o WHERE o.kind IN ('thread', 'msg') AND o.value = k.value AND o.email_id != k.email_id))""", email_ids)}
 
     def done_in(self, conversations: set[str]) -> set[str]:
         """The emails of these conversations that are marked done."""
@@ -2173,9 +2204,12 @@ class Store:
         return [{**{key: row[key] or "" for key in texts}, "id": row["id"], "flags": _loads(row["flags"], []) or [], "done": bool(row["done"])} for row in rows]
 
     def credit_memo_ids(self, since: str) -> list[str]:
-        """The credit memos received since then, not held as possible payment fraud."""
+        """The emails that bring a credit memo, alone or beside an invoice, received since then and not held as possible
+        payment fraud."""
         with self.connect() as conn:
-            rows = conn.execute(f"SELECT id FROM emails WHERE category = 'credit_memo' AND received_at >= ? AND NOT {_HELD_SQL} ORDER BY received_at DESC LIMIT 300", (since,)).fetchall()
+            rows = conn.execute(
+                "SELECT id FROM emails WHERE (category = 'credit_memo' OR (category = 'ap_invoice' AND id IN (SELECT email_id FROM attachments WHERE document_type = 'credit_memo')))"
+                f" AND received_at >= ? AND NOT {_HELD_SQL} ORDER BY received_at DESC LIMIT 300", (since,)).fetchall()
         return [row["id"] for row in rows]
 
     def done_invoice_numbers(self) -> set[str]:
@@ -4555,6 +4589,54 @@ def _migrate(conn: sqlite3.Connection) -> None:
         "CREATE INDEX IF NOT EXISTS idx_embeddings_email ON embeddings(model, email_id)",
     ):
         conn.execute(sql)
+
+
+# What Bills to pay doesn't go by, however it changes. Any table that isn't named here counts, one added later too: a page
+# worked out once too often is only slow, and one kept for too long is wrong.
+_NOT_FOR_BILLS = frozenset({
+    "bills_word", "digests", "embeddings", "file_summaries", "chats", "chat_turns", "chat_files", "findings", "ai_links", "ai_link_checks", "meetings",
+    "outlook_items", "outlook_dropped", "requests_gone",
+})
+# And of what is kept in sync_state: what pages and the background write for themselves while nothing changes.
+_NOT_FOR_BILLS_KEYS = ("bills_on_hold", "today", "statements_checked", "last_overnight_at", "last_folder_ingest")
+
+# What changes with a mark (done, on hold, put away, a cost code) and leaves the mail as it was read: these tables, and
+# these columns of ``emails``.
+_MARKS_ONLY = frozenset({"action_items", "bill_marks", "pay_marks", "copy_answers", "cost_codings", "statement_have", "sync_state"})
+_MARK_COLUMNS = frozenset({"is_read", "done_at", "done_tasks", "later_until", "later_back", "done_later", "later_was", "asked_on"})
+
+
+def _watch_bills(conn: sqlite3.Connection) -> None:
+    """Have the database itself give ``bills_word`` another word with every change to what Bills to pay goes by, whoever
+    makes it, so the page can be kept until then (``bills.board``). Saving a row as it was is no change."""
+    conn.execute("INSERT OR IGNORE INTO bills_word (one, word, mail) VALUES (1, lower(hex(randomblob(16))), lower(hex(randomblob(16))))")
+    there = {row[0]: row[1] for row in conn.execute("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'bills_word_%'")}
+    tables = [row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'") if row[0] not in _NOT_FOR_BILLS]
+    wanted = {}
+    for table in tables:
+        columns = [row[1] for row in conn.execute(f"PRAGMA table_info({table})")]
+        for event, now in (("INSERT", "NEW"), ("DELETE", "OLD"), ("UPDATE", "NEW")):
+            when = [f"({_differs(columns)})"] if event == "UPDATE" else []
+            mail = "" if table in _MARKS_ONLY else ", mail = lower(hex(randomblob(16)))"
+            if table == "emails" and event == "UPDATE":
+                mail = f", mail = CASE WHEN {_differs([one for one in columns if one not in _MARK_COLUMNS])} THEN lower(hex(randomblob(16))) ELSE mail END"
+            if table == "sync_state":
+                when.append(f"{now}.key NOT IN ({', '.join(repr(key) for key in _NOT_FOR_BILLS_KEYS)})")
+            name = f"bills_word_{table}_{event.lower()}"
+            wanted[name] = (
+                f"CREATE TRIGGER {name} AFTER {event} ON {table}{' WHEN ' + ' AND '.join(when) if when else ''}"
+                f" BEGIN UPDATE bills_word SET word = lower(hex(randomblob(16))){mail}; END"
+            )
+    for name in there.keys() - wanted.keys():
+        conn.execute(f"DROP TRIGGER IF EXISTS {name}")
+    for name, sql in wanted.items():
+        if there.get(name) != sql:
+            conn.execute(f"DROP TRIGGER IF EXISTS {name}")
+            conn.execute(sql.replace("CREATE TRIGGER", "CREATE TRIGGER IF NOT EXISTS", 1))
+
+
+def _differs(columns: list[str]) -> str:
+    return " OR ".join(f'OLD."{one}" IS NOT NEW."{one}"' for one in columns)
 
 
 def _drop_file_notes(conn, chat_id: str, filename: str) -> None:

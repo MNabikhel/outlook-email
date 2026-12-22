@@ -363,7 +363,7 @@ For any inbox:
 For invoices, banking, payroll, and close (the finance profile adds the month-end view; the fraud and invoice checks run in every profile):
 
 - **Payment-instruction / BEC trap.** “Our bank details have changed, please wire today” is treated as critical. The only task is *verify by phone*; any other task the model suggests is removed, and the summary says to phone and not to pay.
-- **Duplicate invoice detection** on invoice number (the classic double-entry from a resent PDF). The email says which other one has the number and what differs, with **Same bill: close this copy** and **Different bills**, which is remembered.
+- **Duplicate invoice detection** on invoice number (the classic double-entry from a resent PDF). The email says which other one has the number and what differs, with **Same bill: close this copy** and **Different bills**, which is remembered. When the amounts differ it asks which of the two holds. A plain number ("1001") that two companies use for two different amounts is no duplicate.
 - **Missing attachment** when the body says “please see attached” and nothing arrived.
 - **Month-end countdown** and extra weight on recs, payroll, and workpapers in the last week of the month. A bank statement or workpaper that comes in the first ten days of a month is due five working days later: it belongs to the month being closed.
 - **Cash application** vs **AP invoice** vs **outgoing wire**, so remittances and bills are not one pile.
@@ -489,7 +489,7 @@ src/controller_inbox/
   invoices.py       The invoices an email brings: each one's number, amount, day due by its terms, and vendor
   payapp.py         A subcontractor's pay application: its lines read and added up again, compared with the one before
                     it, the task to check one that doesn't match, and the retainage held
-  bills.py          Bills to pay: the invoices not marked done, by when they are due, added up a week at a time
+  bills.py          Bills to pay: the invoices not marked done, by when they are due, added up a week at a time; kept until the mail, a mark, a setting or the day changes (the database says so: store.py, `_watch_bills`)
   pay_word.py       What colleagues wrote about paying a bill, and the holds and OKs set by hand
   open_email.py     What stands under an open email's subject, and how much of a long message shows at first
   unread_files.py   Dropped files that couldn't be read, on Today until OK, and Outlook archives, which aren't read

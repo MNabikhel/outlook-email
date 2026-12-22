@@ -199,9 +199,9 @@ def mail_card(email: EmailRecord, tz, today: date, *, done: bool | None = None, 
         "flags": email.flags,
         "summary": email.summary,
         "why": next((reason for reason in email.importance_reasons if reason), ""),
-        "amount": email.extracted.primary_amount,
-        "amount_label": email.extracted.primary_amount_text,
-        "invoice": email.extracted.invoice_label,
+        "amount": None if email.amount_unclear else email.extracted.primary_amount,
+        "amount_label": email.amount_shown,
+        "invoice": email.invoice_shown,
         "due": email.due_day,
         "due_label": day_words(email.due_day, today),
         "files": len(email.attachments),
@@ -526,7 +526,7 @@ def register_workspace(
                 **file_type(att),
                 # A held email's file: on it, or passed on by this one, whose other files are shown as usual.
                 "locked": card["locked"],
-                "invoice": "" if att.document_type.value == "vendor_statement" else att.extracted_fields.invoice_label,
+                "invoice": att.number_label,
                 "amount_label": att.extracted_fields.primary_amount_text,
                 "has_text": bool(card["chars"]) and not broken,
                 "sections": 0 if broken else card["sections"],
@@ -1192,7 +1192,8 @@ def register_workspace(
     @api.post("/bills/pay")
     async def pay_mark(request: Request):
         """What you say about paying one bill (``services.mark_paying``): ``{"id": its email, "bill": its key, "state":
-        "hold"|"ok"|"lifted"|"not"|"undo", "who", "day", "reason", "note": the colleague's email a hold is taken from}``."""
+        "hold"|"ok"|"lifted"|"not"|"undo", "who", "day", "reason", "note": the colleague's email a hold is taken from}``.
+        With a note, "bill" can be "all": every bill the note may be about."""
         data = await json_body(request)
         text = {name: str(data.get(name) or "") for name in ("id", "bill", "state", "who", "day", "reason", "note")}
         with service_errors():

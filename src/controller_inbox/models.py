@@ -303,6 +303,14 @@ class AttachmentRecord:
     # Its text as it was shown when it was loaded: handed back like that, it is no new reading of the file.
     as_loaded: str | None = field(default=None, compare=False, repr=False)
 
+    @property
+    def number_label(self) -> str:
+        """The number on its card: its invoice's, and a credit memo's own (or the invoice it is for, said as such)."""
+        fields = self.extracted_fields
+        if self.document_type == DocumentType.CREDIT_MEMO:
+            return f"Credit memo {fields.credit_number}" if fields.credit_number else f"Credit for invoice {fields.primary_invoice}" if fields.primary_invoice else ""
+        return "" if self.document_type == DocumentType.VENDOR_STATEMENT else fields.invoice_label
+
 
 @dataclass
 class ActionItem:
@@ -405,6 +413,35 @@ class EmailRecord:
         if self.extracted.several and days:
             return days[0]
         return self.extracted.primary_due or (days[0] if days else "")
+
+
+    @property
+    def asked_about(self) -> list[str]:
+        """The invoices an email that is no bill itself names, when it names several ("when are 55120 and 55163 paid?").
+        One amount beside them reads as the first one's, and may be another's, so none is shown (``amount_unclear``)."""
+        numbers = self.extracted.invoice_numbers
+        no_bill = self.category not in (DocumentType.AP_INVOICE, DocumentType.CREDIT_MEMO, DocumentType.VENDOR_STATEMENT)
+        return numbers if no_bill and len(numbers) > 1 and not self.extracted.several and not self.extracted.taught else []
+
+    @property
+    def invoice_shown(self) -> str:
+        """The invoice, or invoices, shown for it on a list and on its page."""
+        asked = self.asked_about
+        return ", ".join(asked[:3]) + (f", +{len(asked) - 3}" if len(asked) > 3 else "") if asked else self.extracted.invoice_label
+
+    @property
+    def amount_unclear(self) -> bool:
+        """Whether its amount may be only one of the several invoices it names. What a customer writes they paid for them
+        is known: the one amount given, or the one the others add up to."""
+        if not self.asked_about:
+            return False
+        main, amounts = self.extracted.primary_amount, self.extracted.amounts
+        paid = self.category == DocumentType.REMITTANCE_ADVICE and main is not None
+        return not (paid and (len(amounts) == 1 or abs(sum(amounts) - 2 * main) < 0.005))
+
+    @property
+    def amount_shown(self) -> str:
+        return "" if self.amount_unclear else self.extracted.primary_amount_text
 
 
 EVERYDAY_CATEGORIES = frozenset(

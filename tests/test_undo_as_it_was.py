@@ -15,7 +15,7 @@ from controller_inbox.overnight import waiting_for_reading
 from controller_inbox.pipeline import process_message
 from controller_inbox.reading import apply_bionic_reading
 from controller_inbox.store import Store
-from helpers import PAGE
+from helpers import PAGE, unwatched
 
 NOW = datetime(2026, 9, 22, 12, 0, tzinfo=timezone.utc)
 TODAY = date(2026, 9, 22)
@@ -240,6 +240,7 @@ def test_a_database_from_the_version_before_works_on(store, settings):
     later.put_away(store, "a", "2026-10-20", TODAY)
     services.mark_done(store, "b", True)
     with store.connect() as conn:
+        unwatched(conn)
         for column in ("done_later", "later_was"):
             conn.execute(f"ALTER TABLE emails DROP COLUMN {column}")
     store = Store(settings.db_path)

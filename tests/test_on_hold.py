@@ -141,3 +141,13 @@ def test_nothing_is_worked_out_again_while_nothing_changed(store, settings, monk
     monkeypatch.setattr(bills, "board", lambda *a, **k: pytest.fail("worked out again"))
     on_hold.refresh(store, settings, TODAY)
     assert store.get_state(on_hold.STATE_KEY)
+
+
+def test_an_email_that_oks_some_and_holds_another_gets_a_task_that_goes_with_the_hold(store, settings):
+    for number in ("GS-101", "GS-102", "GS-103"):
+        _bill(store, settings, number)
+    _mail(store, settings, "mixed", "Gulf Supply", "Dana,\n\nOK to pay GS-101 and GS-103. Please hold GS-102, we were short two boxes.\n\nTom", sender=("Tom Alvarez", "tom@ridgeline.example"))
+    assert _hold_task(store, settings) == ["Hold invoice GS-102: Tom Alvarez asked"]
+    assert not [title for title in _tasks(store, settings) if "please hold" in title.lower()]
+    services.mark_paying(store, settings, "bill-GS-102", "", "lifted", TODAY)
+    assert _hold_task(store, settings) == []

@@ -39,12 +39,14 @@ NO_STOPS = [  # none of them a hold; some may take an OK back
     "We can't afford to hold this.", "Harbor put our account on hold.", "They will hold our next delivery.", "They're holding our shipment until this is paid.", "Our orders are on hold.", "If we don't pay by Friday they stop work.",
     "This hasn't been paid.", "This isn't paid yet.", "We haven't paid them since June.", "They can't pay their crew until we pay.", "Pay attention to the due date.", "Don't pay any attention to that.", "Why not pay it today?", "Can't wait to be done with this one.",
     "The holding company is Bayou Holdings.", "What's the hold up?", "Hold a minute.", "Get hold of Vera.", "Withholding tax is their problem.", "The hold was on 7701 only.", "We held a meeting.", "The customer hasn't paid.",
-    "We don't process payments on Fridays.", "Hold my calls.", "Hold them to the price.", "Pay it before they stop the work.", "This one is not on hold.",
+    "We don't process payments on Fridays.", "Hold my calls.", "Hold them to the price.", "Pay it before they stop the work.", "This one is not on hold.", "You can release VP-3035 once the beams are in.", "Can you release 55163?",
 ]
 LIFTS = [
     "Hold released.", "The hold is lifted.", "Hold is off, pay it.", "OK to pay now, the hold is lifted.", "Release the hold.", "Take it off hold.", "You can take 55163 off hold.", "Lift the hold on this.", "The hold on 55163 has been released.",
     "This is no longer on hold.", "Hold is over.", "Hold's off.", "Please remove the hold.", "I released the hold.", "Release my hold on this one.", "Hold lifted, thanks.", "Drop the hold.",
+    "The hold on 55163 is over.", "The hold on VP-3005 is over, OK to pay it.", "Hold on invoice 55163 is off.", "The hold on this is gone.", "You can release VP-3035.", "You can now release invoice 55163, thanks.", "The hold is over now, pay it.", "The hold on 55163 is over and it can be paid.",
 ]
+NOT_OVER = ["The hold on HS-4410 is over two weeks old now.", "The hold on 55163 is over the damaged beams.", "The hold is over $500 of freight.", "The hold is over pricing."]
 NO_OKS = [
     "Harbor says:\nPlease release payment for TCC-20418.", "Below is from the vendor\n\nPlease pay TCC-20418\n\nThanks\nVera", "Vendor's message below.\n\nOK to pay TCC-20418.\nVera Lund\nTri-County Concrete", "Tony wrote:\nOK to pay TCC-20418.",
     "Approved by Tony.", "Per Tony, OK to pay.", "OK to pay per Tony", "Tony:\nOK to pay.", "See what they sent:\n\nPlease pay TCC-20418", "Got this from the sub.\nPlease pay TCC-20418.", "Tony emailed.\nOK to pay.", "From Vera: please pay it.",
@@ -85,6 +87,11 @@ def test_what_urges_to_pay_leaves_an_ok_alone(body):
 @pytest.mark.parametrize("body", LIFTS)
 def test_the_end_of_a_hold_is_read(body):
     assert "lift" in {one.kind for one in _read(body)} and "hold" not in {one.kind for one in _read(body)}
+
+
+@pytest.mark.parametrize("body", NOT_OVER)
+def test_what_a_hold_is_over_does_not_end_it(body):
+    assert "lift" not in {one.kind for one in _read(body)}
 
 
 @pytest.mark.parametrize("body", NO_OKS)

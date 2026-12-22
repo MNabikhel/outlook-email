@@ -83,7 +83,7 @@
           {% endif %}
         </td>
         <td>{{ email.category.value | label_doc }}</td>
-        <td class="nowrap">{{ email.extracted.primary_amount_text }}</td>
+        <td class="nowrap">{{ email.amount_shown }}</td>
         <td data-label="Files"{% if not email.attachments %} class="empty"{% endif %}>{{ email.attachments | length }}</td>
         {% if folder_name is defined %}
         <td>

@@ -323,6 +323,12 @@ def extract_actions(
             what = "Pay application ready for AP" if app else f"It came with {bill.came_with}: its backup, or a bill of its own" if bill and bill.came_with else "Vendor invoice ready for AP"
             check = bill.reading_note if bill else fields.reading_note
             add(title, f"{what}. {said}{f' {check}.' if check else ''}", day or None, _due_priority(day, as_of, importance), "invoice", key)
+        for number, applies_to, figure in (one for bill in bills or [] for one in bill.credits):
+            add(
+                _named("Enter", "credit memo", number or (f"for invoice {applies_to}" if applies_to else None), subject) + (f" ({figure})" if figure else ""),
+                f"It came with the invoice{f', and is for invoice {applies_to}' if number and applies_to else ''}. Apply the credit against the vendor account.",
+                None, Importance.MEDIUM, "credit_memo",
+            )
     elif category == DocumentType.CREDIT_MEMO:
         add(
             _named("Enter", "credit memo", fields.credit_number or (f"for invoice {invoice}" if invoice else None), subject),
@@ -491,7 +497,12 @@ def extract_actions(
         title = _named("Decide on", mail_words.quote_word(subject), None, subject) + (f" ({amount_txt})" if amount is not None else "")
         add(title, "A quote, not a bill: nothing is owed until you order.", due, _due_priority(due, as_of, importance), "quote")
     elif chaser and not body_tasks:
-        about = f"when will invoice {invoice} be paid" if invoice else subject
+        named = list(dict.fromkeys([invoice, *fields.invoice_numbers])) if invoice else []
+        if len(named) > 1:
+            listed = ", ".join(named) if len(named) < 5 else ", ".join([*named[:3], f"{len(named) - 3} more"])
+            about = f"when will invoices {' and '.join(listed.rsplit(', ', 1))} be paid"
+        else:
+            about = f"when will invoice {invoice} be paid" if invoice else subject
         add(f"Reply to {who}: {about}", "They asked when it will be paid.", None, _due_priority(None, as_of, importance), "reply")
     elif any(item.source == "pay_hold" for item in items) and "?" not in own:
         pass  # to hold it is what was asked

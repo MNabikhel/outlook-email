@@ -19,7 +19,7 @@ from controller_inbox.profile import active_profile
 from controller_inbox.store import Store
 from controller_inbox.web import allowed_hosts, create_app
 from controller_inbox.web_common import host_name
-from helpers import PAGE
+from helpers import PAGE, unwatched
 
 
 def _events(text: str) -> list[dict]:
@@ -231,6 +231,7 @@ def test_existing_databases_keep_the_finance_profile(settings: Settings, store: 
     message.write_bytes(b"Subject: Invoice 1\nFrom: a@example.com\n\nInvoice attached.\n")
     ingest_folder(store, settings)
     with sqlite3.connect(settings.db_path) as conn:
+        unwatched(conn)
         conn.execute("ALTER TABLE emails DROP COLUMN source_path")
         conn.execute("DELETE FROM sync_state WHERE key = 'profile'")
     assert active_profile(settings, Store(settings.db_path)) == "finance"

@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 
 from controller_inbox import asked_numbers, assistant, bills, mail_words, payment_questions, services
 from controller_inbox.assistant import draft_reply
+from controller_inbox.digest import build_digest
 from controller_inbox.folder_mail import ingest_folder
 from controller_inbox.models import DocumentType
 from helpers import PAGE
@@ -115,6 +116,8 @@ def said(found) -> dict[str, str]:
         "When will the check for VP-2051 go out?",
         "Is there a payment date for VP-2051?",
         "What's the hold up on VP-2051? It is still unpaid.",
+        "We have not received payment for invoice # VP-2051 dated 12/14/2026. Please let us know when it was mailed.",
+        "We still haven't received payment for invoice 7702. Please advise.",
     ],
 )
 def test_a_question_about_payment_is_one_however_it_is_put(body):
@@ -143,6 +146,8 @@ def test_a_question_about_payment_is_one_however_it_is_put(body):
         "Where are we on delivery of SO-4411?",
         "What is the status of PO-2210? The invoice was paid.",
         "Have the 12 days been paid out?",
+        "We have not received payment for invoice 7702. Please remit.",
+        "We have not received payment for invoice 7702. Let us know if you have any questions.",
     ],
 )
 def test_mail_that_only_speaks_of_payment_is_no_question(body):
@@ -601,3 +606,37 @@ def test_a_long_email_is_read_quickly(store, settings, drop, box):
     email = drop("Invoices", "When will these be paid? invoices " + " and ".join(f"55{n:03}" for n in range(900)))
     assert len(box(email)["lines"]) == payment_questions.MOST_LINES and "more they name" in box(email)["more"]
     assert time.perf_counter() - begun < 20
+
+
+def test_a_chaser_that_asks_to_be_told_is_no_bill_of_its_own(store, settings, drop, harbor):
+    asked = drop("Payment", "We have not received payment for invoice # 55120 dated 11/06/2026. Please let us know when it was mailed.", sender=HARBOR)
+    assert asked.category != DocumentType.AP_INVOICE and "duplicate_invoice" not in asked.flags
+    assert not [task.title for task in asked.actions if "Code and enter" in task.title]
+
+
+def test_a_question_about_two_invoices_names_both_and_shows_neither_ones_amount(store, settings, drop, harbor):
+    """One amount beside two numbers was read as the first one's, and was the other's."""
+    from controller_inbox.web import create_app
+
+    asked = drop("Payment", "When can we expect payment on invoices 55120 and 55163 ($1,145.00)?", sender=HARBOR)
+    title = "Reply to Janet Cole: when will invoices 55120 and 55163 be paid"
+    assert [task.title for task in asked.actions] == [title]
+    client = TestClient(create_app(settings, store), headers=PAGE)
+    row = next(one for one in build_digest(store, as_of=TODAY, generated_at=NOW, whole=True)["focus"] if one["email_id"] == asked.id)
+    assert row["title"] == title and row["amount_label"] == "" and row["amount"] is None
+    card = client.get(f"/api/mail/{asked.id}").json()
+    assert (card["invoice"], card["amount_label"], card["fields"]["amount"], card["fields"]["also"]) == ("55120, 55163", "", "", ["$1,145.00"])
+    page = client.get(f"/inbox/{asked.id}").text
+    assert "<span>Invoices</span><b>55120, 55163</b>" in page and "<span>Amount</span><b>—</b>" in page
+
+
+@pytest.mark.parametrize(("body", "amount"), [
+    ("We have paid $12,500.00 by ACH today for your invoices INV-7001 and INV-7002.", "$12,500.00"),
+    ("We have paid INV-7001 for $500.00 and INV-7002 for $700.00 by ACH today, $1,200.00 in total.", "$1,200.00"),
+    ("We paid INV-7001 ($500.00) and INV-7002 ($700.00) by ACH today.", ""),  # neither is what they paid
+])
+def test_what_a_customer_paid_for_two_invoices_is_still_shown(drop, body, amount):
+    email = drop("Remittance advice", f"Remittance advice: {body}", sender=HARBOR)
+    assert email.category == DocumentType.REMITTANCE_ADVICE
+    assert (email.invoice_shown, email.amount_shown) == ("INV-7001, INV-7002", amount)
+    assert amount in email.summary and ("$" in email.summary) == bool(amount)

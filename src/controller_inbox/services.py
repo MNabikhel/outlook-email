@@ -343,7 +343,7 @@ def mark_paying(
 ) -> str:
     """What the user says about paying one bill (pay_word.py): "hold" it, "lifted", "ok" for an OK that ``who`` gave them
     on ``day`` (by phone, say), or "undo" the last of these. With ``note_id``, a colleague's email that asks to hold a
-    bill without saying which: "hold" puts it on this one, in the colleague's words, and "not" says it is about none of
+    bill without saying which: "hold" puts it on this one (or, with "all" for ``bill``, on each it may be about), in the colleague's words, and "not" says it is about none of
     them. It moves no money, closes no task, and lifts no warning. The key of the notice that says what was done."""
     from controller_inbox import bills, on_hold, pay_word
 
@@ -354,11 +354,19 @@ def mark_paying(
         dropped = store.drop_pay_mark([(email_id, bill)])
         on_hold.refresh(store, settings, today)
         return "bill-undone" if dropped else "bill-nothing"
-    email = store.get_email(email_id)
+    email = store.get_email(note_id if note_id and bill == "all" else email_id)
     if email is None:
         raise Missing(email_id)
     if fraud.attachments_locked(email):
         raise Invalid(notice="bill-held")
+    if state == "hold" and note_id and bill == "all":  # every bill the colleague's email may be about
+        ask = next((one for one in bills.board(store, settings, today)["asks"] if one["id"] == note_id), None)
+        if ask is None or not ask["all"]:
+            raise Invalid(notice="bill-asked")
+        for one in ask["all"]:
+            store.add_pay_mark(one["id"], one["key"], "hold", who=email.sender_name or email.sender_email, address=email.sender_email.lower(), said_on=ask["day"], reason=ask["words"][:300], note_id=note_id)
+        on_hold.refresh(store, settings, today)
+        return "bill-all-on-hold"
     if state == "not":
         store.add_pay_mark(email_id, "", "not", note_id=email_id)
         on_hold.refresh(store, settings, today)

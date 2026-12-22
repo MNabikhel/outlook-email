@@ -431,6 +431,13 @@ function askWhich(data, pay) {
         "div",
         { class: "row-actions" },
         ask.bills.map((bill) => h("button", { type: "button", class: "btn btn-sm", onclick: () => hold(bill.id, bill.key) }, bill.label)),
+        ask.all.length
+          ? h(
+              "button",
+              { type: "button", class: "btn btn-sm", title: ask.all.map((bill) => bill.label).join("\n"), onclick: () => hold(ask.id, "all") },
+              ask.all.length === 2 ? "Both of these" : `All ${ask.all.length} of these`
+            )
+          : null,
         others.length ? pick : null,
         h("button", { type: "button", class: "btn btn-sm btn-quiet", onclick: () => pay({ id: ask.id, state: "not" }) }, "Not one of these bills")
       )
