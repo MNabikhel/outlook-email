@@ -52,7 +52,7 @@ INVOICE_RE = re.compile(_INVOICE_WORD + _NUMBER_WORD + r"[\s#:._-]*(" + _INVOICE
 # "Invoices 55120, 55163 and 55170", "invoices #55120 ($2,310.00) & 55163": each number after the plural is one.
 _INVOICES_RE = re.compile(r"(?<![^\W_])(?:invoices|invs\.?)(?![^\W_])", re.IGNORECASE)
 _LISTED_ID = re.compile(r"(?:[A-Z]{1,6}[-_/]?)?\d[A-Z0-9]*(?:[-_][A-Z0-9]*\d[A-Z0-9]*)*(?:-(?:RET|R))?(?![\w%]|[.,]\d)", re.IGNORECASE)
-_BETWEEN_LISTED = re.compile(r"(?:\s{1,9}|\([^()\n]{0,60}\)|[$€£]\s?\d[\d,]*(?:\.\d\d)?|\d[\d,]*\.\d\d(?![\d.])|[,;&+#:/]|(?:and|or|nos?|numbers?|for)\b\.?)", re.IGNORECASE)
+_BETWEEN_LISTED = re.compile(r"(?:\s{1,9}|\([^()\n]{0,60}\)|[$€£]\s?\d[\d,]*(?:\.\d\d)?|\d[\d,]*\.\d\d(?![\d.])|[,;&+#:/]|(?:and|or|nos?|numbers?)\b\.?|for(?=\s{1,3}(?:[$€£]|\d[\d,]*\.\d\d(?!\d))))", re.IGNORECASE)
 
 
 def _listed_invoices(text: str) -> list[tuple[int, str]]:
