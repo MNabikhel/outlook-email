@@ -12,7 +12,7 @@ from dateutil import parser as date_parser
 
 from controller_inbox import money
 from controller_inbox.classify import reads_as_credit, strip_html_comments
-from controller_inbox.documents import decode_text, extract_document, without_deletions
+from controller_inbox.documents import cap, decode_text, extract_document, without_deletions
 from controller_inbox.models import ExtractedFields
 from controller_inbox.ocr import image_text
 from controller_inbox.totals import is_total_label, is_total_word
@@ -550,7 +550,7 @@ def extract_text_from_bytes(filename: str, content_type: str, data: bytes) -> st
         if structured:
             return structured
         if name.endswith((".txt", ".md")) or ctype.startswith("text/plain"):
-            return decode_text(data)[:400_000]
+            return cap(decode_text(data))
         if name.endswith((".ics", ".vcs")) or "calendar" in ctype:
             # An invitation is kept whole: its meetings are read again from it overnight, after an update and when
             # a hold is cleared, and a sample cut short of its END:VEVENT holds no meeting.

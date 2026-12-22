@@ -500,7 +500,7 @@ def _verdicts(store: "Store") -> list[dict]:
     """What you said of each email, "fraud" or "not fraud": your latest word on it, however often you gave one,
     with every signal it had at any of them."""
     latest: dict[str, dict] = {}
-    for row in store.fraud_log(limit=2000, events=("marked_fraud", "marked_safe")):
+    for row in store.fraud_log(limit=-1, events=("marked_fraud", "marked_safe")):
         kept = latest.setdefault(row["email_id"] or f"log {row['id']}", {**row, "signals": []})
         had = {item.get("key") for item in kept["signals"]}
         kept["signals"] += [item for item in row["signals"] if isinstance(item, dict) and item.get("key") not in had]
@@ -643,7 +643,7 @@ def strip_notices(text: str, read: dict[str, bool] | None = None) -> str:
     """
     read = {} if read is None else read
     parts = re.split(r"(?<=[.!?])\s+|\n[ \t]*\n\s*|\n(?![ \t]*[a-z])", text or "")
-    parts = [re.sub(r"[ \t]*\n[ \t]*", " ", part) for part in parts]
+    parts = [re.sub(r"(?<![ \t])[ \t]*\n[ \t]*", " ", part) for part in parts]
     for part in parts:
         if part not in read:
             read[part] = _is_notice(part)
@@ -814,7 +814,7 @@ def assess(
         if quoted:
             add("bank_change_quoted", evidence.quote(everything, quoted))
         for filename, text in attachments or []:
-            hit = PAYMENT_CHANGE_RE.search(strip_notices(normalize_text((text or "")[:60_000])))
+            hit = PAYMENT_CHANGE_RE.search(strip_notices(normalize_text(text or "")))
             if hit:
                 add("bank_change_attachment", filename)
                 # A stranger's "RE: Updated bank details" over a quoted thread is still theirs when they attach the
@@ -1092,6 +1092,7 @@ _QUOTED_SUBJECT_RE = re.compile(r"^[ \t>*]*subject[ \t]*:[ \t*]*(\S.*)$", re.I |
 _SUBJECT_TAG_RE = re.compile(r"^\s*\[[^\]\n]{1,20}\]\s*")
 
 
+@lru_cache(maxsize=4096)
 def _plain_subject(subject: str) -> str:
     """The subject without "RE:", "FW:" and a gateway's "[EXTERNAL]", for matching a quote to the email quoted."""
     text, before = " ".join((subject or "").split()).lower(), None
@@ -1804,7 +1805,7 @@ def record_fraud_verdict(
     also = []
     if verdict == "safe" and domain:
         # An account the user says is right is known from now on: later mail cautioned for giving it is checked again.
-        also = [row["email_id"] for row in store.flagged(limit=1000)
+        also = [row["email_id"] for row in store.flagged(limit=-1)
                 if domain_of(row["sender_email"]) == domain and any(item.get("key") == "account_changed" for item in row["signals"] or [])]
     left = ""
     # On the email as it is this moment: a run may have read or filed it again while the check above was made.
@@ -1895,20 +1896,21 @@ def remove_sender_trust(store: "Store", settings: "Settings", sender: str, *, no
 def suggested_domains(store: "Store", settings: "Settings", *, limit: int = 8) -> list[tuple[str, int]]:
     """Frequent sender domains nobody has trusted or reported yet (free-mail and flagged senders left out)."""
     ctx = trust_context(store, settings)
-    flagged = {domain_of(row["sender_email"]) for row in store.flagged(limit=1000)}
+    flagged = {domain_of(row["sender_email"]) for row in store.flagged(limit=-1)}
     out = []
-    for domain, count in store.sender_domains(limit=60):
+    for domain, count in store.sender_domains(limit=-1):
         if domain in FREEMAIL or domain in flagged or domain_matches(domain, ctx.domains) or domain_matches(domain, ctx.fraud_domains):
             continue
         out.append((domain, count))
     return out[:limit]
 
 
-def log_csv(store: "Store", *, limit: int = 5000) -> str:
+def log_csv(store: "Store") -> str:
+    """The whole fraud log as a file: every check that warned and every verdict, the newest first."""
     buf = io.StringIO()
     writer = csv.writer(buf)
     writer.writerow(["at", "event", "level", "score", "sender", "subject", "signals", "note", "email_id"])
-    for row in store.fraud_log(limit=limit):
+    for row in store.fraud_log(limit=-1):
         signals = "; ".join(
             f"{item['key']} {int(item.get('points') or 0):+}" for item in row["signals"] if isinstance(item, dict) and item.get("key")
         )
