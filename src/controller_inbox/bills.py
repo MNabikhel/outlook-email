@@ -779,6 +779,33 @@ def totals(bills: list[dict[str, Any]]) -> list[str]:
     return [fmt_money(sums[currency], symbol=symbol_for(currency)) for currency in sorted(sums)]
 
 
+def by_vendor(bills: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+    """The bills of each vendor, together: one name ("Harbor Steel", "Harbor Steel Inc"), or mail from one company's own
+    address. A bill whose vendor couldn't be read is with no other."""
+    from controller_inbox.senders import billing_service
+
+    found: list[tuple[set[str], list[dict[str, Any]]]] = []  # what each vendor goes by, and their bills
+    for bill in bills:
+        goes_by: set[str] = set()
+        if not bill["vendor"].startswith("Vendor not read"):
+            goes_by.add(invoices._plain(bill["vendor"]) or bill["vendor"].casefold())
+            domain = fraud.domain_of(bill["vendor_email"])
+            if domain and domain not in fraud.FREEMAIL and not billing_service(domain):
+                goes_by.add(f"@{domain}")
+        same = [one for one in found if one[0] & goes_by]
+        if not same:
+            found.append((goes_by, [bill]))
+            continue
+        names, theirs = same[0]
+        names |= goes_by
+        for other in same[1:]:  # this bill shows that two are one
+            names |= other[0]
+            theirs += other[1]
+        theirs.append(bill)
+        found = [one for one in found if not any(one is other for other in same[1:])]
+    return [theirs for _names, theirs in found]
+
+
 def _said_cells(bill: dict[str, Any]) -> list[str]:
     """What was written about paying a bill, for the spreadsheet: who said OK, when and how, what holds it, and a credit."""
     ok, hold, credit = bill["ok"], bill["hold"], bill["credit"]
