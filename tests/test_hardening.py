@@ -297,10 +297,12 @@ def test_today_explains_when_all_the_mail_is_older_than_the_window(settings: Set
             loaded.upsert_email(email)
 
     received(web.DEMO_NOW - timedelta(hours=1))
-    assert "so this section is empty" not in client.get("/").text
+    page = client.get("/").text
+    assert "No new email since" not in page and " came in since " in page
     received(web.DEMO_NOW - timedelta(days=30))
     page = client.get("/").text
-    assert f"Your {loaded.counts()['emails']} emails arrived before" in page and 'href="/inbox">All mail' in page
+    assert "What is still open from before is in the list above or counted under it" in page
+    assert 'every email is under <a href="/inbox">All mail</a>' in page
     assert "No new email since" in page and "of 0 emails" not in page
 
 

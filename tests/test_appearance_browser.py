@@ -601,6 +601,18 @@ def _a_medium_task_overdue(store) -> str:
     raise AssertionError("no Medium email with a task due today")
 
 
+def _a_medium_task_due_today(store) -> str:
+    """The sample's payroll register names no deadline, so its task has none: here it is due on the sample's day."""
+    from controller_inbox.models import ActionStatus, Importance
+
+    email = store.get_email("demo-payroll")
+    task = next(action for action in email.actions if action.status == ActionStatus.OPEN)
+    assert email.importance == Importance.MEDIUM and not task.due_date
+    task.due_date = "2026-09-22"
+    store.upsert_email(email)
+    return email.id
+
+
 @pytest.mark.parametrize("colors", ["standard", "color-blind"])
 @pytest.mark.parametrize("path", ["/", "/digest"])
 def test_a_critical_email_on_classic_today_has_the_red_edge_whatever_its_reason(browser, settings, loaded, colors, path):
@@ -615,6 +627,7 @@ def test_a_critical_email_on_classic_today_has_the_red_edge_whatever_its_reason(
 
     appearance.save(loaded, colors=colors)
     overdue = _a_medium_task_overdue(loaded)
+    today = _a_medium_task_due_today(loaded)
     tokens = pm.classic(colors)
     context = _context(browser, "light")
     page = context.new_page()
@@ -626,7 +639,7 @@ def test_a_critical_email_on_classic_today_has_the_red_edge_whatever_its_reason(
         rows = page.evaluate(FOCUS_EDGES)
     context.close()
     assert [row for row in rows if row["level"] == "critical" and row["kind"] == "due_today"], ("the case seen", rows)
-    assert [row for row in rows if row["level"] == "medium" and row["kind"] == "due_today"], ("a Medium email due today", rows)
+    assert [row for row in rows if row["level"] == "medium" and row["kind"] == "due_today" and row["email"] == today], ("a Medium email due today", rows)
     assert [row for row in rows if row["level"] == "medium" and row["kind"] == "overdue" and row["email"] == overdue], rows
     for row in rows:
         edge = hex_of(row["edge"])

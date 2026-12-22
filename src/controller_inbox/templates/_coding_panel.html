@@ -4,9 +4,10 @@
 <section class="{{ coding_class }} coding {{ coding.status }}" id="coding">
   <div class="coding-head">
     <h3>AP coding</h3>
-    <span class="coding-state {{ coding.status }}">
+    <span class="coding-state {{ 'waiting' if coding.status == 'unmatched' and not codebook.codes and not codebook.warnings else coding.status }}">
       {%- if coding.status == 'confirmed' %}Confirmed{% if coding.decided_at %} · {{ coding.decided_at | shortdt }}{% endif %}
       {%- elif coding.status == 'suggested' %}Suggested · check and confirm
+      {%- elif not codebook.codes and not codebook.warnings %}Waiting for your codes
       {%- else %}No code found{% endif -%}
     </span>
   </div>

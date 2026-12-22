@@ -34,7 +34,7 @@
   <section class="panel vision-box" id="vision" data-reload>
     <h3>Read with the vision model too</h3>
     {% if vision_offer.available and vision_offer.pages %}
-    <p>{{ vision_offer.text }} The model looks at {{ 'page' if vision_offer.pages | length == 1 else 'pages' }} {{ vision_offer.pages | join(', ') }} itself and its reading is compared with {{ 'OCR' if readings and readings[0].first_name == 'OCR' else 'the first reading' }}, figure by figure.</p>
+    <p>{{ vision_offer.text }} The model looks at {{ 'page' if vision_offer.pages | length == 1 else 'pages' }} {{ vision_offer.pages[:vision_offer.at_once] | join(', ') }} itself and its reading is compared with {{ 'OCR' if readings and readings[0].first_name == 'OCR' else 'the first reading' }}, figure by figure.</p>
     <button type="button" data-action="vision-read" data-href="/inbox/{{ email.id }}/files/{{ n }}/vision">Read with the vision model</button>
     <span class="vision-status muted" data-vision-status aria-live="polite"></span>
     {% elif vision_offer.reason %}

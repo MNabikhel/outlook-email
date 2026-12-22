@@ -302,7 +302,7 @@ def register_workspace(
         counts = store.counts()
         model = check_model(settings)
         snapshot = job.snapshot()
-        coding = store.coding_counts()
+        coding = services.coding_counts(store, settings)
         last_run = store.get_state("last_overnight_at") or ""
         # A model that fits this computer better than the one answering, offered once on Today.
         tip = model_choice.recommendation(settings, store, model)
@@ -562,6 +562,7 @@ def register_workspace(
                 "decided_label": format_when(coding.get("decided_at") or "", settings.tz),
                 "choices": cost_codes.choices(book, coding),
                 "codebook_size": len(book.codes),
+                "waiting": not book.codes and not book.warnings,
             }
         check = fraud_view(email)
         sender_domain = fraud.domain_of(email.sender_email)
@@ -948,8 +949,10 @@ def register_workspace(
                 raise HTTPException(status_code=400, detail="Type what the page says there.")
             fix = fixes.text_fix(boxes[index], now, boxes)
             fix_id = store.add_page_fix({**fix, "attachment_id": att.id, "sha256": att.sha256, "page": p, "sender": email.sender_email})
-            if fix_id in fixes.not_placed(vision.shown_text(store.stored_text(att.id) or "", store.page_readings(att.id, att.sha256)), store.page_fixes(att.id, att.sha256)):
-                message = f"Fixed on this page. Where “{fix['was']}” is in the file's text couldn't be told, so its text is as it was."
+            readings = store.page_readings(att.id, att.sha256)
+            if fix_id in fixes.not_placed(vision.shown_text(store.stored_text(att.id) or "", readings), store.page_fixes(att.id, att.sha256)):
+                left = "what you typed is written under the page in it" if p in readings else "its text is as it was"
+                message = f"Fixed on this page. Where “{fix['was']}” is in the file's text couldn't be told, so {left}."
             else:
                 message = "Fixed. The file's text has it now."
             if state["source"] == "ocr" and fixes.learnable(fix["was"], fix["now"]):
@@ -1129,13 +1132,14 @@ def register_workspace(
         status, rows, total = services.coding_rows(store, settings, status, q[:200], limit=limit, offset=offset)
         today = board_date()
         book = cost_codes.load(settings)
+        counts = services.coding_counts(store, settings)
         # Each invoice's importance, and whether it is held as possible payment fraud (a coding confirmed before it was
         # held stays listed): its edge, and its word when Settings → Appearance asks, as in the mail lists.
         emails = store.get_emails([row["email_id"] for row in rows])
         return {
             "status": status,
             "total": total,
-            "counts": store.coding_counts(),
+            "counts": counts,
             "codebook_size": len(book.codes),
             "warnings": book.warnings,
             "items": [
@@ -1147,12 +1151,19 @@ def register_workspace(
                     "invoice": row["extracted"].invoice_label,
                     "amount_label": row["extracted"].primary_amount_text,
                     "codes": [{"code": item.get("code", ""), "description": item.get("description", "")} for item in row["codes"]],
-                    "status": row["status"],
+                    "status": "waiting" if counts["waiting"] and row["status"] == "unmatched" else row["status"],
                     **_importance(emails.get(row["email_id"])),
                 }
                 for row in rows
             ],
         }
+
+    @api.post("/coding/check")
+    def coding_check():
+        """Read the workbook again and look for its codes on every invoice, as "Check invoices again" asks."""
+        cost_codes.ensure_workbook(settings)
+        cost_codes.refresh(store, settings, force=True)
+        return {"ok": True, "message": NOTICES["coding-checked"], "counts": services.coding_counts(store, settings)}
 
     @api.get("/bills")
     def bills_to_pay():
@@ -1396,7 +1407,7 @@ def register_workspace(
             "corrections": store.correction_count(),
             "corrections_file": str(settings.training_path),
             "lessons": [{**row, "when": format_when(row["created_at"], settings.tz)} for row in learn.lessons_view(store)],
-            "cost_codes": {"workbook": str(cost_codes.workbook_path(settings)), "counts": store.coding_counts()},
+            "cost_codes": {"workbook": str(cost_codes.workbook_path(settings)), "counts": services.coding_counts(store, settings)},
             "sample": {
                 "emails": counts["emails"],
                 "is_sample": bool(counts["emails"]) and not store.real_mail_count(),
