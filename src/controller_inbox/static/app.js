@@ -303,6 +303,61 @@
   }
   backToPlace();
 
+  /* Month-end: what is typed in a note and not saved stays when the page is loaded again (a tick, another row's note,
+     the new day's link, a save that was refused). */
+  const NOTES_KEY = "closedesk-month-notes";
+  const noteForms = $$(".month-noting form");
+  const fieldOf = (form, name) => form.elements.namedItem(name);
+  const asKept = (text) => text.replace(/\r/g, "").trim();
+  const typedNotes = () => noteForms.filter((form) => $("textarea", form).value !== $("textarea", form).defaultValue);
+  const month = $(".month-nav")?.dataset.month;
+  if (month) {
+    let sent = null;
+    let kept = {};
+    try {
+      kept = JSON.parse(sessionStorage.getItem(NOTES_KEY)) || {};
+    } catch (error) {
+      /* no storage here */
+    }
+    for (const form of noteForms) {
+      const note = kept[month]?.[fieldOf(form, "item").value];
+      const area = $("textarea", form);
+      if (!note || asKept(note.words) === asKept(area.value)) continue;
+      area.value = note.words;
+      // Not sent yet: it is still written over the note it started from. Sent and come back: the note there now is seen.
+      if (!note.sent) fieldOf(form, "was").value = note.was;
+      for (let fold = form.closest("details"); fold; fold = fold.parentElement.closest("details")) fold.open = true;
+    }
+    // A note whose row has gone from the page: its words are shown, to copy or throw away.
+    const on = new Set(noteForms.map((form) => fieldOf(form, "item").value));
+    for (const [item, note] of Object.entries(kept[month] || {})) {
+      if (on.has(item)) continue;
+      const lost = document.createElement("p");
+      lost.className = "notice";
+      lost.id = "month-lost";
+      lost.textContent = `This note wasn't saved, as its row isn't on the page any more: ${note.words} `;
+      const away = document.createElement("button");
+      Object.assign(away, { type: "button", className: "tiny ghost", textContent: "Throw it away" });
+      away.addEventListener("click", () => {
+        delete kept[month][item];
+        lost.remove();
+      });
+      lost.append(away);
+      $(".main .top").after(lost);
+    }
+    document.addEventListener("submit", (event) => (sent = event.target));
+    window.addEventListener("pagehide", () => {
+      const now = Object.fromEntries(typedNotes().map((form) => [fieldOf(form, "item").value, { words: $("textarea", form).value, was: fieldOf(form, "was").value, sent: form === sent }]));
+      // A note whose row isn't on this page is kept until it is thrown away.
+      for (const [item, note] of Object.entries(kept[month] || {})) if (!on.has(item)) now[item] = note;
+      try {
+        sessionStorage.setItem(NOTES_KEY, JSON.stringify({ ...kept, [month]: now }));
+      } catch (error) {
+        /* no storage here */
+      }
+    });
+  }
+
   /* Back (from an email's full page, say) and Reload come back to where the page was left. The browser does that by
      itself only where the window scrolls; on a wide one the list scrolls inside it. */
   const keptPlaces = () => {
@@ -1053,6 +1108,33 @@
 
   const nearBottom = () => chatLog.scrollHeight - chatLog.scrollTop - chatLog.clientHeight < 80;
 
+  /* "Today", "Yesterday", "Sep 22", or "Sep 22, 2025" in another year. */
+  function dayWord(stamp) {
+    const when = new Date(stamp);
+    const days = Math.round((zoneDay(new Date()) - zoneDay(when)) / 86400000);
+    if (days === 0) return "Today";
+    if (days === 1) return "Yesterday";
+    const year = zoneParts(when).year === zoneParts(new Date()).year ? undefined : "numeric";
+    return when.toLocaleDateString("en-US", { timeZone: displayZone, month: "short", day: "numeric", year });
+  }
+
+  function timeWord(stamp) {
+    const parts = zoneParts(new Date(stamp));
+    return shared().clockTime ? shared().clockTime(`2000-01-01T${parts.hour}:${parts.minute}`) : "";
+  }
+
+  /* A line above a question says its day, when it isn't the day of the line before. */
+  function dayLine(turn) {
+    if (turn.role !== "user" || !turn.at) return;
+    const last = [...chatLog.querySelectorAll(".msg-day")].pop();
+    if (last && last.dataset.day === dayWord(turn.at)) return;
+    const line = document.createElement("p");
+    line.className = "msg-day";
+    line.dataset.day = dayWord(turn.at);
+    line.textContent = `${dayWord(turn.at)}, ${timeWord(turn.at)}`;
+    chatLog.append(line);
+  }
+
   function renderTurn(turn, bubble) {
     const el = bubble || document.createElement("div");
     // An answer being written is followed only from the end of the chat, not away from what is being read above.
@@ -1128,7 +1210,10 @@
         $("summary", box).addEventListener("click", () => (thought.open = !box.open));
       }
     }
-    if (!bubble) chatLog.append(el);
+    if (!bubble) {
+      dayLine(turn);
+      chatLog.append(el);
+    }
     if (follow) chatLog.scrollTop = chatLog.scrollHeight;
     return el;
   }
@@ -1336,7 +1421,7 @@
     openChat(false);
     if (!turns.length) chatLog.innerHTML = "";
     const answer = { role: "assistant", text: "", sources: [], steps: [], notes: [], pending: true };
-    for (const turn of [{ role: "user", text: question }, answer]) {
+    for (const turn of [{ role: "user", text: question, at: new Date().toISOString() }, answer]) {
       turns.push(turn);
       bubbles.set(turn, renderTurn(turn));
     }
@@ -1426,7 +1511,8 @@
     } catch (error) {
       lost = error.name !== "AbortError" && !(error.status > 0);
       if (error.name === "AbortError") answer.stopped = true;
-      else if (error.status === 409) refused = error.message; // another answer is being written: nothing was asked
+      // Another answer is being written (409), or the database couldn't take the question (503): nothing was asked.
+      else if (error.status === 409 || error.status === 503) refused = error.message;
       // CloseDesk not answering says so, and what to do, in its own words: not in brackets, nor with "Try again".
       else answer.text = (answer.text ? answer.text + "\n\n" : "") + (error.status === 0 ? error.message : `Something went wrong (${error.message}). Try again.`);
     }
@@ -1682,8 +1768,7 @@
       .map((item) => {
         const label = dayLabel(item.updated_at);
         const heading = label !== group ? `<li class="chat-history-day">${escapeHtml((group = label))}</li>` : "";
-        const parts = zoneParts(new Date(item.updated_at));
-        const time = shared().clockTime ? shared().clockTime(`2000-01-01T${parts.hour}:${parts.minute}`) : "";
+        const time = `${dayWord(item.updated_at)}, ${timeWord(item.updated_at)}`;
         const bits = [`${item.questions} question${item.questions === 1 ? "" : "s"}`];
         if (item.files) bits.push(`${item.files} file${item.files === 1 ? "" : "s"}`);
         return (
@@ -1770,13 +1855,20 @@
   }
 
   /* The conversation files are added to: the one shown, or a new one. Another shown meanwhile stays on screen. */
+  // A request the chat couldn't make, in CloseDesk's own words when it sent some (the database is busy, the disk full).
+  async function notTaken(response) {
+    const data = await response.json().catch(() => ({}));
+    const why = typeof data.detail === "string" ? data.detail : "";
+    return Object.assign(new Error(why || `CloseDesk had error ${response.status}`), { said: Boolean(why) });
+  }
+
   function ensureChat() {
     if (chatId) return Promise.resolve(chatId);
     const round = chatRound;
     if (making && making.round === round) return making.id;
     const made = (async () => {
       const response = await fetch("/chats", { method: "POST", headers: JSON_HEADERS });
-      if (!response.ok) throw new Error(`CloseDesk had error ${response.status}`);
+      if (!response.ok) throw await notTaken(response);
       const { id } = await response.json();
       for (const upload of adding) if (!upload.id && upload.round === round) upload.id = id;
       if (!chatId && round === chatRound) rememberChat(id);
@@ -1806,7 +1898,7 @@
       const form = new FormData();
       files.forEach((file) => form.append("files", file, file.name));
       const response = await fetch(`/chats/${encodeURIComponent(id)}/files`, { method: "POST", headers: { "X-CloseDesk": "1" }, body: form });
-      if (!response.ok) throw new Error(`CloseDesk had error ${response.status}`);
+      if (!response.ok) throw await notTaken(response);
       const result = await response.json();
       added = result.files || [];
       if (live && live.id === id) live.files = added;
@@ -1816,7 +1908,9 @@
       said = told.length ? told.join(" ") : `Added ${what}. Ask away.`;
     } catch (error) {
       trouble = true;
-      said = `The files weren't added (${error.message}).`;
+      // A fetch that got no answer at all fails with a TypeError in the browser's own words.
+      const why = error instanceof TypeError ? NOT_ANSWERING : error.said ? error.message : "";
+      said = why ? `The files weren't added. ${why}` : `The files weren't added (${error.message}).`;
     }
     const here = isHere(upload);
     adding = adding.filter((other) => other !== upload);
@@ -2286,6 +2380,9 @@
       said.innerHTML = `It is ${escapeHtml(now.today_long)} now, and this page is from an earlier day. <a href="">Show it as it is today</a>`;
       $("a", said).addEventListener("click", (event) => {
         event.preventDefault();
+        // Month-end with no month in its address moves on after the 20th: not from under a note that was typed.
+        const [typed] = typedNotes();
+        if (typed && !new URLSearchParams(location.search).has("month")) return location.assign(`/month-end?month=${fieldOf(typed, "month").value}`);
         location.reload();
       });
       $(".main .top").after(said);

@@ -5,7 +5,7 @@
 
 import { h, icon, append, replace, toast, plural, reducedMotion, confirmAfterKeys } from "./dom.js";
 import { getJSON, inSentence, postJSON, postStream, unanswered } from "./api.js";
-import { formatAnswer, mailHref, fileHref, lookedAt, whenSaid } from "./format.js";
+import { formatAnswer, mailHref, fileHref, lookedAt, chatWhen, dayWord } from "./format.js";
 import { asked, questionId, stopWriting, tooLong, watchAnswer } from "./waiting.js";
 import { vendorUrl } from "./vendor.js";
 
@@ -456,12 +456,15 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
       );
       return;
     }
+    let day = ""; // a line says the day above the first question of each
     replace(
       log,
-      turns.map((turn) => {
+      turns.flatMap((turn) => {
         const el = turnEl(turn);
         elements.set(turn, el);
-        return el;
+        if (turn.role !== "user" || !turn.at || dayWord(turn.at) === day) return [el];
+        day = dayWord(turn.at);
+        return [h("p", { class: "msg-day" }, chatWhen(turn.at)), el];
       })
     );
     log.scrollTop = log.scrollHeight;
@@ -710,7 +713,7 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
     clearTimeout(lookTimer);
     // null: about all mail, whatever is open; none given: the email in scope.
     const about = emailId === null ? null : emailId || (scope && !scopeOff ? scope.id : null);
-    turns.push({ role: "user", text: question });
+    turns.push({ role: "user", text: question, at: new Date().toISOString() });
     const answer = { role: "assistant", text: "", sources: [], steps: [], notes: [], pending: true };
     turns.push(answer);
     const talk = (live = { id: chatId, title: title.textContent, turns, files });
@@ -820,7 +823,8 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
     } catch (error) {
       lost = error.name !== "AbortError" && !(error.status > 0);
       if (error.name === "AbortError") answer.stopped = true;
-      else if (error.status === 409) refused = error.message; // another answer is being written: nothing was asked
+      // Another answer is being written (409), or the database could not take the question (503): nothing was asked.
+      else if (error.status === 409 || error.status === 503) refused = error.message;
       else answer.text = (answer.text ? answer.text + "\n\n" : "") + inSentence(error, (why) => `Something went wrong (${why}). Try again.`);
     }
     // Stopped, out of time or failed while it still thought: the box closes and keeps how long it thought, rather
@@ -913,7 +917,7 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
             "button",
             { type: "button", class: "chat-history-open", onclick: () => { closeHistory(); input.focus({ preventScroll: true }); load(item.id); } },
             h("b", null, item.title || "Files only"),
-            h("small", null, `${whenSaid(item.updated_at)} · ${plural(item.questions, "question")}${item.files ? ` · ${plural(item.files, "file")}` : ""}`)
+            h("small", null, `${chatWhen(item.updated_at)} · ${plural(item.questions, "question")}${item.files ? ` · ${plural(item.files, "file")}` : ""}`)
           ),
           h("button", { type: "button", class: "icon-btn", title: "Delete this conversation", "aria-label": `Delete conversation: ${item.title || "Files only"}`, onclick: () => remove(item.id) }, icon("x", 14))
         )

@@ -240,3 +240,31 @@ def test_a_meetings_panel_says_its_last_day_and_that_outlook_does_not_have_it(of
     facts = page.text_content(".cal-facts")
     assert "Tuesday, September 22, 9am – Thursday, September 24, 5pm" in facts, facts
     assert "It isn't on your Outlook calendar." in facts, facts
+
+
+def test_a_reply_being_typed_keeps_the_keys_when_the_email_is_drawn_again(desk, page):
+    """The email is drawn again at midnight (or when a run reads it): what is typed next still goes into the reply,
+    not to the list's keys, where e is Done."""
+    page.goto(f"{desk.url}/app/mail/accrual")
+    page.get_by_role("button", name="Draft reply", exact=True).first.click()
+    box = page.locator(".draft .draft-text")
+    page.wait_for_function("document.querySelector('.draft .draft-text').value !== ''")
+    box.fill("Hello Maya, see the file")
+    box.evaluate("(el) => el.setSelectionRange(5, 5)")
+    desk.day = WEDNESDAY
+    awake(page)
+    page.locator("#reader .rd :text('Overdue')").first.wait_for()
+    page.keyboard.type(" there e")
+    assert box.input_value() == "Hello there e Maya, see the file"
+    assert page.url.endswith("/app/mail/accrual")
+
+
+def test_a_redraw_does_not_take_the_keys_from_elsewhere(desk, page):
+    page.goto(f"{desk.url}/app/mail/accrual")
+    page.get_by_role("button", name="Draft reply", exact=True).first.click()
+    page.wait_for_function("document.querySelector('.draft .draft-text').value !== ''")
+    page.evaluate("document.activeElement.blur()")  # out of the reply
+    desk.day = WEDNESDAY
+    awake(page)
+    page.locator("#reader .rd :text('Overdue')").first.wait_for()
+    assert page.evaluate("document.activeElement === document.body")

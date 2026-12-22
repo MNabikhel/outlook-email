@@ -73,6 +73,7 @@ CLIP_CHARS = 280
 RUN_STATES = {"last_run": "last_overnight_at", "last_folder": "last_folder_ingest", "last_sync": "last_sync_at"}
 STAGES = {
     "starting": "Starting",
+    "updating": "Bringing stored mail up to date",
     "waiting": "Waiting for the run before to end",
     "model": "Loading a model in LM Studio",
     "outlook": "Copying mail from Outlook",
@@ -87,6 +88,8 @@ STAGES = {
     "sorting": "Sorting your mail again",
     "rechecking": "Checking mail for fraud again",
     "linking": "Looking for related mail",
+    "statements": "Checking vendor statements against the mail",
+    "holds": "Working out which bills are on hold",
     "digest": "Writing the digest",
 }
 
@@ -380,7 +383,7 @@ def register_workspace(
     @api.get("/focus")
     def focus():
         today = board_date()
-        payload = services.digest_now(store, settings, today, whole=True)
+        payload = services.digest_now(store, settings, today, whole=True, wait=False)
         copied = services.focus_copies(store, settings, today, payload["focus"])
         rows = [{**row, "when": short_when(row["received_at"], settings.tz, today), "copy": copied.get(row["action_id"])} for row in payload["focus"]]
         # Plain values already: sent as they are, without FastAPI encoding every one of thousands of rows.
@@ -394,8 +397,6 @@ def register_workspace(
             "focus": rows,
             "more": payload["more"],
             "alerts": payload["critical_alerts"],
-            "overdue": payload["overdue_actions"],
-            "due_today": payload["due_today"],
             "coming_up": payload["coming_up"],
             "new_mail": {name: len(items) for name, items in payload["new_mail"].items()},
             "meetings_today": services.meetings_on(store, settings, today, today),
@@ -521,7 +522,7 @@ def register_workspace(
 
     @api.get("/mail/{email_id}")
     def mail_detail(email_id: str):
-        statements.refresh(store, settings)  # before the email is read: its task's title may change
+        statements.refresh(store, settings, wait=False)  # before the email is read: its task's title may change
         on_hold.refresh(store, settings)
         email = known(email_id)
         cost_codes.refresh(store, settings, email_ids=[email.id])
@@ -1075,7 +1076,7 @@ def register_workspace(
     def tasks(status: str = "open"):
         status = status if status in {"open", "done", "all"} else "open"
         today = board_date()
-        statements.refresh(store, settings)
+        statements.refresh(store, settings, wait=False)
         on_hold.refresh(store, settings)
         items = []
         listed = store.list_actions(status=None if status == "all" else status)
@@ -1238,10 +1239,10 @@ def register_workspace(
     @api.post("/month-end/mark")
     def mark_month_end(data: dict = Depends(json_body)):
         """Tick a row of a month's page, or keep a note on it: ``{"month": "2026-11", "item": the row's, "ticked": true or
-        false, "note", "amount": the one the row showed}``; what is left out stays."""
-        ticked, note, amount = data.get("ticked"), data.get("note"), data.get("amount")
+        false, "note", "was": the note the writing started from, "amount": the one the row showed}``; what is left out stays."""
+        ticked, note, amount, was = data.get("ticked"), data.get("note"), data.get("amount"), data.get("was")
         with service_errors():
-            found = month_end.mark(store, settings, board_date(), str(data.get("month") or ""), str(data.get("item") or ""), ticked=ticked if isinstance(ticked, bool) else None, note=note if isinstance(note, str) else None, amount=amount if isinstance(amount, str) else None)
+            found = month_end.mark(store, settings, board_date(), str(data.get("month") or ""), str(data.get("item") or ""), ticked=ticked if isinstance(ticked, bool) else None, note=note if isinstance(note, str) else None, amount=amount if isinstance(amount, str) else None, was=was if isinstance(was, str) else None)
         return {"ok": True, **found}
 
     @api.post("/bills/pay")

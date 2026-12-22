@@ -529,6 +529,7 @@ body.chat-window .msg { max-width: min(88%, 760px); }
 .chat-about button { flex: none; }
 .chat-log { flex: 1; overflow: auto; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
 .msg { max-width: 88%; padding: 9px 12px; border-radius: 14px; font-size: calc(14px * var(--size)); line-height: 1.45; overflow-wrap: anywhere; }
+.msg-day { align-self: center; margin: 0; font-size: calc(12px * var(--size)); color: var(--muted); }
 .msg.user { align-self: flex-end; background: var(--navy); color: #fff; border-bottom-right-radius: 4px; white-space: pre-wrap; }
 .msg.assistant { align-self: flex-start; background: #f3eee3; border-bottom-left-radius: 4px; }
 .msg .cite { font-weight: 600; }

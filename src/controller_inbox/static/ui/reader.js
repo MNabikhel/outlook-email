@@ -285,7 +285,7 @@ function facts(d, ctx) {
     ? h("ul", { class: "rd-why" }, d.reasons.map((reason) => h("li", null, reason)))
     : h("p", { class: "muted" }, "No particular reason: filed by its category.");
   const lesson = d.lesson ? h("div", { class: "rd-lesson" }, h("p", { class: "muted small" }, d.lesson.said), btn("Stop filing mail this way", { class: "btn-sm btn-quiet", onclick: () => forgetLesson(d, ctx) })) : null;
-  const flags = (d.flags || []).filter((flag) => !["needs_model", "asks_you", "act_by", "for_information", "pay_hold", "answers_you", "receipts", "call_first", "user_trained", "worth_a_look"].includes(flag));
+  const flags = (d.flags || []).filter((flag) => !["needs_model", "asks_you", "act_by", "for_information", "pay_hold", "answers_you", "receipts", "call_first", "user_trained", "worth_a_look", "call_this_number", "release_fee", "own_reply_outside", "favour_asked"].includes(flag));
   return h(
     "div",
     { class: "rd-grid2" },

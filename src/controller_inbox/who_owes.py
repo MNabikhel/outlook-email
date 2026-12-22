@@ -363,6 +363,9 @@ _NOT_TO_PAY_BY = when_used(
 )
 
 
+_OR_TELL_US = when_used(r",?\s*\bor\s+(?:else\s+)?(?:please\s+)?(?:let\s+(?:us|me)\s+know|tell\s+(?:us|me)|contact\s+us)\b[^.?!\n]*\bdisput\w*[^.?!\n]*", re.IGNORECASE)
+
+
 def wanted_by(own: str, *, as_of: date) -> str | None:
     """The one day still to come that a bill's email wants its money by, said beside what it is for or what happens else;
     None when it names none, or several."""
@@ -371,6 +374,8 @@ def wanted_by(own: str, *, as_of: date) -> str | None:
 
     found: set[str] = set()
     for part in _parts("", own):
+        # "Please pay by Wednesday, or let us know today if there is a dispute": the day to pay by is Wednesday.
+        part = _OR_TELL_US.sub("", part)
         if not (_THE_MONEY.search(part) or _UNLESS_PAID.search(part)) or _NOT_TO_PAY_BY.search(part):
             continue
         said = {one.day for one in days_said(part, as_of=as_of) if one.weight == 3}

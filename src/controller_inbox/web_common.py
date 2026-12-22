@@ -83,6 +83,7 @@ NOTICES = {
     "month-ticked": "Ticked. It is your own note: nothing else changed.",
     "month-unticked": "The tick is off.",
     "month-noted": "Note saved.",
+    "month-note-taken": "Not saved: this note was changed somewhere else (another tab, say) while you were writing. What you typed is still in the box. Save again to put it in place of the note shown.",
     "month-changed": "Nothing was saved: its amount changed since this page was drawn. The page is as it is now.",
     "month-gone": "Nothing was saved: that row isn't on the page any more. The page is as it is now.",
     "bills-cleared": "Marked done: the bills due more than 30 days ago. They are in their folder under Done. Any you put away until later stay.",

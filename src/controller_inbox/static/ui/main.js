@@ -13,7 +13,7 @@ import { createOverlays } from "./palette.js";
 import { traceView } from "./trace.js";
 import { vendorUrl, vendorView } from "./vendor.js";
 import { calendarView, isDay, rangeOf } from "./calendar.js";
-import { monthEndView } from "./month_end.js";
+import { monthEndView, unsaved } from "./month_end.js";
 import { OTHER_HERE, SLOW, askOnOpening, isMine, waitForCloseDesk } from "./update_ask.js";
 // In the CloseDesk window, what leaves CloseDesk opens where it would from a browser.
 import { pageLoaded } from "./in_window.js";
@@ -696,6 +696,8 @@ function renderItems() {
           ? "Nothing left on the list."
           : also
           ? "Nothing new needs you."
+          : spec.kind === "task" && spec.status !== "done" && !S.meta?.counts?.emails
+          ? "No tasks yet. They show here once your mail is in."
           : spec.empty
         : S.query.trim()
           ? `Nothing ${more ? `in the first ${items.length}` : "here"} matches. Press Enter in the box to search all mail.`
@@ -1200,7 +1202,11 @@ function visionDone(result) {
 
 function drawEmail({ keepScroll = false } = {}) {
   // Changed under the reader (a task ticked, a run read it): where it was being read, with the cursor where it was.
+  // A reply being written is one box, moved into the new view as that is built: where the keys and the cursor were is
+  // noted before. Lost, what is typed next would be the list's keys (e is Done).
+  const give = keepScroll ? keysIn() : null;
   setReader(emailView(S.email, ctx), `email:${S.email.id}`, { same: keepScroll });
+  if (give && document.activeElement === document.body) give();
 }
 
 async function showEmail(id, file, tab) {
@@ -1443,20 +1449,27 @@ function showTrace(id) {
     });
 }
 
-function showVendor(vendor) {
+function showVendor(vendor, { again = false, quiet = false } = {}) {
   const key = `vendor:${vendor}`;
   if (S.shown !== key) setReader(skeletonReader(), "", { animate: false });
   const wanted = () => S.route.view === "vendor" && S.route.vendor === vendor;
   const drawn = S.shown === key;
   getJSON(`/api/vendor/${enc(vendor)}`)
     .then((data) => {
-      if (!wanted()) return;
+      if (!wanted() || (quiet && JSON.stringify(data) === drawnFrom)) return;
+      drawnFrom = JSON.stringify(data);
       document.title = `${data.heading} · CloseDesk`;
-      setReader(vendorView(data, closeEmail), key);
+      // Drawn over itself: what was unfolded stays unfolded, and the place stays.
+      const over = again && S.shown === key;
+      const opened = over ? [...reader.querySelectorAll("details")].map((one) => one.open) : [];
+      const top = over ? $(".rd-scroll", reader)?.scrollTop || 0 : 0;
+      setReader(vendorView(data, closeEmail), key, { same: over });
+      reader.querySelectorAll("details").forEach((one, n) => (one.open = Boolean(opened[n])));
+      if (over && $(".rd-scroll", reader)) $(".rd-scroll", reader).scrollTop = top;
       if (!drawn && !S.back && !isTyping(document.activeElement)) $(".rd-subject", reader).focus({ preventScroll: true });
     })
     .catch((error) => {
-      if (wanted()) setReader(errorView(error.message), "error");
+      if (wanted() && !quiet) setReader(errorView(error.message), "error");
     });
 }
 
@@ -1517,41 +1530,71 @@ const ofMonth = (kept, month) => kept.get(month) || kept.set(month, new Map()).g
 
 // Closing the tab would drop a note that isn't saved: the browser asks first.
 window.addEventListener("beforeunload", (event) => {
-  if (![...monthNotes.values()].some((notes) => [...notes.values()].some((words) => words.trim()))) return;
+  if (![...monthNotes.values()].some((notes) => [...notes.values()].some(unsaved))) return;
   event.preventDefault();
   event.returnValue = "";
 });
 
-function showMonthEnd(route, { again = false } = {}) {
+// What the Month-end page and a vendor's page were last drawn from, and how many notes and ticks have been sent.
+let drawnFrom = "";
+let monthSaves = 0;
+
+/** Opened without a month, the page moves on to the next one after the 20th: not from under a note being written. */
+function keepMonth() {
+  if (S.route.month || ![...(monthNotes.get(S.monthShown) || new Map()).values()].some(unsaved)) return;
+  history.replaceState(history.state || {}, "", `/app/month-end?month=${enc(S.monthShown)}`);
+  S.route = parse();
+  S.shown = `month-end:${S.monthShown}`; // the same page still: no placeholder over the note on the way
+}
+
+/** ``again``: the page shown is drawn over, keeping the place. ``quiet``: only if something on it changed (new mail). */
+function showMonthEnd(route, { again = false, quiet = false } = {}) {
   document.title = "Month-end · CloseDesk";
   const key = `month-end:${route.month}`;
   if (S.shown !== key) setReader(skeletonReader(), "", { animate: false });
   const wanted = () => S.route.view === "month-end" && S.route.month === route.month;
+  const saves = monthSaves;
   getJSON(`/api/month-end${route.month ? `?month=${enc(route.month)}` : ""}`)
     .then((data) => {
       if (!wanted()) return;
+      // A note or tick on its way: asked again, so an answer from before it isn't drawn over it.
+      if (quiet && (saves !== monthSaves || sending.size)) return void setTimeout(() => wanted() && showMonthEnd(route, { again, quiet }), 1000);
+      if (quiet && JSON.stringify(data) === drawnFrom) return;
+      drawnFrom = JSON.stringify(data);
       if (data.empty) return setReader(getStarted(S.meta, { processMail, openDropFolder, loadSample }), key);
       document.title = `Month-end: ${data.label} · CloseDesk`;
+      S.monthShown = data.month;
       // Drawn again under your hands (a new day): the keys stay where they were, in a note at the same letter.
       const active = document.activeElement;
       const held = again && active && active.closest && active.closest(".month-row");
       const at = held ? held.dataset.item : "";
       const caret = held && active.tagName === "TEXTAREA" ? [active.selectionStart, active.selectionEnd] : null;
-      const save = (change) => onItsWay(postJSON("/api/month-end/mark", change));
+      // A box that is open with nothing typed yet stays open too.
+      if (again && S.shown === key) {
+        for (const area of reader.querySelectorAll(".month-row textarea")) {
+          const notes = ofMonth(monthNotes, data.month);
+          const item = area.closest(".month-row").dataset.item;
+          if (!notes.has(item)) notes.set(item, { words: area.value, was: area.value });
+        }
+      }
+      const save = (change) => {
+        monthSaves += 1;
+        return onItsWay(postJSON("/api/month-end/mark", change));
+      };
       const say = (error) => {
         toast(error.message, { tone: "error" });
         if (error.status === 400 && wanted()) showMonthEnd(route, { again: true }); // the row went: the page as it is now
       };
-      setReader(monthEndView(data, { save, say, notes: ofMonth(monthNotes, data.month), open: ofMonth(monthFolds, data.month) }), key, again);
+      setReader(monthEndView(data, { save, say, notes: ofMonth(monthNotes, data.month), open: ofMonth(monthFolds, data.month) }), key, { same: again && S.shown === key });
       const row = at && [...reader.querySelectorAll(".month-row")].find((el) => el.dataset.item === at);
       const area = row && caret && row.querySelector("textarea");
       if (area) {
         area.focus({ preventScroll: true });
         area.setSelectionRange(...caret);
-      } else if (row) row.querySelector("input").focus({ preventScroll: true });
+      } else if (row && !row.contains(document.activeElement)) row.querySelector("input").focus({ preventScroll: true });
     })
     .catch((error) => {
-      if (wanted()) setReader(errorView(error.message), "error");
+      if (wanted() && !quiet) setReader(errorView(error.message), "error");
     });
 }
 
@@ -2357,6 +2400,11 @@ function refreshData() {
   S.files.clear();
   refreshLists();
   refreshEmail();
+  // The two pages made from the mail that are neither a list nor an email.
+  if (S.route?.view === "month-end" && S.shown.startsWith("month-end:")) {
+    keepMonth();
+    showMonthEnd(S.route, { again: true, quiet: true });
+  } else if (S.route?.view === "vendor" && S.shown.startsWith("vendor:")) showVendor(S.route.vendor, { again: true, quiet: true });
 }
 
 /** Midnight passed with the page open (or the laptop slept through it): the pages with days in them that aren't a list or
@@ -2369,9 +2417,12 @@ function newDay(was, today) {
     else showCalendar(S.route);
   }
   else if (S.route.view === "digest") showDigest(S.route.date);
-  else if (S.route.view === "month-end") showMonthEnd(S.route, { again: true });
+  else if (S.route.view === "month-end") {
+    keepMonth();
+    showMonthEnd(S.route, { again: true });
+  }
   else if (S.route.view === "trace") showTrace(S.route.traceId);
-  else if (S.route.view === "vendor") showVendor(S.route.vendor);
+  else if (S.route.view === "vendor") showVendor(S.route.vendor, { again: true });
 }
 
 // The run whose end this browser has said, so a run that went wrong is said once to a page opened after it.
@@ -2457,7 +2508,8 @@ function finished(job) {
   // Files still in the drop folder (waiting for their message, or open in another program): why, or "No new files."
   // would leave the person who just put them there guessing.
   const left = result.files_left ? ` ${result.files_left}` : "";
-  const processed = `${read ? `Processed. ${read}` : "Processed."}${left}`;
+  const gone = result.sample_note ? ` ${result.sample_note}` : "";
+  const processed = `${read ? `Processed. ${read}` : "Processed."}${gone}${left}`;
   const synced = result.outlook_message ? ` ${result.outlook_message}` : "";
   // Microsoft 365 couldn't be read (it needs a sign-in, say): why, or the rest would read as all done.
   const cloud = result.graph_note ? ` ${result.graph_note}` : "";

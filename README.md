@@ -15,7 +15,7 @@ Drag emails out of Outlook into a folder and open **CloseDesk**. You get a ranke
      ```
 
      It puts CloseDesk in a `CloseDesk` folder in your home folder and starts it. Downloaded this way, macOS doesn't ask an administrator to approve it.
-   - **Windows:** green **Code** button → **Download ZIP**, unzip it somewhere permanent (for example `Documents`), and double-click **`CloseDesk.bat`**. If Windows shows "Windows protected your PC", click **More info → Run anyway**.
+   - **Windows:** green **Code** button → **Download ZIP**, unzip it somewhere permanent that OneDrive does not copy to the cloud (your user folder, `C:\Users\you`, say; `Documents` and `Desktop` often are copied), and double-click **`CloseDesk.bat`**. If Windows shows "Windows protected your PC", click **More info → Run anyway**.
 3. **The first start sets itself up** in a minute or two and opens the dashboard. Click **Load sample mailbox** to look around. It also adds a **CloseDesk** shortcut, with CloseDesk's icon, that opens CloseDesk in a window of its own: on your Desktop and in the Start menu (Windows), in Applications (Mac: Spotlight finds it, and it can be kept in the Dock). Closing that window closes CloseDesk. `CloseDesk.command` (Mac) and `CloseDesk.bat` (Windows) still work as before, in your browser. Every start checks the set-up and puts right what isn't, so after an update you just open it. After moving the folder, double-click `CloseDesk.bat` / `CloseDesk.command` once in its new place: that start points the shortcut there, and puts it back if Windows deleted it ([the shortcut and window](docs/SETUP.md#the-closedesk-shortcut-and-window)). When a newer version is out, CloseDesk asks as it opens (**Update now** or **Not now**), Settings says so too, and either Update fetches it and opens CloseDesk again; **`CloseDesk-Update`** does the same from the folder. Both keep your mail and settings.
 4. **Add your mail:** on Windows with classic Outlook, click **Open the new workspace →** at the bottom of the side bar, then **Settings → Sync inbox → Connect to Outlook**. After you agree, it copies your mail and attachments (and your calendar, if you like) and keeps them up to date, and never changes anything in Outlook. Otherwise drag emails from Outlook into the `inbox/incoming` folder and click **Process new mail**. ([New Outlook, web, and Mac](docs/SETUP.md#every-morning))
 5. **Optional local AI:** in [LM Studio](https://lmstudio.ai/), download a chat model (a 3B–8B instruct model is plenty; a bigger one works if the computer has the memory) and start the server (Developer tab → **Start server**). CloseDesk finds it on its own, and loads a model itself when none is loaded.
@@ -29,6 +29,7 @@ Drag emails out of Outlook into a folder and open **CloseDesk**. You get a ranke
 - **Pay early and save:** a bill that says "2% 10, net 30" or "pay by Dec 26 and take $84 off" says so on Bills to pay, with the bill's own words, and Today names the ones ending within a week. A last day is shown only when the bill prints it, or prints the date it is counted from. A figure worked out from a percentage is "up to", as tax or freight may not count. CloseDesk can't see what has been paid.
 - **Bills to pay:** the invoices vendors sent you, by the week they are due, with what each week adds up to. A bill in plain words counts too ("Two trees down and hauled, $900, mail it to the shop"). Another copy of a bill is counted once, currencies are added up separately, and mail held as possible payment fraud is never counted. CloseDesk can't see what has been paid, so mark a bill done once it is. Every invoice of an email has its own row. **Not a bill** takes a receipt, a quote or your own invoice off the list; it can be put back. What someone at your own company wrote about paying a bill ("OK to pay", "hold this one") is shown on it, with who, when and a link to the email; a bill on hold leaves the week totals and has a sum of its own. You can put a bill on hold or note an OK yourself. CloseDesk approves nothing. **Download as a spreadsheet** gives the list as a CSV file. A subcontractor's **pay application** (AIA G702 style) is listed for the payment it asks for this month, never its contract sum. Its lines are on the email, added up again and compared with the pay app before it in your mail; one whose figures don't match is on Today. The retainage held is one line at the foot of the page.
 - **Month-end:** a list to work down before a month is closed, from the mail already read, with no model. Vendors who bill every month and haven't yet, with their last bills to open (no amount is ever worked out); bills that came after the month and say they are for it, in their own words; and what is still open from the month. Each row takes a tick and a note, kept on this computer, and the list downloads as a spreadsheet.
+- **A vendor's page:** click a vendor's name (on Bills to pay, an open email's sender, a task, the search box or a chat answer) for one page: what you owe them now, what is on hold, their bills and last statement, who writes for them, what is still open, and safety lines to read before paying. A look-alike address has its own page.
 - **Search:** press `/` to search everything.
 - **Draft a reply:** open an email and click **Draft a reply**.
 - **"Where is our payment?":** an email that asks opens with **What you know**: each invoice it names, when it came in, when it is due, and whether it is on your bills or marked done, or that it never came. The reply starts from that, with a blank for the pay day. It never has an amount or a colleague's words, and somebody the invoices aren't from is told nothing.
@@ -500,6 +501,7 @@ src/controller_inbox/
   mail_asks.py      What one sentence doesn't say: the day another one gives, an answer you waited for, a bill or receipts passed on
   worth_a_look.py   Mail the rules would file away that reads like mail needing someone: small weights for its words (worth_a_look.json, learned from made-up mail by scripts/train_worth_a_look.py) bring it up
   plain_bills.py    Bills that never say "invoice" with a number: what a vendor says you owe, by when, and what makes it no bill (a quote, a paid one, your own money)
+  part_payments.py  A bill in words alone that is payable in parts (deposit now, balance later): one bill and task for each
   asked_sums.py     Mail and papers that ask for a sum under any name: a portal notice, a table of accounts, a fee or deposit with its day
   mail_words.py     What an email's own words say it is for: a question, a request, a thank-you, a receipt, a quote
   sent_to_many.py   Mail sent to many at once: its general advice is no work for you, what it says of your own account is
@@ -512,7 +514,8 @@ src/controller_inbox/
   held_text.py      Finds a held email's own sentences in another email that passes it on
   pay_scams.py      Common scams that change no bank details: Zelle or crypto, a card's security code, a new site to pay on
   trick_shapes.py   Tricks known by their shape: a favour with no phone, an address almost like the real one, a sign-in
-                    page on somebody else's site, a fee nobody ordered; and lists of advice about fraud, which ask nothing
+                    page on somebody else's site, a fee nobody ordered, a charge to ring about, an account passed on
+                    in other words; and lists of advice about fraud, which ask nothing
   pay_accounts.py   The account a sender is paid to, by its last four digits, and whether an email gives another
                     than before; a held email's account number is cut to those four in all the local model is given
   cost_codes.py     AP invoice cost coding against your own workbook of JDE codes
@@ -535,6 +538,7 @@ src/controller_inbox/
   payment_questions.py  "Where is our payment?": what is known about the invoices it names, and the reply that starts from it
   asked_numbers.py  Which invoices such an email names, one by one, in a list or by a pay app's number, and what it says each is
   statements.py     A vendor's statement checked against the mail: which of its invoices are here, with the request for the rest
+  cancelled.py      Whether a vendor's email says that an invoice of theirs is cancelled
   statement_lines.py  The lines of a vendor's statement, read only when they add up to the total it prints
   later.py          Emails put away until a day, and brought back on it
   documents.py      Attachments to navigable text (pages, sheets, slides), search, exact cells, formula tracing

@@ -24,9 +24,9 @@ from datetime import date, timedelta
 from functools import lru_cache
 from itertools import islice
 
-from controller_inbox import bill_lines, memo, plain_bills, who_owes
+from controller_inbox import bill_lines, memo, part_payments, plain_bills, who_owes
 from controller_inbox.clock import day_words
-from controller_inbox.extract import _ANY_DATE, _MONTH, _one_row_tables, due_days_listed, extract_fields, in_english, on_show, parse_due_date, reads_day_first
+from controller_inbox.extract import _ANY_DATE, _MONTH, _one_row_tables, due_days_listed, ends_in_credit, extract_fields, in_english, on_show, parse_due_date, reads_day_first
 from controller_inbox.models import AttachmentRecord, DocumentType, EmailRecord, ExtractedFields
 from controller_inbox.patterns import when_used
 from controller_inbox.store import invoice_key
@@ -61,6 +61,8 @@ class Invoice:
     credits: tuple[tuple[str, str, str], ...] = ()
     # The account it is for, when one notice lists several. No number of a bill: it comes again next month.
     account: str = ""
+    # Which part of a bill payable in parts it is ("deposit", "balance"): part_payments.py.
+    part: str = ""
 
     @property
     def pay_app(self) -> dict:
@@ -91,6 +93,8 @@ def own_amount(fields: ExtractedFields, text: str, *, plain: bool = False) -> fl
     and its tax) add up to; or the last figure its lines come to. None when it can't be told, as for several invoices that
     couldn't be told apart (``_mixed``)."""
     if not fields.taught.get("total") and not fields.pay_app and len(set(fields.invoice_numbers)) > 1 and _mixed(text):
+        return None
+    if not fields.taught.get("total") and not fields.pay_app and ends_in_credit(text):
         return None
     if fields.taught.get("total") or fields.payable is not None or fields.pay_app:
         # A pay application whose payment due couldn't be read has none: its largest figure is the contract.
@@ -135,6 +139,59 @@ def of_words(fields: ExtractedFields, subject: str, said: str, received: date | 
     if how != "owed" or amount is None:
         amount = own_amount(fields, text, plain=True)
     return replace(fields, payable=amount, payable_in_file=False, amount_unsure=amount is None)
+
+
+# --- A total that is a credit ------------------------------------------------------------------------------------
+
+# The line that gives what a paper comes to ("Total", "Amount due"), and one that gives what it takes off ("Total credit").
+_TOTAL_LINE = when_used(
+    r"(?:^|\||(?<=[.!?] ))[ \t]{0,20}(?:(?P<credit>(?:total[ \t]+(?:amount[ \t]+)?credit(?:ed)?|credit[ \t]+total|amount[ \t]+credited|total[ \t]+to[ \t]+be[ \t]+credited)"
+    r"(?![ \t]*(?:limit|available|terms|card)))|(?:please[ \t]+(?:pay|remit)(?:[ \t]+(?:this|the)[ \t]+amount)?|balance(?:[ \t]+(?:outstanding|owing))?|(?:(?:invoice|grand|net|document)[ \t]+)?(?:total(?:[ \t]+(?:amount|balance))?(?:[ \t]+(?:now[ \t]+)?due)?|(?:amount|balance)(?:[ \t]+now)?[ \t]+due)))"
+    r"[ \t:=|]{0,20}(?P<sign>[-\u2212(](?=[$\u20ac\u00a3\d]|US\$|CA\$))?(?:(?:US\$|CA\$|[$\u20ac\u00a3]|USD|CAD|EUR|GBP)[ \t]{0,3})?(?P<sign2>[-\u2212(](?=[$\d]))?"
+    r"(?P<figure>\d[\d,]{0,15}\.\d{2})(?!\d)(?P<tail>[ \t]{0,3}\)?[ \t]{0,3}CR\b|\)?-(?=[ \t]{0,20}(?:\||$)))?",
+    re.I | re.M,
+)
+
+
+# A paper headed "CREDIT MEMO" or "CREDIT NOTE CM-3", and one that gives a sum as due.
+_CREDIT_HEADING = when_used(r"[ \t]*credit[ \t]+(?:memo(?:randum)?|note)(?:[ \t]*(?:no\.?|number|#)?[ \t]*:?[ \t]*[\w-]{0,12}\d[\w-]{0,12})?[ \t]*", re.I)
+_SOMETHING_DUE = when_used(r"\b(?:amount|balance|total)[ \t]+(?:now[ \t]+)?due\b", re.I)
+# A paper's own title as an invoice: "INVOICE", "Invoice no. 88".
+_INVOICE_HEADING = when_used(r"[ \t]*(?:(?:tax|sales)[ \t]+)?invoice(?:[ \t]*(?:no\.?|number|#)?[ \t]*:?[ \t]*[\w-]{0,12}\d[\w-]{0,12})?[ \t]*", re.I)
+# What closes "(450.00" where it is a figure written as a credit, and not the start of an aside ("(450.00 hours)").
+_CLOSED = when_used(r"[ \t]{0,3}\)\.?(?=[ \t]*(?:(?:USD|CAD|EUR|GBP)\b[ \t]*)?(?:\||$))", re.M)
+
+
+def _headed_credit(text: str) -> bool:
+    """Whether one of a paper's first lines is just "Credit memo", and nothing on it is said to be due. One with its own
+    number ("Credit memo CM-3") under a line that names the paper an invoice is a credit the invoice takes off."""
+    lines = [line for line in text[:600].splitlines() if line.strip() and not line.startswith("[")]
+    invoice = False
+    for line in lines[:6]:
+        invoice = invoice or bool(_INVOICE_HEADING.fullmatch(line))
+        if _CREDIT_HEADING.fullmatch(line) and not (invoice and any(letter.isdigit() for letter in line)):
+            return not _SOMETHING_DUE.search(text)
+    return False
+
+
+def reads_as_credit_total(text: str, amount: float | None) -> bool:
+    """Whether what an invoice comes to is written as a credit ("Total -$450.00", "(450.00)", "450.00 CR", "Total
+    credit"): money taken off, not money to pay. Not where a total line gives the same figure as owed: an invoice that
+    takes a credit memo off and asks for the rest is to pay."""
+    if _headed_credit(text):
+        return True
+    cents = None if amount is None else round(abs(amount) * 100)
+    credit = False
+    for found in _TOTAL_LINE.finditer(text):
+        if cents is not None and round(float(found["figure"].replace(",", "")) * 100) != cents:
+            continue
+        bracket = "(" in (found["sign"], found["sign2"]) and _CLOSED.match(text, found.end("figure"))
+        minus = any(sign and sign != "(" for sign in (found["sign"], found["sign2"]))
+        if found["credit"] or bracket or minus or (found["tail"] or "").strip(" \t)"):
+            credit = True
+        else:
+            return False
+    return credit
 
 
 # --- Terms -------------------------------------------------------------------------------------------------------
@@ -503,6 +560,12 @@ def _of(files: Files, fields: ExtractedFields, body: str, received: date) -> lis
                 for number, amount, day in apart
             ]
         number = fields.primary_invoice or ""
+        # A bill in words alone, payable in parts: each part has its own sum and day. Never one that came with a file.
+        if not files and not fields.taught and not fields.several and (parts := part_payments.read(own_words(body), received)):
+            return [
+                Invoice(f"{WHOLE_EMAIL}#part{n}", None, replace(fields, payable=amount, amounts=[amount], due_dates=[day] if day else []), text, number, amount, day, part=name)
+                for n, (name, amount, day) in enumerate(parts, 1)
+            ]
         if fields.several and not files:
             from controller_inbox import asked_sums
 

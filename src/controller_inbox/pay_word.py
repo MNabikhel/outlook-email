@@ -907,6 +907,14 @@ def _not_a_bills(said: Said) -> bool:
 _HELD_ALREADY = when_used(r"\b(?:i|we)(?:'ve|\s+have|\s+already)?\b[^.?!\n]{0,80}?\b(?:put|placed|got|have)\b[^.?!\n]{0,40}\bon\s+hold\b", _I)
 
 
+# "Copying Dana so she knows why the invoice is on hold": it is held, and someone else is told the reason. No ask to
+# hold it, unless it names the invoice or asks for something of its own.
+_WHY_IT_IS_HELD = when_used(
+    r"\bso\s+(?:that\s+)?(?:she|he|they)\s+(?:knows?|can\s+see|understands?|(?:is|are)\s+aware)\s+why\b[^.?!\n]{0,60}?\b(?:is|are|was|has\s+been)\s+(?:(?:still|currently|already)\s+)?(?:on\s+hold|being\s+held|held)\b", _I
+)
+_ASKS_IT_TOO = when_used(r"\bplease\b|\b(?:don't|do\s+not)\s+(?:pay|release)\b|\b(?:keep|hold|stop)\b", _I)
+
+
 # "GS-102" in an email about paying: an invoice's, short as it is.
 _SHORT_NUMBER = when_used(r"[A-Z]{2,8}-\d{3}")
 
@@ -932,6 +940,8 @@ def holds_asked(subject: str, body: str, numbers: list[str] = ()) -> list[tuple[
             token for token in _numbers_beside(said.words, [])
             if (len(re.sub(r"\D", "", token)) >= 4 and not re.fullmatch(r"20[2-4]\d", token)) or (paying and _SHORT_NUMBER.fullmatch(token))
         ]
+        if not named and _WHY_IT_IS_HELD.search(said.words) and not _ASKS_IT_TOO.search(_WHY_IT_IS_HELD.sub(" ", said.words)):
+            continue
         if not named and not _ABOUT_PAYING.search(f"{subject}\n{said.words}"):
             continue  # "Please hold this Thursday for the close meeting."
         for number in named or ([numbers[0]] if len(numbers) == 1 else [""]):

@@ -75,7 +75,7 @@
         <td class="words long">
           <a class="subj" href="/inbox/{{ email.id }}">{{ email.titled }}</a>
           {# Who waits is in the line under the subject; the cautions are said in words. #}
-          {% set flags = email.flags | reject('in', ['needs_model', 'asks_you', 'act_by']) | list %}
+          {% set flags = email.flags | reject('in', ['needs_model', 'asks_you', 'act_by', 'call_this_number', 'release_fee', 'own_reply_outside', 'favour_asked'] + (['call_first'] if 'call_this_number' in email.flags or 'release_fee' in email.flags or 'own_reply_outside' in email.flags else [])) | list %}
           {% if flags %}
           <div class="flags">
             {% for flag in flags %}

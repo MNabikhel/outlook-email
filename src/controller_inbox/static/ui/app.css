@@ -1417,6 +1417,7 @@ a.kpi:hover { border-color: var(--border-strong); text-decoration: none; }
 .cite:hover { text-decoration: none; background: var(--accent); color: var(--on-accent); }
 .cite-name { text-decoration: underline; text-decoration-style: dotted; }
 .msg-warn { display: flex; gap: 6px; align-items: flex-start; padding: 7px 10px; border-radius: var(--radius-sm); background: var(--danger-soft); color: var(--danger); font-size: calc(13px * var(--size)); }
+.msg-day { align-self: center; margin: 0; font-size: calc(12px * var(--size)); color: var(--muted); }
 .msg-note, .msg-context { font-size: calc(12.5px * var(--size)); color: var(--muted); }
 .msg-steps > summary { cursor: pointer; font-size: calc(12.5px * var(--size)); color: var(--muted); list-style: none; display: flex; align-items: center; gap: 4px; }
 .msg-steps > summary::-webkit-details-marker { display: none; }

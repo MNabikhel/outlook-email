@@ -9,6 +9,9 @@ const mail = (id, text, title) => h("a", { href: `/app/mail/${enc(id)}`, dataset
 /** Links in a sentence, with ", " between them. */
 const inLine = (links) => links.flatMap((link, n) => (n ? [", ", ...link] : link));
 
+/** Whether a note being written has words of its own that aren't saved. */
+export const unsaved = ({ words, was }) => words.trim() !== "" && words !== was;
+
 /** ``save(change)`` keeps a tick or a note on the server and gives back what the row has now; ``say`` tells what went wrong. */
 export function monthEndView(data, { save, say, notes, open }) {
   const month = (to, words) => h("a", { class: "btn btn-sm", href: `/app/month-end?month=${enc(to)}`, dataset: { nav: "" } }, words);
@@ -73,7 +76,11 @@ export function monthEndView(data, { save, say, notes, open }) {
           say(error);
         });
     });
-    const write = (words, focus = true) => {
+    // ``was`` is the note the writing started from: the server refuses to write over one changed since, unseen.
+    const write = ({ words, was }, focus = true) => {
+      // Told that it was changed, or nothing typed yet: it goes on from the note there is now.
+      if (was === null) was = d.note;
+      else if (words === was) words = was = d.note;
       const area = h("textarea", { rows: 2, maxlength: 1000, "aria-label": `Note: ${d.said}` });
       area.value = words;
       const saveButton = h("button", { type: "submit", class: "btn btn-sm btn-primary" }, "Save note");
@@ -84,7 +91,7 @@ export function monthEndView(data, { save, say, notes, open }) {
         noteButton.focus({ preventScroll: true });
       };
       const form = h("form", { class: "month-noting" }, area, h("div", { class: "row-actions" }, saveButton, h("button", { type: "button", class: "btn btn-sm", onclick: close }, "Cancel")));
-      area.addEventListener("input", () => notes.set(d.item, area.value));
+      area.addEventListener("input", () => notes.set(d.item, { words: area.value, was }));
       form.addEventListener("keydown", (event) => {
         if (event.key === "Escape") {
           event.preventDefault();
@@ -100,10 +107,12 @@ export function monthEndView(data, { save, say, notes, open }) {
         if (saveButton.disabled) return;
         saveButton.disabled = true;
         try {
-          await keep({ note: area.value }, "Note saved.");
+          await keep({ note: area.value, was }, "Note saved.");
           close();
         } catch (error) {
           saveButton.disabled = false;
+          // Refused: the page is drawn again with what is there now, and saving once more puts this in its place.
+          if (error.status === 400) notes.set(d.item, { words: area.value, was: null });
           say(error);
         }
       });
@@ -111,7 +120,7 @@ export function monthEndView(data, { save, say, notes, open }) {
       el.append(form);
       if (focus) area.focus();
     };
-    noteButton.addEventListener("click", () => write(d.note));
+    noteButton.addEventListener("click", () => write({ words: d.note, was: d.note }));
     show();
     if (written !== undefined) write(written, false);
     return el;
@@ -142,7 +151,7 @@ export function monthEndView(data, { save, say, notes, open }) {
 
   // A note that wasn't saved, of a row that has since gone from the page: its words stay here to copy.
   const there = new Set(data.sections.flatMap((one) => [one, ...one.folds]).flatMap((one) => one.rows.map((d) => d.item)));
-  const lost = [...notes].filter(([item, words]) => !there.has(item) && words.trim()).map(([item, words]) => {
+  const lost = [...notes].filter(([item, note]) => !there.has(item) && unsaved(note)).map(([item, { words }]) => {
     const el = h(
       "div",
       { class: "month-held month-lost" },

@@ -44,12 +44,13 @@ _SHORTHAND = {
     "yesterday": "yday|yest|yestarday|yesteday|yesterdy|yesturday|ysterday", "monday": "monady|mondya", "tuesday": "tuseday|teusday|tuesady",
     "wednesday": "wensday|wednsday|wendsday|wedensday", "thursday": "thurdsay|thrusday|thurday|thursady", "friday": "firday|friady|fridya",
     "invoice": "invocie|invioce|invoce|inovice", "invoices": "invocies|invioces|invoces|inovices", "received": "recieved|recived",
-    "receive": "recieve", "overdue": "over-due|ovedue|overdeu", "statement": "stmt|statment", "statements": "stmts|statments", "approved": "aproved|approvd",
+    "receive": "recieve", "overdue": "over-due|ovedue|overdeu", "what": "wat|wut|waht", "statement": "stmt|statment", "statements": "stmts|statments", "approved": "aproved|approvd",
 }
 _SHORT = {short: word for word, shorts in _SHORTHAND.items() for short in shorts.split("|")}
 # Not in a number or a file's name: "STMT-1101", "stmt.pdf".
 _SHORT_WORD = when_used(rf"(?<![\w.#/-])(?:{'|'.join(sorted(_SHORT, key=len, reverse=True))})(?![\w#/-]|\.\w)", re.I)
 _WK = when_used(r"\b(this|next|last)(\s+)wk\b", re.I)
+_NXT = when_used(r"\bnxt(?=\s+(?:wk|week|month|quarter|year|mon|tue|wed|thu|fri|sat|sun))", re.I)  # "NXT Logistics" stays
 _BEFORE_DAY = when_used(r"\bb4(?=\s+(?:the\s+)?(?:next|this|end|tomorrow|today|noon|\d|(?:mon|tue|wed|thu|fri|sat|sun|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|christmas|xmas|new\s+year)))")
 _NTH_MOST = when_used(r"\b(?:2nd|3rd)(?=\s+(?:most\s+expensive|biggest|largest|highest|smallest|lowest|cheapest)\b)", re.I)  # no day of the month
 # A holiday where a question names a day by it: "due after new years", not "the Christmas party".
@@ -67,7 +68,7 @@ def spelled_out(question: str) -> str:
     "due b4 friday" as "due before friday", "due after new years" as "due after January 1". A cell ("B4") and what is
     called after a holiday ("the xmas party") stay."""
     text = _SHORT_WORD.sub(lambda match: _SHORT[match.group(0).lower()], question or "")
-    text = _WK.sub(r"\1\2week", _BEFORE_DAY.sub("before", text))
+    text = _WK.sub(r"\1\2week", _NXT.sub("next", _BEFORE_DAY.sub("before", text)))
     text = _NTH_MOST.sub(lambda match: {"2nd": "second", "3rd": "third"}[match.group(0).lower()], text)
     for pattern, day in _HOLIDAYS:
         text = pattern.sub(day, text)
@@ -293,6 +294,12 @@ _MEANT_DUE = (
         re.I,
     ),
     when_used(rf"\b(?P<anchor>(?:to|must|should\s+(?:i|we)|(?:i|we)\s+(?:must|should))\s+pay|(?:i|we)\s+owe)\s+(?P<when>{_LIST})", re.I),
+    # "My tasks for Thursday", "any to-dos tomorrow?", "what's on my plate Friday": all that is due then.
+    when_used(
+        rf"\b(?P<anchor>(?:(?:my|our|any)\s+)?(?:tasks|to-?dos)|on\s+my\s+plate)\b"
+        rf"(?P<between>(?:\s+(?:do\s+(?:i|we)\s+have|are\s+there|have\s+(?:i|we)\s+got))?)\s+(?P<when>{_LIST})",
+        re.I,
+    ),
 )
 _LATE = when_used(
     rf"\b(?P<late>(?:(?P<how>(?:more|longer)\s+than|over|at\s+least)\s+(?P<days>{_COUNT})\s+days?\s+)?(?:overdue|past[\s-]+due)|"
@@ -404,6 +411,9 @@ def _pieces(text: str) -> Iterator[str]:
         at = match.end()
 
 
+_WEEKS_END = when_used(r"eow|week[\s-]+end|(?:the\s+)?(?:very\s+)?end\s+of\s+(?:(?:the|this)\s+)?week", re.I)
+
+
 def _day(day: date) -> str:
     return f"{day:%A %B} {day.day}"
 
@@ -419,6 +429,8 @@ def _part(text: str, today: date, before: str, *, past: bool, to_come: bool = Fa
     if match is None or (text == "may" and not before):  # "is anything due, may I ask"
         return None
     prep, when = match.group("prep") or before or "", match.group("when")
+    if not past and prep in {"", "at"} and _WEEKS_END.fullmatch(when):
+        prep = "by"  # "due end of week" is all of it up to then, not what falls on the Sunday
     ahead = to_come or prep in {"before", "prior to", "ahead of"} or bool(re.fullmatch(_UP_TO, prep))
     if (found := _days(when, today, past=past, to_come=ahead)) is None:
         return None

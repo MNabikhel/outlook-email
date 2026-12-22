@@ -120,12 +120,13 @@ def not_read(store: Store, settings: Settings) -> list[dict]:
 MOST_NOT_READ = 10
 
 
-def digest_now(store: Store, settings: Settings, as_of: date, *, whole: bool = False) -> dict:
+def digest_now(store: Store, settings: Settings, as_of: date, *, whole: bool = False, wait: bool = True) -> dict:
     """Today's digest as of ``as_of``, built fresh and not saved: the chat's focus list, and (``whole``: all of it, with
-    where the mail that came in went) the Today pages'."""
+    where the mail that came in went) the Today pages'. ``wait``: False for the Today page, which
+    doesn't wait for a check of the statements already under way (statements.refresh)."""
     from controller_inbox import on_hold, statements
 
-    statements.refresh(store, settings)
+    statements.refresh(store, settings, wait=wait)
     on_hold.refresh(store, settings)
     return build_digest(
         store,

@@ -16,6 +16,7 @@ import pytest
 from PIL import Image
 
 from controller_inbox import documents, fraud, services, web
+from controller_inbox import store as store_module
 from controller_inbox.digest import build_digest
 from controller_inbox.folder_mail import write_extracted
 from controller_inbox.models import AttachmentRecord, DocumentType, RawAttachment, RawMessage
@@ -1374,3 +1375,25 @@ def test_classic_link_buttons_and_tabs_have_the_round_corners_of_buttons(desk, p
     for path, selector in (("/actions", ".tabs a"), ("/actions", ".toolbar a.ghost"), ("/coding", ".chips a")):
         page.goto(desk.url + path)
         assert page.locator(selector).first.evaluate("e => getComputedStyle(e).borderTopLeftRadius") == "8px", (path, selector)
+
+
+# Another program has the database when something is pressed ----------------------------------------------------
+
+
+def test_going_back_after_the_database_was_in_use_keeps_what_was_typed(desk, page, monkeypatch):
+    monkeypatch.setattr(store_module, "BUSY_TIMEOUT_SECONDS", 0.5)
+    address = f"{desk.url}/inbox/demo-chase-stmt"
+    page.goto(address)
+    reason = page.locator("textarea[name=reason]")
+    reason.fill("This one is a remittance, not a statement")
+    other = sqlite3.connect(desk.settings.db_path, isolation_level=None)
+    try:
+        other.execute("BEGIN EXCLUSIVE")
+        page.locator('form[action$="/correct"] button[type=submit]').click()
+        page.get_by_text("may not have been saved").wait_for()
+        page.get_by_role("link", name="Go back").click()  # still in use: reading the page isn't held up by it
+        reason.wait_for()
+    finally:
+        other.close()
+    assert page.url == address
+    assert reason.input_value() == "This one is a remittance, not a statement"

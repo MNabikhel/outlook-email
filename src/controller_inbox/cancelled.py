@@ -1,0 +1,71 @@
+"""Whether a vendor's email says that an invoice of theirs is cancelled: "please disregard invoice INV-204, it was
+issued in error". Only the sender's own words, naming that number, with no "if", question or "not" beside it: what
+isn't sure is no cancellation, so the invoice is still asked for and still to pay."""
+
+from __future__ import annotations
+
+import re
+from types import SimpleNamespace
+
+from controller_inbox import pay_sentences
+from controller_inbox.models import EmailRecord
+from controller_inbox.patterns import when_used
+
+# Words an email has to have one of, to be read at all.
+WORDS = ("cancel", "void", "disregard", "ignore", "discard", "withdr")
+_DOUBTED = {"payment_caution", "bank_change_caution", "carries_held_mail", "quotes_held_mail"}
+
+_NOT_SURE = when_used(
+    r"\b(?:if|unless|when|once|until|whether|should|will|would|can|could|may|might|shall|need\w*|not|never|still|reinstat\w*|"
+    r"paid|settled|pay(?:ment)?s?|paying|che(?:ck|que)s?|credit\w*)\b|n't|\?")
+_NUMBER = r"(?:(?:the|our|this)\s+)?(?:(?:invoice|bill)\s*)?(?:(?:no\.?|number)\s*)?#?\s*§"
+_START = r"(?:^|[,;:.!\-\u2013\u2014]\s+)"
+_END = r"(?=\s*(?:$|[.,;:!)]|[\-\u2013\u2014]\s|(?:it|which|as|that|because|since|and|issued|sent|raised|dated|on\s+our)\b))"
+_SAYS = when_used(
+    rf"\b(?:disregard|ignore|discard)\s+{_NUMBER}{_END}"
+    rf"|{_START}{_NUMBER}\s*(?:(?:has\s+been|have\s+been|has|was|is)\s+)?(?:now\s+)?(?:cancell?ed|voided|void|withdrawn){_END}"
+    rf"|{_START}(?:we|i)(?:\s+have|'ve)?\s+(?:now\s+)?(?:cancell?ed|voided|withdrawn)\s+{_NUMBER}{_END}")
+
+
+# "Already paid? Disregard invoice ...": said of those who have paid, not of everyone.
+_FOR_THE_PAID = when_used(r"(?i)\b(?:already|if)\b[^.!?\n]{0,60}\b(?:paid|sent\s+(?:your\s+)?(?:payment|a\s+che(?:ck|que)))\b")
+
+
+# What is taken back is a second copy, or was taken back by mistake: the bill itself is still owed.
+_STILL_OWED = when_used(
+    r"(?i)\b(?:(?:sent|emailed)(?:\s+(?:it|this))?(?:\s+to\s+you)?\s+twice|(?:original|first(?:\s+one)?|it|other(?:\s+one)?)\s+(?:still\s+)?stands"
+    r"|(?:attached|new|corrected)\s+copy\s+(?:below\s+)?replaces|still\s+(?:due|owed|payable|valid))\b")
+
+
+def core(number: str) -> str:
+    """The number without "INV" before it, Sage's "-IN" after it, or zeros in front."""
+    plain = re.sub(r"(?i)^inv(?:oice)?[\s#.:-]*(?=\d)", "", number.strip())
+    return re.sub(r"^0+(?=\d)", "", re.sub(r"(?i)(?<=\d)-(?:in|inv)$", "", plain))
+
+
+def pattern(number: str) -> re.Pattern[str]:
+    """The number standing alone in a text: not part of a longer number, a date or a price."""
+    body = r"[\s_-]{0,3}".join(re.escape(part) for part in re.split(r"[\s_-]+", core(number)) if part)
+    return re.compile(rf"(?<![\w.,$/-])(?:inv(?:oice)?[\s#.:_-]{{0,3}})?0{{0,8}}{body}(?:-in\b)?(?![\w/-]|[.,]\d)", re.I)
+
+
+def takes_back(number: str, subject: str, body: str, flags: list[str]) -> bool:
+    """Whether an email that brings no file is itself the word that the invoice of this number is cancelled."""
+    if len(number) < 3:
+        return False
+    return bool(says(pattern(number), SimpleNamespace(subject=subject, body_text=body, flags=flags)))
+
+
+def says(number: re.Pattern[str], email: EmailRecord) -> bool | None:
+    """Whether the email cancels the invoice of this ``number`` (``pattern``); None when it doesn't name it."""
+    subject = email.subject or ""
+    if re.match(r"(?i)\s*(?:re|fw|fwd):", subject):
+        subject = ""  # an earlier email's words
+    typed = pay_sentences.without_footers(pay_sentences.typed(email.body_text or "")[:4000])
+    named = [number.sub("§", one) for one in [subject, *pay_sentences.sentences(typed)] if number.search(one)]
+    if not named:
+        return None
+    if _DOUBTED & set(email.flags) or _FOR_THE_PAID.search(typed) or _STILL_OWED.search(typed):
+        return False
+    lows = (" ".join(one.lower().replace("\u2019", "'").split()) for one in named)
+    return any(_SAYS.search(low) and not _NOT_SURE.search(low) for low in lows)

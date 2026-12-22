@@ -329,15 +329,44 @@ def _is_a_compliment(text: str) -> bool:
     return bool(_HANDS_ON_THANKS.search(text) and _PRAISE.search(text)) and not _NO_COMPLIMENT.search(text)
 
 
+# Asked without "please": "your turn on the rate fix", "he wants the corrected report no later than Thursday", "I'm still short
+# two things from your side", "your mileage log never came in", "we'd also like the bank reconciliation".
+_WAITED_ON = when_used(
+    r"\byour\s+turn\s+(?:on\s+[a-z]+ing|to\s+(?!be\b)[a-z]{2,})\b|"
+    r"\b(?:i'm|i\s+am|we're|we\s+are)\s+(?:still\s+)?(?:(?:short|missing)\b[^.?!\n]{0,80}?\b(?:from\s+you(?:r\s+(?:side|end))?|your)\b|"
+    r"(?:waiting\s+(?:on|for)|chasing)\b(?:[^.?!\n]{0,80}?\bfrom\s+you(?:r\s+(?:side|end))?\b|\s+your\s+(?:signature|approval|sign[\s-]?off|ok(?:ay)?|reply|answer|figures|numbers|timesheets?|receipts|confirmation)\b))|"
+    r"\byour\s+(?:[\w-]+\s+){1,4}?(?:never\s+(?:came|arrived|showed)|(?:still\s+)?(?:hasn't|has\s+not|haven't|have\s+not)\s+(?:come|arrived|turned\s+up))\b|"
+    r"\b(?:i|we)(?:'d|\s+would)?\s+(?:also|further)\s+(?:like|require|need|appreciate)\s+(?!to\b)(?:the|a|an|your|copies|copy)\b|"
+    r"\bwe\s+require,?\s+(?:within\b[^,.\n]{0,60},\s*)?(?:a\s+written|your|copies\s+of)\b",
+    re.IGNORECASE,
+)
+
+# "He wants the corrected report no later than this Thursday": taken for the ask only when nothing plainer is.
+_THEY_WANT = when_used(
+    r"\b(?:he|she|they)\s+(?:wants?|needs?|expects?|requires?)\s+(?:the|a|an|your|our|it|them)\b[^.?!\n]{0,60}?\b(?:no\s+later\s+than|by|before)\s+(?:(?:this|next|the)\s+)?"
+    r"(?:(?:mon|tues|wednes|thurs|fri)day|end\s+of|close\s+of|(?:jan|feb|mar|apr|may|june?|july?|aug|sept?|oct|nov|dec)[a-z]*\.?\s+\d|\d{1,2}(?:st|nd|rd|th)\b)",
+    re.IGNORECASE,
+)
+
+
+# "If there have been any new loans, send over copies": asked, though only in that case. "If you have questions, send us a
+# note" is a courtesy, and stays one.
+_IF_THEN_SEND = when_used(
+    r"^\W*(?:[a-z]+\s*[,-]\s*)?(?:(?:and|also|oh,?\s+and)\s+)?if\s+(?!you\s+(?:have\s+(?:any\s+)?(?:questions?|concerns?|problems?|trouble|issues?)|need|would|want|wish|like|prefer|require))"
+    r"[^.?!\n]{3,120}?,\s*(?:(?:then|please|pls)\s+)?(?:send|forward|e-?mail|get)\s+(?:(?:over|me|us)\s+){0,2}(?:(?:a\s+)?cop(?:y|ies)\b|(?:over\s+)?the\s+(?:agreements?|paperwork|contracts?|details|documents?)\b)",
+    re.IGNORECASE,
+)
+
+
 def asks_for_something(sentence: str) -> bool:
     """Whether a sentence asks the reader to do a piece of work: "please book the entry", "go ahead and post it", "I need
     the lease schedule". Not a courtesy ("please find attached", "if you have any questions, please call")."""
     text = _straight(sentence)
-    if (_IF_YOU_COULD.search(text) or _IF_I_CAN_HAVE.search(text)) and not _ASKS.search(text):
+    if (_IF_YOU_COULD.search(text) or _IF_I_CAN_HAVE.search(text) or _IF_THEN_SEND.search(text)) and not _ASKS.search(text):
         return True
     if _ONLY_IF.search(text) or _ASKS.search(text) or _is_a_compliment(text):
         return False
-    if _WANTS_WORD.search(text):
+    if _WANTS_WORD.search(text) or _WAITED_ON.search(text):
         return True
     if _CALL_ME.search(text):
         return not _FOR_QUESTIONS.search(text)
@@ -359,7 +388,7 @@ def requests(own: str) -> list[str]:
         return []
     lead = asked_list(own).lead
     asked = [part for part in parts if asks_for_something(part) or part == lead]
-    return asked or [part for part in parts if _WE_NEED_TO.search(_straight(part)) and not _ONLY_IF.search(_straight(part)) and not _ASKS.search(part)]
+    return asked or [part for part in parts if (_WE_NEED_TO.search(_straight(part)) or _THEY_WANT.search(_straight(part))) and not _ONLY_IF.search(_straight(part)) and not _ASKS.search(part)]
 
 
 # Several asks ----------------------------------------------------------------------------------------------------------
@@ -376,11 +405,17 @@ _CAN_YOU = when_used(
 )
 # Where a second piece of work begins in a sentence: "... on small tools, and send me the August job cost". What only
 # finishes the first ("sign the form and return the copy", "check it and tell me if ...") begins none.
-_AND_DO = when_used(
-    r"(?:\s*[,;])?\s+(?:and|then|plus)\s+(?:(?:also|then|please|pls|just|kindly|can\s+you|could\s+you)\s+)*(?="
+# What a next piece of work looks like, from its verb on.
+_NEXT_JOB = (
+    r"(?="
     r"(?!(?:let|tell|give|show)\s+(?:me|us|him|her|them)\s+(?:know\s+)?(?:if|whether|what\s+you|when|that|your)\b|(?:confirm|return|make\s+sure|get\s+back|move\s+on|take\s+care)\b)"
-    + _JOB + r"\s+(?:(?:me|us|him|her|them|out|over|up|down)\s+)*(?:the|a|an|your|my|our|his|her|their|any|all|some|who|where|how|why|what|which|to\s+the|for\s+the|\$?\d[\w,.]*|[A-Z][a-z]+)\s+\S)",
+    + _JOB + r"\s+(?:(?:me|us|him|her|them|out|over|up|down)\s+)*(?:the|a|an|your|my|our|his|her|their|any|all|some|who|where|how|why|what|which|to\s+the|for\s+the|\$?\d[\w,.]*|[A-Z][a-z]+)\s+\S)"
 )
+_AND_DO = when_used(
+    r"(?:\s*[,;])?\s+(?:and|then|plus)\s+(?:(?:also|then|please|pls|just|kindly|can\s+you|could\s+you)\s+)*" + _NEXT_JOB
+)
+# "Send me the schedule, confirm the balance and chase the waiver": a comma parts them too, when an "and" ends the list.
+_COMMA_DO = when_used(r"\s*,\s+(?:(?:also|then|please|pls|just|kindly)\s+)*(?:" + _NEXT_JOB + r"|(?=confirm\s+(?:the|your|our|a|an)\s+\S))")
 # The first half is no whole job of its own: "sign the form and mail the original", "pull the tickets and send me the total".
 _FIRST_HALF = when_used(r"\b(?:find|reach\s+out|sign|print|complete|fill|download|open|pull|gather|take|go|try|review|look|check|correct|fix|update|revise|stop\s+by|log\s*in|copy|scan)\b", re.IGNORECASE)
 _FINISHES = when_used(r"(?:find\s+out|sign|return|send|e-?mail|forward|mail|give|let|tell|show|fix|submit|upload|attach)\b", re.IGNORECASE)
@@ -401,7 +436,12 @@ def asks_apart(sentence: str) -> list[str]:
     ask = _PLEASE.search(sentence) or _CAN_YOU.search(sentence)
     start = ask.start() if ask else 0
     pieces: list[str] = []
-    for match in _AND_DO.finditer(sentence, start):
+    joins = list(_AND_DO.finditer(sentence, start))
+    if joins:
+        joins = sorted([*(comma for comma in _COMMA_DO.finditer(sentence, start) if comma.start() < joins[-1].start()), *joins], key=lambda match: match.start())
+    for match in joins:
+        if match.start() < start:
+            continue
         before = sentence[start : match.start()]
         if len(before.split()) < 3 or re.search(r"\b(?:so|because|which|who|before|after|until|when|if)\b", before, re.IGNORECASE) or (
             (_FIRST_HALF.search(before) and _FINISHES.match(sentence, match.end())) or _OF_THE_FIRST.match(sentence, match.end())
@@ -696,6 +736,19 @@ def still_owed(text: str) -> bool:
     return bool(_OWED.search(_ZERO_DUE.sub(" ", text or "")))
 
 
+# "We have collected £612.40 by direct debit", "£612.40 has been taken by direct debit": gone from the bank already. Not
+# "will be collected", and not when part of it is still to be paid some other way.
+_TAKEN_SUM = r"(?:[$€£]|(?:USD|EUR|GBP|CAD)\s?)\s?" + _NOT_ZERO
+_BY_DEBIT = r"(?:by|via|through)\s+direct\s+debit\b"
+_COLLECTED = when_used(
+    r"\bwe(?:'ve|\s+have)?\s+(?:now\s+|today\s+|successfully\s+)?(?:collected|taken|debited)\s+" + _TAKEN_SUM + _REST + r"{0,30}?\b" + _BY_DEBIT + r"|"
+    + _TAKEN_SUM + r"\s+(?:has\s+been|was)\s+(?:successfully\s+)?(?:collected|taken|debited)\s+(?:from\s+your\s+(?:bank\s+)?account\s+)?" + _BY_DEBIT + r"|"
+    r"\bdirect\s+debit\s+(?:payment\s+)?(?:of|for)\s+" + _TAKEN_SUM + r"\s+(?:has\s+been|was)\s+(?:successfully\s+)?(?:collected|taken)\b",
+    re.IGNORECASE,
+)
+_SOME_LEFT = when_used(r"\b(?:balance|remainder|remaining|outstanding|arrears|shortfall|unpaid|returned|failed|rejected|bounced|unsuccessful|due|to\s+pay|still\s+owe\w*|bank\s+transfer|bacs|cheque|not\s+(?:been\s+)?collected)\b", re.IGNORECASE)
+
+
 def paid_already(head: str, text: str) -> bool:
     """Whether a message or a file is a receipt: a card was charged, or the payment went through, and nothing says an
     amount is still due. ``head`` is its subject or title, where "receipt" says what it is."""
@@ -706,7 +759,7 @@ def paid_already(head: str, text: str) -> bool:
         return False
     titled = any(_RECEIPT.search(line) and not _ANOTHER_PAYMENT.search(line) and not re.search(r"\battached|\bwill\b", line, re.IGNORECASE) for line in (head or "").splitlines())
     titled = titled or any(_STAMPED_PAID.search(line) for line in (head or "").splitlines())
-    return titled or _says(_CHARGED, text) or _says(_PAID_ALREADY, text)
+    return titled or _says(_CHARGED, text) or _says(_PAID_ALREADY, text) or (_says(_COLLECTED, text) and not _SOME_LEFT.search(text))
 
 
 _AUTO_PAY = r"auto(?:matic)?[\s-]?(?:pay(?:ments?)?|debit|draft)"
@@ -1584,7 +1637,7 @@ def waits_on_a_word(sentence: str) -> bool:
     """Whether it only says that your answer or your ok is wanted ("Let me know which entries you need", "3 items need your
     decision"), or when "it" is needed: what "it" is, another sentence says."""
     text = _straight(sentence)
-    return bool(_WANTS_WORD.search(text)) and (not _PLEASE.search(text) or bool(_JUST_ANSWER.match(text))) and not (_NEEDS.search(text) and not _NEEDS_IT_BY.search(text))
+    return bool(_WANTS_WORD.search(text)) and (not _PLEASE.search(text) or bool(_JUST_ANSWER.match(text))) and not (_NEEDS.search(text) and not _NEEDS_IT_BY.search(text)) and not _WAITED_ON.search(text)
 
 
 _CREDIT_TO_COME = when_used(r"\b(?:will|'ll|going\s+to|asked\s+(?:\w+\s+)?for|requested|waiting\s+(?:on|for)|need|send|expect(?:ing)?|get|issue)\b" + _REST + r"{0,60}?\bcredit\s+(?:memo|note)\b", re.IGNORECASE)

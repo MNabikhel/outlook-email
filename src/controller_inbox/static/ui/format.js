@@ -25,6 +25,20 @@ export function whenSaid(stamp) {
   return `${parts.month} ${parts.day}, ${clockTime(`2000-01-01T${parts.hour}:${parts.minute}`)}`;
 }
 
+/** "Today", "Yesterday", "Sep 22", or "Sep 22, 2025" in another year: the day of a stamp, in the app's zone. */
+export function dayWord(stamp) {
+  const zone = document.body.dataset.tz || undefined;
+  const day = (when) => new Intl.DateTimeFormat("en-CA", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit" }).format(when);
+  const [then, today] = [day(new Date(stamp)), day(new Date())];
+  const ago = Math.round((Date.parse(today) - Date.parse(then)) / 86400000);
+  if (ago === 0) return "Today";
+  if (ago === 1) return "Yesterday";
+  return new Intl.DateTimeFormat("en-US", { timeZone: zone, month: "short", day: "numeric", year: then.slice(0, 4) === today.slice(0, 4) ? undefined : "numeric" }).format(new Date(stamp));
+}
+
+/** "Today, 9:30am": when something in a chat was said. */
+export const chatWhen = (stamp) => `${dayWord(stamp)}, ${whenSaid(stamp).split(", ").pop()}`;
+
 /** "9:30am", "2pm": a time in the app's zone ("2026-10-05T09:30"), as every page writes it (clock.clock_time), or
     "14:00" on a computer set to 24 hours. */
 export function clockTime(stamp) {
