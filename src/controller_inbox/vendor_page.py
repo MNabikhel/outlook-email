@@ -426,7 +426,7 @@ def _open_bill(bill: dict[str, Any], every: list[dict[str, Any]], key: str) -> d
         facts.append("Its email has a warning: check it by phone first")
     if bill["hold"]:
         who = bill["hold"]["who"] if bill["hold"]["by"] == "mail" else "You"
-        words = f": “{hide_digits(bill['hold']['words'])}”" if bill["hold"]["words"] else ""
+        words = f": “{hide_digits(bill['hold']['words']).rstrip('.')}”" if bill["hold"]["words"] else ""
         facts.append(f"On hold. {who}, {bill['hold']['day_label']}{words}")
     if bill["credit"]:
         facts.append(hide_digits(bill["credit"]["line"]))

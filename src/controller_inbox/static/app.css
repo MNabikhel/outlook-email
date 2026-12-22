@@ -1035,7 +1035,7 @@ pre.body { max-height: none; }
 .vendor-alert.stop { border-left: 3px solid var(--danger); }
 .vendor-alert.stop p:first-child { color: var(--danger); }
 .vendor-alert.check { border-left: 3px solid var(--warn); }
-.vendor summary { cursor: pointer; }
+.vendor summary { cursor: pointer; margin: 10px 0; }
 .vendor-bills td small { display: block; }
 .vendor-bills .num { text-align: right; font-variant-numeric: tabular-nums; }
 .vendor-bills td.num { font-weight: 600; }

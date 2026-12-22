@@ -28,7 +28,7 @@ def test_what_is_owed_is_what_bills_to_pay_has(store, ours):  # noqa: F811
     mail(store, ours, "SE-2201", due="09/18/2026")
     mail(store, ours, "SE-2202", "50.00", due="09/24/2026")
     held = mail(store, ours, "SE-2203", "1,180.00")
-    services.mark_paying(store, ours, held.id, bills.of_one(store, ours, held, TODAY)[0]["key"], "hold", TODAY, who="Dana Reyes", reason="Panel not inspected")
+    services.mark_paying(store, ours, held.id, bills.of_one(store, ours, held, TODAY)[0]["key"], "hold", TODAY, who="Dana Reyes", reason="Panel not inspected.")
     mail(store, ours, "PC-1", "9.00", sender="ar@pinecrest.example", name="Pine Crest")
     found = page(store, ours)
     assert found["heading"] == "Summit Electric LLC" and found["where"] == SUMMIT
@@ -37,6 +37,7 @@ def test_what_is_owed_is_what_bills_to_pay_has(store, ours):  # noqa: F811
     assert [(week["label"], week["total"]) for week in found["owed"]["weeks"]] == [("Overdue", "$1,200.00"), ("This week", "$50.00")]
     on_hold = next(bill for bill in found["bills"] if bill["hold"])
     assert any("On hold. " in fact and "Panel not inspected" in fact for fact in on_hold["facts"])
+    assert not any(".”." in fact for fact in on_hold["facts"]), "one full stop, not two"
 
 
 def test_an_amount_far_from_the_usual_is_said_as_figures(store, ours):  # noqa: F811
