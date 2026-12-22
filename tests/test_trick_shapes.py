@@ -38,6 +38,8 @@ FAVOURS = [
     ("n.oyelaran@gmail.com", "Kindly confirm if you're available, there's a task I want carried out. In a meeting now."),
     ("n.oyelaran@gmail.com", "I need you to take care of a payment for me this morning. I'm presenting, so just email."),
     ("n.oyelaran@gmail.com", "Can you do me a favor? I will be unreachable by phone until tonight."),
+    ("n.oyelaran@gmail.com", "Do you have a moment? I'm going into a meeting and can't be on the phone."),
+    ("n.oyelaran@gmail.com", "I need your help urgently. I can only communicate by email right now."),
 ]
 
 
@@ -69,6 +71,12 @@ HONEST_ASKS = [
     ("sam.newhire@gmail.com", "Hey it's Sam (new hire). Are you around today? I can't call during class but can email you here. Wanted to drop off my I-9."),
     ("ninaw@gmail.com", "Are you available on Tuesday for the walk through? I can't take calls at work, email is best. Nina"),
     ("sales@brightpath-crm.example", "Hi Pilar, will you be at the glass trade conference next week? I have something new and want to show you a task board that saves hours."),
+    # A tenant, a client, a volunteer: what they want is said.
+    ("jo.pruett@gmail.com", "Email is easiest for me. I have a small favour to ask: could you move my cleaning to Thursday?"),
+    ("chef.lou@gmail.com", "Can't take calls during service. Need a favor - can we push the tasting to 4?"),
+    ("bev.k@hotmail.com", "Are you free right now? I can't talk, lost my voice, but wanted to ask about volunteering."),
+    ("unit4b@yahoo.com", "Do not call, I sleep days. There is something seriously wrong: something is leaking under the sink."),
+    ("dee.haul@gmail.com", "My phone is working again, so no rush. Are you around?"),
 ]
 
 
@@ -112,6 +120,12 @@ def test_a_thread_that_goes_on_from_a_double_of_the_address(sender, real):
     assert held.level == "high" and "bank_change" in _keys(held)
 
 
+def test_a_longer_form_of_the_address_that_gives_the_current_details_is_held():
+    real, sender = DOUBLES[0][1], "ines@falkenrathenamel-billing.example"
+    body = "Please use our current bank details from the letter for this run."
+    assert _check(sender, body + _thread(real), name="Ines Falkenrath", subject="RE: March order", history=2, domain_history=2).level == "high"
+
+
 def test_bank_details_in_the_file_hold_it_too():
     check = _check(DOUBLES[0][0], "Final invoice attached." + _thread(DOUBLES[0][1]), name="Ines Falkenrath", subject="RE: March order", files=[INVOICE])
     assert check.level == "high"
@@ -148,6 +162,13 @@ def test_a_company_whose_two_domains_you_hear_from_is_not():
     assert check.level == "none"
 
 
+def test_a_billing_domain_you_hear_from_may_speak_of_the_account_as_it_stands():
+    real, sender = DOUBLES[0][1], "ines@falkenrathenamel-billing.example"
+    body = "Your current account statement is attached, with the latest balance on the account."
+    check = _check(sender, body + _thread(real), name="Ines Falkenrath", subject="RE: March order", files=[INVOICE], history=2, domain_history=2)
+    assert check.level == "none"
+
+
 # ---- a page to sign in on ----
 
 SIGN_INS = [
@@ -159,6 +180,9 @@ SIGN_INS = [
     ("docs@paperway.example", f"A document is waiting: https://{US}.paperway-login.example/d/81"),
     ("docs@paperway.example", "Your statement is ready: https://www.harborbank.com.sign-on.net/statement"),
     ("docs@paperway.example", f"See it here <https://portal.{US}.docs-view.example/x>"),
+    ("it@mail-storage.example", "Do not wait: verify your mailbox password today or your e-mail account is disabled."),
+    ("help@cardhub.example", "There is a hold on your payouts. Log in and verify your card information: https://cardhub.example/w"),
+    ("it@mail-storage.example", "Don't lose your messages. Keep the same password at https://mail-storage.example/s before your mailbox is locked."),
 ]
 
 
@@ -182,6 +206,7 @@ HONEST_PAGES = [
     "You have a secure message from Harbor Dental. Sign in with your user name and password to read it. It expires in 30 days.",
     "Your plan is paused as the card expired. Log in and enter a new card number to go on.",
     "Security notice: if a message says your account is suspended and asks for your password or bank details, delete it. We never ask for your password.",
+    "Your mailbox order is on hold until Friday. Keep your password safe and do not share it with our drivers.",
 ]
 
 
@@ -222,6 +247,7 @@ HONEST_FEES = [
     ("City of Quarry Rental Registry", "rental@quarrycity.example", "Rental registration renewal", "Registration for 14 Mill St is due by March 1. Renewal fee $60.00, late fee $25.00.", ()),
     ("Hostgrove Domains", "billing@hostgrove.example", "Renewal of larchmontglass.example", "Your domain registration renews on May 2. Total $18.99. It may lapse if not renewed; final reminder.", ()),
     ("Ironline Safety", "orders@ironlinesafety.example", "Order 5512", "Your labor law posters shipped. Total $48.00, due within 30 days.", ()),
+    ("Harbor Property Registry", "office@harborpm.example", "Unit 4B", "The annual compliance inspection fee of $75.00 is due by May 1. Late fees apply.", ()),
 ]
 
 
@@ -237,6 +263,7 @@ ADVICE = [
     "Fraud is up this month. What we see most:\n\n- A supplier's bank details have changed, says an email in a thread you know.\n- The director wants gift cards bought before lunch.\n\nRing the person first.",
     "Three warning signs of a fake email:\n1. New bank account for a vendor, sent on a Friday.\n2. An employee asks to update their direct deposit\n   to another bank account.\n3. A rush.",
     "Hi all, scammers were busy last week. Look out for:\nVendors whose bank account has changed\nRequests to buy gift cards and send the codes\n\nAsk Pilar if unsure.",
+    "Watch for scams this season:\n- A caller says your bank account is closed.\n- A message asks you to buy gift cards for a manager.",
 ]
 
 
@@ -250,6 +277,7 @@ def test_a_list_of_how_fraud_is_done_asks_for_nothing(body):
     "Fraud is up this month, so please note:\n\n* Our bank account has changed.\n* Use the attached letter from now on.",
     "To protect you from scams:\n- Our bank account has changed. New routing 091900774, account 4480219365.",
     "Beware of fraud.\n\nWhat is new here:\n* Our remittance bank details have changed, pay the new account from Monday.",
+    "Because of recent fraud:\n- Bank details have changed, please pay the new account from today.",
     "Scammers are about.\n\n* Watch out for odd emails\nand note that our bank details have changed.",
 ])
 def test_a_request_dressed_as_advice_still_holds(body):
@@ -278,7 +306,7 @@ def test_a_double_with_bank_details_is_locked(store, settings):
 
 
 @pytest.mark.parametrize("text", [" " * 200_000, "7" * 200_000, "a a a " * 33_000, "a" * 200_000, "fraud: " + "* a\n" * 50_000, "a@b." * 50_000,
-                                  "https://a.com." * 14_000, "password on hold confirm " * 8_000, "annual business " * 12_500, "need the bank new " * 11_000, "<a:\n" * 50_000])
+                                  "https://a.com." * 14_000, "password on hold confirm " * 8_000, "do not wait " * 16_000, "certificate of " * 13_000, "latest account " * 13_000, "annual business " * 12_500, "need the bank new " * 11_000, "<a:\n" * 50_000])
 def test_awkward_long_text_is_read_quickly(text):
     start = time.perf_counter()
     for domain in ("x@taz-co.example", "x@gmail.com"):
