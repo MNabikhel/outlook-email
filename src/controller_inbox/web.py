@@ -307,9 +307,12 @@ class ProcessJob:
                 # How long the step being done has taken: a summary can keep the same line up for many minutes.
                 "step_seconds": max(0, int(self.clock() - self._since)) if running else 0,
                 # Stop would hang up on the model now (the pages offer it then, as they do while scans are read), or
-                # stops sorting the mail again after the email it is at.
-                "can_stop": running and ((handle is not None and not handle.done) or (self._sorting() and not self._stop.is_set())),
+                # stops sorting the mail again, or reading files again, after the one it is at.
+                "can_stop": running and ((handle is not None and not handle.done) or ((self._sorting() or self._rereading()) and not self._stop.is_set())),
             }
+
+    def _rereading(self) -> bool:
+        return self.stage == "rereading"
 
     def _sorting(self) -> bool:
         return (self.about or {}).get("kind") == "sort" and self.stage != "digest"
@@ -493,10 +496,11 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     app.add_exception_handler(RequestValidationError, unreadable)
 
     async def computer_trouble(request: Request, exc: Exception):
-        """The disk is full, or another program holds the database: said in words (trouble.py), not as a bare 500."""
+        """The disk is full, another program holds the database, or it is damaged: said in words (trouble.py), not as a bare 500."""
         said = trouble.said(exc, settings.data_dir)
         if not said:
             raise exc
+        backups.note_damage(settings, exc)
         logging.getLogger(__name__).warning("Couldn't answer %s: %s", request.url.path, exc)
         if not _wants_page(request):
             return JSONResponse({"detail": said}, status_code=503)
@@ -505,7 +509,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         html = templates.env.get_template("trouble.html").render(said=said, back=_came_from(request), again=here)
         return HTMLResponse(html, status_code=503, headers={"Cache-Control": "no-store"})
 
-    app.add_exception_handler(sqlite3.OperationalError, computer_trouble)
+    app.add_exception_handler(sqlite3.DatabaseError, computer_trouble)
     app.add_exception_handler(OSError, computer_trouble)
 
     def refused_page(request: Request, status: int, said: str):

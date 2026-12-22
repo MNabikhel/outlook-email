@@ -106,7 +106,7 @@ Every address is a link you can keep, such as `/app/mail/<id>` for an email or `
 3. A loose PDF or workbook dropped straight into `inbox/incoming/` is classified on its own.
 4. Click **Process new mail** on the dashboard, or run `python -m controller_inbox run` (or `ingest` for the scripts only).
 
-Originals move to `inbox/processed/`. Unpacked copies are written to `inbox/extracted/`. A file that cannot be read moves to `inbox/failed/` with a `.why.txt` note instead of being retried forever. When the disk is full or another program holds the database, the files stay in the drop folder and are read on the next run.
+Originals move to `inbox/processed/`, by day; the files that came beside a message go in a folder with its name, so the day's folder can be dropped in again as it is. Unpacked copies are written to `inbox/extracted/`. A file that cannot be read moves to `inbox/failed/` with a `.why.txt` note instead of being retried forever. When the disk is full, another program holds the database or the database is damaged, the files stay in the drop folder and are read on the next run.
 
 Mail is identified by its `Message-ID`, so the same email saved twice — or once as `.msg` and once as `.eml` — is one record. A message the model already read, or that you corrected, is never reset by dropping it again.
 
@@ -554,7 +554,7 @@ tests/launcher_smoke.py             The launchers run as a person runs them (CI)
 tests/stand_in_window/              A stand-in for pywebview, for the window's check on Linux, where no window opens
 ```
 
-Data lives in `data/closedesk.db` (gitignored). Tokens live in `data/msal_token_cache.bin`. The first start or run of a day copies the database to `data/backups/closedesk-YYYY-MM-DD.db` (the newest 7 are kept, and only files with exactly such a name are ever removed). When the database is damaged, a start from the launcher asks whether to put the newest copy in order back, and keeps the damaged file as `data/closedesk-damaged-….db`; `docs/SETUP.md` has the steps by hand.
+Data lives in `data/closedesk.db` (gitignored). Tokens live in `data/msal_token_cache.bin`. The first start or run of a day copies the database to `data/backups/closedesk-YYYY-MM-DD.db` (the newest 7 are kept, and only files with exactly such a name are ever removed; when most of the mail is gone from the newer ones, the newest copy from before stays too, until CloseDesk holds about as much again). When the database is damaged, or empty or gone while a copy holds mail, a start from the launcher asks whether to put the newest copy in order back, and keeps a damaged file as `data/closedesk-damaged-….db`; `docs/SETUP.md` has the steps by hand.
 
 ## Tests
 
@@ -600,7 +600,7 @@ The suite classifies the demo mailbox end-to-end (including the fraud wire and d
 ## Privacy notes
 
 - Mail is processed on the machine that runs CloseDesk and stored in local SQLite.
-- The daily copies of that database stay on the same computer, in `data/backups`, and hold what it held: mail held as possible payment fraud stays held in them, and an email or conversation deleted since stays in the copies made before, for as long as they are kept (the newest 7). Deleting the data folder deletes them too. Settings → Backups → **Back up now** makes a zip of the database, `.env` (with any keys in it) and the AP cost codes, and hands it to the browser as a download; nothing is sent anywhere.
+- The daily copies of that database stay on the same computer, in `data/backups`, and hold what it held: mail held as possible payment fraud stays held in them, and an email or conversation deleted since stays in the copies made before, for as long as they are kept (the newest 7, and one from before most of the mail was gone, if it is). Deleting the data folder deletes them too. Settings → Backups → **Back up now** makes a zip of the database, `.env` (with any keys in it) and the AP cost codes, and hands it to the browser as a download; nothing is sent anywhere.
 - An email deleted in Outlook is removed from CloseDesk too. Of one held as possible payment fraud, its text, who sent it, and the fingerprints of its files are kept in the database, only to know a copy of it that someone passes on: that copy stays locked. Nothing shows them, and the model never gets them.
 - Mail text goes only to the model's own address, never through a proxy set on the computer. If you point `CONTROLLER_INBOX_LLM_BASE_URL` at another computer, the text of your mail is sent there: Settings, the set-up check and Ask CloseDesk then say so.
 - Routing / account / IBAN values are redacted in stored bodies; only last-4 is kept for matching.
