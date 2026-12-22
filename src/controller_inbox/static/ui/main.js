@@ -1784,7 +1784,7 @@ function toldOnOpening(job) {
     (job.state === "error" ||
       Boolean(result.model && result.model_note) ||
       Boolean(result.model_load && result.model_load.failed) ||
-      Boolean((result.outlook && result.outlook.note) || (result.failed_files || []).length));
+      Boolean((result.outlook && result.outlook.note) || result.graph_note || (result.failed_files || []).length));
   // What sorting the mail again changed is said even so: it may have gone on after the page was closed.
   if (wrong || result.kind === "sort") finished(job);
   else remember(job);
@@ -1814,10 +1814,12 @@ function finished(job) {
     // The model stopped reading the new mail partway (it ran out of memory, say): why, as Process new mail says.
     const stopped = result.model && result.model_note ? ` ${result.model_note}` : "";
     const failed = Boolean((result.outlook && result.outlook.note) || (load && load.failed) || stopped);
+    // A message or a folder Outlook wouldn't hand over is named in what is said.
+    const unread = ((result.outlook && result.outlook.failed) || []).length > 0;
     // An automatic sync that found nothing new says nothing.
     if (!result.quiet || !(job.about && job.about.auto) || failed) {
       const said = `${result.message || "Outlook synced."}${load ? ` ${load.message}` : ""}${stopped}`;
-      toast(said, { tone: failed ? "error" : "ok", ms: load || stopped ? 12000 : 7000 });
+      toast(said, { tone: failed || unread ? "error" : "ok", ms: load || stopped || unread ? 12000 : 7000 });
     }
     return;
   }
@@ -1835,6 +1837,8 @@ function finished(job) {
   const left = result.files_left ? ` ${result.files_left}` : "";
   const processed = `${read ? `Processed. ${read}` : "Processed."}${left}`;
   const synced = result.outlook_message ? ` ${result.outlook_message}` : "";
+  // Microsoft 365 couldn't be read (it needs a sign-in, say): why, or the rest would read as all done.
+  const cloud = result.graph_note ? ` ${result.graph_note}` : "";
   // The start loaded a model in LM Studio (or couldn't, and says why).
   const load = result.model_load || null;
   const loaded = load ? ` ${load.message}` : "";
@@ -1842,11 +1846,11 @@ function finished(job) {
   // is well while the mail waits unread.
   const stopped = result.model && result.model_note ? ` ${result.model_note}` : "";
   const failed = (result.failed_files || []).length;
-  const wrong = Boolean((load && load.failed) || stopped);
-  if (!failed) return toast(`${processed}${synced}${loaded}${stopped}`, { tone: wrong ? "error" : "ok", ms: load || stopped || left ? 12000 : 6000 });
+  const wrong = Boolean((load && load.failed) || stopped || cloud);
+  if (!failed) return toast(`${processed}${synced}${cloud}${loaded}${stopped}`, { tone: wrong ? "error" : "ok", ms: load || wrong || left ? 12000 : 6000 });
   // A file that can't be read is moved aside, not retried: say so, and where it went.
   const where = (S.meta && S.meta.failed_folder) || "inbox/failed";
-  toast(`${processed}${synced}${loaded}${stopped} ${failed === 1 ? "1 file couldn't be read and was" : `${failed} files couldn't be read and were`} moved to ${where}.`, { tone: "error", ms: 12000 });
+  toast(`${processed}${synced}${cloud}${loaded}${stopped} ${failed === 1 ? "1 file couldn't be read and was" : `${failed} files couldn't be read and were`} moved to ${where}.`, { tone: "error", ms: 12000 });
 }
 
 async function syncOutlook() {

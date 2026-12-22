@@ -16,7 +16,7 @@ from pathlib import Path
 from controller_inbox.actions import local_today
 from controller_inbox.clock import apply_saved_timezone, parse_stamp
 from controller_inbox.vision import apply_saved_mode
-from controller_inbox import local_llm
+from controller_inbox import local_llm, trouble
 from controller_inbox.config import Settings, load_settings
 from controller_inbox.digest import build_digest, write_digest_files
 from controller_inbox.fraud import _cell
@@ -168,17 +168,20 @@ def main(argv: list[str] | None = None) -> int:
         from controller_inbox import backups, doctor
 
         print("CloseDesk can't start yet:\n")
-        doctor.main(ask=opens)
-        if not opens or not backups.is_damage(exc):
+        in_order = doctor.main(ask=opens) == 0
+        if not in_order and (not opens or not backups.is_damage(exc)):
             return 1
+        # Put back from its copy; or nothing is found wrong any more (another CloseDesk was just making the database).
         try:
             settings, store = _open_database()
-        except (ValueError, OSError, sqlite3.Error):
+        except (ValueError, OSError, sqlite3.Error) as again:
+            if in_order:
+                print(f"\nIt still can't start. What went wrong: {again}")
             return 1
         print("\nCloseDesk opens now.\n")
     apply_saved_timezone(settings, store)
     apply_saved_mode(settings, store)
-    local_llm.remember_thinking(store)
+    local_llm.remember_learned(store)
 
     if args.cmd == "run":
         return _run(settings, store, args)
@@ -211,16 +214,19 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "auth":
-        mailbox = _graph_mailbox(settings)
+        mailbox = _graph_mailbox(settings, interactive=True)
         user = mailbox.client.signed_in_user()
+        from controller_inbox.overnight import GRAPH_NOTE_KEY
+
+        store.set_state(GRAPH_NOTE_KEY, "")
         print(f"Signed in as {user.get('displayName')} <{user.get('mail') or user.get('userPrincipalName')}>")
         return 0
 
     if args.cmd == "sync":
-        mailbox = _graph_mailbox(settings)
+        mailbox = _graph_mailbox(settings, interactive=sys.stdin is not None and sys.stdin.isatty())
         hours = args.hours if args.hours is not None else settings.lookback_hours
         after = datetime.now(timezone.utc) - timedelta(hours=hours)
-        from controller_inbox.overnight import RunBusy, run_lock
+        from controller_inbox.overnight import GRAPH_NOTE_KEY, RunBusy, run_lock
 
         # The scheduled run and the dashboard read the same mailbox and move the same cursor.
         with run_lock(settings) as locked:
@@ -228,6 +234,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(RunBusy())
                 return 0
             records = ingest_mailbox(mailbox, store, settings, received_after=after)
+            store.set_state(GRAPH_NOTE_KEY, "")
         print(f"Classified {len(records)} message(s).")
         _print_run_summary(records, None)
         return 0
@@ -430,6 +437,9 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def make_digest(store: Store, settings: Settings, *, as_of, now: datetime) -> dict:
+    from controller_inbox import statements
+
+    statements.refresh(store, settings)
     return build_digest(
         store,
         as_of=as_of,
@@ -528,7 +538,7 @@ def _run(settings: Settings, store: Store, args) -> int:
     from controller_inbox import doctor
 
     wanted = args.port or settings.port
-    if reopened and not doctor.listening(host, reopened):
+    if reopened and doctor.port_free(host, reopened):
         port, running = reopened, False
     else:
         port, running = _port_to_use(host, wanted)
@@ -539,7 +549,7 @@ def _run(settings: Settings, store: Store, args) -> int:
         return 1
     url = f"http://{host}:{port}/"
     if running:
-        print(f"\nCloseDesk is already open in another window: showing it ({url}).")
+        print(ALREADY_OPEN.format(url=url))
         older = doctor.opened_before_update(host, port)
         if older:
             print(
@@ -617,9 +627,10 @@ def _port_to_use(host: str, port: int) -> tuple[int, bool]:
     port (LM Studio's server set to it, say), the next free one is used and said; 0 when none is free."""
     from controller_inbox import doctor
 
-    if not doctor.listening(host, port):
+    answers = doctor.listening(host, port)
+    if not answers and doctor.can_open(host, port):
         return port, False
-    found = doctor.closedesk_on(host, port)
+    found = doctor.closedesk_on(host, port) if answers else ""
     if found == "mine":
         return port, True
     # Only this folder's CloseDesk, run by this person, is shown: another's (another folder's, or another person's on
@@ -630,7 +641,8 @@ def _port_to_use(host: str, port: int) -> tuple[int, bool]:
     if not other:
         print(f"\nPort {port} and the twenty after it are all in use. Set CONTROLLER_INBOX_PORT in .env to a free port.")
         return 0, False
-    print(f"\n{doctor.ANOTHER[found]} is using port {port}, so CloseDesk uses {other} this time.")
+    why = f"{doctor.ANOTHER[found]} is using port {port}" if answers else doctor.KEPT_BACK.format(port=port)
+    print(f"\n{why}, so CloseDesk uses {other} this time.")
     return other, False
 
 
@@ -687,11 +699,44 @@ def _print_overnight(result: dict) -> None:
     print(f"Log: {result['log_path']}")
 
 
+ALREADY_OPEN = "\nCloseDesk is already open in another window: showing it ({url})."
+# Set once this CloseDesk answers on its port (``_run_server``).
+_answering = threading.Event()
+
+
 def _open_browser_soon(url: str) -> None:
-    import threading
+    """Open the page once CloseDesk answers there: a slow computer opened it first, on "can't be reached". A start that
+    fails opens none."""
     import webbrowser
 
-    threading.Timer(1.5, lambda: webbrowser.open(url)).start()
+    global _answering
+    answering = _answering = threading.Event()
+
+    def when_it_answers() -> None:
+        answering.wait()
+        webbrowser.open(url)
+
+    threading.Thread(target=when_it_answers, name="open-browser", daemon=True).start()
+
+
+def _opened_meanwhile(host: str, port: int, *, wait: float = 0.0) -> bool:
+    """Whether this CloseDesk, started a moment before by a second double-click, has the port by now (it said nothing
+    there as this one looked). It was the one with the error, "address already in use". ``wait``: how long one that is
+    just opening may take to answer."""
+    from controller_inbox import doctor
+
+    until = time.monotonic() + wait
+    while doctor.listening(host, port):
+        found = doctor.closedesk_on(host, port)
+        if found == "mine":
+            from controller_inbox.app_window import url_for
+
+            print(ALREADY_OPEN.format(url=url_for(host, port)), flush=True)
+            return True
+        if found or time.monotonic() >= until:
+            return False
+        time.sleep(0.2)
+    return False
 
 
 def _llm_check(settings: Settings, store: Store, *, sample: bool) -> int:
@@ -752,7 +797,8 @@ def _print_run_summary(records, payload) -> None:
         print(f"\nDigest {payload['date']}: {payload['headline']}")
 
 
-def _graph_mailbox(settings: Settings):
+def _graph_mailbox(settings: Settings, *, interactive: bool = False):
+    """``interactive``: someone is at the terminal, so a sign-in that has run out can be asked for there."""
     if not settings.graph_configured:
         raise SystemExit(
             "Azure is not configured. Set AZURE_CLIENT_ID (and optionally AZURE_TENANT_ID) "
@@ -766,6 +812,7 @@ def _graph_mailbox(settings: Settings):
         client_secret=settings.azure_client_secret,
         mailbox=settings.mailbox,
         cache_path=settings.token_cache_path,
+        interactive=interactive,
     )
     return GraphMailbox(client)
 
@@ -788,6 +835,8 @@ def _serve(settings: Settings, store: Store, host: str | None, port: int | None,
             return 1
         print(f"CloseDesk is at http://{settings.host}:{port}/  (press Ctrl+C to stop)")
     app = create_app(settings, store)
+    if _opened_meanwhile(settings.host, port):
+        return 0  # before this one starts reading the new mail beside it
     if startup is not None:
         # Before the automatic sync's first check, so the two don't both start: it waits while this runs.
         app.state.job.start(startup, about={"kind": "startup", "auto": True})
@@ -851,11 +900,27 @@ def _reopened_port(store: Store) -> int:
 
 
 def _run_server(app, *, host: str, port: int) -> None:
-    """Serve ``app`` until Ctrl+C, or until it asks to stop (``app.state.stop_server``: Settings' Update button),
+    """Serve ``app`` until Ctrl+C (the launcher's window says to press it: no error), or until it asks to stop (``app.state.stop_server``: Settings' Update button),
     after the request that asked has been answered."""
     import uvicorn
 
-    server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level="warning", timeout_graceful_shutdown=10))
+    class Server(uvicorn.Server):
+        async def startup(self, *args, **kwargs) -> None:
+            await super().startup(*args, **kwargs)
+            if self.started:
+                _answering.set()
+
+    server = Server(uvicorn.Config(app, host=host, port=port, log_level="warning", timeout_graceful_shutdown=10))
+    refused: list[OSError] = []  # why the port couldn't be opened, which uvicorn would print by itself
+
+    def keep(record: logging.LogRecord) -> bool:
+        if server.started or not isinstance(record.msg, OSError):
+            return True
+        refused.append(record.msg)
+        return False
+
+    said = logging.getLogger("uvicorn.error")
+    said.addFilter(keep)
 
     def stop() -> None:
         server.should_exit = True
@@ -872,7 +937,19 @@ def _run_server(app, *, host: str, port: int) -> None:
             fd = None
         if fd is not None:
             threading.Thread(target=_stop_when_input_ends, args=(fd, stop), name="stop-with-window", daemon=True).start()
-    server.run()
+    try:
+        server.run()
+    except KeyboardInterrupt:
+        print("\nCloseDesk stopped.", flush=True)
+    except SystemExit:
+        if not refused:
+            raise
+        if _opened_meanwhile(host, port, wait=10):
+            return
+        print(f"\nCloseDesk couldn't open on port {port}: {refused[0]}", flush=True)
+        raise
+    finally:
+        said.removeFilter(keep)
     if (writing := getattr(app.state, "answers", None)) is not None:
         writing.stop_all()  # an answer still being written is saved as far as it got
     if not server.started and not server.should_exit:
@@ -947,7 +1024,7 @@ def watch_tick(settings: Settings, store: Store, *, force_digest: bool = False, 
     """
     from controller_inbox import backups, outlook_sync
     from controller_inbox.folder_mail import ingest_folder
-    from controller_inbox.overnight import _sync_outlook, checked_again, graph_since, read_queue, run_lock
+    from controller_inbox.overnight import GRAPH_NOTE_KEY, _sync_outlook, checked_again, graph_since, read_queue, run_lock
 
     records = []
     outlook: dict = {}
@@ -966,7 +1043,8 @@ def watch_tick(settings: Settings, store: Store, *, force_digest: bool = False, 
                     records.extend(ingest_mailbox(_graph_mailbox(settings), store, settings, received_after=after))
                 except Exception as exc:  # Outlook being down must not stop the drop folder or the digest
                     log.warning("Outlook sync failed", exc_info=True)
-                    graph_note = str(exc)[:300]
+                    graph_note = trouble.said(exc, settings.data_dir) or str(exc)[:300]
+                store.set_state(GRAPH_NOTE_KEY, graph_note)
             records.extend(ingest_folder(store, settings))
             backups.daily(store, settings)
             if records or store.counts()["waiting_on_bionic"]:

@@ -5,6 +5,8 @@ packages); this looks at the rest: the settings, the folders, the database, the 
 
 from __future__ import annotations
 
+import errno
+import os
 import platform
 import shutil
 import socket
@@ -36,6 +38,32 @@ def listening(host: str, port: int) -> bool:
             return True
     except OSError:
         return False
+
+
+def can_open(host: str, port: int) -> bool:
+    """Whether a program may open the port. Another can hold it with nothing answering there, and Windows keeps whole
+    ranges back (for Hyper-V, WSL or Docker): CloseDesk couldn't start there, every time."""
+    try:
+        places = socket.getaddrinfo(host or None, port, type=socket.SOCK_STREAM, flags=socket.AI_PASSIVE)
+    except (OSError, UnicodeError):
+        return True  # not the port's doing: said as CloseDesk starts
+    for family, kind, protocol, _name, address in places:
+        try:
+            with socket.socket(family, kind, protocol) as sock:
+                if os.name != "nt":  # as the server opens it: a port just closed is free (Windows means another thing by it)
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                if family == getattr(socket, "AF_INET6", None):
+                    sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+                sock.bind(address)
+        except OSError as exc:
+            if exc.errno in (errno.EADDRINUSE, errno.EACCES):
+                return False
+    return True
+
+
+def port_free(host: str, port: int) -> bool:
+    """Whether CloseDesk can open on the port: nothing answers there, and it can be opened."""
+    return not listening(host, port) and can_open(host, port)
 
 
 def health_on(host: str, port: int) -> dict:
@@ -83,9 +111,9 @@ def is_closedesk(host: str, port: int) -> bool:
 
 
 def free_port(host: str, port: int, *, span: int = 20) -> int:
-    """``port`` when nothing listens on it, else the next one free (0 when none of the next ``span`` is)."""
+    """``port`` when it is free, else the next one free (0 when none of the next ``span`` is)."""
     for candidate in range(port, port + span + 1):
-        if not listening(host, candidate):
+        if port_free(host, candidate):
             return candidate
     return 0
 
@@ -95,13 +123,15 @@ def next_port(host: str, port: int, *, span: int = 20) -> tuple[int, bool]:
     True: it moved there before, and is shown rather than started again). (0, False) when the next ``span`` + 1 are
     all another's."""
     for candidate in range(port + 1, port + span + 2):
-        if not listening(host, candidate):
+        if port_free(host, candidate):
             return candidate, False
         if is_closedesk(host, candidate):
             return candidate, True
     return 0, False
 
 
+# Nothing answers on CloseDesk's port, and it can't be opened (``can_open``), as it is said.
+KEPT_BACK = "Port {port} can't be opened (another program, or Windows itself, keeps it)"
 # What answers on CloseDesk's port, as it is said ("Another program is using port 8765").
 ANOTHER = {"other": "Another CloseDesk (another folder's, or another person's on this computer)", "": "Another program"}
 
@@ -119,6 +149,13 @@ def _settings() -> tuple[object | None, Check]:
             for error in exc.errors()[:4]
         )
         return None, Check(PROBLEM, f"Settings: a line in .env isn't valid ({lines})", "Correct that line in .env, or delete it to use the default.")
+    except UnicodeDecodeError:
+        return None, Check(
+            PROBLEM,
+            "Settings: .env can't be read, because it wasn't saved as UTF-8",
+            "Open .env in Notepad (TextEdit on a Mac), choose File, Save As, set Encoding to UTF-8, and save it over the "
+            "same file. The name stays .env, with no .txt after it.",
+        )
     except ValueError as exc:
         return None, Check(PROBLEM, f"Settings: {exc}", "Correct that line in .env.")
     return settings, Check(OK, "Settings: read")
@@ -185,9 +222,10 @@ def _database(settings) -> Check:
 
 def _port(settings) -> Check:
     host, port = settings.host, settings.port
-    if not listening(host, port):
+    answers = listening(host, port)
+    if not answers and can_open(host, port):
         return Check(OK, f"Dashboard: will open at http://{host}:{port}/")
-    found = closedesk_on(host, port)
+    found = closedesk_on(host, port) if answers else ""
     if found == "mine":
         return Check(NOTE, f"Dashboard: CloseDesk is already running at http://{host}:{port}/")
     other, running = next_port(host, port)
@@ -200,6 +238,12 @@ def _port(settings) -> Check:
             NOTE,
             f"Dashboard: {ANOTHER['other'][0].lower()}{ANOTHER['other'][1:]} uses port {port}, so this one will use {other}",
             f"To keep this one on a port of its own, set CONTROLLER_INBOX_PORT={other} in .env.",
+        )
+    if not answers:
+        return Check(
+            NOTE,
+            f"Dashboard: {KEPT_BACK[0].lower()}{KEPT_BACK[1:].format(port=port)}, so CloseDesk will use {other}",
+            f"To keep it on one port, set CONTROLLER_INBOX_PORT={other} in .env.",
         )
     return Check(
         NOTE,

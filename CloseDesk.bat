@@ -20,11 +20,23 @@ rem is how Windows names a mapped drive such as H: to CloseDesk's shortcut and w
 rem letter meanwhile. Every way out of this file gives the letter back (popd).
 pushd "%~dp0"
 
+rem Opened inside the downloaded ZIP, this file is alone: File Explorer takes only it out. An older CloseDesk's update,
+rem stopped half way, can have left no scripts here either: they go back from .previous, with the word on which version
+rem this is, so that the update isn't taken for done.
+if exist "scripts\launch.py" goto :have_files
+if not exist ".previous\scripts\launch.py" goto :no_files
+xcopy ".previous\scripts" "scripts" /e /i /q /y /h /r >nul 2>&1
+if exist ".previous\.git_archival.txt" copy /y ".previous\.git_archival.txt" ".git_archival.txt" >nul 2>&1
+if not exist "scripts\launch.py" goto :no_files
+:have_files
+
 rem Where --get-python keeps the one tool it downloads (uv, which fetches Python): in your own folder.
 set "TOOLS=%LOCALAPPDATA%\CloseDesk"
 set "UV="
 set "PY="
 set /a TRIES=0
+rem Windows' Python install manager downloads a Python by itself when asked to run one and it has none: not unasked here.
+set "PYTHON_MANAGER_AUTOMATIC_INSTALL=false"
 
 rem --get-python is for this file, not for CloseDesk: it comes first on the line when used. Asked for, the
 rem environment is made again, with the downloaded Python.
@@ -213,6 +225,16 @@ echo If you can't install it, CloseDesk can download a copy for itself into your
 echo with nothing installed on the computer. Run this in a Command Prompt:
 echo.
 echo   "%~f0" --get-python
+pause
+popd
+exit /b 1
+
+:no_files
+echo.
+echo CloseDesk's other files aren't beside this one.
+echo If you opened it inside the ZIP it was downloaded in: right-click the ZIP, choose Extract All, then open CloseDesk
+echo from the extracted folder. If you moved this file, put it back in CloseDesk's folder.
+echo.
 pause
 popd
 exit /b 1
