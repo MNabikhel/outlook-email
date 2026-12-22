@@ -1,7 +1,7 @@
 /* The reading pane: one email (header, why it was flagged, what was read from it, tasks, files, coding,
    fraud check), and an attachment's Page, Tables and Text views. */
 
-import { h, icon, replace, toast, plural, isTyping, keepTabIn, reducedMotion, saveFrom, askFirst, $ } from "./dom.js";
+import { h, icon, replace, toast, plural, isTyping, keepTabIn, reducedMotion, saveFrom, askFirst, claim, release, $ } from "./dom.js";
 import { getJSON, getBlob, postJSON, mailPath, filePath, inSentence } from "./api.js";
 import { previewPane, thumb } from "./preview.js";
 import { keep, kept } from "./kept.js";
@@ -845,7 +845,7 @@ function relatedRow(r) {
 function lookButton(d, ctx) {
   const button = h("button", { type: "button", class: "btn btn-sm btn-quiet", title: "Have the local model weigh the few emails most likely about the same matter" }, icon("search", 14), "Look for more");
   button.addEventListener("click", async () => {
-    button.disabled = true;
+    if (!claim(button)) return;
     button.lastChild.textContent = "Looking…";
     try {
       const reply = await postJSON(`/api/mail/${enc(d.id)}/related/look`);
@@ -854,10 +854,15 @@ function lookButton(d, ctx) {
       // The model can take a while: put its result in only if this email is still the one on screen.
       const old = document.querySelector(`.rd[data-email="${CSS.escape(d.id)}"] #rd-related`);
       const fresh = related(d, ctx);
-      if (old && fresh) old.replaceWith(fresh);
+      if (old && fresh) {
+        const keys = old.contains(document.activeElement);
+        old.replaceWith(fresh);
+        // The keys were on the button: they go to the one drawn in its place.
+        if (keys) $(".rd-h-aside button, a", fresh)?.focus({ preventScroll: true });
+      } else release(button);
     } catch (error) {
       toast(error.message, { tone: "error" });
-      button.disabled = false;
+      release(button);
       button.lastChild.textContent = "Look for more";
     }
   });
@@ -1391,11 +1396,11 @@ function visionBox(data, ctx, { brief = false } = {}) {
   const status = h("span", { class: "muted small", "aria-live": "polite" });
   const start = (again) => async (event) => {
     const button = event.currentTarget;
-    button.disabled = true;
+    if (!claim(button)) return;
     status.textContent = "Starting…";
     const result = await ctx.visionRead(email.id, file.n, again);
     status.textContent = result ? result.message : "";
-    if (!result || !result.started) button.disabled = false;
+    if (!result || !result.started) release(button);
   };
   let body;
   if (ctx.visionReading(email.id, file.n)) {

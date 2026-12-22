@@ -215,11 +215,12 @@ export function createSettings(ctx) {
     // itself (the next Tab going back to the top, a screen reader losing its place). It says it is busy instead, and
     // ignores another tick until this one is saved (busyBox); drawn again, it gets the focus back by its id.
     const box = button && button.type === "checkbox" ? button : null;
+    if (button && !box && button.getAttribute("aria-disabled") === "true") return; // pressed again while it waits
     const label = button && !box ? button.textContent : "";
     if (button && !box && button.id && document.activeElement === button) refocus = button.id;
     if (box) box.setAttribute("aria-busy", "true");
     else if (button) {
-      button.disabled = true;
+      button.setAttribute("aria-disabled", "true");
       button.textContent = busyText;
     }
     const line = root ? $(`[data-status="${id}"]`, root) : null;
@@ -253,7 +254,7 @@ export function createSettings(ctx) {
       const shown = box.id && root ? $(`#${CSS.escape(box.id)}`, root) : null;
       if (shown) shown.removeAttribute("aria-busy");
     } else if (button) {
-      button.disabled = false;
+      button.removeAttribute("aria-disabled");
       button.textContent = label;
     }
     // CloseDesk didn't answer: asking it for the settings again would only fail too. Drawn again from what the page
@@ -994,7 +995,7 @@ export function createSettings(ctx) {
         ? h("p", { class: "set-help" }, "Reads the mail you have again, the way this version of CloseDesk reads new mail. What you did stays: done, Later, the categories you chose, ticked tasks, and what you said about fraud. No file is opened and nothing leaves this computer. A copy of your mail is made first.")
         : null,
       again.left
-        ? actions("sort-again", h("button", { type: "button", id: "set-outlook-sort-again", class: "btn btn-sm", disabled: running, onclick: (event) => save("sort-again", "/api/sort-again", { answer: "yes" }, event.currentTarget, { busyText: "Starting…" }) }, icon("refresh", 14), again.button))
+        ? actions("sort-again", h("button", { type: "button", id: "set-outlook-sort-again", class: "btn btn-sm", "aria-disabled": running ? "true" : null, onclick: (event) => running || save("sort-again", "/api/sort-again", { answer: "yes" }, event.currentTarget, { busyText: "Starting…" }) }, icon("refresh", 14), again.button))
         : null
     );
   }

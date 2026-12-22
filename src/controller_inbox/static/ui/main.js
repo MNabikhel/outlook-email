@@ -2,7 +2,7 @@
    from /api. Moving around changes the address (so Back works and a link reopens the same email) without
    reloading the page. */
 
-import { $, h, icon, replace, toast, plural, isTyping, keepTabIn, keysAfterReload, keysWereAsked, reducedMotion, skeletonList, skeletonReader } from "./dom.js";
+import { $, h, icon, replace, toast, plural, isTyping, keepTabIn, keysAfterReload, keysWereAsked, reducedMotion, skeletonList, skeletonReader, claim, release } from "./dom.js";
 import { getJSON, inSentence, postJSON, unanswered, whenSlow } from "./api.js";
 import { alsoWaiting, hasWords, listSpec, loadList, needsReview, pageOf, rowEl, rowId, toReview, typedWords } from "./lists.js";
 import { emailView, fileView, errorView, closeTip, draftReply, openOriginal, showPosition, toKept } from "./reader.js";
@@ -2047,12 +2047,12 @@ const filedDone = (ids, button) =>
 
 /** Put back those marked done together, while the day lasts: the message with Undo goes after a few seconds. */
 async function undoFiled(button) {
-  button.disabled = true;
+  if (!claim(button)) return;
   try {
     afterChange((await postJSON("/api/today/filed/done", { undo: true })).counts);
     toast("Put back: the filed emails you had marked done.");
   } catch (error) {
-    button.disabled = false;
+    release(button);
     toast(error.message, { tone: "error" });
   }
   poll();
@@ -2073,7 +2073,7 @@ function showGroup(group) {
 
 /** Mark the long past due bills done, with Undo. */
 async function clearOldBills(button) {
-  button.disabled = true;
+  if (!claim(button)) return;
   try {
     const done = await onItsWay(postJSON("/api/bills/old/done"));
     billsChanged(done.counts);
@@ -2087,7 +2087,7 @@ async function clearOldBills(button) {
       }
     }, 8000);
   } catch (error) {
-    button.disabled = false;
+    release(button);
     toast(error.message, { tone: "error" });
   }
 }
@@ -2563,14 +2563,14 @@ async function loadSample(event) {
    the one answering and stops the suggestion. */
 async function modelTipAction(path, body, button, busyText) {
   const label = button.textContent;
-  button.disabled = true;
+  if (!claim(button)) return;
   button.textContent = busyText;
   try {
     const reply = await postJSON(path, body);
     toast(reply.message, { tone: "ok" });
   } catch (error) {
     toast(error.message, { tone: "error", ms: 12000 });
-    button.disabled = false;
+    release(button);
     button.textContent = label;
   }
   // The state's version changes with the suggestion: Today (and a phone's list) is drawn again without it.
@@ -2609,7 +2609,7 @@ function keepModel(tip, button) {
 
 /* Today's question after an update, whether to sort the mail again: begun, or put away. */
 async function sortAgain(answer, button) {
-  button.disabled = true;
+  if (!claim(button)) return;
   try {
     const reply = await postJSON("/api/sort-again", { answer });
     toast(reply.message, { ms: 7000 });
@@ -2619,7 +2619,7 @@ async function sortAgain(answer, button) {
       renderTop();
     }
   } catch (error) {
-    button.disabled = false;
+    release(button);
     toast(error.message, { tone: "error", ms: 9000 });
   }
   // Today is drawn again without the question.

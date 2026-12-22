@@ -220,6 +220,15 @@ export function icon(name, size = 16) {
   return svg;
 }
 
+/* A button that waits for CloseDesk is marked busy, not switched off: switching it off would drop the keyboard off the
+   page. False when it is waiting already, so a second press does nothing. */
+export function claim(button) {
+  if (button.getAttribute("aria-disabled") === "true") return false;
+  button.setAttribute("aria-disabled", "true");
+  return true;
+}
+export const release = (button) => button.removeAttribute("aria-disabled");
+
 /* Toasts: one line, an optional action (Undo), gone after a few seconds. */
 
 export function toast(message, { action = "", onAction = null, ms = 4000, tone = "" } = {}) {

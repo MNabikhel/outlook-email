@@ -1011,11 +1011,14 @@
 
   /* Stop the answer being written in the conversation shown, asked in another window or on the page before. */
   async function stopElsewhere(button) {
-    button.disabled = true;
+    if (!claim(button)) return;
+    const keys = document.activeElement === button;
     const id = chatId;
     await shared().stopWriting({ chatId: id });
     chatNews(id);
-    lookAgain(id);
+    await lookAgain(id);
+    // The conversation is drawn again: the keys go to its Stop while there is one, else to the question box.
+    if (keys && document.activeElement === document.body) ($("#chat [data-action='stop-elsewhere']") || chatInput).focus({ preventScroll: true });
   }
 
   const mailHref = (source) =>
@@ -1540,6 +1543,15 @@
     }
   }
 
+  /* A button that waits is marked busy, not switched off, which would drop the keyboard off the page. False when it is
+     waiting already, so a second press does nothing. */
+  function claim(button) {
+    if (button.getAttribute("aria-disabled") === "true") return false;
+    button.setAttribute("aria-disabled", "true");
+    return true;
+  }
+  const release = (button) => button.removeAttribute("aria-disabled");
+
   /* ---------- More time for a slow model ---------- */
 
   /* The model ran out of time: how long it was given, how long it likely needs (prefilled), and Save and ask again,
@@ -1560,12 +1572,13 @@
     event.preventDefault();
     const status = $(".more-time-status", form);
     const button = $("button", form);
+    if (button.getAttribute("aria-disabled") === "true") return; // saved, or being saved
     if (busy) {
       // The chat asks one question at a time: nothing is saved, so the button still works once the answer is done.
       status.textContent = "Another answer is being written. Once it is done, save and ask again.";
       return;
     }
-    button.disabled = true;
+    claim(button);
     try {
       const response = await fetch("/chat/wait", {
         method: "POST",
@@ -1579,7 +1592,7 @@
       ask(form.dataset.question, form.dataset.email || null);
     } catch (error) {
       status.textContent = error.message;
-      button.disabled = false;
+      release(button);
     }
   });
 
@@ -1602,10 +1615,11 @@
     const button = event.target.closest("[data-action='step-back'], [data-action='step-back-keep']");
     if (!button) return;
     const box = button.closest("[data-step-back]");
-    if (!box) return;
+    if (!box || button.getAttribute("aria-disabled") === "true") return;
     // Answered: not offered again when this conversation is drawn again.
     const settled = () => turns.forEach((turn) => turn.step_back && (turn.step_back.closed = true));
     if (button.dataset.action === "step-back-keep") {
+      chatInput.focus({ preventScroll: true }); // the buttons go: the keys stay in the chat
       box.remove(); // nothing changes: the model stays as it is
       settled();
       // Kept for good: not offered again when the conversation is opened again.
@@ -1618,7 +1632,7 @@
       return;
     }
     const buttons = Array.from(box.querySelectorAll("button"));
-    buttons.forEach((each) => (each.disabled = true));
+    buttons.forEach(claim);
     status.textContent = `Reloading ${box.dataset.model} in LM Studio with ${Number(box.dataset.size).toLocaleString("en-US")} tokens…`;
     // No other question while it reloads: it would go to the model mid-reload, and this one wouldn't be asked again.
     setBusy(true, true);
@@ -1632,6 +1646,7 @@
       const reply = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(reply.detail || `CloseDesk had an error (${response.status})`);
       status.textContent = reply.message || "Reloaded.";
+      if (buttons.includes(document.activeElement)) chatInput.focus({ preventScroll: true });
       buttons.forEach((each) => each.remove());
       settled();
       free();
@@ -1640,7 +1655,7 @@
     } catch (error) {
       free();
       status.textContent = error.message;
-      buttons.forEach((each) => (each.disabled = false));
+      buttons.forEach(release);
     }
   });
 
@@ -1663,13 +1678,13 @@
     const say = (text) => {
       if (status) status.textContent = text;
     };
-    button.disabled = true;
+    if (!claim(button)) return;
     try {
       const response = await fetch(button.dataset.href, { method: "POST", headers: { "X-CloseDesk": "1" } });
       const reply = await response.json().catch(() => ({}));
       if (!reply.started) {
         say(reply.message || `It didn't start (CloseDesk had error ${response.status}).`);
-        button.disabled = false;
+        release(button);
         return;
       }
       say(reply.message || "Reading…");
@@ -1682,14 +1697,14 @@
         }
         if (job.state === "error") {
           say(`It stopped: ${job.error}`);
-          button.disabled = false;
+          release(button);
           return;
         }
         const read = job.result && job.result.kind === "vision" ? job.result.pages : 0;
         say((job.result && job.result.message) || "Done.");
         if (!read) {
           // Nothing was read (every page failed, or it was stopped first): say why and offer the read again.
-          button.disabled = false;
+          release(button);
           return;
         }
         if (box.hasAttribute("data-reload")) {
@@ -1699,7 +1714,9 @@
           show.className = "ghost";
           show.textContent = "Show both readings";
           show.addEventListener("click", () => location.reload());
+          const keys = document.activeElement === button;
           button.replaceWith(show);
+          if (keys) show.focus({ preventScroll: true });
           return;
         }
         if (button.dataset.question) {
@@ -1712,12 +1729,13 @@
           again.textContent = "Ask again";
           box.append(again);
         }
+        if (document.activeElement === button) (box.querySelector("button[data-ask]") || chatInput).focus({ preventScroll: true });
         button.remove();
         return;
       }
     } catch (error) {
       say(`Couldn't follow the read (${error.message}). It may still be running; see Settings.`);
-      button.disabled = false;
+      release(button);
     }
   }
 
