@@ -416,3 +416,26 @@ def test_a_saved_chat_page_leaves_out_what_is_held_since(store, settings):
     assert "41,882" not in page and "MARZIPANWORD" not in page and chats.HELD_SINCE in page
     services.fraud_verdict(store, settings, "c1", "safe", now=NOW)
     assert "41,882" in client.get(f"/chats/{chat}").text, "and it is back after Not fraud"
+
+
+def test_a_looked_up_calendar_answer_is_left_out_once_its_invitation_is_held(store, settings):
+    from controller_inbox.web import create_app
+
+    invite = (b"BEGIN:VCALENDAR\nVERSION:2.0\nPRODID:-//x//y\nMETHOD:REQUEST\nBEGIN:VEVENT\nUID:z-1@x\nDTSTART:20261223T150000Z\n"
+              b"DTEND:20261223T153000Z\nSUMMARY:MARZIPANCALL\nORGANIZER:mailto:cora@cascade.example\nEND:VEVENT\nEND:VCALENDAR\n")
+    soon = (NOW + timedelta(days=2)).strftime("%Y%m%d").encode()
+    invite = invite.replace(b"20261223", soon)
+    process_message(RawMessage(
+        id="c2", subject="Hello", sender_name="Cora", sender_email="cora@cascade.example", received_at=NOW, body_text="See attached.",
+        body_preview="See attached.", has_attachments=True, source="folder",
+        attachments=[RawAttachment(id="1", filename="invite.ics", content_type="text/calendar", size_bytes=len(invite), content=invite)],
+    ), store, settings, now=NOW)
+    settings.llm = False
+    client = TestClient(create_app(settings, store), headers=PAGE)
+    chat = client.post("/chats").json()["id"]
+    client.post("/chat", json={"message": "When is my next meeting?", "chat_id": chat})
+    before = client.get(f"/chats/{chat}").text
+    assert "MARZIPANCALL" in before, before[:600]
+    services.fraud_verdict(store, settings, "c2", "fraud", now=NOW)
+    assert "MARZIPANCALL" not in client.get(f"/chats/{chat}").text
+    assert "MARZIPANCALL" not in str(chats.history_for_model(store, store.chat_turns(chat)))

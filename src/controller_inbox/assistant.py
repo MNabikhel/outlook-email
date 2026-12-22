@@ -3131,23 +3131,23 @@ def answer_stream(
         event["warning"] = FRAUD_WARNING
     elif any(doubted(email) for email in sources if email.id in asked_for):
         event["warning"] = CAUTION_WARNING
-    if use_model:
-        # Emails the prompt says something of that are no numbered source: one of them held later, the answer is not
-        # given back to the model (``chats._turn_cites_locked_mail``). Not one held now: nothing it says is in the prompt.
-        listed = searched.get("listed")
-        beside = [
-            *(drew_on or []),
-            *(str(row.get("email_id") or "") for row in (focus if about_today else [])),
-            *(str(row.get("id") or "") for row in ((listed.bills or []) + listed.not_compared if listed is not None else [])),
-            *(email.id for email in (listed.emails if listed is not None else [])),
-            *(calendar.brought_by if isinstance(calendar, CalendarSource) else []),
-            *(stands.drew_on if stands is not None else []),
-            *(owed.drew_on if owed is not None else []),
-            *(one for rows in standing.values() for one in bills_asked.drawn_on(rows)),
-        ]
-        beside = [one for one in dict.fromkeys(beside) if one and one not in {email.id for email in sources}]
-        held = held_among(store, beside)
-        event["drew_on"] = [one for one in beside if one not in held]
+    # Emails the answer says something of that are no numbered source, from a model or looked up: one of them held
+    # later, the answer is neither shown again nor given back to the model (``chats._turn_cites_locked_mail``). Not one
+    # held now: nothing it says is in the answer.
+    listed = searched.get("listed")
+    beside = [
+        *(drew_on or []),
+        *(str(row.get("email_id") or "") for row in (focus if about_today else [])),
+        *(str(row.get("id") or "") for row in ((listed.bills or []) + listed.not_compared if listed is not None else [])),
+        *(email.id for email in (listed.emails if listed is not None else [])),
+        *(calendar.brought_by if isinstance(calendar, CalendarSource) else []),
+        *(stands.drew_on if stands is not None else []),
+        *(owed.drew_on if owed is not None else []),
+        *(one for rows in standing.values() for one in bills_asked.drawn_on(rows)),
+    ]
+    beside = [one for one in dict.fromkeys(beside) if one and one not in {email.id for email in sources}]
+    held = held_among(store, beside)
+    event["drew_on"] = [one for one in beside if one not in held]
     current = next((email for email in sources if email.id == email_id), None)
     if current is not None and asks_about_locked_files(current, question):
         event["mode"] = "lookup"
