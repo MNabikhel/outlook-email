@@ -3,6 +3,7 @@ self-check (``doctor``), a dashboard port that is taken, and the one-step update
 
 from __future__ import annotations
 
+import errno
 import importlib.util
 import json
 import os
@@ -426,6 +427,48 @@ def test_an_update_that_meets_an_open_file_changes_nothing_and_names_it(launch, 
     assert "scripts/gone.py" not in after and after[".previous/scripts/gone.py"] == "# old\n"
     assert after[".previous/scripts/launch.py"] == "# old\n" and after["scripts/launch.py"] == "# the new launcher\n"
     assert after["data/closedesk.db"] == "my mail" and not any("unfinished" in name for name in after)
+
+
+@pytest.mark.parametrize("where", ["download", "unpacking", "in place"])
+def test_an_update_on_a_full_disk_says_to_free_some_space(launch, monkeypatch, tmp_path, capsys, where):
+    """It said to try again "when the internet is back", that the download "isn't a CloseDesk update", or to close other
+    windows: none of them frees the disk."""
+    before = _whole_folder(launch)
+    monkeypatch.setenv("CLOSEDESK_UPDATE_URL", _download(tmp_path, extra=FULL).as_uri())
+
+    def full(*_args, **_options):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    if where == "download":
+        monkeypatch.setattr(launch.shutil, "which", lambda name: None)
+        monkeypatch.setattr("urllib.request.urlopen", full)
+    elif where == "unpacking":
+        monkeypatch.setattr(launch.zipfile.ZipFile, "extractall", full)
+    else:
+        monkeypatch.setattr(launch.shutil, "copyfile", full)
+    assert launch.main(["--update"]) == 1
+    out = capsys.readouterr().out
+    assert "disk is full. Free some space" in out and ("nothing was changed" in out or "CloseDesk is as it was." in out), out
+    assert not any(wrong in out for wrong in ("internet", "isn't a CloseDesk", "Close any other", "Traceback")), out
+    assert {name: text for name, text in _files(launch).items() if not name.startswith(".closedesk")} == before
+
+
+def test_an_install_on_a_full_disk_says_to_free_some_space(launch, monkeypatch, capsys):
+    monkeypatch.setattr(launch, "runs_this_folder", lambda: False)
+    monkeypatch.setattr(launch, "point_at_this_folder", lambda: False)
+    said = ["error: [Errno 28] No space left on device", "Could not connect"]
+
+    def install(*_what, **_options):  # uv's try, then pip's, as the set-up log keeps them
+        with launch.LOG.open("a", encoding="utf-8") as log:
+            log.write(f"\n$ uv pip install\n{said[0]}\n\n$ python -m pip install\n{said[0]}\n")
+        return False
+
+    monkeypatch.setattr(launch, "install", install)
+    assert launch.ensure_packages() == 1
+    out = capsys.readouterr().out
+    assert "disk is full. Free some space" in out and "Most often the internet" not in out, out
+    said.pop(0)  # freed; now it is the internet, with the full disk further up in the same log
+    assert launch.ensure_packages() == 1 and "Most often the internet" in capsys.readouterr().out
 
 
 class _SwitchedOff(BaseException):

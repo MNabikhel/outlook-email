@@ -14,6 +14,14 @@ NOT_ANSWERING = (
     "CloseDesk couldn't reach its database on the disk just now. Try again in a moment; if it stays, restart the "
     "computer and check that its disk isn't full."
 )
+UPDATED_UNDER = (
+    "CloseDesk was updated while it was open, and this needs the new version. Close CloseDesk (its window, or the black "
+    "window it runs in), then open it again. Your mail and settings are kept."
+)
+OWN_FAULT = (
+    "Something went wrong in CloseDesk itself, so this couldn't be shown or done. Your mail is safe. Try again; if it "
+    "stays, close CloseDesk and open it again."
+)
 
 _NO_ROOM = {errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)}
 _NO_ROOM_WINDOWS = {39, 112}  # ERROR_HANDLE_DISK_FULL, ERROR_DISK_FULL

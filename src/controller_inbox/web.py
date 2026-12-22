@@ -566,15 +566,24 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             raise exc
         backups.note_damage(settings, exc)
         logging.getLogger(__name__).warning("Couldn't answer %s: %s", request.url.path, exc)
+        return cant_show(request, said, 503)
+
+    async def own_fault(request: Request, exc: Exception):
+        """A fault of CloseDesk's own, or CloseDesk-Update put another version's files under this one: said in words, not
+        as "Internal Server Error" alone on a page. (The error itself is raised again after this, and logged.)"""
+        return cant_show(request, trouble.UPDATED_UNDER if version.replaced() else trouble.OWN_FAULT, 500)
+
+    def cant_show(request: Request, said: str, status: int):
         if not _wants_page(request):
-            return JSONResponse({"detail": said}, status_code=503)
+            return JSONResponse({"detail": said}, status_code=status)
         # The page itself reads nothing from the database. A form isn't sent again by "Try again".
         here = _local_path(f"{request.url.path}?{request.url.query}", "/") if request.method == "GET" else "/"
         html = templates.env.get_template("trouble.html").render(said=said, back=_came_from(request), again=here, pressed=request.method != "GET")
-        return HTMLResponse(html, status_code=503, headers={"Cache-Control": "no-store"})
+        return HTMLResponse(html, status_code=status, headers={"Cache-Control": "no-store"})
 
     app.add_exception_handler(sqlite3.DatabaseError, computer_trouble)
     app.add_exception_handler(OSError, computer_trouble)
+    app.add_exception_handler(Exception, own_fault)
 
     def refused_page(request: Request, status: int, said: str):
         return render(request, "error.html", page="", status_code=status, status=status, said=said, back=_came_from(request))

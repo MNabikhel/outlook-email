@@ -138,6 +138,12 @@ SETUP_FAILED = (
     "download: try again when it is back. What went wrong is written in {log}."
 )
 
+# The disk is full: closing windows or waiting for the internet doesn't help (it said so before).
+NO_ROOM = (
+    "This computer's disk is full. Free some space (empty the Recycle Bin or the Trash, say; 1 GB is plenty), then try "
+    "again."
+)
+
 # CloseDesk.app on a Mac (controller_inbox/shortcut.py): where it is kept for the tests and the launcher check, and the
 # link in it to the Python that runs CloseDesk. MAC_APP_PATH (app_window's) says where that Python was started from,
 # which macOS reads first for the app a program belongs to.
@@ -586,6 +592,18 @@ def _run(cmd: list[str], *, quiet: bool = True, until: float | None = None) -> b
         return False
 
 
+def _no_room(exc: BaseException) -> bool:
+    """Whether the disk (or this person's share of it) is full."""
+    full = (errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC))
+    return isinstance(exc, OSError) and (exc.errno in full or getattr(exc, "winerror", None) in (39, 112))
+
+
+def _installing_met_a_full_disk() -> bool:
+    """Whether the last tries in the set-up log (uv's, then pip's) say so, in the system's words."""
+    tries = "\n$ ".join(_log_tail(400).split("\n$ ")[-2:])
+    return bool(re.search(r"No space left on device|not enough space on the disk|os error 112|quota exceeded", tries, re.IGNORECASE))
+
+
 def _log_tail(lines: int = 15) -> str:
     try:
         return "\n".join(LOG.read_text(encoding="utf-8", errors="replace").splitlines()[-lines:])
@@ -728,6 +746,9 @@ def ensure_packages() -> int:
             say()
             say("CloseDesk couldn't install what it needs. The lines above say why; the whole log is in")
             say(f"  {LOG}")
+            if _installing_met_a_full_disk():
+                say(NO_ROOM)
+                return 1
             say("Most often the internet connection (or a company proxy) stopped a download: try again when it is back.")
             if sys.version_info[:2] > (3, 12):
                 say(f"If this Python ({sys.version_info[0]}.{sys.version_info[1]}) is very new, a package may not be built for it yet: Python 3.12 is the safe choice.")
@@ -937,7 +958,7 @@ _refused = ""
 def _fetch(url: str, dest: Path) -> bool:
     """Download with curl (it trusts what the computer trusts, a company proxy's certificate included), else
     with Python. Both together within ``DOWNLOAD_LONGEST``: one that stalls is given up on. When the server answered
-    with an error, ``_refused`` says which."""
+    with an error, ``_refused`` says which. A full disk is raised (``_no_room``)."""
     global _refused
     _refused = ""
     until = time.monotonic() + DOWNLOAD_LONGEST
@@ -979,6 +1000,8 @@ def _fetch(url: str, dest: Path) -> bool:
                 out.write(chunk)
         return True
     except Exception as exc:
+        if _no_room(exc):
+            raise
         if isinstance(exc, urllib.error.HTTPError):
             _refused = str(exc.code)
         say(f"Couldn't download {url}: {exc}")
@@ -1153,6 +1176,8 @@ def _held(exc: OSError) -> str:
 
 
 def _why_not_in_place(exc: OSError) -> str:
+    if _no_room(exc):
+        return f"The update couldn't be put in place. {NO_ROOM}"
     held = _held(exc)
     if not held:
         return f"The update couldn't be put in place ({exc}). Close any other CloseDesk window, then try again."
@@ -1262,6 +1287,8 @@ def update(stopped: str = "") -> int:
                     raise ValueError("not a CloseDesk download")
                 bundle.extractall(Path(tmp) / "new")
         except (zipfile.BadZipFile, ValueError, OSError) as exc:
+            if _no_room(exc):
+                raise
             say(f"The download isn't a CloseDesk update ({exc}). Nothing was changed.")
             return 1
         new = Path(tmp) / "new" / top.pop()
@@ -1501,7 +1528,7 @@ def app(args: list[str]) -> int:
         open_launcher()
         return 0
     if code:
-        tell(SETUP_FAILED.format(log=LOG))
+        tell(f"CloseDesk couldn't install what it needs. {NO_ROOM}" if _installing_met_a_full_disk() else SETUP_FAILED.format(log=LOG))
         return code
     # The window acts on CloseDesk's UPDATE exit code itself, so CloseDesk offers its Update button.
     os.environ["CLOSEDESK_LAUNCHER"] = "1"
@@ -1591,6 +1618,11 @@ def main(argv: list[str]) -> int:
             # Windows it takes this program's place, and what it said about the update with it: stale once it ends.)
             os.environ[AFTER_UPDATE_ENV] = "1"
             return _hand_over([sys.executable, str(Path(__file__).resolve()), "--check", *args])
+        except OSError as exc:
+            if not _no_room(exc):
+                raise
+            say(f"The update couldn't be downloaded, and nothing was changed. {NO_ROOM}")
+            return 1
         finally:
             os.environ.pop(AFTER_UPDATE_ENV, None)
             _end_update()
