@@ -983,21 +983,31 @@ def _run_server(app, *, host: str, port: int) -> None:
 LEAVE_WAIT = 5
 
 
+def exit_code(code) -> int:
+    """The number a program ends with for what ``SystemExit`` was given."""
+    return code if isinstance(code, int) else 0 if code is None else 1
+
+
+def leave_now(code: int) -> None:
+    """End CloseDesk's program at once, with ``code``."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.flush()
+        except (AttributeError, OSError, ValueError):
+            pass
+    os._exit(code)
+
+
 def leave_within(code, seconds: float = LEAVE_WAIT) -> None:
     """Once CloseDesk's command is done: end with ``code`` within ``seconds``, whatever still runs beside it. Python
     otherwise waits for every such thread as it ends: a reply the local model is still writing, for a page that is gone,
     kept CloseDesk open unseen for a minute or more after its window closed (in a Mac's Dock, where opening CloseDesk
     then did nothing), and held up the update or the launcher waiting for it to stop."""
-    code = code if isinstance(code, int) else 0 if code is None else 1
+    code = exit_code(code)
 
     def leave() -> None:
         time.sleep(seconds)
-        for stream in (sys.stdout, sys.stderr):
-            try:
-                stream.flush()
-            except (AttributeError, OSError, ValueError):
-                pass
-        os._exit(code)
+        leave_now(code)
 
     threading.Thread(target=leave, name="leave-within", daemon=True).start()
 
