@@ -74,7 +74,7 @@ def _only(words: list[str], known: set[str]) -> bool:
 
 def _other_way(whole: str, text: str, vendor: str) -> bool:
     """Whether it asks about our own side of it: what they owe us, what we sent them, what they got from us."""
-    if re.search(r"\bowe[sd]? (?:us|me)\b|\b(?:we|i) (?:ever |not )?sen[dt]\b|\bsen[dt]\b.* to\b|\bour\b", text):
+    if re.search(r"\bowe[sd]? (?:us|me)\b|\b(?:we|i) (?:ever |not )?sen[dt]\b|\bsen[dt]\b.* to\b|\bour\b|\b(?:invoice|bill)s? to\b(?! (?:us|me)\b)", text):
         return True
     # "owed to us", "discounts we give", "did we bill Acme".
     if re.search(r"\b(?:to|from) (?:us|me)\b|\bwe (?:give|gave|offer)\b|\b(?:we|i) (?:ever |not |already )?(?:bill|billed|invoice|invoiced)\b", whole):

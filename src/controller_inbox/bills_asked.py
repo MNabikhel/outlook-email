@@ -1073,11 +1073,36 @@ _SENT_ASKED = when_used(
 _AND_WHO = when_used(r"^\W*(?:and|what\s+about|how\s+about)\s+(?P<who>[\w'’& .]{2,40}?)\W*$", _I)
 
 
+# "Did we get Cobalt's invoice?", "did Cobalt's invoice come?": the same question, asked from our side.
+_MONTHS = r"(?:january|february|march|april|may|june|july|august|september|october|november|december)"
+_ITS_WHEN = rf"(?P<rest>(?:\s+(?:yet|already|(?:in|for)\s+{_MONTHS}|(?:this|last)\s+month|to\s+us))*)\W*$"
+_DID_WE_GET = when_used(
+    r"^\W*(?:(?:and|so|ok|okay|also)\W+)*(?:did\s+we\s+(?:get|receive)|have\s+we\s+(?:got(?:ten)?|received))\s+(?P<what>[^?.!\n]{2,70}?)" + _ITS_WHEN, _I)
+_DID_IT_COME = when_used(
+    r"^\W*(?:(?:and|so|ok|okay|also)\W+)*(?:did|has)\s+(?P<what>[^?.!\n]{2,70}?)\s+(?:come|came|arrived?|show(?:ed|n)?\s+up)(?:\s+(?:in|through))?" + _ITS_WHEN, _I)
+_FROM_THEM = when_used(rf"(?:(?:the|an?|their)\s+)?(?:(?P<month>{_MONTHS})(?:['’]s)?\s+)?(?:invoice|bill)\s+from\s+(?P<who>.+?)(?:\s+for\s+(?P<after>{_MONTHS}))?", _I)
+_THEIR_BILL = when_used(rf"(?:(?:the|an?)\s+)?(?:(?P<month>{_MONTHS})(?:['’]s)?\s+)?(?P<who>.+?)(?:['’]s?)?\s+(?:(?P<later>{_MONTHS})(?:['’]s)?\s+)?(?:invoice|bill)(?:\s+for\s+(?P<after>{_MONTHS}))?", _I)
+
+
+def _as_they_sent(question: str) -> tuple[str, str]:
+    """The question as "did Cobalt send their invoice?", and the name as typed; the question itself and "" when it
+    isn't one of ours. Not what we sent them, a credit memo, or a payment."""
+    asked_it = _DID_WE_GET.match(question) or _DID_IT_COME.match(question)
+    if asked_it is None:
+        return question, ""
+    what = _FROM_THEM.fullmatch(asked_it["what"]) or _THEIR_BILL.fullmatch(asked_it["what"])
+    if what is None or re.search(r"\b(?:our|my|we|us|your|to)\b", what["who"], _I):
+        return question, ""
+    month = what["month"] or what.groupdict().get("later") or what["after"] or ""
+    return f"did {what['who']} send their {month} invoice{asked_it['rest']}", what["who"]
+
+
 def did_they_send(store: Store, settings: Settings, question: str, today: date) -> tuple[str, list[str]] | None:
     """Whether the invoice of the vendor a question names has come: yes with the day, or no and since when, and what
     Month-end says of it. The words, and the emails they rest on. None for any other question, or no such vendor."""
     from controller_inbox import company, month_end, monthly_bills
 
+    question, typed = _as_they_sent(question)
     asked_it = _SENT_ASKED.match(question)
     if asked_it is None or (asked_it["verb"].lower() in ("send", "sent") and not asked_it["thing"]):
         return None
@@ -1091,7 +1116,11 @@ def did_they_send(store: Store, settings: Settings, question: str, today: date) 
         theirs = re.findall(r"[a-z0-9&]+", name.lower())
         return all(word in theirs for word in words)
 
-    vendors = [vendor for vendor in monthly_bills.by_vendor(every) if fits(vendor.shown)]
+    known = monthly_bills.by_vendor(every)
+    vendors = [vendor for vendor in known if fits(vendor.shown)]
+    if not vendors and typed and words[-1].endswith("s"):  # "cobalts invoice", typed without the apostrophe
+        words[-1] = words[-1][:-1]
+        vendors = [vendor for vendor in known if fits(vendor.shown)]
     if len(vendors) != 1:
         return None
     vendor = vendors[0]
