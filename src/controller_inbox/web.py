@@ -39,7 +39,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from controller_inbox import (
     agent, answers, appearance, backups, bills, chats, cost_codes, documents, fraud, later, links, local_llm, model_choice, model_fit, model_roles, ocr,
-    outlook_sync, semantic, services, shortcut, sort_again, updates, version, vision,
+    outlook_sync, payapp, semantic, services, shortcut, sort_again, updates, version, vision,
 )
 from controller_inbox.assistant import answer_stream, draft_reply
 from controller_inbox.cli import DEMO_NOW, export_actions_csv, files_read_said, load_sample
@@ -632,6 +632,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             email=email,
             done=store.is_done(email.id),
             coding=store.cost_coding(email.id),
+            pay_apps=payapp.view(store, settings, email),
             codebook=cost_codes.load(settings),
             has_original=original_path(email) is not None,
             original_downloads=original_downloads(original_path(email)),

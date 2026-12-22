@@ -762,4 +762,4 @@ def test_stored_bills_are_read_again_once(store, settings):
     assert sorted((task.title, task.status.value) for task in again.actions if task.source == "invoice") == [
         ("Code and enter invoice LS-7701 ($612.00)", "done"), ("Code and enter invoice LS-7702 ($1,044.50)", "open"), ("Code and enter invoice LS-7703 ($238.75)", "open"),
     ]
-    assert store.get_state("figures_read") == "1:all" and store.get_email(other.id).summary == other.summary
+    assert store.get_state("figures_read") == "2:all" and store.get_email(other.id).summary == other.summary

@@ -12,7 +12,7 @@ import uuid
 from dataclasses import replace
 from datetime import datetime, timezone
 
-from controller_inbox import invoices
+from controller_inbox import invoices, payapp
 from controller_inbox.actions import extract_actions, keep_task_status, local_today, received_day
 from controller_inbox.calendar_events import all_over, invitation_method
 from controller_inbox.classify import _INVOICE_TYPES as INVOICE_TYPES
@@ -261,6 +261,7 @@ def record_correction(
     calendar_events.follow_hold(store, settings, email)  # held or cleared by the correction: its meetings follow
 
     cost_codes.refresh(store, settings, email_ids=[email.id])
+    payapp.settle(store, settings, store.get_email(email.id) or email)
     return row
 
 

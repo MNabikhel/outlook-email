@@ -149,6 +149,8 @@ class ExtractedFields:
     as_read: dict[str, list] = field(default_factory=dict)
     # The amounts that aren't in dollars, by the figure: {"1234.56": "EUR"}. One that isn't here is written with "$".
     currencies: dict[str, str] = field(default_factory=dict)
+    # A subcontractor's pay application, as its form was read (payapp.py); empty for anything else.
+    pay_app: dict[str, Any] = field(default_factory=dict)
 
     def currency_of(self, amount: float | None) -> str:
         """"EUR", "GBP" or "CAD" for an amount the mail prints in it; "" for dollars, or when it doesn't say. A total
@@ -193,7 +195,10 @@ class ExtractedFields:
     @property
     def invoice_label(self) -> str:
         """The invoice it is about, as it is shown beside the amount: its number, or "3 invoices"."""
-        return f"{self.several} invoices" if self.several else self.primary_invoice or ""
+        if self.several:
+            return f"{self.several} {'bills' if self.pay_app else 'invoices'}"
+        number = self.pay_app.get("n")
+        return self.primary_invoice or (f"Pay app {number}" if number else "Pay app" if self.pay_app else "")
 
     @property
     def primary_due(self) -> str | None:
@@ -242,6 +247,7 @@ class ExtractedFields:
                 if key in TAUGHT_LISTS
             },
             currencies={**other.currencies, **self.currencies},
+            pay_app=self.pay_app or other.pay_app,
         )
 
     def to_dict(self) -> dict[str, Any]:

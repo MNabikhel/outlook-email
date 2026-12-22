@@ -390,7 +390,7 @@ def refile(store: Store, settings, email: EmailRecord, *, ctx=None, codes: bool 
     """Save the email with its fields as now taught, and file it again from them: due dates, tasks, priority and
     the AP cost code follow. Tasks already done stay done. ``ctx`` is the fraud check's trust context, when the
     caller files several emails; ``codes=False`` leaves the cost codes for the caller to refresh."""
-    from controller_inbox import cost_codes, fraud
+    from controller_inbox import cost_codes, fraud, payapp
 
     before = list(email.actions)
     read = (email.folder, email.summary, email.model_status) if email.model_status != "script_draft" else None
@@ -400,6 +400,7 @@ def refile(store: Store, settings, email: EmailRecord, *, ctx=None, codes: bool 
         # The local model's reading (its folder, summary and tasks) stays: a field shown on the page doesn't undo it.
         email.folder, email.summary, email.model_status = read
     store.upsert_email(email)
+    payapp.settle(store, settings, email)
     if codes:
         cost_codes.refresh(store, settings, email_ids=[email.id])
     return store.get_email(email.id) or email
@@ -458,7 +459,7 @@ def read_fixed(store: Store, settings, email: EmailRecord, n: int, *, as_of: dat
 
 def file_read_again(store: Store, email: EmailRecord, att: AttachmentRecord, anchor: date) -> ExtractedFields:
     """One of the email's files' fields, read from its text again (``read_fixed``)."""
-    from controller_inbox import fixes, invoices
+    from controller_inbox import fixes, invoices, payapp
     from controller_inbox.extract import extract_fields
 
     vendor = email.sender_name if email.sender_email else ""
@@ -466,7 +467,7 @@ def file_read_again(store: Store, email: EmailRecord, att: AttachmentRecord, anc
     first = store.stored_text(att.id)
     own = [fix for fix in store.page_fixes(att.id, att.sha256) if fix["kind"] == "text"]
     text = fixes.apply_to_text(first, own) if first is not None else (att.extracted_text or "")
-    fresh = extract_fields(f"{att.filename}\n{text}", as_of=anchor, extra_vendor=vendor)
+    fresh = payapp.with_pay_app(extract_fields(f"{att.filename}\n{text}", as_of=anchor, extra_vendor=vendor), att.filename, text)
     # The bank numbers were read from the file before its text was masked: the masked text has none to read again.
     fresh = replace(fresh, account_last4=list(old.account_last4), mentions_routing_or_account=old.mentions_routing_or_account or fresh.mentions_routing_or_account)
     for field, entry in old.taught.items():
@@ -499,7 +500,7 @@ def email_read_again(email: EmailRecord, anchor: date) -> ExtractedFields:
 
 
 # Changed whenever a bill's number, total or day due is read differently, so stored bills are read again.
-FIGURES_VERSION = "1"
+FIGURES_VERSION = "2"
 
 
 def bills_read_again(store: Store, settings, *, batch: int = 50) -> int:
@@ -507,7 +508,7 @@ def bills_read_again(store: Store, settings, *, batch: int = 50) -> int:
     kept, ``batch`` at a time, oldest first; resumes where the last call stopped. Their tasks to enter them and their
     summary say the same. How they were filed, and everything you did with them, stays; one held as possible payment
     fraud is left as it is. Returns how many emails were looked at."""
-    from controller_inbox import fraud
+    from controller_inbox import fraud, payapp
 
     version, _, after = (store.get_state("figures_read") or "").partition(":")
     if after == "all" and version == FIGURES_VERSION:
@@ -530,6 +531,8 @@ def bills_read_again(store: Store, settings, *, batch: int = 50) -> int:
                 if store.get_emails([email_id], conn=conn).get(email_id) == stored:
                     store.upsert_email(email, conn=conn)
                     break
+        if stored is not None:
+            payapp.settle(store, settings, stored if fraud.attachments_locked(stored) else email)
     store.set_state("figures_read", f"{FIGURES_VERSION}:{rows[-1][0] if rows else 'all'}")
     return len(rows)
 

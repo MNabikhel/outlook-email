@@ -871,6 +871,20 @@ table.bills .uncounted td.num { text-decoration: line-through; color: var(--mute
   table.bills td:nth-child(1) { white-space: normal; }
   table.bills .review-warning { white-space: normal; }
 }
+#bills-retainage table.bills { table-layout: auto; }
+#bills-retainage table.bills th { width: auto; }
+/* A pay application: its lines as on the form, and what checking them says. */
+.pay-lines { border-collapse: collapse; width: 100%; max-width: 480px; margin: 8px 0; }
+.pay-lines th, .pay-lines td { padding: 4px 0; text-align: left; font-weight: 500; }
+.pay-lines .pay-no { width: 24px; color: var(--muted); }
+.pay-lines td.num { padding-left: 12px; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pay-lines .is-due > * { border-top: 1px solid var(--line); font-weight: 700; }
+.pay-checks { margin: 10px 0 0; padding-left: 18px; }
+.pay-checks li { margin: 4px 0; }
+.pay-checks small { display: block; font-weight: normal; color: var(--muted); }
+.pay-checks .is-wrong { color: var(--warn); font-weight: 600; }
+.pay-checks .is-ok { color: var(--green); }
+.pay-checks .is-none { color: var(--muted); }
 @media screen and (max-width: 760px) {
   .bill-totals a { flex-basis: 45%; padding-inline: 10px; }
   .bill-totals a + a { border-left: 0; }

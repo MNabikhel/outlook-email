@@ -68,7 +68,7 @@ INFO_CATEGORIES = {DocumentType.NEWSLETTER, DocumentType.INTERNAL_FYI, DocumentT
 
 # Script tasks that guard a payment ("call before paying", "check this isn't a double entry"): the model's
 # reading adds its own tasks but never takes these away.
-SAFEGUARD_SOURCES = {"caution_rule", "duplicate_rule"}
+SAFEGUARD_SOURCES = {"caution_rule", "duplicate_rule", "pay_app_rule"}
 
 FRAUD_SUMMARY = (
     "Possible payment-instruction fraud — verify by phone before anything else. "
@@ -122,9 +122,9 @@ def script_summary(email: EmailRecord, said: str | None = None) -> str:
         return f"{label}: {lead}"
     bits = [label]
     if email.extracted.several:
-        bits = [f"{email.extracted.several} invoices"]
-    elif email.extracted.primary_invoice:
-        bits.append(email.extracted.primary_invoice)
+        bits = [email.extracted.invoice_label]
+    elif email.extracted.invoice_label:
+        bits.append(email.extracted.invoice_label)
     amount = email.extracted.primary_amount
     if amount is not None:
         bits.append(email.extracted.primary_amount_text)
@@ -523,7 +523,7 @@ def _with_user_tasks(previous: list[ActionItem], model: list[ActionItem]) -> lis
     rest = [item for item in previous if item.id not in claimed]
     if len({item.bill for item in previous if item.bill}) > 1:  # several invoices: the ones the model names no task for
         named = " ".join(item.title for item in out)
-        out += [item for item in rest if item.bill and item.status == ActionStatus.OPEN and not _names_numbers(named, item.title)]
+        out += [item for item in rest if item.bill and item.source not in SAFEGUARD_SOURCES and item.status == ActionStatus.OPEN and not _names_numbers(named, item.title)]
     guards = [item for item in rest if item.source in SAFEGUARD_SOURCES]
     held = [item for item in rest if item.source not in SAFEGUARD_SOURCES and item.status != ActionStatus.OPEN]
     return guards + out + held

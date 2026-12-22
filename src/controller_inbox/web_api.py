@@ -30,7 +30,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from controller_inbox import (
-    agent, appearance, backups, bills, calendar_events, cost_codes, documents, fixes, fraud, later, link_judge, links, local_llm, model_choice, model_fit, model_roles, ocr, outlook_desktop, outlook_sync, page_details, page_view,
+    agent, appearance, backups, bills, calendar_events, cost_codes, documents, fixes, fraud, later, link_judge, links, local_llm, model_choice, model_fit, model_roles, ocr, outlook_desktop, outlook_sync, page_details, page_view, payapp,
     semantic, services, shortcut, sort_again, table_lookup, updates, version, vision,
 )
 from controller_inbox.local_llm import check_model
@@ -605,6 +605,7 @@ def register_workspace(
                 }
                 for action in email.actions
             ],
+            "pay_apps": payapp.view(store, settings, email),
             "attachments": files,
             # Held as possible fraud, or with a held email's files in it: no way to open it in a mail app, where
             # its links and files would work.
@@ -863,7 +864,12 @@ def register_workspace(
             on_page = page_details.page_tables(boxes, found["source"], att.extracted_text or "", p, model_text, seen)
             on_page = fixes.tables(boxes, on_page, own, learnt)
             details = page_details.key_details(boxes, found["source"], model_text, extracted)
-            details = page_details.with_taught(details, boxes, [fix for fix in own if fix["kind"] == "field"])
+            app, lines = att.extracted_fields.pay_app, []
+            if app and app.get("page") == p and app["lines"]:
+                # A pay application's lines say what its subtotal and total would only confuse.
+                lines = page_details.pay_app_rows(boxes, app, att.extracted_fields.currency_of(app["lines"].get("due")))
+                details = [row for row in details if row["label"] not in ("Subtotal", "Tax", "Total due")]
+            details = page_details.with_taught(details, boxes, [fix for fix in own if fix["kind"] == "field"]) + lines
         except Exception:
             # Tables and details only help to read the page; the page and its boxes still show without them.
             log.exception("Couldn't find the tables and key details on page %s of %s", p, att.filename)
