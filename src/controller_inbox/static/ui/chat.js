@@ -6,7 +6,7 @@
 import { h, icon, append, replace, toast, plural, reducedMotion } from "./dom.js";
 import { getJSON, inSentence, postJSON, postStream, unanswered } from "./api.js";
 import { formatAnswer, mailHref, fileHref, lookedAt } from "./format.js";
-import { asked, questionId, stopWriting, watchAnswer } from "./waiting.js";
+import { asked, questionId, stopWriting, tooLong, watchAnswer } from "./waiting.js";
 
 const CHAT_KEY = "closedesk-chat-id";
 const OPEN_KEY = "closedesk-ws-chat";
@@ -71,7 +71,7 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
   const history = h("div", { class: "chat-history", hidden: true }, h("div", { class: "chat-history-head" }, historySearch), historyList);
   const scopeBox = h("div", { class: "chat-scope" });
   const suggest = h("div", { class: "chat-suggest" });
-  const input = h("textarea", { rows: "1", maxlength: "1000", placeholder: "Ask about your mail…", "aria-label": "Your question" });
+  const input = h("textarea", { rows: "1", placeholder: "Ask about your mail…", "aria-label": "Your question" });
   const filesBox = h("ul", { class: "chat-files", hidden: true, "aria-label": "Files in this conversation" });
   const hint = h("p", { class: "chat-hint", role: "status" }, HINT);
   const send = h("button", { type: "submit", class: "chat-send", title: "Send (Enter)", "aria-label": "Send" }, icon("send"));
@@ -529,12 +529,21 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
     send.classList.toggle("stop", value);
     root.classList.toggle("busy", value);
     hint.textContent = HINT;
+    sayTooLong();
   }
 
   /** Enter while an answer is written: the question stays in the box, and the line below it says why. */
   function notYet() {
     const why = send.disabled ? "the model is being reloaded" : live && live.turns !== turns ? "an answer in another conversation is still being written" : "the answer above is still being written";
     hint.textContent = `Not sent yet: ${why}. Press Enter again once it is done${send.disabled ? "" : ", or Stop to end it"}.`;
+  }
+
+  /** Said below the box while the question is too long to be sent, until it isn't. */
+  function sayTooLong() {
+    const why = tooLong(input.value);
+    if (why || hint.classList.contains("over")) hint.textContent = why || HINT;
+    hint.classList.toggle("over", Boolean(why));
+    return Boolean(why);
   }
 
   /* ---------- Conversations ---------- */
@@ -966,6 +975,7 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
     event.preventDefault();
     // Only a click on Stop stops an answer: Enter on the next question keeps the question, and the answer.
     if (busy) return event.submitter === send ? stop() : input.value.trim() ? notYet() : undefined;
+    if (sayTooLong()) return;
     const question = input.value;
     input.value = "";
     grow();
@@ -975,7 +985,10 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
     input.style.height = "auto";
     input.style.height = `${Math.min(input.scrollHeight, 160)}px`;
   };
-  input.addEventListener("input", grow);
+  input.addEventListener("input", () => {
+    grow();
+    sayTooLong();
+  });
   input.addEventListener("keydown", (event) => {
     if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
       event.preventDefault();

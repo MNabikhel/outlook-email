@@ -1410,6 +1410,7 @@ a.kpi:hover { border-color: var(--border-strong); text-decoration: none; }
 .chat-send:hover { background: var(--accent-hover); }
 .chat-send.stop { background: var(--text); color: var(--surface); }
 .chat-hint { margin: 0; font-size: 11px; color: var(--faint); }
+.chat-hint.over { font-size: 12px; color: var(--danger); }
 
 /* ---------- Toasts and overlays ---------- */
 

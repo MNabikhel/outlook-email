@@ -41,7 +41,7 @@ from controller_inbox import (
     agent, answers, appearance, backups, bills, chats, cost_codes, documents, fraud, later, links, local_llm, model_choice, model_fit, model_roles, ocr,
     outlook_sync, semantic, services, shortcut, updates, version, vision,
 )
-from controller_inbox.assistant import answer_stream, draft_reply
+from controller_inbox.assistant import MAX_QUESTION, answer_stream, draft_reply
 from controller_inbox.cli import DEMO_NOW, export_actions_csv, files_read_said, load_sample
 from controller_inbox.clock import (
     AUTO,
@@ -990,6 +990,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         question = str(data.get("message") or "").strip()
         if not question:
             raise HTTPException(status_code=400, detail="Ask a question first.")
+        if len(question) > MAX_QUESTION:  # the chat's box says so before it sends
+            raise HTTPException(status_code=400, detail=f"That is {len(question):,} characters, and a question can have {MAX_QUESTION:,}. Nothing was sent.")
         try:
             # The database and today's list take a moment: in a worker thread, so other pages aren't held up.
             answer = await run_in_threadpool(start_answer, data, question)

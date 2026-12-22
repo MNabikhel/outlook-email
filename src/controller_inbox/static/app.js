@@ -560,12 +560,21 @@
     chatSend.disabled = reloading;
     chatSend.textContent = value && !reloading ? "Stop" : "Send";
     chatHint.textContent = "";
+    sayTooLong();
   }
 
   /* A question sent while an answer is written stays in the box, and the line above it says why. */
   function notYet() {
     const why = chatSend.disabled ? "the model is being reloaded" : live && live.turns !== turns ? "an answer in another conversation is still being written" : "the answer above is still being written";
     chatHint.textContent = `Not sent yet: ${why}. Press Enter again once it is done${chatSend.disabled ? "" : ", or Stop to end it"}.`;
+  }
+
+  /* Said above the box while the question is too long to be sent, until it isn't. */
+  function sayTooLong() {
+    const why = shared().tooLong(chatInput.value);
+    if (why || chatHint.classList.contains("over")) chatHint.textContent = why;
+    chatHint.classList.toggle("over", Boolean(why));
+    return Boolean(why);
   }
 
   /* End the answer being written: leaving the page doesn't, it is finished and waiting in the conversation. */
@@ -597,6 +606,7 @@
     asked: { get: () => null, set() {} },
     questionId: () => "",
     stopWriting: async () => null,
+    tooLong: () => "",
     watchAnswer: () => ({ event() {}, end() {} }),
   };
   const shared = () => window.CloseDeskShared || WITHOUT;
@@ -1486,12 +1496,14 @@
       event.preventDefault();
       // Only a click on Stop stops an answer: Enter on the next question keeps the question, and the answer.
       if (busy) return event.submitter === chatSend ? stopAnswer() : chatInput.value.trim() ? notYet() : undefined;
+      if (sayTooLong()) return;
       const question = chatInput.value;
       const emailId = chatInput.dataset.emailId;
       chatInput.value = "";
       delete chatInput.dataset.emailId;
       ask(question, emailId);
     });
+    chatInput.addEventListener("input", sayTooLong);
     chatInput.addEventListener("keydown", (event) => {
       if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
         event.preventDefault();

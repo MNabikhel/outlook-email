@@ -315,3 +315,15 @@ def test_a_text_cut_for_room_keeps_what_the_question_asks_about():
     assert shown.startswith("Start.") and "The late fee is $45.00 a day." in shown and len(shown) <= 1010
     assert assistant._fitted(body, 1000, ["zebra"]) == body[:1000].rsplit(" ", 1)[0] + " …"
     assert assistant._fitted(body, 1000, ["start"]) == body[:1000].rsplit(" ", 1)[0] + " …"
+
+
+def test_a_question_too_long_is_refused_or_keeps_both_its_ends(client, store, settings, monkeypatch):
+    headers = {"X-CloseDesk": "1"}
+    long = "Does INV-10482 match? " + "Their statement goes on. " * 300 + "Ask about PO-5521 too."
+    reply = client.post("/chat", headers=headers, json={"message": long})
+    assert reply.status_code == 400 and reply.json()["detail"] == f"That is {len(long):,} characters, and a question can have 4,000. Nothing was sent."
+    # Asked some other way, what comes first and last is kept, and what is left out is said.
+    given = _with_model(monkeypatch, "I can't tell.")
+    _said, events = ask(store, settings, long)
+    assert "Does INV-10482 match?" in given[-1] and "Ask about PO-5521 too." in given[-1] and "[… left out …]" in given[-1]
+    assert events[0]["text"] == f"The question is too long: read its first and last 1,980 characters of {len(long):,}"

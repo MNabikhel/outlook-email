@@ -76,7 +76,7 @@ from controller_inbox.store import Store
 log = logging.getLogger(__name__)
 
 MAX_SOURCES = 6
-MAX_QUESTION = 1000
+MAX_QUESTION = 4000  # characters, with an email or a list pasted into it; static/ui/waiting.js says it too
 TOOL_ROOM = 6000  # characters the first file-reading prompt leaves free for tool results
 MIN_FILE_ROOM = 800
 # File text beside a query that worked the answer out (prompt characters, about 4,000 tokens): enough for its
@@ -2100,7 +2100,12 @@ def answer_stream(
     found, as background for the model. ``before``: the ids of the emails the conversation's last answer was about, in
     its order (``chats.last_cited``): with no email open, a follow-up ("when is it due?") is about those alone.
     """
-    question = (question or "").strip()[:MAX_QUESTION]
+    question = (question or "").strip()
+    if len(question) > MAX_QUESTION:
+        # What is asked comes before or after the text pasted with it: both ends are kept, and what is left out is said.
+        half = MAX_QUESTION // 2 - 20
+        yield {"type": "step", "text": f"The question is too long: read its first and last {half:,} characters of {len(question):,}"}
+        question = f"{question[:half]}\n[… left out …]\n{question[-half:]}"
     focus = focus or []
     searched: dict[str, Any] = {}
     asked_about = email_id  # as the page sent it: the offer of more time asks again about the same email
