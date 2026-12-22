@@ -97,7 +97,7 @@
           {% if model.active %}
           <div><span>Waiting on model</span><b>{{ counts.waiting_on_bionic }}</b></div>
           {% else %}
-          <a class="kpi-link" href="/settings" title="No local model is running. Everything works without one; Settings shows how to add one."><span>Local AI</span><b>Off</b></a>
+          <a class="kpi-link" href="/actions"><span>Due today</span><b>{{ due_today() if due_today is defined else 0 }}</b></a>
           {% endif %}
           <a class="kpi-link {{ 'hot' if counts.fraud_alerts else '' }}" href="/fraud"><span>Fraud flags</span><b>{{ counts.fraud_alerts }}</b></a>
         </div>

@@ -436,6 +436,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             "settings": settings,
             "display_tz": settings.tz,
             "counts": counts,
+            # Read by the strip at the top when no model runs, which shows it in the place of what waits for one.
+            "due_today": lambda: len(store.list_actions(due_on=today.isoformat())),
             **services.today_fields(today, sample=sample),
             "graph_configured": settings.graph_configured,
             "graph_note": (store.get_state(GRAPH_NOTE_KEY) or "") if settings.graph_configured else "",

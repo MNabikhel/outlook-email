@@ -17,11 +17,12 @@ from types import SimpleNamespace
 import pytest
 
 import controller_inbox
-from controller_inbox import calendar_events, fraud, learn, overnight, sort_again, teach
+from controller_inbox import calendar_events, fraud, learn, overnight, payapp, sort_again, teach
 from controller_inbox.fraud import attachments_locked
 from controller_inbox.models import Changed, RawAttachment
 from controller_inbox.reading import ReadingRefused, apply_bionic_reading
 from controller_inbox.store import Store
+from test_payapp import form
 from test_undo_as_it_was import NOW, READING, _mail
 
 SENDER, DOMAIN = "ar@redline.com", "redline.com"
@@ -160,6 +161,21 @@ def _invited(w):
         conn.execute("UPDATE attachments SET filename = 'RS-4001-1.ics', extracted_text = 'METHOD:REQUEST' WHERE id = (SELECT MIN(id) FROM attachments WHERE email_id = 'a')")
 
 
+def _learnt_from_another(w):
+    """a is filed as a statement because b, of the same sender and kind, was corrected to one."""
+    w.lesson = learn.record_correction(w.store, w.settings, email_id="b", corrected_category="vendor_statement", reason="They are statements", now=NOW)["id"]
+    fraud.refile_checked(w.store, w.settings, w.store.get_email("a"), now=NOW)
+    assert learn.lesson_of(w.store, w.store.get_email("a"))["id"] == w.lesson
+
+
+def _wrong_pay_app(w):
+    """"p" has a pay app whose lines don't add up, and the task to check it isn't there yet."""
+    text = "[page 1]\n" + "\n".join(form(due=48700))
+    app = RawAttachment(id="f1", filename="Pay app 4.txt", content_type="text/plain", size_bytes=len(text), content=text.encode())
+    _bill(w.store, w.settings, "p", "RS-4020", files=[app, _file(2, "RS-4020")])
+    assert w.store.drop_open_tasks("p", source=payapp.SOURCE) == 1
+
+
 def _tool_reads(w):
     with suppress(ReadingRefused):  # corrected meanwhile: it says so
         apply_bionic_reading(w.store, "a", READING, w.settings.tz)
@@ -185,6 +201,8 @@ WORK = {
     "tool reads": ("a", None, _tool_reads),
     "sort again": ("a", _older, _sort),
     "correct": ("a", None, lambda w: learn.record_correction(w.store, w.settings, email_id="a", corrected_category="vendor_statement", reason="It is a statement", now=NOW)),
+    "forget": ("a", _learnt_from_another, lambda w: learn.forget(w.store, w.settings, w.lesson)),
+    "pay app": ("p", _wrong_pay_app, lambda w: payapp.settle(w.store, w.settings, w.store.get_email("p"), now=NOW)),
     "invitation": ("a", _invited, lambda w: calendar_events._refile_invitation(w.store, w.settings, "a", NOW)),
 }
 
@@ -195,8 +213,9 @@ WHERE = {
     "fraud.held_email_gone": "copy gone", "fraud.reassess_email": "recheck", "fraud.refile_checked": "refile",
     "fraud.recheck_passed_on": "same number", "fraud.record_fraud_verdict": "same number",
     "fraud._recheck_one": "report",
-    "learn._file_corrected": "correct",
+    "learn._file_corrected": "correct", "learn.forget": "forget",
     "overnight._read_waiting": "model reads",
+    "payapp._set_tasks": "pay app",
     "pipeline._add_files": "a file more", "pipeline._read_message": "another copy", "pipeline._refile_others": "same number",
     "pipeline.rescore_stored": "refile",
     "reading.apply_bionic_reading": "tool reads",
@@ -235,6 +254,7 @@ def _held(w, one):
     assert "fraud_confirmed" in email.flags or "reported_sender" in email.flags, email.flags
     assert w.user.fraud_check(one)["level"] == "high"
     assert not _task(w, one), "nothing to enter and pay"
+    assert not [item for item in email.actions if item.source == payapp.SOURCE and item.status.value == "open"], "nor a pay app to check before paying"
 
 
 def _category(w, one):
@@ -281,6 +301,9 @@ CLICKS = {
 # Not a clash: the user's own two words about one thing, where the later one wins.
 SKIP = {("correct", "category"), ("trust", "report"), ("report", "category"), ("untaught", "teach")}
 
+# An email marked done gets no pay app to check, so nothing is saved: the click is tried each time it is looked at.
+NOTHING_TO_SAVE = {("pay app", "not done")}
+
 
 @pytest.mark.parametrize("click", CLICKS)
 @pytest.mark.parametrize("work", WORK)
@@ -300,8 +323,9 @@ def test_a_click_lands_at_any_moment(mailbox, settings, tmp_path, work, click):
 
     dry = world("dry")
     dry.run(do)
-    assert dry.saves, "the work writes something"
-    for moment in dry.saves:
+    assert bool(dry.saves) != ((work, click) in NOTHING_TO_SAVE), "the work writes something"
+    moments = dry.saves or list(range(1, dry.opened + 1))
+    for moment in moments:
         w = world(f"at{moment}")
         clicked = []
         w.run(do, lambda w: clicked.append(act(w, one)), moment)
@@ -309,7 +333,7 @@ def test_a_click_lands_at_any_moment(mailbox, settings, tmp_path, work, click):
         try:
             holds(w, one)
         except AssertionError as exc:
-            raise AssertionError(f"{click} just before save {dry.saves.index(moment) + 1} of {len(dry.saves)} of {work}: {exc}") from exc
+            raise AssertionError(f"{click} just before save {moments.index(moment) + 1} of {len(moments)} of {work}: {exc}") from exc
 
 
 def _new_bill(w):
