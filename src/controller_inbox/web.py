@@ -43,7 +43,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from controller_inbox import (
     agent, answers, appearance, backups, bills, chats, company, cost_codes, documents, fraud, graph_sign_in, later, learn, links, local_llm, model_choice, model_fit, model_roles, month_end, ocr,
-    on_hold, outlook_sync, pay_word, payapp, open_email, payment_questions, same_bill, semantic, services, sheet_preview, shortcut, sort_again, statements, table_finder, trouble, under_way, unread_files, updates, version, vision,
+    on_hold, outlook_sync, pay_word, payapp, open_email, payment_questions, same_bill, semantic, services, sheet_preview, shortcut, sort_again, statements, table_finder, trouble, under_way, unread_files, updates, vendor_page, version, vision,
 )
 from controller_inbox import calendar_events
 from controller_inbox import today as today_page
@@ -110,6 +110,8 @@ def _shortdt(context, value) -> str:
 
 templates.env.filters["shortdt"] = _shortdt
 templates.env.filters["opening"] = documents.opening
+# A vendor's key in a link: a "/" of its own is encoded too, or a browser drops "/./" and opens another vendor.
+templates.env.filters["key_in_path"] = lambda key: quote(key, safe="~@")
 
 
 @pass_context
@@ -511,6 +513,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             "notice_key": request.query_params.get("notice", ""),
             "workspace_url": _in_workspace(request),
             "done_said": _done_said(request.query_params),
+            # The vendors' pages (vendor_page.py): of the sender of an email in a list, by its id.
+            "senders_page": lambda: vendor_page.index(store, settings).sender_link,
             # Whether marking this email done takes a bill off Bills to pay.
             "brings_bill": lambda email_id: bool(services.bills_leaving(store, settings, email_id, date.fromisoformat(base["today"]))),
             # This page's own address, for a form on it to come back to: as it is now, without that notice.
@@ -763,6 +767,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             filter_importance=importance,
             filter_category=category,
             query=q,
+            vendors_found=vendor_page.find(store, settings, q) if q else [],
             heading="Filtered mail" if any([importance, category, flag, q]) else "All mail",
             **more_link(request, emails, store.count_emails(**filters), limit),
         )
@@ -802,6 +807,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             tasks=on_hold.titled(store, email.actions),
             copied=bills.copies(store, settings, board_date(), email.actions),
             paying=paying,
+            vendor_links=vendor_page.links_of(store, settings, email.id, paying),
             read=bills.read_facts(email, paying, company.ours(store, settings)),
             said=pay_word.said_in(store, settings, email),
             today=board_date().isoformat(),
@@ -1436,6 +1442,14 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             coding_folder=str(settings.cost_codes_folder),
             **pages,
         )
+
+    @app.get("/vendor/{key:path}", response_class=HTMLResponse)
+    def vendor(request: Request, key: str):
+        """All that is known of one vendor (vendor_page.py)."""
+        found = vendor_page.page(store, settings, key, board_date())
+        if found is None:
+            raise HTTPException(404, vendor_page.NOBODY)
+        return render(request, "vendor.html", page="bills", v=found)
 
     @app.get("/bills", response_class=HTMLResponse)
     def bills_page(request: Request):
@@ -2109,11 +2123,14 @@ def _done_said(params) -> str:
 
 def _in_workspace(request: Request) -> str:
     """The workspace's page of what this classic page shows; its Today for what only the classic view has."""
-    path, asked = request.url.path.rstrip("/"), request.query_params
+    # The path as it was asked, read once: request.url would cut it at a "?" or "#" that is part of a vendor's key.
+    path, asked = request.scope["path"].rstrip("/"), request.query_params
     if found := re.fullmatch(r"/inbox/([^/]+)(?:/files/(\d+))?", path):
         return f"/app/mail/{found[1]}" + (f"/file/{found[2]}" if found[2] else "")
     if path == "/inbox":
         return "/app/all" + (f"?{urlencode({'q': asked['q']})}" if asked.get("q") else "")
+    if path.startswith("/vendor/"):
+        return f"/app/vendor/{quote(path.removeprefix('/vendor/'), safe='@~')}"
     if path.removeprefix("/folder/") in FOLDER_LABELS:
         return f"/app{path}" + ("?done=1" if asked.get("done") == "1" else "")
     if path == "/month-end":

@@ -382,14 +382,14 @@ def test_who_we_owe_in_two_currencies_is_not_compared_and_one_vendor_is_one(monk
     def changed(*args, **kwargs):
         board = real(*args, **kwargs)
         for bill in (bill for group in board["groups"] for bill in group["bills"]):
-            bill |= {"LT": {"currency": "EUR"}, "MW": {"amount": None}, "GR": {"vendor": "Tri-County Concrete Inc", "vendor_email": ""}, "PR": {"vendor": "Vendor not read (from Nina)", "vendor_email": ""}}.get(bill["id"], {})
+            bill |= {"LT": {"currency": "EUR"}, "MW": {"amount": None}, "GR": {"vendor": "Tri-County Concrete Inc", "vendor_email": "", "vendor_key": "tricountyconcrete.example"}, "PR": {"vendor": "Vendor not read (from Nina)", "vendor_email": ""}}.get(bill["id"], {})
         return board
 
     monkeypatch.setattr(bills, "board", changed)
     said = talk("who do we owe the most?")
-    assert "**Tri-County Concrete** · $23,400.00 · 2 bills" in said
+    assert "**Tri-County Concrete Inc** · $23,400.00 · 2 bills" in said  # one place, under the newest bill's name
     assert "different currencies aren't compared" in said and "**Metro Waste** · no amount could be read" in said
-    assert "in no vendor's sum:" in said and _vendors(said)[:2] == ["Summit Electrical", "Tri-County Concrete"]
+    assert "in no vendor's sum:" in said and _vendors(said)[:2] == ["Summit Electrical", "Tri-County Concrete Inc"]
 
 
 def test_the_model_is_given_who_we_owe_and_nothing_a_held_email_says(filled, monkeypatch):

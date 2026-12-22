@@ -2,6 +2,7 @@
 {% block title %}{{ heading }} · CloseDesk{% endblock %}
 {% block heading %}{{ heading }}{% endblock %}
 {% block body %}
+{% set sender_page = senders_page() %}
 {% if blurb %}<p class="lede">{{ blurb }}</p>{% endif %}
 <section class="toolbar">
   <form class="filters" method="get" action="/inbox">
@@ -27,6 +28,7 @@
   <a class="ghost" href="/export/actions.csv" download>Export actions CSV</a>
 </section>
 
+{% if vendors_found %}<p class="lede">Vendor: {% for one in vendors_found %}<a href="/vendor/{{ one.key | key_in_path }}">{{ one.name }}</a>{% if one.name != one.where %} <span class="muted">{{ one.where }}</span>{% endif %}{% if not loop.last %} · {% endif %}{% endfor %}</p>{% endif %}
 <section class="table-wrap">
   <table class="mail">
     <thead>
@@ -66,7 +68,7 @@
         <td><span class="pill {{ email.importance.value }}">{{ email.importance.value | label_imp }}</span></td>
         <td class="nowrap">{{ email.received_at | shortdt }}</td>
         <td class="words">
-          <div class="from">{{ email.sender_name or email.sender_email }}</div>
+          {% set key = sender_page(email.id) %}<div class="from">{% if key %}<a href="/vendor/{{ key | key_in_path }}">{{ email.sender_name or email.sender_email }}</a>{% else %}{{ email.sender_name or email.sender_email }}{% endif %}</div>
           <small>{{ email.sender_email }}</small>
         </td>
         <td class="words long">

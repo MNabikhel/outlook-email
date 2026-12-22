@@ -520,6 +520,8 @@ src/controller_inbox/
                     which of several payments is next
   payapp.py         A subcontractor's pay application: its lines read and added up again, compared with the one before
                     it, the task to check one that doesn't match, and the retainage held
+  vendors.py        Who is one vendor: the place its mail comes from, never the name it signs
+  vendor_page.py    One vendor's page: what is owed and on hold, their bills and statement, who writes, warnings and open tasks
   bills.py          Bills to pay: the invoices not marked done, by when they are due, added up a week at a time; kept until the mail, a mark, a setting or the day changes (the database says so: store.py, `_watch_bills`)
   pay_word.py       What colleagues wrote about paying a bill, and the holds and OKs set by hand
   open_email.py     What stands under an open email's subject, and how much of a long message shows at first

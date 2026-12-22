@@ -3900,6 +3900,57 @@ class Store:
             ).fetchall()
         return [(row["domain"], row["n"]) for row in rows]
 
+    def domains_not_held(self) -> frozenset[str]:
+        """Every domain that has sent mail which isn't held as possible payment fraud, the sample's too, in lower case."""
+        with self.connect() as conn:
+            return frozenset(row[0] for row in conn.execute(
+                f"SELECT DISTINCT lower(substr(sender_email, instr(sender_email, '@') + 1)) FROM emails WHERE instr(sender_email, '@') > 0 AND NOT {_HELD_SQL}"))
+
+    def vendor_heads(self) -> list[SimpleNamespace]:
+        """What the vendor page tells whose an email is by (vendor_page.py), of every email that isn't held as possible
+        payment fraud, the latest first: no text, and whether it is to enter in AP or brings a statement."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                f"""SELECT id, subject, sender_name, sender_email, reply_to, received_at, flags, category, threading, {_BRINGS_INVOICE} AS brings,
+                           category = 'vendor_statement' OR EXISTS (SELECT 1 FROM attachments a WHERE a.email_id = emails.id AND a.document_type = 'vendor_statement') AS statement
+                    FROM emails WHERE NOT {_HELD_SQL} ORDER BY received_at DESC, rowid DESC"""
+            ).fetchall()
+        out = []
+        for row in rows:
+            try:
+                category = DocumentType(row["category"])
+            except ValueError:
+                category = DocumentType.OTHER
+            out.append(SimpleNamespace(
+                id=row["id"], subject=row["subject"] or "", sender_name=row["sender_name"] or "", sender_email=row["sender_email"] or "", reply_to=row["reply_to"] or "",
+                received_at=row["received_at"] or "", flags=_loads(row["flags"], []), category=category, threading=_loads(row["threading"], {}) or {}, body_text="",
+                brings=bool(row["brings"]), statement=bool(row["statement"]), quoted=""))
+        return out
+
+    def bodies_of(self, email_ids: list[str]) -> dict[str, str]:
+        """The text of these emails."""
+        with self.connect() as conn:
+            return {row["id"]: row["body_text"] or "" for row in _in_chunks(conn, "SELECT id, body_text FROM emails WHERE id IN ({})", email_ids)}
+
+    def naming_accounts(self, email_ids: list[str]) -> list[str]:
+        """Those of these emails that name an account's last digits in their text or in a file, the latest first."""
+        with self.connect() as conn:
+            rows = _in_chunks(conn, """SELECT e.id, e.received_at FROM emails e WHERE e.id IN ({}) AND (e.body_text LIKE '%**%' OR e.body_text LIKE '%ending%'
+                OR EXISTS (SELECT 1 FROM attachments a WHERE a.email_id = e.id AND (a.extracted_text LIKE '%**%' OR a.extracted_text LIKE '%ending%')))""", email_ids)
+        return [row["id"] for row in sorted(rows, key=lambda row: row["received_at"] or "", reverse=True)]
+
+    def open_tasks_of(self, email_ids: list[str]) -> list[dict[str, Any]]:
+        """The open tasks of these emails, the first due first: email_id, title and due_date."""
+        with self.connect() as conn:
+            rows = _in_chunks(conn, "SELECT email_id, title, due_date FROM action_items WHERE status = 'open' AND email_id IN ({})", email_ids)
+        return [dict(row) for row in sorted(rows, key=lambda row: (not row["due_date"], row["due_date"] or ""))]
+
+    def with_signal(self, key: str) -> list[str]:
+        """The emails whose fraud check found this signal, but for those you said are not fraud."""
+        with self.connect() as conn:
+            return [row[0] for row in conn.execute(
+                """SELECT c.email_id FROM fraud_checks c JOIN emails e ON e.id = c.email_id WHERE c.signals LIKE ? AND e.flags NOT LIKE '%"fraud_cleared"%'""", (f'%"{key}"%',))]
+
     def filed_by_lessons(self, domain: str) -> list[str]:
         """The emails from a domain that a correction of another email filed (or that were corrected themselves)."""
         with self.connect() as conn:

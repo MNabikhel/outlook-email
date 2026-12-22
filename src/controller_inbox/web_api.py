@@ -32,7 +32,7 @@ from starlette.concurrency import run_in_threadpool
 
 from controller_inbox import (
     agent, appearance, backups, bills, calendar_events, company, cost_codes, documents, fixes, fraud, later, learn, link_judge, links, local_llm, model_choice, model_fit, model_roles, month_end, ocr, on_hold, open_email, outlook_desktop, outlook_sync, page_details, page_view, pay_word, payapp, payment_questions,
-    same_bill, semantic, senders, services, shortcut, sort_again, statements, table_finder, table_lookup, unread_files, updates, version, vision,
+    same_bill, semantic, senders, services, shortcut, sort_again, statements, table_finder, table_lookup, unread_files, updates, vendor_page, version, vision,
 )
 from controller_inbox.local_llm import check_model
 from controller_inbox.models import DOCUMENT_LABELS, FOLDER_LABELS, IMPORTANCE_LABELS, ActionItem, ActionStatus, EmailRecord
@@ -642,6 +642,7 @@ def register_workspace(
             "coding": coding,
             # What was written about paying each bill it brings, and the sentences of a colleague's email read that way.
             "paying": paying,
+            "vendor_links": vendor_page.links_of(store, settings, email.id, paying),
             "board_day": today.isoformat(),
             "said": pay_word.said_in(store, settings, email),
             # What is known about the invoices it asks to be paid for (payment_questions.py), or null.
@@ -1186,6 +1187,26 @@ def register_workspace(
         cost_codes.ensure_workbook(settings)
         cost_codes.refresh(store, settings, force=True)
         return {"ok": True, "message": NOTICES["coding-checked"], "counts": services.coding_counts(store, settings)}
+
+    @api.get("/vendor-of/{email_id}")
+    def vendor_of(email_id: str):
+        """The vendor page of an email's vendor: ``{"key"}``, "" when it has none."""
+        email = known(email_id)
+        links_ = vendor_page.links_of(store, settings, email.id, bills.paying(store, settings, email, board_date()))
+        return {"key": links_["vendor"] or links_["sender"]}
+
+    @api.get("/vendors")
+    def find_vendors(q: str = ""):
+        """The vendors a few words name, for the search box: ``{"items": [{key, name, where}]}``."""
+        return {"items": vendor_page.find(store, settings, q[:200])}
+
+    @api.get("/vendor/{key:path}")
+    def vendor(key: str):
+        """All that is known of one vendor (vendor_page.py)."""
+        found = vendor_page.page(store, settings, key, board_date())
+        if found is None:
+            raise HTTPException(404, vendor_page.NOBODY)
+        return found
 
     @api.get("/bills")
     def bills_to_pay():

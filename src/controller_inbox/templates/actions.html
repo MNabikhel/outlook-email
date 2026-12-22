@@ -3,6 +3,7 @@
 {% block title %}Action items · CloseDesk{% endblock %}
 {% block heading %}Action items{% endblock %}
 {% block body %}
+{% set sender_page = senders_page() %}
 <section class="toolbar">
   <div class="tabs">
     <a class="{{ 'on' if status == 'open' else '' }}" href="/actions?status=open">Open</a>
@@ -49,7 +50,7 @@
           <small class="why">{{ action.detail }}</small>
           {{ copy_note(copied.get(action.id)) }}
         </td>
-        <td class="words"><a href="/inbox/{{ email.id }}">{{ email.titled }}</a><br/><small>{{ email.sender_name }}</small></td>
+        <td class="words"><a href="/inbox/{{ email.id }}">{{ email.titled }}</a><br/>{% set key = sender_page(email.id) %}<small>{% if key %}<a href="/vendor/{{ key | key_in_path }}">{{ email.sender_name }}</a>{% else %}{{ email.sender_name }}{% endif %}</small></td>
         <td>{{ email.category.value | label_doc }}</td>
       </tr>
       {% else %}

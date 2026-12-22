@@ -6,13 +6,13 @@ import { folded, hasWords, startsWords, typedWords } from "./lists.js";
 
 const SHORTCUTS = [
   ["Moving", [["j", "Next in the list"], ["k", "Previous in the list"], ["Enter", "Open the selected email"], ["u", "Back to the list"], ["Esc", "Close what's open"]]],
-  ["Acting", [["e", "Mark done or review a payment warning"], ["l", "Put away until later"], ["z", "Undo the last one, then the one before"], ["c", "Show or hide Ask CloseDesk"], ["/", "Search"], ["Ctrl K", "Jump, find or ask"]]],
+  ["Acting", [["e", "Mark done or review a payment warning"], ["l", "Put away until later"], ["v", "All about the vendor"], ["z", "Undo the last one, then the one before"], ["c", "Show or hide Ask CloseDesk"], ["/", "Search"], ["Ctrl K", "Jump, find or ask"]]],
   ["Going", [["g t", "Today"], ["g m", "Calendar"], ["g i", "Important"], ["g n", "Informational"], ["g r", "Reference"], ["g a", "All mail"], ["g k", "Tasks"], ["g l", "Later"], ["g f", "Fraud check"], ["g c", "AP coding"], ["g b", "Bills to pay"], ["g e", "Month-end"], ["g d", "Digest"], ["g s", "Settings"]]],
   ["Calendar", [["d w m", "Day, week or month"], ["t", "Back to today"], ["← →", "Earlier or later"]]],
   ["Layout", [["[", "Collapse the side bar"], ["?", "This sheet"]]],
 ];
 
-export function createOverlays({ overlay, commands, about, localMail, ask, openMail }) {
+export function createOverlays({ overlay, commands, about, localMail, ask, openMail, openVendor }) {
   let mode = "";
   let returnFocus = null;
 
@@ -51,6 +51,7 @@ export function createOverlays({ overlay, commands, about, localMail, ask, openM
     let results = [];
     let index = 0;
     let remote = [];
+    let vendors = []; // those the words typed name
     let remoteFor = ""; // the words they were found for
     let timer = 0;
     let controller = null;
@@ -80,6 +81,9 @@ export function createOverlays({ overlay, commands, about, localMail, ask, openM
         (starts ? mail : later).push({ label: item.subject, hint: from, icon: item.locked ? "lock" : "mail", run: () => openMail(item.id) });
       }
       mail.push(...later);
+      // Always with where their mail is from: anyone can use a vendor's name.
+      const known = vendors.filter((one) => hasWords(folded(`${one.name} ${one.key}`), words));
+      if (words.length && known.length) out.push({ group: "Vendors" }, ...known.map((one) => ({ label: one.name, hint: one.where === one.name ? "" : one.where, icon: "bills", run: () => openVendor(one.key) })));
       if (words.length && mail.length) out.push({ group: "Emails" }, ...mail.slice(0, 8));
       if (q) out.push({ group: "Ask CloseDesk" }, { label: `Ask: ${q}`, icon: "chat", hint: "Ctrl Enter", run: () => ask(q), ask: true });
       results = out;
@@ -139,8 +143,10 @@ export function createOverlays({ overlay, commands, about, localMail, ask, openM
       if (controller) controller.abort();
       controller = new AbortController();
       try {
-        const data = await getJSON(`/api/mail?q=${encodeURIComponent(q)}&order=starts&limit=8`, { signal: controller.signal });
+        const asked = { signal: controller.signal };
+        const [data, named] = await Promise.all([getJSON(`/api/mail?q=${encodeURIComponent(q)}&order=starts&limit=8`, asked), getJSON(`/api/vendors?q=${encodeURIComponent(q)}`, asked).catch(() => ({ items: [] }))]);
         if (input.value.trim() !== q) return;
+        vendors = named.items;
         remote = data.items;
         remoteFor = q;
         compute();
@@ -156,6 +162,7 @@ export function createOverlays({ overlay, commands, about, localMail, ask, openM
       if (q.length < 2) {
         if (controller) controller.abort();
         remote = [];
+        vendors = [];
         remoteFor = "";
       }
       compute();

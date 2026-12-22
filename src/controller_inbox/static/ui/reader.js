@@ -7,6 +7,7 @@ import { previewPane, thumb } from "./preview.js";
 import { keep, kept } from "./kept.js";
 import { toReview } from "./lists.js";
 import { findInParts, piecesFound } from "./find.js";
+import { vendorLink } from "./vendor.js";
 
 const enc = encodeURIComponent;
 
@@ -104,7 +105,7 @@ function header(d) {
     h(
       "p",
       { class: "rd-from" },
-      h("b", null, d.sender_name || (d.sender_email || "").toLowerCase()),
+      h("b", null, vendorLink(d.vendor_links.sender, d.sender_name || (d.sender_email || "").toLowerCase())),
       // In lower case, as addresses are compared: a capital I in "acmesteeI-billing.com" looks like an l.
       d.sender_name && d.sender_email ? h("span", { class: "muted" }, ` <${d.sender_email.toLowerCase()}>`) : null,
       h("span", { class: "muted" }, ` · ${d.when_full}`),
@@ -250,7 +251,7 @@ function facts(d, ctx) {
     [f.amount || taught.total ? "Also on it" : "Amounts on it", figures(f.also)],
     ["Invoice date", taught.invoice_date ? taught.invoice_date.shown : ""],
     ["Due", shown("due_date", f.due_dates, (day) => f.due_labels[day] || day) || (d.due_label && [d.due_label, f.due_note ? ` (${f.due_note})` : ""])],
-    ["Vendor", shown("vendor", f.vendors)],
+    ["Vendor", shown("vendor", f.vendors) && vendorLink(d.vendor_links.vendor, shown("vendor", f.vendors))],
     ["Account", f.accounts.join(", ")],
     ["Cost code", coding && coding.codes.length ? coding.codes.map((c) => c.code).join(", ") : ""],
   ].filter((row) => row && row[1]);

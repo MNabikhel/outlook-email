@@ -1473,13 +1473,18 @@ def _taught_line(email: EmailRecord) -> str:
     return "Fields shown on the page: " + "; ".join(said) if said else ""
 
 
-def source_cards(sources: list[EmailRecord], settings: Settings | None = None) -> list[dict[str, Any]]:
-    """The numbered emails the answer cites, with their files so a citation of a file can open it.
+def source_cards(sources: list[EmailRecord], settings: Settings | None = None, store: Store | None = None) -> list[dict[str, Any]]:
+    """The numbered emails the answer cites, with their files so a citation of a file can open it, and, given the ``store``,
+    the page of the vendor each is from.
     ``view``: the original opens in the browser (a PDF or picture that was kept); otherwise the text view."""
+    from controller_inbox import vendor_page, vendors
+
+    page_of = vendor_page.index(store, settings).link if store is not None and settings is not None and sources else lambda email_id: ""
     return [
         {
             "n": index,
             "id": email.id,
+            **({"vendor": {"key": key, "where": vendors.where(key)}} if (key := page_of(email.id)) and not attachments_locked(email) else {}),
             "subject": email.subject,
             "sender": email.sender_name or email.sender_email,
             "fraud": is_fraud(email),
@@ -2761,7 +2766,8 @@ def _sum_left_out(question: str, answer: str, listed: Listed | None, owed: bills
         groups = [("", [bill for theirs in [*owed.vendors, owed.unread] for bill in theirs])] if owed.whole else [(f"**{theirs[0]['vendor']}** ", theirs) for theirs in owed.vendors[: min(asked.order(question)[1], 3) or 1]]  # who is owed the most
     elif listed is not None and listed.bills and (listed.owes or (_ASKS_SUM.search(question) and not listed.order)):  # not "how much is the largest?"
         rows = [bill for bill in listed.bills if bills.is_owed(bill)]
-        groups = [(f"**{theirs[0]['vendor']}** ", theirs) for theirs in bills.by_vendor(rows)] if listed.owes else [("", rows)]
+        every = bills.by_vendor(rows)
+        groups = [(f"**{bills.vendor_said(theirs, every)}** ", theirs) for theirs in every] if listed.owes else [("", rows)]
     else:
         return ""
     said = [(name, sums, len(rows)) for name, rows in groups if (sums := bills.totals(rows))]
@@ -3008,7 +3014,7 @@ def answer_stream(
     # Any other answer about a bill says how it stands, too: on hold, with an OK, or with figures that don't match.
     standing = bills_asked.beside(store, settings, sources, date.fromisoformat(today)) if today and stands is None and searched.get("listed") is None else {}
     shown = [as_model_reads(store, email) for email in sources] if use_model else sources
-    event: dict[str, Any] = {"type": "sources", "sources": source_cards(shown, settings), "mode": "model" if use_model else "lookup"}
+    event: dict[str, Any] = {"type": "sources", "sources": source_cards(shown, settings, store), "mode": "model" if use_model else "lookup"}
     # Held mail the question itself is about (its words found it, it is open, or on the focus list the model answers
     # from): said above the answer. Among the rest of what was looked at, only once the answer names it
     # (``warned_when_cited``).
@@ -3562,7 +3568,7 @@ def _model_answer(ws: agent.Workspace, question: str, state: dict, *, history, f
             ws.evidence.clear()
             if len(ws.sources) > known:
                 # Emails the tools found before the overflow keep their numbers in the next prompt: the answer may cite them.
-                yield {"type": "sources", "sources": source_cards(ws.sources, settings), "mode": "model"}
+                yield {"type": "sources", "sources": source_cards(ws.sources, settings, ws.store), "mode": "model"}
             yield {"type": "step", "text": "That was more than the model can take at once; trying again with less text."}
 
 
@@ -4073,7 +4079,7 @@ def _read_and_answer(ws: agent.Workspace, question: str, state: dict, *, history
     # load the model, and the check pass after them is a reading to time, not the load.
     state["loaded"] = True
     if len(ws.sources) > known:
-        yield {"type": "sources", "sources": source_cards(ws.sources, settings), "mode": "model"}
+        yield {"type": "sources", "sources": source_cards(ws.sources, settings, ws.store), "mode": "model"}
     draft = _TODAY_LINE.sub("", _ECHO_RE.split(draft, maxsplit=1)[0].rstrip()).rstrip()
     # The draft as it is shown when nothing rewrites it.
     whole = draft + (CUT_OFF if draft and finished.get("reason") == "length" else "")

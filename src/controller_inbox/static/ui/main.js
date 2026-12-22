@@ -11,6 +11,7 @@ import { createSettings } from "./settings.js";
 import { createChat } from "./chat.js";
 import { createOverlays } from "./palette.js";
 import { traceView } from "./trace.js";
+import { vendorUrl, vendorView } from "./vendor.js";
 import { calendarView, isDay, rangeOf } from "./calendar.js";
 import { monthEndView } from "./month_end.js";
 import { OTHER_HERE, SLOW, askOnOpening, isMine, waitForCloseDesk } from "./update_ask.js";
@@ -90,6 +91,9 @@ function parse() {
   } else if (first === "trace" && second) {
     route.list = null;
     route.traceId = second;
+  } else if (first === "vendor" && second) {
+    route.list = null;
+    route.vendor = second;
   }
   else if (first === "mail") {
     route.emailId = second;
@@ -108,6 +112,7 @@ function classicUrl() {
   const { view, emailId, file, traceId, list, date } = S.route || {};
   const [key, value = ""] = (list || "").split(":");
   if (emailId || traceId) return `/inbox/${enc(emailId || traceId)}${file ? `/files/${file}` : ""}`;
+  if (view === "vendor") return `/vendor/${enc(S.route.vendor)}`;
   if (view === "digest") return date ? "/digests" : "/digest";
   if (view === "month-end") return `/month-end${S.route.month ? `?month=${enc(S.route.month)}` : ""}`;
   if (key === "search") return `/inbox?q=${enc(list.slice(7))}`;
@@ -923,15 +928,16 @@ function closeEmail() {
     S.focus = { emailId: S.route.traceId, at: "matter" };
     return navigate(`/app/mail/${enc(S.route.traceId)}`);
   }
-  if (["calendar", "settings", "digest", "month-end"].includes(S.route.view)) {
+  if (S.route.view === "vendor" && openedFrom()) return history.back(); // to the email, bill or answer it was opened from
+  if (["vendor", "calendar", "settings", "digest", "month-end"].includes(S.route.view)) {
     // The back arrow on a page of its own: to the list left open behind it.
     return navigate(S.list ? S.list.spec.url : "/app");
   }
   if (S.route.emailId) {
     // Opened from the daily digest: back to it, where it was being read.
     if (openedFrom().startsWith("/app/digest")) return history.back();
-    // Opened from the month's list: back to it, where it was being read.
-    if (openedFrom().startsWith("/app/month-end")) return history.back();
+    // Opened from the month's list or a vendor's page: back to it, where it was being read.
+    if (["/app/month-end", "/app/vendor/"].some((page) => openedFrom().startsWith(page))) return history.back();
     // Opened from a meeting: back to the calendar, with the meeting open.
     if (openedFrom().startsWith("/app/calendar")) return navigate(openedFrom());
     navigate(S.list ? S.list.spec.url : "/app");
@@ -989,7 +995,7 @@ function setReader(node, key = "", { animate = true, same = false, keys = same }
 
 /** What the reading pane shows, as its place is remembered: an email, the digest of a day, a whole matter, or the page
     beside a list, whatever has changed on it since. "" for the others. */
-const placeOf = (key) => (/^(email|digest|trace):/.test(key) ? key : (key.match(/^(overview:.*):data:[^:]*$/) || [])[1] || "");
+const placeOf = (key) => (/^(email|digest|trace|vendor):/.test(key) ? key : (key.match(/^(overview:.*):data:[^:]*$/) || [])[1] || "");
 
 /** How to give the keys back after ``at``'s page is drawn over: to the same control, else to the page's heading. On
     another page only links, the arrows to the next one and the calendar's own buttons count as the same: never a
@@ -1413,6 +1419,33 @@ function showTrace(id) {
     });
 }
 
+function showVendor(vendor) {
+  const key = `vendor:${vendor}`;
+  if (S.shown !== key) setReader(skeletonReader(), "", { animate: false });
+  const wanted = () => S.route.view === "vendor" && S.route.vendor === vendor;
+  const drawn = S.shown === key;
+  getJSON(`/api/vendor/${enc(vendor)}`)
+    .then((data) => {
+      if (!wanted()) return;
+      document.title = `${data.heading} · CloseDesk`;
+      setReader(vendorView(data, closeEmail), key);
+      if (!drawn && !S.back && !isTyping(document.activeElement)) $(".rd-subject", reader).focus({ preventScroll: true });
+    })
+    .catch((error) => {
+      if (wanted()) setReader(errorView(error.message), "error");
+    });
+}
+
+/** The page of the vendor of the email that is open, or of the row chosen (v). */
+async function vendorSelected() {
+  const { email, item } = underKeys();
+  if (!email && !item) return;
+  let key = email ? email.vendor_links.vendor || email.vendor_links.sender : item.data.vendor_key;
+  if (key === undefined) key = (await getJSON(`/api/vendor-of/${enc(item.emailId)}`).catch(() => ({ key: "" }))).key;
+  if (key) return navigate(vendorUrl(key));
+  toast("There is no vendor page for this one: it is held, or CloseDesk can't tell whose it is.");
+}
+
 let calendarPage = null;
 
 function showCalendar(route) {
@@ -1514,7 +1547,7 @@ async function sync() {
   S.route = route;
   // No email in the address now: one still on its way (a slow email, or its file) is dropped when it lands.
   if (!route.emailId) S.emailToken += 1;
-  const doc = route.view === "digest" || route.view === "settings" || route.view === "trace" || route.view === "calendar" || route.view === "month-end";
+  const doc = ["digest", "settings", "trace", "vendor", "calendar", "month-end"].includes(route.view);
   ws.classList.toggle("doc", doc);
   ws.classList.toggle("wide", Boolean(route.file));
   ws.classList.toggle("reading", Boolean(route.emailId) || doc);
@@ -1525,6 +1558,7 @@ async function sync() {
     chat.setScope(null);
     updateRail(route.view);
     if (route.view === "trace") return showTrace(route.traceId);
+    if (route.view === "vendor") return showVendor(route.vendor);
     if (route.view === "calendar") return showCalendar(route);
     if (route.view === "month-end") return showMonthEnd(route);
     return route.view === "digest" ? showDigest(route.date) : showSettings();
@@ -2305,6 +2339,7 @@ function newDay(was, today) {
   else if (S.route.view === "digest") showDigest(S.route.date);
   else if (S.route.view === "month-end") showMonthEnd(S.route, { again: true });
   else if (S.route.view === "trace") showTrace(S.route.traceId);
+  else if (S.route.view === "vendor") showVendor(S.route.vendor);
 }
 
 // The run whose end this browser has said, so a run that went wrong is said once to a page opened after it.
@@ -2605,6 +2640,7 @@ const overlays = createOverlays({
   localMail,
   ask: (question) => chat.ask(question),
   openMail: (id) => navigate(mailUrl(id)),
+  openVendor: (key) => navigate(vendorUrl(key)),
   commands: () => [
     ...NAV.filter((item) => item.id).map((item) => ({ label: item.label, icon: item.icon, keywords: item.id === "today" ? "focus home" : "go", keys: goKeys(item.url), run: () => navigate(item.url) })),
     { label: "Ask CloseDesk", icon: "chat", keywords: "chat question", keys: "c", run: () => chat.open() },
@@ -2717,7 +2753,7 @@ document.addEventListener("keydown", (event) => {
       event.target.blur();
       return;
     }
-    if (S.route && S.route.view === "trace") {
+    if (S.route && (S.route.view === "trace" || S.route.view === "vendor")) {
       event.preventDefault();
       closeEmail();
       return;
@@ -2745,7 +2781,7 @@ document.addEventListener("keydown", (event) => {
   // The calendar's own keys: t today, d / w / m the view, ← / → back and on.
   if (S.route && S.route.view === "calendar" && calendarPage && calendarPage.isConnected && calendarPage.keys(event)) return;
   // On a full page (the digest, Setup), the list behind it is hidden: its keys mustn't act on it.
-  if (ws.classList.contains("doc") && ["j", "k", "ArrowDown", "ArrowUp", "Enter", "o", "e", "l"].includes(key)) return;
+  if (ws.classList.contains("doc") && ["j", "k", "ArrowDown", "ArrowUp", "Enter", "o", "e", "l", "v"].includes(key)) return;
   const inList = listPane.contains(document.activeElement) || document.activeElement === document.body;
   // A control or a focusable box in the reader (the Page tab's boxes, a table) takes Enter itself; the list doesn't.
   const onControl = event.target.closest && event.target.closest('a, button, summary, [role=tab], [role=button], [tabindex="0"]:not([role=listbox])');
@@ -2778,6 +2814,9 @@ document.addEventListener("keydown", (event) => {
     case "l":
       event.preventDefault();
       return laterSelected();
+    case "v":
+      event.preventDefault();
+      return vendorSelected();
     case "/": {
       const search = $(".list-search", listPane);
       event.preventDefault();
