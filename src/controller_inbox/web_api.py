@@ -32,7 +32,7 @@ from starlette.concurrency import run_in_threadpool
 
 from controller_inbox import (
     agent, appearance, backups, bills, calendar_events, cost_codes, documents, fixes, fraud, later, link_judge, links, local_llm, model_choice, model_fit, model_roles, ocr, outlook_desktop, outlook_sync, page_details, page_view, payment_questions,
-    semantic, services, shortcut, sort_again, statements, table_lookup, updates, version, vision,
+    semantic, services, shortcut, sort_again, statements, table_finder, table_lookup, updates, version, vision,
 )
 from controller_inbox.local_llm import check_model
 from controller_inbox.models import DOCUMENT_LABELS, FOLDER_LABELS, IMPORTANCE_LABELS, ActionStatus, EmailRecord
@@ -1336,6 +1336,7 @@ def register_workspace(
                 "window": context_note(model),
             },
             "vision": {**setup["vision_setup"](model), "minutes_per_run": round(settings.vision_minutes_per_run)},
+            "table_finder": table_finder.describe(settings),
             "search": {**search, "indexed_label": format_when(search.get("indexed_at") or "", settings.tz)},
             "ocr_engine": ocr.engine_name(),
             "ocr_missing": "" if ocr.engine_name() else ocr.missing_note(),
@@ -1501,6 +1502,18 @@ def register_workspace(
         except ValueError:
             raise HTTPException(status_code=400, detail="Choose Automatic, Only when I ask, or Off.") from None
         return saved("vision-saved")
+
+    @api.post("/settings/table-finder")
+    async def settings_table_finder(request: Request):
+        """The one yes that downloads the table finder ({"on": true}), or its removal ({"on": false})."""
+        on = (await json_body(request)).get("on")
+        if not isinstance(on, bool):
+            raise HTTPException(status_code=400, detail="Say whether to download the table finder or remove it.")
+        # A download can take a minute: off the event loop.
+        notice = await run_in_threadpool(table_finder.turn_on if on else table_finder.turn_off, settings)
+        if notice not in ("table-finder-on", "table-finder-off"):
+            raise refused(notice)
+        return saved(notice)
 
     @api.post("/settings/context")
     async def settings_context(request: Request):

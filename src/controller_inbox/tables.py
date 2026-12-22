@@ -141,11 +141,16 @@ def _repeated_apart(rows: list[list[str | None]]) -> bool:
 
 def _period_headings(rows: list[list[str | None]]) -> bool:
     """A first row of a word, then two or more distinct periods, each over a column of figures that are not periods
-    themselves: "Account | Sep 2026 | Oct 2026 | Nov 2026" over each account's months."""
+    themselves: "Account | Sep 2026 | Oct 2026 | Nov 2026" over each account's months. The word may be left out over
+    the accounts' names."""
     first = [(cell or "").strip() for cell in rows[0]]
     lead = next((cell for cell in first if cell), "")
-    if not lead or is_value(lead):
+    if not lead:
         return False
+    if is_value(lead):
+        under = [cell for row in rows[1:] if row and (cell := (row[0] or "").strip())]
+        if first[0] or len(under) < 2 or any(is_value(cell) for cell in under):
+            return False
     columns = [index for index, cell in enumerate(first) if cell and _PERIOD_RE.fullmatch(cell)]
     if len(columns) < 2 or len({first[index] for index in columns}) != len(columns):
         return False
