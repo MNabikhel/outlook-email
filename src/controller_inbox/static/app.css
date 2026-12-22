@@ -415,6 +415,12 @@ table.mail tr.is-open td { background: #f1ead9; }
 .preview pre.body { max-height: none; }
 .preview-foot { margin-top: 20px; font-size: 14px; }
 .warn-box { background: var(--danger); color: #fff; padding: 10px 12px; border-radius: 8px; margin: 10px 0; }
+.known :is(p, ul) { margin: 0 0 8px; padding: 0; list-style: none; }
+.known li { padding: 6px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.known li:first-child { border-top: 0; }
+.known-none > span, .known-named > span, .known-held > span, .known-other > span, .known .known-warn { color: var(--danger); }
+.known .known-warn { font-weight: 600; overflow-wrap: anywhere; }
+.known .known-note { margin: 4px 0 2px; padding-left: 10px; border-left: 2px solid var(--line); font-size: 13px; color: var(--muted); }
 .warn-box a { color: #fff; text-decoration: underline; }
 .mail-tools { display: flex; gap: 8px; flex-wrap: wrap; margin: 12px 0; }
 .mail-tools a.ghost { border-radius: 8px; }
