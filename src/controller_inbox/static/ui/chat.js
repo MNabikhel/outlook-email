@@ -98,7 +98,7 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
             null,
             h("a", { href: mailHref(source), dataset: source.chat ? {} : { nav: "" }, target: source.chat ? "_blank" : null }, `[${source.n}] ${source.subject}`),
             source.sender ? h("small", null, ` · ${source.sender}`) : null,
-            source.fraud ? h("span", { class: "chip chip-danger" }, "fraud check") : null
+            source.fraud ? h("span", { class: "chip chip-danger" }, "fraud check") : source.caution ? h("span", { class: "chip chip-warn" }, "Check before paying") : null
           )
         )
       )

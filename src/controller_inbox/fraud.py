@@ -1122,6 +1122,19 @@ def doubted(email: "EmailRecord") -> bool:
     return "payment_caution" in email.flags and not attachments_locked(email)
 
 
+def caution_for_model(email: "EmailRecord") -> str:
+    """What the model is told of an email with a caution, wherever it is given one: to have it checked first, and the
+    addresses, as a name alone looks the same on a copy of someone's mail. "" for any other email."""
+    if not doubted(email):
+        return ""
+    reply_to = (email.reply_to or "").strip()
+    answers = f"; answers go to {reply_to}" if reply_to and domain_of(reply_to) != domain_of(email.sender_email) else ""
+    return (
+        "Warning: check before paying — tell the user to call the sender first, on a number they already have. "
+        f"The address it came from is {email.sender_email or 'not given'}{answers}."
+    )
+
+
 QUOTED_HELD = "(The quoted thread below this is left out: it includes an email held as possible payment fraud.)"
 HELD_FILE = "(This file is left out: it is from an email held as possible payment fraud.)"
 # How an email attached to another is kept among its files (folder_mail._forward_text).

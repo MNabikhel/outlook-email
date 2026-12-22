@@ -10,7 +10,7 @@ from datetime import timedelta
 
 import pytest
 
-from controller_inbox import actions, cli, fraud, services
+from controller_inbox import actions, agent, assistant, cli, fraud, services
 from controller_inbox.models import RawAttachment, RawMessage
 from controller_inbox.pipeline import process_message
 from controller_inbox.reading import overlay_reading
@@ -224,3 +224,47 @@ def test_the_models_summary_keeps_the_call_to_make(store, settings):
     for _again in range(2):  # and when it is read again after that
         email = overlay_reading(email, {"category": "ap_invoice", "folder": "important", "importance": "high", "summary": "Check the figures."}, now=NOW)
         assert email.summary == warned
+
+
+# ---- Ask CloseDesk and Draft reply ------------------------------------------------------------------------------
+
+
+def test_an_answer_about_a_cautioned_email_says_to_check_first(store, settings, wire):
+    events = list(assistant.answer_stream(store, settings, "What does this email say?", email_id="w1", today=NOW.date().isoformat()))
+    sources = next(event for event in events if event["type"] == "sources")
+    assert sources["warning"] == assistant.CAUTION_WARNING and sources["sources"][0]["caution"] and not sources["sources"][0]["fraud"]
+
+
+def test_the_model_is_told_to_check_first_and_from_which_address_it_came(store, settings):
+    email = put(store, settings, "w2", reply_to="karen.holt@exec-office.example")
+    ws = agent.Workspace(store, settings, [email])
+    for given in (assistant._source_block(1, email, 500, on_screen=False), agent._open_email(ws, email)):
+        assert "call the sender first" in given and "mail-exec.example" in given and "answers go to karen.holt@exec-office.example" in given, given
+
+
+def test_a_caution_the_answer_comes_to_name_is_said_then_and_never_in_place_of_the_stronger_warning():
+    cards = [{"n": 1, "fraud": False, "caution": True}, {"n": 2, "fraud": True}, {"n": 3, "fraud": False}]
+
+    def said(*pieces, **sources):
+        @assistant.warned_when_cited
+        def stream():
+            yield {"type": "sources", "sources": cards, **sources}
+            for text in pieces:
+                yield {"type": "delta", "text": text}
+
+        return [event["text"] for event in stream() if event["type"] == "warning"]
+
+    assert said("The truck comes on Friday [3].") == []
+    assert said("Robert wants a wire [", "1].") == [assistant.CAUTION_WARNING]
+    assert said("Robert [1]. ", "Harbor [2]. ", "Robert [1].") == [assistant.CAUTION_WARNING, assistant.FRAUD_WARNING]
+    assert said("Robert [1].", warning=assistant.FRAUD_WARNING) == []
+
+
+def test_a_draft_reply_confirms_nothing_until_the_call_is_made(store, settings, held):
+    invoice = put(store, settings, "b1", subject="Invoice BP-55", sender="tom@ridgelinebuild.example", name="Tom Alvarez",
+                  body="They told me their bank account has changed, please use the new account on the invoice.",
+                  files=[("BP-55.txt", "Birch Plumbing\nINVOICE BP-55\nDue date: October 1, 2026\nTotal amount due: $7,700.00")])
+    draft = assistant.draft_reply(settings, invoice, store=store)
+    assert "queue" not in draft["text"] and "received" not in draft["text"] and draft["note"].startswith(assistant.CALL_FIRST_NOTE), draft
+    follow = put(store, settings, "h2", subject="HS-7721", sender="ar@harborsteel.example", name="Harbor Steel", body="Is the update done?", answers="h1", when=NOW - timedelta(hours=1))
+    assert assistant.draft_reply(settings, follow, store=store)["mode"] == "safety"

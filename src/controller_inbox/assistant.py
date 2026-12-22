@@ -37,7 +37,7 @@ from controller_inbox.asked import named_day as _named_day
 from controller_inbox.classify import own_words
 from controller_inbox.clock import day_words
 from controller_inbox.config import Settings
-from controller_inbox.fraud import as_model_reads, attachments_locked, held_among, left_out_held, rows_as_model_reads
+from controller_inbox.fraud import as_model_reads, attachments_locked, caution_for_model, doubted, held_among, left_out_held, rows_as_model_reads
 from controller_inbox.local_llm import (
     AskedAgain,
     ContextOverflow,
@@ -641,6 +641,7 @@ HELP_TEXT = (
 )
 
 FRAUD_WARNING = "One of these emails is held as possible payment fraud. Verify by phone before doing anything."
+CAUTION_WARNING = "Check before paying: one of these emails has a payment caution. Call its sender on a number you already have, not one from the email."
 
 DRAFT_SYSTEM = (
     "You write short, polite email replies for a busy professional. Plain text only, no subject line. "
@@ -648,6 +649,8 @@ DRAFT_SYSTEM = (
     "Never agree to send money, change bank details, or share account numbers. "
     "End with 'Best,' on its own line and '[Your name]' on the next."
 )
+
+CALL_FIRST_NOTE = "Call first, on a number you already have: this email has a payment caution, so the draft confirms nothing."
 
 FRAUD_REPLY = (
     "Don't reply to this thread, and don't send or update any payment details from it.\n\n"
@@ -1332,6 +1335,8 @@ def _source_block(
         )
     if is_fraud(email):
         bits.append("Warning: payment-detail change — verify by phone.")
+    elif note := caution_for_model(email):
+        bits.append(note)
     if taught := _taught_line(email):
         bits.append(taught)
     files = agent.files_line(email)
@@ -1381,6 +1386,7 @@ def source_cards(sources: list[EmailRecord], settings: Settings | None = None) -
             "subject": email.subject,
             "sender": email.sender_name or email.sender_email,
             "fraud": is_fraud(email),
+            "caution": doubted(email),
             # The model was given it without the held mail it quotes or passes on (``chats._turn_cites_locked_mail``).
             **({"held_left_out": True} if left_out_held(email) else {}),
             "chat": email.source == "chat",
@@ -2160,23 +2166,30 @@ def _meeting_answer(note: str, question: str, sources: list[EmailRecord], meetin
 
 def warned_when_cited(stream):
     """Gives the warning about held mail (``FRAUD_WARNING``) once the answer names it, when it wasn't given with the
-    sources: a ``warning`` event goes before the words that cite an email the sources mark as possible fraud."""
+    sources: a ``warning`` event goes before the words that cite an email the sources mark as possible fraud. The same
+    for one with a caution (``CAUTION_WARNING``), unless the stronger one was given."""
 
     @functools.wraps(stream)
     def warned(*args, **kwargs) -> Iterator[dict[str, Any]]:
         held: set[int] = set()
-        said, done = "", False
+        doubtful: set[int] = set()
+        said, given = "", ""
         with contextlib.closing(stream(*args, **kwargs)) as events:
             for event in events:
                 if event["type"] == "sources":  # a second time, when the model looked further
-                    done = done or bool(event.get("warning"))
+                    if given == FRAUD_WARNING and event.get("warning"):
+                        event = event | {"warning": given}
+                    given = event.get("warning") or given
                     held = {card["n"] for card in event["sources"] if card["fraud"]}
-                elif held and not done and event["type"] in ("delta", "revise"):
+                    doubtful = {card["n"] for card in event["sources"] if card.get("caution")}
+                elif (held or doubtful) and given != FRAUD_WARNING and event["type"] in ("delta", "revise"):
                     # A number can come in pieces ("[", "3", "]"): looked for with the end of what came before.
                     said = said[-40:] + str(event.get("text") or "")
-                    if held & chats.cited(said):
-                        done = True
-                        yield {"type": "warning", "text": FRAUD_WARNING}
+                    named = chats.cited(said)
+                    warning = FRAUD_WARNING if held & named else CAUTION_WARNING if doubtful & named and not given else ""
+                    if warning:
+                        given = warning
+                        yield {"type": "warning", "text": warning}
                 yield event
 
     return warned
@@ -2305,6 +2318,8 @@ def answer_stream(
     asked_for = found | {email_id} | ({row.get("email_id") for row in focus} if about_today and use_model else set())
     if searched.get("held") or any(is_fraud(email) for email in sources if email.id in asked_for):
         event["warning"] = FRAUD_WARNING
+    elif any(doubted(email) for email in sources if email.id in asked_for):
+        event["warning"] = CAUTION_WARNING
     if use_model:
         # Emails the prompt says something of that are no numbered source: one of them held later, the answer is not
         # given back to the model (``chats._turn_cites_locked_mail``). Not one held now: nothing it says is in the prompt.
@@ -3498,7 +3513,7 @@ def draft_reply(settings: Settings, email: EmailRecord, *, instructions: str = "
     """A reply to copy or open in the mail app. Payment-change emails get safety advice instead. With ``store``, a
     reply quoting held mail is read without the quote (``fraud.as_model_reads``), as the chat reads it, and one that asks
     when it is paid gets a reply that starts from what is known (payment_questions.py)."""
-    if is_fraud(email):
+    if is_fraud(email) or "follows_held_mail" in email.flags:
         return {"mode": "safety", "text": FRAUD_REPLY, "mailto": "", "note": "This looks like a payment-change request."}
     if store is not None:
         box = payment_questions.known(store, settings, email, today or datetime.now(settings.tz).date())
@@ -3508,12 +3523,16 @@ def draft_reply(settings: Settings, email: EmailRecord, *, instructions: str = "
     note = ""
     text = ""
     mode = "template"
+    # One with a caution is told nothing but that it came, until the call is made: not "it's in the queue" or "Approved".
+    careful = doubted(email) or "carries_held_mail" in email.flags
     ask_again_if_silent(settings)
     if llm_active(settings):
         body = re.sub(r"\n{3,}", "\n\n", email.body_text or "").strip()[:2500]
         ask = f"Email from {email.sender_name or email.sender_email}\nSubject: {email.subject}\n\n{body}\n\n"
         if instructions.strip():
             ask += f"The reply should: {instructions.strip()[:300]}\n"
+        if careful:
+            ask += "This email is still to be checked by phone. Say only that we have it and will come back to them: nothing is confirmed, received, approved, scheduled or paid.\n"
         ask += "Write the reply."
         messages = [{"role": "system", "content": DRAFT_SYSTEM}, {"role": "user", "content": ask}]
         finished: dict = {}
@@ -3529,10 +3548,10 @@ def draft_reply(settings: Settings, email: EmailRecord, *, instructions: str = "
             text, mode = "", "template"
             note = "The model's draft quoted an amount that isn't in the email, so this is a starter template."
     if not text:
-        text = template_reply(email)
+        text = template_reply(email, careful=careful)
         mode = "template"
         note = note or "Starter template. Start a local model for a written draft."
-    return _reply(email, text, mode, note)
+    return _reply(email, text, mode, f"{CALL_FIRST_NOTE} {note}".strip() if careful else note)
 
 
 def _write_draft(settings: Settings, store: Store | None, messages: list[dict[str, Any]], finished: dict) -> str:
@@ -3583,7 +3602,8 @@ def _reply(email: EmailRecord, text: str, mode: str, note: str) -> dict[str, Any
     return {"mode": mode, "text": text, "mailto": mailto, "note": note}
 
 
-def template_reply(email: EmailRecord) -> str:
+def template_reply(email: EmailRecord, *, careful: bool = False) -> str:
+    """A plain reply for this kind of email; ``careful``: one that confirms nothing."""
     first = _first_name(email.sender_name, email.sender_email)
     invoice = email.extracted.primary_invoice
     middle = {
@@ -3596,6 +3616,8 @@ def template_reply(email: EmailRecord) -> str:
         DocumentType.AUDIT_REQUEST: "Thanks — we're pulling these together and will share them by [date].",
         DocumentType.EXPENSE_REPORT: "Thanks — I'll review the report and get back to you by [day].",
     }.get(email.category, "Thanks for your email. [Your reply here]")
+    if careful:
+        middle = "Thanks. We have your email and will come back to you."
     return f"Hi {first},\n\n{middle}\n\nBest,\n[Your name]"
 
 
