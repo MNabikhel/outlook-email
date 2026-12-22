@@ -599,11 +599,12 @@ def read_fixed(store: Store, settings, email: EmailRecord, n: int, *, as_of: dat
     taken back), as it was read when it came: its fields, then the email's (its own text's and its files'), and
     the email filed again from them (``refile``: done tasks and the model's reading stay). What you taught on the
     file stays as you taught it, and what its sender's other files teach is read again from the new text. ``email``
-    is as loaded after the fix (or after Undo). The fields are read from the file's first reading with the user's fixes laid over
-    it, as they were read from the first reading when it came, never from a vision model's reading of its pages.
-    Returns the email and whether its file's fields changed."""
+    is as loaded after the fix (or after Undo). Returns the email and whether its file's fields changed."""
+    from controller_inbox import fraud
     from controller_inbox.pipeline import sent_date
 
+    if fraud.check_read(store, settings, email, []):  # what you put right is the file's text too
+        return store.get_email(email.id) or email, False
     file_id = email.attachments[n - 1].id
     anchor = sent_date(email.received_at, settings, fallback=as_of)
     changed = False
@@ -626,8 +627,10 @@ def _file_of(email: EmailRecord, file_id: str) -> AttachmentRecord | None:
 
 
 def file_read_again(store: Store, email: EmailRecord, att: AttachmentRecord, anchor: date) -> ExtractedFields:
-    """One of the email's files' fields, read from its text again (``read_fixed``)."""
-    from controller_inbox import fixes, invoices, payapp
+    """One of the email's files' fields, read from its text again, with the user's fixes laid over it: each page as the
+    reading it is shown as. Where the other reading of a scan has another total, day due or number, that one is kept
+    beside it (``ExtractedFields.other_reading``), for whoever pays the bill to check."""
+    from controller_inbox import fixes, invoices, payapp, vision
     from controller_inbox.extract import extract_fields
 
     vendor = email.sender_name if email.sender_email else ""
@@ -635,7 +638,15 @@ def file_read_again(store: Store, email: EmailRecord, att: AttachmentRecord, anc
     first = store.stored_text(att.id)
     own = [fix for fix in store.page_fixes(att.id, att.sha256) if fix["kind"] == "text"]
     text = fixes.apply_to_text(first, own) if first is not None else (att.extracted_text or "")
-    fresh = payapp.with_pay_app(extract_fields(f"{att.filename}\n{text}", as_of=anchor, extra_vendor=vendor), att.filename, text)
+    def read(words: str) -> ExtractedFields:
+        return payapp.with_pay_app(extract_fields(f"{att.filename}\n{words}", as_of=anchor, extra_vendor=vendor), att.filename, words)
+
+    fresh = read(text)
+    rows = store.page_readings(att.id, att.sha256) if first is not None else {}
+    if rows:
+        text, fresh = _of_both_readings(first, own, rows, text, fresh, read)
+        old = replace(old, account_last4=list(dict.fromkeys([*old.account_last4, *(accounts := vision.accounts_read(rows))])),
+                      mentions_routing_or_account=old.mentions_routing_or_account or bool(accounts))
     # The bank numbers were read from the file before its text was masked: the masked text has none to read again.
     fresh = replace(fresh, account_last4=list(old.account_last4), mentions_routing_or_account=old.mentions_routing_or_account or fresh.mentions_routing_or_account)
     for field, entry in old.taught.items():
@@ -644,6 +655,120 @@ def file_read_again(store: Store, email: EmailRecord, att: AttachmentRecord, anc
     learnt = templates(store, email, not_attachment=att.id) if email.sender_email else []
     fresh, _filled = with_learnt(fresh, text, learnt, as_of=anchor)
     return invoices.of_file(replace(att, extracted_text=text, extracted_fields=fresh), anchor)
+
+
+def _of_both_readings(first: str, own: list[dict], rows: dict[int, dict], text: str, fields: ExtractedFields, read) -> tuple[str, ExtractedFields]:
+    """A file with pages the page reader read: the text it is shown as and the fields in it (``read``), those of its
+    first reading (``text``, ``fields``) where it has none, and what the two have differently."""
+    from controller_inbox import fixes, vision
+
+    shown, doubtful = vision.first_and_shown(first, rows)
+    shown = fixes.apply_to_text(shown, own, note=False)
+    if shown == text:
+        return text, fields
+    fresh, reader = read(shown), next(iter(vision.reader_name(row.get("model") or "") or "The page reader" for row in rows.values()))
+    if not vision.said_something("\n".join(body for _page, body in vision.page_bodies(text)) or text):
+        return shown, replace(fresh, other_reading={"alone": reader})
+    if fresh.payable is None and fields.payable is not None:
+        # The page reader's page doesn't say what is to pay, and the first reading does.
+        fresh = replace(fresh, payable=fields.payable, amount_unsure=False, currencies={**fields.currencies, **fresh.currencies},
+                        amounts=list(dict.fromkeys([*fresh.amounts, fields.payable])))
+    if not fresh.due_dates:
+        fresh = replace(fresh, due_dates=list(fields.due_dates))
+    if not fresh.invoice_numbers:
+        fresh = replace(fresh, invoice_numbers=list(fields.invoice_numbers))
+    # The page reader's are used and OCR's are named, unless its own rows don't come to the total it read: then the other
+    # way round.
+    total, due, number = fresh.payable, fresh.primary_due, fresh.primary_invoice
+    others = {}
+    if swap := doubtful and None not in (total, fields.payable) and total != fields.payable:
+        others["total"] = fresh.amount_text(total)
+        fresh = replace(fresh, payable=fields.payable, amounts=list(dict.fromkeys(fields.payable if amount == total else amount for amount in fresh.amounts)))
+    elif total != fields.payable:
+        others["total"] = fields.amount_text(fields.payable) if fields.payable is not None else NOTHING
+    if due != fields.primary_due:
+        others["due_date"] = _day_shown(due if swap else fields.primary_due or "") or NOTHING
+        if swap and fields.primary_due:
+            fresh = replace(fresh, due_dates=list(fields.due_dates))
+    if number != fields.primary_invoice and (swap or not fields.primary_invoice or fields.primary_invoice not in fresh.invoice_numbers):
+        others["invoice_number"] = (number if swap else fields.primary_invoice) or NOTHING
+        if swap and fields.primary_invoice:
+            fresh = replace(fresh, invoice_numbers=list(fields.invoice_numbers))
+    return shown, replace(fresh, other_reading={**others, "by": reader if swap else "OCR"} if others else {})
+
+
+# What the bill says a reading has where it has no total, day due or number at all ("OCR read nothing for the total").
+NOTHING = "nothing"
+
+
+def _day_shown(day: str) -> str:
+    try:
+        return f"{date.fromisoformat(day):%m/%d/%Y}"
+    except ValueError:
+        return day
+
+
+def pages_read(store: Store, settings, email_id: str, *, now=None) -> None:
+    """After the page reader read pages of an email's files: the email read again from them, as it would have been read
+    with that text when it came (``sort_again.read_again``: what you did with it stays, and so does a hold). Its bill, its
+    tasks and its due date then say what the file does."""
+    from datetime import datetime, timezone
+
+    from controller_inbox import cost_codes, fraud, payapp, pipeline, sort_again, statements
+    from controller_inbox.links import conversation_members
+
+    now = now or datetime.now(timezone.utc)
+    for _again in range(5):  # you may be marking it done meanwhile
+        said = store.said_by_user()
+        stored = store.get_email(email_id)
+        if stored is None:
+            return
+        if held := fraud.attachments_locked(stored):  # it stays as it is filed; its figures are there when you let it go
+            email, check = copy.deepcopy(stored), None
+            anchor = pipeline.sent_date(email.received_at, settings, fallback=now.astimezone(settings.tz).date())
+            for att in email.attachments:
+                att.extracted_fields = file_read_again(store, email, att, anchor)
+            email.extracted = email_read_again(email, anchor)
+        else:
+            email, check = sort_again.read_again(store, settings, stored, fraud.trust_context(store, settings), now=now)
+        with store.transaction() as conn:
+            if store.get_emails([email_id], conn=conn).get(email_id) != stored or store.said_by_user(conn=conn) != said:
+                continue
+            if changed := email != stored:
+                store.upsert_email(email, conn=conn)
+            if check is not None:
+                fraud.save_check(store, email, check, now=now, conn=conn)
+            break
+    else:
+        return
+    if held or not changed:
+        return
+    statements.forget(store)
+    payapp.settle(store, settings, email, now=now)
+    cost_codes.refresh(store, settings, email_ids=[email_id])
+    if fraud.attachments_locked(email):
+        fraud.held_now(store, settings, email, now=now)
+    else:
+        conversation = conversation_members(store, email.id, email.threading, email.internet_message_id, email.conversation_id)
+        pipeline._settle_conversation(store, settings, email, conversation, now=now)
+
+
+def scans_read_again(store: Store, settings, *, batch: int = 20) -> int:
+    """Once after an update: the mail whose scans the page reader read under an older version, which didn't check what it
+    read for fraud, nor give the bill its amount. ``batch`` at a time; resumes where the last call stopped. Returns how
+    many emails were looked at."""
+    after = store.get_state("scans_read") or "0"
+    if after == "all":
+        return 0
+    with store.connect() as conn:
+        rows = conn.execute(
+            "SELECT e.rowid, e.id FROM emails e WHERE e.rowid > ? AND EXISTS (SELECT 1 FROM attachments a JOIN page_readings p "
+            "ON p.attachment_id = a.id WHERE a.email_id = e.id) ORDER BY e.rowid LIMIT ?", (int(after), batch),
+        ).fetchall()
+    for _rowid, email_id in rows:
+        pages_read(store, settings, email_id)
+    store.set_state("scans_read", str(rows[-1][0]) if rows else "all")
+    return len(rows)
 
 
 def email_read_again(email: EmailRecord, anchor: date) -> ExtractedFields:
@@ -666,7 +791,7 @@ def email_read_again(email: EmailRecord, anchor: date) -> ExtractedFields:
 
 
 # Changed whenever a bill's number, total or day due is read differently, so stored bills are read again.
-FIGURES_VERSION = "3"
+FIGURES_VERSION = "4"
 
 
 def bills_read_again(store: Store, settings, *, batch: int = 50) -> int:

@@ -389,7 +389,9 @@ def _here(asked: _Asked, rows: list[tuple[EmailRecord, dict[str, Any]]], number:
     """The email that brought an invoice, of those that did, and its line: one not marked done before a done one, the
     first received before its copies. Of two that differ (a corrected invoice, two vendors' same number) both are told,
     and which one holds isn't guessed."""
-    card, bill = min(rows, key=lambda pair: (pair[1]["mark"] != "", pair[0].received_at or ""))
+    copies = asked.store.closed_copies()  # closing another copy isn't doing the bill, and says which one holds
+    card, bill = min(rows, key=lambda pair: (pair[1]["mark"] != "", pair[0].id in copies, pair[0].received_at or ""))
+    rows = [pair for pair in rows if pair[1] is bill or pair[0].id not in copies]
     done = next((other["marked_at"] for _card, other in rows if other["mark"] == "done"), "")
     others = [(theirs, other) for theirs, other in rows if other is not bill and other["mark"] != "not_bill" and _differs(bill, other)]
     if says and any(other["amount"] is not None and abs(says[1] - other["amount"]) <= 0.005 for _card, other in others):

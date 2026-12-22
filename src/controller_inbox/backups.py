@@ -216,13 +216,13 @@ def daily(store: Store, settings: Settings) -> Path | None:
     some."""
     key = str(settings.db_path)
     with _one_at_a_time:
+        _tidy(settings)  # on days with nothing to copy too: what a stopped backup left can be as large as the mail
         try:
             today = folder(settings) / f"closedesk-{datetime.now(settings.tz):%Y-%m-%d}.db"
             if today.exists() or not store.real_mail_count():
                 return None
             if time.monotonic() - _failed_at.get(key, float("-inf")) < TRY_AGAIN_AFTER:
                 return None
-            _tidy(settings)
             made = _copy(settings, today)
             _push_out(settings, made)
             _failed_at.pop(key, None)

@@ -560,7 +560,10 @@ def is_ledger_account(match: re.Match[str]) -> bool:
     """Whether the number a pattern found after "account" is one of the books, not of a bank: named so just before
     ("GL account 615020", "code to account 615020") or written as an account with its sub-account ("6150-20"), in a
     sentence that says nothing of a bank."""
-    text, start, end = match.string, match.start(), match.end()
+    # 1,000 characters either side at most: a text with no full stop would be gone through whole for every number in it.
+    text = match.string[max(0, match.start() - 1_000) : match.end() + 1_000]
+    start = min(match.start(), 1_000)
+    end = start + match.end() - match.start()
     begins = max(text.rfind(mark, 0, start) for mark in ("\n", ". ", "! ", "? "))
     stops = [at for mark in ("\n", ". ", "! ", "? ") if (at := text.find(mark, end)) >= 0]
     if _BANK_WORD.search(text[begins + 1 : min(stops, default=len(text))]):
@@ -1346,7 +1349,7 @@ def _figure(match: re.Match[str]) -> float | None:
 _REMITTANCE = re.compile(r"(?i)\b(?:remittance|payment)\s+(?:advice|notice|detail|summary)|\bpayment\s+remittance\b")
 _SENT_RE = re.compile(
     r"(?i)\b(?P<label>(?:total\s+)?net\s+(?:amount\s+)?(?:paid|payment)|(?:total\s+)?(?:ach|check|cheque|eft|wire|deposit)\s+(?:amount|total)|(?:total\s+)?(?:payment\s+amount|amount\s+paid)|total\s+paid|"
-    r"(?:check|cheque|ach|eft|wire)\s+(?:(?:no\.?|number|#)\s*)?[\w-]{0,20}\s*(?:for|of|in\s+the\s+amount\s+of))\s*[:|-]?\s*" + _MARK + r"?\s*(?P<amount>\d[\d,]{0,15}\.\d{2})(?!\d)"
+    r"(?:check|cheque|ach|eft|wire)\s{1,8}(?:(?:no\.?|number|#)\s{0,8})?[\w-]{0,20}\s{0,8}(?:for|of|in\s+the\s+amount\s+of))\s{0,8}(?:[:|-]\s{0,8})?" + _MARK + r"?\s{0,8}(?P<amount>\d[\d,]{0,15}\.\d{2})(?!\d)"
 )
 
 

@@ -24,7 +24,7 @@ import pytest
 from fastapi.testclient import TestClient
 from openpyxl import Workbook
 
-from controller_inbox import assistant, cli, services, web
+from controller_inbox import assistant, cli, fraud, services, web
 from controller_inbox.cli import load_sample
 from controller_inbox.config import Settings
 from controller_inbox.demo import make_pdf
@@ -130,14 +130,19 @@ def test_empty_state_and_reload(store, settings):
 def test_folder_done_and_preview_correction(store, settings, as_of_now):
     ingest_demo(store, settings, now=as_of_now)
     client = TestClient(create_app(settings, store))
-    email = store.list_emails(folder="important", limit=1)[0]
+    rows = store.list_emails(folder="important", limit=-1)
+    email = next(row for row in rows if not fraud.attachments_locked(row))
+    held = next(row for row in rows if fraud.attachments_locked(row))
     before = store.counts()["important"]
 
     page = client.get("/folder/important")
     assert f"/inbox/{email.id}/done?next=" in page.text
+    assert f"/inbox/{held.id}/done?" not in page.text and f'href="/inbox/{held.id}#fraud">Review warning' in page.text
 
     done = client.post(f"/inbox/{email.id}/done", params={"next": "/folder/important"}, follow_redirects=False)
-    assert done.status_code == 303 and done.headers["location"] == "/folder/important"
+    tasks = len(email.actions)
+    said = f"/folder/important?closed={tasks}" if tasks else "/folder/important"  # how many tasks were done with it
+    assert done.status_code == 303 and done.headers["location"] == said
     assert store.is_done(email.id)
     assert f'data-email="{email.id}"' not in client.get("/folder/important").text
     assert "Show 1 done" in client.get("/folder/important").text
@@ -852,10 +857,13 @@ def test_an_old_notice_isnt_carried_to_the_next_action(client, loaded):
 def test_done_in_a_folder_and_on_the_action_items_goes_back_to_the_same_list(client, loaded):
     """The same rows and tab, at the row beside the one dealt with."""
     rows = loaded.list_emails(folder="important", order="score")
-    first, second = rows[0].id, rows[1].id
+    held = [fraud.attachments_locked(row) for row in rows]
+    n = held.index(False)  # a held one has "Review warning" in place of Done
+    first, second = rows[n].id, rows[n + 1].id
     page = client.get("/folder/important?limit=400&notice=busy").text
     back = f"/folder/important?limit=400#mail-{second}"
     assert f'action="/inbox/{first}/done?next={quote(back)}"' in page and f'id="mail-{second}"' in page
+    assert not held[-1]
     last, before = rows[-1].id, rows[-2].id
     assert f'action="/inbox/{last}/done?next={quote(f"/folder/important?limit=400#mail-{before}")}"' in page
 

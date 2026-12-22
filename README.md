@@ -196,9 +196,15 @@ In **Ask CloseDesk**, a question about a scan shows the page reader at work (*Ov
 The comparison:
 
 - A figure both readings have is confirmed. Where they differ, both are kept, and each reading's printed totals are checked against the rows above them.
-- With a document reader (OvisOCR2), the page the chat and the table lookup read is its reading, whenever it read the page (OCR's stays only for a page it found nothing on). A note at the top of the page says so, and what OCR read differently is listed under it for whoever checks; those differences are OCR's misreads almost every time, so they don't flag the answer.
+- With a document reader (OvisOCR2), the page the chat and the table lookup read is its reading, whenever it read the page. OCR's stays for a page it found nothing on, and for one where its reading stops before the page does (the last lines, or the total to pay, are missing). A note at the top of the page says so, and what OCR read differently is listed under it. An answer that uses one of those figures or dates says what OCR read and to check it against the file.
+- Dates are compared like figures: 10/15/2026 and Oct 15, 2026 are the same day, and a different day is a difference, never an agreement.
+- Over a PDF's own text a model's reading is never shown when any figure differs: a printed total that doesn't add up stays as printed, with what the model read listed under it.
 - With a general model (Qwen3.5), the page is the model's reading when its totals hold up at least as well and most of its figures agree with OCR's; otherwise OCR's. A figure in an answer that only that model read (or read differently) gets a check under the answer: *check it against the file*.
 - The file's page (and the workspace's file view) shows both readings side by side, the figures they differ on marked.
+
+What a page says goes through the fraud check as soon as it is read, before it is kept: an email it would have been held for is held then, no more of its pages are read, and Ask CloseDesk is given none of it. Marking it **Not fraud** lifts that, as ever. Then the email's amount, due date, invoice number and tasks are read again from the page as shown. Where OCR read another amount, date or number, the bill and its task say so (*This scan was read two ways, and OCR read $2,678.54 for the total: check it against the file*); a total that the reader's own rows don't come to doesn't replace OCR's; and a scan that only the page reader could read says that too. What you corrected yourself always wins. The search finds the words the page reader read.
+
+When LM Studio stops answering, the read stops, says how many pages are left, and doesn't count it against the page. A page the reader itself couldn't read twice is left out of automatic reads; a question about the file offers it again. A long file is read 20 pages at a time.
 
 Pages read this way: a scanned PDF's pages, a picture, and a PDF page whose table doesn't add up as read. The original is never changed: the first reading stays stored, the model's beside it, and a reading is only used while the file is the same one it was made from.
 
@@ -306,7 +312,7 @@ CloseDesk makes `AP cost codes/AP cost codes.xlsx` next to the `inbox` folder (`
 * otherwise the code you last confirmed for that vendor. An address many vendors' invoices come from (QuickBooks, Bill.com, a scanner, a colleague passing them on) isn't a vendor: the name on the invoice, or the one it was sent under, has to be the same. When the invoice names a job that is a business unit of the workbook (or its PO starts with one), only that job's codes are suggested: the vendor's last one there, else the same account under it. Another job's code is only mentioned, as *last used on 23092*;
 * otherwise a description whose words are on the invoice. Its tax, freight and handling lines say nothing about what was bought: a code that matches only those is offered under *Also possible*, unless that line is most of the bill (a carrier's invoice).
 
-While the workbook can't be opened (Excel has it), the suggestions there are stay as they were, and a confirmed code is never replaced. The email page shows the code with **Confirm**, or **Revise** to pick other codes (several for a split invoice). A code-shaped number on the invoice that isn't in the workbook is pointed out. The **AP coding** page lists invoices waiting for review (one you marked done, or not a bill, is under All only), and *Search all mail* finds an invoice by its code or description.
+Until the workbook has a code, AP coding says to add them first, its invoices say **Waiting for your codes**, and nothing counts them as work to do. While the workbook can't be opened (Excel has it), the suggestions there are stay as they were, and a confirmed code is never replaced. The email page shows the code with **Confirm**, or **Revise** to pick other codes (several for a split invoice). A code-shaped number on the invoice that isn't in the workbook is pointed out. The **AP coding** page lists invoices waiting for review (one you marked done, or not a bill, is under All only), and *Search all mail* finds an invoice by its code or description.
 
 ## Sample mailbox
 
@@ -353,9 +359,9 @@ For any inbox:
 For invoices, banking, payroll, and close (the finance profile adds the month-end view; the fraud and invoice checks run in every profile):
 
 - **Payment-instruction / BEC trap.** “Our bank details have changed, please wire today” is treated as critical. The only task is *verify by phone*; any other task the model suggests is removed, and the summary says to phone and not to pay.
-- **Duplicate invoice detection** on invoice number (the classic double-entry from a resent PDF).
+- **Duplicate invoice detection** on invoice number (the classic double-entry from a resent PDF). The email says which other one has the number and what differs, with **Same bill: close this copy** and **Different bills**, which is remembered.
 - **Missing attachment** when the body says “please see attached” and nothing arrived.
-- **Month-end countdown** and extra weight on recs, payroll, and workpapers in the last week of the month.
+- **Month-end countdown** and extra weight on recs, payroll, and workpapers in the last week of the month. A bank statement or workpaper that comes in the first ten days of a month is due five working days later: it belongs to the month being closed.
 - **Cash application** vs **AP invoice** vs **outgoing wire**, so remittances and bills are not one pile.
 - **CSV export** of the action list for the spreadsheet workflow you already have.
 - **Local-first.** SQLite on disk. The sample mailbox needs no Azure tenant.
@@ -479,8 +485,9 @@ src/controller_inbox/
                     it, the task to check one that doesn't match, and the retainage held
   bills.py          Bills to pay: the invoices not marked done, by when they are due, added up a week at a time
   pay_word.py       What colleagues wrote about paying a bill, and the holds and OKs set by hand
-  asked_numbers.py      Which invoices such an email names, one by one, in a list or by a pay app's number, and what it says each is
+  same_bill.py      Two emails with one invoice number: which, what differs, and what you said of them
   payment_questions.py  "Where is our payment?": what is known about the invoices it names, and the reply that starts from it
+  asked_numbers.py  Which invoices such an email names, one by one, in a list or by a pay app's number, and what it says each is
   statements.py     A vendor's statement checked against the mail: which of its invoices are here, with the request for the rest
   statement_lines.py  The lines of a vendor's statement, read only when they add up to the total it prints
   later.py          Emails put away until a day, and brought back on it
@@ -508,6 +515,7 @@ src/controller_inbox/
   agent.py          Ask CloseDesk's read-only tools, notepad, and context budget
   assistant.py      Ask CloseDesk chat and reply drafts (local model, or lookups without one)
   asked.py          The days and amounts a question names: "by Friday", "over $5,000", "in the next 7 days"
+  bills_asked.py    What is on hold, who said OK, the retainage and the pay apps that don't match, asked of Ask CloseDesk: as Bills to pay has it
   answers.py        An answer being written: it goes on when its page is left, and Stop ends it
   answer_check.py   Checks a finished answer's figures and citations against what was read
   chats.py          Ask CloseDesk conversations kept with their files, to reopen and to inform later answers
@@ -532,6 +540,8 @@ src/controller_inbox/
                     CloseDesk started as (what it says and compares, whatever CloseDesk-Update puts in its folder); and
                     whose it is (its folder's and user's fingerprints, in /health): only your own is shown instead of a
                     second started
+  under_way.py      What CloseDesk is doing that closing it would cut off (mail, an answer, a backup), in one sentence:
+                    closing the window asks with it, and Update now waits with it
   updates.py        Whether a newer CloseDesk is out (asked of GitHub as it opens and once a day), the question the
                     first page asks about it, and Settings' Update button
   app_window.py     The CloseDesk window (`launch.py --app`, pywebview): starts CloseDesk and shows it, stops it when

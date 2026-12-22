@@ -1022,13 +1022,48 @@ def test_run_without_the_dashboard_still_reads_before_it_ends(settings, store, m
     assert cli._run(settings, store, args) == 0 and calls == [1]
 
 
-def test_a_reading_already_under_way_at_the_start_is_said_in_the_window_not_as_an_error_on_the_page(capsys):
+def test_opened_again_while_the_closed_one_still_ends_the_new_mail_is_read_once_it_has(monkeypatch, capsys):
+    # A CloseDesk just closed holds the run's lock until it ends, 15 seconds at worst: opened again meanwhile, CloseDesk
+    # skipped reading the new mail, left it in the drop folder and said nothing.
+    from controller_inbox.overnight import RunBusy
+
+    monkeypatch.setattr(cli, "BUSY_LOOK", 0.01)
+    monkeypatch.setattr(cli, "_print_overnight", lambda result: None)
+    tries, shown = [], []
+
+    def read(_progress):
+        tries.append(1)
+        if len(tries) < 4:
+            raise RunBusy()
+        return {"headline": "Read 3 new files."}
+
+    result = cli._read_behind(read, lambda *_a: None, lambda stage, *_a: shown.append(stage))
+    assert result == {"headline": "Read 3 new files."} and shown == ["waiting"] * 3
+    assert "skipped" not in capsys.readouterr().out
+
+
+def test_waiting_for_another_run_ends_when_closedesk_is_to_stop(monkeypatch):
+    from controller_inbox.overnight import RunBusy
+
+    monkeypatch.setattr(cli, "BUSY_LOOK", 0.01)
+    tries: list = []
+
+    def busy(_progress):
+        tries.append(1)
+        raise RunBusy()
+
+    result = cli._read_behind(busy, lambda *_a: None, lambda *_a: None, lambda: len(tries) == 3)
+    assert result["quiet"] is True and len(tries) == 3
+
+
+def test_a_reading_already_under_way_at_the_start_is_said_in_the_window_not_as_an_error_on_the_page(capsys, monkeypatch):
     # The overnight schedule (or another run) holds the lock as CloseDesk opens: nothing the user did.
     from controller_inbox.overnight import RunBusy
 
     def busy(_progress):
         raise RunBusy()
 
+    monkeypatch.setattr(cli, "BUSY_WAIT", 0)
     result = cli._read_behind(busy, lambda *_a: None, lambda *_a: None)
     assert result == {"kind": "outlook", "quiet": True, "message": str(RunBusy())}
     assert "already processing mail" in capsys.readouterr().out

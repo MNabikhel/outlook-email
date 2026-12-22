@@ -172,7 +172,7 @@ def test_update_now_waits_while_mail_is_processed_and_is_offered_when_done(downl
             # The keyboard's place stays in the question (Update now, pressed, can't keep it): on Not now.
             assert page.evaluate("document.activeElement.textContent") == "Not now"
             release.set()
-            page.wait_for_function("() => document.querySelector('#update-ask').innerText.includes('The mail is done: CloseDesk can update now.')")
+            page.wait_for_function("() => document.querySelector('#update-ask').innerText.includes('That is done: CloseDesk can update now.')")
             assert page.is_enabled("#update-ask button:has-text('Update now')")
             # As on a page loaded again meanwhile: the focus stays on Not now (a key pressed then must not update).
             assert page.evaluate("document.activeElement.textContent") == "Not now"
@@ -184,8 +184,8 @@ def test_update_now_waits_while_mail_is_processed_and_is_offered_when_done(downl
 
 
 def test_classic_setups_update_button_is_offered_once_the_mail_is_done(download, settings, loaded, page, monkeypatch):
-    # Classic Setup has no look at the mail being processed: its Update button stayed disabled, "It can update once the
-    # mail being processed now is done" with it, after the mail was done, until the page was loaded again.
+    # Classic Setup has no look at the mail being processed: its Update button stayed disabled, what it waited for
+    # with it, after the mail was done, until the page was loaded again.
     app = opened(settings, loaded, monkeypatch)
     release = threading.Event()
     app.state.job.start(lambda progress: release.wait(30))
@@ -197,7 +197,7 @@ def test_classic_setups_update_button_is_offered_once_the_mail_is_done(download,
             page.wait_for_selector("#update-ask", state="detached")
             button = "#update form[action='/settings/update'] button"
             assert page.is_disabled(button)
-            assert "It can update once the mail being processed now is done." in page.inner_text("#update")
+            assert updates.BUSY in page.inner_text("#update")
             release.set()
             page.wait_for_function(f"() => !document.querySelector({button!r}).disabled", timeout=10000)
             said = page.inner_text("#update")
@@ -207,6 +207,34 @@ def test_classic_setups_update_button_is_offered_once_the_mail_is_done(download,
             assert app.state.stop_server.calls == 1
     finally:
         release.set()
+
+
+def test_update_waits_for_a_backup_and_is_offered_once_it_is_made(download, settings, loaded, page, monkeypatch):
+    # A backup being made was cut off by Update now, and nothing said so. Refused in the question with what it waits for,
+    # the same in the workspace's Settings, and offered again in both once that is done.
+    app = opened(settings, loaded, monkeypatch)
+    assert app.state.work.begin("backup")
+    waits = "CloseDesk is still making a backup. It can update once that is done."
+    with serving(app) as base:
+        page.goto(base + "/app/settings")
+        page.wait_for_selector(DIALOG)
+        page.click("#update-ask button:has-text('Update now')")
+        page.wait_for_function(f"() => document.querySelector('#update-ask').innerText.includes({waits!r})")
+        assert page.is_disabled("#update-ask button:has-text('Update now')")
+        app.state.work.end("backup")
+        page.wait_for_function(f"() => document.querySelector('#update-ask').innerText.includes({updates.DONE!r})")
+        assert page.is_enabled("#update-ask button:has-text('Update now')")
+        page.click("#update-ask button:has-text('Not now')")
+        assert app.state.work.begin("backup")
+        page.reload()
+        page.wait_for_selector("#set-update-waits")
+        assert page.inner_text("#set-update-waits") == waits and page.is_disabled("#set-update button")
+        app.state.work.end("backup")
+        page.wait_for_selector("#set-update button:enabled")
+        assert page.inner_text("#set-update-waits") == updates.DONE
+        page.click("#set-update button")
+        page.wait_for_function("() => document.body.innerText.includes('Updating CloseDesk')")
+        assert app.state.stop_server.calls == 1
 
 
 @pytest.mark.parametrize("first", ["/", "/app"])
@@ -646,7 +674,7 @@ def test_on_the_classic_today_page_the_mail_done_is_said_once_the_page_loaded_ag
             page.click("#update-ask button:has-text('Update now')")
             page.wait_for_function(f"() => document.querySelector('#update-ask').innerText.includes({updates.BUSY!r})")
             release.set()
-            page.wait_for_function("() => (document.querySelector('#update-ask[open]') || {}).innerText?.includes('The mail is done: CloseDesk can update now.')", timeout=20000)
+            page.wait_for_function("() => (document.querySelector('#update-ask[open]') || {}).innerText?.includes('That is done: CloseDesk can update now.')", timeout=20000)
             assert page.is_enabled("#update-ask button:has-text('Update now')")
             assert page.query_selector(".job.running") is None, "the page shows the mail it read"
     finally:

@@ -107,6 +107,16 @@ CREATE TABLE IF NOT EXISTS bill_marks (
     PRIMARY KEY (email_id, bill)
 );
 
+-- What the user said of two emails with one invoice number (same_bill.py): 'same', this one is another copy and was
+-- closed as one, or 'different', two bills.
+CREATE TABLE IF NOT EXISTS copy_answers (
+    email_id TEXT NOT NULL,
+    other_id TEXT NOT NULL,
+    answer TEXT NOT NULL,
+    at TEXT NOT NULL,
+    PRIMARY KEY (email_id, other_id)
+);
+
 -- What the user set about paying a bill (pay_word.py), each kept: 'hold', 'ok' (who gave it, and when), 'lifted', or
 -- 'not' for a colleague's hold about none of the bills. ``bill`` is as in ``bill_marks``; ``note_id`` the colleague's
 -- email a hold was taken from, with who wrote it.
@@ -507,6 +517,8 @@ EMAIL_ROWS = (
     ("cost_codings", "email_id"),
     ("bill_marks", "email_id"),
     ("pay_marks", "email_id"),
+    ("copy_answers", "email_id"),
+    ("copy_answers", "other_id"),
     ("outlook_items", "email_id"),
     ("corrections", "email_id"),
     ("fraud_log", "email_id"),
@@ -516,6 +528,7 @@ EMAIL_ROWS = (
 # files' pages: page_fixes), the fraud log, and the meetings its invitation named (Outlook deletes a meeting request
 # once it is answered; the meeting is still on). A cost code they confirmed for it is kept too (``delete_emails``).
 HISTORY_TABLES = frozenset({"corrections", "page_fixes", "fraud_log", "meetings", "requests_gone"})
+_CLOSED_COPY = "COALESCE(done_at, '') != '' AND id IN (SELECT email_id FROM copy_answers WHERE answer = 'same')"
 # The calendar's meetings for a window (meetings_between): those starting from ``LONGEST_MEETING`` before it, read by
 # their start; and the few begun before that which end in the window, read by their end.
 LONGEST_MEETING = timedelta(days=31)
@@ -1580,9 +1593,9 @@ class Store:
                 f" + CASE WHEN fold(summary) {_LIKE} THEN 2 ELSE 0 END"
                 f" + CASE WHEN fold(body_text) {_LIKE} THEN 1 ELSE 0 END"
                 f" + CASE WHEN {_FILES_SEARCHED} AND EXISTS (SELECT 1 FROM attachments a WHERE a.email_id = emails.id AND {_FILE_SEARCHED}"
-                f" AND (fold(a.filename) {_LIKE} OR fold(a.extracted_text) {_LIKE})) THEN 1 ELSE 0 END)"
+                f" AND (fold(a.filename) {_LIKE} OR fold(a.extracted_text) {_LIKE} OR {_PAGE_SAYS})) THEN 1 ELSE 0 END)"
             )
-            params.extend([like] * 7)
+            params.extend([like] * 8)
         window, window_params = "", []
         if received_from:
             window += " AND received_at >= ?"
@@ -1829,10 +1842,29 @@ class Store:
                 "SELECT substr(received_at, 1, 10) AS day, MIN(received_at) FROM emails WHERE COALESCE(received_at, '') != '' GROUP BY day ORDER BY day DESC"
             )]
 
-    def done_times(self, email_ids: list[str]) -> dict[str, str]:
-        """When each of these emails was marked done, by id; none for one that isn't."""
+    def answer_copy(self, email_id: str, others: list[str], answer: str) -> None:
+        """Remember whether this email's invoice is the ``others``' ("same") or a bill of its own ("different")."""
+        at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        with self.transaction() as conn:
+            for other in others:
+                conn.execute("INSERT OR REPLACE INTO copy_answers (email_id, other_id, answer, at) VALUES (?, ?, ?, ?)", (email_id, other, answer, at))
+
+    def closed_copies(self) -> set[str]:
+        """The emails marked done as another copy of a bill: that says nothing about whether the bill is done."""
         with self.connect() as conn:
-            rows = _in_chunks(conn, "SELECT id, done_at FROM emails WHERE COALESCE(done_at, '') != '' AND id IN ({})", email_ids)
+            return {row[0] for row in conn.execute(f"SELECT id FROM emails WHERE {_CLOSED_COPY}")}
+
+    def different_bills(self, email_id: str) -> set[str]:
+        """The emails with this one's invoice number that the user said bring another bill, whichever was asked about."""
+        with self.connect() as conn:
+            return {row[0] for row in conn.execute(
+                "SELECT other_id FROM copy_answers WHERE email_id = ? AND answer = 'different'"
+                " UNION SELECT email_id FROM copy_answers WHERE other_id = ? AND answer = 'different'", (email_id, email_id))}
+
+    def done_times(self, email_ids: list[str]) -> dict[str, str]:
+        """When each of these emails was marked done, by id; none for one that isn't, or was closed as another copy."""
+        with self.connect() as conn:
+            rows = _in_chunks(conn, f"SELECT id, done_at FROM emails WHERE COALESCE(done_at, '') != '' AND NOT ({_CLOSED_COPY}) AND id IN ({{}})", email_ids)
         return {row["id"]: row["done_at"] for row in rows}
 
     def statement_haves(self, vendor: str) -> dict[str, str]:
@@ -1881,7 +1913,7 @@ class Store:
         """The invoices of the bills marked done, as ``find_duplicate_invoices`` finds them, in one go: (number, its
         sender's address, the file's SHA-256, the email's id). Not of mail that only names one (a colleague's question),
         nor of mail held as possible payment fraud: marking those done says nothing about the bill."""
-        done = _INVOICES_HELD.format(emails=f"WHERE COALESCE(done_at, '') != '' AND {_BRINGS_INVOICE} AND NOT {_HELD_SQL}")
+        done = _INVOICES_HELD.format(emails=f"WHERE COALESCE(done_at, '') != '' AND {_BRINGS_INVOICE} AND NOT {_HELD_SQL} AND NOT ({_CLOSED_COPY})")
         with self.connect() as conn:
             rows = conn.execute(f"SELECT number, sender_email, sha256, email_id FROM ({done}) WHERE COALESCE(number, '') != ''").fetchall()
         return [(row["number"], row["sender_email"] or "", row["sha256"] or "", row["email_id"]) for row in rows]
@@ -2551,29 +2583,40 @@ class Store:
             )
             conn.execute("DELETE FROM page_failures WHERE attachment_id = ? AND page = ?", (attachment_id, page))
 
-    def note_page_failure(self, attachment_id: str, page: int, *, sha256: str, error: str, model: str = "") -> None:
+    def note_page_failure(self, attachment_id: str, page: int, *, sha256: str, error: str, model: str = "", counts: bool = True) -> None:
+        """``counts=False``: the model's server failed, not the page: it isn't held against it (``page_failures``), but
+        the page waits its turn behind the others (``pages_put_off``)."""
+        one = int(counts)
         with self.connect() as conn:
             conn.execute(
                 """
-                INSERT INTO page_failures (attachment_id, page, sha256, tries, error, updated_at, model) VALUES (?, ?, ?, 1, ?, ?, ?)
+                INSERT INTO page_failures (attachment_id, page, sha256, tries, error, updated_at, model) VALUES (?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(attachment_id, page) DO UPDATE SET
                     tries = CASE WHEN page_failures.sha256 = excluded.sha256 AND page_failures.model = excluded.model
-                        THEN page_failures.tries + 1 ELSE 1 END,
+                        THEN page_failures.tries + excluded.tries ELSE excluded.tries END,
                     sha256 = excluded.sha256, error = excluded.error, updated_at = excluded.updated_at, model = excluded.model
                 """,
-                (attachment_id, page, sha256 or "", error[:300], _now(), model or ""),
+                (attachment_id, page, sha256 or "", one, error[:300], _now(), model or ""),
             )
 
     def page_failures(self, attachment_id: str, sha256: str = "", model: str | None = None) -> dict[int, int]:
         """Page -> how many times in a row the vision model failed to read it (this file's, when sha256 is given;
-        only ``model``'s failures, when given, and those kept before the model was)."""
+        only ``model``'s failures, when given, and those kept before the model was). Not the times its server didn't
+        answer, which older versions counted too."""
         with self.connect() as conn:
-            rows = conn.execute("SELECT page, sha256, tries, model FROM page_failures WHERE attachment_id = ?", (attachment_id,)).fetchall()
+            rows = conn.execute("SELECT page, sha256, tries, error, model FROM page_failures WHERE attachment_id = ?", (attachment_id,)).fetchall()
         return {
             int(row["page"]): int(row["tries"])
             for row in rows
             if (not sha256 or row["sha256"] in {"", sha256}) and (model is None or row["model"] in {"", model})
+            and row["tries"] and not _SERVER_FAILED.match(row["error"] or "")
         }
+
+    def pages_put_off(self) -> set[tuple[str, int]]:
+        """(attachment id, page) of the pages the model's server failed on when they were last asked for."""
+        with self.connect() as conn:
+            rows = conn.execute("SELECT attachment_id, page, tries, error FROM page_failures").fetchall()
+        return {(row["attachment_id"], int(row["page"])) for row in rows if not row["tries"] or _SERVER_FAILED.match(row["error"] or "")}
 
     # What the user fixed on a file's page (fixes.py) ---------------------------------------------
 
@@ -2663,6 +2706,11 @@ class Store:
         with self.connect() as conn:
             rows = _readings_for(conn, [attachment_id]).get(attachment_id, {})
         return _same_file(rows, sha256)
+
+    def file_readings(self, attachment_ids: list[str]) -> dict[str, dict[int, dict]]:
+        """Attachment id -> page -> the stored reading, for several files."""
+        with self.connect() as conn:
+            return _readings_for(conn, attachment_ids)
 
     def chat_readings(self, chat_id: str) -> dict[str, dict[int, dict]]:
         """Attachment id -> page -> reading, for a conversation's files."""
@@ -3945,9 +3993,12 @@ def _readings_for(conn: sqlite3.Connection, attachment_ids: list[str]) -> dict[s
     for chunk in _chunks(attachment_ids):
         marks = ", ".join("?" for _ in chunk)
         rows.extend(conn.execute(f"SELECT * FROM page_readings WHERE attachment_id IN ({marks}) ORDER BY page", chunk).fetchall())
+    from controller_inbox.vision import refused
+
     out: dict[str, dict[int, dict]] = {}
     for row in rows:
-        out.setdefault(row["attachment_id"], {})[int(row["page"])] = {key: row[key] for key in row.keys()}
+        if not refused(row["model_text"]):  # "I can't read this image", kept as the page's text by an older version
+            out.setdefault(row["attachment_id"], {})[int(row["page"])] = {key: row[key] for key in row.keys()}
     return out
 
 
@@ -4087,6 +4138,8 @@ def _email_from_rows(
     )
 
 
+# How a failure kept by an older version begins when it was the model's server that failed.
+_SERVER_FAILED = re.compile(r"Server error|\[Errno|\[WinError|Server disconnected|All connection attempts failed|peer closed", re.I)
 _LIKE = "LIKE ? ESCAPE '\\'"
 # Mail the fraud check let through, or that the user said wasn't fraud (for sender and domain history).
 _NOT_FLAGGED = (
@@ -4106,6 +4159,12 @@ _FILE_SEARCHED = (
     f" AND (a.sha256 IN ({_HELD_FILES}) OR a.filename LIKE '% › %' OR a.extracted_text LIKE 'Forwarded message%'))"
 )
 
+# What the page reader read on a file's pages is that file's text too.
+_PAGE_SAYS = (
+    "EXISTS (SELECT 1 FROM page_readings p WHERE p.attachment_id = a.id AND (p.sha256 = '' OR COALESCE(a.sha256, '') IN ('', p.sha256))"
+    f" AND fold(p.model_text) {_LIKE})"
+)
+
 # Whether a word of the subject, the sender's name or address starts as typed: after a space, an address's @, a bracket,
 # a quotation mark or a hyphen.
 _BEFORE_A_WORD = ("% ", "%@", "%(", '%"', "%-", "%/")
@@ -4116,7 +4175,7 @@ _MATCH_ANY = (
     f"(fold(subject) {_LIKE} OR fold(sender_email) {_LIKE} OR fold(sender_name) {_LIKE} OR fold(summary) {_LIKE}"
     f" OR fold(body_text) {_LIKE}"
     f" OR {_FILES_SEARCHED} AND EXISTS (SELECT 1 FROM attachments a WHERE a.email_id = emails.id AND {_FILE_SEARCHED}"
-    f" AND (fold(a.filename) {_LIKE} OR fold(a.extracted_text) {_LIKE}))"
+    f" AND (fold(a.filename) {_LIKE} OR fold(a.extracted_text) {_LIKE} OR {_PAGE_SAYS}))"
     # The cost code an AP invoice was coded to, and its description, find it too.
     f" OR EXISTS (SELECT 1 FROM cost_codings c WHERE c.email_id = emails.id AND fold(c.codes) {_LIKE}))"
 )

@@ -885,12 +885,16 @@ def _seen_once(answer: str, files: list[tuple[str, str]]) -> list[str]:
     not, so the answer says to check it against the page."""
     if not any("[Read two ways" in body for _name, body in files):
         return []
-    from controller_inbox.vision import unconfirmed
+    from controller_inbox.vision import dates, unconfirmed, unconfirmed_dates
 
-    doubtful = {}
+    doubtful, days = {}, {}
     for _name, body in files:
         doubtful.update(unconfirmed(body))
+        days.update(unconfirmed_dates(body))
     checks, said = [], set()
+    for day, written in dates(answer).items():
+        if day in days:
+            checks.append(f"{written[0]} was read from the page by the vision model only ({days[day]}): check it against the file.")
     for number in numbers_in(answer):
         for value, other in doubtful.items():
             if abs(abs(float(value)) - number.value) <= number.tolerance + 1e-9 and value not in said:

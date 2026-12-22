@@ -20,7 +20,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from controller_inbox import app_window, cli, updates, version
+from controller_inbox import app_window, cli, under_way, updates, version
 
 ROOT = Path(__file__).resolve().parent.parent
 URL = "http://127.0.0.1:8765/"
@@ -319,7 +319,7 @@ def make_app(webview, computer, tmp_path, *, owned=True) -> app_window.App:
     app = app_window.App(webview, url=URL, port=8765, owned=owned, log=tmp_path / "CloseDesk-app.log")
     app.popen = computer.popen
     app.answers = computer.answers
-    app.working = lambda: computer.busy
+    app.working = lambda: app_window.BUSY_CLOSE if computer.busy is True else computer.busy or ""
     app.open_url = computer.opened.append
     app.open_launcher = lambda why="": computer.launcher.append(why)
     app.update_running = lambda: computer.updating
@@ -2054,6 +2054,24 @@ def test_on_a_mac_the_first_close_while_mail_is_processed_asks_closedesks_questi
     thread.join(10)
 
 
+def test_on_a_mac_the_first_close_asks_about_what_is_under_way_now(computer, tmp_path):
+    # Reading scans isn't picked up as CloseDesk opens again, as mail being processed is: on a Mac, which reads the
+    # question before the closing handler runs, it promised that all the same.
+    computer.busy = question = under_way.close_question(["vision"])
+    webview = FakeWebview()
+    app = make_app(webview, computer, tmp_path)
+    app.platform, app.ask_every = "darwin", 0.02
+    thread, _ = running(app)
+    window = window_of(webview)
+    window.cocoa = True
+    until(lambda: window.localization["global.quitConfirmation"] == question, what="the question")
+    assert window.person_closes(answer=False) is False and window.asked == [question]
+    computer.busy = False
+    until(lambda: window.localization["global.quitConfirmation"] == app_window.BUSY_CLOSE)
+    window.person_closes()
+    thread.join(10)
+
+
 def test_on_a_mac_the_first_close_during_an_update_says_it_finishes_by_itself(computer, tmp_path):
     computer.update_code = None
     webview = FakeWebview()
@@ -2335,6 +2353,41 @@ def test_closedesk_ends_in_time_whatever_still_runs_beside_it(tmp_path):
                               text=True, timeout=60)
         assert time.monotonic() - started < 30, f"a thread still running kept CloseDesk open after {args} was done"
         assert done.returncode == code, done.stderr
+
+
+def test_closedesk_ends_with_its_own_code_while_a_scan_is_being_read(tmp_path):
+    # Update now stops CloseDesk while it reads a scan by itself. Python ended the reading thread inside the OCR engine,
+    # which on Linux breaks the whole program off (exit code -6): "CloseDesk stopped unexpectedly", and no update.
+    pytest.importorskip("rapidocr_onnxruntime")
+    script = tmp_path / "reading.py"
+    script.write_text(
+        "import io, runpy, sys, threading, time\nfrom PIL import Image, ImageDraw\nfrom controller_inbox import cli, ocr\n"
+        "page = Image.new('L', (1700, 2200), 255)\n"
+        "for y in range(60): ImageDraw.Draw(page).text((100, 100 + y * 33), f'Line {y}: invoice amount {y * 37}.00', fill=0, font_size=28)\n"
+        "scan = io.BytesIO()\npage.save(scan, 'PNG')\n"
+        "ocr.image_text(scan.getvalue())\n"  # the engine is loaded
+        "def read():\n    while True: ocr.image_text(scan.getvalue())\n"
+        "def main():\n    threading.Thread(target=read, daemon=True).start()\n    time.sleep(1)\n"
+        "    print('CloseDesk stops now to update')\n    return 75\n"
+        # As it ends, Python takes a moment to put away what a CloseDesk with mail holds.
+        "class Held:\n    def __del__(self, wait=time.sleep): wait(3)\n"
+        "cli.held = Held()\n"
+        "cli.main = main\nsys.argv = ['controller_inbox', 'run']\nrunpy.run_module('controller_inbox', run_name='__main__')\n",
+        encoding="utf-8",
+    )
+    env = {**os.environ, "PYTHONPATH": str(ROOT / "src")}
+    done = subprocess.run([sys.executable, str(script)], env=env, capture_output=True, text=True, timeout=120)
+    assert done.returncode == 75 and "stops now to update" in done.stdout, (done.returncode, done.stderr[-500:])
+
+
+def test_closedesk_that_cant_load_still_ends_with_an_error(tmp_path):
+    # Ending with its own code at the very end mustn't turn an error on the way into a quiet end.
+    broken = tmp_path / "broken"
+    broken.mkdir()
+    (broken / "sitecustomize.py").write_text("import sys\nsys.modules['controller_inbox.cli'] = None\n", encoding="utf-8")
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(broken), str(ROOT / "src")])}
+    done = subprocess.run([sys.executable, "-m", "controller_inbox", "status"], env=env, cwd=tmp_path, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 1 and "controller_inbox.cli" in done.stderr
 
 
 def test_leaving_in_time_keeps_the_exit_code(tmp_path):
