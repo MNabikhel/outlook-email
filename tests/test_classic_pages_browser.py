@@ -1280,3 +1280,44 @@ def test_after_a_correction_from_the_keys_they_are_on_what_is_said_at_the_top(de
     page.locator("#correct textarea").fill("It is from the bank.")
     at = press_and_wait(page, page.locator("#correct button[type=submit]"))
     assert at["tag"] == "P" and "Category corrected" in at["words"], at
+
+
+def test_the_focus_ring_shows_on_the_dark_strips(desk, page):
+    page.goto(f"{desk.url}/actions")
+    page.click("#chat-toggle")
+    close = page.locator("#chat [data-action='close-chat']")
+    close.focus()
+    page.keyboard.press("Shift+Tab")
+    page.keyboard.press("Tab")
+    assert close.evaluate("el => getComputedStyle(el).outlineColor") == "rgb(255, 255, 255)"
+    page.evaluate("""() => { const box = document.querySelector('#toast'); box.hidden = false;
+      box.innerHTML = '<span>Done.</span><button type="button">Undo</button>'; box.querySelector('button').focus(); }""")
+    assert page.locator("#toast button").evaluate("el => getComputedStyle(el).outlineColor") == "rgb(255, 255, 255)"
+
+
+def test_nothing_slides_for_those_who_ask_for_less_movement(desk, page):
+    page.emulate_media(reduced_motion="reduce")
+    page.goto(f"{desk.url}/actions")
+    page.click("#chat-toggle")
+    page.evaluate("""() => { for (const name of ['drawer', 'chat-history']) { const el = document.createElement('div');
+      el.className = name; el.id = `moves-${name}`; document.body.append(el); } }""")
+    for selector in ("#moves-drawer", "#moves-chat-history"):
+        assert page.locator(selector).evaluate("el => getComputedStyle(el).animationName") == "none"
+    assert page.locator("#chat").evaluate("el => getComputedStyle(el).transitionDuration") == "0s"
+
+
+@pytest.mark.parametrize("path", ["/settings", "/coding", "/bills", "/fraud"])
+def test_headings_are_in_order_for_a_screen_reader(desk, page, path):
+    page.goto(f"{desk.url}{path}")
+    levels = page.locator(".main :is(h1,h2,h3,h4,h5,h6)").evaluate_all(
+        "all => all.map(h => Number(h.getAttribute('aria-level') || h.tagName[1]))")
+    assert levels[0] == 1 and all(after <= before + 1 for before, after in zip(levels, levels[1:])), levels
+
+
+def test_a_link_within_grey_text_is_underlined(desk, page):
+    for address in ("/settings", "/app/settings", "/app/calendar"):
+        page.goto(f"{desk.url}{address}")
+        page.wait_for_selector("h1")
+        page.evaluate("""document.body.insertAdjacentHTML('beforeend', '<p class="muted">See <a id="grey-link" href="#x">this</a>.</p>')""")
+        line = page.locator("#grey-link").evaluate("el => getComputedStyle(el).textDecorationLine")
+        assert line == "underline", address

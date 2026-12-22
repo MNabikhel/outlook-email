@@ -2181,4 +2181,14 @@
     };
     tzSelect.addEventListener("change", showZone);
   }
+
+  /* Headings in order for a screen reader: a panel's title is an h3 for its look, one step under the page's h1. */
+  const above = [];
+  for (const heading of $$(".main :is(h1, h2, h3, h4, h5, h6)")) {
+    const tag = Number(heading.tagName[1]);
+    while (above.length && above[above.length - 1].tag >= tag) above.pop();
+    const level = above.length ? above[above.length - 1].level + 1 : 1;
+    above.push({ tag, level });
+    if (level !== tag) heading.setAttribute("aria-level", String(level));
+  }
 })();

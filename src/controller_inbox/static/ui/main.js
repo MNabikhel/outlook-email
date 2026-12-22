@@ -168,6 +168,15 @@ function buildRail() {
     )
   );
   replace($(".rail-toggle"), icon("sidebar", 17));
+  nameRailToggle();
+}
+
+/** What the side bar's button would do now, as its name. */
+function nameRailToggle() {
+  const button = $(".rail-toggle");
+  const said = root.dataset.rail === "collapsed" ? "Show the side bar labels" : "Collapse the side bar";
+  button.setAttribute("aria-label", said);
+  button.title = `${said} ( [ )`;
 }
 
 function updateRail(active) {
@@ -203,6 +212,7 @@ function toggleRail() {
   const collapsed = root.dataset.rail !== "collapsed";
   if (collapsed) root.dataset.rail = "collapsed";
   else delete root.dataset.rail;
+  nameRailToggle();
   try {
     localStorage.setItem("closedesk-rail", collapsed ? "collapsed" : "open");
   } catch (error) {
@@ -495,7 +505,7 @@ function listHeader(spec) {
   );
   let extra = null;
   if (spec.kind === "task") {
-    extra = h("div", { class: "segs small" }, ["open", "done", "all"].map((status) => h("a", { class: `seg${spec.status === status ? " on" : ""}`, href: listSpec(`tasks:${status}`).url, dataset: { nav: "" } }, status.charAt(0).toUpperCase() + status.slice(1))));
+    extra = h("div", { class: "segs small" }, ["open", "done", "all"].map((status) => h("a", { class: `seg${spec.status === status ? " on" : ""}`, href: listSpec(`tasks:${status}`).url, dataset: { nav: "" }, "aria-current": spec.status === status ? "true" : null }, status.charAt(0).toUpperCase() + status.slice(1))));
   } else if (spec.kind === "coding") {
     const counts = (data && data.counts) || (S.meta && S.meta.coding) || {};
     const labels = { review: "To review", suggested: "Suggested", unmatched: "No code", confirmed: "Confirmed", all: "All" };
@@ -2654,6 +2664,14 @@ document.addEventListener("keydown", (event) => {
     return;
   }
   if (event.key === "Escape") {
+    // A file's More menu is closed first, not the email under it.
+    const more = event.target.closest && event.target.closest("details.file-more[open]");
+    if (more) {
+      event.preventDefault();
+      more.open = false;
+      $("summary", more).focus();
+      return;
+    }
     if (chat.closeHistory()) return event.preventDefault();
     if (chatCovers() || (document.activeElement && document.activeElement.closest("#chat"))) {
       if (chat.busy()) return;

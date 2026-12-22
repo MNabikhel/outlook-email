@@ -472,3 +472,61 @@ def test_only_held_or_cautioned_mail_is_said_to_be_flagged(site, page, loaded):
         why = page.locator("#reader .rd-grid2 .rd-h", has_text="Why it")
         why.wait_for()
         assert why.text_content() == heading, id
+
+
+def test_esc_in_a_file_s_more_menu_closes_the_menu_and_not_the_email(site, page):
+    page.goto(f"{site}/app/mail/demo-inv-10482")
+    menu = page.locator("details.file-more").first
+    menu.locator("summary").focus()
+    page.keyboard.press("Enter")
+    page.wait_for_selector("details.file-more[open]")
+    page.keyboard.press("Tab")  # into the menu
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(300)
+    assert page.locator("details.file-more[open]").count() == 0
+    assert _path(page).startswith("/app/mail/demo-inv-10482")
+    assert page.evaluate("document.activeElement.matches('details.file-more > summary')")
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_the_focus_ring_shows_on_the_dark_message(site, page, theme):
+    import palette_math as pm
+
+    page.goto(f"{site}/app/all")
+    page.wait_for_selector("#list .item")
+    page.evaluate(f"document.documentElement.dataset.theme = '{theme}'")
+    page.locator("#list .items").focus()
+    page.keyboard.press("ArrowDown")
+    page.keyboard.press("e")
+    page.locator(".toast-action").focus()
+    for button in (".toast-action", ".toast-close"):
+        page.locator(button).focus()
+        page.wait_for_timeout(300)
+        ring, ground = page.locator(button).evaluate(
+            "el => [getComputedStyle(el).outlineColor, getComputedStyle(el.closest('.toast')).backgroundColor]"
+        )
+        hex_of = lambda rgb: "#" + "".join(f"{int(float(n)):02x}" for n in rgb[rgb.index("(") + 1:-1].split(",")[:3])
+        assert pm.contrast(hex_of(ring), hex_of(ground)) >= 3, (button, ring, ground)
+
+
+def test_those_who_ask_for_less_movement_get_no_smooth_scroll_to_a_draft(site, page):
+    page.emulate_media(reduced_motion="reduce")
+    page.add_init_script("""window.__scrolls = []; const real = Element.prototype.scrollIntoView;
+      Element.prototype.scrollIntoView = function (how) { window.__scrolls.push(how && how.behavior); return real.call(this, how); };""")
+    page.goto(f"{site}/app/mail/demo-inv-10482")
+    page.get_by_role("button", name="Draft reply").click()
+    page.wait_for_selector(".draft-text")
+    assert "smooth" not in page.evaluate("window.__scrolls")
+
+
+def test_the_side_bar_button_and_the_task_tabs_say_how_they_stand(site, page):
+    page.goto(f"{site}/app/tasks")
+    page.wait_for_selector("#list .seg")
+    assert page.locator("#list .seg[aria-current='true']").inner_text() == "Open"
+    toggle = page.locator(".rail-toggle")
+    assert toggle.get_attribute("aria-label") == "Collapse the side bar"
+    toggle.click()
+    assert toggle.get_attribute("aria-label") == "Show the side bar labels"
+    page.reload()
+    page.wait_for_selector("body.ready")
+    assert toggle.get_attribute("aria-label") == "Show the side bar labels"
