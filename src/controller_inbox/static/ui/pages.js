@@ -191,7 +191,12 @@ export const fraudCheckLink = (data) =>
 /** One closed line on every email that came in. Opened, it lists the filed ones: "Needs me" puts one on Today, and those
     with nothing left to do are marked done together. */
 export function cameIn(data, actions) {
-  const came = data.today.came_in;
+  const n = data.today.undo;
+  const line = cameLine(data.today.came_in, actions);
+  return n ? h("div", null, line, h("button", { type: "button", class: "btn btn-sm came-undo", onclick: (event) => actions.undoFiled(event.currentTarget) }, `Undo (${n} marked done)`)) : line;
+}
+
+function cameLine(came, actions) {
   if (!came.filed.length) return h("p", { class: "came-in" }, came.line);
   const n = came.closable.length;
   return h(

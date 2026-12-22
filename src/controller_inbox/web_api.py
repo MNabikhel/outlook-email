@@ -1270,11 +1270,13 @@ def register_workspace(
 
     @api.post("/today/filed/done")
     async def filed_done(request: Request):
-        """Mark done the filed emails the page showed (``ids``), or put back the ones it marked (``undo``)."""
+        """Mark done the filed emails the page showed (``ids``), or put back the ones it marked (``undo``: their ids, or true for
+        all of today's)."""
         data = await json_body(request)
         undo, ids = data.get("undo"), data.get("ids")
-        if isinstance(undo, list):
-            today_page.undo_filed(store, board_date(), [str(one) for one in undo])
+        if undo is True or isinstance(undo, list):
+            with service_errors():
+                today_page.undo_filed(store, board_date(), None if undo is True else [str(one) for one in undo])
             return {"ok": True, "ids": [], "counts": store.counts()}
         wanted = [str(one) for one in ids] if isinstance(ids, list) else []
         return {"ok": True, "ids": today_page.mark_filed_done(store, settings, board_date(), wanted), "counts": store.counts()}

@@ -1768,9 +1768,22 @@ const filedDone = (ids, button) =>
     (done) => `${plural(done.ids.length, "email")} marked done.`
   );
 
+/** Put back those marked done together, while the day lasts: the message with Undo goes after a few seconds. */
+async function undoFiled(button) {
+  button.disabled = true;
+  try {
+    afterChange((await postJSON("/api/today/filed/done", { undo: true })).counts);
+    toast("Put back: the filed emails you had marked done.");
+  } catch (error) {
+    button.disabled = false;
+    toast(error.message, { tone: "error" });
+  }
+  poll();
+}
+
 const cameOpen = (open) => (open === undefined ? S.cameOpen : (S.cameOpen = open));
 
-const todayActions = { processMail, loadSample, loadModel, keepModel, sortAgain, needsMe, filedDone, cameOpen, openFailed, okFailed };
+const todayActions = { processMail, loadSample, loadModel, keepModel, sortAgain, needsMe, filedDone, undoFiled, cameOpen, openFailed, okFailed };
 
 /* ---------- Bills to pay ---------- */
 

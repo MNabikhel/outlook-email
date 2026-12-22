@@ -55,6 +55,7 @@ NOTICES = {
     "needs-me": "It is on Today until you mark it done.",
     "filed-done": "Marked done: the filed emails you looked over. Undo is on the line they came from, until tomorrow.",
     "filed-none": "Nothing was marked done: those emails changed since the page was opened. They are as they are now.",
+    "filed-gone": "Nothing was put back: those emails aren't marked done any more, or it was more than a day ago. Look for them in Done.",
     "filed-back": "Put back: the filed emails you had marked done.",
     "later-away": "Put away until the day you picked. Until then it is under Later; on that day it is back on Today.",
     "later-past-due": "Put away until the day you picked, which is after it is due. It is under Later until then.",

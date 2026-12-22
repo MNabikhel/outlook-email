@@ -1852,6 +1852,7 @@ dialog.update-ask progress { width: 100%; }
 .list-brief, .list-foot { display: none; }
 /* One closed line on what came in, and in it the filed emails to look over. */
 .came-in { margin: 0; overflow-wrap: anywhere; }
+.came-undo { margin-top: 8px; }
 .came-in summary { cursor: pointer; line-height: 1.5; }
 .came-in .look { color: var(--accent); white-space: nowrap; }
 .came-in summary:hover .look { text-decoration: underline; }
