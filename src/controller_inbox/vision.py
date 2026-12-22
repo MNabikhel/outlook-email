@@ -26,11 +26,13 @@ import threading
 import time
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from decimal import Decimal, InvalidOperation
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import TYPE_CHECKING
+
+import httpx
 
 from controller_inbox import memo, ocr, tables
 from controller_inbox.documents import MARKER_RE, MAX_PDF_PAGES, PAGE_MARKER_RE
@@ -150,7 +152,7 @@ def shown_choice(comparison: Comparison, model_page: str, *, model: str, first_n
     """Which reading a page is shown as: a document reader's over OCR's (not over a PDF's own text) when it read the
     page and has most of OCR's figures, else as the comparison chose. The chat, the file's page and the workspace
     all go by this."""
-    if first_name == "OCR" and trusted_reader(model) and said_something(model_page) and _covers(comparison):
+    if first_name == "OCR" and trusted_reader(model) and said_something(model_page) and _covers(comparison) and not comparison.cut_short:
         return "model"
     return comparison.choice
 
@@ -238,10 +240,7 @@ def shown_by(row: dict) -> str:
     if not model_page.strip() and not said_something(row.get("first") or ""):
         # A blank page (the back of a sheet): the model read it and found nothing, as OCR did.
         return "reader" if trusted_reader(model) else "model"
-    if saved:
-        comparison = Comparison.from_dict(saved)
-    else:
-        comparison = compare(row.get("first") or "", model_page, ocr=named == "OCR", trusted=trusted_reader(model))
+    comparison = _compared(row.get("first") or "", row, model_page)
     if shown_choice(comparison, model_page, model=model, first_name=named) != "model":
         return "first"
     return "reader" if trusted_reader(model) else "model"
@@ -589,6 +588,8 @@ def transcribe(
     limit = reader.max_tokens or MAX_TOKENS
     probs: list = []
     text, looped = _transcribe_once(settings, messages, on_piece, {"temperature": 0.0}, model=model, limit=limit, probs=probs)
+    if not looped and refused(text):
+        raise Refused("the model says it can't read this page")
     if not looped:
         _fill_confidence(confidence, probs)
         return text
@@ -663,9 +664,24 @@ def _transcribe_once(
 # and amount after it ("account 987654321 for 4,750.00").
 _SECRET = re.compile(
     r"(\b(?:routing(?:\s+(?:number|no\.?))?|aba|sort\s+code|iban|account(?:\s+(?:number|no\.?|#))?|"
-    r"acct\.?(?:\s+(?:number|no\.?))?|a/c)\b(?:[\s#:*_|.]|</?t[dhr]\b[^>]*>)*)([A-Z]{2}\d{2}[A-Z0-9]{10,30}|(?=(?:[A-Z]*[ -]?\d){6})[A-Z0-9]+(?:[ -]\d+)*(?![\d,.]\d))\b",
+    r"acct\.?(?:\s+(?:number|no\.?))?|a/c)\b(?P<between>(?:[\s#:*_|.]|</?t[dhr]\b[^>]*>)*))(?P<number>[A-Z]{2}\d{2}[A-Z0-9]{10,30}|(?=(?:[A-Z]*[ -]?\d){6})[A-Z0-9]+(?:[ -]\d+)*(?![\d,.]\d))\b",
     re.IGNORECASE,
 )
+
+
+# Where one table row ends and the next begins.
+_ROW_BREAK = re.compile(r"</?tr\b|\|[ \t]*\n[ \t]*\|", re.IGNORECASE)
+_BOOKS = re.compile(r"\b(?:g\s*/?\s*l|general\s+ledger|ledger|expense|cost|nominal)\b", re.IGNORECASE)
+
+
+def _under_its_label(match: re.Match[str]) -> bool:
+    """Whether a number written in the table row after its label is under it: only when the label is its row's first cell.
+    A last column "Account" says nothing of the next row's first number, the invoice's."""
+    if not _ROW_BREAK.search(match["between"]):
+        return True
+    before = match.string[max(0, match.start() - 2_000) : match.start()]
+    row = re.split(r"<tr\b[^>]*>|\n", before, flags=re.IGNORECASE)[-1]
+    return not re.sub(r"<[^>]*>|[|\s*_#]", "", row)
 
 
 # A column heading naming a bank account or routing number; a plain "Account" column holds GL codes.
@@ -679,18 +695,22 @@ _SECRET_HEADING = re.compile(
 def _masked_cell(heading: str, cell: str) -> str:
     """A table cell masked to its last four digits when its column heading names a bank account or routing number."""
     digits = re.sub(r"\D", "", cell or "")
+    if len(digits) <= 8 and _BOOKS.search(heading or "") and not re.search(r"(?i)\bbank|\brouting|\biban|\baba\b", heading):
+        return cell  # an account of the books ("GL Account No.")
     return f"****{digits[-4:]}" if len(digits) >= 4 and _SECRET_HEADING.search(heading or "") else cell
 
 
 def mask_secrets(markdown: str) -> str:
     """The model's reading with bank account, routing and IBAN numbers masked to their last four digits, as
     CloseDesk masks every file's text."""
-    from controller_inbox.extract import redact_financial_secrets
+    from controller_inbox.extract import is_ledger_account, redact_financial_secrets
 
     def mask(match: re.Match[str]) -> str:
-        digits = re.sub(r"\D", "", match.group(2))
+        digits = re.sub(r"\D", "", match["number"])
         if not digits:
             return match.group(0)  # a word after the label ("Account Balance"), not a number
+        if not _under_its_label(match) or (match.group(1)[:2].lower() == "ac" and is_ledger_account(match)):
+            return match.group(0)
         return f"{match.group(1)}****{digits[-4:]}"
 
     return redact_financial_secrets(_SECRET.sub(mask, markdown or ""))
@@ -795,6 +815,53 @@ class CutOff(Exception):
 
 class Blank(Exception):
     """The model finished without writing anything: the page is blank (the back of a sheet)."""
+
+
+class Refused(Exception):
+    """The model wrote that it can't read the page, not what is on it."""
+
+
+_REFUSAL = re.compile(
+    r"\bI(?:['’]m| am)? (?:sorry|can['’]?t|cannot|can not|could ?n['’]t|unable to|not able to|don['’]t see|do not see)\b"
+    r"|\b(?:image|picture|page|photo|scan|text|document) (?:is|appears(?: to be)?|seems(?: to be)?) (?:too |very |completely |mostly )*"
+    r"(?:blurry|blurred|unreadable|illegible|unclear|low[- ]resolution|dark)\b",
+    re.IGNORECASE,
+)
+_THE_PAGE = re.compile(r"\b(?:image|picture|page|photo|scan|text|document|read|transcribe)\b", re.IGNORECASE)
+
+
+def refused(text: str) -> bool:
+    """Whether a reading says the page can't be read, in place of what is on it: a few words about the picture, with no
+    figure and no table."""
+    text = strip_thinking(text or "").strip()
+    if not text or len(text) > 600 or "|" in text or "<t" in text.lower() or re.search(r"\d{3}", text):
+        return False
+    return bool((found := _REFUSAL.search(text[:300])) and _THE_PAGE.search(text, found.start()))
+
+
+def server_trouble(exc: Exception) -> bool:
+    """The model's server failed (it doesn't answer, or says it can't), which says nothing about the page. One that took
+    too long may have been given too much to read."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        return exc.response.status_code >= 500 or exc.response.status_code == 429
+    return isinstance(exc, httpx.TransportError) and not isinstance(exc, httpx.ReadTimeout)
+
+
+STOPPED_ANSWERING = "LM Studio stopped answering"
+OPEN_IT = "Check that it is open, then read"
+
+
+def why_failed(exc: Exception) -> str:
+    """Why a page couldn't be read, in plain words: no address, and no error as a program writes it."""
+    if server_trouble(exc):
+        return STOPPED_ANSWERING
+    if isinstance(exc, httpx.ReadTimeout):
+        return "the model took too long"
+    if isinstance(exc, httpx.HTTPError):
+        return "LM Studio didn't take the page. Its model may be too small for a picture this size, or can't look at pictures"
+    if isinstance(exc, (CutOff, Refused, EmptyReply)):
+        return str(exc)[:160]
+    return "it couldn't be drawn or read"
 
 
 _reading = 0
@@ -1010,7 +1077,9 @@ def _html_tables_as_markdown(text: str) -> str:
         ):
             # A form ("Payee | Latah County Treasurer", "GL account | 6420 - Property Taxes"): a value on every line,
             # mostly words. Each line is written as its label and value. Labels beside figures stay a table.
-            lines = [f"{label.rstrip(': ')}: {value}" for label, value in filled]
+            # Its first line can be the headings of a small table all the same ("Payee | Bank account").
+            under = [filled[0][1], *(_masked_cell(filled[0][1], value) for _label, value in filled[1:])]
+            lines = [f"{label.rstrip(': ')}: {value}" for (label, _value), value in zip(filled, under, strict=True)]
             return "\n\n" + "".join(title + "\n\n" for title in titles) + "\n".join(lines) + "\n\n"
         if heading_rows:
             header = []
@@ -1178,9 +1247,10 @@ def _unique(labels: list[str]) -> list[str]:
 _DATE = re.compile(r"\b\d{1,4}[/.-]\d{1,2}[/.-]\d{1,4}\b")
 # A sign before ("-", "−", "–", "(") or a minus after ("3,400.00-", as SAP prints it, but not the dash of a range
 # "$1,000-$2,000"); a currency code glued on ("USD1,234.00"), a "%" after a space ("6.25 %") and a trailing CR/DR are
-# part of the figure, and no match starts inside a digit group.
+# part of the figure, and no match starts inside a digit group. "2.673,54" and "425,50" are 2673.54 and 425.50, as most
+# of Europe prints them.
 _FIGURE = re.compile(
-    r"(?<![\w.])(?<!\d,)([-−–(]?)\s?(?:USD|CAD|EUR|GBP|AUD|NZD|CHF|JPY|MXN|INR|Rs\.?)?[$€£]?\s?(\d{1,3}(?:,\d{3})+|\d+)"
+    r"(?<![\w.])(?<!\d,)([-−–(]?)\s?(?:USD|CAD|EUR|GBP|AUD|NZD|CHF|JPY|MXN|INR|Rs\.?)?[$€£]?\s?(\d{1,3}(?:\.\d{3})+,\d\d(?![.,]?\d)|\d+,\d\d(?![.,]?\d)|\d{1,3}(?:,\d{3})+|\d+)"
     r"(\.\d+)?(\)?)(?:\s?(%))?([-−](?![\d.$€£]))?(?:\s?(?:CR|DR)\b)?(?![\w])"
 )
 
@@ -1204,6 +1274,8 @@ def figures(text: str) -> dict[Decimal, list[str]]:
     found: dict[Decimal, list[str]] = {}
     for match in _FIGURE.finditer(_DATE.sub(" ", text or "")):
         sign, whole, decimals, close, percent, minus = match.groups()
+        if re.search(r",\d\d$", whole):
+            whole, decimals = whole[:-3].replace(".", ","), "." + whole[-2:]
         digits = whole.replace(",", "")
         if not decimals and not percent and "," not in whole and (len(digits) < 3 or (len(digits) == 4 and 1900 <= int(digits) <= 2100)):
             continue
@@ -1217,6 +1289,44 @@ def figures(text: str) -> dict[Decimal, list[str]]:
             value = Percent(value)
         found.setdefault(value, []).append(match.group(0).strip())
     return found
+
+
+_MONTH = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]{0,6}\.?"
+_WRITTEN_DATE = re.compile(
+    rf"(?<!\d)(?:\d{{1,4}}([/.-])\d{{1,2}}\1\d{{2,4}}|{_MONTH}\s*\d{{1,2}}(?:st|nd|rd|th)?,?\s*\d{{4}}|\d{{1,2}}(?:st|nd|rd|th)?[\s-]*{_MONTH},?[\s-]*\d{{4}})(?!\d)", re.I
+)
+
+
+def dates(text: str) -> dict[tuple[int, int, int], list[str]]:
+    """Each date in the text, as its three numbers in the order written (month and year put where a figure date has
+    them, so "Oct 15, 2026" and "10/15/2026" are one date), and how it was written."""
+    found: dict[tuple[int, int, int], list[str]] = {}
+    for match in _WRITTEN_DATE.finditer(text or ""):
+        written = match.group(0)
+        numbers = [int(number) for number in re.findall(r"\d+", written)]
+        if len(numbers) == 2:
+            month = "jan feb mar apr may jun jul aug sep oct nov dec".split().index(re.search(r"[a-z]{3}", re.sub(r"(?<=\d)(?:st|nd|rd|th)", "", written, flags=re.I), re.I)[0].lower()) + 1
+            numbers = [month, *numbers]
+        elif numbers[0] > 31:  # 2026-10-15
+            numbers = [*numbers[1:], numbers[0]]
+        first, second, year = numbers
+        found.setdefault((first, second, year + 2000 if year < 100 else year), []).append(written)
+    return found
+
+
+def dates_differ(model_page: str, first: str) -> list[tuple[str, str]]:
+    """The dates the two readings have differently, each pair as written (the model's, the first reading's): a date only
+    one of them has is taken with the most alike that only the other has."""
+    mine, theirs = dates(model_page), dates(first)
+    left = [day for day in theirs if day not in mine and (day[1], day[0], day[2]) not in mine]
+    out = []
+    for day in [day for day in mine if day not in theirs and (day[1], day[0], day[2]) not in theirs]:
+        if not left:
+            break
+        other = min(left, key=lambda one: sum(a != b for a, b in zip("%02d%02d%04d" % one, "%02d%02d%04d" % day, strict=False)))
+        left.remove(other)
+        out.append((mine[day][0], theirs[other][0]))
+    return out
 
 
 # Where a reading splits into cells: a new line, a markdown table's bar, an HTML tag.
@@ -1255,6 +1365,11 @@ def token_confidence(tokens: list[tuple[str, float]]) -> dict:
     return {"figures": found[:MAX_CONFIDENCE_ITEMS], "cells": cells[:MAX_CONFIDENCE_ITEMS]}
 
 
+# How two readings are compared: one compared another way (by an older version) is compared again when it is shown.
+RULES = 2
+_COMPARED = memo.LRU(256)
+
+
 @dataclass
 class Comparison:
     """How the model's reading of a page compares with the first one (OCR's, or the PDF's own text)."""
@@ -1270,13 +1385,14 @@ class Comparison:
     first_figures: int = 0
     first_kinds: int = 0  # different figures in the first reading
     confirmed_kinds: int = 0  # different figures both readings have
+    cut_short: bool = False  # the model's reading ends before the page does
 
     def to_dict(self) -> dict:
         return {
             "figures": self.figures, "confirmed": self.confirmed, "differ": self.differ, "only_model": self.only_model,
             "only_first": self.only_first, "model_totals": list(self.model_totals), "first_totals": list(self.first_totals),
             "choice": self.choice, "first_figures": self.first_figures, "first_kinds": self.first_kinds,
-            "confirmed_kinds": self.confirmed_kinds,
+            "confirmed_kinds": self.confirmed_kinds, "cut_short": self.cut_short, "rules": RULES,
         }
 
     @classmethod
@@ -1287,7 +1403,7 @@ class Comparison:
             only_first=list(data.get("only_first", [])), model_totals=tuple(data.get("model_totals", (0, 0))),
             first_totals=tuple(data.get("first_totals", (0, 0))), choice=str(data.get("choice", "first")),
             first_figures=int(data.get("first_figures", 0)), first_kinds=int(data.get("first_kinds", 0)),
-            confirmed_kinds=int(data.get("confirmed_kinds", 0)),
+            confirmed_kinds=int(data.get("confirmed_kinds", 0)), cut_short=bool(data.get("cut_short")),
         )
 
 
@@ -1306,16 +1422,49 @@ def compare(first: str, model_page: str, *, ocr: bool = True, trusted: bool = Fa
         first_kinds=len(first_count), confirmed_kinds=len(both),
     )
     pairs, left_model, left_first = _pairs(only_model, only_first)
-    comparison.differ = [(mine[a][0], theirs[b][0]) for a, b in pairs]
+    comparison.differ = [(mine[a][0], theirs[b][0]) for a, b in pairs] + dates_differ(model_page, first)
     comparison.only_model = [mine[value][0] for value in left_model]
     comparison.only_first = [theirs[value][0] for value in left_first]
     comparison.model_totals = _totals(model_page)
     comparison.first_totals = _totals(first)
-    if trusted and ocr and said_something(model_page) and _covers(comparison):
+    comparison.cut_short = ocr and said_something(first) and _stops_early(first, model_page, comparison)
+    if comparison.cut_short:
+        comparison.choice = "first"
+    elif trusted and ocr and said_something(model_page) and _covers(comparison):
         comparison.choice = "model"
     else:
         comparison.choice = _choose(comparison, ocr=ocr) if said_something(first) else ("model" if model_page.strip() else "first")
     return comparison
+
+
+_TOTAL_LINE = re.compile(r"\b(?:total|balance|amount)\s*(?:now\s*)?(?:due|payable|owed|owing)\b|\bgrand\s*total\b|\binvoice\s*total\b|\btotal\b", re.I)
+
+
+def _stops_early(first: str, model_page: str, comparison: Comparison) -> bool:
+    """Whether the model's reading leaves out the end of the page: the line OCR has with what is to pay, or the last
+    lines with figures it read, in words and in figures. Shown in OCR's place it would hide them."""
+    lines = [line for line in first.splitlines() if line.strip() and not line.startswith("[")]
+    has = figures(model_page)
+    misread = {written for _mine, written in comparison.differ}
+    letters = re.sub(r"[^a-z]", "", model_page.lower())
+
+    def missing(line: str) -> bool:
+        """None of the line's figures is in the reading, read rightly or not, nor its words."""
+        read = figures(line)
+        words = re.sub(r"[^a-z]", "", line.lower())
+        return bool(read) and len(words) >= 3 and words not in letters and not any(value in has or misread & set(shown) for value, shown in read.items())
+
+    def left_out(line: str) -> bool:
+        label = _TOTAL_LINE.search(line)
+        read = figures(line)
+        if not label or not read or any(value in has or misread & set(shown) for value, shown in read.items()):
+            return False
+        return re.sub(r"[^a-z]", "", label.group(0).lower()) not in letters
+
+    if any(left_out(line) for line in lines[-12:]):
+        return True
+    last = [line for line in lines if figures(line)][-3:]
+    return len(last) == 3 and all(missing(line) for line in last)
 
 
 def _ungrouped(page: str) -> str:
@@ -1363,6 +1512,9 @@ def _choose(comparison: Comparison, *, ocr: bool = True) -> str:
     different figures: OCR's text writes a column's heading into every cell under it ("October 1-31, 2026 Debit
     6100 Salaries and Wages: 61,240.00"), so a figure in a heading is in it once per row, though printed once.
 
+    Never the model's over a PDF's own text when any figure differs: a model that "corrects" a wrong printed total would
+    hide the vendor's mistake.
+
     Against OCR, also the model's when it has nearly all of OCR's figures (85%), whatever its totals: it read the
     same page, and its table puts each figure in its row and column where OCR's text runs them together. OCR's
     text can't be totalled at all, so a model table whose totals don't all add up isn't worse than it; what OCR
@@ -1371,6 +1523,8 @@ def _choose(comparison: Comparison, *, ocr: bool = True) -> str:
     def score(totals: tuple[int, int]) -> int:
         return totals[0] - 2 * totals[1]
 
+    if not ocr and (comparison.differ or comparison.only_model or comparison.first_kinds > comparison.confirmed_kinds):
+        return "first"  # a PDF's own text is what the page says: a total that doesn't add up is the vendor's to explain
     share = comparison.confirmed / comparison.figures if comparison.figures else 0.0
     covered = comparison.confirmed_kinds / comparison.first_kinds if comparison.first_kinds else 1.0
     if ocr and covered >= 0.85 and share >= 0.3:
@@ -1470,12 +1624,30 @@ def _reader_page(first: str, model_page: str, comparison: Comparison, *, first_n
 
 _ONLY_MODEL = re.compile(r"^\[Read only by the vision model: (.+)\]$", re.M)
 _DIFFER = re.compile(r"^\[Where the two readings differ \(the vision model / ([^)]+)\): (.+)\]$", re.M)
+_READER_DIFFER = re.compile(r"^\[([^\]:\n]+) read differently: (.+)\]$", re.M)
 _DIFFER_FIRST = re.compile(r"^\[Where the two readings differ \(([^)]+) / the vision model\): (.+)\]$", re.M)
+
+
+def _differences(text: str) -> list[tuple[str, str, str]]:
+    """What the notes on pages read two ways list as read differently: (the model's, whose the other reading is, that
+    one's), as written."""
+    out = []
+    for pattern, order in ((_DIFFER, 1), (_DIFFER_FIRST, -1)):
+        for match in pattern.finditer(text or ""):
+            for pair in match.group(2).split("; "):
+                mine, _, theirs = pair.partition(" / ") if order == 1 else pair.partition(" / ")[::-1]
+                out.append((mine.strip(), match.group(1), theirs.strip()))
+    for match in _READER_DIFFER.finditer(text or ""):
+        for pair in match.group(2).split("; "):
+            theirs, _, mine = pair.partition(" where the reader read ")
+            out.append((mine.strip(), match.group(1), theirs.strip()))
+    return out
 
 
 def unconfirmed(text: str) -> dict[Decimal, str]:
     """Figures on shown pages that only the vision model read, each with what the other reading had ("" when it
-    had none): an answer that uses one is told to check it against the page."""
+    had none): an answer that uses one is told to check it against the page. Of a document reader's page, those that
+    OCR read differently."""
     out: dict[Decimal, str] = {}
     for _number, body in page_bodies(text or ""):
         note, _, rest = body.partition("\n")
@@ -1486,18 +1658,15 @@ def unconfirmed(text: str) -> dict[Decimal, str]:
         for shown in match.group(1).split("; "):
             for value in figures(shown):
                 out.setdefault(value, "")
-    for match in _DIFFER.finditer(text or ""):
-        for pair in match.group(2).split("; "):
-            mine, _, theirs = pair.partition(" / ")
-            for value in figures(mine):
-                out.setdefault(value, f"{match.group(1)} read {theirs.strip()}")
-    # The first reading shown: the model's side of each difference is only in the note.
-    for match in _DIFFER_FIRST.finditer(text or ""):
-        for pair in match.group(2).split("; "):
-            theirs, _, mine = pair.partition(" / ")
-            for value in figures(mine):
-                out.setdefault(value, f"{match.group(1)} read {theirs.strip()}")
+    for mine, who, theirs in _differences(text):
+        for value in figures(mine):
+            out.setdefault(value, f"{who} read {theirs}")
     return out
+
+
+def unconfirmed_dates(text: str) -> dict[tuple[int, int, int], str]:
+    """The same for dates: each the two readings have differently, by its month, day and year as written."""
+    return {day: f"{who} read {theirs}" for mine, who, theirs in reversed(_differences(text)) for day in dates(mine)}
 
 
 def shown_text(text: str, rows: dict[int, dict]) -> str:
@@ -1510,7 +1679,16 @@ def shown_text(text: str, rows: dict[int, dict]) -> str:
     again."""
     if not rows:
         return text
-    text = text or ""
+    return _with_pages(text, rows, _page_for)
+
+
+# What a file's text says of a scan that no OCR was there for. Once its pages are read there is nothing to add.
+_NO_OCR_NOTE = re.compile(r"(?<=read it\.\]) \[(?:To read scanned pages, install the OCR add-on: [^\n]*?\"\]|The OCR reader [^\]\n]*\])")
+
+
+def _with_pages(text: str, rows: dict[int, dict], page_for: Callable[[str, dict], str]) -> str:
+    """The file's text with each page in ``rows`` written by ``page_for`` (its first reading, its row)."""
+    text = _NO_OCR_NOTE.sub("", text or "", count=1)
     marks = list(MARKER_RE.finditer(text))
     unmarked = {page: row for page, row in rows.items() if _saved(row).get("kind") == "unmarked"}
     if not marks:
@@ -1520,12 +1698,12 @@ def shown_text(text: str, rows: dict[int, dict]) -> str:
             if not row:
                 return text
             # A picture: its whole text is page 1.
-            return _page_for(row["first"] if body.startswith(NOTE) else body, row)
+            return page_for(row["first"] if body.startswith(NOTE) else body, row)
         # A PDF CloseDesk couldn't read page by page (its text is only a note): each page read follows the note.
-        pages = [f"[page {page}]\n{_page_for('', row)}" for page, row in sorted(unmarked.items())]
+        pages = [f"[page {page}]\n{page_for('', row)}" for page, row in sorted(unmarked.items())]
         return "\n\n".join(part for part in [body, *pages] if part)
     seen = {int(found.group(1)) for found in PAGE_MARKER_RE.finditer(text)}
-    extra = [f"[page {page}]\n{_page_for('', row)}" for page, row in sorted(rows.items()) if page not in seen]
+    extra = [f"[page {page}]\n{page_for('', row)}" for page, row in sorted(rows.items()) if page not in seen]
     pieces = [text[: marks[0].start()]]
     for i, mark in enumerate(marks):
         end = marks[i + 1].start() if i + 1 < len(marks) else len(text)
@@ -1540,7 +1718,7 @@ def shown_text(text: str, rows: dict[int, dict]) -> str:
         first = row["first"] if body.startswith(NOTE) else body
         after = f"\n\n{tail.group(1)}" if tail else ""
         gap = "\n\n" if i + 1 < len(marks) else ""
-        pieces.append(f"{mark.group(0).strip()}\n{_page_for(first, row)}{after}{gap}")
+        pieces.append(f"{mark.group(0).strip()}\n{page_for(first, row)}{after}{gap}")
     return "".join(pieces) + "".join(f"\n\n{page}" for page in extra)
 
 
@@ -1553,16 +1731,42 @@ def _saved(row: dict) -> dict:
     return saved if isinstance(saved, dict) else {}
 
 
+def _compared(first: str, row: dict, model_page: str) -> Comparison:
+    """How the page's two readings compare: as kept with the reading, unless its first reading changed since, or an older
+    version compared them."""
+    saved, model = _saved(row), row.get("model") or ""
+    if row.get("first") == first and saved.get("rules") == RULES:
+        return Comparison.from_dict(saved)
+    ocr_first, trusted = (saved.get("first_name") or "OCR") == "OCR", trusted_reader(model)
+    return replace(_COMPARED.get_or((first, model_page, ocr_first, trusted), lambda: compare(first, model_page, ocr=ocr_first, trusted=trusted)))
+
+
+def first_and_shown(first_text: str, rows: dict[int, dict]) -> tuple[str, bool]:
+    """The file's text to read its amounts and dates from: each page as the reading it is shown as, without the notes
+    about the other one. And whether any page's shown reading has printed totals that don't add up."""
+    doubtful = False
+
+    def page(first: str, row: dict) -> str:
+        nonlocal doubtful
+        model_page = page_text(row.get("model_text") or "")
+        comparison = _compared(first, row, model_page)
+        choice = shown_choice(comparison, model_page, model=row.get("model") or "", first_name=_saved(row).get("first_name") or "OCR")
+        if choice != "model":
+            return first
+        doubtful |= comparison.model_totals[1] > 0
+        return model_page
+
+    text = _with_pages(first_text, rows, page)
+    return text, doubtful
+
+
 def _page_for(first: str, row: dict) -> str:
     saved = _saved(row)
     model_text = row.get("model_text") or ""
     first_name = saved.get("first_name") or "OCR"
     model = row.get("model") or ""
     model_page = page_text(model_text)
-    if row.get("first") == first and saved:
-        comparison = Comparison.from_dict(saved)
-    else:
-        comparison = compare(first, model_page, ocr=first_name == "OCR", trusted=trusted_reader(model))
+    comparison = _compared(first, row, model_page)
     # Also a reading kept before document readers were shown over OCR.
     comparison.choice = shown_choice(comparison, model_page, model=model, first_name=first_name)
     return merged_page(first, model_text, comparison, first_name=first_name, model=model, model_page=model_page)
@@ -1578,6 +1782,9 @@ class Result:
     shown_model: int = 0
     failed: list[str] = field(default_factory=list)
     stopped: bool = False
+    left: int = 0  # pages not asked for: past what one read takes, or after the model's server stopped answering
+    down: bool = False  # the model's server stopped answering
+    held: bool = False  # what was read has the email held as possible payment fraud
 
 
 def first_name(text: str, page: int, scanned: set[int], filename: str) -> str:
@@ -1599,13 +1806,22 @@ def read_pages(
     should_stop: Callable[[], bool] | None = None,
 ) -> Result:
     """Read ``pages`` of the attachment with the vision model, compare each with its first reading and keep both.
-    The attachment's text shows each page as the reading that holds up best from then on (``shown_text``). A page
-    read again is compared with the first reading as stored now (a reader update may have changed it)."""
+    The attachment's text shows each page as the reading that holds up best from then on (``shown_text``), and the
+    email's amounts, dates and tasks are read from it again (``teach.pages_read``). A page read again is compared with
+    the first reading as stored now (a reader update may have changed it).
+
+    Each page goes through the fraud check before it is kept: an email held for what it says has no more of its pages
+    read."""
     global _reading
     with _reading_lock:
         _reading += 1
     try:
-        return _read_pages(store, settings, email, att, data, pages, on_progress=on_progress, should_stop=should_stop)
+        result = _read_pages(store, settings, email, att, data, pages, on_progress=on_progress, should_stop=should_stop)
+        if result.pages:
+            from controller_inbox import teach
+
+            teach.pages_read(store, settings, email.id)
+        return result
     finally:
         with _reading_lock:
             _reading -= 1
@@ -1639,6 +1855,8 @@ def _read_pages(store, settings, email, att, data, pages, *, on_progress=None, s
     bodies = dict(page_bodies(raw)) if kind != "unmarked" else {}
     stored = store.page_readings(att.id, att.sha256)
     todo = pages[:MAX_PAGES]
+    result.left = len(pages) - len(todo)
+    ctx, slow = None, 0
 
     def stopping() -> bool:
         return bool(should_stop and should_stop()) or hung_up()
@@ -1652,8 +1870,9 @@ def _read_pages(store, settings, email, att, data, pages, *, on_progress=None, s
             if page not in stored:
                 continue
             first = stored[page]["first"]
-        current = store.get_email(email.id)
+        current = _as_now(store, email)
         if current is None or fraud.attachments_locked(current) or att.id in fraud.held_files(store, current):
+            result.held = current is not None
             break  # held since the read began (a fraud verdict, a reported domain): no more of its pages are sent
         if on_progress:
             on_progress(index - 1, len(todo), f"{att.filename}, page {page}")
@@ -1661,30 +1880,70 @@ def _read_pages(store, settings, email, att, data, pages, *, on_progress=None, s
         sure: dict = {}
         try:
             png = render(data, att.filename, page, reader=reader)
-            markdown = mask_secrets(transcribe(settings, png, model=model, confidence=sure))
+            raw_reading = transcribe(settings, png, model=model, confidence=sure)
         except Blank:
-            markdown = ""  # a blank page (the back of a sheet): nothing on it to read
+            raw_reading = ""  # a blank page (the back of a sheet): nothing on it to read
         except Exception as exc:  # one page failing doesn't lose the others
             if stopping():  # CloseDesk hung up on the model as asked: the page didn't fail, and can be read later
                 result.stopped = True
                 break
             log.warning("Vision reading of %s page %s failed: %s", att.filename, page, exc)
-            store.note_page_failure(att.id, page, sha256=att.sha256, error=str(exc), model=model)
-            result.failed.append(f"page {page}: {str(exc)[:160]}")
+            slow = slow + 1 if isinstance(exc, httpx.ReadTimeout) else 0
+            down = server_trouble(exc) or slow > 1  # two pages in a row that never came: the server hangs
+            store.note_page_failure(att.id, page, sha256=att.sha256, error=str(exc), model=model,
+                                    counts=not down)
+            result.failed.append(f"page {page}: {why_failed(exc)}")
+            if down:  # the next page would fail as well, and none of them is to blame
+                result.down = True
+                result.left += len(todo) - index
+                break
             continue
+        slow = 0
+        markdown = mask_secrets(raw_reading)
         seconds = time.monotonic() - started
         named = first_name(first, page, scanned, att.filename)
-        comparison = compare(first, page_text(markdown), ocr=named == "OCR", trusted=trusted_reader(model))
+        model_page = page_text(markdown)
+        comparison = compare(first, model_page, ocr=named == "OCR", trusted=trusted_reader(model))
+        ctx = ctx or fraud.trust_context(store, settings)
+        # Again now: reading the page took a while, and the email may have been marked, or changed, meanwhile.
+        latest = store.get_email(email.id)  # none for a file added to a chat: it came with no email to hold
+        result.held = latest is not None and fraud.check_read(store, settings, latest, [(att.filename, model_page)], ctx=ctx)
         store.save_page_reading(
             att.id, page, first=first, model_text=markdown, model=model, seconds=seconds, sha256=att.sha256,
-            comparison=json.dumps({**comparison.to_dict(), "first_name": named, "kind": kind, "sure": _masked_sure(sure, markdown)}),
+            comparison=json.dumps({**comparison.to_dict(), "first_name": named, "kind": kind, "sure": _masked_sure(sure, markdown),
+                                   "accounts": _accounts(raw_reading)}),
         )
         result.pages += 1
         result.seconds += seconds
         result.shown_model += comparison.choice == "model"
         if on_progress:
             on_progress(index, len(todo), f"{att.filename}, page {page}")
+        if result.held:
+            break
     return result
+
+
+def _as_now(store: Store, email: EmailRecord) -> EmailRecord | None:
+    """The email as stored now, or the files added to a chat as they are now; None when they are gone."""
+    from controller_inbox import chats
+
+    chat_id = chats.chat_id_of(email.id)
+    return chats.chat_mail(store, chat_id) if chat_id else store.get_email(email.id)
+
+
+def _accounts(reading: str) -> list[str]:
+    """The last four digits of the bank accounts and routing numbers on the page, read before they are masked, as a
+    file's are when it comes."""
+    from datetime import date
+
+    from controller_inbox.extract import extract_fields
+
+    return extract_fields(re.sub(r"<[^>]*>|\|", " ", reading), as_of=date.today()).account_last4
+
+
+def accounts_read(rows: dict[int, dict]) -> list[str]:
+    """Those of all the pages read (``_accounts``)."""
+    return list(dict.fromkeys(last4 for _page, row in sorted(rows.items()) for last4 in _saved(row).get("accounts") or []))
 
 
 def _masked_sure(sure: dict, markdown: str) -> dict:
@@ -1752,10 +2011,11 @@ def looks_scanned(att: AttachmentRecord) -> bool:
 
 
 def files_to_read(
-    store: Store, settings: Settings, email: EmailRecord, *, doubtful: bool = True
+    store: Store, settings: Settings, email: EmailRecord, *, doubtful: bool = True, retry_failed: bool = False
 ) -> list[tuple[int, AttachmentRecord, bytes, list[int]]]:
     """(position on the email from 1, attachment, its bytes, pages to read) for each file with pages waiting. Files
-    of an email flagged as payment fraud are never sent to the model, and only files CloseDesk kept can be read."""
+    of an email flagged as payment fraud are never sent to the model, and only files CloseDesk kept can be read.
+    ``retry_failed``: also pages given up on (``unread_pages``)."""
     from controller_inbox import fraud
 
     if fraud.attachments_locked(email):
@@ -1770,7 +2030,7 @@ def files_to_read(
         data = original_bytes(settings, email, att)
         if data is None:
             continue
-        pages = unread_pages(store, att, data, doubtful=doubtful, upgrade=upgrade, model=model, verified=True)
+        pages = unread_pages(store, att, data, doubtful=doubtful, retry_failed=retry_failed, upgrade=upgrade, model=model, verified=True)
         if pages:
             out.append((position, att, data, pages))
     return out
@@ -1807,32 +2067,54 @@ def read_waiting(
         return total  # not even one page fits: no need to look through the mail
     started = time.monotonic()
     files_failed_in_a_row = 0
-    for email in store.list_emails(limit=400):
-        for _position, att, data, pages in files_to_read(store, settings, email, doubtful=False):
-            for page in pages:
-                if time.monotonic() - started + expected() > budget or total.pages + len(total.failed) >= RUN_PAGES:
-                    return total
-                if should_stop and should_stop():
-                    total.stopped = True
-                    return total
-                if on_progress:
-                    on_progress(total.pages, 0, f"{att.filename}, page {page}")
-                one = read_pages(store, settings, email, att, data, [page], should_stop=should_stop)
-                total.pages += one.pages
-                total.seconds += one.seconds
-                total.shown_model += one.shown_model
-                total.failed += one.failed
-                if one.stopped:
-                    total.stopped = True
-                    return total
-                if one.failed:
-                    break  # the rest of this file waits for another night (a page failing twice is left out)
-            else:
-                files_failed_in_a_row = 0
-                continue
-            files_failed_in_a_row += 1
-            if files_failed_in_a_row >= 2:
-                return total  # the model server is likely down or out of memory
+    put_off = store.pages_put_off()
+
+    def waiting():
+        """The files with pages waiting. Those the server failed on lately come last: were it the page that brings it
+        down, the others are still read."""
+        last = []
+        for email in store.list_emails(limit=400):
+            for _position, att, data, pages in files_to_read(store, settings, email, doubtful=False):
+                if ready := [page for page in pages if (att.id, page) not in put_off]:
+                    yield email, att, data, ready
+                if again := [page for page in pages if (att.id, page) in put_off]:
+                    last.append((email.id, att.id, again))
+        for email_id, att_id, pages in last:
+            email = store.get_email(email_id)
+            for _position, att, data, still in files_to_read(store, settings, email, doubtful=False) if email is not None else []:
+                if att.id == att_id and (again := [page for page in pages if page in still]):
+                    yield email, att, data, again
+
+    for email, att, data, pages in waiting():
+        for page in pages:
+            if time.monotonic() - started + expected() > budget or total.pages + len(total.failed) >= RUN_PAGES:
+                return total
+            if should_stop and should_stop():
+                total.stopped = True
+                return total
+            if on_progress:
+                on_progress(total.pages, 0, f"{att.filename}, page {page}")
+            one = read_pages(store, settings, email, att, data, [page], should_stop=should_stop)
+            total.pages += one.pages
+            total.seconds += one.seconds
+            total.shown_model += one.shown_model
+            total.failed += one.failed
+            if one.stopped:
+                total.stopped = True
+                return total
+            if one.down:
+                total.down = True
+                return total  # nothing more is asked of a server that stopped answering
+            if one.failed or one.held:
+                break  # the rest of this file waits for another night (a page failing twice is left out)
+        else:
+            files_failed_in_a_row = 0
+            continue
+        if one.held:
+            continue
+        files_failed_in_a_row += 1
+        if files_failed_in_a_row >= 2:
+            return total  # the model server is likely down or out of memory
     return total
 
 
@@ -1863,8 +2145,8 @@ def duration(seconds: float) -> str:
 
 
 def offer_text(pages: int, seconds: float | None) -> str:
-    """What the page says before a read the user starts."""
-    what = f"{pages} page{'s' if pages != 1 else ''}"
+    """What the page says before a read the user starts. ``seconds``: for the pages one read takes (``MAX_PAGES``)."""
+    what = f"the first {MAX_PAGES} of {pages} pages" if pages > MAX_PAGES else f"{pages} page{'s' if pages != 1 else ''}"
     if seconds is None:
         return f"Read {what} with the vision model as well. The first page shows how long this computer takes; a laptop without a graphics card can take a few minutes a page."
     return f"Read {what} with the vision model as well: {duration(seconds)} on this computer."
@@ -1872,16 +2154,28 @@ def offer_text(pages: int, seconds: float | None) -> str:
 
 def result_text(result: Result) -> str:
     """What a finished read says."""
+    if result.held:
+        done = f"Read {result.pages} page{'s' if result.pages != 1 else ''}, then stopped. " if result.pages else ""
+        return f"{done}This email is held as possible payment fraud now, so no more of it is read. Its fraud check says why."
     if result.stopped and not result.pages:
         return "Stopped before any page was read."
+    left = f"{result.left} page{'s are' if result.left != 1 else ' is'} left" if result.left else ""
     if not result.pages:
-        return "No page could be read: " + "; ".join(result.failed[:3]) if result.failed else "No page needed reading."
+        if result.down:
+            return f"No page could be read: {STOPPED_ANSWERING}. {OPEN_IT} again."
+        return "No page could be read: " + "; ".join(result.failed[:3]) + "." if result.failed else "No page needed reading."
     each = f" ({duration(result.seconds / result.pages)} a page)" if result.pages else ""
     text = f"Read {result.pages} page{'s' if result.pages != 1 else ''} with the vision model{each}."
-    if result.failed:
-        text += f" {len(result.failed)} couldn't be read: {'; '.join(result.failed[:2])}."
+    failed = result.failed[:-1] if result.down else result.failed
+    if failed:
+        text += f" {len(failed)} couldn't be read: {'; '.join(failed[:2])}."
+    if result.down:
+        count = result.left + 1
+        return f"{text} {STOPPED_ANSWERING}, with {count} page{'s' if count != 1 else ''} left. {OPEN_IT} the rest again."
     if result.stopped:
         text += " Stopped as asked; the rest can be read later."
+    elif left:
+        text += f" {left}: read again for the next ones." if result.left > MAX_PAGES else f" {left}: read again for {'them' if result.left != 1 else 'it'}."
     return text + " Ask again to use what it read."
 
 
@@ -1895,9 +2189,10 @@ def side_by_side(rows: dict[int, dict]) -> list[dict]:
     out = []
     for page, row in sorted(rows.items()):
         saved = _saved(row)
-        comparison = Comparison.from_dict(saved)
+        model_page = page_text(row.get("model_text") or "")
+        comparison = _compared(row.get("first") or "", row, model_page)
         comparison.choice = shown_choice(
-            comparison, page_text(row.get("model_text") or ""), model=row.get("model") or "", first_name=saved.get("first_name") or "OCR"
+            comparison, model_page, model=row.get("model") or "", first_name=saved.get("first_name") or "OCR"
         )
         mine = {a for a, _b in comparison.differ} | set(comparison.only_model)
         theirs = {b for _a, b in comparison.differ} | set(comparison.only_first)
@@ -1985,12 +2280,13 @@ def offer(store: Store, settings: Settings, email: EmailRecord, att: AttachmentR
             reason = "The original file wasn't kept, so its pages can't be looked at."
         else:
             pages = unread_pages(store, att, data, retry_failed=True, upgrade=trusted_reader(reading_model(settings)), verified=True)
-    seconds = estimate(store, settings, len(pages)) if pages else None
+    seconds = estimate(store, settings, min(len(pages), MAX_PAGES)) if pages else None
     return {
         "available": not reason,
         "reason": reason,
         "mode": settings.vision_mode,
         "pages": pages,
+        "at_once": MAX_PAGES,
         "read": sorted(store.page_readings(att.id, att.sha256)),
         "estimate": round(seconds) if seconds is not None else None,
         "text": offer_text(len(pages), seconds) if pages else "",
@@ -2006,10 +2302,13 @@ def start(store: Store, settings: Settings, job, email: EmailRecord, att: Attach
     data = original_bytes(settings, email, att) or b""
     pages = told["pages"]
     if again:
-        pages = sorted(set(wanted_pages(data, att.filename, att.extracted_text or "", sha256=att.sha256 if data else "")) | set(told["read"]))
+        # Those not read yet, then the longest since: of a long file, each click goes on with the next pages.
+        when = {page: row["created_at"] or "" for page, row in store.page_readings(att.id, att.sha256).items()}
+        pages = sorted(set(wanted_pages(data, att.filename, att.extracted_text or "", sha256=att.sha256 if data else "")) | set(told["read"]),
+                       key=lambda page: (when.get(page, ""), page))
     if not pages:
         return {"ok": True, "started": False, "message": "Every page that needs a second reading has had one."}, 200
-    pages = pages[:MAX_PAGES]
+    waiting, pages = len(pages), sorted(pages[:MAX_PAGES])
     href = f"/inbox/{email.id}/files/{n}"
 
     def run(progress):
@@ -2019,6 +2318,8 @@ def start(store: Store, settings: Settings, job, email: EmailRecord, att: Attach
             store, settings, email, att, data, pages,
             on_progress=lambda i, k, note: progress("vision", i, k, note), should_stop=lambda: job.stopping,
         )
+        if not again:
+            result.left += waiting - len(pages)
         return {
             "kind": "vision", "email_id": email.id, "n": n, "file": att.filename, "pages": result.pages, "failed": result.failed,
             "seconds": round(result.seconds), "href": href, "message": result_text(result),
@@ -2027,7 +2328,7 @@ def start(store: Store, settings: Settings, job, email: EmailRecord, att: Attach
     if not job.start(run, about={"kind": "vision", "email_id": email.id, "n": n, "file": att.filename}):
         return {"ok": False, "started": False, "message": "CloseDesk is busy with another job. Try again when it finishes."}, 409
     seconds = estimate(store, settings, len(pages))
-    return {"ok": True, "started": True, "pages": pages, "estimate": round(seconds) if seconds is not None else None, "message": offer_text(len(pages), seconds)}, 200
+    return {"ok": True, "started": True, "pages": pages, "estimate": round(seconds) if seconds is not None else None, "message": offer_text(waiting, seconds)}, 200
 
 
 def readings_json(rows: dict[int, dict]) -> list[dict]:
@@ -2035,9 +2336,10 @@ def readings_json(rows: dict[int, dict]) -> list[dict]:
     out = []
     for page, row in sorted(rows.items()):
         saved = _saved(row)
-        comparison = Comparison.from_dict(saved)
+        model_page = page_text(row.get("model_text") or "")
+        comparison = _compared(row.get("first") or "", row, model_page)
         comparison.choice = shown_choice(
-            comparison, page_text(row.get("model_text") or ""), model=row.get("model") or "", first_name=saved.get("first_name") or "OCR"
+            comparison, model_page, model=row.get("model") or "", first_name=saved.get("first_name") or "OCR"
         )
         out.append({
             "page": page,

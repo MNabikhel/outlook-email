@@ -2337,6 +2337,41 @@ def test_closedesk_ends_in_time_whatever_still_runs_beside_it(tmp_path):
         assert done.returncode == code, done.stderr
 
 
+def test_closedesk_ends_with_its_own_code_while_a_scan_is_being_read(tmp_path):
+    # Update now stops CloseDesk while it reads a scan by itself. Python ended the reading thread inside the OCR engine,
+    # which on Linux breaks the whole program off (exit code -6): "CloseDesk stopped unexpectedly", and no update.
+    pytest.importorskip("rapidocr_onnxruntime")
+    script = tmp_path / "reading.py"
+    script.write_text(
+        "import io, runpy, sys, threading, time\nfrom PIL import Image, ImageDraw\nfrom controller_inbox import cli, ocr\n"
+        "page = Image.new('L', (1700, 2200), 255)\n"
+        "for y in range(60): ImageDraw.Draw(page).text((100, 100 + y * 33), f'Line {y}: invoice amount {y * 37}.00', fill=0, font_size=28)\n"
+        "scan = io.BytesIO()\npage.save(scan, 'PNG')\n"
+        "ocr.image_text(scan.getvalue())\n"  # the engine is loaded
+        "def read():\n    while True: ocr.image_text(scan.getvalue())\n"
+        "def main():\n    threading.Thread(target=read, daemon=True).start()\n    time.sleep(1)\n"
+        "    print('CloseDesk stops now to update')\n    return 75\n"
+        # As it ends, Python takes a moment to put away what a CloseDesk with mail holds.
+        "class Held:\n    def __del__(self, wait=time.sleep): wait(3)\n"
+        "cli.held = Held()\n"
+        "cli.main = main\nsys.argv = ['controller_inbox', 'run']\nrunpy.run_module('controller_inbox', run_name='__main__')\n",
+        encoding="utf-8",
+    )
+    env = {**os.environ, "PYTHONPATH": str(ROOT / "src")}
+    done = subprocess.run([sys.executable, str(script)], env=env, capture_output=True, text=True, timeout=120)
+    assert done.returncode == 75 and "stops now to update" in done.stdout, (done.returncode, done.stderr[-500:])
+
+
+def test_closedesk_that_cant_load_still_ends_with_an_error(tmp_path):
+    # Ending with its own code at the very end mustn't turn an error on the way into a quiet end.
+    broken = tmp_path / "broken"
+    broken.mkdir()
+    (broken / "sitecustomize.py").write_text("import sys\nsys.modules['controller_inbox.cli'] = None\n", encoding="utf-8")
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(broken), str(ROOT / "src")])}
+    done = subprocess.run([sys.executable, "-m", "controller_inbox", "status"], env=env, cwd=tmp_path, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 1 and "controller_inbox.cli" in done.stderr
+
+
 def test_leaving_in_time_keeps_the_exit_code(tmp_path):
     script = tmp_path / "leave.py"
     script.write_text(

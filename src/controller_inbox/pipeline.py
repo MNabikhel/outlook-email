@@ -758,7 +758,7 @@ def _classify(
     if not known and not own_file and mail_words.asks_when_paid(subject, own_words(body)):
         from controller_inbox.payment_questions import names_one_we_have
 
-        known = names_one_we_have(store, me, own_words(body))
+        known = names_one_we_have(store, settings, me, own_words(body))
     duplicate = bool(fields.primary_invoice and _repeats(store, me, holders if copies is None else copies, conversation or set(), own_file=own_file, fraud=fraud))
     classified = classify_email(
         subject=subject,

@@ -951,8 +951,10 @@ def register_workspace(
                 raise HTTPException(status_code=400, detail="Type what the page says there.")
             fix = fixes.text_fix(boxes[index], now, boxes)
             fix_id = store.add_page_fix({**fix, "attachment_id": att.id, "sha256": att.sha256, "page": p, "sender": email.sender_email})
-            if fix_id in fixes.not_placed(vision.shown_text(store.stored_text(att.id) or "", store.page_readings(att.id, att.sha256)), store.page_fixes(att.id, att.sha256)):
-                message = f"Fixed on this page. Where “{fix['was']}” is in the file's text couldn't be told, so its text is as it was."
+            readings = store.page_readings(att.id, att.sha256)
+            if fix_id in fixes.not_placed(vision.shown_text(store.stored_text(att.id) or "", readings), store.page_fixes(att.id, att.sha256)):
+                left = "what you typed is written under the page in it" if p in readings else "its text is as it was"
+                message = f"Fixed on this page. Where “{fix['was']}” is in the file's text couldn't be told, so {left}."
             else:
                 message = "Fixed. The file's text has it now."
             if state["source"] == "ocr" and fixes.learnable(fix["was"], fix["now"]):

@@ -453,7 +453,7 @@ def _run_overnight(
     server_failed = bool(stats and stats.stopped_reason and not stats.unusable)
     # Scans first, so the summaries below are written from the pages as read both ways.
     looked = Result()
-    if reading["model"] and not server_failed:
+    if not server_failed:  # also with no chat model loaded: a document reader needs none
         try:
             looked = read_waiting(
                 store, settings, minutes=vision_minutes, should_stop=should_stop,

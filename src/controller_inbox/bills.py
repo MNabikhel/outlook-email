@@ -245,7 +245,8 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
         # A pay application: which one, what it says is held back, and what doesn't match (payapp.py).
         "pay_app": payapp.titled(app),
         "retainage_label": payapp.retainage_label(app, fields.currency_of(invoice.amount)),
-        "check": "",
+        # And what a scan that was read two ways has to be checked for.
+        "check": "" if locked else invoice.reading_note,
         "po": orders[0] if orders else "",
         # As it is shown: "PO 24118-44", "PO 24118-44 and 1 more".
         "po_label": _po_said(orders),
@@ -454,7 +455,7 @@ def _mark_pay_apps(bills: list[dict[str, Any]], every: list[payapp.PayApp], *, d
             bill["counted"], bill["note"] = False, f"Replaced by the {payapp.label(newer.app)}{came}: not added up"
             continue
         failed = next((check for check in payapp.checks(one, every) if check["level"] == "wrong"), None)
-        bill["check"] = failed["short"][:1].upper() + failed["short"][1:] if failed else ""
+        bill["check"] = ". ".join(part for part in (failed["short"][:1].upper() + failed["short"][1:] if failed else "", bill["check"]) if part)
         if not bill["counted"]:
             continue
         same = [other for _bill, other in kept if one.n and other.n == one.n]

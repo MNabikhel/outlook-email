@@ -17,7 +17,7 @@ import re
 from datetime import date, timedelta
 from typing import Any
 
-from controller_inbox import bills, fraud, links, mail_words
+from controller_inbox import bills, fraud, links, mail_words, pay_word
 from controller_inbox.classify import AUTOMATED_SENDERS, own_words
 from controller_inbox.config import Settings
 from controller_inbox.extract import extract_fields
@@ -49,7 +49,7 @@ _REMINDS = re.compile(r"\b(?:past\s+due|overdue|reminder|(?:second|third|final|2
 # Which emails ask, and about what ------------------------------------------------------------------------------------
 
 
-def asks(email: EmailRecord) -> bool:
+def asks(email: EmailRecord, *, colleague: bool) -> bool:
     """Whether an email asks when something is paid, and brings no invoice itself. Not one that is held, nor a
     customer's about an invoice of ours."""
     if fraud.attachments_locked(email) or email.category not in _ASKING_KINDS:
@@ -59,13 +59,13 @@ def asks(email: EmailRecord) -> bool:
     if any(att.document_type == DocumentType.AP_INVOICE for att in email.attachments):
         return False
     own = own_words(email.body_text or "")
-    return mail_words.asks_when_paid(email.subject, own) and (_colleague(email) or not mail_words.about_our_invoice(email.subject, own))
+    return mail_words.asks_when_paid(email.subject, own) and (colleague or not mail_words.about_our_invoice(email.subject, own))
 
 
-def _colleague(email: EmailRecord) -> bool:
-    from controller_inbox.pipeline import _colleague as at_the_same_company
-
-    return at_the_same_company(email)
+def _colleague(email, home: str) -> bool:
+    """Whether the sender is at the user's own company (``pay_word.home``), and nowhere else: anyone can put a colleague
+    of their own beside the user in To. With no company known, nobody is."""
+    return bool(home) and fraud.domain_of(email.sender_email or "") == home
 
 
 def same_number(number: str | None) -> str:
@@ -93,14 +93,15 @@ def _listed(text: str) -> list[str]:
     return found
 
 
-def names_one_we_have(store: Store, email, own: str) -> bool:
+def names_one_we_have(store: Store, settings: Settings, email, own: str) -> bool:
     """Whether one of several invoices an email asks about ("invoices 55120 and 55163") has an email of its own, from
     the same company or, when a colleague asks, any."""
     from controller_inbox.pipeline import _brings_it
 
     numbers = _listed(f"{email.subject}\n{own}")[:MOST_LINES]
     ids = {i for found in store.mail_naming({number: number for number in numbers}).values() for i in found} - {email.id} if numbers else set()
-    return any(_brings_it(head) and (_colleague(email) or _same_side(head, email)) for head in store.email_heads(sorted(ids)))
+    colleague = bool(ids) and _colleague(email, pay_word.home(store, settings))
+    return any(_brings_it(head) and (colleague or _same_side(head, email)) for head in store.email_heads(sorted(ids)))
 
 
 def named(email: EmailRecord) -> list[tuple[str, bool, tuple[str, float] | None]]:
@@ -146,13 +147,14 @@ def named(email: EmailRecord) -> list[tuple[str, bool, tuple[str, float] | None]
 class _Asked:
     """One email that asks, with what is looked up for it once."""
 
-    def __init__(self, store: Store, settings: Settings, email: EmailRecord, today: date) -> None:
+    def __init__(self, store: Store, settings: Settings, email: EmailRecord, today: date, home: str) -> None:
         self.store, self.settings, self.today = store, settings, today
         self.near = fraud.held_neighbours(store)
         # What it quotes of held mail is no question of its sender's.
         self.email = fraud.as_model_reads(store, email, near=self.near)
         self.passes_on_held = self.email is not email or "carries_held_mail" in email.flags
-        self.colleague = _colleague(email)
+        self.home = home
+        self.colleague = _colleague(email, home)
         self._cards: dict[str, EmailRecord] = {}
         self._from_them: list[str] | None = None
         self._holds: dict[tuple[str, str], dict[str, Any]] | None = None
@@ -244,9 +246,10 @@ def _source_side(card: EmailRecord, bill: dict[str, Any], email: EmailRecord) ->
 def known(store: Store, settings: Settings, email: EmailRecord, today: date) -> dict[str, Any] | None:
     """The box "What you know" on an email that asks about a payment, or None when it asks nothing of the kind.
     ``lines`` has one for each invoice they name, ``careful`` what makes the draft say nothing."""
-    if not asks(email):
+    home = pay_word.home(store, settings)
+    if not asks(email, colleague=_colleague(email, home)):
         return None
-    asked = _Asked(store, settings, email, today)
+    asked = _Asked(store, settings, email, today, home)
     numbers = named(asked.email)
     ids = store.mail_naming({same_number(number): number for number, _sure, _says in numbers[:40]})
     on_bills = set(store.unpaid_invoice_ids())
@@ -282,7 +285,7 @@ def _careful(asked: _Asked, lines: list[dict[str, Any]]) -> str:
     """Why the draft has no facts, or "": who asks can't be taken for whom the invoices are from."""
     email = asked.email
     before = "Check who they are before you say what you have or owe: the draft says neither."
-    if {"payment_caution", "bank_change_caution"} & set(email.flags):
+    if {"payment_caution", "bank_change_caution", "reported_sender"} & set(email.flags):
         return "Worth a second look (see the fraud check). The draft says nothing about what you have or owe."
     if asked.passes_on_held:
         return "It has an email held as possible payment fraud in it. The draft says nothing about what you have or owe."
@@ -414,7 +417,7 @@ def _notes(asked: _Asked, number: str, source: EmailRecord, cards: list[EmailRec
             amount = card.extracted.primary_amount_text
             notes.append({"id": card.id, "who": "", "when": when, "words": f"Credit memo {card.extracted.credit_number} came in {when}{', ' + amount if amount else ''}"})
         # Two companies use the number: which of them a colleague means can't be told.
-        elif _colleague(card) and not several and not _brings(card) and not mail_words.asks_when_paid(card.subject, own_words(card.body_text or "")):
+        elif _colleague(card, asked.home) and not several and not _brings(card) and not mail_words.asks_when_paid(card.subject, own_words(card.body_text or "")):
             if words := _words(card, number):
                 notes.append({"id": card.id, "who": card.sender_name or card.sender_email, "when": when, "words": words})
     return notes[-2:]
