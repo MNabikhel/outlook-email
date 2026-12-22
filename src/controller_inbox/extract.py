@@ -1614,6 +1614,11 @@ def ends_in_credit(text: str) -> bool:
     return last is not None and last.group(1) is not None
 
 
+# A line that says money was already paid, and the plain "Balance" under it: what is left to pay.
+_PAID_PART = when_used(r"(?i)\b(?:deposit|down[ \t-]?payment|amount[ \t]+paid|paid[ \t]+to[ \t]+date|payments?[ \t]+received)\b[^\n]*?\d\.\d\d")
+_BALANCE_LINE = when_used(r"(?im)^[ \t]*balance[ \t]*[:|]?[ \t]*[$€£]?[ \t]?([\d,]+\.\d\d)[ \t]*$")
+
+
 # A later page headed as a statement of the account, sent along in the same PDF.
 _STATEMENT_PAGE = when_used(r"(?m)^\[page (?:[2-9]|\d\d+)\]\n(?:.*\n){0,3}?[ \t]*(?i:(?:account[ \t]+statement|statement(?:[ \t]+of[ \t]+account)?))[ \t]*$")
 
@@ -1668,6 +1673,10 @@ def _owed(text: str, figures: list[tuple[int, float]], as_of: date) -> tuple[flo
         last = found[-1][0]
         owed = max(amount for label, amount in found if label == last)
         return (owed if owed >= 0.01 else None), not_owed
+    if (paid := _PAID_PART.search(text)) is not None:
+        left = [parse_amount(m.group(1)) for m in _BALANCE_LINE.finditer(text, paid.end())]
+        if left and left[-1]:
+            return left[-1], not_owed
     if (part := _next_part(text, {amount for _at, amount in figures}, as_of)) is not None:
         return part[1], not_owed
     under = [m.end() for m in _SUBTOTAL_RE.finditer(text)]

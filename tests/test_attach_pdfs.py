@@ -68,3 +68,9 @@ def _page(lines: list[str], top: float = 740) -> list[Text]:
 def test_a_statement_behind_the_invoice_does_not_give_its_balance_as_the_total(store, settings):
     statement = _page(["STATEMENT OF ACCOUNT", "Invoice INV-20000  11/01/2026  300.00", "Invoice INV-20417  12/14/2026  856.35", "Balance due: 1,156.35"])
     assert _bills(store, settings, _invoice([("Total due", "856.35")], more=[statement])) == [("INV-20417", 856.35, "2027-01-13")]
+
+
+@pytest.mark.parametrize("paid", ["Deposit received 12/01/2026", "Amount paid", "Down payment"])
+def test_the_balance_under_a_deposit_is_what_is_left_to_pay(store, settings, paid):
+    sums = [("Total", "5,000.00"), (paid, "3,000.00"), ("Balance", "2,000.00")]
+    assert _bills(store, settings, _invoice(sums)) == [("INV-20417", 2000.0, "2027-01-13")]
