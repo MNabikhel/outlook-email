@@ -139,6 +139,59 @@ def of_words(fields: ExtractedFields, subject: str, said: str, received: date | 
     return replace(fields, payable=amount, payable_in_file=False, amount_unsure=amount is None)
 
 
+# --- A total that is a credit ------------------------------------------------------------------------------------
+
+# The line that gives what a paper comes to ("Total", "Amount due"), and one that gives what it takes off ("Total credit").
+_TOTAL_LINE = when_used(
+    r"(?:^|\||(?<=[.!?] ))[ \t]{0,20}(?:(?P<credit>(?:total[ \t]+(?:amount[ \t]+)?credit(?:ed)?|credit[ \t]+total|amount[ \t]+credited|total[ \t]+to[ \t]+be[ \t]+credited)"
+    r"(?![ \t]*(?:limit|available|terms|card)))|(?:please[ \t]+(?:pay|remit)(?:[ \t]+(?:this|the)[ \t]+amount)?|balance(?:[ \t]+(?:outstanding|owing))?|(?:(?:invoice|grand|net|document)[ \t]+)?(?:total(?:[ \t]+(?:amount|balance))?(?:[ \t]+(?:now[ \t]+)?due)?|(?:amount|balance)(?:[ \t]+now)?[ \t]+due)))"
+    r"[ \t:=|]{0,20}(?P<sign>[-\u2212(](?=[$\u20ac\u00a3\d]|US\$|CA\$))?(?:(?:US\$|CA\$|[$\u20ac\u00a3]|USD|CAD|EUR|GBP)[ \t]{0,3})?(?P<sign2>[-\u2212(](?=[$\d]))?"
+    r"(?P<figure>\d[\d,]{0,15}\.\d{2})(?!\d)(?P<tail>[ \t]{0,3}\)?[ \t]{0,3}CR\b|\)?-(?=[ \t]{0,20}(?:\||$)))?",
+    re.I | re.M,
+)
+
+
+# A paper headed "CREDIT MEMO" or "CREDIT NOTE CM-3", and one that gives a sum as due.
+_CREDIT_HEADING = when_used(r"[ \t]*credit[ \t]+(?:memo(?:randum)?|note)(?:[ \t]*(?:no\.?|number|#)?[ \t]*:?[ \t]*[\w-]{0,12}\d[\w-]{0,12})?[ \t]*", re.I)
+_SOMETHING_DUE = when_used(r"\b(?:amount|balance|total)[ \t]+(?:now[ \t]+)?due\b", re.I)
+# A paper's own title as an invoice: "INVOICE", "Invoice no. 88".
+_INVOICE_HEADING = when_used(r"[ \t]*(?:(?:tax|sales)[ \t]+)?invoice(?:[ \t]*(?:no\.?|number|#)?[ \t]*:?[ \t]*[\w-]{0,12}\d[\w-]{0,12})?[ \t]*", re.I)
+# What closes "(450.00" where it is a figure written as a credit, and not the start of an aside ("(450.00 hours)").
+_CLOSED = when_used(r"[ \t]{0,3}\)\.?(?=[ \t]*(?:(?:USD|CAD|EUR|GBP)\b[ \t]*)?(?:\||$))", re.M)
+
+
+def _headed_credit(text: str) -> bool:
+    """Whether one of a paper's first lines is just "Credit memo", and nothing on it is said to be due. One with its own
+    number ("Credit memo CM-3") under a line that names the paper an invoice is a credit the invoice takes off."""
+    lines = [line for line in text[:600].splitlines() if line.strip() and not line.startswith("[")]
+    invoice = False
+    for line in lines[:6]:
+        invoice = invoice or bool(_INVOICE_HEADING.fullmatch(line))
+        if _CREDIT_HEADING.fullmatch(line) and not (invoice and any(letter.isdigit() for letter in line)):
+            return not _SOMETHING_DUE.search(text)
+    return False
+
+
+def reads_as_credit_total(text: str, amount: float | None) -> bool:
+    """Whether what an invoice comes to is written as a credit ("Total -$450.00", "(450.00)", "450.00 CR", "Total
+    credit"): money taken off, not money to pay. Not where a total line gives the same figure as owed: an invoice that
+    takes a credit memo off and asks for the rest is to pay."""
+    if _headed_credit(text):
+        return True
+    cents = None if amount is None else round(abs(amount) * 100)
+    credit = False
+    for found in _TOTAL_LINE.finditer(text):
+        if cents is not None and round(float(found["figure"].replace(",", "")) * 100) != cents:
+            continue
+        bracket = "(" in (found["sign"], found["sign2"]) and _CLOSED.match(text, found.end("figure"))
+        minus = any(sign and sign != "(" for sign in (found["sign"], found["sign2"]))
+        if found["credit"] or bracket or minus or (found["tail"] or "").strip(" \t)"):
+            credit = True
+        else:
+            return False
+    return credit
+
+
 # --- Terms -------------------------------------------------------------------------------------------------------
 
 # Only the terms businesses use: "net 118" is a weight or a figure, not terms.
