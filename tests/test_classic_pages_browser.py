@@ -1126,3 +1126,96 @@ def test_done_in_a_folder_list_is_never_off_the_right_edge(desk, page, folder):
     wrap = page.locator(".table-wrap").bounding_box()
     box = button.bounding_box()
     assert box["x"] >= wrap["x"] and box["x"] + box["width"] <= wrap["x"] + wrap["width"], (box, wrap)
+
+
+# The keys: past the menu, and kept at the next row ------------------------------------------------------------------
+
+
+HAS_KEYS = """() => { const at = document.activeElement; return {
+  tag: at.tagName, words: at.innerText.trim(), row: (at.closest('[id^=task-], [id^=mail-], [data-email]') || {}).id
+    || (at.closest('[data-email]') || {dataset: {}}).dataset.email || '' }; }"""
+
+
+def press_and_wait(page, control):
+    control.focus()
+    with page.expect_navigation():
+        page.keyboard.press("Enter")
+    page.wait_for_load_state()
+    page.wait_for_timeout(200)
+    return page.evaluate(HAS_KEYS)
+
+
+def test_the_first_tab_skips_past_the_menu(desk, page):
+    page.goto(f"{desk.url}/inbox")
+    page.keyboard.press("Tab")
+    assert page.evaluate(HAS_KEYS)["words"] == "Skip to the page"
+    assert page.locator(":focus").is_visible() and page.locator(":focus").bounding_box()["x"] >= 0
+    page.keyboard.press("Enter")
+    assert page.evaluate("document.activeElement.matches('main#main')") and page.url == f"{desk.url}/inbox"
+
+
+@pytest.mark.parametrize("path, rows", [("/actions", ".mail tbody tr"), ("/folder/important", ".mail tbody tr[id]")])
+def test_done_from_the_keyboard_goes_on_to_the_next_rows_button(desk, page, path, rows):
+    page.goto(desk.url + path)
+    first = page.locator(rows).filter(has=page.locator("form button"))
+    after = first.nth(1).get_attribute("id")
+    at = press_and_wait(page, first.nth(0).locator("form button"))
+    assert (at["tag"], at["words"], at["row"]) == ("BUTTON", "Done", after)
+    # Undo from the message goes back to the row it puts back.
+    was = page.url
+    at = press_and_wait(page, page.locator("#toast").get_by_role("button", name="Undo"))
+    assert page.url == was and (at["tag"], at["words"]) == ("BUTTON", "Done") and at["row"] != after
+
+
+@pytest.mark.parametrize("path, button, words", [
+    ("/", ".focus-list > .focus-item form[action*='/done'] button, .focus-list > .focus-item form[action*='/complete'] button", "Done"),
+    ("/bills", ".mail.bills button[value=not_bill]", "Not a bill"),
+    ("/bills", ".mail.bills button[value=done]", "Done"),
+    ("/", "details.later > summary", "Later"),
+])
+def test_the_keys_go_to_the_same_button_of_the_next_row(desk, page, path, button, words):
+    page.goto(desk.url + path)
+    buttons = page.locator(button).filter(visible=True)
+    count = buttons.count()
+    assert count > 1
+    if words == "Later":
+        buttons.first.focus()
+        page.keyboard.press("Enter")
+        at = press_and_wait(page, page.locator("details.later[open] .later-menu button").first)
+    else:
+        at = press_and_wait(page, buttons.first)
+    assert at["words"] == words and at["tag"] in ("BUTTON", "SUMMARY"), at
+    assert page.evaluate("s => [...document.querySelectorAll(s)].filter(e => e.checkVisibility()).indexOf(document.activeElement)", button) == 0
+
+
+def test_a_held_enter_marks_one_row_done(desk, page):
+    page.goto(f"{desk.url}/actions")
+    before = page.locator(".mail tbody tr").count()
+    press_and_wait(page, page.locator(".mail tbody tr button").first)
+    page.keyboard.down("Enter")
+    page.wait_for_load_state()
+    page.wait_for_timeout(600)
+    for _ in range(4):
+        page.keyboard.down("Enter")  # the key still held: each of these is a repeat
+    page.wait_for_timeout(600)
+    page.keyboard.up("Enter")
+    assert page.locator(".mail tbody tr").count() == before - 2
+
+
+@pytest.mark.parametrize("answer", ["Not fraud", "Trust everyone at", "Trust "])
+def test_after_a_fraud_answer_the_keys_are_on_no_button(desk, page, answer):
+    """A second Enter must not release another held email, or this one twice."""
+    page.goto(f"{desk.url}/inbox/demo-bec-wire")
+    at = press_and_wait(page, page.locator(".verdict-form button", has_text=answer).first)
+    assert at["tag"] in ("P", "H1", "H3"), at
+    logged = len(desk.store.fraud_log(limit=100))
+    page.keyboard.press("Enter")
+    page.wait_for_timeout(500)
+    assert len(desk.store.fraud_log(limit=100)) == logged
+
+
+def test_after_trusting_a_domain_on_fraud_check_the_keys_are_on_no_button(desk, page):
+    page.goto(f"{desk.url}/fraud")
+    page.locator("input[aria-label='Domain to trust']").fill("example.org")
+    at = press_and_wait(page, page.locator(".trust-form button", has_text="Trust domain"))
+    assert at["tag"] in ("P", "H1", "H3"), at
