@@ -3,6 +3,7 @@ is in a mail, say what a button did in sight and once, and come back to the same
 
 from __future__ import annotations
 
+import sqlite3
 import unicodedata
 import threading
 from contextlib import contextmanager
@@ -468,6 +469,7 @@ def _twice(page, x, y, gap, again=2):
     page.mouse.up(click_count=again)
     page.wait_for_timeout(900)
     page.wait_for_load_state("load")  # a busy computer takes longer
+    page.wait_for_timeout(600)  # and a click at the same place counts once the page has been up half a second
 
 
 # The second click of a double-click, or (a slow one) a click of its own where the first one's row was.
@@ -784,6 +786,54 @@ def test_every_button_says_so_when_closedesk_has_closed(desk, page):
     page.keyboard.press("Escape")
     page.locator("#mail-demo-pbc a.subj").click()
     page.wait_for_selector(".preview")
+
+
+def closing(page):
+    """CloseDesk closes: nothing on this computer answers any more."""
+    page.route("**/*", lambda route: route.abort("connectionrefused"))
+    page.evaluate("dispatchEvent(new Event('focus'))")  # the page is come back to
+    page.wait_for_timeout(300)
+
+
+def test_a_button_or_a_link_pressed_after_closedesk_closed_leaves_the_page_as_it_is(desk, page):
+    page.goto(desk.url)
+    before = desk.store.counts()["open_actions"]
+    done = page.locator("form[action*='/complete'] button").first
+    closing(page)
+    for press in (done, page.locator("nav a[href='/bills']")):
+        press.click()
+        page.wait_for_function("(said) => !document.querySelector('#toast').hidden && document.querySelector('#toast').textContent === said", arg=CLOSED)
+        page.evaluate("document.querySelector('#toast').hidden = true")
+        assert page.url == f"{desk.url}/" and done.is_visible()
+    page.fill(".top-search input", "invoice")
+    page.keyboard.press("Enter")
+    page.wait_for_function("() => !document.querySelector('#toast').hidden")
+    assert page.input_value(".top-search input") == "invoice"
+    # Opened again: the same press goes through, though it was pressed a moment ago.
+    page.unroute("**/*")
+    with page.expect_navigation():
+        done.click()
+    page.wait_for_load_state()
+    assert desk.store.counts()["open_actions"] == before - 1
+
+
+def test_a_press_that_has_to_wait_for_the_database_says_it_is_still_at_it(desk, page):
+    page.goto(desk.url)
+    # The browser answers nothing here while a page is on its way: what the page showed meanwhile is kept for after.
+    page.evaluate(
+        "() => new MutationObserver(() => sessionStorage.setItem('said', document.querySelector('#toast').innerText))"
+        ".observe(document.querySelector('#toast'), { childList: true, attributes: true })"
+    )
+    holding = sqlite3.connect(desk.store.path, isolation_level=None, check_same_thread=False)
+    holding.execute("BEGIN IMMEDIATE")
+    let_go = threading.Timer(5, lambda: (holding.execute("ROLLBACK"), holding.close()))
+    let_go.start()
+    with page.expect_navigation():
+        page.locator("form[action*='/complete'] button").first.click(no_wait_after=True)
+    let_go.join()
+    page.wait_for_load_state()
+    assert "still working" in page.evaluate("sessionStorage.getItem('said') || ''")
+    assert "still working" not in page.inner_text("body")
 
 
 def test_the_run_on_today_says_so_when_closedesk_has_closed(desk, page):

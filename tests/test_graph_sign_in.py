@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import threading
+import time
 from datetime import datetime, timezone
 
+import httpx
 import pytest
+import requests
 
 from controller_inbox import cli, graph, overnight, services
 
@@ -82,3 +86,92 @@ def test_the_sign_in_command_asks_for_one(settings, expired, monkeypatch, capsys
     client = cli._graph_mailbox(settings, interactive=True).client
     assert client.acquire_token() == "token" and Expired.asked == 1
     assert "To sign in" in capsys.readouterr().out
+
+
+# Signing in from Settings: nobody using CloseDesk sees a terminal ------------------------------------------------
+
+
+class Asked(Expired):
+    """Microsoft gives a code, and answers once it was typed there."""
+
+    typed = threading.Event()
+    answer = {"access_token": "token", "id_token_claims": {"preferred_username": "maya@taz.com"}}
+
+    def initiate_device_flow(self, scopes):
+        return {"user_code": "ABCD-1234", "verification_uri": "https://microsoft.com/devicelogin", "message": "To sign in ...", "expires_at": 9e12}
+
+    def acquire_token_by_device_flow(self, flow):
+        assert self.typed.wait(20)
+        return self.answer
+
+
+@pytest.fixture
+def asked(settings, monkeypatch):
+    settings.azure_client_id = "configured"
+    monkeypatch.setattr(graph.msal, "PublicClientApplication", Asked)
+    monkeypatch.setattr(Asked, "typed", threading.Event())
+    yield Asked
+    Asked.typed.set()
+
+
+def ended(client) -> dict:
+    until = time.monotonic() + 20
+    while (now := client.get("/api/settings/graph-sign-in", headers=PAGE).json())["state"] == "waiting":
+        assert time.monotonic() < until
+        time.sleep(0.02)
+    return now
+
+
+def test_settings_signs_in_with_a_code_and_says_when_it_is_done(client, store, settings, asked):
+    store.set_state(overnight.GRAPH_NOTE_KEY, graph.SIGN_IN)
+    assert "Sign in to Microsoft 365" in graph.SIGN_IN and "python" not in graph.SIGN_IN
+    assert "Sign in to Microsoft 365</button>" in client.get("/settings").text
+    assert client.post("/api/settings/graph-sign-in", headers=PAGE).status_code == 200
+    shown = client.get("/api/settings", headers=PAGE).json()["graph_sign_in"]
+    assert (shown["state"], shown["code"], shown["url"]) == ("waiting", "ABCD-1234", "https://microsoft.com/devicelogin")
+    page = client.get("/settings").text
+    assert "ABCD-1234" in page and 'href="https://microsoft.com/devicelogin"' in page
+    asked.typed.set()
+    now = ended(client)
+    assert now["state"] == "done" and "as maya@taz.com" in now["said"] and not now["code"]
+    assert services.not_read(store, settings) == []
+    assert "as maya@taz.com" in client.get("/settings").text
+
+
+def test_the_classic_button_asks_for_a_code_too(client, asked):
+    page = client.post("/settings/graph-sign-in", headers={"origin": "http://testserver"})
+    assert "ABCD-1234" in page.text
+
+
+@pytest.mark.parametrize("error, said", [("expired_token", "wasn't finished in time"), ("access_denied", "ask your IT team")])
+def test_a_sign_in_that_isnt_finished_changes_nothing_and_says_so(client, store, asked, monkeypatch, error, said):
+    store.set_state(overnight.GRAPH_NOTE_KEY, graph.SIGN_IN)
+    monkeypatch.setattr(asked, "answer", {"error": error, "error_description": "AADSTS70020: ..."})
+    client.post("/api/settings/graph-sign-in", headers=PAGE)
+    asked.typed.set()
+    now = ended(client)
+    assert now["state"] == "failed" and said in now["said"] and "AADSTS" not in now["said"]
+    assert store.get_state(overnight.GRAPH_NOTE_KEY) == graph.SIGN_IN
+
+
+def test_without_microsoft_set_up_or_with_its_own_secret_there_is_no_button(client, settings):
+    assert "Sign in to Microsoft 365</button>" not in client.get("/settings").text
+    settings.azure_client_id, settings.azure_client_secret = "configured", "secret"
+    assert "Sign in to Microsoft 365</button>" not in client.get("/settings").text
+
+
+@pytest.mark.parametrize(
+    "wrong, said",
+    [
+        (httpx.ConnectError("[Errno 11001] getaddrinfo failed"), graph.NOT_REACHED),
+        (requests.ConnectionError("HTTPSConnectionPool(host='login.microsoftonline.com')"), graph.NOT_REACHED),
+        (graph.GraphError('Graph 401: {"error":{"code":"InvalidAuthenticationToken"}}', 401), graph.SIGN_IN),
+        (graph.GraphError('Graph 403: {"error":{"code":"ErrorAccessDenied"}}', 403), graph.NOT_ALLOWED),
+        (graph.GraphError("Graph 503: <html>", 503), graph.NOT_NOW),
+        (KeyError("value"), graph.NOT_READ),
+    ],
+)
+def test_why_microsoft_365_wasnt_read_is_said_in_plain_words(store, settings, monkeypatch, wrong, said):
+    settings.azure_client_id = "configured"
+    monkeypatch.setattr(cli, "_graph_mailbox", lambda _settings: (_ for _ in ()).throw(wrong))
+    assert overnight._sync_graph(store, settings, NOW) == (0, said)

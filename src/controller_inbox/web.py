@@ -41,7 +41,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from controller_inbox import (
-    agent, answers, appearance, backups, bills, chats, company, cost_codes, documents, fraud, later, learn, links, local_llm, model_choice, model_fit, model_roles, ocr,
+    agent, answers, appearance, backups, bills, chats, company, cost_codes, documents, fraud, graph_sign_in, later, learn, links, local_llm, model_choice, model_fit, model_roles, ocr,
     on_hold, outlook_sync, pay_word, payapp, open_email, payment_questions, same_bill, semantic, services, shortcut, sort_again, statements, table_finder, trouble, under_way, unread_files, updates, version, vision,
 )
 from controller_inbox import calendar_events
@@ -430,6 +430,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
 
     job = ProcessJob()
     app.state.job = job
+    app.state.graph_sign_in = graph_sign_in.SignIn()  # the Microsoft 365 sign-in asked for in Settings
     # What requests have under way (an answer, a file, a backup), which closing CloseDesk would cut off.
     work = app.state.work = under_way.Work()
     # This start of CloseDesk (/health says it): a page waiting for CloseDesk to start again after Update now knows a
@@ -497,6 +498,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             "profile": profile,
             "profiles": PROFILES,
             "finance": profile == "finance",
+            "graph_sign_in": app.state.graph_sign_in.view(settings),
             "coding_counts": services.coding_counts(store, settings),
             "closedesk": updates.status(store, settings),
             "appearance": appearance.current(store),
@@ -550,7 +552,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             return JSONResponse({"detail": said}, status_code=503)
         # The page itself reads nothing from the database. A form isn't sent again by "Try again".
         here = _local_path(f"{request.url.path}?{request.url.query}", "/") if request.method == "GET" else "/"
-        html = templates.env.get_template("trouble.html").render(said=said, back=_came_from(request), again=here)
+        html = templates.env.get_template("trouble.html").render(said=said, back=_came_from(request), again=here, pressed=request.method != "GET")
         return HTMLResponse(html, status_code=503, headers={"Cache-Control": "no-store"})
 
     app.add_exception_handler(sqlite3.DatabaseError, computer_trouble)
@@ -1022,18 +1024,26 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         unread_files.ok(store, to)
         return RedirectResponse("/", status_code=303)
 
+    @app.post("/drop-folder/open")
+    def drop_folder_open(request: Request):
+        """Open the drop folder on the computer running CloseDesk, to drag mail into."""
+        return open_folder(request, settings.inbox_incoming, "Opened the drop folder. Drag your mail into it, then click Process new mail.")
+
     @app.post("/files-not-read/open")
     def files_not_read_open(request: Request):
         """Open the folder they are kept in, on the computer running CloseDesk."""
+        return open_folder(request, settings.inbox_failed, "Opened the folder.")
+
+    def open_folder(request: Request, folder: Path, opened: str) -> JSONResponse:
         require_page(request)
         if request.client and request.client.host not in LOCAL_CLIENTS:
             raise HTTPException(status_code=403, detail="Folders open on the computer running CloseDesk only.")
-        settings.inbox_failed.mkdir(parents=True, exist_ok=True)
+        folder.mkdir(parents=True, exist_ok=True)
         try:
-            open_file(settings.inbox_failed)
+            open_file(folder)
         except OSError:
-            return JSONResponse({"ok": False, "message": f"The folder didn't open. It is {settings.inbox_failed}."})
-        return JSONResponse({"ok": True, "message": "Opened the folder."})
+            return JSONResponse({"ok": False, "message": f"The folder didn't open. It is {folder}."})
+        return JSONResponse({"ok": True, "message": opened})
 
     @app.post("/inbox/{email_id}/open")
     def open_original(request: Request, email_id: str):
@@ -1775,6 +1785,11 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             whose=version.whose(), updating=True, other=updates.OTHER_HERE,
             message=updates.updating_message(app.state),
         )
+
+    @app.post("/settings/graph-sign-in")
+    def graph_sign_in_start():
+        app.state.graph_sign_in.start(store, settings)
+        return RedirectResponse("/settings#graph-sign-in", status_code=303)
 
     @app.post("/settings/shortcut")
     def make_shortcut():

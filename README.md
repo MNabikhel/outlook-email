@@ -405,7 +405,7 @@ python -m controller_inbox sync --hours 72
 python -m controller_inbox serve
 ```
 
-**Process new mail** and each start read Microsoft 365 too from then on. When the sign-in has run out, they don't wait for a new one: they say so, and `python -m controller_inbox auth` signs in again.
+**Process new mail** and each start read Microsoft 365 too from then on. When the sign-in has run out, they don't wait for a new one: they say so, and **Sign in to Microsoft 365** in Settings → Sync inbox signs in again with a code (`python -m controller_inbox auth` does the same in a terminal).
 
 Leave it running in the background:
 
@@ -465,6 +465,7 @@ src/controller_inbox/
   memo.py           Small caches for work that depends only on its inputs (a file's text or hash)
   profile.py        General / finance inbox profile
   graph.py          Microsoft Graph client (device code or client secret)
+  graph_sign_in.py  Signing in to Microsoft 365 from Settings, with a code typed at Microsoft
   outlook_desktop.py Classic Outlook on this Windows computer, read only (COM)
   outlook_sync.py   Copies mail from classic Outlook in, and keeps the copies in step with it
   folder_mail.py    Drop folder: .msg / .eml / loose files, inbox/failed

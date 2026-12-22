@@ -3,7 +3,7 @@
    reloading the page. */
 
 import { $, h, icon, replace, toast, plural, isTyping, keepTabIn, reducedMotion, skeletonList, skeletonReader } from "./dom.js";
-import { getJSON, inSentence, postJSON } from "./api.js";
+import { getJSON, inSentence, postJSON, whenSlow } from "./api.js";
 import { alsoWaiting, hasWords, listSpec, loadList, needsReview, pageOf, rowEl, rowId, toReview, typedWords } from "./lists.js";
 import { emailView, fileView, errorView, closeTip, draftReply, openOriginal, showPosition, toKept } from "./reader.js";
 import { todayView, todayBrief, cameIn, fraudCheckLink, getStarted, fraudView, codingView, codingBrief, billsView, billsBrief, digestView, emptyReader } from "./pages.js";
@@ -1302,6 +1302,8 @@ async function rebuildDigest(button) {
 // What a run started in Settings is called until the next look at it.
 const STARTED = { index: "Indexing for search", outlook: "Copying mail from Outlook", sort: "Sorting your mail again" };
 
+whenSlow(() => toast("CloseDesk is still working on that. No need to press it again.", { ms: 60000 }));
+
 const settings = createSettings({
   classicUrl,
   appearance: () => ({
@@ -1314,6 +1316,7 @@ const settings = createSettings({
   setTheme,
   toggleRail,
   processMail: () => processMail(),
+  openDropFolder: () => openDropFolder(),
   syncOutlook: () => syncOutlook(),
   job: () => (S.meta ? S.meta.job : { state: "idle" }),
   isShown: () => Boolean(S.route && S.route.view === "settings"),
@@ -1821,7 +1824,7 @@ async function undoFiled(button) {
 
 const cameOpen = (open) => (open === undefined ? S.cameOpen : (S.cameOpen = open));
 
-const todayActions = { processMail, loadSample, loadModel, keepModel, sortAgain, needsMe, filedDone, undoFiled, cameOpen, openFailed, okFailed };
+const todayActions = { processMail, loadSample, loadModel, keepModel, sortAgain, needsMe, filedDone, undoFiled, cameOpen, openFailed: () => openFailed(), openDropFolder: () => openDropFolder(), okFailed };
 
 /* ---------- Bills to pay ---------- */
 
@@ -2316,10 +2319,12 @@ async function modelTipAction(path, body, button, busyText) {
   await poll();
 }
 
-/** The folder with the files that couldn't be read, opened on this computer. */
-async function openFailed() {
+/** The folder with the files that couldn't be read, or the drop folder, opened on this computer. */
+const openFailed = () => openFolder("/files-not-read/open");
+const openDropFolder = () => openFolder("/drop-folder/open");
+async function openFolder(path) {
   try {
-    const reply = await postJSON("/files-not-read/open");
+    const reply = await postJSON(path);
     toast(reply.message, { tone: reply.ok ? "ok" : "error", ms: reply.ok ? 4000 : 12000 });
   } catch (error) {
     toast(error.message, { tone: "error" });

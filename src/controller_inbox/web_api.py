@@ -1430,6 +1430,7 @@ def register_workspace(
             "runs": {name: format_when(store.get_state(key) or "", settings.tz) for name, key in RUN_STATES.items()},
             "graph_configured": settings.graph_configured,
             "graph_note": (store.get_state(GRAPH_NOTE_KEY) or "") if settings.graph_configured else "",
+            "graph_sign_in": app.state.graph_sign_in.view(settings),
             "outlook": outlook_state(),
             "corrections": store.correction_count(),
             "corrections_file": str(settings.training_path),
@@ -1803,6 +1804,17 @@ def register_workspace(
 
     # Started by ``cli._serve`` when the dashboard runs for real (not in tests).
     app.state.start_outlook_sync = start_ticker
+
+    @api.post("/settings/graph-sign-in")
+    def graph_sign_in_start():
+        shown = app.state.graph_sign_in.start(store, settings)
+        if shown["state"] == "failed":
+            raise HTTPException(status_code=502, detail=shown["said"])
+        return {"ok": True, "message": "Type the code at Microsoft to finish."}
+
+    @api.get("/settings/graph-sign-in")
+    def graph_sign_in_now():
+        return app.state.graph_sign_in.view(settings)
 
     @api.post("/settings/sample")
     def settings_sample():

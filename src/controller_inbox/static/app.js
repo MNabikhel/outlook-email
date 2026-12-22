@@ -352,10 +352,10 @@
     }
   }
 
-  // The folder with the files that couldn't be read, opened on this computer.
-  async function openFailed() {
+  // The folder with the files that couldn't be read, or the drop folder, opened on this computer.
+  async function openFolder(path) {
     try {
-      const response = await fetch("/files-not-read/open", { method: "POST", headers: JSON_HEADERS });
+      const response = await fetch(path, { method: "POST", headers: JSON_HEADERS });
       const data = (await response.json().catch(() => null)) || {};
       toast(response.ok ? data.message || "Opened the folder." : refusal(response, data), 6000);
     } catch (error) {
@@ -402,7 +402,83 @@
     sent.set(button, { says, at: Date.now() });
   });
   window.addEventListener("pageshow", () => sent.clear()); // Back to this page: its buttons work again
+  /* CloseDesk may have been closed while this page stayed open: the browser would put its own error page in this one's
+     place, with what was typed here. So it is asked whether it still answers when the page is come back to and when the
+     pointer or the keys reach a button or a link, before the press. While it doesn't, the page stays and says why; a
+     button pressed then is sent once it answers again. A press that waits longer than usual is told it is still at it. */
+  const SLOW = 3000;
+  const server = { gone: false, at: 0, since: 0, asked: null };
+  const settled = new WeakSet(); // the forms let through after the wait
+
+  function askAnswering(now = false) {
+    if (server.asked) return server.asked;
+    if (!now && !server.gone && Date.now() - server.at < 3000) return Promise.resolve(true);
+    server.since = Date.now();
+    server.asked = fetch("/static/icon.svg?answering", { method: "HEAD", cache: "no-store" })
+      .then(() => false, () => true)
+      .then((gone) => {
+        Object.assign(server, { gone, at: Date.now(), asked: null });
+        return !gone;
+      });
+    return server.asked;
+  }
+  // Refused at once on a Mac; Windows tries for about two seconds first.
+  const mayBeGone = () => server.gone || (server.asked && Date.now() - server.since > 60);
+  const leads = (target) => target instanceof Element && target.closest("form[action], a[href]");
+  document.addEventListener("pointerover", (event) => leads(event.target) && askAnswering());
+  document.addEventListener("focusin", (event) => leads(event.target) && askAnswering());
+  window.addEventListener("focus", () => askAnswering(true));
+  document.addEventListener("visibilitychange", () => document.hidden || askAnswering(true));
+
+  // First of all that looks at a press (window, capture): one held back here isn't counted as sent.
+  window.addEventListener(
+    "submit",
+    async (event) => {
+      const form = event.target;
+      if (event.defaultPrevented || !form.hasAttribute("action") || settled.delete(form) || !mayBeGone()) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      const button = event.submitter;
+      if (!(await askAnswering(true))) return toast(NOT_ANSWERING, 12000);
+      settled.add(form);
+      form.requestSubmit(button);
+      settled.delete(form);
+    },
+    true
+  );
+  function toHere(event) {
+    if (event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return null;
+    const link = event.target instanceof Element ? event.target.closest("a[href]") : null;
+    if (!link || link.target || link.hasAttribute("download") || link.origin !== location.origin) return null;
+    return link.pathname === location.pathname && link.search === location.search && link.hash ? null : link;
+  }
+  window.addEventListener("click", async (event) => {
+    const link = toHere(event);
+    if (!link || !mayBeGone()) return;
+    event.preventDefault();
+    if (await askAnswering(true)) location.assign(link.href);
+    else toast(NOT_ANSWERING, 12000);
+  });
+
+  let slow = 0;
+  window.addEventListener("submit", (event) => {
+    if (event.defaultPrevented || !event.target.hasAttribute("action") || event.target.target) return;
+    clearTimeout(slow);
+    slow = setTimeout(() => toast("CloseDesk is still working on that. No need to press it again.", 60000), SLOW);
+  });
+  window.addEventListener("pagehide", () => clearTimeout(slow));
+
   document.addEventListener("submit", keepPlace);
+
+  // Settings: signing in to Microsoft 365. The page is loaded again once the code was typed there, or ran out.
+  if ($("[data-signing-in]")) {
+    const watch = setInterval(async () => {
+      const response = await fetch("/api/settings/graph-sign-in", { headers: JSON_HEADERS, cache: "no-store" }).catch(() => null);
+      if (!response || !response.ok || (await response.json()).state === "waiting") return;
+      clearInterval(watch);
+      location.reload();
+    }, 3000);
+  }
 
   /* A reply being written is kept in the tab's own storage until the tab is closed, so reading another email, marking
      this one done or loading the page again loses nothing. The workspace keeps its replies in the same place
@@ -1714,7 +1790,9 @@
         case "open-codes":
           return openCodes();
         case "open-failed":
-          return openFailed();
+          return openFolder("/files-not-read/open");
+        case "open-drop-folder":
+          return openFolder("/drop-folder/open");
         case "draft":
           return draftReply(id, actionButton);
         case "copy-draft":

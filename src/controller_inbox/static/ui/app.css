@@ -1723,6 +1723,7 @@ a.kpi:hover { border-color: var(--border-strong); text-decoration: none; }
 .src-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .src-head .tag { margin-left: auto; }
 .src-card .set-help { margin: 0; }
+.sign-in-code { margin: 0; font: 700 calc(20px * var(--size))/1.4 var(--mono); letter-spacing: 0.08em; user-select: all; }
 .set-more { margin-top: 12px; }
 .set-more > summary { cursor: pointer; color: var(--text-2); font-size: calc(13px * var(--size)); padding: 4px 0; }
 .set-more[open] > summary { margin-bottom: 8px; }

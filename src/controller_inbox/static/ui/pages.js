@@ -71,6 +71,7 @@ export function getStarted(meta, actions) {
         "div",
         { class: "row-actions" },
         h("button", { type: "button", class: "btn btn-primary", disabled: running, onclick: actions.processMail }, icon("play", 14), running ? "Processing…" : "Process new mail"),
+        h("button", { type: "button", class: "btn", onclick: actions.openDropFolder }, icon("folder", 14), "Open the drop folder"),
         h("button", { type: "button", class: "btn", onclick: actions.loadSample }, "Load sample mailbox")
       ),
       h("p", { class: "muted small" }, "The sample mailbox lets you try it first; it is removed the first time you process your own mail. ", h("a", { href: "/app/settings#set-mail-in", dataset: { nav: "" } }, "More on getting mail in"), ".")
