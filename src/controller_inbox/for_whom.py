@@ -7,7 +7,7 @@ import re
 from collections.abc import Iterable
 from functools import lru_cache
 
-from controller_inbox.mail_words import sentences
+from controller_inbox.mail_words import _DAY_SAID, _STARTS_WITH_WORK, sentences
 
 # Words that open a sentence as a name does ("Thanks, ...", "Also, can you ...").
 _NO_NAME = frozenset(
@@ -23,7 +23,12 @@ _VOCATIVE = re.compile(
     r"(?:\s*[,:]|\s+-+\s|\s*\u2013\s|\s+(?=(?:I|i|we)\s+need\b|(?:can|could|would|will)\s+you\b|(?:please|pls|plz|kindly)\b|you(?:'re|\s+are|\s+can|\s+need)\b|to\s+(?:have|send|get|do|finish|call|review)\b))"
 )
 # "Marcus / Andre: backlog by month", "Dana - supplier invoices all entered by Wed 30th": a line of a list of who does what.
-_HIS_LINE = re.compile(r"^[\s*\u2022\[\]-]{0,6}(?P<names>[A-Z][a-z]{1,20}(?:(?:\s*,\s*|\s*/\s*|\s+and\s+|\s*&\s*)[A-Z][a-z]{1,20}){0,3})(?::|\s+[-\u2013])\s+(?!(?:cop|cc|fyi|thank|see\b))\S+\s+\S")
+_HIS_LINE = re.compile(r"^[\s*\u2022\[\]-]{0,6}(?P<names>[A-Z][a-z]{1,20}(?:(?:\s*,\s*|\s*/\s*|\s+and\s+|\s*&\s*)[A-Z][a-z]{1,20}){0,3})(?::|\s+[-\u2013])\s+(?P<job>\S+\s+\S.*)", re.DOTALL)
+# What such a line gives is work, or a thing by a day: not who is off when, who had the chicken, or what was done.
+_BY_A_DAY = re.compile(r"^(?!(?:out|off|away|back|here|leav\w+|arriv\w+|cc|fyi|thank\w*|see|done|finished|closed|\d\S*)\b).*?\b(?:by|due)\s+(?:the\s+)?(?:" + _DAY_SAID + ")", re.IGNORECASE | re.DOTALL)
+# "What I need each of you to bring:", above such lines.
+_ASKS_EACH = re.compile(r"\b(?:need|bring|action\s+items?|to[\s-]?dos?|responsible)\b[^\n]{0,60}:\s*$", re.IGNORECASE | re.MULTILINE)
+_NO_VERB = re.compile(r"\w+\s+of\b")  # "review of August numbers": what is talked about
 _HEADER = re.compile(r"(?im)^[ \t>*]*(?P<head>to|cc)\s*:\s*(?P<who>[^\n]{1,300})$")
 _PLACES = re.compile(r"[A-Z][a-z]+")
 
@@ -39,8 +44,15 @@ _OWNER = re.compile(r"(?im)^\W*(?:owner|assigned\s+to|assignee|responsible)\s*:\
 
 def is_anothers(own: str, readers: Iterable[str]) -> bool:
     """Whether the status it tells is of somebody else's work ("Status: Not started / Owner: Lena")."""
-    names, owners = reader_names(readers), [set(re.findall(r"[a-z]{3,}", match.group("who").lower())) for match in _OWNER.finditer(own)]
-    return bool(names and owners) and not any(owner & (names | {"you"}) for owner in owners)
+    names, owners = reader_names(readers), [re.findall(r"[a-z]+", match.group("who").lower()) for match in _OWNER.finditer(own)]
+
+    def may_be_the_reader(owner: list[str]) -> bool:
+        # "AP" or "Accounting team" may be the reader's, and "Dana Reed" is who reads dreed@ or danar@.
+        words = set(owner)
+        joined = {f"{one[0]}{other}" for one in owner for other in owner if one != other} | {f"{one}{other[0]}" for one in owner for other in owner if one != other} | {f"{one}{other}" for one in owner for other in owner}
+        return not words or bool(words & (names | _NO_NAME | {"me"}) or joined & names)
+
+    return bool(names and owners) and not any(may_be_the_reader(owner) for owner in owners)
 
 
 def _named(line: str) -> set[str]:
@@ -105,9 +117,11 @@ def given_to(own: str, readers: Iterable[str]) -> list[str]:
         return []
     given = re.compile(rf"(?i:\b(?:{'|'.join(sorted(re.escape(name) for name in names))}))\s+(?:to|will|should|needs?\s+to|must)\s+(?!be\s+(?:out|off|away|there|in)\b)[a-z]{{2,}}")
     parts = [part for part in sentences(own)[:80] if len(part) <= 400]
-    lines = [(part, named) for part in parts if (match := _HIS_LINE.match(part)) and (named := {name.lower() for name in _PLACES.findall(match.group("names"))}) and not named & _NO_NAME]
-    shared = any(not named & names for _, named in lines)
-    return [part for part in parts if given.search(part) or (shared and any(part is line and named & names for line, named in lines))]
+    asks_each = bool(_ASKS_EACH.search(own))
+    lines = [(part, named, match.group("job")) for part in parts if (match := _HIS_LINE.match(part)) and (named := {name.lower() for name in _PLACES.findall(match.group("names"))}) and not named & _NO_NAME]
+    shared = any(not named & names for _part, named, _job in lines)
+    his = [part for part, named, job in lines if shared and named & names and (asks_each or (_STARTS_WITH_WORK.match(job) and not _NO_VERB.match(job)) or _BY_A_DAY.match(job))]
+    return [part for part in parts if given.search(part) or any(part is line for line in his)]
 
 
 def is_copied(own: str, body: str, readers: Iterable[str]) -> bool:

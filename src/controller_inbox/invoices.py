@@ -396,10 +396,18 @@ _INVOICE_NO = r"(?P<number>(?=[\w/-]*\d)[A-Za-z]{0,6}[-/]?\d[\w/-]*)"
 _NAMES_ONE = re.compile(r"\b(?:invoices?|inv)\b\.?\s*(?:(?:no|number|num)\b\.?|#)?\s*:?\s*#?" + _INVOICE_NO + r"|(?:,|&|\band)\s*#?" + _INVOICE_NO.replace("number", "next") + r"(?=\s*(?:\(|for\b|at\b|[-\u2013:])\s*[$\u20ac\u00a3])", re.I)
 _SAID_SUM = re.compile(r"[$\u20ac\u00a3]\s?(\d{1,3}(?:,\d{3})+(?:\.\d\d)?|\d+(?:\.\d\d)?)(?![\d%])")
 # A sentence of these says more than what is open: which one is paid, or stands in for another.
-_NOT_TO_ADD_UP = re.compile(r"\b(?:paid|credit\w*|void\w*|replac\w*|instead|cancel\w*|correct\w*|duplicate|revised|short|applied|settled|received|not\s+due)\b", re.I)
+_NOT_TO_ADD_UP = re.compile(r"\b(?:paid|credit\w*|void\w*|replac\w*|instead|cancel\w*|correct\w*|duplicate|revised|short|applied|settled|received|not\s+due|cleared|on\s+hold|(?:do\s+not|don['\u2019]t)\s+pay|disput\w*|taken\s+care|got\s+your|for\s+sending)\b", re.I)
 _NOT_PAID_YET = re.compile(r"(?:\bnot|n['\u2019]t|\bnever)\s+(?:\w+\s+){0,2}?(?:paid|received|settled|applied)\b", re.I)
 _DAYS_IN = re.compile(_A_DAY_SAID, re.I)
 _SAID_DUE = re.compile(r"\b(?:due|pay(?:able|ment)?|by)\b", re.I)
+# What makes one open: "is due", "net 30", "still outstanding", "attached for payment". Without it, nothing more may be told of it.
+_SAID_OPEN = re.compile(r"\b(?:due|payable|net\s+\d\d|owed?|open|outstanding|unpaid|overdue|attached|enclosed|please|(?:not|never|n['\u2019]t)\s+(?:yet\s+)?(?:been\s+)?(?:paid|received))\b", re.I)
+_TELLS_MORE = re.compile(r"\b(?:was|were|went|has|have|had|been|sent|got|it|you|we|i|they|he|she|cover\w*|will|follow\w*|with|against|toward\w*|on\s+top)\b", re.I)
+
+
+def _is_open(piece: str) -> bool:
+    """Whether the words after an invoice's name say it is open, or tell nothing else of it, as "was sent to Owen" does."""
+    return bool(_SAID_OPEN.search(piece)) or not _TELLS_MORE.search(piece)
 
 
 def said_apart(text: str, received: date) -> list[tuple[str, float, str]]:
@@ -422,14 +430,22 @@ def said_apart(text: str, received: date) -> list[tuple[str, float, str]]:
         ends = [*(match.start() for match in named[1:]), len(part)]
         pieces = [part[match.end() : end] for match, end in zip(named, ends, strict=True)]
         numbers = [match.group("number") or match.group("next") for match in named]
+        lines = [line for line in part.split("\n") if _NAMES_ONE.search(line)]
+        if not all(map(_is_open, pieces)) or not all(map(_is_open, lines)):
+            continue  # "It covers what was left over from invoice 3301": named, not billed
         sums = [_SAID_SUM.findall(piece) for piece in pieces]
+        if len(sums[-1]) == 2 and abs(sum(float(one[0].replace(",", "")) for one in sums if one) - float(sums[-1][1].replace(",", ""))) < 0.005:
+            sums[-1].pop()  # "..., total $6,755.00": what they come to
         if len({invoice_key(number) for number in numbers}) < len(numbers) or any(len(one) != 1 for one in sums):
             continue
-        days = [[day for raw in _DAYS_IN.findall(piece) if (day := parse_due_date(raw, as_of=received, day_first=day_first, past=True))] if _SAID_DUE.search(piece) else [] for piece in pieces]
+        days = [[day for raw in _DAYS_IN.findall(piece[due.start() :]) or _DAYS_IN.findall(piece) if (day := parse_due_date(raw, as_of=received, day_first=day_first, past=True))] if (due := _SAID_DUE.search(piece)) else [] for piece in pieces]
         if not any(days[:-1]) and len(days[-1]) in (1, len(numbers)):  # "are due September 28 and October 12", "both due October 1"
             days = [[day] for day in (days[-1] if len(days[-1]) > 1 else days[-1] * len(numbers))]
         if any(len(one) > 1 for one in days):
             days = [[] for _ in numbers]
+        for n, piece in enumerate(pieces):
+            if not days[n] and (net := terms_due(piece, received)[0]):  # "net 30", "due upon receipt"
+                days[n] = [net.isoformat()]
         return [(number, float(one[0].replace(",", "")), day[0] if day else "") for number, one, day in zip(numbers, sums, days, strict=True)]
     return []
 

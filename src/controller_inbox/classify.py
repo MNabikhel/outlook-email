@@ -1230,7 +1230,7 @@ _CLOSES_WITH = re.compile(r"\b(?:ending|closing)\s+balance\b", re.IGNORECASE)
 
 # A vendor's opens and closes with a balance too, but a bank never asks for its own.
 _WANTS_IT_PAID = re.compile(r"\b(?:please|kindly)\s+(?:remit|pay)\b|\bremit(?:tance)?\s+(?:to|by|payment)\b", re.IGNORECASE)
-_A_BANK_ACCOUNT = re.compile(r"\b(?:checking|savings)\b|\bbank\s+(?:account\s+)?statements?\b|\bdeposits\s+and\s+(?:withdrawals|credits)\b", re.IGNORECASE)
+_A_BANK_ACCOUNT = re.compile(r"\b(?:checking|savings|loan|mortgage)\b|\b(?:card|account)\s+ending\b|\bcard\s+statement\b|\bbank\s+(?:account\s+)?statements?\b|\bdeposits\s+and\s+(?:withdrawals|credits)\b", re.IGNORECASE)
 
 
 def _settle_statements(scores: dict, *, subject: str, own: str, name: str, text: str, sender: str) -> None:

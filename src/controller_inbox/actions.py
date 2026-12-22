@@ -465,11 +465,12 @@ def extract_actions(
         listed = mail_words.AskedList()
         if not (told or theirs or waits or "bank_change_caution" in flags or category in _NO_LIST or any(item.source in ("invoice", "deadline") for item in items)):
             listed = mail_words.asked_list(own)
+        own_days = {day for item in listed.items if (day := day_asked(item))}
         for item in listed.items:
             if _only_sets_up(item, items):
                 continue
             whole = next((day for part in (listed.lead, *listed.about_all) if (day := day_asked(part))), None)
-            day = day_asked(item) or whole or asked_day or due
+            day = day_asked(item) or whole or next((day for day in (asked_day, due) if day and day not in own_days), None)  # "Send me the WIP by Thursday" is only that one's
             add(_title_from_sentence(mail_words.item_title(item, who)), f"{listed.lead} {item}", day, _due_priority(day, as_of, importance), "body")
         if asked_day and items and items[-1].source == "vendor_form":
             items[-1] = replace(items[-1], due_date=asked_day)
@@ -547,7 +548,7 @@ def extract_actions(
             if sent_due in (None, due) and BARE_ASK_RE.fullmatch(sentence) and any(item.source in ("invoice", "wire") for item in items):
                 continue
             # Another sentence's day is that sentence's.
-            day = sent_due or (None if _A_PAPER_OF_OURS.search(sentence) and any(item.source == "invoice" for item in items) else (due if due not in days else None) or asked_day)
+            day = sent_due or (None if _A_PAPER_BACK.search(sentence) and any(item.source == "invoice" for item in items) else (due if due not in days else None) or asked_day)
             for piece in (pieces := mail_words.asks_apart(sentence)):
                 if len(pieces) > 1 and re.search(r"\bapprove\b", piece, re.IGNORECASE) and any(item.source == "expense" for item in items):
                     continue  # to approve the report is the task it has
@@ -578,13 +579,15 @@ def extract_actions(
         if due and due < read_from.isoformat() and category in _LOOSELY_DATED:
             due = None  # "it was due the 21st": no day to answer by
         due = due or (asked_day if category != DocumentType.MEETING else None)  # a meeting's day is when it is, not when to answer
-        if not billing and len(listed := {day for day in due_days_listed(own, as_of=read_from) if day}) > 1:
+        # Of invoices told apart in the email's words, one with no day of its own isn't given another's.
+        dated = bool(bills and bills[0].key.startswith("email#") and any(bill.due for bill in bills))
+        if not billing and not dated and len(listed := {day for day in due_days_listed(own, as_of=read_from) if day}) > 1:
             # A statement's list: the first of its bills to fall due.
             items = [replace(item, due_date=min(listed)) if item.due_date is None and item.source == "invoice" else item for item in items]
         if asked_day:
             # On a bill with no number the day has to be one to pay by, not that of the work ("swapped it on Friday").
             pay_day = asked_day if invoice or category != DocumentType.AP_INVOICE or plain_bills.of_mail(subject, own) is None else plain_bills.day_to_pay(own, as_of=read_from)
-            items = [replace(item, due_date=pay_day if item.source == "invoice" else asked_day) if item.due_date is None and item.source in ("invoice", "w9", "tax", "audit", "expense", "renewal") else item for item in items]
+            items = [replace(item, due_date=pay_day if item.source == "invoice" else asked_day) if item.due_date is None and not (dated and item.source == "invoice") and item.source in ("invoice", "w9", "tax", "audit", "expense", "renewal") else item for item in items]
     body_tasks = any(item.source in ("body", "w9") for item in items)
     if "asks_you" in flags and not body_tasks and not held and not waits and [item.source for item in items] in (["tax"], ["audit"], ["payroll"]) and mail_words.open_question(own):
         # "Do I just pay it or is it wrong?", with the notice: the question is the work.
