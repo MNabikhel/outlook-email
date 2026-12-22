@@ -33,6 +33,12 @@ NOTICES = {
     "context": "Saved. If the model in LM Studio is loaded with less, the next question reloads it with this context.",
     "context-off": "Saved. CloseDesk now uses the model as LM Studio loaded it.",
     "context-reloaded": "Saved.",
+    # The same verdicts when there is much mail to check again: it goes on in the background.
+    "fraud-safe-going": "Saved as not fraud. The other mail it covers is being checked again now; you can carry on meanwhile.",
+    "fraud-reported-going": "Reported as fraud. The other mail it covers is held already and is being filed again now; you can carry on meanwhile.",
+    "trust-added-going": "Domain saved. Its mail is being checked again now; you can carry on meanwhile.",
+    "trust-reported-going": "Domain reported. Its mail is held already and is being filed again now; you can carry on meanwhile.",
+    "trust-removed-going": "Removed. Its mail is being checked again now; you can carry on meanwhile.",
     "fraud-safe": "Saved as not fraud. Mail it covers was checked again, and the fraud check learns from it.",
     "fraud-reported": "Reported as fraud. Its files stay locked, and the fraud check learns from it.",
     "fraud-freemail": "That is a free email service anyone can sign up for, so it can't be trusted as a whole. "

@@ -31,6 +31,7 @@ from controller_inbox.extract import redact_financial_secrets
 from controller_inbox.mail_identity import content_id, find_existing, same_time, tidy
 from controller_inbox.outlook_desktop import FolderInfo, NotInOutlook, OutlookError, Seen, trouble
 from controller_inbox.store import Store
+from controller_inbox.trouble import said as computer_trouble
 
 log = logging.getLogger(__name__)
 
@@ -291,7 +292,13 @@ def due(store: Store, now: datetime | None = None) -> bool:
     except ValueError:
         return True
     now = now or datetime.now(timezone.utc)
-    return now - then >= timedelta(minutes=cfg["interval"])
+    return _passed(then, now, timedelta(minutes=cfg["interval"]))
+
+
+def _passed(then: datetime, now: datetime, wait: timedelta) -> bool:
+    """Whether ``wait`` has passed since ``then``. A time still to come was stamped while the computer's clock was
+    ahead: it counts as passed, or nothing would be read until the calendar catches up with it."""
+    return not timedelta(0) <= now - then < wait
 
 
 class NotConnected(RuntimeError):
@@ -378,6 +385,8 @@ def sync(store: Store, settings: Settings, session, *, now: datetime | None = No
         except NotInOutlook:
             continue  # deleted since its folder was read
         except Exception as exc:
+            if computer_trouble(exc):
+                raise  # the disk is full or the database is in use: the next message would fail too, and all are copied next time
             log.warning("Couldn't copy an Outlook message from %s", item.folder, exc_info=True)
             why = str(exc)[:300] if isinstance(exc, OutlookError) else f"It couldn't be read ({str(exc)[:200]})."
             subject = redact_financial_secrets(tidy(item.subject))[:150] or "(no subject)"
@@ -503,7 +512,7 @@ def calendar_due(store: Store, now: datetime) -> bool:
     """The calendar is read at most once an hour: reading it takes Outlook's attention while Outlook is in use."""
     last = store.get_state(CALENDAR_LAST_KEY)
     try:
-        return not last or now - datetime.fromisoformat(last) >= CALENDAR_EVERY
+        return not last or _passed(datetime.fromisoformat(last), now, CALENDAR_EVERY)
     except ValueError:
         return True
 

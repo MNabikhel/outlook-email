@@ -82,6 +82,7 @@ STAGES = {
     "indexing": "Indexing for search",
     "copying": "Making a copy of your mail first",
     "sorting": "Sorting your mail again",
+    "rechecking": "Checking mail for fraud again",
     "linking": "Looking for related mail",
     "digest": "Writing the digest",
 }
@@ -513,8 +514,7 @@ def register_workspace(
         }
 
     @api.post("/mail/{email_id}/later")
-    async def put_away(request: Request, email_id: str):
-        data = await json_body(request)
+    def put_away(email_id: str, data: dict = Depends(json_body)):
         was = store.later_day(email_id)  # for Undo: the day it had, or none
         with service_errors():
             put = later.put_away(store, email_id, str(data.get("until") or "").strip()[:10], board_date(), undo=bool(data.get("undo")))
@@ -658,7 +658,7 @@ def register_workspace(
         }
 
     @api.post("/mail/{email_id}/related/look")
-    async def look_for_related(email_id: str):
+    def look_for_related(email_id: str):
         """Ask the local model about this email and the few others most likely about the same matter (link_judge)."""
         email = known(email_id)
         if not check_model(settings).active:
@@ -667,7 +667,7 @@ def register_workspace(
             raise HTTPException(409, "This email is held as possible payment fraud, so it isn't shown to the model.")
         unanswered: list[str] = []
         try:
-            verdicts = await run_in_threadpool(link_judge.judge, store, settings, email, unanswered=unanswered)
+            verdicts = link_judge.judge(store, settings, email, unanswered=unanswered)
         except (httpx.HTTPError, local_llm.ContextOverflow) as exc:
             raise HTTPException(503, local_llm.failure_note(exc, settings).replace("ask again", "try again").replace("Ask again", "Try again")) from None
         same = sum(1 for verdict in verdicts if verdict["same"])
@@ -922,10 +922,9 @@ def register_workspace(
         return page_state(email, att, data, p)
 
     @api.post("/mail/{email_id}/files/{n}/pages/{p}/fixes")
-    async def mail_file_fix(request: Request, email_id: str, n: int, p: int):
+    def mail_file_fix(email_id: str, n: int, p: int, data_in: dict = Depends(json_body)):
         """Keep a fix made on the page: {kind: "text", region: index, now: "what the page says"}, or {kind: "table"
         | "not_table", box: {x, y, w, h}}. It shows at once, and is learnt for the sender's later files."""
-        data_in = await json_body(request)
         email, att, data = page_file(email_id, n)
         kind = str(data_in.get("kind") or "")
         if kind not in fixes.KINDS:
@@ -947,8 +946,7 @@ def register_workspace(
                 message = "Fixed. The file's text has it now."
             if state["source"] == "ocr" and fixes.learnable(fix["was"], fix["now"]):
                 message += " The same word is put right on the Page tab of this sender's later scans."
-            # Filing the email again can take a moment: off the event loop.
-            message += await run_in_threadpool(read_fixed, email.id, n)
+            message += read_fixed(email.id, n)
             return {"ok": True, "id": fix_id, "message": message}
         elif kind == "field":
             from controller_inbox.pipeline import sent_date
@@ -968,8 +966,7 @@ def register_workspace(
                 taught = teach.teach_file(store, settings, email, n, field, fix["anchor"]["value"], label=label)
                 return taught, teach.spread(store, settings, taught.sender_email, not_email=taught.id, as_of=board_date())
 
-            # Filing the sender's other emails again can take a moment: off the event loop.
-            email, others = await run_in_threadpool(learn)
+            email, others = learn()
             who = email.sender_name or email.sender_email or "this sender"
             message = f"{teach.FIELDS[field]} set to {fix['was']}."
             if label:
@@ -1155,9 +1152,8 @@ def register_workspace(
         return {**bills.board(store, settings, board_date()), "warned": bills.WARNED}
 
     @api.post("/bills/old/done")
-    async def old_bills_done(request: Request):
+    def old_bills_done(data: dict = Depends(json_body)):
         """Mark the long past due bills done, or put back the ones it marked (``undo``: those it answered with)."""
-        data = await json_body(request)
         undo = data.get("undo")
         if isinstance(undo, list):
             services.restore_bills(store, settings, undo[:5000], board_date())
@@ -1165,9 +1161,8 @@ def register_workspace(
         return {"ok": True, "bills": services.clear_old_bills(store, settings, board_date()), "counts": store.counts()}
 
     @api.post("/bills/mark")
-    async def mark_bill(request: Request):
+    def mark_bill(data: dict = Depends(json_body)):
         """One bill done, not a bill, or put back: ``{"id": its email, "bill": its key, "mark": "done"|"not_bill"|""}``."""
-        data = await json_body(request)
         with service_errors(missing="That email isn't here any more."):
             said = services.mark_bill(store, settings, str(data.get("id") or ""), str(data.get("bill") or ""), str(data.get("mark") or ""), board_date())
         return {"ok": True, **said, "counts": store.counts()}
@@ -1201,8 +1196,7 @@ def register_workspace(
     # Changes. The classic forms post to their own routes; these do the same work for the workspace.
 
     @api.post("/mail/{email_id}/done")
-    async def mail_done(request: Request, email_id: str):
-        data = await json_body(request)
+    def mail_done(email_id: str, data: dict = Depends(json_body)):
         done = bool(data.get("done", True))
         with service_errors():
             tasks = services.mark_done(store, email_id, done)
@@ -1211,8 +1205,7 @@ def register_workspace(
         return {"ok": True, "done": done, "tasks": tasks, "counts": store.counts(), **({"message": f"Put away until {until} again."} if until else {})}
 
     @api.post("/tasks/{action_id}")
-    async def task_status(request: Request, action_id: str):
-        data = await json_body(request)
+    def task_status(action_id: str, data: dict = Depends(json_body)):
         status = str(data.get("status") or "")
         with service_errors(missing="That task isn't here any more."):
             until = services.set_task_status(store, action_id, status)
@@ -1222,17 +1215,15 @@ def register_workspace(
         return {"ok": True, "status": status, "counts": store.counts()}
 
     @api.post("/mail/{email_id}/fraud")
-    async def mail_fraud(request: Request, email_id: str):
-        data = await json_body(request)
+    def mail_fraud(email_id: str, data: dict = Depends(json_body)):
         with service_errors():
             notice = services.fraud_verdict(
-                store, settings, email_id, str(data.get("choice") or ""), str(data.get("note") or "")[:300], now=board_now()
+                store, settings, email_id, str(data.get("choice") or ""), str(data.get("note") or "")[:300], now=board_now(), job=job
             )
         return answer(notice)
 
     @api.post("/mail/{email_id}/category")
-    async def mail_category(request: Request, email_id: str):
-        data = await json_body(request)
+    def mail_category(email_id: str, data: dict = Depends(json_body)):
         with service_errors():
             notice = services.correct_category(
                 store, settings, email_id, str(data.get("category") or ""), str(data.get("reason") or "")[:500], now=board_now()
@@ -1240,8 +1231,7 @@ def register_workspace(
         return answer(notice)
 
     @api.post("/mail/{email_id}/coding")
-    async def mail_coding(request: Request, email_id: str):
-        data = await json_body(request)
+    def mail_coding(email_id: str, data: dict = Depends(json_body)):
         # "codes": those picked; "shown", when the suggestion is confirmed: the codes the page suggested.
         codes, shown = ([str(code) for code in data[name]][:20] if isinstance(data.get(name), list) else None for name in ("codes", "shown"))
         with service_errors():
@@ -1269,10 +1259,9 @@ def register_workspace(
         return {"ok": True, "started": started, "job": job.snapshot()}
 
     @api.post("/sort-again")
-    async def sort_mail_again(request: Request):
+    def sort_mail_again(data: dict = Depends(json_body)):
         """Today's question whether to sort the mail an older version read again ({answer: "yes" or "no"}), and
         Settings' button for it ("yes")."""
-        data = await json_body(request)
         with service_errors():
             notice = services.answer_sorting(store, settings, job, str(data.get("answer") or ""))
         return {"ok": True, "started": notice == "sorting", "message": NOTICES[notice], "job": job.snapshot()}
@@ -1412,9 +1401,8 @@ def register_workspace(
         return app.state.update_question.view(store, settings, updates.state_for_update(job.snapshot()))
 
     @api.post("/update/question")
-    async def update_question_answer(request: Request):
+    def update_question_answer(data: dict = Depends(json_body)):
         """Not now: not asked again until CloseDesk opens again. (Update now is POST /api/update.)"""
-        data = await json_body(request)
         if data.get("answer") != "not-now":
             raise HTTPException(status_code=400, detail="Answer not-now, or update with /api/update.")
         app.state.update_question.answer()
@@ -1446,8 +1434,7 @@ def register_workspace(
         return {"checks": [{"state": check.state, "text": check.text, "todo": check.todo} for check in doctor.checks(port=False, settings=settings)]}
 
     @api.post("/settings/profile")
-    async def settings_profile(request: Request):
-        data = await json_body(request)
+    def settings_profile(data: dict = Depends(json_body)):
         try:
             set_profile(store, str(data.get("profile") or ""))
         except ValueError:
@@ -1455,8 +1442,7 @@ def register_workspace(
         return saved("profile")
 
     @api.post("/settings/timezone")
-    async def settings_timezone(request: Request):
-        data = await json_body(request)
+    def settings_timezone(data: dict = Depends(json_body)):
         try:
             set_timezone(store, settings, str(data.get("zone") or "")[:100])
         except ValueError:
@@ -1478,9 +1464,8 @@ def register_workspace(
         return saved(notice)
 
     @api.post("/settings/chat-model/keep")
-    async def settings_keep_chat_model(request: Request):
+    def settings_keep_chat_model(data: dict = Depends(json_body)):
         """Keep the model answering when another was suggested: it isn't suggested against again."""
-        data = await json_body(request)
         model = str(data.get("model") or "").strip()[:200]
         if not model:
             raise HTTPException(status_code=400, detail="Choose a model.")
@@ -1488,9 +1473,8 @@ def register_workspace(
         return saved("chat-model-kept")
 
     @api.post("/settings/model-wait")
-    async def settings_model_wait(request: Request):
+    def settings_model_wait(data: dict = Depends(json_body)):
         """How long the chat waits for a model, in minutes (1 to 120), or with ``minutes`` null, automatic again."""
-        data = await json_body(request)
         model = str(data.get("model") or "").strip()[:200]
         minutes = data.get("minutes")
         try:
@@ -1500,8 +1484,7 @@ def register_workspace(
         return saved("model-wait" if minutes is not None else "model-wait-auto")
 
     @api.post("/settings/vision")
-    async def settings_vision(request: Request):
-        data = await json_body(request)
+    def settings_vision(data: dict = Depends(json_body)):
         model = data.get("model")
         try:
             vision.save_mode(settings, store, str(data.get("mode") or ""), None if model is None else str(model))
@@ -1591,9 +1574,8 @@ def register_workspace(
             raise HTTPException(status_code=409, detail="Connect Outlook first: CloseDesk reads Outlook only once you agree.")
 
     @api.post("/settings/outlook/connect")
-    async def settings_outlook_connect(request: Request):
+    def settings_outlook_connect(data: dict = Depends(json_body)):
         """The user agreed in the prompt: CloseDesk reads their mail (and calendar, when ticked) from Outlook."""
-        data = await json_body(request)
         why = outlook_desktop.available()
         if why:
             raise HTTPException(status_code=409, detail=why)
@@ -1620,10 +1602,9 @@ def register_workspace(
         return {"appearance": appearance.current(store)}
 
     @api.post("/settings/colors")
-    async def settings_colors(request: Request):
+    def settings_colors(data: dict = Depends(json_body)):
         """Settings → Appearance: the colors for color blindness, and the importance on each email; each saved on its
         own, as its box is ticked."""
-        data = await json_body(request)
         colors, words = data.get("colors"), data.get("importance_words")
         if (colors is None and words is None) or (colors is not None and colors not in appearance.COLORS):
             raise HTTPException(status_code=400, detail="Choose the standard colors or the colors for color blindness.")
@@ -1631,16 +1612,15 @@ def register_workspace(
         return saved("colors" if colors is not None else "importance-words", appearance=look)
 
     @api.post("/settings/outlook/calendar")
-    async def settings_outlook_calendar(request: Request):
+    def settings_outlook_calendar(data: dict = Depends(json_body)):
         must_be_connected()
-        on = _yes((await json_body(request)).get("on"))
+        on = _yes(data.get("on"))
         outlook_sync.set_calendar(store, on)
         return {"ok": True, "message": "Your Outlook calendar is read with your mail, once an hour." if on else "The calendar is no longer read from Outlook."}
 
     @api.post("/settings/outlook")
-    async def settings_outlook(request: Request):
+    def settings_outlook(data: dict = Depends(json_body)):
         must_be_connected()
-        data = await json_body(request)
         folders = data.get("folders")
         try:
             outlook_sync.save_config(
@@ -1669,10 +1649,10 @@ def register_workspace(
         return {"ok": True, "message": f"Found classic Outlook{where}: {len(mail)} mail folder{'' if len(mail) == 1 else 's'}. Pick the ones to copy below."}
 
     @api.post("/settings/outlook/check")
-    async def settings_outlook_check():
+    def settings_outlook_check():
         must_be_connected()
         try:
-            return await run_in_threadpool(check_outlook)
+            return check_outlook()
         except outlook_desktop.OutlookUnavailable as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from None
         except Exception as exc:
