@@ -184,6 +184,9 @@ def test_on_a_phone_what_came_in_is_under_the_list_and_nothing_goes_sideways(sit
 
 
 def test_due_today_is_one_number_on_the_workspaces_today(site, page, loaded):
+    # The sample's payment request has two tasks due today, the call to make first and the payment: only one is left.
+    call = next(action for action, email in loaded.list_actions(status="open") if email.id == "demo-wire-legit" and action.source == "caution_rule")
+    loaded.set_action_status(call.id, "done")
     page.goto(f"{site}/app")
     said = page.locator("#list button.fchip[data-filter='today'] .fcount")
     said.wait_for()

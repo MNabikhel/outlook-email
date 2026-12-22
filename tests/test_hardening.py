@@ -268,7 +268,7 @@ def test_a_name_search_prefers_whole_words(settings: Settings, store: Store):
 def test_header_shows_what_is_due_today_when_no_model_runs(settings: Settings, loaded: Store, monkeypatch):
     client = TestClient(create_app(settings, loaded))
     page = client.get("/").text
-    assert "<span>Due today</span><b>5</b>" in page and "Waiting on model" not in page
+    assert "<span>Due today</span><b>6</b>" in page and "Waiting on model" not in page
     # Nor does Today say anything of a model to someone without one.
     main = page[page.index('class="today-head"') : page.index("</section>", page.index('class="today-head"'))]
     assert "model" not in main.lower() and "LM Studio" not in main and "Work down the list" in main, main

@@ -158,13 +158,14 @@ def test_a_scan_read_under_an_older_version_is_checked_after_the_update(arrive, 
 
 def test_a_scan_added_to_a_conversation_is_read_too(arrive, read, store, settings, monkeypatch):
     arrive("")
+    scan = _scan_pdf(1)  # made once: a PDF has the second it was made in it
     chat = chats.new_id()
     store.create_chat(chat)
-    chats.add_file(store, settings, chat, "scan.pdf", PDF, _scan_pdf(1))
+    chats.add_file(store, settings, chat, "scan.pdf", PDF, scan)
     monkeypatch.setattr(vision, "transcribe", lambda *_a, **_k: READ)
     _can_read(monkeypatch, READER)
     mail = chats.chat_mail(store, chat)
-    result = vision.read_pages(store, settings, mail, mail.attachments[0], _scan_pdf(1), [1])
+    result = vision.read_pages(store, settings, mail, mail.attachments[0], scan, [1])
     assert result.pages == 1 and "2,673.54" in chats.chat_mail(store, chat).attachments[0].extracted_text
 
 

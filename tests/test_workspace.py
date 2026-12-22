@@ -272,8 +272,8 @@ def test_settings_save_each_change_and_keep_one_not_saved_yet(site, page, settin
     page.wait_for_selector("#set-profile .set-status.error")
     assert "General or Finance" in page.text_content("#set-profile .set-status") and page.is_checked("#set-profile input[value=sales]")
     assert loaded.get_state("profile") == "finance"
-    # Nothing on the page links back to the classic Setup page for a setting.
-    assert page.locator('#reader a[href^="/settings"]').count() == 0
+    # Nothing on the page links back to the classic Settings page for a setting: only the way to the other view does.
+    assert page.locator('#reader a[href^="/settings"]').all_inner_texts() == ["Open the classic view"]
 
 
 def test_the_open_mail_list_shows_a_new_time_zone_saved_in_settings(site, page, settings):

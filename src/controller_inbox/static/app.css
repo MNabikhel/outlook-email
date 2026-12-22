@@ -900,7 +900,7 @@ body[data-updating] :is(.rail, .top, .chat-fab) { opacity: 0.55; }
 table.bills { table-layout: fixed; }
 /* The day, amount, cost code and buttons take what they need at any width; the names share the rest. */
 table.bills th:nth-child(1) { width: 150px; } table.bills td:nth-child(1) { white-space: normal; } table.bills th:nth-child(4) { width: 118px; }
-table.bills th:nth-child(5) { width: 142px; } table.bills th:nth-child(6) { width: 166px; }
+table.bills th:nth-child(5) { width: 142px; } table.bills th:nth-child(6) { width: 184px; }
 table.bills .cost-code { overflow-wrap: anywhere; }
 table.bills .review-warning { display: inline-block; white-space: nowrap; }
 table.bills td:last-child form { display: inline-block; margin: 0 6px 4px 0; }
