@@ -285,6 +285,55 @@ def mark_bill(store: Store, settings: Settings, email_id: str, bill: str, mark: 
     return {"mark": mark, "email_done": finished, "tasks": tasks, "left": len(left)}
 
 
+def mark_paying(
+    store: Store, settings: Settings, email_id: str, bill: str, state: str, today: date,
+    *, who: str = "", day: str = "", reason: str = "", note_id: str = "",
+) -> str:
+    """What the user says about paying one bill (pay_word.py): "hold" it, "lifted", "ok" for an OK that ``who`` gave them
+    on ``day`` (by phone, say), or "undo" the last of these. With ``note_id``, a colleague's email that asks to hold a
+    bill without saying which: "hold" puts it on this one, in the colleague's words, and "not" says it is about none of
+    them. It moves no money, closes no task, and lifts no warning. The key of the notice that says what was done."""
+    from controller_inbox import bills, pay_word
+
+    if state not in pay_word.STATES:
+        raise Invalid("A bill is put on hold, taken off hold, or given an OK.")
+    who, reason = " ".join(who.split())[:80], " ".join(reason.split())[:200]
+    if state == "undo":
+        return "bill-undone" if store.drop_pay_mark([(email_id, bill)]) else "bill-nothing"
+    email = store.get_email(email_id)
+    if email is None:
+        raise Missing(email_id)
+    if fraud.attachments_locked(email):
+        raise Invalid(notice="bill-held")
+    if state == "not":
+        store.add_pay_mark(email_id, "", "not", note_id=email_id)
+        return "bill-none"
+    found = [one.key for one in bills.of_email(store, settings, email, today)]
+    bill = bill or (found[0] if len(found) == 1 else "")
+    if bill not in found:
+        raise Invalid(notice="bill-changed")
+    said_on, address = today.isoformat(), ""
+    if note_id:
+        ask = next((one for one in bills.board(store, settings, today)["asks"] if one["id"] == note_id), None)
+        note = store.get_email(note_id)
+        if state != "hold" or ask is None or note is None:
+            raise Invalid(notice="bill-asked")
+        who, address, reason, said_on = note.sender_name or note.sender_email, note.sender_email.lower(), ask["words"][:300], ask["day"]
+    elif state == "ok":
+        if not who:
+            raise Invalid(notice="bill-who")
+        try:
+            said_on = (date.fromisoformat(day) if day else today).isoformat()
+        except ValueError:
+            raise Invalid(notice="bill-day") from None
+        if said_on > today.isoformat():
+            raise Invalid(notice="bill-day")
+    else:
+        who = ""
+    store.add_pay_mark(email_id, bill, state, who=who, address=address, said_on=said_on, reason=reason, note_id=note_id)
+    return {"hold": "bill-on-hold", "lifted": "bill-lifted", "ok": "bill-ok"}[state]
+
+
 def _tasks_to_enter(email: EmailRecord, invoice, *, alone: bool) -> list[str]:
     """The email's tasks to enter one of its invoices. One written before a task said which invoice it is for, or by
     the local model, is known by the invoice's number, or by what it asks when the email has only one."""
