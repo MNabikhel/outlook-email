@@ -1109,12 +1109,45 @@ def parse_due_date(raw: str, *, as_of: date, day_first: bool = False, past: bool
     return parsed.isoformat()
 
 
-def asked_by(sentence: str, *, as_of: date) -> str | None:
-    """The day a sentence asks for something by ("can you send it by EOD Wednesday"), or None."""
+def asked_by(sentence: str, *, as_of: date, alone: bool = True) -> str | None:
+    """The day a sentence asks for something by ("can you send it by EOD Wednesday"), or None. ``alone``: also "today" or
+    "tomorrow" with no "by" ("please reply today")."""
     for match in _ASKED_RE.finditer(sentence or ""):
         if not _when_done(match, as_of) and (day := parse_due_date(match.group("day"), as_of=as_of)):
             return day
-    return None
+    return _today_or_tomorrow((sentence or "")[:600], as_of) if alone else None
+
+
+# "Reply today", "can you send it tomorrow morning?": a day with no "by" before it, for something asked of the reader.
+_ASK_VERB = re.compile(
+    r"(?i)\b(?:reply|respond|answer|get\s+back|call|phone|ring|send|resend|forward|confirm|check|review|look|approve|sign|pay|release|process|post|enter|update|fix|correct|"
+    r"finish|complete|submit|upload|book|order|ship|deliver|void|cancel|reconcile|run|print|file|bring|let\s+(?:me|us)\s+know|needs?|get|do|have)\b"
+)
+_DAY_ALONE = re.compile(
+    r"(?i)\b(?:(?:(?:by|before)\s+)?(?P<today>today|tonight|this\s+(?:morning|afternoon|evening)|eod|cob)|(?P<tomorrow>tomorrow))\b(?!['\u2019]s|\s+(?:is|was|are|were|will)\b)"
+)
+# "The invoice I sent today", "the payment received today", "the call today": the day of something else.
+_ANOTHERS_DAY = re.compile(
+    r"(?i)\b(?:i|we|they|he|she|you(?!\s+to\b)|that|which|who)\s|"
+    r"\b(?:for|from|of|in|on|as\s+of|since|until|till|after|at|not|is|are|was|were|came|sent|went|ran|paid|done|made|got|gave|left|due|meetings?|calls?|visits?|lunch|deliver(?:y|ies)|appointments?|\w+ed)\s*$"
+)
+_NOT_ASKED = re.compile(r"(?i)\b(?:not|never|no)\b|n['\u2019]t\b|\b(?:i|we|they|he|she)(?:['\u2019]ll|\s+(?:will|can|just|already|plan|did|have|had))\b")
+
+
+def _today_or_tomorrow(sentence: str, as_of: date) -> str | None:
+    """The day a request names with no "by" ("please check the line and reply today"), or None. Of "today or tomorrow",
+    the later."""
+    found = None
+    for match in _DAY_ALONE.finditer(sentence):
+        if found is None or not re.fullmatch(r"\s*(?:or|,)\s*", sentence[found.end() : match.start()]):
+            before = sentence[: match.start()]
+            verb = next((one for one in _ASK_VERB.finditer(before)), None)
+            if verb is None or _NOT_ASKED.search(before) or _ANOTHERS_DAY.search(before[verb.end() :]):
+                continue
+        found = match
+    if found is None:
+        return None
+    return (as_of + timedelta(days=1 if found.group("tomorrow") else 0)).isoformat()
 
 
 def _when_done(match: re.Match[str], as_of: date) -> bool:
