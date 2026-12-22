@@ -12,6 +12,7 @@ from datetime import date, timedelta
 
 from controller_inbox import invoices
 from controller_inbox.extract import _MONTH, reads_day_first
+from controller_inbox.patterns import when_used
 
 _NAMES = {name.lower(): n for n, name in enumerate(calendar.month_abbr) if name}
 # A day, with or without its year: "11/30/2026", "2026-11-30", "30.11.2026", "Nov 30, 2026", "30 November", "11/30".
@@ -26,18 +27,18 @@ _LABEL = (
     r"\b(?:(?:service|billing|bill|invoice|rental|usage|lease|work|job|labou?r|charge|meter|consumption|supply)\s+(?:periods?|dates?)|(?:for\s+the\s+)?period(?:\s+(?:of\s+service|of\s+performance|covered|billed))?|"
     + _WORK + _DONE + r"\s+(?:from|between|for|dates?)|" + _WORK + _DONE + r")"
 )
-_RANGE = re.compile(_LABEL + _GAP + r"(?:(?:from|of|between|is|covered)\b" + _GAP + r")?(?P<first>" + _DAY + r")\s*(?:-|\u2013|\u2014|\||to\b|through\b|thru\b|until\b|and\b)\s*(?:to\s+)?(?P<last>" + _DAY + r"|\d{1,2}(?:st|nd|rd|th)?(?:,?\s+\d{4})?(?![\d/.-]))", re.I)
-_UP_TO = re.compile(
+_RANGE = when_used(_LABEL + _GAP + r"(?:(?:from|of|between|is|covered)\b" + _GAP + r")?(?P<first>" + _DAY + r")\s*(?:-|\u2013|\u2014|\||to\b|through\b|thru\b|until\b|and\b)\s*(?:to\s+)?(?P<last>" + _DAY + r"|\d{1,2}(?:st|nd|rd|th)?(?:,?\s+\d{4})?(?![\d/.-]))", re.I)
+_UP_TO = when_used(
     r"\b(?:(?P<week>week\s+end(?:ing|ed)|w/e)|(?:billing\s+|service\s+)?period\s+(?:to|ending|ended|end|thru|through)|" + _WORK + _DONE + r"\s+(?:through|thru|up\s+to)|billed\s+through)\b"
     + _GAP + r"(?P<last>" + _DAY + ")", re.I)
-_OF_MONTH = re.compile(
+_OF_MONTH = when_used(
     r"\b(?:for\s+the\s+month(?:\s+of)?|(?:billing|service|rental)\s+(?:month|period)|month\s+of\s+service|" + _WORK + _DONE + r"(?:\s+(?:for|in|during)(?:\s+the\s+month\s+of)?)?|(?:fees?|retainer)\s+for)"
     + _GAP + r"(?P<month>" + _MONTH + r")\b\.?,?(?:\s+(?P<year>20\d{2}))?(?!\s*[-/,]?\s*\d)", re.I)
-_MONTHS_WORK = re.compile(r"\b(?P<month>" + _MONTH + r")\b\.?,?(?:\s+(?P<year>20\d{2}))?\s+(?:monthly\s+)?(?:rent(?:al)?|services?|usage|retainer|hours|cleaning|lease)\b(?!\s+(?:increase|start|begin|change))", re.I)
+_MONTHS_WORK = when_used(r"\b(?P<month>" + _MONTH + r")\b\.?,?(?:\s+(?P<year>20\d{2}))?\s+(?:monthly\s+)?(?:rent(?:al)?|services?|usage|retainer|hours|cleaning|lease)\b(?!\s+(?:increase|start|begin|change))", re.I)
 # "Previous billing period", "payment period", "warranty period": another time than the one this bill is for.
-_ANOTHER = re.compile(r"\b(?:previous|prior|last|next|grace|warranty|guarantee|notice|payment|pay|trial|retention|dispute|return|discount|contract|agreement|policy|tax|same)\s+(?:year'?s\s+)?$", re.I)
+_ANOTHER = when_used(r"\b(?:previous|prior|last|next|grace|warranty|guarantee|notice|payment|pay|trial|retention|dispute|return|discount|contract|agreement|policy|tax|same)\s+(?:year'?s\s+)?$", re.I)
 # "Services rendered 12/29/2026": the one day of the work, beside those ``invoices._work_day`` knows.
-_RENDERED = re.compile(r"\b(?:services?|work|labou?r)\s+(?:(?:was|were)\s+)?(?:rendered|performed|provided)(?:\s+on)?" + _GAP + r"(?P<day>" + _DAY + ")", re.I)
+_RENDERED = when_used(r"\b(?:services?|work|labou?r)\s+(?:(?:was|were)\s+)?(?:rendered|performed|provided)(?:\s+on)?" + _GAP + r"(?P<day>" + _DAY + ")", re.I)
 _LONGEST = 400
 _MOST = 40_000  # characters of a paper read
 

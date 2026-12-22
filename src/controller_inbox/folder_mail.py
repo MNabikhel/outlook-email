@@ -30,6 +30,7 @@ from controller_inbox.documents import decode_text
 from controller_inbox.extract import _rtf_text, explode_archives, extraction_failed, html_to_text, sha256_bytes
 from controller_inbox.mail_identity import file_id, find_existing, stable_id, tidy
 from controller_inbox.models import RawAttachment, RawMessage
+from controller_inbox.patterns import when_used
 from controller_inbox.pipeline import attachment_text, process_message
 from controller_inbox.store import Store
 
@@ -561,7 +562,7 @@ def _eml_content(message, prefix: str = "", depth: int = 0) -> tuple[str, list[R
     return unsealed(body, attachments, prefix, depth)
 
 
-_UNQUOTED_NAME = re.compile(r"(?i)(?:^|[;\s])(?:file)?name ?= ?([^\"';][^\";]*)")
+_UNQUOTED_NAME = when_used(r"(?i)(?:^|[;\s])(?:file)?name ?= ?([^\"';][^\";]*)")
 
 
 def _part_name(part) -> str:
@@ -1497,7 +1498,7 @@ MAX_NAME_CHARS = 150
 # The longest path the other programs on Windows open; None: no limit.
 LONGEST_PATH = 259 if os.name == "nt" else None
 # Windows keeps these names for devices, with any ending: "AUX.pdf" can't be saved.
-_DEVICES = re.compile(r"(?i)(?:con|prn|aux|nul|com[1-9]|lpt[1-9])\s*(?:\.|$)")
+_DEVICES = when_used(r"(?i)(?:con|prn|aux|nul|com[1-9]|lpt[1-9])\s*(?:\.|$)")
 # Most file systems take 255 bytes in a file name; a Japanese or Cyrillic name reaches that well before 150 characters.
 MAX_NAME_BYTES = 255
 

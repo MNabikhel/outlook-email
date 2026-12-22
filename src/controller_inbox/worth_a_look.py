@@ -22,6 +22,7 @@ from pathlib import Path
 from controller_inbox import mail_words, sent_to_many
 from controller_inbox.mail_asks import names_of
 from controller_inbox.models import DocumentType, ExtractedFields
+from controller_inbox.patterns import when_used
 
 FLAG = "worth_a_look"
 REASON = "It reads like mail that needs you, though it asks nothing plainly"
@@ -30,14 +31,14 @@ WEIGHTS = Path(__file__).with_name("worth_a_look.json")
 BODY_CHARS, FILE_CHARS = 4000, 1500
 
 # "I can approve it myself", "leave it with me", "here is what we covered on the call".
-_THEIRS_TO_DO = re.compile(
+_THEIRS_TO_DO = when_used(
     r"\b(?:i|we)(?:'ll|\s+will|\s+can)\b(?:(?!\b(?:but|if|unless|until|once|you)\b)(?:[^.?!\n]|\.(?=\d))){0,120}\b(?:myself|ourselves)\b|\bleave\s+(?:it|this|that)\s+(?:with|to)\s+(?:me|us)\b|"
     r"\bhere(?:'s|\s+is)\s+what\s+we\s+(?:covered|discussed|went\s+over|talked\s+about)\b", re.IGNORECASE)
 # What a copier writes over every scan it sends, whatever the scan says.
-_COPIERS_NOTE = re.compile(
+_COPIERS_NOTE = when_used(
     r"\byou\s+have\s+received\s+a\s+scan(?:ned\s+(?:document|file|image))?\s+from\b|\bscanned\s+and\s+sent\s+to\s+you\s+(?:using|from|by)\b", re.IGNORECASE)
-_WEB = re.compile(r"(?:https?://|www\.)\S{1,300}|\S{1,80}@\S{1,80}", re.IGNORECASE)
-_TOKEN = re.compile(r"\$\s?\d[\d,.]*|\d[\d,.:/-]*|[a-z]+(?:'[a-z]+)?|\?")
+_WEB = when_used(r"(?:https?://|www\.)\S{1,300}|\S{1,80}@\S{1,80}", re.IGNORECASE)
+_TOKEN = when_used(r"\$\s?\d[\d,.]*|\d[\d,.:/-]*|[a-z]+(?:'[a-z]+)?|\?")
 _KINDS_OF_WORD = {
     **dict.fromkeys(("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "mon", "tue", "tues", "wed", "thu", "thur", "thurs", "fri"), "weekday_"),
     **dict.fromkeys(("january", "february", "march", "april", "june", "july", "august", "september", "october", "november", "december",

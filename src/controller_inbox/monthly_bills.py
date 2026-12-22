@@ -29,6 +29,7 @@ from controller_inbox.billing_period import Period
 from controller_inbox.classify import own_words
 from controller_inbox.config import Settings
 from controller_inbox.models import DocumentType, EmailRecord
+from controller_inbox.patterns import when_used
 from controller_inbox.store import Store, invoice_key
 
 NEAR = 5  # days a bill may come before or after its usual day
@@ -41,14 +42,14 @@ _AGAIN = 20  # days within which a bill with the same number or words is a copy
 
 # Sender names that are a desk, not a company.
 _DESK = frozenset("accounts account accounting receivable receivables payable billing bill bills invoice invoices invoicing ar ap noreply no reply do not donotreply support admin office info customer service services dept department team payments payment finance statements statement notifications notification the of mail email".split())
-_ENDS = re.compile(r"\bfinal\s+(?:bill|invoice|statement|payment\s+app\w*|pay\s+app\w*)\b|\baccount\s+(?:has\s+been\s+|is\s+(?:now\s+)?)?closed\b|\bservice\s+(?:has\s+been\s+)?(?:cancelled|canceled|terminated)\b", re.I)
-_INSTALLMENT = re.compile(r"\b(?:instal?lment|payment)\s+(?:no\.?\s*|#\s*)?(\d{1,2})\s+of\s+(\d{1,2})\b", re.I)
-_ABOUT_A_BILL = re.compile(r"\b(?:inv|invoices?|e?bill|billing|statement|receipt|payment|autopay|amount\s+due|balance)\b", re.I)
+_ENDS = when_used(r"\bfinal\s+(?:bill|invoice|statement|payment\s+app\w*|pay\s+app\w*)\b|\baccount\s+(?:has\s+been\s+|is\s+(?:now\s+)?)?closed\b|\bservice\s+(?:has\s+been\s+)?(?:cancelled|canceled|terminated)\b", re.I)
+_INSTALLMENT = when_used(r"\b(?:instal?lment|payment)\s+(?:no\.?\s*|#\s*)?(\d{1,2})\s+of\s+(\d{1,2})\b", re.I)
+_ABOUT_A_BILL = when_used(r"\b(?:inv|invoices?|e?bill|billing|statement|receipt|payment|autopay|amount\s+due|balance)\b", re.I)
 
 # A vendor's own words that the next bill may not come the usual way, or at all. Not a footer that only offers autopay.
 _THING = r"(?:service|account|subscription|contract|plan|agreement|policy)"
 _PAPERS = r"(?:invoices?|bills?|statements?)"
-_CHANGE = re.compile("|".join((
+_CHANGE = when_used("|".join((
     rf"\bwe\s+(?:have\s+)?(?:cancell?ed|closed|terminated)\s+(?:your|the|this)\s+(?:\w+\s+){{0,2}}{_THING}\b",
     rf"\b(?:your|the|this|our)\s+(?:\w+\s+){{0,2}}{_THING}\s+(?:has\s+been|have\s+been|is\s+now|was|will\s+be)\s+(?:cancell?ed|closed|terminated|ended|discontinued)\b",
     r"\bcancell?ation\s+(?:confirmation|confirmed|of\s+your\s+(?:service|account|subscription))\b",
@@ -66,10 +67,10 @@ _CHANGE = re.compile("|".join((
     r"\bno\s+charge\s+(?:for|in)\s+(?:january|february|march|april|may|june|july|august|september|october|november|december)\b",
     rf"\b{_PAPERS}\s+(?:is|are|will|may|might)\s+(?:be\s+)?(?:going\s+to\s+be\s+)?(?:running\s+)?(?:late|delayed)\b",
 )), re.I)
-_CANCEL_OR_MOVE = re.compile(r"\b(?:cancell?(?:ed|ing|ation)?|portal|auto[\s-]?pay)\b", re.I)
-_MONEY = re.compile(r"[$\u20ac\u00a3]\s?\d")
-_RECEIVED = re.compile(r"\b(?:received\s+your\s+payment|thank\s+you\s+for\s+(?:your\s+)?(?:\w+\s+)?payment|payment\s+(?:was\s+)?received|receipt\s+for\s+your\s+payment)\b", re.I)
-_CALENDAR = re.compile(r"\b(?:january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec|mon|tue|wed|thu|fri|sat|sun|(?:mon|tues|wednes|thurs|fri|satur|sun)day|re|fwd?|week\s+of)\b|[\W\d_]+", re.I)
+_CANCEL_OR_MOVE = when_used(r"\b(?:cancell?(?:ed|ing|ation)?|portal|auto[\s-]?pay)\b", re.I)
+_MONEY = when_used(r"[$\u20ac\u00a3]\s?\d")
+_RECEIVED = when_used(r"\b(?:received\s+your\s+payment|thank\s+you\s+for\s+(?:your\s+)?(?:\w+\s+)?payment|payment\s+(?:was\s+)?received|receipt\s+for\s+your\s+payment)\b", re.I)
+_CALENDAR = when_used(r"\b(?:january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec|mon|tue|wed|thu|fri|sat|sun|(?:mon|tues|wednes|thurs|fri|satur|sun)day|re|fwd?|week\s+of)\b|[\W\d_]+", re.I)
 
 
 @dataclass(frozen=True)

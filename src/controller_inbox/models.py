@@ -7,6 +7,7 @@ from enum import Enum
 from typing import Any
 
 from controller_inbox.money import fmt_money, symbol_for
+from controller_inbox.patterns import when_used
 
 # How mail is read: raised when new rules read it differently enough that people should be asked whether to have the
 # mail they have sorted again (sort_again.py). Each email keeps the number it was read under.
@@ -314,7 +315,7 @@ class AttachmentRecord:
 
 # In the detail of the task to enter a bill, after "Due Dec 24, 2026.": the day its sender asks for it (actions.py).
 ASKED_FOR_BY = " They ask for it by "
-_OWN_DAY = re.compile(r"\bDue ([A-Z][a-z]{2} \d{1,2}, \d{4})\b")
+_OWN_DAY = when_used(r"\bDue ([A-Z][a-z]{2} \d{1,2}, \d{4})\b")
 
 
 @dataclass

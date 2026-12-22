@@ -12,6 +12,7 @@ from decimal import ROUND_DOWN, Decimal
 
 from controller_inbox import invoices
 from controller_inbox.extract import parse_due_date, reads_day_first
+from controller_inbox.patterns import when_used
 
 # No more than this much of what is owed is believed to come off for paying early.
 _MOST_OFF = Decimal("0.10")
@@ -35,36 +36,36 @@ def _sum_of(name: str) -> str:
 _OFF_WORDS = r"(?:discount|off|save|saves|saving|less|deduct)"
 
 # "2% 10, net 30", "2/10 n/30": the form of the terms themselves.
-_TERMS = re.compile(
+_TERMS = when_used(
     r"(?<![\d.,/])(?P<pct>\d(?:[.,]\d{1,2})?)\s?(?:(?P<sign>%)\s?[-–/]?\s?|/)(?P<days>\d{1,2})\s*(?:days?\s*)?[,;]?\s*"
     r"(?P<net>net(?![a-z])|n\s?/)\s?/?\s?\d{1,3}(?![\d%])", re.I)
 # Another step beside the one read: "3/10 2/15 net 30".
-_STEP = re.compile(r"(?<![\d/.,])\d(?:\.\d)?\s?%?\s?/\s?\d{1,2}(?![\d/])")
+_STEP = when_used(r"(?<![\d/.,])\d(?:\.\d)?\s?%?\s?/\s?\d{1,2}(?![\d/])")
 # What the days count from, when it isn't the invoice's date.
-_OTHER_START = re.compile(
+_OTHER_START = when_used(
     r"\bROG\b|\bEOM\b|\bdays?\s+counted\b|\b(?:from|after|of)\b[^.;]{0,25}\b(?:receipt\s+of\s+(?:the\s+)?goods|deliver\w*|ship\w*|end\s+of|month[\s-]end)", re.I)
 # "2% 10th prox", "2% 10th of the following month": a day of the month after the invoice's.
-_PROX = re.compile(_PCT + r"\s?/?\s?(?P<nth>\d{1,2})(?:st|nd|rd|th)\s+" + invoices._NEXT_MONTH, re.I)
+_PROX = when_used(_PCT + r"\s?/?\s?(?P<nth>\d{1,2})(?:st|nd|rd|th)\s+" + invoices._NEXT_MONTH, re.I)
 # "2% 10 EOM": which month's end it counts from isn't the same everywhere, so no day is given.
-_EOM = re.compile(_PCT + r"\s?/?\s?\d{1,2}(?:\s*days?)?\s*(?:EOM\b|(?:from\s+)?(?:the\s+)?end\s+of\s+(?:the\s+)?month)", re.I)
+_EOM = when_used(_PCT + r"\s?/?\s?\d{1,2}(?:\s*days?)?\s*(?:EOM\b|(?:from\s+)?(?:the\s+)?end\s+of\s+(?:the\s+)?month)", re.I)
 # "2% discount if paid within 10 days", "within ten (10) days".
-_IN_DAYS = re.compile(
+_IN_DAYS = when_used(
     r"\bwithin\s+(?:[a-z-]+\s*\()?(?P<days>\d{1,2})\)?\s+(?:calendar\s+)?days?\b"
     r"(?P<from>\s+(?:of|from|after)\s+(?:the\s+)?(?P<what>[a-z ]{0,20}))?", re.I)
 # "... if paid by December 26", "pay on or before 12/26", "expires 12/26".
-_BY = re.compile(r"\b(?P<word>on\s+or\s+before|by|before|until|through|no\s+later\s+than|expires?(?:\s+on)?|expiring(?:\s+on)?)\s+(?:the\s+)?" + _DAY, re.I)
-_DISCOUNT_DATE = re.compile(r"\bdisc(?:ount|\.)\s*(?:date|deadline|due\s+date)\b[\s:|]{0,6}" + _DAY, re.I)
-_DISCOUNT_SUM = re.compile(r"\bdisc(?:ount|\.)(?:\s*(?:amount|amt\.?|available|offered))\b[\s:|]{0,6}" + _sum_of("money"), re.I)
-_SAID_OFF = re.compile(
+_BY = when_used(r"\b(?P<word>on\s+or\s+before|by|before|until|through|no\s+later\s+than|expires?(?:\s+on)?|expiring(?:\s+on)?)\s+(?:the\s+)?" + _DAY, re.I)
+_DISCOUNT_DATE = when_used(r"\bdisc(?:ount|\.)\s*(?:date|deadline|due\s+date)\b[\s:|]{0,6}" + _DAY, re.I)
+_DISCOUNT_SUM = when_used(r"\bdisc(?:ount|\.)(?:\s*(?:amount|amt\.?|available|offered))\b[\s:|]{0,6}" + _sum_of("money"), re.I)
+_SAID_OFF = when_used(
     r"(?:\btake\b|\bsave\b|\bdeduct\b|\bsubtract\b|\bdiscount\s+of\b|\bdiscount\s*[:\-–]|\bless\b)[^.;\n$€£0-9]{0,20}?" + _sum_of("money")
     + r"|" + _sum_of("named") + r"\s+(?:early[- ]?pay(?:ment)?\s+)?discount\b", re.I)
-_PAY_THIS = re.compile(
+_PAY_THIS = when_used(
     r"\b(?:pay|remit|amount\s+(?:due|payable))\s+(?:only\s+)?" + _sum_of("early") + r"(?=[^.;\n]{0,30}\b(?:if\s+(?:paid|received)|by|before)\b)", re.I)
-_PAY_IF = re.compile(r"\bamount\s+(?:due\s+)?if\s+paid\s+(?:on\s+or\s+before|by|before)\s+[^:|\n]{3,30}[:|]\s*" + _sum_of("early"), re.I)
-_PAYS = re.compile(r"\b(?:pay\w*|paid|remit\w*|settle\w*|received)\b", re.I)
-_OFF = re.compile(r"\b" + _OFF_WORDS + r"\b", re.I)
+_PAY_IF = when_used(r"\bamount\s+(?:due\s+)?if\s+paid\s+(?:on\s+or\s+before|by|before)\s+[^:|\n]{3,30}[:|]\s*" + _sum_of("early"), re.I)
+_PAYS = when_used(r"\b(?:pay\w*|paid|remit\w*|settle\w*|received)\b", re.I)
+_OFF = when_used(r"\b" + _OFF_WORDS + r"\b", re.I)
 # What has a percentage, a day and "pay" in it and is no offer to you.
-_NOT_AN_OFFER = re.compile(
+_NOT_AN_OFFER = when_used(
     r"\b(?:late\b|interest|finance\s+charge|penalt\w*|surcharge|per\s+(?:month|annum|year)|retain\w*|sales\s+tax|vat\b|"
     r"fees?\b|plan\b|quot(?:e|ation)\b|estimate\b|deposit\b|credit\b(?!\s+card)|remaining\s+balance|markup|margin|"
     r"next\s+(?:order|purchase|visit)|regist\w*|early\s+bird|membership|subscri\w*|coupon|promo\w*|"
@@ -73,7 +74,7 @@ _NOT_AN_OFFER = re.compile(
     r"not\s+(?:\w+\s+)?(?:allowed|available|offered|earned|eligible)|wasn['’]t|unearned|discontinu\w*|former\w*|previous|you\s+took|we\s+(?:took|deducted)|"
     r"(?:was|were|been|already|you|we)\s+(?:\w+\s+)?(?:taken|deducted|applied)|expired|lapsed|missed|lost|ended)\b", re.I)
 # A discount that is already off what the bill comes to: "Less 2% discount -$40.00", "Discount ($40.00)".
-_ALREADY_OFF = re.compile(
+_ALREADY_OFF = when_used(
     r"^.*\bdiscount\b.*(?:(?<![\w.])-\s?[$€£]\s?\d|\(\s?[$€£]\s?\d[\d,.]*\s?\))|^\s*less\b.*\bdiscount\b.*[$€£]\s?\d[\d,.]*\s*$", re.I | re.M)
 
 

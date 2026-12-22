@@ -39,6 +39,7 @@ from controller_inbox.extract import extract_fields
 from controller_inbox.invoices import WHOLE_EMAIL
 from controller_inbox.models import DocumentType
 from controller_inbox.money import fmt_money, symbol_for
+from controller_inbox.patterns import when_used
 from controller_inbox.pay_sentences import HOLD, MOST_FOR_OK, MOST_TEXT, PLAIN, Said, clauses, read, sentences, typed, without_footers
 from controller_inbox.store import Store
 
@@ -51,7 +52,7 @@ NOTHING = "No one has written about paying this bill in the mail CloseDesk has r
 
 
 _I = re.I
-_AUTOMATIC = re.compile(r"\s*(?:automatic\s+reply|auto[- ]?reply|out\s+of\s+(?:the\s+)?office)\b", _I)
+_AUTOMATIC = when_used(r"\s*(?:automatic\s+reply|auto[- ]?reply|out\s+of\s+(?:the\s+)?office)\b", _I)
 
 
 # --- Whose mail counts -------------------------------------------------------------------------------------------
@@ -108,7 +109,7 @@ class Note:
         return self._signs.sub(left, text) if self._signs else text
 
 
-_NEXT_WORD = re.compile(r"[ ]+(?:(?:&|and)[ ]+)?(\w+)", re.I)
+_NEXT_WORD = when_used(r"[ ]+(?:(?:&|and)[ ]+)?(\w+)", re.I)
 _COMPANY_ENDS = {"inc", "llc", "ltd", "co", "corp", "company", "sons", "bros"}
 
 
@@ -164,21 +165,21 @@ def _stamp(text: str) -> datetime:
 
 # --- Which bill --------------------------------------------------------------------------------------------------
 
-_LABELLED = re.compile(
+_LABELLED = when_used(
     r"\b(?:job|project|check|cheque|ck|phase|acct|account|p\.?o\.?|cod(?:e|ed|ing)(?:\s+(?:it|this))?(?:\s+(?:to|as|against))?)\s{0,3}(?:#|no\.?|number)?\s{0,3}[\w-]{0,20}\d[\w-]{0,20}(?:\s\d{2,3}-\d{2,6})?"
     r"|(?<![\w-])\d{3,6}\s(?:job|account)\b",
     _I,
 )
-_WRITTEN_CHECK = re.compile(r"\bvoid\b|\b(?:check|cheque|ck)\s{0,3}(?:#|no\.?|number)?\s{0,3}\d{3,}", _I)
-_MONEY = re.compile(r"(?:US\$|CA\$|[$\u20ac\u00a3])\s?\d[\d,]*(?:\.\d+)?|(?<![\w-])\d{1,3}(?:,\d{3})+(?:\.\d+)?|(?<![\w.-])\d+\.\d{2}(?![\w.-])")
-_DAY = re.compile(
+_WRITTEN_CHECK = when_used(r"\bvoid\b|\b(?:check|cheque|ck)\s{0,3}(?:#|no\.?|number)?\s{0,3}\d{3,}", _I)
+_MONEY = when_used(r"(?:US\$|CA\$|[$\u20ac\u00a3])\s?\d[\d,]*(?:\.\d+)?|(?<![\w-])\d{1,3}(?:,\d{3})+(?:\.\d+)?|(?<![\w.-])\d+\.\d{2}(?![\w.-])")
+_DAY = when_used(
     r"\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]{0,6}\.?\s\d{1,2}(?:st|nd|rd|th)?(?:,?\s\d{4})?\b|(?<![\w/-])\d{1,2}/\d{1,2}(?:/\d{2,4})?(?![\w/-])|\b\d{1,2}(?:st|nd|rd|th)\b", _I
 )
-_COST_CODE = re.compile(r"(?<![\w-])(?:\d{3,5}\s)?\d{2,3}-\d{2,6}(?![\w-])")
-_TOKEN = re.compile(r"(?<![\w-])[\w-]{0,30}\d[\w-]{0,30}")
-_LETTERED = re.compile(r"[A-Za-z]{1,8}-?[\w-]*\d{3}[\w-]*")  # "HM-3318": an invoice's number, also with no word for it beside it
-_EVERY = re.compile(r"\b(?:both|all|these|those|them|invoices|bills|everything)\b", _I)
-_ABOUT_PAYING = re.compile(r"\b(?:invoices?|inv|bills?|checks?|payments?|pay(?:ing)?|pay\s+app|release)\b", _I)
+_COST_CODE = when_used(r"(?<![\w-])(?:\d{3,5}\s)?\d{2,3}-\d{2,6}(?![\w-])")
+_TOKEN = when_used(r"(?<![\w-])[\w-]{0,30}\d[\w-]{0,30}")
+_LETTERED = when_used(r"[A-Za-z]{1,8}-?[\w-]*\d{3}[\w-]*")  # "HM-3318": an invoice's number, also with no word for it beside it
+_EVERY = when_used(r"\b(?:both|all|these|those|them|invoices|bills|everything)\b", _I)
+_ABOUT_PAYING = when_used(r"\b(?:invoices?|inv|bills?|checks?|payments?|pay(?:ing)?|pay\s+app|release)\b", _I)
 # Words of many vendors' names, which name none.
 _ANY_VENDOR = frozenset(
     "the inc llc ltd company corp corporation supply supplies services service group and accounts account receivable billing invoices invoice payable vendor read file dropped from office national general "
@@ -186,16 +187,16 @@ _ANY_VENDOR = frozenset(
 )
 _NUMBER_WORDS = {word: n for n, word in enumerate("one two three four five six seven eight nine ten eleven twelve".split(), 1)}
 # "pay app 4", "application no. 4", "Pay Apps 3 and 4", "draw #4", "4th pay app".
-_APP = re.compile(
+_APP = when_used(
     r"\b(?:pay(?:ment)?\s?(?:app(?:lication)?s?|req(?:uest|uisition)?s?|est(?:imate)?s?)|app(?:lication)?s?(?:\s+for\s+payment)?|draws?(?:\s+request)?|requisition|(?-i:PA))\b\.?\s{0,3}(?:(?:no|num|number)\b\.?\s{0,3})?#?\s{0,3}"
     r"(\d{1,3}(?:\s{0,3}(?:,|&|and)\s{0,3}#?\d{1,3}(?![\w%-]|[.,/]\d)){0,9}|" + "|".join(_NUMBER_WORDS) + r")(?![\w%-]|[.,/]\d)"
     r"|(?<![\w-])(\d{1,3})(?:st|nd|rd|th)\s+(?:pay\s?app(?:lication)?|application|draw)\b",
     _I,
 )
-_HASH = re.compile(r"(?<![\w#])#\s?(\d{1,3})(?![\w-]|[.,/]\d)")
+_HASH = when_used(r"(?<![\w#])#\s?(\d{1,3})(?![\w-]|[.,/]\d)")
 # What a stop waits for is about something else: "until we have the waiver for pay app 3".
-_REASON = re.compile(r"\b(?:until|till|because|since|pending|once|unless|before|as\s+(?:we|they|the)|for\s+(?:lack|the\s+waiver))\b", _I)
-_REST = re.compile(r"\b(?:the\s+)?(?:others?|rest|remaining|everything\s+else)\b", _I)
+_REASON = when_used(r"\b(?:until|till|because|since|pending|once|unless|before|as\s+(?:we|they|the)|for\s+(?:lack|the\s+waiver))\b", _I)
+_REST = when_used(r"\b(?:the\s+)?(?:others?|rest|remaining|everything\s+else)\b", _I)
 
 
 def _apps_in(text: str) -> frozenset[int]:
@@ -370,14 +371,14 @@ def _another_invoice(text: str, known: list[dict[str, Any]], today: date) -> set
     return {number for number in named if not any(key.endswith(number) or number.endswith(key) for key in keys if key)}
 
 
-_TITLE_WORD = re.compile(r"[A-Z][A-Za-z&'-]+")
-_OPENS = re.compile(r"\W*(?:(?:hi|hey|hello|yes|yep|thanks|thank\s+you)\b[\s,]*)?(?:[A-Z][\w.'-]*(?:\s+[A-Z][\w.'-]*)?\s*[,:\u2013\u2014-]+\s+)?", _I)
-_CLOSES = re.compile(r"(?:\b(?:thanks|thank\s+you|thx|regards|cheers)\W*|[,\u2013\u2014-]\s*)(?:[A-Z][\w.'-]*\s*){0,2}\W*$", _I)
-_CODED = re.compile(r"\b(?:cod(?:e|ed|ing)|job|project|phase|p\.?o\.?)\b.*$", _I | re.S)
-_IS_FOR = re.compile(r"\b(?:this|that|it)\s*(?:is|was|'s)\s+(?:for|about|on|regarding)\s+[^\n.]{1,80}", _I)
-_PHONE = re.compile(r"\(?\b\d{3}\)?[\s.-]\d{3}[\s.-]\d{4}\b")
-_SIGNED = re.compile(r"[A-Z][a-z'-]+(?:\s+[A-Z]\.?)?(?:\s+[A-Z][A-Za-z'-]+){0,2}[,.]?")
-_THANKS = re.compile(r"\W*(?:thanks|thank\s+you|thx|many\s+thanks|regards|best(?:\s+regards)?|kind\s+regards|cheers|sincerely)\b[\s\w]{0,20}[,.!]*", _I)
+_TITLE_WORD = when_used(r"[A-Z][A-Za-z&'-]+")
+_OPENS = when_used(r"\W*(?:(?:hi|hey|hello|yes|yep|thanks|thank\s+you)\b[\s,]*)?(?:[A-Z][\w.'-]*(?:\s+[A-Z][\w.'-]*)?\s*[,:\u2013\u2014-]+\s+)?", _I)
+_CLOSES = when_used(r"(?:\b(?:thanks|thank\s+you|thx|regards|cheers)\W*|[,\u2013\u2014-]\s*)(?:[A-Z][\w.'-]*\s*){0,2}\W*$", _I)
+_CODED = when_used(r"\b(?:cod(?:e|ed|ing)|job|project|phase|p\.?o\.?)\b.*$", _I | re.S)
+_IS_FOR = when_used(r"\b(?:this|that|it)\s*(?:is|was|'s)\s+(?:for|about|on|regarding)\s+[^\n.]{1,80}", _I)
+_PHONE = when_used(r"\(?\b\d{3}\)?[\s.-]\d{3}[\s.-]\d{4}\b")
+_SIGNED = when_used(r"[A-Z][a-z'-]+(?:\s+[A-Z]\.?)?(?:\s+[A-Z][A-Za-z'-]+){0,2}[,.]?")
+_THANKS = when_used(r"\W*(?:thanks|thank\s+you|thx|many\s+thanks|regards|best(?:\s+regards)?|kind\s+regards|cheers|sincerely)\b[\s\w]{0,20}[,.!]*", _I)
 _SHORT_FOR = {"mike": "michael", "bob": "robert", "bobby": "robert", "bill": "william", "billy": "william", "jim": "james", "jimmy": "james", "jack": "john", "chuck": "charles", "ted": "edward", "ned": "edward", "peggy": "margaret", "tony": "anthony",
               "betty": "elizabeth", "beth": "elizabeth", "liz": "elizabeth", "lisa": "elizabeth", "drew": "andrew", "hank": "henry", "sandy": "alexandra", "dick": "richard", "gene": "eugene", "alex": "alejandro", "pepe": "jose", "kate": "catherine"}
 
@@ -469,7 +470,7 @@ def _to_pay(said: Said, note: Note, pool: list[dict[str, Any]], today: date, tal
 
 
 # "Hold Bayou's check", "Hold Bayou invoice 1001", "Put Riverside on hold": whose bill it is, as it is named.
-_WHOSE = re.compile(r"\b(?i:hold(?:ing)?(?:\s+off)?(?:\s+on)?|put|pay(?:ing)?|release|releasing|payment\s+to|check\s+to|pull)\s+(?i:the\s+)?((?:[A-Z][\w&.-]*\s?){1,4})(?=(?:'s)?(?:\s|\W*$))")
+_WHOSE = when_used(r"\b(?i:hold(?:ing)?(?:\s+off)?(?:\s+on)?|put|pay(?:ing)?|release|releasing|payment\s+to|check\s+to|pull)\s+(?i:the\s+)?((?:[A-Z][\w&.-]*\s?){1,4})(?=(?:'s)?(?:\s|\W*$))")
 
 
 def _on_hold(said: Said, note: Note, pool: list[dict[str, Any]], today: date) -> tuple[list[dict[str, Any]], bool]:
@@ -903,15 +904,15 @@ def _not_a_bills(said: Said) -> bool:
 
 
 # "I put it on hold and asked them for a credit": done, by the one who writes.
-_HELD_ALREADY = re.compile(r"\b(?:i|we)(?:'ve|\s+have|\s+already)?\b[^.?!\n]{0,80}?\b(?:put|placed|got|have)\b[^.?!\n]{0,40}\bon\s+hold\b", _I)
+_HELD_ALREADY = when_used(r"\b(?:i|we)(?:'ve|\s+have|\s+already)?\b[^.?!\n]{0,80}?\b(?:put|placed|got|have)\b[^.?!\n]{0,40}\bon\s+hold\b", _I)
 
 
 # "GS-102" in an email about paying: an invoice's, short as it is.
-_SHORT_NUMBER = re.compile(r"[A-Z]{2,8}-\d{3}")
+_SHORT_NUMBER = when_used(r"[A-Z]{2,8}-\d{3}")
 
 
 # "Anything not approved gets paid on the following check": how it goes with whatever is late, and no bill to hold.
-_WHAT_HAPPENS = re.compile(r"^\W*(?:any(?:thing|one|\s+\w+)|whatever|whoever|those|all\s+\w+)\s+(?:that\s+(?:is|are)\s+|who\s+(?:is|are)\s+)?(?:not|un)\s?\w+\s+(?:gets?|will|is|are|goes|go|rolls?|won't)\b", _I)
+_WHAT_HAPPENS = when_used(r"^\W*(?:any(?:thing|one|\s+\w+)|whatever|whoever|those|all\s+\w+)\s+(?:that\s+(?:is|are)\s+|who\s+(?:is|are)\s+)?(?:not|un)\s?\w+\s+(?:gets?|will|is|are|goes|go|rolls?|won't)\b", _I)
 
 
 def holds_asked(subject: str, body: str, numbers: list[str] = ()) -> list[tuple[str, str]]:

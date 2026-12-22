@@ -22,12 +22,13 @@ from controller_inbox.models import (
     ExtractedFields,
     Importance,
 )
+from controller_inbox.patterns import when_used
 
 if TYPE_CHECKING:
     from controller_inbox.invoices import Invoice
 
 
-ACTION_RE = re.compile(
+ACTION_RE = when_used(
     r"(please\s+(?:(?:also|then|just|kindly)\s+)*(?:approve|review|sign(?!\s*(?:in|up|out|into)\b)|send|confirm|process|pay(?!\s+(?:only\s+)?(?:from\s+(?:(?:the|our|your)\s+)?(?:\w+\s+)?invoices?|off\s+(?:of\s+)?invoices)\b)|code|post|reconcile|"
     r"respond|provide|complete|enter|forward|flag|verify)|"
     r"kindly\s+(?:approve|review|sign(?!\s*(?:in|up|out|into)\b)|send|confirm|process|provide)|"
@@ -41,19 +42,19 @@ ACTION_RE = re.compile(
 )
 
 # "If we had it by this Thursday that would be great".
-_HAD_IT_BY = re.compile(r"\b(?:it|them|both|those|these)\s+by\b", re.IGNORECASE)
+_HAD_IT_BY = when_used(r"\b(?:it|them|both|those|these)\s+by\b", re.IGNORECASE)
 # "Also send me your certificate of insurance", beside the rent: the rent's day is not its day.
-_A_PAPER_OF_OURS = re.compile(r"\b(?:certificates?|coi|insurance|w-?9|licen[cs]e|permit)\b", re.IGNORECASE)
+_A_PAPER_OF_OURS = when_used(r"\b(?:certificates?|coi|insurance|w-?9|licen[cs]e|permit)\b", re.IGNORECASE)
 # "We need a signed copy of Exhibit C back", "could you send a current W-9": wanted beside a bill, which paying it doesn't give them.
-_A_PAPER_BACK = re.compile(_A_PAPER_OF_OURS.pattern + r"|\bsigned\s+(?:copy|original)|\bcounter-?sign", re.IGNORECASE)
+_A_PAPER_BACK = when_used(_A_PAPER_OF_OURS.pattern + r"|\bsigned\s+(?:copy|original)|\bcounter-?sign", re.IGNORECASE)
 # What says no more than that something waits for you.
-_FOR_YOUR = re.compile(r"\bfor\s+your\s+(?:approval|review)\b|\baction\s+required\b", re.IGNORECASE)
+_FOR_YOUR = when_used(r"\bfor\s+your\s+(?:approval|review)\b|\baction\s+required\b", re.IGNORECASE)
 
 # A sentence about moving the money, which on an email with changed bank details waits for the phone call.
-PAYING_RE = re.compile(r"\b(?:wire|pay(?:ment|ing)?|process|remit\w*|transfer|ach|account|bank(?:ing)?)\b", re.IGNORECASE)
+PAYING_RE = when_used(r"\b(?:wire|pay(?:ment|ing)?|process|remit\w*|transfer|ach|account|bank(?:ing)?)\b", re.IGNORECASE)
 
 # The same, and handing the bill on to be entered: what a colleague asks about an email that is held waits for its check.
-HANDING_ON_RE = re.compile(
+HANDING_ON_RE = when_used(
     PAYING_RE.pattern + r"|\b(?:code|enter|book|post|approve|release|schedule|check|cheque|vendor\s+(?:file|master|record))\b", re.IGNORECASE
 )
 
@@ -129,10 +130,10 @@ _FOR_THE_HELD = {
     DocumentType.AUDIT_REQUEST, DocumentType.TAX_DOCUMENT, DocumentType.WIRE_ACH_REQUEST, DocumentType.WORKPAPER,
     DocumentType.APPROVAL_REQUEST,
 }
-_ANSWERS_RE = re.compile(r"\s*(?:\[[^\]\n]{1,30}\]\s*)?(?:re|fwd?|aw|wg|tr|sv|vs|rv|antw)\s*:", re.IGNORECASE)
+_ANSWERS_RE = when_used(r"\s*(?:\[[^\]\n]{1,30}\]\s*)?(?:re|fwd?|aw|wg|tr|sv|vs|rv|antw)\s*:", re.IGNORECASE)
 
 # "Please process.", "Kindly pay the attached invoice": on a bill, the task to enter it says as much, with its number.
-BARE_ASK_RE = re.compile(
+BARE_ASK_RE = when_used(
     r"\W*(?:(?:please|kindly|(?:can|could)\s+you)\s+)+(?:process|pay|enter|code|post)"
     r"(?:\s+(?:and|process|pay|enter|code|post|it|this|the|our|attached|enclosed|above|invoice|bill|payment|for|to|accordingly|"
     r"promptly|asap|soon|when|you|can|at|your|earliest|convenience|thanks?|thank))*\W*",
@@ -154,11 +155,11 @@ _LOOSELY_DATED = {DocumentType.REPLY_NEEDED, DocumentType.APPROVAL_REQUEST, Docu
 _SAID_BETTER = frozenset({"audit", "tax", "payroll", "bank_rec", "close", "bank_statement"})
 
 
-_SET_UP_RE = re.compile(r"\bset(?:ting)?\s+(?:(?:him|her|them|us|me|it|this|the\s+\w+)\s+)?up\b|\badd\s+(?:him|her|them|us|me)\s+(?:as\s+a|to\s+the)\s+vendor", re.IGNORECASE)
+_SET_UP_RE = when_used(r"\bset(?:ting)?\s+(?:(?:him|her|them|us|me|it|this|the\s+\w+)\s+)?up\b|\badd\s+(?:him|her|them|us|me)\s+(?:as\s+a|to\s+the)\s+vendor", re.IGNORECASE)
 
 
-_BOUNCED = re.compile(r"\s*(?:undeliverable|undelivered mail|delivery status notification \(failure\)|returned mail)\b\s*:?", re.IGNORECASE)
-_MAIL_SYSTEM = re.compile(r"postmaster|mailer-daemon|mail delivery|microsoft outlook", re.IGNORECASE)
+_BOUNCED = when_used(r"\s*(?:undeliverable|undelivered mail|delivery status notification \(failure\)|returned mail)\b\s*:?", re.IGNORECASE)
+_MAIL_SYSTEM = when_used(r"postmaster|mailer-daemon|mail delivery|microsoft outlook", re.IGNORECASE)
 
 
 def _only_sets_up(sentence: str, items: list[ActionItem]) -> bool:
@@ -168,7 +169,7 @@ def _only_sets_up(sentence: str, items: list[ActionItem]) -> bool:
     return bool(said and any(item.source == "vendor_form" for item in items) and not re.search(r"\b(?:and|also)\b", sentence[said.end() :], re.IGNORECASE))
 
 
-_ABOUT_THE_LIST = re.compile(r"\b(?:send|upload|e-?mail|return|provide|submit|reply|get|need|have|bring|attach)\b[^.?!\n]{0,40}\b(?:the\s+(?:documents?|items?|records?|files?|forms?|information|above)|these|those|them|everything|all\s+(?:three|two|of))\b", re.IGNORECASE)
+_ABOUT_THE_LIST = when_used(r"\b(?:send|upload|e-?mail|return|provide|submit|reply|get|need|have|bring|attach)\b[^.?!\n]{0,40}\b(?:the\s+(?:documents?|items?|records?|files?|forms?|information|above)|these|those|them|everything|all\s+(?:three|two|of))\b", re.IGNORECASE)
 _NO_LIST = {DocumentType.NEWSLETTER, DocumentType.MEETING, DocumentType.AP_INVOICE, DocumentType.WIRE_ACH_REQUEST}
 
 
@@ -693,7 +694,7 @@ def statement_task(subject: str) -> tuple[str, str]:
     return title, "Compare it with AP: invoices that never arrived, amounts that differ, and what is past due."
 
 
-_ASKS_TO_RE = re.compile(r"\b(?:please|kindly|(?:can|could|would|will)\s+you(?:\s+please)?|need\s+you\s+to)\s+([a-z]+)", re.IGNORECASE)
+_ASKS_TO_RE = when_used(r"\b(?:please|kindly|(?:can|could|would|will)\s+you(?:\s+please)?|need\s+you\s+to)\s+([a-z]+)", re.IGNORECASE)
 _SMALL_WORDS = frozenset("a an and are as at be by can could for from i in is it me my need now of on or our please kindly re fw fwd that the their this to us we will with would you your".split())
 
 

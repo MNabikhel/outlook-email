@@ -15,6 +15,7 @@ from decimal import ROUND_HALF_UP, Decimal
 
 from controller_inbox import memo, tables
 from controller_inbox.extract import reads_day_first
+from controller_inbox.patterns import when_used
 from controller_inbox.store import invoice_key
 from controller_inbox.table_lookup import _number, cell_date
 
@@ -25,13 +26,13 @@ _MOST_ROWS, _MOST_HEADS, _MOST_TABLES, _LONGEST_LINE = 5_000, 60, 60, 4_000
 _CENT = Decimal("0.01")
 
 _MONTH = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]{0,6}"
-_DATE = re.compile(
+_DATE = when_used(
     rf"\b\d{{4}}-\d\d-\d\d\b|\b\d{{1,2}}/\d{{1,2}}(?:/\d{{2,4}})?\b|\b\d{{1,2}}\.\d{{1,2}}\.\d{{4}}\b"
     rf"|\b{_MONTH}\.?\s\d{{1,2}}(?:,?\s\d{{4}})?\b|\b\d{{1,2}}[\s-]{_MONTH}[\s,-]{{1,3}}\d{{2,4}}\b",
     re.I,
 )
 # A figure with its cents, as a statement prints one: "1,204.80", "$2,310.00", "(300.00)", "812.00-", "1.250,00 €".
-_MONEY = re.compile(
+_MONEY = when_used(
     r"(?<![\w.,/#-])-?[€$£]?\s?\d{1,3}(?:\.\d{3})+,\d\d(?!\d)"
     r"|(?<![\w.,/#-])[(]?-?[$€£]?\s?-?(?:\d{1,3}(?:,\d{3})+|\d+)\.\d\d(?!\d|[.,]\d)[)]?-?"
     r"|(?<![\w.,/#-])[(]?-?[$€£]?\.\d\d(?![\d.,])[)]?"
@@ -41,35 +42,35 @@ _MONEY = re.compile(
 # "1041.1" and "1041.2" are two invoices. With two digits after the point it can't be told from an amount: no number.
 _PART = r"(?:\.(?:\d|\d{3})(?![\w.,]))?+(?![.,]\d)"
 _CODE = rf"[A-Z]{{0,5}}[-\s]{{0,2}}\d[\w/-]{{0,40}}+{_PART}"
-_SAID = re.compile(rf"\binv(?:oice)?\b\.?\s?(?:no\.?|number|num|#)?\s?[:#]?\s?({_CODE})", re.I)
-_BARE = re.compile(rf"(?<![\w.-])((?:[A-Z]{{1,5}}-?\s?\d[\w-]*+|\d{{4}}-\d{{3,}}+|\d{{4,}}+[\w-]*+){_PART})", re.I)
-_PO = re.compile(r"\b(?:p\.?o\.?|purchase order|job|acct|account|check|ck|chk|card)\b\.?\s?(?:no\.?|number|#)?\s?[\w-]{0,30}\d[\w-]{0,30}", re.I)
+_SAID = when_used(rf"\binv(?:oice)?\b\.?\s?(?:no\.?|number|num|#)?\s?[:#]?\s?({_CODE})", re.I)
+_BARE = when_used(rf"(?<![\w.-])((?:[A-Z]{{1,5}}-?\s?\d[\w-]*+|\d{{4}}-\d{{3,}}+|\d{{4,}}+[\w-]*+){_PART})", re.I)
+_PO = when_used(r"\b(?:p\.?o\.?|purchase order|job|acct|account|check|ck|chk|card)\b\.?\s?(?:no\.?|number|#)?\s?[\w-]{0,30}\d[\w-]{0,30}", re.I)
 # The headings a number stands under, best first. One in words ("Description: Contract 71120") counts only with letters.
 _NUMBER_HEADS = (
-    re.compile(r"\b(?:inv|invoices?|bill)\b", re.I), re.compile(r"\b(?:doc|document)\b|^(?:number|num|no\.?|#)$", re.I),
-    re.compile(r"\b(?:ref|reference|trans|transaction|ticket|activity|description)\b", re.I),
+    when_used(r"\b(?:inv|invoices?|bill)\b", re.I), when_used(r"\b(?:doc|document)\b|^(?:number|num|no\.?|#)$", re.I),
+    when_used(r"\b(?:ref|reference|trans|transaction|ticket|activity|description)\b", re.I),
 )
-_TOTAL_ROW = re.compile(r"\b(?:sub-?)?totals?\b(?!\s+(?:wine|quality))|\b(?:balance|amount)\s+due\b|\bpay\s+this\b", re.I)
-_AGES = re.compile(r"\bcurrent\b|\b\d+\s*-\s*\d+(?:\s*days?)?\b|\b(?:over|under)\s*\d+|\b\d+\s*(?:\+\s*)?days?\b|\b\d+\+", re.I)
-_FORWARD = re.compile(r"\b(?:balance\s+(?:brought\s+)?forward|(?:previous|prior|opening|beginning)\s+balance|brought\s+forward)\b", re.I)
-_PAYMENT = re.compile(r"\b(?:pmts?|payments?|py|paid|receipt|unapplied|ach|check|chk|ck)\b", re.I)
-_CREDIT = re.compile(r"\b(?:credits?(?:\s+memo)?|cm|cr|returns?|refund)\b", re.I)
-_CHARGE = re.compile(r"\b(?:finance|service|late|interest)\s+(?:charges?|fees?)\b|\binterest\b", re.I)
+_TOTAL_ROW = when_used(r"\b(?:sub-?)?totals?\b(?!\s+(?:wine|quality))|\b(?:balance|amount)\s+due\b|\bpay\s+this\b", re.I)
+_AGES = when_used(r"\bcurrent\b|\b\d+\s*-\s*\d+(?:\s*days?)?\b|\b(?:over|under)\s*\d+|\b\d+\s*(?:\+\s*)?days?\b|\b\d+\+", re.I)
+_FORWARD = when_used(r"\b(?:balance\s+(?:brought\s+)?forward|(?:previous|prior|opening|beginning)\s+balance|brought\s+forward)\b", re.I)
+_PAYMENT = when_used(r"\b(?:pmts?|payments?|py|paid|receipt|unapplied|ach|check|chk|ck)\b", re.I)
+_CREDIT = when_used(r"\b(?:credits?(?:\s+memo)?|cm|cr|returns?|refund)\b", re.I)
+_CHARGE = when_used(r"\b(?:finance|service|late|interest)\s+(?:charges?|fees?)\b|\binterest\b", re.I)
 # Where a row's words are of something else: "Due on receipt" is its terms, "1200 CR 214" where the job is.
-_ELSEWHERE = re.compile(r"\b(?:terms?|job|project|site|location|address|ship(?:ped)?|customer|store|branch|p\.?\s?o)\b", re.I)
-_TYPE_HEAD = re.compile(r"\btype$", re.I)
-_AN_INVOICE = re.compile(r"(?:inv|invoice|bill)s?\.?", re.I)
-_REFERENCE = re.compile(r"\b(?:ref|reference|trans|transaction|ticket)\b", re.I)
-_SERVICE_CHARGE = re.compile(r"\bservice\s+(?:charges?|fees?)\b", re.I)
+_ELSEWHERE = when_used(r"\b(?:terms?|job|project|site|location|address|ship(?:ped)?|customer|store|branch|p\.?\s?o)\b", re.I)
+_TYPE_HEAD = when_used(r"\btype$", re.I)
+_AN_INVOICE = when_used(r"(?:inv|invoice|bill)s?\.?", re.I)
+_REFERENCE = when_used(r"\b(?:ref|reference|trans|transaction|ticket)\b", re.I)
+_SERVICE_CHARGE = when_used(r"\bservice\s+(?:charges?|fees?)\b", re.I)
 # The headings of a day that isn't the invoice's own.
-_OTHER_DAY = re.compile(r"\b(?:due|terms?|paid|pay|payment|ship\w*|service|disc\w*|age)\b", re.I)
-_DUE_WORDS = re.compile(r"\b(?:(?:total|balance|amount)\s+(?:now\s+)?(?:due|outstanding|open|owed|owing|balance|amount\s+due)|please\s+pay|pay\s+this|total\s+(?:open|outstanding|balance)|outstanding|account\s+shows|total)\b", re.I)
-_OPEN_HEAD = re.compile(r"\b(?:open|balance|remaining|outstanding|unpaid|due|owing)\b", re.I)
-_AMOUNT_HEAD = re.compile(r"\b(?:amounts?|amt|total|original|orig|gross|billed|charges?|debits?|net)\b", re.I)
-_AWAY_HEAD = re.compile(r"\b(?:credits?|payments?|paid|pmts?|discounts?|disc|retainage|retention|applied|enclosed)\b", re.I)
+_OTHER_DAY = when_used(r"\b(?:due|terms?|paid|pay|payment|ship\w*|service|disc\w*|age)\b", re.I)
+_DUE_WORDS = when_used(r"\b(?:(?:total|balance|amount)\s+(?:now\s+)?(?:due|outstanding|open|owed|owing|balance|amount\s+due)|please\s+pay|pay\s+this|total\s+(?:open|outstanding|balance)|outstanding|account\s+shows|total)\b", re.I)
+_OPEN_HEAD = when_used(r"\b(?:open|balance|remaining|outstanding|unpaid|due|owing)\b", re.I)
+_AMOUNT_HEAD = when_used(r"\b(?:amounts?|amt|total|original|orig|gross|billed|charges?|debits?|net)\b", re.I)
+_AWAY_HEAD = when_used(r"\b(?:credits?|payments?|paid|pmts?|discounts?|disc|retainage|retention|applied|enclosed)\b", re.I)
 # "Less discount if paid by 01/10 104.18", "Net 5,104.69": what it would come to, not what is due.
-_IF_PAID = re.compile(r"\bdiscount\b|\bif\s+paid\b|^\W*net\b", re.I)
-_DAYS_LATE = re.compile(r"\bdays?\s+(?:past|late|old|open|over)|\bage\b|^days?$", re.I)
+_IF_PAID = when_used(r"\bdiscount\b|\bif\s+paid\b|^\W*net\b", re.I)
+_DAYS_LATE = when_used(r"\bdays?\s+(?:past|late|old|open|over)|\bage\b|^days?$", re.I)
 
 
 @dataclass
@@ -348,7 +349,7 @@ def _read_text(text: str) -> Statement:
     return found
 
 
-_NOT_AN_INVOICES = re.compile(r"(?:cm|cr|ck|chk|pmt|py)[-\s]?\d|.*\d-?cm$", re.I)
+_NOT_AN_INVOICES = when_used(r"(?:cm|cr|ck|chk|pmt|py)[-\s]?\d|.*\d-?cm$", re.I)
 
 
 def _number_label(cells: list[tuple[str, str]]) -> bool:

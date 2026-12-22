@@ -36,6 +36,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
 from controller_inbox import app_log, under_way, version
+from controller_inbox.patterns import when_used
 
 log = logging.getLogger(__name__)
 
@@ -272,12 +273,12 @@ def check(
 # A line of a commit message's last lines that only says who wrote it or where ("Co-Authored-By: ...", "Signed-off-by:
 # ..."), by the names git and GitHub give them. A title such as "Fix: the totals" or "Follow-up: keep the totals
 # right" isn't one, nor such a line above the last lines.
-TRAILER = re.compile(
+TRAILER = when_used(
     r"(?:Co-authored-by|Signed-off-by|Reviewed-by|Acked-by|Tested-by|Reported-by|Suggested-by|Helped-by|Cc"
     r"|Change-Id|Claude-Session):\s",
     re.IGNORECASE,
 )
-MERGED_PR = re.compile(r"Merge pull request #\d+ ")
+MERGED_PR = when_used(r"Merge pull request #\d+ ")
 WHATS_NEW_CHARS = 160
 
 

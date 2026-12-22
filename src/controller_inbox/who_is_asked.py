@@ -10,15 +10,16 @@ from collections.abc import Collection, Iterable
 from controller_inbox import mail_words
 from controller_inbox.for_whom import _HEADER, _NO_NAME
 from controller_inbox.mail_words import sentences
+from controller_inbox.patterns import when_used
 
 _NAME = r"[A-Z][a-z]{1,20}(?:-[A-Z][a-z]{1,20})?"
-_SPOKEN_TO = re.compile(
+_SPOKEN_TO = when_used(
     r"^[\s>*\"']{0,6}(?:(?:[Hh]i|[Hh]ello|[Hh]ey|[Dd]ear|(?:[Gg]ood\s)?[Mm]orning|[Gg]ood\safternoon|[Tt]hanks|[Tt]hank\syou|[Oo]k|[Aa]nd|[Aa]lso)[\s,]{1,3})?(?:(?:Mr|Mrs|Ms|Dr)\.?\s)?"
     r"(?P<names>" + _NAME + r"(?:(?:\s?,\s?|\s?/\s?|\sand\s|\s?&\s?|\s)" + _NAME + r"){0,3})"
     r"(?:\s?[,:!]|\s?[\u2013\u2014-]{1,2}\s|\s*$|\s(?=(?:can|could|would|will|did|do|are|is\syour|have|please|pls|here|just|I|we|you|your|need|go|call|send|get)\b))"
 )
-_ONE_NAME = re.compile(_NAME)
-_FULL_NAME = re.compile(r"\b([A-Z][a-z]{1,20})[ ](?:[A-Z]\.?[ ])?([A-Z][a-z]{1,20}(?:-[A-Z][a-z]{1,20})?)\b")
+_ONE_NAME = when_used(_NAME)
+_FULL_NAME = when_used(r"\b([A-Z][a-z]{1,20})[ ](?:[A-Z]\.?[ ])?([A-Z][a-z]{1,20}(?:-[A-Z][a-z]{1,20})?)\b")
 # Short names that begin with another letter than the long one.
 _SHORT_FOR = {
     "bob": "robert", "bobby": "robert", "bill": "william", "billy": "william", "dick": "richard", "peggy": "margaret", "jack": "john", "ted": "edward", "ned": "edward",
@@ -26,9 +27,9 @@ _SHORT_FOR = {
     "tina": "christina", "drew": "andrew", "trish": "patricia", "tricia": "patricia", "sandy": "alexandra", "sasha": "alexander", "gene": "eugene", "rick": "patrick", "nan": "ann",
 }
 _SHARED = frozenset("accounts accounting payable invoices invoice billing office admin info finance mail team payroll bookkeeping receivable controller contact inbox bills statements ap ar all staff everyone customers crews".split())
-_EVERYBODY = re.compile(r"\b(?:you\s+(?:both|all|two|guys)|both\s+of\s+you|(?:all|either|one|any)\s+of\s+you|y'all|any(?:one|body)|some(?:one|body)|every(?:one|body)|who)\b", re.IGNORECASE)
+_EVERYBODY = when_used(r"\b(?:you\s+(?:both|all|two|guys)|both\s+of\s+you|(?:all|either|one|any)\s+of\s+you|y'all|any(?:one|body)|some(?:one|body)|every(?:one|body)|who)\b", re.IGNORECASE)
 # "All, ...", "Team - ...", "please all send", "each of you": the line turns to everybody.
-_TURNS_TO_ALL = re.compile(r"^\W*(?:(?:hi|hello|and|also)\s+)?(?:all|team|folks|guys|everyone|everybody|todos)\s*(?:[,:!\u2013\u2014]|-\s)|\b(?:please\s+all|all\s+please|each\s+of\s+you)\b", re.IGNORECASE)
+_TURNS_TO_ALL = when_used(r"^\W*(?:(?:hi|hello|and|also)\s+)?(?:all|team|folks|guys|everyone|everybody|todos)\s*(?:[,:!\u2013\u2014]|-\s)|\b(?:please\s+all|all\s+please|each\s+of\s+you)\b", re.IGNORECASE)
 _TEXT = 20_000
 
 

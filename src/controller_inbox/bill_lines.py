@@ -13,16 +13,18 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from functools import lru_cache
 
+from controller_inbox.patterns import when_used
+
 MOST = 60_000  # characters looked through: a longer file is a list, or one invoice with its backup
 
 _ID = r"(?=[A-Z0-9/-]{0,20}\d)(?P<id>[A-Z0-9]{1,16}(?:[/-][A-Z0-9]{1,16}){0,5})(?![\w/(-]|[.,]\d)"
 _BEFORE = r"(?:(?:tax|sales|commercial|service|freight|progress|final|revised|corrected|renewal|premium|rental|replacement)[ ]{1,9}){0,2}"
-_TITLE = re.compile(_BEFORE + r"(?:invoice|inv|bill)\b\.?[ ]{0,9}(?:(?:number|num|no|nr|id)\b\.?|#)?[ :#.]{0,9}" + _ID + r"(?![ ]{0,3}(?:of[ ]{0,3}\d|days?\b|pages?\b|(?:is|was|has|had|will|are)\b))", re.IGNORECASE)
-_A_DATE = re.compile(r"\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?|\d{4}-\d{1,2}-\d{1,2}|(?:19|20)\d\d")
-_CENTS = re.compile(r"(?<![\d.,/])\d[\d,. ]{0,14}[.,]\d\d(?![\d/]|[.,]\d)")
-_MARKER = re.compile(r"\[(?:page \d{1,5}|table|notes|facts|columns)\]\s*$")
-_NEW_PAGE = re.compile(r"\s{0,40}(?:\[page \d{1,5}\]\s*$|[-=_*\u2013\u2014 ]{0,200}\bpage\s{0,3}\d{1,4}(?![\w/]|\s{0,3}of\b))", re.IGNORECASE)
-_PAGE_WORDS = re.compile(r"\[?\bpage\s{0,3}\d{1,4}\b\]?|\(\d\)", re.IGNORECASE)
+_TITLE = when_used(_BEFORE + r"(?:invoice|inv|bill)\b\.?[ ]{0,9}(?:(?:number|num|no|nr|id)\b\.?|#)?[ :#.]{0,9}" + _ID + r"(?![ ]{0,3}(?:of[ ]{0,3}\d|days?\b|pages?\b|(?:is|was|has|had|will|are)\b))", re.IGNORECASE)
+_A_DATE = when_used(r"\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?|\d{4}-\d{1,2}-\d{1,2}|(?:19|20)\d\d")
+_CENTS = when_used(r"(?<![\d.,/])\d[\d,. ]{0,14}[.,]\d\d(?![\d/]|[.,]\d)")
+_MARKER = when_used(r"\[(?:page \d{1,5}|table|notes|facts|columns)\]\s*$")
+_NEW_PAGE = when_used(r"\s{0,40}(?:\[page \d{1,5}\]\s*$|[-=_*\u2013\u2014 ]{0,200}\bpage\s{0,3}\d{1,4}(?![\w/]|\s{0,3}of\b))", re.IGNORECASE)
+_PAGE_WORDS = when_used(r"\[?\bpage\s{0,3}\d{1,4}\b\]?|\(\d\)", re.IGNORECASE)
 _NO_VALUE = ("not listed", "(empty)", "")
 
 
@@ -114,8 +116,8 @@ def split(text: str) -> tuple[Piece, ...]:
 
 # --- What the figures come to -----------------------------------------------------------------------------------------------------
 
-_LAST = re.compile(r"(?:^|(?<=[\s:=|]))(?P<off>-|\()?(?:(?:US|CA|C)?[$\u20ac\u00a3]\s?)?(?P<minus>-)?(?P<sum>\d{1,3}(?:,\d{3}){1,3}\.\d\d|\d{1,3}(?:[. \u00a0\u202f]\d{3}){1,3},\d\d|\d{1,9}[.,]\d\d)(?P<close>\))?(?:\s?(?:[$\u20ac\u00a3]|USD|CAD|EUR|GBP))?$")
-_A_COUNT = re.compile(r"(?i)\b(?:hours|hrs|qty|quantity|units|miles|gallons|weight|lbs)\b")
+_LAST = when_used(r"(?:^|(?<=[\s:=|]))(?P<off>-|\()?(?:(?:US|CA|C)?[$\u20ac\u00a3]\s?)?(?P<minus>-)?(?P<sum>\d{1,3}(?:,\d{3}){1,3}\.\d\d|\d{1,3}(?:[. \u00a0\u202f]\d{3}){1,3},\d\d|\d{1,9}[.,]\d\d)(?P<close>\))?(?:\s?(?:[$\u20ac\u00a3]|USD|CAD|EUR|GBP))?$")
+_A_COUNT = when_used(r"(?i)\b(?:hours|hrs|qty|quantity|units|miles|gallons|weight|lbs)\b")
 
 
 def _cents(raw: str) -> int:
@@ -149,9 +151,9 @@ def added_up(text: str) -> float | None:
     return None
 
 
-_A_PART = re.compile(r"(?i)\b(?:deposit|balance|instal+ment|down\s+payment|(?:first|second|third|final|last|next|1st|2nd|3rd)\s+payment|remainder|rest)\b")
-_ITS_DAY = re.compile(r"(?i)\b(?:due|payable|by)\b[ :]{1,3}(?:(?:on|by)[ ])?(?P<day>[^|$\n]{5,24}?)\s*$")
-_ONE_SUM = re.compile(r"(?<![\d.,])\$?\s?(\d{1,3}(?:,\d{3})*\.\d\d|\d{1,7}\.\d\d)(?!\d)")
+_A_PART = when_used(r"(?i)\b(?:deposit|balance|instal+ment|down\s+payment|(?:first|second|third|final|last|next|1st|2nd|3rd)\s+payment|remainder|rest)\b")
+_ITS_DAY = when_used(r"(?i)\b(?:due|payable|by)\b[ :]{1,3}(?:(?:on|by)[ ])?(?P<day>[^|$\n]{5,24}?)\s*$")
+_ONE_SUM = when_used(r"(?<![\d.,])\$?\s?(\d{1,3}(?:,\d{3})*\.\d\d|\d{1,7}\.\d\d)(?!\d)")
 
 
 def next_part(text: str, printed: set[float], read_day: Callable[[str], str | None], today: str) -> tuple[str, float] | None:

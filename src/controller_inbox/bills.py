@@ -39,6 +39,7 @@ from controller_inbox.extract import on_show
 from controller_inbox.later import day_label
 from controller_inbox.models import ActionItem, ActionStatus, DocumentType, EmailRecord
 from controller_inbox.money import fmt_money, symbol_for
+from controller_inbox.patterns import when_used
 from controller_inbox.store import Store, invoice_key
 
 # Due longer ago than this (or, with no due date, received longer ago than twice this): most likely paid already.
@@ -72,21 +73,21 @@ UNCOUNTED = "another copy of a bill, or one that says nothing is due"
 UNCOUNTED_WITH_REPLACED = "another copy of a bill, one that a corrected invoice replaces, or one that says nothing is due"
 UNCOUNTED_WITH_PAY_APPS = "another copy of a bill, one that a newer pay app replaces or that came with a pay app, or one that says nothing is due"
 # An invoice number with letters at its end, as ``invoice_key`` writes it, and what it is without them.
-_WITH_ENDING = re.compile(r"(.*\d)-?[a-z]{1,3}")
+_WITH_ENDING = when_used(r"(.*\d)-?[a-z]{1,3}")
 # "CORRECTED INVOICE", "Revised invoice TC-20431", "Invoice TC-20431 (corrected)": the invoice that takes another's place.
-_CORRECTED = re.compile(
+_CORRECTED = when_used(
     r"\b(?:corrected|revised|amended)\s+(?:copy\s+of\s+(?:the\s+|our\s+)?)?(?:invoice|bill)\b(?!\s+(?:is|was|will|to\s+follow|follows|on\s+request))"
     r"|\b(?:invoice|bill)\s+(?:(?:no\.?|number|#)\s{0,3})?[\w-]{0,30}\d[\w-]{0,30}\s{0,3}[-,(]{0,2}\s{0,3}(?:corrected|revised|amended)\b"
     r"|\b(?:replaces|supersedes)\s+(?:(?:no\.?|\#)\s{0,3})?(?!(?:po|so|wo)-?\d)[a-z]{0,4}-?\d{3}|\b(?:replaces|supersedes|in\s+place\s+of|to\s+replace)\s+(?:the\s+|our\s+|your\s+)?(?:\w{1,20}\s+){0,2}?(?:invoice|bill|one|copy|version)\b",
     re.I,
 )
 # One that is asked for, promised or ruled out: "if you need a corrected invoice", "this is not a corrected invoice".
-_NOT_YET = re.compile(r"\b(?:if|when|once|unless|until|not|never|no|need\w*|request\w*|require\w*|will|would|can|could|should|may|ask\w*|wait\w*|any)\b|n't\b|\?", re.I)
-_RETAINAGE = re.compile(r"\b(?:retainage|retention)\b", re.I)
+_NOT_YET = when_used(r"\b(?:if|when|once|unless|until|not|never|no|need\w*|request\w*|require\w*|will|would|can|could|should|may|ask\w*|wait\w*|any)\b|n't\b|\?", re.I)
+_RETAINAGE = when_used(r"\b(?:retainage|retention)\b", re.I)
 MOST_SET_ASIDE = 50  # how many of those taken off are listed
 
 # "Amount due: $0.00", "Balance due 0.00": a receipt, or an invoice already paid.
-_NOTHING_DUE = re.compile(r"\b(?:amount|balance|total)\s+(?:now\s+)?due\s*[:|\-]?\s*(?:US\$|CA\$|[$€£]|USD|CAD|EUR|GBP)?\s*0[.,]00\b(?!\d)", re.I)
+_NOTHING_DUE = when_used(r"\b(?:amount|balance|total)\s+(?:now\s+)?due\s*[:|\-]?\s*(?:US\$|CA\$|[$€£]|USD|CAD|EUR|GBP)?\s*0[.,]00\b(?!\d)", re.I)
 
 
 # The page as it was worked out last (and for one email that is done), and what each email brought to it, each under the
@@ -481,10 +482,10 @@ def _discount(invoice: invoices.Invoice, body: str, received: date, today: date)
 
 
 # What an email says of an invoice that is no longer to pay. "If already paid, disregard" says nothing of it.
-_SAID_PAID = re.compile(
+_SAID_PAID = when_used(
     r"\b(?:(?:has|have|had|was|were|been|is|we|i|already|it['’]s)\s+(?:\w+\s+)?paid|paid\s+in\s+full|voided|is\s+void|cancell?ed|disregard|"
     r"received\s+(?:your\s+)?payment|payment\s+(?:has\s+been\s+|was\s+)?received|credit\s+(?:memo|note))\b", re.I)
-_NOT_PAID = re.compile(r"(?i)(?:\bnot|n['’]t|\bnever)\s+(?:\w+\s+){0,2}?paid\b")
+_NOT_PAID = when_used(r"(?i)(?:\bnot|n['’]t|\bnever)\s+(?:\w+\s+){0,2}?paid\b")
 
 
 def _no_hurry(store: Store, bills: list[dict[str, Any]], held: list[EmailRecord]) -> None:

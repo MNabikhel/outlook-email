@@ -34,6 +34,7 @@ from controller_inbox import page_details, vision
 from controller_inbox.documents import MARKER_RE, PAGE_MARKER_RE
 from controller_inbox.page_details import _lines
 from controller_inbox.page_view import _plain
+from controller_inbox.patterns import when_used
 
 if TYPE_CHECKING:
     from controller_inbox.config import Settings
@@ -304,7 +305,7 @@ def _changed_places(text: str, fix: dict, start: int, end: int) -> tuple[bool, l
     return bool(pairs), out
 
 
-_PAIR = re.compile(r"^(\[(?:[^\]:\n]+ read differently|Where the two readings differ \([^)\n]*\)): )(.+)\]$", re.M)
+_PAIR = when_used(r"^(\[(?:[^\]:\n]+ read differently|Where the two readings differ \([^)\n]*\)): )(.+)\]$", re.M)
 
 
 def _note_settled(text: str, fix: dict, *, said: bool) -> str:

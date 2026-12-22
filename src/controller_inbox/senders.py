@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 
 from controller_inbox import company
 from controller_inbox.models import DocumentType
+from controller_inbox.patterns import when_used
 
 if TYPE_CHECKING:
     from controller_inbox.models import EmailRecord
@@ -79,7 +80,7 @@ def same_vendor(one: Vendor, other: Vendor) -> bool:
 
 
 # "scanner@", "copier2@", "xerox-3rdfloor@": a machine that mails whatever is put on it.
-_SCANNER = re.compile(r"(?:^|[._-])(?:scan(?:ner|s)?|scantomail|scan-?to-?e?mail|copier|printer|mfp|xerox|ricoh|konica|canon|kyocera)\d*(?=$|[._-])")
+_SCANNER = when_used(r"(?:^|[._-])(?:scan(?:ner|s)?|scantomail|scan-?to-?e?mail|copier|printer|mfp|xerox|ricoh|konica|canon|kyocera)\d*(?=$|[._-])")
 
 
 def many_senders(email: EmailRecord, ours: Collection[str] = ()) -> str:

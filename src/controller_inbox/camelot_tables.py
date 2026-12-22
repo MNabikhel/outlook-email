@@ -41,6 +41,7 @@ import warnings
 from collections import Counter
 
 from controller_inbox import tables, vision
+from controller_inbox.patterns import when_used
 
 log = logging.getLogger(__name__)
 
@@ -151,10 +152,10 @@ def _figure(cell: str) -> bool:
 
 
 # An amount, however small, or two set in one cell, or a time: "$ 40", "(3)", "8,162 7,962", "12.5%", "—", "12:04".
-_AMOUNTS = re.compile(r"[\s$€£¥(),.\-–—%]*\d[\d\s$€£¥(),.:\-–—%]*|[-–—]")
+_AMOUNTS = when_used(r"[\s$€£¥(),.\-–—%]*\d[\d\s$€£¥(),.:\-–—%]*|[-–—]")
 
 
-_MONEY_IN = re.compile(r"[$€£¥]\s?\d|\d\s?%")
+_MONEY_IN = when_used(r"[$€£¥]\s?\d|\d\s?%")
 
 
 def _amount(cell: str) -> bool:
@@ -162,7 +163,7 @@ def _amount(cell: str) -> bool:
 
 
 # A page number in a table of contents: "12", "F-2", "A-14", "ii".
-_PAGE_REF = re.compile(r"(?:[A-Z]{1,2}-?)?\d{1,4}|[ivxlc]{1,6}", re.I)
+_PAGE_REF = when_used(r"(?:[A-Z]{1,2}-?)?\d{1,4}|[ivxlc]{1,6}", re.I)
 
 
 def _number(cell: str) -> bool:
@@ -271,11 +272,11 @@ def as_text(grid: list[list[str]]) -> str:
     return f"[heading]\n{chr(10).join(printed)}\n\n{table}" if printed else table
 
 
-_BLOCK = re.compile(r"(?m)^\[table\]\n(?:(?!\n\n).)*", re.S)
+_BLOCK = when_used(r"(?m)^\[table\]\n(?:(?!\n\n).)*", re.S)
 
 
 # Numbers that are part of an ID, not figures: a masked tax ID or account ("**-***4821"), a code ("R-01", "V1001").
-_ID = re.compile(r"\S*[*#]\S*|\b[A-Za-z]+[-/]?\d+[\w-]*")
+_ID = when_used(r"\S*[*#]\S*|\b[A-Za-z]+[-/]?\d+[\w-]*")
 
 
 def _figures_of(rows: list[list[str]]) -> set:

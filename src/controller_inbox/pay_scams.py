@@ -11,91 +11,92 @@ import re
 from collections.abc import Iterator
 
 from controller_inbox.classify import _negated
+from controller_inbox.patterns import when_used
 
 # A sentence, over line ends but not over an empty line. Its length has a limit, so a long email is still read quickly.
-_SENTENCE = re.compile(r"(?:[^.!?\n]|\.(?=\S)|\n(?![ \t]*\n)){1,500}")
-_WORTH_READING = re.compile(
+_SENTENCE = when_used(r"(?:[^.!?\n]|\.(?=\S)|\n(?![ \t]*\n)){1,500}")
+_WORTH_READING = when_used(
     r"zelle|venmo|cash\s?app|bitcoin|\bbtc\b|crypto|ethereum|usd[tc]\b|tether|\bbc1|\b0x|prepaid|cvv|cvc|security\s+code|portal|website|page|link|password|code\s+on|bank\w*\s+(?:log|user|sign|pass|cred)|qr\s+code|difference|excess|remainder|overpa|(?:by|via)\s+wire",
     re.I,
 )
-_WARNS = re.compile(r"\b(?:never|nobody|no\s+one|beware|scam\w*|phishing)\b", re.I)
-_DENIES = re.compile(r"\b(?:not|no\s+longer|cannot|won't|don't|doesn't|didn't|can't|fraud\w*)\b", re.I)
+_WARNS = when_used(r"\b(?:never|nobody|no\s+one|beware|scam\w*|phishing)\b", re.I)
+_DENIES = when_used(r"\b(?:not|no\s+longer|cannot|won't|don't|doesn't|didn't|can't|fraud\w*)\b", re.I)
 
 _COIN = r"(?:bitcoins?|btc|crypto(?:\s?currency)?|ethereum|usd[tc]|tether)"
 _APP = r"(?:zelle|venmo|cash\s?app)"
 _PREPAID = r"(?:prepaid|pre-paid)\s+(?:(?:debit|visa|money)\s+)?cards?"
 _WAYS = r"(?:" + _COIN + r"|" + _APP + r"|" + _PREPAID + r")\b"
 # "Send the funds by Zelle", "pay $7,912.44 in USDT", "Zelle the balance to 555-0177".
-_PAID_SO = re.compile(
+_PAID_SO = when_used(
     r"\b(?:pay|send|remit|transfer|wire|make\s+(?:(?:a|the|your|this)\s+)?(?:\w+\s+)?(?:payments?|deposit)|settle|submit|deposit)\b.{0,120}?\b(?:by|via|through|in|with|using|over|on|to\s+(?:our|my|this|the))\s+(?:(?:a|our|my)\s+)?"
     + _WAYS + r"|\b(?:zelle|venmo)\s+(?:(?:the|this|your)\s+(?:\w+\s+)?(?:payment|funds|money|balance|deposit|amount)|\$\s?\d)",
     re.I | re.S,
 )
-_MONEY = re.compile(r"\b(?:payments?|funds|money|balance|invoices?|deposit|amount|bill|fees?|tax(?:es)?|penalty|total|pay|remit|settle)\b|\$\s?\d", re.I)
+_MONEY = when_used(r"\b(?:payments?|funds|money|balance|invoices?|deposit|amount|bill|fees?|tax(?:es)?|penalty|total|pay|remit|settle)\b|\$\s?\d", re.I)
 # Ways to pay to choose from. Bitcoin beside a prepaid card is no such list.
-_OTHER_WAYS = re.compile(
+_OTHER_WAYS = when_used(
     r"\b(?:checks?|cheques?|credit\s+cards?|debit\s+cards?|cards?|cash(?!\s?app)|ach|online|paypal|bank\s+transfer)\b", re.I
 )
-_CHOICE = re.compile(r"\b(?:you|customers|clients|guests)\s+(?:can|may|could)\b|\b(?:we|i)\s+(?:also\s+)?(?:accept|take)\b|\bif\s+you\b|\b(?:payment\s+)?(?:options|methods)\b", re.I)
-_DONE = re.compile(r"\b(?:i|we|they|he|she|you)\s+(?:already\s+)?(?:paid|sent)\b", re.I)
+_CHOICE = when_used(r"\b(?:you|customers|clients|guests)\s+(?:can|may|could)\b|\b(?:we|i)\s+(?:also\s+)?(?:accept|take)\b|\bif\s+you\b|\b(?:payment\s+)?(?:options|methods)\b", re.I)
+_DONE = when_used(r"\b(?:i|we|they|he|she|you)\s+(?:already\s+)?(?:paid|sent)\b", re.I)
 # A whole address: "error 0x80070005 on the payment upload" is none.
-_WALLET = re.compile(r"\b(?:bc1[a-z0-9]{8,80}|0x[a-f0-9]{20,40})\b", re.I)
+_WALLET = when_used(r"\b(?:bc1[a-z0-9]{8,80}|0x[a-f0-9]{20,40})\b", re.I)
 
-_CARD_CODE = re.compile(
+_CARD_CODE = when_used(
     r"\b(?:e-?mail|send|reply|text|fax|forward|give|provide|confirm|verify)\b.{0,160}?\bcard\b.{0,120}?\b(?:cvv2?|cvc2?|security\s+code|3[- ]digit\s+code|code\s+on\s+the\s+(?:back|front))\b", re.I | re.S
 )
-_BY_PHONE = re.compile(r"\b(?:by|over\s+the)\s+(?:tele)?phone\b|\bwhen\s+you\s+call\b|\bcall\s+us\b", re.I)
+_BY_PHONE = when_used(r"\b(?:by|over\s+the)\s+(?:tele)?phone\b|\bwhen\s+you\s+call\b|\bcall\s+us\b", re.I)
 
-_NEW_PORTAL = re.compile(
+_NEW_PORTAL = when_used(
     r"\bnew\s+(?:(?:online|secure|vendor|customer|supplier)\s+)?(?:payments?|billing|remittance)\s+(?:portal|website|site|page|link|platform)\b", re.I
 )
-_USE_LINK = re.compile(
+_USE_LINK = when_used(
     r"\b(?:use|click|follow|pay\s+(?:at|on|through|via|using|with))\s+(?:on\s+)?(?:this|the)\s+(?:(?:new|secure|following|payment)\s+)?(?:link|portal|website|site|page)\b", re.I
 )
-_FROM_NOW = re.compile(r"\b(?:from\s+now\s+on|going\s+forward|from\s+today|in\s+(?:the\s+)?future|all\s+(?:future\s+)?(?:payments|invoices)|future\s+(?:payments|invoices)|instead\s+of)\b", re.I)
+_FROM_NOW = when_used(r"\b(?:from\s+now\s+on|going\s+forward|from\s+today|in\s+(?:the\s+)?future|all\s+(?:future\s+)?(?:payments|invoices)|future\s+(?:payments|invoices)|instead\s+of)\b", re.I)
 
-_MAIL_PASSWORD = re.compile(
+_MAIL_PASSWORD = when_used(
     r"\b(?:sign|log)(?:ging|ing)?[\s-]*(?:in|on)\b.{0,60}?\b(?:e-?mail|outlook|office\s?365|microsoft\s?365)\b.{0,30}?\bpassword\b"
     r"|\b(?:enter|confirm|use|verify)\s+your\s+.{0,40}?\be-?mail\b.{0,30}?\bpassword\b",
     re.I | re.S,
 )
 # "Your mailbox password expires today … keep the same password by signing in here".
-_PASSWORD_ENDS = re.compile(r"\b(?:mailbox|e-?mail|outlook|office\s?365|microsoft\s?365)\s+(?:account\s+)?password\s+(?:will\s+|is\s+(?:about\s+to\s+)?|has\s+)?expir", re.I)
-_BY_LINK = re.compile(r"\b(?:sign|log)(?:ging|ing)?[\s-]*in\s+(?:here|below)\b|\bclick\s+(?:here|below|the)\b|\b(?:keep|retain)\s+(?:the|your)\s+(?:same|current)\s+password\b|https?://", re.I)
-_BANK_LOGIN = re.compile(
+_PASSWORD_ENDS = when_used(r"\b(?:mailbox|e-?mail|outlook|office\s?365|microsoft\s?365)\s+(?:account\s+)?password\s+(?:will\s+|is\s+(?:about\s+to\s+)?|has\s+)?expir", re.I)
+_BY_LINK = when_used(r"\b(?:sign|log)(?:ging|ing)?[\s-]*in\s+(?:here|below)\b|\bclick\s+(?:here|below|the)\b|\b(?:keep|retain)\s+(?:the|your)\s+(?:same|current)\s+password\b|https?://", re.I)
+_BANK_LOGIN = when_used(
     r"\b(?:verify|confirm|(?:re-?)?enter|provide|send|give|update|validate)\b[^.\n]{0,40}?\bbank(?:ing)?\s+(?:account\s+)?(?:log-?\s?ins?|user\s?names?|sign-?\s?in|passwords?|credentials)\b", re.I)
-_SCAN = re.compile(r"\bscan\b[^.\n]{0,40}\bqr\s+code\b", re.I)
+_SCAN = when_used(r"\bscan\b[^.\n]{0,40}\bqr\s+code\b", re.I)
 # "Wire the difference back to our agent": a refund by check, or credited to the next bill, is an ordinary one.
-_TOO_MUCH = re.compile(r"\b(?:over-?pa(?:id|yment)|mistakenly|by\s+mistake|in\s+error|accident\w*|too\s+much)\b", re.I)
-_BACK_BY_WIRE = re.compile(
+_TOO_MUCH = when_used(r"\b(?:over-?pa(?:id|yment)|mistakenly|by\s+mistake|in\s+error|accident\w*|too\s+much)\b", re.I)
+_BACK_BY_WIRE = when_used(
     r"\bwire\b[^.\n]{0,40}?\b(?:difference|excess|remainder|overpayment|extra|balance)\b|\b(?:difference|excess|remainder|overpayment|extra|balance)\b[^.\n]{0,60}?\b(?:by|via)\s+(?:wire|zelle)\b", re.I)
 # "We'll send the balance by wire", "it was returned to you by wire": nothing for the reader to send.
-_THEY_SEND = re.compile(
+_THEY_SEND = when_used(
     r"\b(?:we|i|they|he|she)(?:['’]ll|\s+will|\s+can|(?:['’]re|\s+are|\s+am)\s+going\s+to)\s+(?:\w+\s+){0,2}?(?:wire|send|pay|remit|return|refund)\b"
     r"|\b(?:was|were|has\s+been|have\s+been)\s+(?:wired|sent|paid|returned|refunded)\b(?!\s+(?:too\s+much|in\s+error|by\s+(?:mistake|accident)))", re.I)
-_OWN_BILL = re.compile(r"\bpay\b(?!\s+(?:statement|stub|slip))|\b(?:view|see|open|download)\s+(?:your|this|the)\s+(?:invoice|bill|statement)s?\b(?![^.\n]{0,60}\b(?:sign|log)\b)", re.I)
-_TO_SEE = re.compile(r"\b(?:view|open|see|access|review|sign|download|release)\b.{0,60}?\b(?:documents?|files?|invoices?|payments?|remittances?|authori[sz]ation|statements?|voicemail)\b", re.I | re.S)
+_OWN_BILL = when_used(r"\bpay\b(?!\s+(?:statement|stub|slip))|\b(?:view|see|open|download)\s+(?:your|this|the)\s+(?:invoice|bill|statement)s?\b(?![^.\n]{0,60}\b(?:sign|log)\b)", re.I)
+_TO_SEE = when_used(r"\b(?:view|open|see|access|review|sign|download|release)\b.{0,60}?\b(?:documents?|files?|invoices?|payments?|remittances?|authori[sz]ation|statements?|voicemail)\b", re.I | re.S)
 # The thing named before the password is asked for: "a file was shared with you. Sign in … to view it."
-_TO_SEE_IT = re.compile(r"\bto\s+(?:view|open|see|access|review|read|download)(?:\s+(?:it|them))?\s*(?=[.!:\n]|$)", re.I)
+_TO_SEE_IT = when_used(r"\bto\s+(?:view|open|see|access|review|read|download)(?:\s+(?:it|them))?\s*(?=[.!:\n]|$)", re.I)
 
 
 # "Can you pay the $50 lunch with Venmo and expense it?": a colleague's small everyday spending, by an app.
-_EVERYDAY = re.compile(
+_EVERYDAY = when_used(
     r"\b(?:lunch(?:es)?|dinners?|breakfasts?|coffees?|drinks|pizzas?|donuts|doughnuts|bagels|snacks|catering|parking|tolls?|taxi|cab|uber|lyft|tips?|flowers|birthday|office\s+supplies|"
     r"expense\s+(?:it|this|that|them)|expense\s+report)\b", re.I)
-_NOT_EVERYDAY = re.compile(r"\b(?:invoices?|balance|deposit|vendors?|suppliers?|contractors?|subs?|customers?|clients?|urgent\w*|confidential\w*|secret|between\s+us|quiet|wire)\b|" + _COIN + r"\b|" + _PREPAID, re.I)
+_NOT_EVERYDAY = when_used(r"\b(?:invoices?|balance|deposit|vendors?|suppliers?|contractors?|subs?|customers?|clients?|urgent\w*|confidential\w*|secret|between\s+us|quiet|wire)\b|" + _COIN + r"\b|" + _PREPAID, re.I)
 # "$48.20", "$2k", "300 dollars", "send 2000 by Zelle".
-_AMOUNT = re.compile(
+_AMOUNT = when_used(
     r"\$\s?(\d[\d,]*(?:\.\d+)?)(\s?k\b)?|(?<![\w.,])(\d[\d,]*(?:\.\d+)?)(\s?k\b|\s*(?:dollars|bucks|usd)\b)|\b(?:pay|send|venmo|zelle|transfer)\s+(?:(?:him|her|them|me|over|about)\s+)?(\d[\d,]*(?:\.\d+)?)(?![\w-])", re.I)
 _SMALL = 250
-_SECRET = re.compile(r"\b(?:urgent\w*|confidential\w*|secret|between\s+us|quiet)\b", re.I)
+_SECRET = when_used(r"\b(?:urgent\w*|confidential\w*|secret|between\s+us|quiet)\b", re.I)
 
 # A portal to send invoices to, where nothing is paid.
-_SENDS_INVOICES = re.compile(r"\b(?:submit|upload|send|enter|file|deliver)(?:ting|ing)?\s+(?:\w+\s+){0,4}?(?:invoices?|bills|w-?9s?|documents?|paperwork)\b", re.I)
+_SENDS_INVOICES = when_used(r"\b(?:submit|upload|send|enter|file|deliver)(?:ting|ing)?\s+(?:\w+\s+){0,4}?(?:invoices?|bills|w-?9s?|documents?|paperwork)\b", re.I)
 # And what a customer says of its own paying: "so that we can pay you faster", "payment terms remain net 30".
-_ONLY_LOOKS = re.compile(
+_ONLY_LOOKS = when_used(
     r"\bpayments?\s+(?:status|history|dates?|terms|team|department)\b|\b(?:we|us)\s+(?:(?:can|will|may|to|then)\s+)*pay\s+you\b|\bfor\s+your\s+payment\b|\b(?:view|see|check|track|follow)(?:ing)?\s+(?:\w+\s+)?payments?\b", re.I)
-_PAYS = re.compile(r"\b(?:pay(?:ments?|ing)?|remit(?:tances?)?|wir(?:e|es|ing)|ach|bank(?:ing)?|cards?|deposits?|balance|funds|settle[ds]?)\b", re.I)
+_PAYS = when_used(r"\b(?:pay(?:ments?|ing)?|remit(?:tances?)?|wir(?:e|es|ing)|ach|bank(?:ing)?|cards?|deposits?|balance|funds|settle[ds]?)\b", re.I)
 
 
 def found_in(text: str, *, ours: bool = False, colleague: bool = False) -> Iterator[tuple[str, re.Match[str]]]:

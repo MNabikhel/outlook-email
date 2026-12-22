@@ -16,14 +16,15 @@ from dataclasses import dataclass
 from functools import lru_cache
 
 from controller_inbox.classify import DISCLAIMER_RE, QUOTE_START_RE, normalize_text
+from controller_inbox.patterns import when_used
 
 MOST_TEXT = 20_000  # what is read of an email's own text
 MOST_FOR_OK = 4_000  # a longer one is no plain OK
 _I = re.I
 
 _NUM = r"(?<![\w-])[\w-]{0,30}\d[\w-]{0,30}"
-_LETTERS = re.compile(r"(?<![\w-])[A-Za-z]{1,10}(?=-\d{3})")
-OK = re.compile(
+_LETTERS = when_used(r"(?<![\w-])[A-Za-z]{1,10}(?=-\d{3})")
+OK = when_used(
     r"(?<!\ban )(?<!\bthe )(?<!\ba )(?<!'s )\b(?:ok(?:ay)?|good|fine|cleared|approved|clear)\s+(?:to|for)\s+(?:pay(?!\s+attention)|process|release|payment)\b"
     r"|\bgo\s+ahead\s+(?:and|&)\s+(?:pay|release|process)\b"
     r"|\b(?:please|pls)\s+(?:pay|release\s+(?:payment|the\s+check))\b(?!\s+(?:attention|close))"
@@ -42,7 +43,7 @@ _NOT = (
 )
 _DAYS = r"(?:mon|tues?|wed(?:nes)?|thu(?:rs)?|fri|satur|sun)(?:day)?|today|tonight|tomorrow"
 _PEOPLE_PAYING_US = r"(?:owner|client|customer|gc|contractor|bank|lender|county|city|state|tenant|insurance|insurer|they|he|she)"
-_IDLE = re.compile(
+_IDLE = when_used(
     r"\b" + _NOT + r"\s+(?:(?:need|have|want|going|like|be|to|please|we|keep|really|afford)\s+){0,3}(?:hold(?:ing)?(?:\s+(?:off|up|back))?|(?:\w{1,30}\s+)?on\s+hold)\b"
     r"|\bcredit\s+holds?\b|\bon\s+hold\s+with\b|\bi(?:'m|\s+am|\s+was)\s+(?:\w{1,30}\s+)?on\s+hold\b|\b(?:put|puts|had)\s+me\s+on\s+hold\b"
     r"|\b(?:accounts?|acct|orders?|shipments?|deliver(?:y|ies)|shipping|service|trucks?)\s+(?:\w{1,30}\s+){0,4}on\s+(?:credit\s+)?hold\b"
@@ -59,10 +60,10 @@ _IDLE = re.compile(
     _I,
 )
 # A check that is written and waits to be fetched.
-_FOR_PICKUP = re.compile(r"\bhold(?:ing)?\s+(?:\w{1,30}(?:'s)?\s+){0,4}(?:(?:at|in)\s+(?:the\s+|our\s+|my\s+)?(?:front|desk|office|reception|counter|safe|drawer|lobby)|for\s+(?:pick[- ]?up|collection|him|her|them|you)|at\s+will[- ]call)\b", _I)
-_WAITS_FOR = re.compile(r"\b(?:until|till|waiver|unless|before|pending|once)\b", _I)
+_FOR_PICKUP = when_used(r"\bhold(?:ing)?\s+(?:\w{1,30}(?:'s)?\s+){0,4}(?:(?:at|in)\s+(?:the\s+|our\s+|my\s+)?(?:front|desk|office|reception|counter|safe|drawer|lobby)|for\s+(?:pick[- ]?up|collection|him|her|them|you)|at\s+will[- ]call)\b", _I)
+_WAITS_FOR = when_used(r"\b(?:until|till|waiver|unless|before|pending|once)\b", _I)
 # No stop of this payment, but nothing to leave an OK standing beside.
-_SOFT = re.compile(
+_SOFT = when_used(
     r"\b" + _PEOPLE_PAYING_US + r"\s+(?:\w{1,30}\s+){0,2}(?:won'?t|will\s+not|can'?t|cannot|do(?:es)?\s+not|do(?:es)?n'?t|did\s+not|didn'?t)\s+(?:\w{1,30}\s+)?pay\b"
     r"|\b(?:has|have|had)(?:\s+not|n'?t)\s+(?:(?:been|yet|even|actually)\s+){0,2}(?:releas|process|issu|sent|cut|wir|print|clear)\w*"
     r"|\b(?:was|were|had\s+been|used\s+to\s+be|why\s+(?:is|are|was)|we(?:'re|\s+are)|(?:put|puts|putting|have|has|had)\s+us)\s+(?:\w{1,30}\s+){0,3}on\s+hold\b"
@@ -82,7 +83,7 @@ _NO = r"(?:(?:do|does|did|can|could|will|would|should|must|is|are|was|were|has|h
 _BETWEEN = r"(?:(?:to|be|been|yet|please|going|ready|able|even|actually|just|ever|let|them|anyone|have|get|gotten|go|ahead|and|want|currently|planning|you|we|i|he|she)\s+){0,4}"
 _PAUSE = r"(?:paus(?:e|ing)|suspend(?:ing)?|freez(?:e|ing)|postpon(?:e|ing)|defer(?:ring)?|delay(?:ing)?|stop(?:ping)?|block(?:ing)?|halt(?:ing)?|cancel(?:l?ing)?|void(?:ing)?|kill|withhold(?:ing)?)"
 _STARTS = r"(?<!\bthe )(?<!\bmy )(?<!\ba )(?<!\bno )(?:hold(?:ing)?(?:\s+(?:off|up|back|on))?(?:\s+on)?)"
-HOLD = re.compile(
+HOLD = when_used(
     r"\b" + _NO + r"\s+" + _BETWEEN + _PAY + r"\b(?!\s+(?:attention|app\b))"
     r"|\b" + _NO + r"\s+" + _BETWEEN + r"pay\s+app\b"
     r"|\b" + _NO + r"\s+" + _BETWEEN + _GIVE + r"\s+(?:\w{1,30}(?:'s)?\s+){0,4}?(?:checks?|payments?|funds|money|wire|ach)\b"
@@ -106,26 +107,26 @@ _PART = (
     r"deposit\b|labou?r\b|materials?\b|shipping\b|fuel\b|(?:late\s+|finance\s+|service\s+)?(?:fees?|charges?)\b|interest\b|surcharges?\b|lines?\b|markup\b|overage\b|extras?\b|overtime\b|mileage\b|twice\b|double\b|"
     r"early\b|by\s+(?:card|check|ach|wire)\b|with\s+(?:a\s+|the\s+)?card\b)"
 )
-_PARTLY = re.compile(
+_PARTLY = when_used(
     r"\b(?:" + _PAY + r"|" + _STARTS + r"|" + _PAUSE + r"|disput\w*|reject\w*)\s+(?:(?:the|their|out|back|off|on|any|of|paying|his|a|an|only|just|our|more\s+than|over)\s+){0,3}(?:(?!until|till|for|because|this|it\b)[a-z-]{1,30}\s+){0,2}?" + _PART,
     _I,
 )
 # Before the stop: it may come to that, or it is asked.
-_MAYBE = re.compile(r"\b(?:if|might|maybe|perhaps|(?-i:may)|could|would|probably|possibly|considering|thinking|unless|in\s+case|should\s+(?:we|i)|do\s+we|did\s+we|whether|(?:please\s+)?(?:confirm|advise))\b", _I)
-_IF_NOT_SENT = re.compile(r"\bif\s+(?:you|we|it)\s*(?:have|has|'ve)?\s*(?:not|n'?t)\b", _I)
-_ASIDE = re.compile(r"\blike\s+last\b|\btwice\b|\b(?:let\s+me\s+know|tell\s+me|advise)\b.{0,60}\b(?:if|whether)\b", _I)
-_CAN_YOU = re.compile(r"\W{0,9}(?:\w{1,30}\W{1,9})?(?:(?:can|could|would|will)\s+you\b|(?:please|pls)\b(?!\s+(?:confirm|advise|let|tell)))", _I)
+_MAYBE = when_used(r"\b(?:if|might|maybe|perhaps|(?-i:may)|could|would|probably|possibly|considering|thinking|unless|in\s+case|should\s+(?:we|i)|do\s+we|did\s+we|whether|(?:please\s+)?(?:confirm|advise))\b", _I)
+_IF_NOT_SENT = when_used(r"\bif\s+(?:you|we|it)\s*(?:have|has|'ve)?\s*(?:not|n'?t)\b", _I)
+_ASIDE = when_used(r"\blike\s+last\b|\btwice\b|\b(?:let\s+me\s+know|tell\s+me|advise)\b.{0,60}\b(?:if|whether)\b", _I)
+_CAN_YOU = when_used(r"\W{0,9}(?:\w{1,30}\W{1,9})?(?:(?:can|could|would|will)\s+you\b|(?:please|pls)\b(?!\s+(?:confirm|advise|let|tell)))", _I)
 # "The hold is over.": not "over two weeks old", "over the damaged beams" or "over $500".
 _OVER = r"over\b(?=\s*(?:$|[^\w\s$€£]|(?:now|today|already|and|so|since|as|thanks?|please|go|we|you|it)\b))"
-LIFT = re.compile(
+LIFT = when_used(
     r"\b(?:released?|lift(?:ed)?|removed?|take\s+off|took\s+off|drop(?:ped)?|clear(?:ed)?|end(?:ed)?)\s+(?:the\s+|this\s+|that\s+|my\s+|our\s+|\w{1,30}'s\s+)?hold\b|\b(?:take|took|taken|comes?|came)\s+(?:(?:it|this|that|these|both|" + _NUM + r")\s+)?off\s+(?:of\s+)?hold\b|\b(?:off|no\s+longer\s+on)\s+hold\b"
     r"|\bholds?\s+(?:on\s+(?:this|it|that|(?:invoice\s+|bill\s+)?" + _NUM + r")\s+)?(?:(?:is|was|has\s+been|can\s+be|are|have\s+been|now|is\s+now)\s+)?(?:released|lifted|removed|ended|dropped|cleared)\b|\bholds?\s+(?:on\s+(?:this|it|that|(?:invoice\s+|bill\s+)?" + _NUM + r")\s+)?(?:is|was|are|has\s+been)\s+(?:now\s+)?(?:(?:off|gone)\b(?!\s+(?:on|pay))|" + _OVER + r")|\bhold's\s+(?:(?:released|lifted|removed|off|gone)\b|" + _OVER + r")"
     r"|\bun-?hold\b|\byou\s+(?:can|may)\s+(?:now\s+)?release\s+(?:invoice\s+|bill\s+)?" + _NUM + r"(?=\W*(?:$|now\b|thanks\b|thank\s+you\b))",
     _I,
 )
-_LIFT_LATER = re.compile(r"\b(?:not|never|\w{1,30}n't|dont|once|until|till|after|when|if|unless|but|before|yet|can'?t|cannot|will|should|may|might)\b", _I)
+_LIFT_LATER = when_used(r"\b(?:not|never|\w{1,30}n't|dont|once|until|till|after|when|if|unless|but|before|yet|can'?t|cannot|will|should|may|might)\b", _I)
 # What may be a stop, or takes an OK back.
-DOUBT = re.compile(
+DOUBT = when_used(
     r"\b(?:hold\w*|held|withh\w*|wait\w*|stop\w*|paus\w*|suspend\w*|freez\w*|frozen|postpon\w*|defer\w*|delay\w*|disput\w*|reject\w*|refus\w*|declin\w*|cancel\w*|void\w*|duplicat\w*|twice|double|wrong|incorrect\w*|mistak\w*|errors?|"
     r"over[- ]?(?:bill|charg|stat)\w*|short[- ]?(?:pa|ship)\w*|unapproved|disapprov\w*|scratch\s+that|never\s?mind|disregard|ignore|retract\w*|revok\w*|rescind\w*|take\s+(?:that|it|this)\s+back|second\s+thoughts?|"
     r"chang\w*\s+my\s+mind|already\s+paid|paid\s+(?:it\s+|this\s+|that\s+)?already|not\s+(?:yet|until|till|so\s+fast|now)|before\s+(?:we|you|i)\s+pay|(?:needs?|get|want)\s+(?:\w{1,30}\s+){0,5}first|"
@@ -135,7 +136,7 @@ DOUBT = re.compile(
 )
 
 # With one of these anywhere in the note, an OK is only "wrote about this".
-CARE = re.compile(
+CARE = when_used(
     r"\bapproved\s+(?:to|for)\b(?!\s+(?:pay|payment|release|process)\b)|\b(?:not|never|no|but|except|excluding|besides|once|after|until|till|unless|only|when|if|though|although|however|"
     r"provided|pending|subject\s+to|as\s+long\s+as|assuming|(?:ca|wo|do|does|did|is|are|was|were|has|have|had|could|would|should)n'?t|cannot|wrong|short|short[- ]?pay|partial(?:ly)?|half|less|"
     r"minus|first|instead|hold\w*|disput\w*|waiv\w+|back\s?charg\w*|retainage|mistake|already|lines?|rest|balance|part|portion|check(?:ing)?\s+(?:with|w/)|on\s+my\s+end|confirm\w*|tomorrow|later|"
@@ -147,24 +148,24 @@ CARE = re.compile(
     r")\b|\d\s?%|(?<!\w)(?:w/o|minus)(?!\w)",
     _I,
 )
-ASKS = re.compile(
+ASKS = when_used(
     r"^\W{0,9}(?:(?:(?:hi|hey|hello)\s{1,9})?\w{1,30}\s{0,9}[,.:;-]{1,9}\s{0,9}|(?:hi|hey|hello)\s{1,9}(?:\w{1,30}\s{1,9})?)?(?:is|are|was|did|do|does|has|have|can|could|would|should|may|who|which|what|when|please\s+(?:confirm|advise|let|tell)|let\s+me\s+know|"
     r"not\s+sure|need(?:s)?|waiting|i\s+need|we\s+need)\b(?!\s+(?:not|n't))",
     _I,
 )
-ELSE = re.compile(
+ELSE = when_used(
     r"\b(?:pto|time\s?sheets?|time\s?cards?|payroll|vacation|time\s+off|meeting|invite|vendor\s+list|change\s+order|purchase\s+(?:order|request)|p\.?o\.?\s+(?:request|for)|requisition|draw|"
     r"co\s{0,9}#?\s{0,9}\d+|expense\s+report|journal|\bje\b|budget)\b",
     _I,
 )
 # Without one of these an email says nothing of the kind, which is quick to tell.
-ANY = re.compile(
+ANY = when_used(
     r"\bok|pay|approv|h[oe]ld|good\s+to|fine|clear|reject|disput|sit\s+on|send|releas|process|\brun\b|check|wait|stop|paus|suspend|fr[eo]ez|postpon|defer|delay|refus|declin|cancel|void|duplicat|twice|double|wrong|incorrect|mistak|"
     r"error|over[- ]?(?:bill|charg|stat)|short|scratch|never|disregard|ignore|retract|revok|rescind|back\b|second\s+th|chang|paid|not\b|first|waiver|missing|without|need|fraud|scam|suspicious|pending|half|partial|reduc|skip|problem|issu|"
     r"wire|instead|leave|don'?t|sign",
     _I,
 )
-WAITS = re.compile(r"\b(?:hold\w*|disput\w*|reject\w*|wait\w*|short[- ]?pay|cancel\w*|credit\s+(?:memo|note)|refus\w*)\b", _I)
+WAITS = when_used(r"\b(?:hold\w*|disput\w*|reject\w*|wait\w*|short[- ]?pay|cancel\w*|credit\s+(?:memo|note)|refus\w*)\b", _I)
 PLAIN = frozenset(
     "this it the that invoice invoices inv bill bills one ones all both these them for from to on of and a please pls thanks thank you yes yep yeah ok okay sure hi hello job jobs code codes "
     "coded coding against po out account is are was per i i've have in full payment pay today now friday monday tuesday wednesday thursday saturday sunday last week approved approve go ahead good process release "
@@ -173,33 +174,33 @@ PLAIN = frozenset(
 
 # --- Whose words -------------------------------------------------------------------------------------------------
 
-_ANSWERS = re.compile(r"\s*(?:\[[^\]\n]{1,30}\]\s*)?(?:re|fwd?)\s*:", _I)
+_ANSWERS = when_used(r"\s*(?:\[[^\]\n]{1,30}\]\s*)?(?:re|fwd?)\s*:", _I)
 # "Mike: OK to pay": pasted from a chat, or a greeting. Whose words they are can't be told.
-_SAID_BY = re.compile(r"\W{0,3}[A-Z][\w'.-]{1,30}(?:\s[A-Z][\w'.-]{1,30})?\s?:\s")
-_BY = re.compile(r"\b(?:approved|ok(?:ay)?(?:ed|'?d)?|cleared)\s+by\s+(?!me\b|phone\b|e-?mail\b|\d)|\b(?i:per|via|according\s+to|from)\s+(?!(?:PO|P\.O|Contract|Invoice|Inv|Job|Quote|Our|The)\b)(?-i:[A-Z][a-z]+)\s*(?:$|[,:-])", _I)
+_SAID_BY = when_used(r"\W{0,3}[A-Z][\w'.-]{1,30}(?:\s[A-Z][\w'.-]{1,30})?\s?:\s")
+_BY = when_used(r"\b(?:approved|ok(?:ay)?(?:ed|'?d)?|cleared)\s+by\s+(?!me\b|phone\b|e-?mail\b|\d)|\b(?i:per|via|according\s+to|from)\s+(?!(?:PO|P\.O|Contract|Invoice|Inv|Job|Quote|Our|The)\b)(?-i:[A-Z][a-z]+)\s*(?:$|[,:-])", _I)
 # A line that brings what someone else wrote: "Harbor says:", "Below is from the vendor", "Vendor's message below.".
-_BRINGS = re.compile(
+_BRINGS = when_used(
     r":\s*$|^\W{0,3}[-=*_]{3,}\W*$|\b(?:below|beneath|following)\b|\b(?:from|by)\s+(?:the\s+|our\s+|their\s+)?(?:vendor|supplier|sub|subcontractor|customer)\b|\w's\s+(?:message|e-?mail|note|reply|response|request|text|words|comments?)\b"
     r"|\b(?:forward(?:ing|ed)|pass(?:ing|ed))\s+(?:(?:this|it|that)\s+)?(?:on|along|from|you)\b|\b(?:copied|pasted|pasting|copying)\b|\bsee\s+what\b|\b(?:got|received)\s+(?:this|the\s+following)\b"
     r"|\b(?:says?|said|writes?|wrote|repl(?:ies|ied)|emailed|texted|messaged)\s*[.\u2026]*$",
     _I,
 )
-_OWN_PAPER = re.compile(r"\b(?:invoices?|bills?|statement|pay\s?app|copy|copies|cop(?:y|ies))\b", _I)
-_GREETS = re.compile(r"\W*(?:hi|hello|hey|dear|good\s+\w+|all|team|everyone|morning|afternoon)\b", _I)
+_OWN_PAPER = when_used(r"\b(?:invoices?|bills?|statement|pay\s?app|copy|copies|cop(?:y|ies))\b", _I)
+_GREETS = when_used(r"\W*(?:hi|hello|hey|dear|good\s+\w+|all|team|everyone|morning|afternoon)\b", _I)
 # The app's own "Ask for an OK" email (pay_word.ask_draft): the answers it offers are nobody's.
-_OUR_DRAFT = re.compile(r"A\s+reply\s+with\s+[\"\u201c]OK\s+to\s+pay\b[^\"\u201d]{0,80}[\"\u201d],?\s+or\s+[\"\u201c]Hold\b[^\"\u201d]{0,80}[\"\u201d]\s+and\s+why,?\s+is\s+enough\.?", _I)
+_OUR_DRAFT = when_used(r"A\s+reply\s+with\s+[\"\u201c]OK\s+to\s+pay\b[^\"\u201d]{0,80}[\"\u201d],?\s+or\s+[\"\u201c]Hold\b[^\"\u201d]{0,80}[\"\u201d]\s+and\s+why,?\s+is\s+enough\.?", _I)
 
-_SPLIT = re.compile(r"(?<=[.!?])(?<!\b[Nn]o\.)(?<!\b[Ii]nv\.)(?<!\b[Aa]pp\.)\s+|\n(?=[^\S\n]*(?:\n|[A-Z0-9-]))")
+_SPLIT = when_used(r"(?<=[.!?])(?<!\b[Nn]o\.)(?<!\b[Ii]nv\.)(?<!\b[Aa]pp\.)\s+|\n(?=[^\S\n]*(?:\n|[A-Z0-9-]))")
 # Between two things said in one sentence, when each has a word of paying or not.
-_JOINTS = re.compile(
+_JOINTS = when_used(
     r"\s*[;:,]\s+|\s+(?:-{1,2}|[\u2013\u2014])\s+|\s*[\u2013\u2014]\s*|\s+(?:and|but|then|so|while|whereas)\s+(?:then\s+|please\s+)?(?!not\b)|\s+(?=(?:except(?:\s+for)?|but\s+not|excluding|other\s+than|apart\s+from|all\s+but)\b)", _I
 )
-_ACTS = re.compile(
+_ACTS = when_used(
     r"\b(?:hold(?:ing)?|held|withhold\w*|pay(?:ing)?(?!\s?app)|releas\w+|approv\w+|ok(?:ay)?|fine|good|correct|clean|process\w*|issu(?:e|ing)|reject\w*|disput\w*|stop\w*|paus\w*|suspend|freeze|postpone|defer|delay|cut|wire|send|sit|skip|pull|wait\w*|lift\w*|void\w*|"
     r"cancel\w*|submit|leave|take|paid)\b",
     _I,
 )
-_LEFT_OUT = re.compile(r"\W*(?:not|except|but\s+not|excluding|other\s+than|apart\s+from|all\s+but)\b", _I)
+_LEFT_OUT = when_used(r"\W*(?:not|except|but\s+not|excluding|other\s+than|apart\s+from|all\s+but)\b", _I)
 
 
 @dataclass(frozen=True)

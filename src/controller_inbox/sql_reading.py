@@ -15,7 +15,9 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-_TOKENS = re.compile(
+from controller_inbox.patterns import when_used
+
+_TOKENS = when_used(
     r"\s+|--[^\n]*|/\*.*?(?:\*/|\Z)"
     r"|(?P<string>'(?:[^']|'')*')"
     r'|(?P<name>"(?:[^"]|"")*"|\[[^\]]*\]|`[^`]*`|[^\W\d]\w*)'

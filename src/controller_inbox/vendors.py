@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING
 
 from controller_inbox import company, invoices, memo
 from controller_inbox.fraud import FREEMAIL, attachments_locked, canonical_domain, domain_matches, domain_of, same_or_under
+from controller_inbox.patterns import when_used
 from controller_inbox.senders import BILLING_SERVICES, billing_service
 
 if TYPE_CHECKING:
@@ -34,7 +35,7 @@ _SHARED = frozenset(
     "mailgun.org mailchimpapp.net mcsv.net rsgsv.net sparkpostmail.com mandrillapp.com postmarkapp.com constantcontact.com hubspotemail.net zendesk.com "
     "freshdesk.com netsuite.com salesforce.com sharefile.com googlegroups.com billtrust.com".split()
 )
-_COUNTRY_ENDING = re.compile(r"(?:com|co|net|org|gov|gob|ac|edu|ltd|plc|or|ne)\.[a-z]{2}")
+_COUNTRY_ENDING = when_used(r"(?:com|co|net|org|gov|gob|ac|edu|ltd|plc|or|ne)\.[a-z]{2}")
 
 _SENDING = memo.LRU(4)
 

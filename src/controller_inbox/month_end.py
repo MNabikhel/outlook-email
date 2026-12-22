@@ -32,6 +32,7 @@ from controller_inbox.clock import day_words
 from controller_inbox.config import Settings
 from controller_inbox.models import DocumentType
 from controller_inbox.monthly_bills import Bill
+from controller_inbox.patterns import when_used
 from controller_inbox.services import Invalid
 from controller_inbox.store import Store, invoice_key
 
@@ -43,8 +44,8 @@ LATER = 45  # days after a month's end in which a bill for it is looked for
 MOST_NOTE = 1_000  # characters of a note
 MOST_SHOWN = 12  # rows of a group shown before the rest is folded away
 KINDS = ("missing", "statement", "late", "open")
-_ANSWERS = re.compile(r"\s*(?:re|fwd?|aw|wg|rv|tr|sv|antw)\s*:", re.I)
-_MONTH = re.compile(r"(20\d{2})-(0[1-9]|1[0-2])")
+_ANSWERS = when_used(r"\s*(?:re|fwd?|aw|wg|rv|tr|sv|antw)\s*:", re.I)
+_MONTH = when_used(r"(20\d{2})-(0[1-9]|1[0-2])")
 OPEN_GROUPS = (
     ("hold", "On hold"),
     ("no_amount", "No amount read"),

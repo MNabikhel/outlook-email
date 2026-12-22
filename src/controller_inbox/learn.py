@@ -22,6 +22,7 @@ from controller_inbox.classify import _INVOICE_TYPES as INVOICE_TYPES
 from controller_inbox.classify import Classification, score_importance
 from controller_inbox.config import Settings
 from controller_inbox.models import DOCUMENT_LABELS, ActionStatus, Changed, DocumentType, EmailRecord, Importance
+from controller_inbox.patterns import when_used
 from controller_inbox.profile import is_finance
 from controller_inbox.store import Store
 
@@ -31,10 +32,10 @@ _QUIET = {DocumentType.NEWSLETTER, DocumentType.NOTIFICATION, DocumentType.INTER
 _ONLY_TO_KNOW = {DocumentType.NEWSLETTER, DocumentType.INTERNAL_FYI}
 _ASKS = {DocumentType.REPLY_NEEDED, DocumentType.APPROVAL_REQUEST, DocumentType.WIRE_ACH_REQUEST}
 PAYS = INVOICE_TYPES | {DocumentType.WIRE_ACH_REQUEST, DocumentType.APPROVAL_REQUEST, DocumentType.VENDOR_STATEMENT}
-_ANSWERS = re.compile(r"^\s*(?:(?:re|fwd?|aw|wg|tr|sv|vs|rv|antw)\s*:\s*)+", re.I)
-_UNSUBSCRIBE = re.compile(r"\bunsubscribe\b", re.I)
+_ANSWERS = when_used(r"^\s*(?:(?:re|fwd?|aw|wg|tr|sv|vs|rv|antw)\s*:\s*)+", re.I)
+_UNSUBSCRIBE = when_used(r"\bunsubscribe\b", re.I)
 
-_OWED = re.compile(r"\b(?:past[- ]due|over-?due|(?:amount|balance|payment)\s+(?:is\s+)?due|balance\s+of|final\s+notice|please\s+(?:pay|remit))\b", re.I)
+_OWED = when_used(r"\b(?:past[- ]due|over-?due|(?:amount|balance|payment)\s+(?:is\s+)?due|balance\s+of|final\s+notice|please\s+(?:pay|remit))\b", re.I)
 
 
 def match_correction(

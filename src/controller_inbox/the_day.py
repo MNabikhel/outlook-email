@@ -10,10 +10,11 @@ from dataclasses import dataclass
 from datetime import date
 
 from controller_inbox.mail_words import sentences, unwrap
+from controller_inbox.patterns import when_used
 
 _MONTH = r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
 _WEEKDAY = r"(?:mon(?:day)?|tue(?:s(?:day)?)?|wed(?:s|nesday)?|thu(?:rs?(?:day)?)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)"
-_DAY = re.compile(
+_DAY = when_used(
     r"(?<![\w/.-])(?:" + _WEEKDAY + r"\.?,?\s+(?:the\s+)?)?(?P<date>" + _MONTH + r"\.?\s+\d{1,2}(?:st|nd|rd|th)?(?:,?\s+\d{4})?(?!\d)|\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?" + _MONTH + r"\b(?:,?\s+\d{4})?|"
     r"\d{1,2}/\d{1,2}(?:/\d{2,4})?(?![\w/])|\d{4}-\d\d-\d\d(?!\d)|\d{1,2}(?:st|nd|rd|th)\b)|"
     r"(?<![\w-])(?P<near>today|tonight|eod|cob|end\s+of\s+(?:the\s+|this\s+)?(?:day|week|month)|tomorr?ow|tmrw?|tmw|tomm?orr?ow)(?![\w-])|"
@@ -21,41 +22,41 @@ _DAY = re.compile(
     re.IGNORECASE,
 )
 # A limit, said before the day or right behind it.
-_LIMIT_BEFORE = re.compile(
+_LIMIT_BEFORE = when_used(
     r"\b(?:by|before|until|till|til|no\s+later\s+than|not\s+later\s+than|deadline|cut[\s-]?off|due|expir\w*|lapses?|ends?|closes?|locks?|latest|not\s+(?:in|here|back|done|received)\s+by|respond|reply|needs?|needed|"
     r"requires?|required|want|like|get|give\s+till|try\s+(?:again|it\s+again)|retry|release|goes?\s+out|(?:i|we|they)\s+(?:close|lock|print|submit|file|run|post|cut|process|ship|order|meet|present))\b[^.?!;\n]{0,60}$|\b(?:valid|good|open|hold\w*|current)\b[^.?!;\n]{0,30}\b(?:through|thru|to)\s*$",
     re.IGNORECASE,
 )
-_LIMIT_AFTER = re.compile(r"^[^.?!;\n]{0,25}\b(?:deadline|cut[\s-]?off|at\s+the\s+latest|latest|or\s+(?:sooner|earlier|before))\b", re.IGNORECASE)
-_HARD = re.compile(
+_LIMIT_AFTER = when_used(r"^[^.?!;\n]{0,25}\b(?:deadline|cut[\s-]?off|at\s+the\s+latest|latest|or\s+(?:sooner|earlier|before))\b", re.IGNORECASE)
+_HARD = when_used(
     r"\b(?:by|before|no\s+later\s+than|not\s+later\s+than|deadline|cut[\s-]?off|due|until|till|expir\w*|lapses?|locks?|latest)\W+(?:(?!to\b)\w+\W+){0,4}$|"
     r"\bbefore\s+(?:the|our|your|my)\s+(?:\w+\s+){1,4}on\s+$|(?:\b(?:not|never)|n't)\b[^.?!;\n]{0,40}\b(?:past|beyond|later\s+than)\s+(?:the\s+)?$", re.IGNORECASE
 )
 # What the day belongs to instead: a payment's own date, a period, something that was, a time off, something to come by itself.
-_ELSEWHERE = re.compile(
+_ELSEWHERE = when_used(
     r"\b(?:pay(?:ment)?\s+date|check\s+date|pay\s?day|notice\s+date|statement\s+date|dated|rejected|received|sent|posted|as\s+of|effective|period\s+ending|ending|ended|since|from|between|week\s+of|starting|starts?|begin\w*|"
     r"delivered|shipped|billed|open\s+(?:mon|tue|wed|thu|fri)|hours|office\s+(?:is\s+)?(?:open|closed)|closed|happy|wedding|birthday|vacation|pto|invoice(?:d)?|worked|came|went|was|were|been|did|"
     r"next\s+billing|renews?|printed|dates?|meeting|webinar|scheduled|arriv\w+|deliver\w*|every|each|last)\W+(?:\w+\W+){0,3}$",
     re.IGNORECASE,
 )
 # The writer's own plan, or a time they are away: "I'll send it Thursday", "I'm out Friday", "we will ship Monday".
-_THEIR_OWN = re.compile(
+_THEIR_OWN = when_used(
     r"\b(?:i|we|he|she|they|it)(?:'ll|'m|'re|\s+will|\s+am|\s+are|\s+can|\s+could|\s+may|\s+might|\s+plan\s+to|\s+should)\b(?!\s+(?:need|have\s+to|try\s+(?:again|to\s+charge)|charge|start\s+adding|start\s+charging|be\s+(?:charged|paused|suspended|closed|cancel|out\s+of\s+compliance)))[^.?!;\n]{0,80}$|"
     r"\b(?:out|away|off|(?<!to be )back|leave|leaves|leaving|free|available)\s+(?:of\s+(?:the\s+)?office\s+)?(?:on|until|till|from|after|by|all)?\s*$",
     re.IGNORECASE,
 )
-_CHOICE = re.compile(r"\b(?:or|either|instead|rather|works?|move|resched\w*|free|available|options?)\b", re.IGNORECASE)
-_WAS = re.compile(r"\b(?:was|were|had\s+been)\s+due\W+(?:\w+\W+){0,3}$", re.IGNORECASE)
+_CHOICE = when_used(r"\b(?:or|either|instead|rather|works?|move|resched\w*|free|available|options?)\b", re.IGNORECASE)
+_WAS = when_used(r"\b(?:was|were|had\s+been)\s+due\W+(?:\w+\W+){0,3}$", re.IGNORECASE)
 # "The October 2 payment run", "the thurs slot": the day says which run it is.
-_NAMES_A_THING = re.compile(r"\b(?:the|our|your|my|their|this|a|an|that)\s+$", re.IGNORECASE)
-_THING = re.compile(r"^\s+(?!(?:at|by|or|and|so|if|to|for|because|when|please|before|after|since|noon|morning|afternoon|evening|the|end|is|because|as|but|we|i|you|he|she|they|would|will|works|with|without|unless)\b)[a-z]{3,}", re.IGNORECASE)
+_NAMES_A_THING = when_used(r"\b(?:the|our|your|my|their|this|a|an|that)\s+$", re.IGNORECASE)
+_THING = when_used(r"^\s+(?!(?:at|by|or|and|so|if|to|for|because|when|please|before|after|since|noon|morning|afternoon|evening|the|end|is|because|as|but|we|i|you|he|she|they|would|will|works|with|without|unless)\b)[a-z]{3,}", re.IGNORECASE)
 # "My check Friday they took out too much", "Monday it was short": what happened that day comes right behind it.
-_THEN_IT_WAS = re.compile(
+_THEN_IT_WAS = when_used(
     r"^\s*,?\s*(?:(?:i|we|he|she|they|it|you|there|someone|the\s+\w+)\s+)?(?:took|was|were|had|came|got|did|didn't|did\s+not|went|showed|said|paid|left|sent|called|charged|changed|missed|forgot|ran|made|put|gave|told|dropped|billed|deducted)\b",
     re.IGNORECASE,
 )
 # "Came in the mail on Friday", "got this Saturday": a day of the week that has been.
-_HAS_BEEN = re.compile(
+_HAS_BEEN = when_used(
     r"\b(?:last|came|got|went|was|were|sent|called|spoke|talked|met|finished|did|had|told|asked|said|dropped|saw|received|paid|did|left|since|been|submitted|approved|emailed|signed|posted|lost|bought|spent|forgot|missed|charged|took|ordered|broke)\b[^.?!;\n]{0,60}$", re.IGNORECASE
 )
 

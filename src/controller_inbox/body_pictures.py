@@ -20,6 +20,8 @@ import re
 from dataclasses import dataclass
 from urllib.parse import unquote
 
+from controller_inbox.patterns import when_used
+
 SIGNATURE = "signature"  # beside a signature, and larger than a logo
 
 ICON_SIDE = 160  # both sides at most: an icon, a badge, a portrait beside a name
@@ -31,26 +33,26 @@ SURE_BYTES = 400_000  # a file this large is no logo, however it is shown
 _PICTURE_NAMES = (".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".heic", ".heif", ".tif", ".tiff", ".emz", ".wmz", ".emf", ".wmf", ".svg")
 # What a signature's or an advertisement's picture is called; "Outlook-ab12cd34.png" is Outlook on the web's name for
 # the pictures of a signature.
-_DECOR_NAME = re.compile(r"(?i)logo|signature|banner|icon|facebook|linkedin|twitter|instagram|youtube|\bfooter\b|\bheader\b|^outlook-")
-_BULK = re.compile(r"(?i)\bunsubscribe\b|\bview\s+(?:this\s+email\s+)?in\s+(?:your\s+)?browser\b")
-_TAG = re.compile(r"(?i)<(/?a|img|v:shape|v:imagedata)\b([^<>]*)>")
-_CID = re.compile(r"(?i)\bsrc\s*=\s*[\"']?\s*cid:([^\"'\s<>]+)")
-_MARK = re.compile("\ue000(\\d+)\ue001")
+_DECOR_NAME = when_used(r"(?i)logo|signature|banner|icon|facebook|linkedin|twitter|instagram|youtube|\bfooter\b|\bheader\b|^outlook-")
+_BULK = when_used(r"(?i)\bunsubscribe\b|\bview\s+(?:this\s+email\s+)?in\s+(?:your\s+)?browser\b")
+_TAG = when_used(r"(?i)<(/?a|img|v:shape|v:imagedata)\b([^<>]*)>")
+_CID = when_used(r"(?i)\bsrc\s*=\s*[\"']?\s*cid:([^\"'\s<>]+)")
+_MARK = when_used("\ue000(\\d+)\ue001")
 
-_SIGN_OFF = re.compile(
+_SIGN_OFF = when_used(
     r"(?i)^\W*(?:(?:with\s+)?(?:many|much|kind|kindest|best|warm|warmest)\s+)?"
     r"(?:thanks|thank\s+you|thx|regards|wishes|cheers|sincerely|respectfully|cordially|yours|best|mit\s+freundlichen\s+gr[üu][ßs]+en|"
     r"cordialement|saludos|atentamente|cordiali\s+saluti|met\s+vriendelijke\s+groet(?:en)?)"
     r"(?:\s+(?:truly|sincerely|faithfully|again|so\s+much|very\s+much|in\s+advance|and\s+(?:kind\s+|best\s+)?regards))?\W*$"
     r"|^\W*(?:sent\s+from\s+my\b|get\s+outlook\s+for\b)"
 )
-_CONTACT = re.compile(
+_CONTACT = when_used(
     r"(?i)(?:^|[\s|•·,])(?:t|tel|telephone|p|ph|phone|m|mob|mobile|c|cell|d|direct|o|office|f|fax|e|e-?mail|w|web)\s?[.:]?\s?(?=[+(]?\d[\d\s().-]{6,}\d)"
     r"|(?:^|[\s|•·,])(?:e|e-?mail|w|web)\s?:\s?\S+\.\S+"
     r"|^\W*[+(]?\d[\d\s().-]{7,}\d\W*$|^\W*(?:www\.|https?://)\S+\W*$|^\W*[\w.+-]+@[\w-]+\.[\w.-]+\W*$"
 )
-_FROM_LINE = re.compile(r"(?im)^\W*(?:from|von|de|da|van|fra|fr[åa]n)\s?:\W*([^<\n\[(]{2,80})")
-_HEADER_LINE = re.compile(r"^\W*[^\W\d_]{2,12}\s?:")
+_FROM_LINE = when_used(r"(?im)^\W*(?:from|von|de|da|van|fra|fr[åa]n)\s?:\W*([^<\n\[(]{2,80})")
+_HEADER_LINE = when_used(r"^\W*[^\W\d_]{2,12}\s?:")
 
 
 def is_picture(content_type: str, filename: str) -> bool:
@@ -246,7 +248,7 @@ def _signed(before: str, name: str) -> bool:
 
 
 # What a document or a screenshot says and a signature doesn't: an amount, a date, an account, a bill.
-_SAYS_MORE = re.compile(
+_SAYS_MORE = when_used(
     r"(?i)[$€£]\s?\d|\b\d{1,3}(?:,\d{3})+\b|\b\d+\.\d{2}\b|\b\d{1,2}[/.]\d{1,2}[/.]\d{2,4}\b|"
     r"\b(?:invoice|receipt|total|balance|amount|account|routing|bank|iban|swift|statement|order|payment|due|paid|tax)\b"
 )

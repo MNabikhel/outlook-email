@@ -71,6 +71,7 @@ from controller_inbox.local_llm import (
 )
 from controller_inbox.models import DOCUMENT_LABELS, ActionStatus, AttachmentRecord, DocumentType, EmailRecord, Importance
 from controller_inbox.money import fmt_money
+from controller_inbox.patterns import when_used
 from controller_inbox.reading import ungrounded_amounts
 from controller_inbox.store import Store, invoice_key
 
@@ -96,7 +97,7 @@ _STOP = documents.STOP_WORDS | set(
     whats whos whens wheres hows thats theres
     """.split()
 )
-_TODAY = re.compile(
+_TODAY = when_used(
     r"\b(today|focus|urgent|priorit\w*|first|overdue|to-?do|tasks?|what should|what do i|"
     # "What's due?", not a document's own "total due", "amount due", "past due" or "due date".
     r"(?<!total\s)(?<!amount\s)(?<!balance\s)(?<!past\s)(?<!net\s)(?<!now\s)due(?!\s+dates?\b)|"
@@ -105,21 +106,21 @@ _TODAY = re.compile(
     r"^\W*(?:what|anything|everything)(?:['’]?s|\s+is|\s+do\s+(?:i|we)\s+have|\s+have\s+i(?:\s+got)?)?\s+(?:still\s+)?(?:open|left|outstanding|pending|on\s+my\s+(?:plate|list))(?:\s+to\s+do)?(?:\s+(?:today|now|for\s+me))?\W*$",
     re.I,
 )
-_MY_DAY = re.compile(r"\bsummar\w*\s+(?:my|the)\s+(?:day|inbox|mail|emails|morning|week)\b", re.I)
+_MY_DAY = when_used(r"\bsummar\w*\s+(?:my|the)\s+(?:day|inbox|mail|emails|morning|week)\b", re.I)
 # "this", "it", "the attachment": the email on screen, not a search of the whole inbox.
-_ON_SCREEN = re.compile(
+_ON_SCREEN = when_used(
     r"\b(this|that|these|those|it|its|here|above|the\s+(?:e-?mail|message|attachments?|files?|documents?|docs?|"
     r"drafts?|pdf|workbook|spreadsheet|excel|sheet|deck|slides?|contract|invoice|memo|report|letter|agreement))\b",
     re.I,
 )
-_ELSEWHERE = re.compile(
+_ELSEWHERE = when_used(
     r"\b(other|another|previous|earlier|older|prior|compare\w*|similar|related|thread|also|else|"
     r"any\s+(?:other\s+)?e-?mails?|inbox|search)\b",
     re.I,
 )
 # A question about how the email on screen came about, or what else belongs with it: its linked mail answers it.
 # Not one that only uses such a word: "do I need to follow up?", "a supply chain issue", "the payment history".
-_HISTORY = re.compile(
+_HISTORY = when_used(
     r"\b(thread|conversation|history of (?:this|it|that)|(?:conversation|e-?mail|mail|message|thread) history|"
     r"trace (?:this|it|that)|timeline|back[- ]and[- ]forth|what happened|so far|whole matter|"
     r"(?:e-?mail|mail|message|reply)s? (?:chain|trail)|earlier (?:e-?mails?|messages?|versions?)|previous (?:e-?mails?|messages?|versions?)|"
@@ -206,7 +207,7 @@ _A_DAY = (
 )
 # A question about meetings: the calendar is one of its sources. "What's on my to-do list?", "which payments are
 # scheduled for Friday?" and "what's on this invoice?" are not.
-_MEETINGS = re.compile(
+_MEETINGS = when_used(
     r"\b(?:meetings?|calendar|appointments?|agenda|calls? with|(?:my|our) schedule|scheduled with|"
     r"(?:meeting|calendar) invite[sd]?|invitations? to|(?:am i|are we) (?:free|busy|booked)|free (?:on|at|this|tomorrow|today)|"
     rf"what(?:['’]?s| is) on {_A_DAY}|stand-?up|1:1|one on one)\b",
@@ -214,20 +215,20 @@ _MEETINGS = re.compile(
 )
 # "What have I got tomorrow?", "Do I have anything on Thursday?": the calendar too, when a day is named and the
 # question isn't about what falls due or is paid then.
-_BOOKED = re.compile(
+_BOOKED = when_used(
     rf"\b(?:(?:what|anything) (?:do|did|have) i (?:have|got)\b[^?.!]{{0,24}}?\b{_A_DAY}|do i have anything (?:on )?{_A_DAY})\b",
     re.I,
 )
-_NOT_MEETINGS = re.compile(r"\b(?:due|pa(?:y|id)\w*|wires?|invoices?|deadlines?|tasks?)\b", re.I)
+_NOT_MEETINGS = when_used(r"\b(?:due|pa(?:y|id)\w*|wires?|invoices?|deadlines?|tasks?)\b", re.I)
 CALENDAR_DAYS_BACK = asked.DAYS_BACK
 CALENDAR_DAYS_AHEAD = 21
 
 
 # A line of the calendar's listing starts "2026-09-23 09:30–09:45", or "2026-09-29 09:00 to 2026-10-01 17:00" for a
 # meeting that ends on a later day; on screen it is "9:30am–9:45am", as the calendar writes it.
-_LISTED_TIME = re.compile(r"^(\d{4}-\d{2}-\d{2}) (\d{2}):(\d{2})(?:–(\d{2}):(\d{2}))?(?: to (\d{4}-\d{2}-\d{2}) (\d{2}):(\d{2}))?")
+_LISTED_TIME = when_used(r"^(\d{4}-\d{2}-\d{2}) (\d{2}):(\d{2})(?:–(\d{2}):(\d{2}))?(?: to (\d{4}-\d{2}-\d{2}) (\d{2}):(\d{2}))?")
 # The days a listed meeting is on: its start, and its last day when that is later.
-_LISTED_DAYS = re.compile(r"^(\d{4}-\d{2}-\d{2})(?:[^·]*? to (\d{4}-\d{2}-\d{2}))?")
+_LISTED_DAYS = when_used(r"^(\d{4}-\d{2}-\d{2})(?:[^·]*? to (\d{4}-\d{2}-\d{2}))?")
 
 
 def clock_time(hour: int, minute: str) -> str:
@@ -472,7 +473,7 @@ def _calendar_record(body: str, meetings: list[dict]) -> CalendarSource:
 
 # The title of a meeting in quotes, as the calendar's "Ask about this meeting" asks: "What do I need to know before
 # “Q4 planning review” (Thursday, September 24 · 2:00 PM–3:00 PM)?"
-_QUOTED = re.compile(r"[“\"]([^”\"\n]{2,200})[”\"]")
+_QUOTED = when_used(r"[“\"]([^”\"\n]{2,200})[”\"]")
 
 
 def asked_meeting(store: Store, settings: Settings, question: str, today: str = "", email_id: str | None = None) -> dict | None:
@@ -538,7 +539,7 @@ def meeting_sources(
 
 
 # Help with CloseDesk itself: the things it names, not "how do I" alone ("How do I approve it?" is about the email).
-_HELP = re.compile(
+_HELP = when_used(
     r"\b(closedesk|lm studio|ollama|bionic|local model|the model|install\w*|set ?up (?:the )?(?:app|model|server|outlook)|"
     r"export\w* (?:my |the )?(?:mail|e-?mails?|messages?|from outlook)|drop folder|inbox/incoming|sync inbox|"
     r"(?:connect|link|sync)\w* (?:[\w']+ ){0,3}outlook|(?:updat\w+|upgrad\w+|back(?:ing)? ?up) (?:my |the )?closedesk|outlook profile|launcher|"
@@ -546,19 +547,19 @@ _HELP = re.compile(
     re.I,
 )
 # The words a help question asks with, left out with what it names: "how do I set up LM Studio?" searches nothing.
-_HOW = re.compile(r"\b(how (?:do|can|should) (?:i|we)|how to|set ?up|setting up|start|run|use|get|work|works)\b", re.I)
+_HOW = when_used(r"\b(how (?:do|can|should) (?:i|we)|how to|set ?up|setting up|start|run|use|get|work|works)\b", re.I)
 
 # "Which bills are due next week?": the invoices to pay, as Bills to pay lists them.
-_BILLS_ASKED = re.compile(r"\b(?i:invoices?|bills)\b|\bbill\b")
+_BILLS_ASKED = when_used(r"\b(?i:invoices?|bills)\b|\bbill\b")
 
 _INTENTS = [
-    (re.compile(r"\b(repl(?:y|ies|ied|ying)|respond(?:ed|ing)?|answer(?:ed|ing)?|get back|got back|gotten back)\b", re.I), [DocumentType.REPLY_NEEDED]),
-    (re.compile(r"\bwaiting\s+(?:on|for)\s+(?:me|us)\b|\bwaits\s+(?:on|for)\s+(?:me|us)\b", re.I), [DocumentType.REPLY_NEEDED, DocumentType.APPROVAL_REQUEST, DocumentType.EXPENSE_REPORT]),
-    (re.compile(r"\b(approv\w*|sign[- ]?off)\b", re.I), [DocumentType.APPROVAL_REQUEST, DocumentType.EXPENSE_REPORT]),
-    (re.compile(r"\b(meetings?|invite\w*|calendar)\b", re.I), [DocumentType.MEETING]),
-    (re.compile(r"\b(?:invoices?|bills)\b", re.I), [DocumentType.AP_INVOICE]),  # "bill" alone is also a name
+    (when_used(r"\b(repl(?:y|ies|ied|ying)|respond(?:ed|ing)?|answer(?:ed|ing)?|get back|got back|gotten back)\b", re.I), [DocumentType.REPLY_NEEDED]),
+    (when_used(r"\bwaiting\s+(?:on|for)\s+(?:me|us)\b|\bwaits\s+(?:on|for)\s+(?:me|us)\b", re.I), [DocumentType.REPLY_NEEDED, DocumentType.APPROVAL_REQUEST, DocumentType.EXPENSE_REPORT]),
+    (when_used(r"\b(approv\w*|sign[- ]?off)\b", re.I), [DocumentType.APPROVAL_REQUEST, DocumentType.EXPENSE_REPORT]),
+    (when_used(r"\b(meetings?|invite\w*|calendar)\b", re.I), [DocumentType.MEETING]),
+    (when_used(r"\b(?:invoices?|bills)\b", re.I), [DocumentType.AP_INVOICE]),  # "bill" alone is also a name
     (
-        re.compile(r"\b(fraud\w*|scams?|scammers?|phish\w*|suspicious|fakes?|spoof\w*|bank details?|wire change)\b", re.I),
+        when_used(r"\b(fraud\w*|scams?|scammers?|phish\w*|suspicious|fakes?|spoof\w*|bank details?|wire change)\b", re.I),
         [DocumentType.PAYMENT_INSTRUCTION_CHANGE],
     ),
 ]
@@ -666,7 +667,7 @@ FRAUD_REPLY = (
 
 MAX_TERMS = 10  # words of a question the mail is searched for
 # "Haven't", "isnt": no word to search for, nor is the "haven" or "didn" before the apostrophe.
-_NOT_A_WORD = re.compile(r"\b\w+n['’]t\b|\b(?:have|has|had|is|are|was|were|does|did|do|would|could|should|wo|ca)nt\b", re.I)
+_NOT_A_WORD = when_used(r"\b\w+n['’]t\b|\b(?:have|has|had|is|are|was|were|does|did|do|would|could|should|wo|ca)nt\b", re.I)
 
 
 def keywords(text: str) -> list[str]:
@@ -805,7 +806,7 @@ def pick_sources(
     return list(picked.values())[:cap], about_today, hits
 
 
-_OWED_TO_US = re.compile(
+_OWED_TO_US = when_used(
     r"\b(?:who|which\s+customers?|how\s+much\s+do(?:es)?\s+(?:our\s+)?(?:customers?|clients?|people|everyone))\s+(?:still\s+)?owes?\s+(?:us|me)\b(?!\s+(?:an?|the|some|his|her|their)\b)(?:\s+(?:any\s+)?money)?(?:\s+in\s+total)?|"
     r"\b(?:who|which\s+customers?)\s+(?:still\s+)?ha(?:s|ve)(?:n['’]?t|\s+not)\s+paid\s+(?:us|me)\b|"
     r"\bA/?R\s+total\b|\b(?:total|open|outstanding|our)\s+(?:A/?R\b|(?-i:ar)(?=\W*$)|(?:accounts\s+)?receivables?\b)(?!\s+aging)|"
@@ -824,10 +825,10 @@ _NOT_LOOKED_AT = {
     "recorded", "booked", "keyed", "logged", "coded", "uncoded", "settled", "unprocessed", "unentered", "unposted", "remaining",
 }
 # "How many emails did Maya send?", "how many unpaid invoices are there?", not "how many days until it is due?".
-_HOW_MANY = re.compile(
+_HOW_MANY = when_used(
     r"\b(?:how many|number of|count(?: of| up)?)\s+(?:[\w'’-]+\s+){0,3}?(?:e-?mails?|mails?|messages?|invoices?|bills|approvals?|invit\w+)\b", re.I
 )
-_FROM_SOMEONE = re.compile(r"\b(?:from|sent|sends?|sender|e-?mailed|wrote|writes?)\b", re.I)
+_FROM_SOMEONE = when_used(r"\b(?:from|sent|sends?|sender|e-?mailed|wrote|writes?)\b", re.I)
 
 
 @dataclass
@@ -928,7 +929,7 @@ def _has_words(email: EmailRecord, terms: list[str]) -> bool:
     return len(_found_in(email, terms)) == len(terms)
 
 
-_FILE_WORDS = re.compile(
+_FILE_WORDS = when_used(
     r"\b(attach\w*|files?|pdf|letter|documents?|docs?|spreadsheets?|workbooks?|sheets?|excel|forms?|scan\w*)\b", re.I
 )
 
@@ -998,7 +999,7 @@ def _about_added(files: EmailRecord, question: str) -> bool:
 
 
 # "What does this file say?", "summarize the workbook", "what is late on this statement?": a file, not an email.
-_A_FILE = re.compile(
+_A_FILE = when_used(
     r"\b(?:this|that|the|these|those|my|our)\s+(?:[\w-]+\s+){0,2}?(?:files?|documents?|docs?|workbooks?|spreadsheets?|sheets?|excel|csv|pdfs?|attachments?)\b|"
     r"\b(?:this|these)\s+(?:statements?|aging|ageing|reports?|lists?|registers?|ledgers?|tables?)\b",
     re.I,
@@ -1012,7 +1013,7 @@ def _means_added(files: EmailRecord, question: str) -> bool:
 
 
 # A question that names mail, whatever was added to the chat: "how much did we approve?", "which invoices are open?".
-_MAIL_NAMED = re.compile("|".join([r"\b(?:e-?mails?|messages?|mail)\b", *(pattern.pattern for pattern, _kinds in _INTENTS)]), re.I)
+_MAIL_NAMED = when_used("|".join([r"\b(?:e-?mails?|messages?|mail)\b", *(pattern.pattern for pattern, _kinds in _INTENTS)]), re.I)
 
 
 def _in_added(files: EmailRecord, question: str) -> bool:
@@ -1033,7 +1034,7 @@ def _not_in_added(files: EmailRecord, question: str, ref: str) -> str:
 
 
 # "Mark it done", "pay Summit", "delete this email": told as an order. Not "pay app 4", "pay run", "send me the bills" nor "mark Reyes".
-_TO_ACT = re.compile(
+_TO_ACT = when_used(
     r"^\W*(?:(?:please|pls|ok|okay|now|then|and|so|just|go\s+ahead\s+and|(?:can|could|will|would)\s+you(?:\s+please)?|i\s+(?:want|need)\s+you\s+to)\W+)*(?:"
     r"mark\s+(?:it|this|that|them|these|those|all|the|every\w*|[\w-]*\d[\w-]*)\b[^?.!]{0,60}\b(?:done|paid|complete[d]?|finished|handled|entered|read|unread|as)\b|"
     r"pay\s+(?!(?:me\s+)?(?:app\w*|cycles?|increases?|raises?|cuts?|grades?|scales?|cards?|checks?|statements?|letters?|gaps?|freezes?|frequency|bands?|runs?|dates?|days?|stubs?|slips?|periods?|rolls?|rates?|terms|status|when|schedules?|requests?|history|summar\w+|reports?|lists?|methods?|details?|info\w*|attention|off\s+(?:amounts?|letters?|quotes?|balances?|statements?)|to|as|online|by|for|due|on|in|or|and|this|next|today|tomorrow|soon\w*|first|early|late)\b)\w|"
@@ -1069,7 +1070,7 @@ def asks_for_help(question: str, found: set[str], screen: EmailRecord | None) ->
 
 
 # What only asks about the whole inbox's day: "what's due today?", "anything overdue?", "what's urgent?".
-_INBOX_WIDE = re.compile(
+_INBOX_WIDE = when_used(
     r"\b(today|focus|urgent|priorit\w*|overdue|to-?do|catch me up|this week|morning|what needs|"
     r"(?:what(?:['’]?s| is| are)|anything|everything|all) (?:that )?(?:is )?due|(?:which|what|any) \w+s (?:that )?(?:are )?due|due (?:today|tomorrow|this|next|soon|by))\b",
     re.I,
@@ -1100,7 +1101,7 @@ def _points_here(email: EmailRecord, question: str) -> bool:
 
 # "How much is due?", "how much is due and when?", "what do we owe them?", and nothing more: with an invoice open, that
 # invoice's. "What's due?" and "how much is due this week?" ask about all of them.
-_HOW_MUCH_DUE = re.compile(
+_HOW_MUCH_DUE = when_used(
     r"\W*(?:(?:so|and|ok|okay|then|but)\W+)*(?:when\s+and\s+)?"
     r"(?:how\s+much(?:\s+money)?(?:\s+(?:is|are|was))?|(?:what|which)(?:['’]?s|\s+(?:is|was))?(?:\s+the)?\s+(?:(?:total|full|exact|open|remaining|outstanding)\s+)?(?:amount|total|balance|sum)(?:\s+is)?|what(?:\s+is|(?=\s+do\b)))"
     r"\s+(?:(?:still\s+)?(?<!what\sis\s)(?:due|payable)|(?:still\s+)?(?:owed|owing|outstanding)|do\s+(?:we|i)\s+(?:still\s+)?(?:owe|have\s+to\s+pay|need\s+to\s+pay))"
@@ -1108,7 +1109,7 @@ _HOW_MUCH_DUE = re.compile(
     r"(?:\W+(?:and\s+)?(?:by\s+)?(?:when|what\s+(?:day|date))(?:\s+is\s+it\s+due)?)?\W*$",
     re.I,
 )
-_WHEN_DUE = re.compile(r"\bwhen(?:['’]s| is| are| was| were)?\b[^?.!]*\bdue\b", re.I)
+_WHEN_DUE = when_used(r"\bwhen(?:['’]s| is| are| was| were)?\b[^?.!]*\bdue\b", re.I)
 
 
 def _due_here(email: EmailRecord, question: str) -> bool:
@@ -1175,7 +1176,7 @@ _MAIL_NOUN = (
     r"(?:e-?mails?|messages?|invoices?|bills?|notices?|letters?|statements?|contracts?|agreements?|reports?|memos?|requests?|approvals?|"
     r"attachments?|files?|pdfs?|documents?|workbooks?|spreadsheets?|lists?|receipts?|payments?|orders?|remittances?|registers?|quotes?)"
 )
-_THEM = re.compile(
+_THEM = when_used(
     r"\b(?:it|its|it['’]s|they|them|their|theirs|they['’]re|he|him|his|she|her|hers|both|neither)\b|"
     rf"\bof\s+(?:this|that|these|those)\b(?!\s+(?:week|month|quarter|year)\b)|\bwhich\s+ones?\b|\bthe\s+(?:overdue|late|largest|biggest|smallest)\s+ones?\b|"
     rf"\b(?:this|that|these|those)(?=\s*(?:[?.!,;]|$)|\s+(?:ones?|two|three|four|{_MAIL_NOUN})\b)|"
@@ -1183,23 +1184,23 @@ _THEM = re.compile(
     r"(?!\s+(?:week|month|morning|afternoon|evening|quarter|year|weekend)\b)",
     re.I,
 )
-_NTH = re.compile(rf"\bthe\s+(first|second|third|fourth|fifth|last|1st|2nd|3rd|4th|5th)\s+(?:one|{_MAIL_NOUN})\b", re.I)
+_NTH = when_used(rf"\bthe\s+(first|second|third|fourth|fifth|last|1st|2nd|3rd|4th|5th)\s+(?:one|{_MAIL_NOUN})\b", re.I)
 _PLACE = {"first": 0, "1st": 0, "second": 1, "2nd": 1, "third": 2, "3rd": 2, "fourth": 3, "4th": 3, "fifth": 4, "5th": 4, "last": -1}
-_THE_MAIL = re.compile(rf"\bthe\s+({_MAIL_NOUN})\b", re.I)
+_THE_MAIL = when_used(rf"\bthe\s+({_MAIL_NOUN})\b", re.I)
 # "What is the amount?", "who is the sender?": what every email has, so nothing to search for.
-_OF_THEM = re.compile(
+_OF_THEM = when_used(
     r"\bthe\s+(?:total\s+)?(?:amounts?|totals?|balances?|senders?|vendors?|suppliers?|due\s+dates?|deadlines?|dates?|subjects?|terms|currency|"
     r"(?:invoice|po|account|reference)\s+numbers?)\b",
     re.I,
 )
 # "When?", "how much?", "who from?": a question with nothing in it but the asking.
-_BARE = re.compile(
+_BARE = when_used(
     r"^\W*(?:(?:and|so|but|ok|okay)\W+)*(?:by when|from whom|from who|who|when|why|where|how much|how many|which ones?)"
     r"(?:\s+(?:exactly|from|sent|due|in total|total|again|though|then))?\W*$",
     re.I,
 )
 # "Anything from Priya about it?", "which invoices did they send?": a look through all mail.
-_ALL_MAIL = re.compile(
+_ALL_MAIL = when_used(
     r"\b(?:anything|something|everything)\s+(?:from|new)\b|"
     r"\b(?:any|all|which|what|more|find|show|list)\s+(?:(?:me|the|my|our|new|unread|open|unpaid)\s+)*(?:e-?mails|mail|messages|invoices|bills|statements|payments|letters|notices|reports)\b",
     re.I,
@@ -1516,8 +1517,8 @@ _SAYS_NOTHING = _ONLY_PAYING | {
     "item", "thing", "stuff", "task", "date", "work", "job", "left", "come", "coming", "upcoming", "fall", "falling", "still", "finish", "complete",
     "completed", "done", "submit", "file", "send", "handle", "approve", "sign", "amount", "worth", "deadline", "due",
 }
-_SUM_OF = re.compile(r"\b(?:the\s+)?sum\s+of\b|\badd(?:ing)?\s+up\b", re.I)
-_RIGHT_NOW = re.compile(r"\b(?:right\s+now|at\s+the\s+moment|at\s+present|as\s+of\s+(?:now|today))\b", re.I)
+_SUM_OF = when_used(r"\b(?:the\s+)?sum\s+of\b|\badd(?:ing)?\s+up\b", re.I)
+_RIGHT_NOW = when_used(r"\b(?:right\s+now|at\s+the\s+moment|at\s+present|as\s+of\s+(?:now|today))\b", re.I)
 MAX_DUE = 12  # emails a "what's due next week?" answer lists
 
 
@@ -1531,7 +1532,7 @@ def _names_mail(question: str) -> list[str]:
 
 
 # "How much are they?", "add them up", "total?" after a list of bills: their sum.
-_ADD_UP = re.compile(
+_ADD_UP = when_used(
     r"^\W*(?:(?:and|so|ok|okay)\W+)*(?:how\s+much(?:\s+(?:is|are|was|were|do|does)\s+(?:they|those|these|them|that|it)(?:\s+(?:all|both))?(?:\s+(?:come\s+to|add\s+up\s+to|total))?)?(?:\s+(?:in\s+(?:all|total)|altogether|together|combined))?|"
     r"(?:(?:what(?:['’]?s|\s+is)\s+)?(?:the|their)\s+)?(?:(?:grand\s+)?total|sum)(?:\s+(?:amount|of\s+(?:those|them|these)))?|(?:please\s+)?(?:add|sum|total)\s+(?:them|those|these|it|that)(?:\s+(?:all|up))*|"
     r"what\s+(?:do|does)\s+(?:they|those|these|it|that)\s+(?:all\s+)?(?:add\s+up\s+to|come\s+to|total(?:\s+up\s+to)?))\W*$",
@@ -1596,8 +1597,8 @@ def due_window(question: str, today: str) -> asked.Due | None:
 
 
 # "Which accounts are over $5,000?": a file's own rows, not mail with an amount.
-_ROWS_ASKED = re.compile(r"\b(?:accounts?|lines?|rows?|entries|entry|transactions?|cells?|items?|columns?|variances?|budgets?|cost codes?)\b", re.I)
-_AMOUNTS_OF = re.compile(
+_ROWS_ASKED = when_used(r"\b(?:accounts?|lines?|rows?|entries|entry|transactions?|cells?|items?|columns?|variances?|budgets?|cost codes?)\b", re.I)
+_AMOUNTS_OF = when_used(
     r"\b(?:what|which|any|anything|everything|all|e-?mails?|mail|messages?|payments?|wires?|expenses?|reports?|receipts?|purchase orders?|pos?|"
     r"statements?|remittances?|requests?|approvals?|refunds?|charges?|vendors?|notices?|orders?|is|are)\b",
     re.I,
@@ -1623,8 +1624,8 @@ def bill_order(question: str) -> tuple[str, int]:
     return asked.order(question)
 
 
-_PAYING_OUT = re.compile(r"\bhow\s+much\s+(?:(?:are|am)\s+(?:i|we)\s+(?:paying|sending)|(?:will|should|must)\s+(?:i|we)\s+(?:pay|be\s+paying))(?:\s+out)?\b", re.I)
-_CASH_NEEDED = re.compile(r"\bhow\s+much\s+(?:cash|money)\s+(?:do|will|would)\s+(?:i|we)\s+need\s+(?:to\s+have\s+)?(?:for|by|on)\b(?=\s+(?:the\s+)?(?:end|next|this|tomorrow|today|bills|\d|mon|tue|wed|thu|fri|sat|sun|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec))", re.I)
+_PAYING_OUT = when_used(r"\bhow\s+much\s+(?:(?:are|am)\s+(?:i|we)\s+(?:paying|sending)|(?:will|should|must)\s+(?:i|we)\s+(?:pay|be\s+paying))(?:\s+out)?\b", re.I)
+_CASH_NEEDED = when_used(r"\bhow\s+much\s+(?:cash|money)\s+(?:do|will|would)\s+(?:i|we)\s+need\s+(?:to\s+have\s+)?(?:for|by|on)\b(?=\s+(?:the\s+)?(?:end|next|this|tomorrow|today|bills|\d|mon|tue|wed|thu|fri|sat|sun|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec))", re.I)
 
 
 def _with_due(question: str) -> str:
@@ -1729,15 +1730,15 @@ class Listed:
 
 
 # "Payments over $5,000", "expenses above $500": the kinds of mail those words name.
-_PAYMENTS_ASKED = re.compile(r"\b(?:payments?|wires?|expenses?|expense reports?|purchase orders?|POs?|(?:bank |vendor )?statements?|e-?mails?|mail)\b", re.I)
+_PAYMENTS_ASKED = when_used(r"\b(?:payments?|wires?|expenses?|expense reports?|purchase orders?|POs?|(?:bank |vendor )?statements?|e-?mails?|mail)\b", re.I)
 _AMOUNT_KINDS = [
-    (re.compile(r"\b(?:payments?|wires?)\b", re.I), {DocumentType.WIRE_ACH_REQUEST, DocumentType.REMITTANCE_ADVICE, DocumentType.PAYROLL, DocumentType.AP_INVOICE}),
-    (re.compile(r"\bexpenses?\b", re.I), {DocumentType.EXPENSE_REPORT}),
-    (re.compile(r"\b(?:purchase orders?|POs?)\b", re.I), {DocumentType.PURCHASE_ORDER}),
-    (re.compile(r"\bstatements?\b", re.I), {DocumentType.BANK_STATEMENT, DocumentType.VENDOR_STATEMENT}),
+    (when_used(r"\b(?:payments?|wires?)\b", re.I), {DocumentType.WIRE_ACH_REQUEST, DocumentType.REMITTANCE_ADVICE, DocumentType.PAYROLL, DocumentType.AP_INVOICE}),
+    (when_used(r"\bexpenses?\b", re.I), {DocumentType.EXPENSE_REPORT}),
+    (when_used(r"\b(?:purchase orders?|POs?)\b", re.I), {DocumentType.PURCHASE_ORDER}),
+    (when_used(r"\bstatements?\b", re.I), {DocumentType.BANK_STATEMENT, DocumentType.VENDOR_STATEMENT}),
 ]
 # "How much do we owe by Friday?", "what do we have to pay this week?": the bills due then.
-_OWED_ASKED = re.compile(r"\bhow much\b[^?.!]*\b(?:owe|due|pay|payable|overdue|late)\b|\btotal\s+(?:amount\s+|that\s+is\s+)?(?:overdue|past[ -]due)\b|\b(?:we|i)\s+(?:still\s+)?owe\b|\b(?:have|need)\s+to\s+pay\b|\b(?:total|amount)\s+due\b", re.I)
+_OWED_ASKED = when_used(r"\bhow much\b[^?.!]*\b(?:owe|due|pay|payable|overdue|late)\b|\btotal\s+(?:amount\s+|that\s+is\s+)?(?:overdue|past[ -]due)\b|\b(?:we|i)\s+(?:still\s+)?owe\b|\b(?:have|need)\s+to\s+pay\b|\b(?:total|amount)\s+due\b", re.I)
 
 
 def _about_bills(question: str, window: asked.Due | None) -> bool:
@@ -1752,13 +1753,13 @@ def _bills_due(question: str, today: str) -> asked.Due | None:
 
 
 # A look at what came in that asks what to do about it, or for the meetings of a day: the focus list and the calendar answer.
-_NOT_JUST_CAME = re.compile(r"\b(?:urgent|important|priorit\w*|focus|summar\w*|needs?(?!\s+(?:an?\s+|my\s+)?(?:repl|answer|approv|sign))|should|first)\b", re.I)
+_NOT_JUST_CAME = when_used(r"\b(?:urgent|important|priorit\w*|focus|summar\w*|needs?(?!\s+(?:an?\s+|my\s+)?(?:repl|answer|approv|sign))|should|first)\b", re.I)
 # "What files came in this week?", "emails with attachments from last week".
-_FILES_CAME = re.compile(r"\b(?:what|which|any|all|the|new)\s+(?:new\s+)?(?:files?|attachments?|documents?)\b|\bwith\s+(?:an?\s+|any\s+)?(?:files?|attachments?)\b|^\W*(?:files|attachments)\b", re.I)
+_FILES_CAME = when_used(r"\b(?:what|which|any|all|the|new)\s+(?:new\s+)?(?:files?|attachments?|documents?)\b|\bwith\s+(?:an?\s+|any\s+)?(?:files?|attachments?)\b|^\W*(?:files|attachments)\b", re.I)
 _CAME_SAYS_NOTHING = {"file", "attachment", "document", "new", "unread", "read", "mail", "email", "message", "anything", "everything", "something", "stuff", "since", "list", "got", "get", "today", "yesterday"}
 _NAMED_KINDS = {DocumentType.AP_INVOICE: ("a bill", "bills")}
 _NEWEST = "the newest first"
-_NEWEST_FROM = re.compile(
+_NEWEST_FROM = when_used(
     r"\b(?:(?:what|when)\s+(?:was|is)\s+)?(?:the\s+|our\s+)?(?:last|latest|newest|most\s+recent)(?:\s+(?:e-?mails?|mails?|messages?|thing|news|note))?(?:\s+(?:(?:we|i)\s+)?(?:got|had|received|hear[d]?|came))?\s+from\b|"
     r"\bwhen\s+did\s+(?:we|i)\s+last\s+(?:hear|get\s+(?:an?\s+)?(?:e-?mail|mail|message|anything))\s+from\b", re.I)
 MOST_CAME = 200  # of the mail with the words asked for, this many are counted
@@ -2358,9 +2359,9 @@ def offline_answer(
 
 
 # A file's own lines about what is due: a due date, "past due", "31-60" days in an aging.
-_DUE_LINE = re.compile(r"\b(?:over|past[ -]?)?due\b|\blate\b|\b(?:0|1)\s?[-–]\s?30\b|\b31\s?[-–]\s?60\b|\b61\s?[-–]\s?90\b|\b(?:over|>)\s?(?:30|60|90)\b|\b90\s?\+", re.I)
-_ASKS_LATE = re.compile(r"\b(?:late|past[ -]?due|overdue|owing|delinquent|behind)\b", re.I)
-_CELL_REF = re.compile(r"\b[A-Z]{1,3}\d+ \(([^)]*)\): ")
+_DUE_LINE = when_used(r"\b(?:over|past[ -]?)?due\b|\blate\b|\b(?:0|1)\s?[-–]\s?30\b|\b31\s?[-–]\s?60\b|\b61\s?[-–]\s?90\b|\b(?:over|>)\s?(?:30|60|90)\b|\b90\s?\+", re.I)
+_ASKS_LATE = when_used(r"\b(?:late|past[ -]?due|overdue|owing|delinquent|behind)\b", re.I)
+_CELL_REF = when_used(r"\b[A-Z]{1,3}\d+ \(([^)]*)\): ")
 MAX_DUE_LINES = 10
 
 
@@ -2430,12 +2431,12 @@ def _added_answer(note: str, question: str, files: EmailRecord, numbers: dict, t
 
 
 # "Which of those are from Summit?", "are any of them invoices?": some of the last answer's emails, not all of them.
-_SOME_OF = re.compile(
+_SOME_OF = when_used(
     r"\b(?:which|what|who|any|how\s+many|one|some|all|everything|every\s+one|each)\s+(?:ones?\s+)?of\s+(?:them|these|those|the\s+(?:bills|invoices|e-?mails|messages))\b|\bwhich\s+ones\b|"
     r"^\W*(?:(?:and|so|but|just|only)\s+)*(?:which|the\s+ones)\s+(?:(?:that|which)\s+)?(?=(?:(?:are|is|were|was|do|did)\s+)?not\b|(?:are|is|were|was|do|did)n['’]?t\b)", re.I)
-_BUT_NOT = re.compile(r"\b(?:not|neither|except(?:\s+for)?|excluding|other\s+than|apart\s+from|besides)\b|\b(?:is|are|was|were|do|does|did)n['’]?t\b", re.I)
+_BUT_NOT = when_used(r"\b(?:not|neither|except(?:\s+for)?|excluding|other\s+than|apart\s+from|besides)\b|\b(?:is|are|was|were|do|does|did)n['’]?t\b", re.I)
 # What an email doesn't say of itself, so which "are not" can't be told: "not paid", "don't have a PO", "not important".
-_NOT_TOLD = re.compile(
+_NOT_TOLD = when_used(
     r"\b(?:i|we|you|without|no|paid|approved|answered|replied|responded|signed|entered|read|unread|new|important|urgent|mine|ours|sure|have|has|done|finished|processed|coded|posted|recorded|settled|handled)\b|\b(?:ha(?:ve|s|d)|ca|wo|could|would|should)n['’]?t\b", re.I)
 
 
@@ -2530,8 +2531,8 @@ def _follow_up_answer(note: str, question: str, emails: list[EmailRecord], numbe
     return "\n".join(lines)
 
 
-_RECEIVED = re.compile(r"\ba/?r\b|\breceivables?\b|\b(?:customers?|clients?)\b|\bowes?\s+(?:us|me)\b", re.I)
-_OWED_OUT = re.compile(r"\ba/?p\b|\bpayables?\b|\bvendors?\b|\bsuppliers?\b|\b(?:we|i)\s+owe\b", re.I)
+_RECEIVED = when_used(r"\ba/?r\b|\breceivables?\b|\b(?:customers?|clients?)\b|\bowes?\s+(?:us|me)\b", re.I)
+_OWED_OUT = when_used(r"\ba/?p\b|\bpayables?\b|\bvendors?\b|\bsuppliers?\b|\b(?:we|i)\s+owe\b", re.I)
 
 
 def _sheet_figures(email: EmailRecord, question: str) -> list[str]:
@@ -2580,7 +2581,7 @@ def _from_table(name: str, found: table_lookup.Answer) -> str:
 
 
 # A year or a date in a question: it says when, not which row.
-_WHEN_ASKED = re.compile(r"(?:19|20)\d\d|\d{1,4}[/.-]\d{1,2}[/.-]\d{1,4}")
+_WHEN_ASKED = when_used(r"(?:19|20)\d\d|\d{1,4}[/.-]\d{1,2}[/.-]\d{1,4}")
 
 
 def _past_the_rows_read(att: AttachmentRecord, question: str) -> str:
@@ -2608,8 +2609,8 @@ def _when(email: EmailRecord, tz) -> str:
 
 
 # A greeting or a name on a line of its own ("Hi Dan,", "Hello AP team,"): no first line to tell an email by.
-_GREETING = re.compile(r"^(?:(?:hi|hello|hey|dear|greetings|good (?:morning|afternoon|evening))\b[^.!?]{0,40}|\w+(?: \w+)?,)$", re.I)
-_SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9$])")
+_GREETING = when_used(r"^(?:(?:hi|hello|hey|dear|greetings|good (?:morning|afternoon|evening))\b[^.!?]{0,40}|\w+(?: \w+)?,)$", re.I)
+_SENTENCE_END = when_used(r"(?<=[.!?])\s+(?=[A-Z0-9$])")
 
 
 def _sentences(email: EmailRecord) -> list[str]:
@@ -2755,7 +2756,7 @@ def warned_when_cited(stream):
     return warned
 
 
-_ASKS_SUM = re.compile(r"\b(?:how\s+much|totals?|sum|add\b[^?.!]{0,30}\bup)\b", re.I)
+_ASKS_SUM = when_used(r"\b(?:how\s+much|totals?|sum|add\b[^?.!]{0,30}\bup)\b", re.I)
 
 
 def _sum_left_out(question: str, answer: str, listed: Listed | None, owed: bills_asked.Owed | None) -> str:
@@ -2783,7 +2784,7 @@ def _sum_left_out(question: str, answer: str, listed: Listed | None, owed: bills
     return f"\n\nCloseDesk's own sum, from Bills to pay: {each}." + late
 
 
-_SAYS_NONE = re.compile(r"\W*(?:(?:there\s+(?:are|is)|you\s+(?:have|owe)|we\s+(?:have|owe))\s+)?(?:no|none|nothing)\b", re.I)
+_SAYS_NONE = when_used(r"\W*(?:(?:there\s+(?:are|is)|you\s+(?:have|owe)|we\s+(?:have|owe))\s+)?(?:no|none|nothing)\b", re.I)
 
 
 def _none_said(answer: str, listed: Listed | None, sources: list[EmailRecord], numbers: dict) -> str:
@@ -2798,7 +2799,7 @@ def _none_said(answer: str, listed: Listed | None, sources: list[EmailRecord], n
     return "\n\n" + _listed_answer("CloseDesk's own list, from Bills to pay:", listed, sources, numbers, for_model=True)
 
 
-_A_NUMBER = re.compile(r"(?<![\w-])[A-Za-z]{1,6}\d{3,}(?![\w-])")
+_A_NUMBER = when_used(r"(?<![\w-])[A-Za-z]{1,6}\d{3,}(?![\w-])")
 
 
 def _numbers_as_written(store: Store, question: str) -> str:
@@ -3272,7 +3273,7 @@ def answer_stream(
 
 
 # A question about a scan's contents (as opposed to its sender, or a reply to write).
-_ABOUT_FILES = re.compile(
+_ABOUT_FILES = when_used(
     r"\b(attach\w*|files?|pdfs?|scan\w*|pages?|tables?|rows?|columns?|lines?|totals?|subtotals?|amounts?|balances?|"
     r"figures?|numbers?|sum|summar\w*|reports?|statements?|invoices?|receipts?|bills?|checks?|cheques?|schedules?|"
     r"forecasts?|ledgers?|registers?|images?|pictures?|photos?|screenshots?|documents?|forms?|letters?|dates?|"
@@ -3915,7 +3916,7 @@ def _grounded(ws: agent.Workspace, draft: str, *, history, today: str) -> bool:
     return not result.checks and not result.changed(draft)
 
 
-_CITED = re.compile(r"\[\d+\]")
+_CITED = when_used(r"\[\d+\]")
 
 
 def _read_material(ws: agent.Workspace, *, history, today: str, focus: list[dict] | None = None) -> dict[str, Any]:
@@ -3946,7 +3947,7 @@ def _read_material(ws: agent.Workspace, *, history, today: str, focus: list[dict
 
 
 # Small models sometimes carry on past their answer by copying the instructions they were given.
-_ECHO_RE = re.compile(
+_ECHO_RE = when_used(
     "|".join(
         r"\s+".join(re.escape(word) for word in text.split()[:6])
         for text in (
@@ -3968,7 +3969,7 @@ _ECHO_RE = re.compile(
     re.IGNORECASE,
 )
 # The header line left on its own at the end of the answer, or just before an echo that was cut off.
-_TODAY_LINE = re.compile(r"\n+Today is \d{4}-\d\d-\d\d\.[ \t]*$", re.IGNORECASE)
+_TODAY_LINE = when_used(r"\n+Today is \d{4}-\d\d-\d\d\.[ \t]*$", re.IGNORECASE)
 _HOLD = 120
 
 
@@ -4164,7 +4165,7 @@ def _one_pass(question: str) -> bool:
     return not (_WORK_OUT.search(question) or _ELSEWHERE.search(question))
 
 
-_WORK_OUT = re.compile(
+_WORK_OUT = when_used(
     r"\b(?:calculat\w*|comput\w*|worked? out|formulas?|derived?|add(?:s|ed)? up|sum(?:s|med)?|totals? of|combined|"
     r"altogether|differen\w*|chang\w*|increas\w*|decreas\w*|went (?:up|down)|go(?:es)? (?:up|down)|grow\w*|grew|drop\w*|"
     r"percent\w*|ratio|average|median|minus|subtract\w*|divid\w*|multipl\w*|"
@@ -4372,7 +4373,7 @@ _NAME_SUFFIXES = {"inc", "llc", "ltd", "co", "corp", "gmbh", "plc", "jr", "sr"}
 
 
 # Addresses a company shares ("ar@", "billing@", "no-reply@"): the name on them is the company's.
-_SHARED_MAILBOX = re.compile(
+_SHARED_MAILBOX = when_used(
     r"(?:ap|ar|accounts?|accounting|accountspayable|accountsreceivable|billing|ebill\w*|bills?|invoic\w*|orders?|sales|service|support|help\w*|info|office|admin|contact|hello|"
     r"mail|messages?|messaging|notifications?|notify|alerts?|statements?|receipts?|payments?|payroll|remit\w*|team|customer\w*|collections?|credit|no[._-]?reply|do[._-]?not[._-]?reply)"
     r"(?:[._+-].*)?",

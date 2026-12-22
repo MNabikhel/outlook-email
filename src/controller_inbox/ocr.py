@@ -13,6 +13,8 @@ import shutil
 import sys
 import threading
 
+from controller_inbox.patterns import when_used
+
 MAX_CHARS = 20_000
 # A letter-size page scanned at 600 dpi is 34 million pixels. A picture far larger than any scan (a small file can
 # declare a huge blank picture) would take gigabytes of memory to read, so it isn't.
@@ -250,9 +252,9 @@ def _level(hits: list[tuple], lines: list) -> list[tuple]:
 
 
 # On JPEG scans RapidOCR tends to drop spaces ("Duedate:15October2026"); put back the ones that are certain.
-_JOINS = re.compile(r"(?<=[A-Za-z][a-z]{2})(?=\d)|(?<=\d)(?=[A-Z][a-z]{2})|(?<=[A-Za-z]:)(?=\w)")
+_JOINS = when_used(r"(?<=[A-Za-z][a-z]{2})(?=\d)|(?<=\d)(?=[A-Z][a-z]{2})|(?<=[A-Za-z]:)(?=\w)")
 # ...and to read the O of October as a zero once the space is gone: "150ctober", "200ct 2026".
-_OCTOBER = re.compile(r"(?<![\d.,$])([1-9]|[12]\d|3[01])0(?=ctober|ct\.?\s*\d{4})")
+_OCTOBER = when_used(r"(?<![\d.,$])([1-9]|[12]\d|3[01])0(?=ctober|ct\.?\s*\d{4})")
 
 
 def _already(text: str, known: list[str]) -> bool:
@@ -373,7 +375,7 @@ def _heads_figures(rows: list[list[tuple[float, float, float, str]]], index: int
 
 
 # A date with its day, as an invoice's box prints it; and a value with a figure in it (an ID, "Net 30").
-_FULL_DATE = re.compile(r"\d{1,4}[/.-]\d{1,2}[/.-]\d{2,4}|(?=.*[A-Za-z]{3})(?=.*\d{1,2}\b).*\b(?:19|20)\d{2}")
+_FULL_DATE = when_used(r"\d{1,4}[/.-]\d{1,2}[/.-]\d{2,4}|(?=.*[A-Za-z]{3})(?=.*\d{1,2}\b).*\b(?:19|20)\d{2}")
 
 
 def _heads_values(rows: list[list[tuple[float, float, float, str]]], index: int) -> bool:
@@ -399,8 +401,8 @@ def _named_values(head: list[tuple[float, float, float, str]], row: list[tuple[f
 
 
 # A figure with one dot before its last three digits: 412.600 gallons, or 7,792 with its comma read as a dot.
-_DOTTED = re.compile(r"\(?[$€£]?(\d{1,3}(?:,\d{3})*)\.(\d{3})\)?")
-_THOUSANDS = re.compile(r"[-−]?\(?[$€£]?\d{1,3}(?:,\d{3})+\)?")
+_DOTTED = when_used(r"\(?[$€£]?(\d{1,3}(?:,\d{3})*)\.(\d{3})\)?")
+_THOUSANDS = when_used(r"[-−]?\(?[$€£]?\d{1,3}(?:,\d{3})+\)?")
 
 
 def _commas(cells: list[tuple[float, float, float, str]]) -> list[tuple[float, float, float, str]]:
@@ -461,8 +463,8 @@ def _row_has_amount(row: list[tuple[float, float, float, str]]) -> bool:
     return any(_is_amount(text) for _t, _l, _r, text in row)
 
 
-_AMOUNT = re.compile(r"^[-−]?[$€£]?[-−]?\(?\d[\d,.]*%?\)?$")
-_YEAR = re.compile(r"^(?:19|20)\d{2}$")
+_AMOUNT = when_used(r"^[-−]?[$€£]?[-−]?\(?\d[\d,.]*%?\)?$")
+_YEAR = when_used(r"^(?:19|20)\d{2}$")
 
 
 def _is_amount(text: str) -> bool:
@@ -504,7 +506,7 @@ def _amount_columns(rows: list[list[tuple[float, float, float, str]]], head: lis
 
 
 # A full date, an ID or a label ending in ":" is one of a page's details, not a heading over a table's columns.
-_HEAD_FIGURES = re.compile(
+_HEAD_FIGURES = when_used(
     r"(?i)\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s*\d{0,2}\b|\b(?:19|20)\d{2}\b|\b(?:q|fy)\s?\d+\b|\b\d+(?:st|nd|rd|th)?[\s-]+(?:weeks?|months?|days?|years?|quarter)\b"
 )
 
@@ -589,7 +591,7 @@ def _unique_labels(labels: list[str]) -> list[str]:
     return out
 
 
-_NIL = re.compile(r"^(?:[-–—]+|n/?a|nil|none|free)$", re.IGNORECASE)
+_NIL = when_used(r"^(?:[-–—]+|n/?a|nil|none|free)$", re.IGNORECASE)
 
 
 def _emit(row: list[tuple[float, float, float, str]], columns: list[float], labels: list[str]) -> str:

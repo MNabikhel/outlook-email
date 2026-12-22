@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Callable
 
 from controller_inbox import local_llm, model_roles
 from controller_inbox.local_llm import ModelStatus, check_model, document_reader, remembered_model, use_chat_model
+from controller_inbox.patterns import when_used
 
 if TYPE_CHECKING:
     from controller_inbox.config import Settings
@@ -38,7 +39,7 @@ KEPT_KEY = "model_kept"  # models the user chose to keep when another was sugges
 SMALL_BILLIONS = 10.0
 AUTO_LARGEST = 10 * 1024**3
 # "8B", "llama-3.1-8b-instruct", "qwen2.5-1.5b": a number of billions, not part of a version ("3.1") or a word.
-_BILLIONS = re.compile(r"(?<![\d.])(\d+(?:\.\d+)?)\s*b(?![a-z])", re.I)
+_BILLIONS = when_used(r"(?<![\d.])(\d+(?:\.\d+)?)\s*b(?![a-z])", re.I)
 
 
 def billions(status: ModelStatus, key: str) -> float:

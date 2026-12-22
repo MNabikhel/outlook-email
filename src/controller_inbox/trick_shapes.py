@@ -14,6 +14,8 @@ import re
 from collections.abc import Collection, Iterator
 from dataclasses import dataclass
 
+from controller_inbox.patterns import when_used
+
 
 @dataclass(frozen=True)
 class Said:
@@ -58,7 +60,7 @@ def words_for(flags: Collection[str]) -> Said | None:
 
 # ---- a favour, from outside, and no phone ----
 
-_NO_PHONE = re.compile(
+_NO_PHONE = when_used(
     r"\b(?:can'?t|cannot|can\s+not|unable\s+to|not\s+able\s+to|won'?t\s+be\s+able\s+to)\s+(?:(?:really|currently|make\s+or)\s+)?(?:talk|speak|chat|be\s+on\s+(?:the\s+|my\s+)?phone|answer|pick\s+up|call|phone|(?:take|receive|make|have)\s+(?:\w+\s+){0,2}calls?)\b"
     r"|\b(?:don'?t|do\s+not|please\s+no|no)\s+(?:phone\s+)?(?:call(?:s|ing)?|ring|phone)\b|\bnot\s+(?:by\s+|on\s+)?(?:the\s+)?(?:\w+\s+)?(?:phone|text|calls?|line)\b"
     r"|\b(?:reply|respond|answer|write|e-?mail|message)\s+(?:to\s+)?(?:me\s+)?(?:back\s+)?(?:only\s+)?(?:right\s+)?here\b|\b(?:just|through|only\s+(?:by|on|via|through))\s+(?:reply\s+)?(?:my\s+|this\s+)?e-?mail\b|\b(?:only\s+by|by)\s+e-?mail\s+only\b|\be-?mail\s+(?:only|is\s+(?:best|easiest|better))\b|\bonly\s+(?:(?:\w+\s+)?(?:by|on|via|through)\s+)?e-?mail\b"
@@ -66,26 +68,26 @@ _NO_PHONE = re.compile(
     r"|\btext\s+me\s+(?:on|at)\b"
     r"|\b(?:your|ur|a)\s+(?:(?:direct|personal)\s+)?(?:cell|mobile|whats\s?app)\b|\bwith\s+(?:cell|mobile)\s+(?:phone\s+)?number\b", re.I)
 # Busy just now, which keeps the reader from ringing as well, though nobody says so.
-_BUSY = re.compile(r"\b(?:in|into|at|stuck\s+in|with)\s+(?:an?\s+|the\s+|back\s+to\s+back\s+)?(?:\w+\s+){0,2}(?:meetings?|conference|presentation|seminar)\b|\btied\s+up\b|\bpresenting\b|\bboarding\b", re.I)
+_BUSY = when_used(r"\b(?:in|into|at|stuck\s+in|with)\s+(?:an?\s+|the\s+|back\s+to\s+back\s+)?(?:\w+\s+){0,2}(?:meetings?|conference|presentation|seminar)\b|\btied\s+up\b|\bpresenting\b|\bboarding\b", re.I)
 _KIND = r"(?:(?:quick|small|little|personal|urgent|discreet|private|confidential|important|simple|special)\s+){0,2}"
-_FAVOUR = re.compile(
+_FAVOUR = when_used(
     r"\b(?:need|want|like|have|got|do|help|handle|assist|run|there(?:'s|\s+is))\b[^.?!\n]{0,50}?\b(?:something|some\s?thing|an?\s+" + _KIND + r"(?:task|favou?r|errand|assignment|request|thing|matter))\b(?!\s+(?:is|was|isn'?t|seems|(?:\w+ly\s+)?wrong)\b)"  # "something is leaking" is news, not a favour
     r"|\b(?:quick|small|little|personal)\s+(?:task|favou?r|errand)\b"
     r"|\bneed\s+(?:an?|the)\s+(?:\w+\s+){0,2}(?:payment|wire|transfer)\s+(?:\w+\s+){0,2}?(?:out|sent|made|done|today|processed)\b"
     r"|\bneed\s+your\s+(?:help|assistance)(?:\s+(?:urgently|right\s+(?:now|away)|asap))?\s*(?=[.!\n]|$)"  # help with what, not said
     r"|\b(?:take\s+care\s+of|handle|make|process|complete|arrange)\s+a\s+(?:\w+\s+)?(?:payment|transfer|wire)\b", re.I)
-_WANTED = re.compile(r"\b(?:need|want|help|assist|favou?r|task|errand|assignment|payment|transfer|wire)\b", re.I)
-_OFFERED = re.compile(r"\b(?:show|tell|offer|share\s+with|give|introduce)\s+you\b|\bbooth\b|\bdemo\b", re.I)
-_THERE = re.compile(
+_WANTED = when_used(r"\b(?:need|want|help|assist|favou?r|task|errand|assignment|payment|transfer|wire)\b", re.I)
+_OFFERED = when_used(r"\b(?:show|tell|offer|share\s+with|give|introduce)\s+you\b|\bbooth\b|\bdemo\b", re.I)
+_THERE = when_used(
     r"\b(?:do\s+you\s+have|have\s+you\s+got|got)\s+a\s+(?:moment|minute|sec(?:ond)?)\b|"
     r"\b(?:you|u)\s+(?:(?:still|currently|now)\s+)?(?:at\s+(?:your|the|ur)\s+(?:desk|office|computer)|in\s+the\s+office|around|free|available)\s*(?:$|[?.,!\n]|\b(?:right\s+now|now|at\s+the\s+moment|today|for\s+a\s+\w+)\b)", re.I)
 # What the favour is about: named, it is a request like any other.
-_NAMED = re.compile(
+_NAMED = when_used(
     r"[$£€]\s?\d|\b(?:my|the|our|your|this|that)\s+(?:\w+\s+)?(?:w-?2|w-?9|i-?9|1099|pay\s?stubs?|stubs?|pay\s?check|check|cheque|time\s?sheets?|hours|invoices?|statements?|receipts?|lease|schedule|contract|forms?|reports?|orders?|"
     r"appointment|keys?|quotes?|estimate|account|application|deposit|refund|samples?|delivery)\b|\battached\b|\bask(?:ing)?\s+(?:you\s+)?about\b|\b(?:invoice|order|unit|job|lot|ticket|account|claim|po)\s*(?:no\.?|number|#)?\s*#?\d{2,}", re.I)
 # The favour said in the next breath, after a colon or a dash.
-_SPELT_OUT = re.compile(r"(?: to ask)?\s{0,3}[:–—-]\s{0,3}(?:can|could|would)\s+(?:you|we)\s+(?!(?:help|handle|assist|do)\b)\w", re.I)
-_CALL_ME = re.compile(
+_SPELT_OUT = when_used(r"(?: to ask)?\s{0,3}[:–—-]\s{0,3}(?:can|could|would)\s+(?:you|we)\s+(?!(?:help|handle|assist|do)\b)\w", re.I)
+_CALL_ME = when_used(
     r"(?<!not )(?<!n't )(?<!never )(?<!no )\b(?:call|ring|phone)\s+(?:me|us|back|my\s+\w+)\b(?!\s+(?:can|not))|\bgive\s+(?:me|us)\s+a\s+(?:quick\s+)?(?:call|ring|shout|buzz)\b", re.I)
 
 
@@ -108,13 +110,13 @@ def _favour(own: str) -> re.Match[str] | None:
 # ---- an address almost like the real one ----
 
 # Each run of an address's characters is tried once, however long it is.
-_ADDRESS = re.compile(r"(?<![\w.+-])([\w.+-]{1,64})@([\w-]{1,63}(?:\.[\w-]{1,63}){1,6})")
+_ADDRESS = when_used(r"(?<![\w.+-])([\w.+-]{1,64})@([\w-]{1,63}(?:\.[\w-]{1,63}){1,6})")
 # "Paul Tessa <paul@...": the name before the address, on its line.
-_SHOWN_NAME = re.compile(r"([^\n:<>\";,]{3,60})\"?\s{0,3}[<\[(]\s{0,3}(?:mailto:)?$")
-_SHARED_BOX = re.compile(r"^(?:info|accounts?|accounting|ar|ap|billing|invoices?|office|sales|admin|contact|hello|mail|support|service|orders|payments?|no-?reply)$")
+_SHOWN_NAME = when_used(r"([^\n:<>\";,]{3,60})\"?\s{0,3}[<\[(]\s{0,3}(?:mailto:)?$")
+_SHARED_BOX = when_used(r"^(?:info|accounts?|accounting|ar|ap|billing|invoices?|office|sales|admin|contact|hello|mail|support|service|orders|payments?|no-?reply)$")
 _BANK = r"(?:banks?|banking|accounts?|acct|remittance|remit|iban|ach|wire|routing|receivables)"
 _NEW = r"(?:new|changed?|changing|moved?|moving|switch\w*|migrat\w*|updat\w*|clos(?:ed|ing)|old|former|different|no\s+longer|replac\w+)"
-_NEW_BANK = re.compile(r"\b" + _BANK + r"\b[^.\n]{0,80}\b" + _NEW + r"\b|\b" + _NEW + r"\b[^.\n]{0,80}\b" + _BANK + r"\b"
+_NEW_BANK = when_used(r"\b" + _BANK + r"\b[^.\n]{0,80}\b" + _NEW + r"\b|\b" + _NEW + r"\b[^.\n]{0,80}\b" + _BANK + r"\b"
                        # "Current" alone is how every statement reads; "our current bank details" is not.
                        r"|\b(?:current|latest)\s+(?:(?:bank(?:ing)?|account|remittance|remit|ach|wire)\s+){1,2}(?:details|information|info|instructions)\b", re.I)
 
@@ -194,25 +196,25 @@ def double_with_bank(how: str, own: str, files: list[str]) -> re.Match[str] | No
 _PASSWORD = r"(?:pass\s?words?|pass\s?codes?|user\s?names?|credentials|log-?\s?in)"
 _CODE = r"(?:(?:one[- ]time|verification|authentication|security|access)\s+(?:pass)?codes?|otp)"
 _BANK_DATA = r"(?:bank(?:ing)?\s+(?:\w+\s+){0,2}(?:details|information|info|accounts?|numbers?|data)|routing\s+(?:\w+\s+){0,3}numbers?|account\s+numbers?|iban|social\s+security\s+numbers?|ssn)"
-_PASSWORD_RE, _CODE_RE, _BANK_RE = (re.compile(rf"\b{item}\b", re.I) for item in (_PASSWORD, _CODE, _BANK_DATA))
+_PASSWORD_RE, _CODE_RE, _BANK_RE = (when_used(rf"\b{item}\b", re.I) for item in (_PASSWORD, _CODE, _BANK_DATA))
 _GIVE = r"\b(?:confirm|verify|re-?validate|validate|enter|provide|submit|re-?enter)\s+(?:[\w'’-]+\s+){0,5}?"
-_GIVE_THEM = re.compile(_GIVE + rf"(?:{_PASSWORD}|{_CODE}|{_BANK_DATA})\b", re.I)
-_GIVE_PASSWORD = re.compile(
+_GIVE_THEM = when_used(_GIVE + rf"(?:{_PASSWORD}|{_CODE}|{_BANK_DATA})\b", re.I)
+_GIVE_PASSWORD = when_used(
     _GIVE + r"(?:pass\s?word|credentials)\b|\bkeep\s+(?:\w+\s+){1,3}?pass\s?word\b(?!\s+(?:safe|secret|private|to\s+yourself))|\b(?:sign|log)\s?(?:in|on)\s+with\s+your\s+(?:\w+\s+)?(?:e-?mail|mailbox|webmail|outlook|office)\s+(?:\w+\s+){0,3}?pass\s?word\b", re.I)
 # A card is checked by nobody by email; one that is only to be put in anew pays for a plan.
-_VERIFY_CARD = re.compile(r"\b(?:confirm|verify|validate)\s+(?:[\w'’-]+\s+){0,5}?card\s+(?:number|details|information)\b", re.I)
-_OR_ELSE = re.compile(
+_VERIFY_CARD = when_used(r"\b(?:confirm|verify|validate)\s+(?:[\w'’-]+\s+){0,5}?card\s+(?:number|details|information)\b", re.I)
+_OR_ELSE = when_used(
     r"\b(?:on\s+hold|hold\s+on\s+your|held|paused|suspend\w*|locked|blocked|frozen|restricted|deactivat\w*|disabled|delet\w+|expired?|terminat\w+|cancell?ed|withheld|quarantin\w*)\b", re.I)
 # "We never ask", "do not share". Not "do not wait to verify", which asks.
-_NOT_ASKED = re.compile(
+_NOT_ASKED = when_used(
     r"\b(?:never|nobody|no\s+one|will\s+not|won'?t|do\s+not|don'?t|did\s+not|didn'?t)\s+(?:(?!(?:wait|ignore|delay|lose|miss|forget|hesitate|fail)\b)[\w'’-]+\s+){0,4}?"
     r"(?:ask\w*|request\w*|share|send|give|enter|provide|confirm|verify|submit|reply|click|tell|disclose)\b", re.I)
-_MAILBOX = re.compile(r"\b(?:mail\s?box|messages?|e-?mail\s+(?:account|storage)|webmail|voice\s?mail)\b", re.I)
-_SENTENCE = re.compile(r"[^.!?\n]{1,400}")
+_MAILBOX = when_used(r"\b(?:mail\s?box|messages?|e-?mail\s+(?:account|storage)|webmail|voice\s?mail)\b", re.I)
+_SENTENCE = when_used(r"[^.!?\n]{1,400}")
 
-_LINK = re.compile(r"\bhttps?://([^\s/<>\"'?#)\]]{4,253})", re.I)
+_LINK = when_used(r"\bhttps?://([^\s/<>\"'?#)\]]{4,253})", re.I)
 # A whole name before the real one: "harbor.com.sign-in.net".
-_FRONT = re.compile(r"(?:^|\.)([a-z0-9-]{2,63}\.(?:com|net|org|gov|edu))\.((?:[a-z0-9-]{1,63}\.){1,5}[a-z]{2,24})$")
+_FRONT = when_used(r"(?:^|\.)([a-z0-9-]{2,63}\.(?:com|net|org|gov|edu))\.((?:[a-z0-9-]{1,63}\.){1,5}[a-z]{2,24})$")
 # Security filters and hosts that put the real name in front of their own on purpose.
 _WRAPS = ("mcas.ms", "mcas-gov.us", "mcas-gov.ms", "translate.goog", "amazonaws.com", "cloudflare.net", "googleapis.com", "windows.net", "edgekey.net", "akamaized.net", "fastly.net", "wpengine.com")
 
@@ -251,10 +253,10 @@ def _sign_in(own: str) -> re.Match[str] | None:
 # Online banking or a way to send money is said to be stopped, and a link in the email is how to get it back.
 _BANKING = r"\b(?:(?:online|business|mobile)\s+banking|bank(?:ing)?\s+(?:access|account|profile)|(?:ach|wire)(?:\s+(?:access|services?|origination|transfers?))?)\b"
 _STOPPED = r"\b(?:suspended|locked|restricted|frozen|disabled|deactivated|blocked|limited)\b"
-_BANKING_STOPPED = re.compile(rf"{_BANKING}[^.!?\n]{{0,80}}?{_STOPPED}|{_STOPPED}[^.!?\n]{{0,40}}?{_BANKING}", re.I)
+_BANKING_STOPPED = when_used(rf"{_BANKING}[^.!?\n]{{0,80}}?{_STOPPED}|{_STOPPED}[^.!?\n]{{0,40}}?{_BANKING}", re.I)
 _GET_BACK = r"\b(?:restore|reactivate|unlock|re-?enable|regain|reinstate|within\s+\d{1,3}\s+hours)\b"
 _ACT = r"\b(?:sign|log)\s?(?:in|on)\b|\b(?:click|verify|confirm|validate)\b"
-_ACT_TO_GET_BACK = re.compile(rf"(?:{_ACT})[^.!?\n]{{0,80}}?{_GET_BACK}|{_GET_BACK}[^.!?\n]{{0,80}}?(?:{_ACT})", re.I)
+_ACT_TO_GET_BACK = when_used(rf"(?:{_ACT})[^.!?\n]{{0,80}}?{_GET_BACK}|{_GET_BACK}[^.!?\n]{{0,80}}?(?:{_ACT})", re.I)
 
 
 def _locked_out(own: str) -> re.Match[str] | None:
@@ -268,27 +270,27 @@ def _locked_out(own: str) -> re.Match[str] | None:
 
 # ---- a fee nobody ordered ----
 
-_REGISTER = re.compile(
+_REGISTER = when_used(
     r"\b(?:records?|certificates?|registr(?:y|ies|ation)|registers?|compliance|filings?|trade\s?marks?|patents?|director(?:y|ies)|publications?|listings?|year\s?book|business\s+guide)\b", re.I)
-_PAPERS = re.compile(
+_PAPERS = when_used(
     r"\b(?:annual|corporate|corporation|business|company|entity|llc|compliance|labou?r\s+law|ownership)\s+(?:\w+\s+){0,2}?(?:records?|minutes|compliance|filings?|disclosure|posters?|certificate)\s+(?:(?!inspection|testing|training)\w+\s+){0,2}?"
     r"(?:statements?|requirements?|forms?|notices?|filings?|certificates?|reports?|updates?|posters?|fees?)\b"
     r"|\bcertificate\s+of\s+(?:good\s+standing|status|existence)\b|\bbeneficial\s+ownership\b", re.I)
-_A_MARK = re.compile(r"\btrade\s?marks?\b|\b(?:your|protected|the)\s+marks?\b|\bpatents?\b", re.I)
-_MARK_FEE = re.compile(r"\b(?:publication|publishing|registration|register|database|monitoring|renewal|entry)\b[^.\n]{0,60}(?:\bfees?\b|\d\.\d\d\b)", re.I)
-_LISTED = re.compile(r"\b(?:listing|entry|inclusion|profile|advert\w*|search(?:\s+engine)?\s+registration)\b", re.I)
-_LISTED_IN = re.compile(
+_A_MARK = when_used(r"\btrade\s?marks?\b|\b(?:your|protected|the)\s+marks?\b|\bpatents?\b", re.I)
+_MARK_FEE = when_used(r"\b(?:publication|publishing|registration|register|database|monitoring|renewal|entry)\b[^.\n]{0,60}(?:\bfees?\b|\d\.\d\d\b)", re.I)
+_LISTED = when_used(r"\b(?:listing|entry|inclusion|profile|advert\w*|search(?:\s+engine)?\s+registration)\b", re.I)
+_LISTED_IN = when_used(
     r"\b(?:director(?:y|ies)|registers?|registry|(?:business|trade|city)\s+guide|year\s?book|(?:print|online)\s+edition|catalogue)\b"
     # A paid place in web searches, billed as if the web address depended on it.
     r"|\b(?:search(?:\s+engine)?|domain(?:\s+name)?|web(?:site)?)\s+listing\b|\bsearch(?:\s+engine)?\s+registration\b", re.I)
-_FEE = re.compile(r"\bfees?\b|\bpay\s+[$£€]\s?\d|\b(?:total|balance|amount\s+due)\b[^\n]{0,60}\d\.\d\d\b", re.I)
-_BY_WHEN = re.compile(
+_FEE = when_used(r"\bfees?\b|\bpay\s+[$£€]\s?\d|\b(?:total|balance|amount\s+due)\b[^\n]{0,60}\d\.\d\d\b", re.I)
+_BY_WHEN = when_used(
     r"\b(?:respond|reply|return|pay|payment|due|settled?|remit)\b(?:[^.\n]|\.(?=\d)){0,50}?\b(?:by|before|within)\b|\bno\s+later\s+than\b|\bwithin\s+(?:\w+\s+)?\(?\d{1,3}\)?\s+(?:business\s+)?(?:days|hours)\b", re.I)
-_THREAT = re.compile(
+_THREAT = when_used(
     r"\b(?:final|last|second)\s+(?:notice|reminder|demand)\b|\bfailure\s+to\b|\brecovery\b|\bcollections?\s+(?:agency|department)\b|\b(?:further|additional|late)\s+(?:charges?|fees?|submissions?)\b|"
     r"\bpenalt(?:y|ies)\b|\bavoid\s+\w+|\bmay\s+(?:affect|result\s+in|lose)\b|\bunless\s+cancell?ed\b|\blegal\s+action\b", re.I)
-_BELONGS = re.compile(r"\bdues\b|\bmembership\b|\bmember\s+(?:since|no|number|id)\b|\bchapter\b", re.I)
-_GOVERNMENT = re.compile(r"(?:^|\.)(?:gov|mil|edu|int|gov\.[a-z]{2}|gob\.[a-z]{2}|gouv\.[a-z]{2}|govt\.nz|gc\.ca|gov\.[a-z]{2}\.ca|state\.[a-z]{2}\.us|[a-z]{2}\.us|europa\.eu)$")
+_BELONGS = when_used(r"\bdues\b|\bmembership\b|\bmember\s+(?:since|no|number|id)\b|\bchapter\b", re.I)
+_GOVERNMENT = when_used(r"(?:^|\.)(?:gov|mil|edu|int|gov\.[a-z]{2}|gob\.[a-z]{2}|gouv\.[a-z]{2}|govt\.nz|gc\.ca|gov\.[a-z]{2}\.ca|state\.[a-z]{2}\.us|[a-z]{2}\.us|europa\.eu)$")
 
 
 def _fee(domain: str, name: str, subject: str, own: str, files: list[str]) -> re.Match[str] | None:
@@ -333,12 +335,12 @@ def found_in(
 
 # ---- advice about fraud ----
 
-_WARNED = re.compile(
+_WARNED = when_used(
     r"\b(?:fraud\w*|criminals?|scam\w*|phish\w*|imperson\w*|imp[oe]stors?|spoof\w*|pretend\w*|fakes?|tricks?|red\s+flags?|warning\s+signs?|suspicious|claim(?:s|ing)?\s+to\s+be)\b", re.I)
-_ITEM = re.compile(r"[ \t]*(?:[*•·‣▪–-]|\d{1,2}[.)])[ \t]+\S")
+_ITEM = when_used(r"[ \t]*(?:[*•·‣▪–-]|\d{1,2}[.)])[ \t]+\S")
 # What makes a line of such a list the sender's own request after all.
-_THEIRS = re.compile(r"\b(?:our|ours|my|we|us|i|me|please|kindly|attached|enclosed|below|following|https?)\b|\d{6}", re.I)
-_IN_QUOTES = re.compile(r"[\"“][^\"“”\n]{1,200}[\"”]")
+_THEIRS = when_used(r"\b(?:our|ours|my|we|us|i|me|please|kindly|attached|enclosed|below|following|https?)\b|\d{6}", re.I)
+_IN_QUOTES = when_used(r"[\"“][^\"“”\n]{1,200}[\"”]")
 
 
 def without_advice(text: str) -> str:

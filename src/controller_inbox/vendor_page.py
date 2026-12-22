@@ -26,6 +26,7 @@ from controller_inbox.config import Settings
 from controller_inbox.later import day_label
 from controller_inbox.models import DocumentType
 from controller_inbox.money import fmt_money, symbol_for
+from controller_inbox.patterns import when_used
 from controller_inbox.store import Store, invoice_key
 
 EARLIER = 12  # bills dealt with that are listed, and that a bill to pay is compared with
@@ -115,7 +116,7 @@ def _comparable(name: str) -> str:
 
 
 # Money words that pay_accounts' don't have: "for payments".
-_MORE_MONEY = re.compile(r"\b(?:payments|accounts|wires|deposits)\b", re.IGNORECASE)
+_MORE_MONEY = when_used(r"\b(?:payments|accounts|wires|deposits)\b", re.IGNORECASE)
 
 
 def hide_digits(text: str) -> str:

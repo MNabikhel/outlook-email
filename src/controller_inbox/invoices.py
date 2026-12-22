@@ -28,6 +28,7 @@ from controller_inbox import bill_lines, memo, plain_bills, who_owes
 from controller_inbox.clock import day_words
 from controller_inbox.extract import _ANY_DATE, _MONTH, _one_row_tables, due_days_listed, extract_fields, in_english, on_show, parse_due_date, reads_day_first
 from controller_inbox.models import AttachmentRecord, DocumentType, EmailRecord, ExtractedFields
+from controller_inbox.patterns import when_used
 from controller_inbox.store import invoice_key
 
 WHOLE_EMAIL = "email"  # the key of an invoice written in the email itself, with no file of its own
@@ -141,14 +142,14 @@ def of_words(fields: ExtractedFields, subject: str, said: str, received: date | 
 # Only the terms businesses use: "net 118" is a weight or a figure, not terms.
 _DAYS = r"(7|10|14|15|20|21|25|28|30|35|40|45|50|60|75|90|120)"
 # "Net 30", "NET-45 days", "n/30", "30 days net".
-_NET = re.compile(
+_NET = when_used(
     r"\bnet[\s-]{0,20}" + _DAYS + r"\b(?![.,]?\d|\s*(?:%|kgs?\b|lbs?\b|tons?\b|t\b|\$))"
     r"|(?<![\w/])n\s?/\s?" + _DAYS + r"\b(?![/.,]?\d)"
     r"|(?<![\d.,/-])" + _DAYS + r"\s*days?,?\s+net\b(?!\s+(?:weight|wt|of)\b)",
     re.I,
 )
 # "due within 30 days", "Terms: 30 days from invoice date", "payable 30 days after the date of the invoice".
-_WITHIN = re.compile(
+_WITHIN = when_used(
     r"\b(?:within|in|terms?|payment|payable|due|pay|net)\b[\s:|=,\u2013-]{0,20}(?:(?:is|are|of|strictly|a|maximum|max|thirty|sixty|forty[ -]five|ninety|fifteen|ten)\b[\s:|(]{0,20}){0,3}"
     r"(?<![\d.,/-])" + _DAYS + r"\)?\s*(?:calendar\s+)?days?\b(?!\s*(?:past|late|over|old|overdue|notice)\b)",
     re.I,
@@ -156,7 +157,7 @@ _WITHIN = re.compile(
 # "Net 10th prox", "2% 10th, net 25th", "due the 10th of the following month": a day of the month after the invoice's.
 # "2% 10th prox" alone says when the discount ends, not when it is due.
 _NEXT_MONTH = r"(?:prox(?:imo)?\b\.?|(?:day[ \t]+)?of[ \t]+(?:the[ \t]+)?(?:(?:following|next)[ \t]+month|month[ \t]+following)\b)"
-_PROX = re.compile(
+_PROX = when_used(
     r"\bnet[\s:-]{0,5}(\d{1,2})(?:st|nd|rd|th)\b(?:[ \t]*" + _NEXT_MONTH + r")?"
     r"|\b(?:due|terms?|payable|pay|payment)\b[ \t:|]{1,6}(?:(?:the|on|by|is|are)[ \t]+){0,3}(\d{1,2})(?:st|nd|rd|th)[ \t]+" + _NEXT_MONTH
     + r"|(?:^|[|:])[ \t]{0,9}(\d{1,2})(?:st|nd|rd|th)[ \t]+prox(?:imo)?\b",
@@ -164,22 +165,22 @@ _PROX = re.compile(
 )
 # "This invoice is 21 days past due". Not what would follow if it were ("a fee when 10 days past due", "over 30 days late"),
 # nor a heading of an aging ("1-30 days past due").
-_PAST_DUE = re.compile(r"(?<![\d.,/+-])(\d{1,3})[ \t]+(?:calendar[ \t]+)?days?[ \t]+(?:past[ \t-]+due|overdue)\b", re.I)
-_IF_PAST_DUE = re.compile(r"\b(?:if|when|once|after|over|than|any|each|every|unless|until|before|not|or|accounts?|invoices|balances|fees?|interest|charged?|at|within|for)\b[^.;\n]{0,40}$", re.I)
-_PAYING = re.compile(r"\b(?:terms?|due|payable|payments?|pay|paid|remit\w*|settle\w*)\b", re.I)
+_PAST_DUE = when_used(r"(?<![\d.,/+-])(\d{1,3})[ \t]+(?:calendar[ \t]+)?days?[ \t]+(?:past[ \t-]+due|overdue)\b", re.I)
+_IF_PAST_DUE = when_used(r"\b(?:if|when|once|after|over|than|any|each|every|unless|until|before|not|or|accounts?|invoices|balances|fees?|interest|charged?|at|within|for)\b[^.;\n]{0,40}$", re.I)
+_PAYING = when_used(r"\b(?:terms?|due|payable|payments?|pay|paid|remit\w*|settle\w*)\b", re.I)
 # Days that say something else: a discount, what happens when it isn't paid, how long there is to dispute or return it.
-_OTHER_DAYS = re.compile(
+_OTHER_DAYS = when_used(
     r"\b(?:discount|if|unless|not|disput\w*|returns?|returned|warrant\w*|guarantee\w*|refund\w*|claims?|late|interest|penalt\w*|"
     r"overdue|notice|notify|cancel\w*|report\w*|object\w*|deliver\w*|ship\w*|over|after|older|valid|expir\w*|quot\w*|was|were|trial|previous\w*)\b|%",
     re.I,
 )
-_MONTH_END = re.compile(r"\s{0,9}(?:days?)?\s{0,9},?\s{0,9}(?:(?:from|after)\s+)?(?:the\s+)?(?:EOM\b|end\s+of\s+(?:the\s+)?(?:invoice\s+)?month|month[\s-]end)", re.I)
-_ON_RECEIPT = re.compile(
+_MONTH_END = when_used(r"\s{0,9}(?:days?)?\s{0,9},?\s{0,9}(?:(?:from|after)\s+)?(?:the\s+)?(?:EOM\b|end\s+of\s+(?:the\s+)?(?:invoice\s+)?month|month[\s-]end)", re.I)
+_ON_RECEIPT = when_used(
     r"\b(?:due|payable|payment|terms?)(?:\s{1,9}(?:date|terms?|is|are|due)){0,4}\s{0,9}[:|]?\s{0,9}(?:[^:|\n]{1,60}:\s{0,9})?(?:(?:up)?on|immediately\s+(?:up)?on)\s+(?:receipt|presentation)\b"
     r"|\b(?:due|payable)\s+immediately\b|\bterms?\s*[:|]\s*(?:immediate(?:ly)?\b|cash\s+on\s+receipt\b)",
     re.I,
 )
-_LABELLED_DATE = re.compile(
+_LABELLED_DATE = when_used(
     r"(?<![^\W_])(?:(?:invoice|inv\.?|bill(?:ing)?|issue|document)\s+date|date\s+of\s+(?:(?:the\s+)?invoice|issue)|date\s+issued|issued(?:\s+on)?|"
     r"invoiced\s+on|tax\s+point|dated)\s{0,20}[:|\-]?\s{0,20}(" + _ANY_DATE + ")",
     re.I,
@@ -187,30 +188,30 @@ _LABELLED_DATE = re.compile(
 # "Invoice BM-7716, $185.00 ... Dated August 20, net 30", "invoice 4 was sent on August 10": said in a sentence, mostly with
 # no year. The contract, the check or the letter it goes with has a date of its own.
 _A_DAY_SAID = r"(?:" + _ANY_DATE + r"|" + _MONTH + r"\.?\s+\d{1,2}(?:st|nd|rd|th)?(?![\d,]*\d)|\d{1,2}/\d{1,2}(?![\d/]))"
-_SAID_DATED = re.compile(r"\b(?:dated|(?P<sent>(?:sent|issued|mailed|e-?mailed|billed|invoiced)(?:\s+(?:it|this|out|over|(?:to\s+)?you)){0,2}\s+on))\s+(?P<day>" + _A_DAY_SAID + ")", re.I)
-_ITS_OWN = re.compile(r"\b(?:invoices?|inv|bill|billing)\b", re.I)
-_ANOTHER_PAPERS = re.compile(
+_SAID_DATED = when_used(r"\b(?:dated|(?P<sent>(?:sent|issued|mailed|e-?mailed|billed|invoiced)(?:\s+(?:it|this|out|over|(?:to\s+)?you)){0,2}\s+on))\s+(?P<day>" + _A_DAY_SAID + ")", re.I)
+_ITS_OWN = when_used(r"\b(?:invoices?|inv|bill|billing)\b", re.I)
+_ANOTHER_PAPERS = when_used(
     r"\b(?:(?:prior|previous|earlier|last|other|original)\s+(?:invoice|bill)|(?:replac\w{1,5}|supersed\w{1,3}|in\s+place\s+of|cancel\w{1,6})(?:\s+(?:our|the|your)\b)?(?:\s+original\b)?(?:\s+(?:invoice|bill)\b)?|(?:sub)?contract|agreement|letter|statement|order|p\.?o\.?|estimate|quote|quotation|proposal|bid|waiver|lien|check|cheque|e-?mail|report|notice|lease|permit|policy|certificate|ticket|amendment|addendum|"
     r"drawings?|plans?|request|application|reminder|payment|copy|w-?9|prior|previous|earlier|last)\b", re.I)
-_PLAIN_DATE = re.compile(r"(?:^[ \t]*|[|\t] {0,20})date[ \t]{0,20}[:|]?[ \t]{0,20}(" + _ANY_DATE + ")", re.I | re.M)
-_NUMBER_CELL = re.compile(r"\b(?:invoice|inv|bill)\b", re.I)
-_DATE_LINE = re.compile(r"[ \t]*(" + _ANY_DATE + r")[ \t]*", re.I)
-_MARKER = re.compile(r"\[[a-z]+(?: [^\]\n]{0,80})?\][ \t]*$")
+_PLAIN_DATE = when_used(r"(?:^[ \t]*|[|\t] {0,20})date[ \t]{0,20}[:|]?[ \t]{0,20}(" + _ANY_DATE + ")", re.I | re.M)
+_NUMBER_CELL = when_used(r"\b(?:invoice|inv|bill)\b", re.I)
+_DATE_LINE = when_used(r"[ \t]*(" + _ANY_DATE + r")[ \t]*", re.I)
+_MARKER = when_used(r"\[[a-z]+(?: [^\]\n]{0,80})?\][ \t]*$")
 # A date read as further back than this, or ahead, says nothing about when it is due.
 _LONGEST_AGO, _LONGEST_AHEAD = 366, 62
 
 
 # The day after an invoice's number: "9003318821 / 12/15/2026", and "Invoice TF-0912      12 Sept 2026" with nothing else on
 # the line (and no heading over it that calls it the due date).
-_DATE_BESIDE = re.compile(rf"\s*(?:/|,?\s*(?:date[d:]?|of)(?![a-z]))\s*({_ANY_DATE})", re.I)
-_ENDS_IN_DATE = re.compile(rf"[ \t]*[,|\u2013-]?[ \t]*({_ANY_DATE})(?:[ |\t]+(?:terms:?[ \t]*)?net[ \t]*\d+(?:[ \t]+days)?)?[ \t]*$", re.I | re.M)
-_DATE_BEFORE = re.compile(rf"[ \t|]*({_ANY_DATE})[ \t|]+(?:(?:invoice|inv|bill)\b\.?[ \t|]*#?[ \t]*)?", re.I)
-_FROM_THE_WORK = re.compile(r"\s*(?:from|of|after)\s+(?:the\s+)?(?:date\s+of\s+)?(?:delivery|service|completion|pickup|shipment|installation)\b", re.I)
+_DATE_BESIDE = when_used(rf"\s*(?:/|,?\s*(?:date[d:]?|of)(?![a-z]))\s*({_ANY_DATE})", re.I)
+_ENDS_IN_DATE = when_used(rf"[ \t]*[,|\u2013-]?[ \t]*({_ANY_DATE})(?:[ |\t]+(?:terms:?[ \t]*)?net[ \t]*\d+(?:[ \t]+days)?)?[ \t]*$", re.I | re.M)
+_DATE_BEFORE = when_used(rf"[ \t|]*({_ANY_DATE})[ \t|]+(?:(?:invoice|inv|bill)\b\.?[ \t|]*#?[ \t]*)?", re.I)
+_FROM_THE_WORK = when_used(r"\s*(?:from|of|after)\s+(?:the\s+)?(?:date\s+of\s+)?(?:delivery|service|completion|pickup|shipment|installation)\b", re.I)
 # The day those terms count from: "Delivered 08/18/26", "completed on September 21"; or said beside them ("net 10, we finished yesterday").
-_WORK_DONE = re.compile(r"\b(?:delivered|delivery\s+date|date\s+of\s+(?:delivery|service|completion)|service\s+date|completed|completion\s+date|finished|installed|picked\s+up|shipped|ship(?:ped|ment)?\s+date)\b[\s:|]*(?:on\s+)?(?P<day>" + _A_DAY_SAID + r"|yesterday\b)", re.I)
-_FINISHED_THEN = re.compile(r"\b(?:we|i|work|job|it|they|crew)\b[^.;\n]{0,30}?\b(?:finished|completed|wrapped)\b(?:\s+(?:up|it|the\s+(?:job|work)|everything|here|there)){0,2}\s+(?:on\s+)?(?P<day>yesterday|(?:last\s+)?(?:mon|tues|wednes|thurs|fri|satur|sun)day|" + _A_DAY_SAID + r")\b", re.I)
-_AND_ANOTHER_DAY = re.compile(r"\s{0,3}(?:,|&|-|\u2013|and|to|thru|through)\s{0,3}(?:and\s+)?" + _A_DAY_SAID, re.I)
-_ONLY_TERMS = re.compile(r"^[ \t]*" + _DAYS + r"[ \t]+days[ \t]*\.?[ \t]*$", re.I | re.M)
+_WORK_DONE = when_used(r"\b(?:delivered|delivery\s+date|date\s+of\s+(?:delivery|service|completion)|service\s+date|completed|completion\s+date|finished|installed|picked\s+up|shipped|ship(?:ped|ment)?\s+date)\b[\s:|]*(?:on\s+)?(?P<day>" + _A_DAY_SAID + r"|yesterday\b)", re.I)
+_FINISHED_THEN = when_used(r"\b(?:we|i|work|job|it|they|crew)\b[^.;\n]{0,30}?\b(?:finished|completed|wrapped)\b(?:\s+(?:up|it|the\s+(?:job|work)|everything|here|there)){0,2}\s+(?:on\s+)?(?P<day>yesterday|(?:last\s+)?(?:mon|tues|wednes|thurs|fri|satur|sun)day|" + _A_DAY_SAID + r")\b", re.I)
+_AND_ANOTHER_DAY = when_used(r"\s{0,3}(?:,|&|-|\u2013|and|to|thru|through)\s{0,3}(?:and\s+)?" + _A_DAY_SAID, re.I)
+_ONLY_TERMS = when_used(r"^[ \t]*" + _DAYS + r"[ \t]+days[ \t]*\.?[ \t]*$", re.I | re.M)
 
 
 def terms_due(text: str, received: date, number: str = "") -> tuple[date | None, str]:
@@ -312,8 +313,8 @@ def _days_late(text: str) -> int | None:
     return said.pop() if len(said) == 1 and 0 not in said else None
 
 
-_DATE_AT_END = re.compile(r"[ \t]*([A-Z][^\n|]{2,60}?)(?:[ ]{3}|\t)[ \t]*(" + _ANY_DATE + r")[ \t]*", re.I)
-_OTHER_DAY = re.compile(
+_DATE_AT_END = when_used(r"[ \t]*([A-Z][^\n|]{2,60}?)(?:[ ]{3}|\t)[ \t]*(" + _ANY_DATE + r")[ \t]*", re.I)
+_OTHER_DAY = when_used(
     r"\b(?:due|through|thru|period|deliver\w*|ship\w*|service|order\w*|start\w*|end\w*|until|valid|expir\w*|paid|pay\w*|dates?|from|to|by|on|week|work\w*|rent\w*|pick\w*|return\w*|received|complet\w*|install\w*|visit|as\s+of|po|contract|ticket|permit)\b|\d", re.I)
 
 
@@ -409,16 +410,16 @@ def invoice_date(text: str, received: date, number: str = "") -> date | None:
 
 _INVOICE_NO = r"(?P<number>(?=[\w/-]*\d)[A-Za-z]{0,6}[-/]?\d[\w/-]*)"
 # "Invoice 3301", then "and 3309 ($2,275.00)": another only where its sum follows at once.
-_NAMES_ONE = re.compile(r"\b(?:invoices?|inv)\b\.?\s*(?:(?:no|number|num)\b\.?|#)?\s*:?\s*#?" + _INVOICE_NO + r"|(?:,|&|\band)\s*#?" + _INVOICE_NO.replace("number", "next") + r"(?=\s*(?:\(|for\b|at\b|[-\u2013:])\s*[$\u20ac\u00a3])", re.I)
-_SAID_SUM = re.compile(r"[$\u20ac\u00a3]\s?(\d{1,3}(?:,\d{3})+(?:\.\d\d)?|\d+(?:\.\d\d)?)(?![\d%])")
+_NAMES_ONE = when_used(r"\b(?:invoices?|inv)\b\.?\s*(?:(?:no|number|num)\b\.?|#)?\s*:?\s*#?" + _INVOICE_NO + r"|(?:,|&|\band)\s*#?" + _INVOICE_NO.replace("number", "next") + r"(?=\s*(?:\(|for\b|at\b|[-\u2013:])\s*[$\u20ac\u00a3])", re.I)
+_SAID_SUM = when_used(r"[$\u20ac\u00a3]\s?(\d{1,3}(?:,\d{3})+(?:\.\d\d)?|\d+(?:\.\d\d)?)(?![\d%])")
 # A sentence of these says more than what is open: which one is paid, or stands in for another.
-_NOT_TO_ADD_UP = re.compile(r"\b(?:paid|credit\w*|void\w*|replac\w*|instead|cancel\w*|correct\w*|duplicate|revised|short|applied|settled|received|not\s+due|cleared|on\s+hold|(?:do\s+not|don['\u2019]t)\s+pay|disput\w*|taken\s+care|got\s+your|for\s+sending)\b", re.I)
-_NOT_PAID_YET = re.compile(r"(?:\bnot|n['\u2019]t|\bnever)\s+(?:\w+\s+){0,2}?(?:paid|received|settled|applied)\b", re.I)
-_DAYS_IN = re.compile(_A_DAY_SAID, re.I)
-_SAID_DUE = re.compile(r"\b(?:due|pay(?:able|ment)?|by)\b", re.I)
+_NOT_TO_ADD_UP = when_used(r"\b(?:paid|credit\w*|void\w*|replac\w*|instead|cancel\w*|correct\w*|duplicate|revised|short|applied|settled|received|not\s+due|cleared|on\s+hold|(?:do\s+not|don['\u2019]t)\s+pay|disput\w*|taken\s+care|got\s+your|for\s+sending)\b", re.I)
+_NOT_PAID_YET = when_used(r"(?:\bnot|n['\u2019]t|\bnever)\s+(?:\w+\s+){0,2}?(?:paid|received|settled|applied)\b", re.I)
+_DAYS_IN = when_used(_A_DAY_SAID, re.I)
+_SAID_DUE = when_used(r"\b(?:due|pay(?:able|ment)?|by)\b", re.I)
 # What makes one open: "is due", "net 30", "still outstanding", "attached for payment". Without it, nothing more may be told of it.
-_SAID_OPEN = re.compile(r"\b(?:due|payable|net\s+\d\d|owed?|open|outstanding|unpaid|overdue|attached|enclosed|please|(?:not|never|n['\u2019]t)\s+(?:yet\s+)?(?:been\s+)?(?:paid|received))\b", re.I)
-_TELLS_MORE = re.compile(r"\b(?:was|were|went|has|have|had|been|sent|got|it|you|we|i|they|he|she|cover\w*|will|follow\w*|with|against|toward\w*|on\s+top)\b", re.I)
+_SAID_OPEN = when_used(r"\b(?:due|payable|net\s+\d\d|owed?|open|outstanding|unpaid|overdue|attached|enclosed|please|(?:not|never|n['\u2019]t)\s+(?:yet\s+)?(?:been\s+)?(?:paid|received))\b", re.I)
+_TELLS_MORE = when_used(r"\b(?:was|were|went|has|have|had|been|sent|got|it|you|we|i|they|he|she|cover\w*|will|follow\w*|with|against|toward\w*|on\s+top)\b", re.I)
 
 
 def _is_open(piece: str) -> bool:
@@ -822,13 +823,13 @@ def sum_up(fields: ExtractedFields, files: Files, received: date | None = None) 
 
 _NAME_TEXT = r"[^\n|\t]{2,90}"
 # "Vendor: Tidal Towing", "Make checks payable to Vale Security LLC", "Remit to" over a name.
-_PAID_TO = re.compile(
+_PAID_TO = when_used(
     r"(?<![^\W_])(?:(?:vendor|supplier|seller)(?:[ \t]+name)?|sold[ \t]+by|bill(?:ed)?[ \t]+from|issued[ \t]+by|"
     r"remit(?:tance)?(?:[ \t]+(?:payments?|checks?|cheques?))?[ \t]+to|(?:checks?|cheques?|payments?)[ \t]+payable[ \t]+to|pay[ \t]+to)"
     r"[ \t]*(?:[:|-][ \t]*(?:\n[ \t]*)?|\n[ \t]*|(?<=payable to)[ \t]+)(" + _NAME_TEXT + ")",
     re.I,
 )
-_BILLED_TO = re.compile(
+_BILLED_TO = when_used(
     r"(?<![^\W_])(?:(?:bill(?:ed)?|sold|ship(?:ped)?|deliver(?:ed)?|invoiced?)[ \t]+to|customer(?:[ \t]+name)?|client|attn|attention)[ \t]*(?:[:|-][ \t]*)?(?:\n[ \t]*)?(" + _NAME_TEXT + ")",
     re.I,
 )
@@ -840,16 +841,16 @@ _NO_NAME = frozenset(
     "po pro proforma progress project proposal purchase quarterly quote receipt receivable records reference remittance reminder reprint revised sales scan scanned "
     "second service services statement summary tax tel terms thank the this ticket to total urgent utility vendor void welcome with work your you".split()
 )
-_TITLE_LINE = re.compile(r"\s*(?:(?:tax|sales|commercial|service|freight|progress|final)\s+)?(?:invoice|bill)\b.{0,40}$", re.I)
-_COMPANY = re.compile(r"\b(?:Inc|LLC|L\.L\.C|Ltd|Limited|Corp|Corporation|Company|Co|LLP|LP|PLC|GmbH|S\.?A|B\.?V|Pty|P\.?C)\b\.?,?$", re.I)
-_ADDRESS = re.compile(
+_TITLE_LINE = when_used(r"\s*(?:(?:tax|sales|commercial|service|freight|progress|final)\s+)?(?:invoice|bill)\b.{0,40}$", re.I)
+_COMPANY = when_used(r"\b(?:Inc|LLC|L\.L\.C|Ltd|Limited|Corp|Corporation|Company|Co|LLP|LP|PLC|GmbH|S\.?A|B\.?V|Pty|P\.?C)\b\.?,?$", re.I)
+_ADDRESS = when_used(
     r"\bP\.?\s?O\.?\s+Box\b|\b\d{1,6}\s+(?:[NSEW]\.?\s+)?[A-Z][\w.' ]{1,40}\b(?:St|Street|Ave|Avenue|Rd|Road|Blvd|Dr|Drive|Ln|Lane|Way|Hwy|Pkwy|Suite|Ct|Court|Pl)\b|\b[A-Z]{2}\s+\d{5}\b|\(?\b\d{3}\)?[ .-]\d{3}[ .-]\d{4}\b|@|\bwww\.",
     re.I,
 )
 # Words of a sentence, not of a name: "Thank you for your business".
-_SENTENCE = re.compile(r"\b(?:you|your|we|our|thanks?|please|is|are|was|will|must|has|have|been)\b", re.I)
-_HOST = re.compile(r"(?:@|\bwww\.|https?://)([a-z0-9-]{3,63})\.[a-z.]{2,12}", re.I)
-_FROM_LINE = re.compile(r"^[ \t>*]*From:[ \t*]{0,20}\"?([^<\[\n\"]{0,120}?)\"?[ \t]{0,20}[<\[(](?:mailto:)?([^\s<>\]\[()]{1,120}@[a-z0-9.-]{3,120})", re.I | re.M)
+_SENTENCE = when_used(r"\b(?:you|your|we|our|thanks?|please|is|are|was|will|must|has|have|been)\b", re.I)
+_HOST = when_used(r"(?:@|\bwww\.|https?://)([a-z0-9-]{3,63})\.[a-z.]{2,12}", re.I)
+_FROM_LINE = when_used(r"^[ \t>*]*From:[ \t*]{0,20}\"?([^<\[\n\"]{0,120}?)\"?[ \t]{0,20}[<\[(](?:mailto:)?([^\s<>\]\[()]{1,120}@[a-z0-9.-]{3,120})", re.I | re.M)
 
 
 def _name(raw: str) -> str:

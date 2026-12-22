@@ -15,6 +15,7 @@ from controller_inbox.config import Settings
 from controller_inbox.extract import extraction_failed
 from controller_inbox.folder_mail import kept_folder, safe_filename
 from controller_inbox.models import AttachmentRecord, DocumentType, EmailRecord, Importance
+from controller_inbox.patterns import when_used
 from controller_inbox.pipeline import attachment_text
 from controller_inbox.store import Store, shown_text
 
@@ -25,8 +26,8 @@ ACCEPTED = {
     ".pdf", ".docx", ".xlsx", ".xlsm", ".xls", ".csv", ".pptx", ".txt", ".md", ".rtf", ".html", ".htm",
     ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp",
 }
-_ID = re.compile(r"[0-9a-f]{12}")
-_CITE = re.compile(r"\s?\[\d+\]")
+_ID = when_used(r"[0-9a-f]{12}")
+_CITE = when_used(r"\s?\[\d+\]")
 
 
 def new_id() -> str:

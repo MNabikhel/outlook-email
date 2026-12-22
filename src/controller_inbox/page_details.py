@@ -28,6 +28,7 @@ from typing import Iterable
 from controller_inbox import payapp, table_lookup, tables, teach, vision
 from controller_inbox.money import fmt_money, symbol_for
 from controller_inbox.page_view import _plain
+from controller_inbox.patterns import when_used
 
 # Room around a table's cells when it is outlined, as a fraction of the page.
 PAD = 0.006
@@ -188,9 +189,9 @@ def _box(found: list[dict], indices: Iterable[int | None]) -> dict | None:
     return {"x": round(x0, 5), "y": round(y0, 5), "w": round(x1 - x0, 5), "h": round(y1 - y0, 5)}
 
 
-_ITEMS = re.compile(r"\b(description|items?|qty|quantity|unit|price|rate|amount|hours|product|service|sku|part)\b", re.I)
+_ITEMS = when_used(r"\b(description|items?|qty|quantity|unit|price|rate|amount|hours|product|service|sku|part)\b", re.I)
 # A table of totals counts its tax, shipping and discount lines among them: not the total-row rule of totals.py.
-_TOTALS = re.compile(r"^\s*(sub-?\s?total|total|(sales\s*)?tax|vat|gst|hst|amount\s*due|balance(\s*due)?|shipping|freight|discount|grand\s*total)", re.I)
+_TOTALS = when_used(r"^\s*(sub-?\s?total|total|(sales\s*)?tax|vat|gst|hst|amount\s*due|balance(\s*due)?|shipping|freight|discount|grand\s*total)", re.I)
 
 
 def _label(columns: list[str], rows: list[list[str]], heading: str, number: int) -> str:
@@ -290,7 +291,7 @@ def _model_tables(model_text: str, found: list[dict]) -> list[dict]:
     return out
 
 
-_NUMBER = re.compile(r"^[-(]?\s*[$€£]?\s*\d[\d,]*(?:\.\d+)?\)?%?$")
+_NUMBER = when_used(r"^[-(]?\s*[$€£]?\s*\d[\d,]*(?:\.\d+)?\)?%?$")
 
 
 def _lines(found: list[dict]) -> list[list[int]]:
@@ -589,10 +590,10 @@ def _beside(found: list[dict], label: int, kind: str) -> int | None:
     return None
 
 
-_TOTAL_HEADING = re.compile(r"(?i)^\s*(?:grand\s+)?total\b|^\s*balance\b|^\s*amount\s+due\b")
+_TOTAL_HEADING = when_used(r"(?i)^\s*(?:grand\s+)?total\b|^\s*balance\b|^\s*amount\s+due\b")
 # A heading that names what is owed ("Total", "Total due", "Balance", "Amount due"), over one that names a total of
 # something else ("Total Cost" on a prepaid schedule, whose row's balance is what is left at the period's end).
-_DUE_HEADING = re.compile(
+_DUE_HEADING = when_used(
     r"(?i)^\s*(?:grand\s+)?total\s*(?:$|(?:due|amount|balance|payable)\b)|^\s*balance\b|^\s*amount\s+due\b"
 )
 
