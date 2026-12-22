@@ -1390,6 +1390,12 @@ def questions_beside(own: str) -> list[str]:
     return found
 
 
+def wants_nothing(own: str) -> bool:
+    """Whether an email says outright that nothing is needed: "fyi", "for your records", "no action required"."""
+    text = _straight(unwrap(own))
+    return bool(_NOT_WANTED.search(text) or _NOTHING_WANTED.search(text))
+
+
 def says_nothing_is_wanted(subject: str, own: str) -> bool:
     """Whether an email tells how things stand ("fyi", "all set", "received", "shipped", "thanks") and leaves it there."""
     text = _straight(unwrap(own))

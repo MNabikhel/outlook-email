@@ -1298,6 +1298,7 @@ _MONEY_MOVED = re.compile(
 A_QUOTE = "a quote, not an invoice"
 A_RECEIPT = "a receipt, not a bill"
 A_WAIVER = "a lien waiver, not a bill"
+A_LETTER = "a letter that asks for something by a day"
 BACK_PAY = "A colleague wants to be paid back"
 A_LATE_BILL = "A bill that is late, and no other email brings it"
 NOTHING_OPEN = "a statement that ends at 0.00"
@@ -1608,7 +1609,8 @@ def classify_document(
         if has_text is False and ("pdf" in ctype or name.endswith((".pdf", ".gif", ".bmp", ".webp", ".heic", ".heif"))):
             # Its pages are pictures. Another file with no text (a program, an empty one) is no scan.
             return Classification(DocumentType.IMAGE_SCAN, 0.3, ["no extractable text"], importance=Importance.LOW, importance_score=25)
-        return Classification(DocumentType.OTHER, 0.2, ["no stronger pattern matched"], importance=Importance.LOW, importance_score=20)
+        asks = _letter_asks(extracted_text, name)
+        return Classification(DocumentType.OTHER, 0.2, [A_LETTER if asks else "no stronger pattern matched"], importance=Importance.LOW, importance_score=20)
 
     best_type, (weight, reasons, flags) = max(scores.items(), key=lambda item: item[1][0])
     if best_type in INVOICE_DOCUMENTS and is_data_file(filename, content_type) and "filename" not in reasons:
@@ -1629,6 +1631,16 @@ def classify_document(
         reasons=reasons,
         flags=flags,
     )
+
+
+def _letter_asks(text: str, name: str) -> bool:
+    """Whether a file no rule places is a letter with a request and a day: a scan from the copier whose email says nothing."""
+    from controller_inbox.extract import asked_by
+
+    text = normalize_text(text)[:20_000]
+    if not text or name.endswith(DATA_FILE_EXTENSIONS) or mail_words.sells(text):
+        return False
+    return any(asked_by(part, as_of=date(2000, 1, 1)) for part in mail_words.requests(text) if len(part) <= 500)
 
 
 def classify_email(
@@ -1734,7 +1746,9 @@ def classify_email(
     if given and not told and not to_another:
         told = ["asks_you"]
     if not told and not to_another and fraud not in {"high", "caution"} and category in _SAY_NOTHING_OF_IT | {DocumentType.NOTIFICATION} and not mail_words.from_a_machine(sender):
-        if mail_asks.hands_on(subject, body, own):
+        if any(A_LETTER in item.reasons for item in attachments) and not mail_words.wants_nothing(own):
+            told = ["asks_you"]
+        elif mail_asks.hands_on(subject, body, own):
             told = ["asks_you"]
             kind = DocumentType.REPLY_NEEDED if kind in _SAY_NOTHING_OF_IT else kind
         elif (

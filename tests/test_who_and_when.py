@@ -194,6 +194,15 @@ def test_a_second_question_waits_for_its_own_answer(drop):  # noqa: F811
     assert tasks(email) == ["Reply to Priya Rao: Year end", "Answer: Also, are we still ok to close on the 8th?"]
 
 
+def test_a_scanned_letter_that_asks_by_a_day_is_brought_up(drop):  # noqa: F811
+    letter = pdf("COUNTY RECORDS OFFICE", "Dear Ms. Reyes,", "Please send us a copy of the site plan by January 13, 2027.", "Records clerk")
+    note = "You have received a scanned document from the device FRONT DESK. Pages: 1"
+    email = drop("Scan from copier", note, sender="Copier <copier@harborpointgroup.com>", files=[("SKM_1.pdf", letter)])
+    assert important(email) and days(email) == ["2027-01-13"]
+    plain = pdf("COUNTY RECORDS OFFICE", "Dear Ms. Reyes,", "The site plan is on file since January 13, 2025.", "Records clerk")
+    assert not important(drop("Scan from copier", note, sender="Copier <copier@harborpointgroup.com>", files=[("SKM_2.pdf", plain)]))
+
+
 # Trouble, told and not asked -----------------------------------------------------------------------------------------------
 
 
