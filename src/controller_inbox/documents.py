@@ -27,7 +27,7 @@ from datetime import date, datetime, time, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
-from controller_inbox import ocr, pdf_layout, tables
+from controller_inbox import file_kinds, ocr, pdf_layout, tables
 
 # pypdf and pdfminer warn on the small defects many real PDFs have ("EOF marker not found") and
 # still read them; with no logging set up, those warnings land in the user's terminal.
@@ -35,7 +35,7 @@ logging.getLogger("pypdf").setLevel(logging.ERROR)
 logging.getLogger("pdfminer").setLevel(logging.ERROR)
 
 # Raise when attachments read differently, so text stored by an older reader is read again.
-READER_VERSION = "21"
+READER_VERSION = "22"
 MAX_TEXT = 400_000
 MAX_PDF_PAGES = 300
 MAX_SHEETS = 40
@@ -44,6 +44,8 @@ MAX_COLUMNS = 60
 PART_SIZE = 1_800
 
 SPREADSHEET_SUFFIXES = (".xlsx", ".xlsm", ".xltx", ".xltm")
+WORD_SUFFIXES = (".docx", ".docm", ".dotx", ".dotm", ".doc", ".dot")
+SLIDE_SUFFIXES = (".pptx", ".pptm", ".ppsx", ".ppsm", ".potx", ".potm")
 # The line that starts each page, sheet, slide or part of a file's text ("[page 3]", "[sheet "AP" (A1:F40)]").
 MARKER_RE = re.compile(r"^\[(page \d+|sheet \"[^\"\n]*\"[^\]\n]*|slide \d+|part \d+)\]\s*$", re.M)
 # A page's own marker, with its number.
@@ -62,40 +64,20 @@ def extract_document(filename: str, content_type: str, data: bytes) -> str:
     ctype = (content_type or "").lower()
     if name.endswith(".pdf") or "pdf" in ctype:
         return cap(pdf_text(data))
-    office = name.endswith((".docx", ".pptx", *SPREADSHEET_SUFFIXES)) or "openxmlformats" in ctype
-    if office and _password_protected(data):
-        return _PROTECTED_NOTE
-    if name.endswith(".docx") or "wordprocessingml" in ctype:
-        return cap(docx_text(data))
+    if file_kinds.protected(data):
+        return file_kinds.PROTECTED
+    named_other = name.endswith((*SPREADSHEET_SUFFIXES, ".xls", *SLIDE_SUFFIXES, ".csv", ".tsv"))
+    if name.endswith(WORD_SUFFIXES) or (not named_other and ("wordprocessingml" in ctype or ctype == "application/msword")):
+        return cap(_word_named_text(data, name))
     if name.endswith(SPREADSHEET_SUFFIXES) or "spreadsheetml" in ctype:
         return cap(xlsx_text(data))
     if name.endswith(".xls") or ctype == "application/vnd.ms-excel":
         return cap(_excel_named_text(data, filename or "table.csv"))
-    if name.endswith(".pptx") or "presentationml" in ctype:
+    if name.endswith(SLIDE_SUFFIXES) or "presentationml" in ctype:
         return cap(pptx_text(data))
     if name.endswith((".csv", ".tsv")) or ctype in {"text/csv", "application/csv", "text/tab-separated-values"}:
         return cap(csv_text(data, filename or "table.csv"))
     return ""
-
-
-_PROTECTED_NOTE = "[This file is password-protected, so CloseDesk can't read it. Open it with its password to see what it says.]"
-
-
-def _password_protected(data: bytes) -> bool:
-    """A Word, Excel or PowerPoint file saved with a password: it is no longer a zip but an encrypted package
-    inside an OLE file."""
-    if not data.startswith(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"):
-        return False
-    try:
-        import olefile
-
-        ole = olefile.OleFileIO(data)
-        try:
-            return bool(ole.exists("EncryptedPackage"))
-        finally:
-            ole.close()
-    except Exception:
-        return False
 
 
 # The last line of a file's text that is longer than is kept.
@@ -557,24 +539,82 @@ def _office_refusal(data: bytes, *, workbook: bool = False) -> str:
 _W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 
 
-def docx_text(data: bytes) -> str:
-    """Paragraphs and tables in reading order, with headings, tracked insertions, and comments."""
-    from docx import Document
+def word_file_kind(data: bytes) -> str:
+    """What a file named as a Word document is, by its first bytes, as Word itself opens it: "docx", "rtf", "page" (a
+    web page), "saved page" (one kept in a single file), "xml", "old" (Word 97-2003) or "text"; "" for anything else."""
+    if data[:2] == b"PK":
+        return "docx"
+    if data.startswith(file_kinds.OLE):
+        return "old"
+    if data.lstrip()[:5] == b"{\\rtf":
+        return "rtf"
+    start = decode_text(data[:4096]).lstrip("\ufeff")
+    if "<w:wordDocument" in start or "<pkg:package" in start:
+        return "xml"
+    if file_kinds.is_page(start):
+        return "page"
+    if file_kinds.saved_page(data):
+        return "saved page"
+    return "text" if start.strip() and all(char.isprintable() or char in "\r\n\t\f" for char in start) else ""
 
+
+def _word_named_text(data: bytes, name: str) -> str:
+    """A file called a Word document, by its name or its type, read as what it is. Many programs save RTF or a web page
+    as .doc; a real Word 97-2003 document isn't read here, and its text says so."""
+    from controller_inbox.extract import _rtf_text, html_to_text
+
+    kind = word_file_kind(data)
+    if kind == "rtf":
+        return _rtf_text(data)
+    if kind == "page":
+        return html_to_text(decode_text(data))
+    if kind == "saved page":
+        return html_to_text(file_kinds.saved_page(data))
+    if kind == "xml":
+        return file_kinds.word_xml_text(decode_text(data))
+    if kind == "docx" or (not kind and name.endswith((".docx", ".docm", ".dotx", ".dotm"))):
+        return docx_text(data)
+    if kind == "text":
+        return decode_text(data)
+    return file_kinds.cant_read(".dot" if name.endswith(".dot") else ".doc")
+
+
+def open_docx(data: bytes):
+    """A Word document, or a template or a document with macros, which hold the same (no macro is run)."""
+    from docx.opc.part import PartFactory
+    from docx.package import Package
+    from docx.parts.document import DocumentPart
+
+    for kind in ("openxmlformats-officedocument.wordprocessingml.template", "ms-word.document.macroEnabled", "ms-word.template.macroEnabledTemplate"):
+        PartFactory.part_type_for.setdefault(f"application/vnd.{kind}.main+xml", DocumentPart)
+    part = Package.open(io.BytesIO(data)).main_document_part
+    if not isinstance(part, DocumentPart):
+        raise ValueError("not a Word document")
+    return part.document
+
+
+TRACKED = "[This draft has tracked changes: inserted text is shown, deletions are marked [deleted: …].]"
+
+
+def docx_text(data: bytes) -> str:
+    """Paragraphs and tables in reading order, with headings, tracked insertions, footnotes and comments."""
     if refused := _office_refusal(data):
         return refused
-    document = Document(io.BytesIO(data))
+    document = open_docx(data)
     top, bottom = docx_margins(document)
     lines = _docx_lines(top)
     lines += [""] if lines else []
     lines += _docx_lines(_docx_blocks(document.element.body))
     foot = _docx_lines(bottom)
     lines += ["", *foot] if foot else []
+    for title, notes in docx_notes(document):
+        said = [" ".join(_docx_lines(_docx_blocks(note))).strip() for _number, note in notes]
+        lines += ["", f"{title} in the document:"] + [f"- {text}" for text in said if text]
     comments = _docx_comments(document)
     if comments:
         lines += ["", "Comments in the document:"] + [f"- {item}" for item in comments]
     if any("[deleted:" in line for line in lines):
-        lines.insert(0, "[This draft has tracked changes: inserted text is shown, deletions are marked [deleted: …].]")
+        lines.insert(0, TRACKED)
     return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
 
 
@@ -622,6 +662,28 @@ def docx_margins(document) -> tuple[list, list]:
     return kept
 
 
+def docx_notes(document) -> list[tuple[str, list[tuple[int, Any]]]]:
+    """The document's footnotes, then its endnotes, each kind as [(its number, its element)] in the order the text calls
+    them. The rules Word keeps among them (the line over the notes) are left out."""
+    from docx.oxml import parse_xml
+
+    found = []
+    for title, kind in (("Footnotes", "footnote"), ("Endnotes", "endnote")):
+        called = list(dict.fromkeys(mark.get(f"{_W}id") for mark in document.element.body.iter(f"{_W}{kind}Reference")))
+        part = next((rel.target_part for rel in document.part.rels.values() if not rel.is_external and rel.reltype.endswith(f"/{kind}s")), None)
+        if not called or part is None:
+            continue
+        try:
+            held = {note.get(f"{_W}id"): note for note in parse_xml(part.blob).iter(f"{_W}{kind}")}
+        except Exception:  # noqa: BLE001 - the rest of the document is still read
+            found.append((title, [(1, parse_xml(f'<w:footnote xmlns:w="{_W[1:-1]}"><w:p><w:r><w:t>(they couldn\'t be read: open the file to see them)</w:t></w:r></w:p></w:footnote>'))]))
+            continue
+        notes = [(number, held[key]) for number, key in enumerate(called, start=1) if key in held]
+        if notes:
+            found.append((title, notes))
+    return found
+
+
 _DELETED = re.compile(r"\[deleted: [^\]\n]*\]")
 
 
@@ -640,6 +702,8 @@ def _docx_blocks(parent):
             content = child.find(f"{_W}sdtContent")
             if content is not None:
                 yield from _docx_blocks(content)
+        elif child.tag == f"{_W}customXml":
+            yield from _docx_blocks(child)
         else:
             yield child
 
@@ -662,8 +726,10 @@ def _docx_runs(element, parts: list[str]) -> None:
             parts.append(node.text)
         elif node.tag == f"{_W}delText" and node.text:
             parts.append(f"[deleted: {node.text}]")
-        elif node.tag == f"{_W}tab":
+        elif node.tag in {f"{_W}tab", f"{_W}ptab"}:
             parts.append("\t")
+        elif node.tag == f"{_W}noBreakHyphen":
+            parts.append("-")
         elif node.tag in {f"{_W}br", f"{_W}cr"}:
             parts.append("\n")
         else:
@@ -693,7 +759,7 @@ def _docx_table(element) -> list[str]:
     grid: list[list[str | None]] = []
     marked = False
     bold: list[bool] = []
-    for number, row in enumerate(element.findall(f"{_W}tr")):
+    for number, row in enumerate(row for row in _docx_blocks(element) if row.tag == f"{_W}tr"):
         if number == 0:
             marked = row.find(f"{_W}trPr/{_W}tblHeader") is not None
         # A row that starts further right (Word's "grid before") has no cells for the columns it skips.
@@ -752,13 +818,7 @@ def _docx_own(paragraph, cell) -> bool:
 
 def _docx_cells(row):
     """A row's own cells, including those inside content controls, not those of a table nested in one."""
-    for child in row:
-        if child.tag == f"{_W}tc":
-            yield child
-        elif child.tag == f"{_W}sdt":
-            content = child.find(f"{_W}sdtContent")
-            if content is not None:
-                yield from _docx_cells(content)
+    return (child for child in _docx_blocks(row) if child.tag == f"{_W}tc")
 
 
 def _docx_bold(run) -> bool:
@@ -1461,26 +1521,38 @@ def _excel_named_text(data: bytes, filename: str) -> str:
     """A file called a workbook, by its name or by the type Windows gives every .csv, read as what it
     is: an Excel 97-2003 workbook, an .xlsx renamed, a web page table saved as .xls, or delimited text."""
     if data[:4] == b"\xd0\xcf\x11\xe0":
-        return xls_text(data)
+        import xlrd
+
+        try:
+            return xls_text(data)
+        except xlrd.XLRDError as exc:
+            if "encrypted" in str(exc):
+                return file_kinds.PROTECTED
+            raise
     if data[:4] == b"PK\x03\x04":
         return xlsx_text(data)
     text = decode_text(data[:4096]).lstrip("﻿ \t\r\n")
-    if re.match(r"(?is)(?:<!--.*?-->\s*)*<(?:!doctype\s+html|html|head|body|meta|table|\?xml)\b", text):
+    if text.lower().startswith("<?xml") or file_kinds.is_page(text):
         return markup_table_text(data, filename)
+    if page := file_kinds.saved_page(data):
+        return markup_table_text(page.encode("utf-8", "replace"), filename)
     return csv_text(data, filename)
 
 
 def markup_table_text(data: bytes, filename: str) -> str:
     """The rows of the tables in a web page, as a sheet. "Export to Excel" in many web apps sends one
     named .xls; an Excel 2003 XML workbook has the same shape (``Row`` and ``Cell``). Each table, or each
-    worksheet of an XML workbook, is a sheet of its own: its rows are under its own headers."""
+    worksheet of an XML workbook, is a sheet of its own: its rows are under its own headers. What a web page says
+    around its tables (the invoice's number over them, the total and where to pay under them) keeps its place, a line
+    each; in an XML workbook that is only the file's own settings, and is left out."""
     from html.parser import HTMLParser
 
     # (sheet name, rows) for each table; the rows of the one being read are ``state["rows"]``.
     sections: list[tuple[str, list[list[str]]]] = []
-    loose: list[str] = []
+    loose: list[str] = []  # the words outside the cells of the line being read
+    around: list[tuple[int, str]] = []  # each such line, with how many tables come before it
     cell: list[str] = []
-    state: dict = {"in_cell": False, "span": 1, "down": 0, "start": 0, "skip": 0, "rows": [], "carry": {}}
+    state: dict = {"book": False, "in_cell": False, "span": 1, "down": 0, "start": 0, "skip": 0, "rows": [], "carry": {}}
 
     def new_section(name: str = "") -> None:
         # A table nested in a cell, or the Table inside a Worksheet, goes on in the section it opens in until
@@ -1513,6 +1585,14 @@ def markup_table_text(data: bytes, filename: str) -> str:
             if ahead:
                 pad_to(max(ahead) + 1)
 
+    def end_line() -> None:
+        line = re.sub(r"\s+", " ", "".join(loose)).strip()
+        loose.clear()
+        if line:
+            # A table's caption is inside it, before its first row.
+            unread = bool(sections) and not any(any(row) for row in state["rows"])
+            around.append((len(sections) - unread, line))
+
     def end_cell() -> None:
         if state["in_cell"]:
             row = state["rows"][-1]
@@ -1529,8 +1609,14 @@ def markup_table_text(data: bytes, filename: str) -> str:
         def handle_starttag(self, tag, attrs):
             tag = tag.rsplit(":", 1)[-1]
             found = {name.rsplit(":", 1)[-1]: value or "" for name, value in attrs}
-            if tag in ("script", "style"):
+            if tag not in _INLINE:
+                end_line()
+            if tag in ("workbook", "worksheet"):
+                state["book"] = True
+            if tag in _UNSHOWN:
                 state["skip"] += 1
+            elif tag == "body":
+                state["skip"] = 0
             elif tag in ("table", "worksheet"):
                 end_cell()
                 end_row()
@@ -1565,7 +1651,9 @@ def markup_table_text(data: bytes, filename: str) -> str:
 
         def handle_endtag(self, tag):
             tag = tag.rsplit(":", 1)[-1]
-            if tag in ("script", "style"):
+            if tag not in _INLINE:
+                end_line()
+            if tag in _UNSHOWN:
                 state["skip"] = max(0, state["skip"] - 1)
             elif tag in ("td", "th", "cell"):
                 end_cell()
@@ -1582,13 +1670,39 @@ def markup_table_text(data: bytes, filename: str) -> str:
     reader.feed(decode_text(data))
     reader.close()
     end_cell()
-    filled = _joined_headers([(name, rows) for name, rows in sections if any(any(row) for row in rows)])
-    if not filled:
-        return re.sub(r"\s+", " ", " ".join(loose)).strip()
-    if len(filled) == 1:
-        return _rows_text(filled[0][1], filename)
-    names = [(name or f"{filename} table {number}").replace('"', "'") for number, (name, _rows) in enumerate(filled, start=1)]
-    return "\n\n".join(_rows_text(rows, name) for name, (_name, rows) in zip(names, filled))
+    end_line()
+    if state["book"]:
+        around = []
+    # The tables with rows, in runs with nothing written between them, and the lines before each run.
+    runs: list[tuple[list[str], list[tuple[str, list[list[str]]]]]] = [([], [])]
+    said = 0
+    for index in range(len(sections) + 1):
+        while said < len(around) and around[said][0] <= index:
+            if runs[-1][1]:
+                runs.append(([], []))
+            runs[-1][0].append(around[said][1])
+            said += 1
+        if index < len(sections) and any(any(row) for row in sections[index][1]):
+            runs[-1][1].append(sections[index])
+    joined = [(lines, _joined_headers(tables_here)) for lines, tables_here in runs]
+    several = sum(len(filled) for _lines, filled in joined) > 1
+    out: list[str] = []
+    number = 0
+    for lines, filled in joined:
+        if lines:
+            out.append("\n".join(lines))
+        for name, rows in filled:
+            number += 1
+            out.append(_rows_text(rows, (name or f"{filename} table {number}").replace('"', "'") if several else filename))
+    return "\n\n".join(out).strip()
+
+
+# Tags that go on in the line they are in, and those whose text a web page doesn't show.
+_INLINE = {
+    "a", "abbr", "b", "bdi", "bdo", "big", "cite", "code", "del", "dfn", "em", "font", "i", "ins", "kbd", "label", "mark", "nobr", "q", "s",
+    "samp", "small", "span", "strike", "strong", "sub", "sup", "time", "tt", "u", "var", "wbr",
+}
+_UNSHOWN = {"script", "style", "title", "xml"}
 
 
 def _joined_headers(sections: list[tuple[str, list[list[str]]]]) -> list[tuple[str, list[list[str]]]]:
@@ -1835,12 +1949,22 @@ def _fmt(value, *, grouped: bool = True) -> str:
 # PowerPoint ----------------------------------------------------------------------------------
 
 
-def pptx_text(data: bytes) -> str:
-    from pptx import Presentation
+def open_pptx(data: bytes):
+    """A PowerPoint deck, or a show (.ppsx) or template (.potx), which hold the same slides."""
+    import pptx  # noqa: F401 - its parts are known once it is imported
+    from pptx.package import Package
+    from pptx.parts.presentation import PresentationPart
 
+    part = Package.open(io.BytesIO(data)).main_document_part
+    if not isinstance(part, PresentationPart):
+        raise ValueError("not a PowerPoint deck")
+    return part.presentation
+
+
+def pptx_text(data: bytes) -> str:
     if refused := _office_refusal(data):
         return refused
-    deck = Presentation(io.BytesIO(data))
+    deck = open_pptx(data)
     parts: list[str] = []
     for index, slide in enumerate(deck.slides, start=1):
         if index > 150:

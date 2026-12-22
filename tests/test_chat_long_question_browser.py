@@ -33,7 +33,7 @@ def test_pasted_text_is_kept_whole_and_one_too_long_is_not_sent(settings, store,
         page.evaluate("text => document.execCommand('insertText', false, text)", PASTED)
         assert box.input_value() == PASTED, "over 1,000 characters"
         box.press("Enter")
-        page.wait_for_selector(".msg.bot:has-text('It does.')")
+        page.wait_for_selector("#chat .msg-text:has-text('It does.')")
         assert asked == [PASTED]
 
         long = "x" * assistant.MAX_QUESTION + " " + ASKED
@@ -47,5 +47,5 @@ def test_pasted_text_is_kept_whole_and_one_too_long_is_not_sent(settings, store,
         box.fill("Short again?")
         assert "Too long" not in hint.inner_text()
         box.press("Enter")
-        page.wait_for_function("document.querySelectorAll('.msg.bot').length === 2")
+        page.wait_for_function("[...document.querySelectorAll('#chat .msg-text')].filter((el) => el.textContent.includes('It does.')).length === 2")
         assert asked[1:] == ["Short again?"]

@@ -12,7 +12,8 @@ from dateutil import parser as date_parser
 
 from controller_inbox import money
 from controller_inbox.classify import reads_as_credit, strip_html_comments
-from controller_inbox.documents import decode_text, extract_document, without_deletions
+from controller_inbox import file_kinds
+from controller_inbox.documents import TRACKED, cap, decode_text, extract_document, markup_table_text, without_deletions
 from controller_inbox.models import ExtractedFields
 from controller_inbox.ocr import image_text
 from controller_inbox.totals import is_total_label, is_total_word
@@ -550,22 +551,29 @@ def extract_text_from_bytes(filename: str, content_type: str, data: bytes) -> st
         if structured:
             return structured
         if name.endswith((".txt", ".md")) or ctype.startswith("text/plain"):
-            return decode_text(data)[:400_000]
+            return cap(decode_text(data))
         if name.endswith((".ics", ".vcs")) or "calendar" in ctype:
             # An invitation is kept whole: its meetings are read again from it overnight, after an update and when
             # a hold is cleared, and a sample cut short of its END:VEVENT holds no meeting.
             return decode_text(data)[:400_000]
         if name.endswith(".rtf") or "rtf" in ctype:
-            return _rtf_text(data)
+            return cap(_rtf_text(data))
         if "html" in ctype or name.endswith((".html", ".htm")):
-            return html_to_text(decode_text(data))
-        if ctype.startswith("image/") or name.endswith((".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp")):
-            return image_text(data)
+            return cap(html_to_text(decode_text(data)))
+        if name.endswith(".xml") or ctype in ("text/xml", "application/xml"):
+            return cap(_xml_named_text(data, filename))
+        if name.endswith((".json", ".log")):
+            return cap(decode_text(data))
+        if ctype.startswith("image/") or name.endswith((".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp", ".jfif", ".heic", ".heif")):
+            # An iPhone photo can't be opened here, whatever its name.
+            return image_text(data) or (file_kinds.cant_read(".heic") if file_kinds.is_heif(data) else "")
         if name.endswith(".zip") or "zip" in ctype:
             return zip_text(data)
+        if note := file_kinds.cant_read(file_kinds.ending(name)):
+            return note
     except Exception as exc:  # extraction should never fail the pipeline
         return f"{EXTRACTION_ERROR} {exc}]"
-    # Last resort: if it looks like text, keep a sample. Cut on a character boundary, so a
+    # Last resort: if its start looks like text, it is read as text. The sample is cut on a character boundary, so a
     # UTF-8 character split at byte 2000 does not make a whole text file look binary.
     cut = min(len(data), 2000)
     back = 0
@@ -576,7 +584,7 @@ def extract_text_from_bytes(filename: str, content_type: str, data: bytes) -> st
         try:
             decoded = sample.decode("utf-8")
             if decoded.isprintable() or "\n" in decoded:
-                return decoded
+                return cap(decode_text(data))
         except UnicodeDecodeError:
             return ""
     return ""
@@ -596,9 +604,24 @@ _RTF_MARKS = {
 }
 
 
-def _rtf_text(data: bytes) -> str:
+def _xml_named_text(data: bytes, filename: str) -> str:
+    """An .xml file: an Excel or Word document saved as XML as what it is, a web page as its text, any other as its
+    fields, one a line."""
+    text = decode_text(data)
+    start = text[:4096]
+    if "urn:schemas-microsoft-com:office:spreadsheet" in start:
+        return markup_table_text(data, filename)
+    if "<w:wordDocument" in start or "<pkg:package" in start:
+        return file_kinds.word_xml_text(text)
+    if file_kinds.is_page(start):
+        return html_to_text(text)
+    return file_kinds.xml_text(text) or text
+
+
+def _rtf_text(data: bytes, *, accepted: bool = False) -> str:
     """The text of an RTF document. Characters written as codes (\\'a3 for £, \\u8364 for €) are decoded in
-    the document's code page; font and colour tables, pictures and other hidden groups are left out."""
+    the document's code page; font and colour tables, pictures and other hidden groups are left out. What a tracked
+    change deleted is marked "[deleted: …]", as in a .docx, or left out when ``accepted``."""
     raw = data.decode("latin-1")
     page = re.search(r"\\ansicpg(\d+)", raw[:4096])
     encoding = f"cp{page.group(1)}" if page else "cp1252"
@@ -608,7 +631,9 @@ def _rtf_text(data: bytes) -> str:
         encoding = "cp1252"
     out: list[str] = []
     coded = bytearray()  # \'hh bytes, decoded together so a two-byte character stays whole
-    groups: list[tuple[bool, int]] = []
+    groups: list[tuple[bool, int, bool]] = []
+    gone: list[tuple[int, int]] = []  # the pieces of ``out`` a tracked change deleted, first and past the last
+    deleted, since = False, 0
     hidden, fallback, drop = False, 1, 0  # after \uN, the next ``fallback`` characters repeat it for old readers
     for match in _RTF_TOKEN.finditer(raw):
         word, number, code, symbol, brace, text = match.groups()
@@ -616,14 +641,26 @@ def _rtf_text(data: bytes) -> str:
             out.append(coded.decode(encoding, errors="replace"))
             coded.clear()
         if brace == "{":
-            groups.append((hidden, fallback))
+            groups.append((hidden, fallback, deleted))
         elif brace == "}":
-            hidden, fallback = groups.pop() if groups else (hidden, fallback)
+            before = deleted
+            hidden, fallback, deleted = groups.pop() if groups else (hidden, fallback, deleted)
+            if before and not deleted:
+                gone.append((since, len(out)))
+            elif deleted and not before:
+                since = len(out)
             drop = 0
         elif symbol == "*" or word in _RTF_HIDDEN:
             hidden = True
         elif hidden:
             continue
+        elif word == "deleted" or (word == "plain" and deleted):
+            on = word == "deleted" and number != "0"
+            if on and not deleted:
+                since = len(out)
+            elif deleted and not on:
+                gone.append((since, len(out)))
+            deleted = on
         elif code:
             if drop:
                 drop -= 1
@@ -644,6 +681,17 @@ def _rtf_text(data: bytes) -> str:
             out.append(text)
     if coded:
         out.append(coded.decode(encoding, errors="replace"))
+    if deleted:
+        gone.append((since, len(out)))
+    marked = False
+    for first, last in gone:
+        lines = "".join(out[first:last]).replace("[", "(").replace("]", ")").split("\n")
+        out[first:last] = [""] * (last - first)
+        if last > first and not accepted:
+            out[first] = "\n".join(f"[deleted: {line}]" if line.strip() else line for line in lines)
+            marked = marked or any(line.strip() for line in lines)
+    if marked:
+        out.insert(0, TRACKED + "\n")
     text = "".join(out).encode("utf-16", "surrogatepass").decode("utf-16", errors="replace")
     return collapse_ws(re.sub(r"(?: \| )+(?=\n|$)", "", text))
 

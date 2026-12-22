@@ -884,7 +884,7 @@ export function createSettings(ctx) {
         h("li", null, b("Classic Outlook (Windows):"), " select yesterday's mail (click the first, Shift+click the last), then drag the selection onto the ", code("incoming"), " folder in File Explorer. Each message is saved as a ", code(".msg"), " with its attachments inside."),
         h("li", null, b("New Outlook / Outlook on the web:"), " open a message, choose ", b("… → Save as"), " (or ", b("Download"), "), and save the ", code(".eml"), " into the ", code("incoming"), " folder. Dragging to the folder works too."),
         h("li", null, b("Outlook for Mac:"), " drag messages from the list into the ", code("incoming"), " folder in Finder."),
-        h("li", null, "Then click ", b("Process new mail"), " here or at the top of the page, or double-click ", code("CloseDesk"), " in the project folder.")
+        h("li", null, "Then click ", b("Process new mail"), " here or at the top of the page, or open CloseDesk again.")
       ),
       h("p", { class: "set-help" }, "A desktop shortcut to the drop folder makes this a ten-second job. Dropping the same email twice is fine — it is recognized and not filed twice."),
       data.outlook.available ? h("p", { class: "set-help" }, "Using classic Outlook on this computer? ", h("a", { href: "#set-outlook" }, "Sync inbox"), " below connects it once and copies your mail in by itself, read only.") : null,
@@ -907,7 +907,7 @@ export function createSettings(ctx) {
       "Running it every morning",
       "today",
       "",
-      h("p", null, "Double-click ", code("CloseDesk.bat"), " (Windows) or ", code("CloseDesk.command"), " (Mac) in the project folder. It reads the drop folder, lets the model read, writes today's digest, and opens this dashboard."),
+      h("p", null, "Open ", b("CloseDesk"), " with its shortcut: on the Desktop or in the Start menu (Windows), in Applications or the Dock (Mac). Double-clicking ", code("CloseDesk.bat"), " or ", code("CloseDesk.command"), " in CloseDesk's folder works too. It reads the drop folder, lets the model read, writes today's digest, and opens this dashboard."),
       h("p", { class: "set-help" }, "To have it done by itself before you start: see \u201cRun it before you wake up\u201d in the setup guide (", code("docs/SETUP.md"), " in the CloseDesk folder)."),
       facts([
         ["Last run", r.last_run || "never"],
@@ -946,11 +946,27 @@ export function createSettings(ctx) {
       "Teaching it",
       "pen",
       "",
-      h("p", null, "When a category is wrong, open the message and use ", b("Wrong category?"), ". Write one sentence on why. The next email from that sender follows your correction, the model never overwrites the message you fixed, and the example is saved to ", code(data.corrections_file), "."),
+      h("p", null, "When a category is wrong, open the message and use ", b("Wrong category?"), ". Write one sentence on why. Mail like it from that sender follows your correction, the model never overwrites the message you fixed, and the example is saved to ", code(data.corrections_file), "."),
       facts([["Corrections saved", String(data.corrections)]]),
       h("p", { class: "set-help" }, "A saved correction cannot clear a payment-instruction warning on a new message."),
+      ...(data.lessons || []).map((row) =>
+        h(
+          "div",
+          { class: "src-card", dataset: { lesson: row.id } },
+          h("p", null, b(row.category_label), ` because you corrected “${row.subject}” from ${row.sender || "an unknown sender"}`),
+          h("p", { class: "set-help" }, [row.when, row.reason].filter(Boolean).join(" · ")),
+          h("div", null, h("button", { type: "button", class: "btn btn-sm btn-quiet", onclick: (event) => save("teaching", `/api/lessons/${encodeURIComponent(row.id)}/forget`, {}, event.currentTarget, { busyText: "Removing…" }) }, "Remove"))
+        )
+      ),
+      actions("teaching"),
       h("p", null, "For fraud flags, use the ", b("Fraud check"), " on the email: “Not fraud”, trust the sender or their whole domain, or report it. See what is flagged on the ", h("a", { href: "/app/fraud", dataset: { nav: "" } }, "Fraud check page"), ". To trust a whole domain (your own company's, for example), trust it from the Fraud check of any email from it.")
     );
+  }
+
+  // Which of Outlook's folders are copied, in words: the folders inside the Inbox come with it unless that is turned off.
+  function copiedFolders() {
+    const o = data.outlook;
+    return `${o.folders.length ? "the folders you picked" : "the Inbox"}${o.subfolders ? " and the folders inside " + (o.folders.length ? "them" : "it") : ""}`;
   }
 
   /** The mail stored by an older version, read again as this one reads mail (after an update). */
@@ -1090,7 +1106,7 @@ export function createSettings(ctx) {
               )
             )
           )
-        : h("p", { class: "set-help" }, "Click ", b("Check Outlook"), " to list your folders. Until then the Inbox is copied."),
+        : h("p", { class: "set-help" }, "Click ", b("Check Outlook"), ` to list your folders. Until then CloseDesk copies ${copiedFolders()}.`),
       h("label", { class: "set-check" }, subfolders, h("span", { class: "set-check-text" }, "Include the subfolders of the folders picked")),
       actions(
         "outlook-more",
@@ -1105,7 +1121,7 @@ export function createSettings(ctx) {
       saveIt: (box, settled) => save("outlook", "/api/settings/outlook/calendar", { on: box.checked }, box, { settled }),
     });
     const disconnect = (event) => {
-      if (!window.confirm("Stop reading Outlook? The mail CloseDesk copied stays here; connecting again asks again.")) return;
+      if (!window.confirm("Stop reading Outlook? The mail CloseDesk copied stays here. Meetings read from your Outlook calendar are removed from CloseDesk's calendar (not from Outlook). Connecting again asks again.")) return;
       save("outlook", "/api/settings/outlook/disconnect", {}, event.currentTarget, { busyText: "Disconnecting…", after: () => (draft = null) });
     };
     return section(
@@ -1167,7 +1183,7 @@ export function createSettings(ctx) {
       "dialog",
       { class: "consent", "aria-labelledby": "consent-title" },
       h("h2", { id: "consent-title" }, "Connect CloseDesk to Outlook?"),
-      h("p", null, "CloseDesk will copy your mail and its attachments from classic Outlook on this computer, and keep them up to date while CloseDesk is open."),
+      h("p", null, `CloseDesk will copy your mail and its attachments from classic Outlook on this computer (${copiedFolders()}), and keep them up to date while CloseDesk is open.`),
       h(
         "ul",
         { class: "consent-list" },

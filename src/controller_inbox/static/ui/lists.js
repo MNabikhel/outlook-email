@@ -16,7 +16,7 @@ const mailFilters = [
 
 const focusFilters = [
   { id: "all", label: "All" },
-  { id: "late", label: "Overdue", test: (d) => d.kind === "overdue" },
+  { id: "late", label: "Overdue", test: (d) => d.overdue },
   { id: "today", label: "Due today", test: (d) => d.kind === "due_today" },
   { id: "soon", label: "This week", test: (d) => d.kind === "due_soon" || d.kind === "due_week" },
   { id: "new", label: "New", test: (d) => d.kind === "new_task" || d.kind === "decide" },
@@ -154,8 +154,11 @@ export function listSpec(key) {
         { id: "next_week", label: "Next week", test: due("next_week") },
         { id: "after", label: "After that", test: due("after") },
         { id: "undated", label: "No date", test: due("undated") },
-        { id: "held", label: "Held", test: (d) => d.locked },
+        { id: "held", label: "Do not pay", test: (d) => d.locked },
         { id: "old", label: "Older", test: due("old") },
+        // Drawn only while there are some.
+        { id: "hold", label: "On hold", test: due("hold"), spare: true },
+        { id: "no_ok", label: "No OK yet", test: (d) => d.no_ok, spare: true },
       ],
       empty: "No bills to pay. An invoice a vendor sends you is listed here until you mark it done.",
       // Held ones first, as Today shows them: they are the ones not to pay.
@@ -168,7 +171,7 @@ export function listSpec(key) {
           emailId: d.id,
           kind: "bill",
           data: d,
-          text: folded(`${d.vendor} ${d.vendor_email} ${d.subject} ${d.invoice} ${d.po} ${d.amount_label} ${d.codes.join(" ")}`),
+          text: folded(`${d.vendor} ${d.vendor_email} ${d.subject} ${d.invoice} ${d.po} ${d.amount_label} ${d.codes.join(" ")} ${d.said.map((one) => `${one.who} ${one.words}`).join(" ")}`),
         })),
       title: () => "Bills to pay",
     };
@@ -205,7 +208,7 @@ export function listSpec(key) {
     empty: "Nothing needs you right now.",
     items: (data) =>
       data.focus.map((d) => ({
-        key: d.action_id || d.email_id,
+        key: d.email_id, // one row an email: it keeps its place when its next task takes the ticked one's
         emailId: d.email_id,
         kind: "focus",
         data: d,
@@ -281,6 +284,8 @@ function mailRow(d) {
   ];
 }
 
+const several = (d) => Boolean(d.action_id) && d.tasks_total > 1;
+
 function focusRow(d) {
   return [
     h(
@@ -292,12 +297,12 @@ function focusRow(d) {
     ),
     h("div", { class: "item-subj" }, d.title),
     h("div", { class: "item-snip" }, d.sender, d.title !== d.subject ? ` · ${d.subject}` : ""),
-    d.more_tasks || d.files || d.locked
+    several(d) || d.files || d.locked
       ? h(
           "div",
           { class: "item-meta" },
           d.locked ? heldChip(d) : null,
-          d.more_tasks ? chip(`+${plural(d.more_tasks, "more task")}`) : null,
+          several(d) ? chip(`Task ${d.tasks_done + 1} of ${d.tasks_total}`) : null,
           d.files ? chip(String(d.files), "", "clip") : null
         )
       : null,
@@ -360,6 +365,15 @@ function codingRow(d) {
   ];
 }
 
+/** What a colleague wrote about paying a bill, in one line; ``data-said`` is the email it opens (main.js). */
+const saidLine = (one) =>
+  h(
+    "div",
+    { class: `bill-said ${one.kind}`, dataset: one.email_id ? { said: one.email_id } : null, title: one.email_id ? "Open the email at this sentence" : null },
+    one.kind === "hold" ? icon("hold", 13) : one.kind === "ok" ? icon("ok", 13) : null,
+    h("span", null, one.line)
+  );
+
 function billRow(d) {
   const late = d.group === "overdue" || d.group === "old";
   return [
@@ -375,6 +389,7 @@ function billRow(d) {
     ),
     h("div", { class: "item-subj" }, d.vendor),
     h("div", { class: "item-snip" }, [d.invoice, d.file || d.subject, d.via].filter(Boolean).join(" · ")),
+    [d.hold, d.ok, d.wrote, d.credit && { ...d.credit, kind: "credit" }].filter(Boolean).map(saidLine),
     d.locked || d.note || d.warned || d.caution || d.later || d.due_note || d.codes.length
       ? h(
           "div",

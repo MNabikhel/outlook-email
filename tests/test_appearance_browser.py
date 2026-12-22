@@ -506,18 +506,19 @@ def _drawn_apart_from_the_reason(rows: list[dict], where) -> None:
         assert pm.contrast(edge, under) >= 3.0, ("its edge shows", where, row, round(pm.contrast(edge, under), 2))
         if row["reason"] is not None:
             assert row["reason"] != "rgba(0, 0, 0, 0)" and row["reason"] != row["background"], ("the reason stays filled", where, row)
-    # The same word at the same size wherever it is: not the folder card's heading's ("NEEDS YOU").
+    # The same word at the same size wherever it is.
     assert len({row["size"] for row in rows}) == 1, (where, {row["size"] for row in rows})
 
 
-CLASSIC_TODAY = ".panel.alert li, .focus-item, .folder-card li:not(.muted)"
+CLASSIC_TODAY = ".panel.alert li, .focus-item, .came-in li"
+OPENED = "() => document.querySelectorAll('#came-in, #focus-rest').forEach((el) => (el.open = true))"
 
 
 @pytest.mark.parametrize(("width", "colors"), [(1280, "standard"), (390, "standard"), (1280, "color-blind")])
 def test_classic_today_writes_the_importance_on_each_email_when_asked(browser, settings, loaded, width, colors):
     """Today, the classic home page, had no importance on its emails with the box ticked: only the Inbox and folder
     lists had it, in their Importance column. Then it had it, but the held email said "Critical", the Medium and Low
-    words in the folder cards were grey on their fill (3.65:1), and each word was filled in the colour of the reason
+    words of the filed emails were grey on their fill (3.65:1), and each word was filled in the colour of the reason
     tag beside it ("Due today" and "HIGH" both amber)."""
     from controller_inbox import appearance
 
@@ -527,13 +528,15 @@ def test_classic_today_writes_the_importance_on_each_email_when_asked(browser, s
     page.set_viewport_size({"width": width, "height": 900})
     with serving(web.create_app(settings, loaded)) as base:
         page.goto(f"{base}/")
+        page.evaluate(OPENED)
         rows = page.evaluate(ROW_WORDS, CLASSIC_TODAY)
         # Unticked, only a held email says what it is, as the lists' held chip does (but not in the red box of emails
-        # to verify by phone, which says it): its focus row and its row in Needs you.
-        assert rows and [(row["email"], row["text"]) for row in rows if row["shown"]] == [(HELD, "Held for fraud")] * 2, rows
+        # to verify by phone, which says it): its focus row.
+        assert rows and [(row["email"], row["text"]) for row in rows if row["shown"]] == [(HELD, "Held for fraud")], rows
         assert not [row for row in page.evaluate(ROW_WORDS, ".panel.alert li") if row["shown"]]
         appearance.save(loaded, importance_words=True)
         page.reload()
+        page.evaluate(OPENED)
         rows = page.evaluate(ROW_WORDS, CLASSIC_TODAY)
         _words_say_the_right_thing(rows, "/")
         assert {"Critical", "High", "Medium", "Low"} <= {row["text"] for row in rows}
@@ -541,56 +544,6 @@ def test_classic_today_writes_the_importance_on_each_email_when_asked(browser, s
         # In the red box of emails to verify by phone, as in the digest's.
         assert [row["text"] for row in page.evaluate(ROW_WORDS, ".panel.alert li")] == ["Held for fraud"]
     context.close()
-
-
-# How much of each subject a folder card on classic Today shows on its one line: the characters before the edge it is
-# cut at (the card's, or the link's own when it cuts its words itself).
-SUBJECT_SHOWN = """() => [...document.querySelectorAll('.folder-card li:not(.muted)')].map((li) => {
-  const link = li.querySelector('a[href^="/inbox/"]');
-  const words = link.firstChild;
-  let right = li.getBoundingClientRect().right - parseFloat(getComputedStyle(li).paddingRight);
-  if (getComputedStyle(link).overflow !== 'visible') right = Math.min(right, link.getBoundingClientRect().right);
-  const range = document.createRange();
-  let shown = 0;
-  for (; shown < words.length; shown++) {
-    range.setStart(words, shown);
-    range.setEnd(words, shown + 1);
-    if (range.getBoundingClientRect().right > right + 0.5) break;
-  }
-  const tag = li.querySelector('.item-level');
-  return { email: link.getAttribute('href'), subject: words.textContent, shown, title: link.title,
-           tag: tag && getComputedStyle(tag).display !== 'none' ? tag.getBoundingClientRect().right <= right + 0.5 : null };
-})"""
-
-
-@pytest.mark.parametrize("width", [981, 1100, 1280])
-def test_the_importance_word_leaves_the_subject_its_line_in_todays_folder_cards(browser, settings, loaded, width):
-    """Each email in classic Today's "Needs you", "Worth knowing" and "Filed for reference" is one line, cut with "…"
-    at the card's edge, and the word was put at its start: at 981px wide the held email went from 27 characters of
-    its subject to 10 ("HELD FOR FRAUD  Urgent: …"), and the Critical ones from about 25 to 15. The word has a line
-    of its own, above the subject."""
-    from controller_inbox import appearance
-
-    context = _context(browser, "light")
-    page = context.new_page()
-    page.set_viewport_size({"width": width, "height": 900})
-    with serving(web.create_app(settings, loaded)) as base:
-        page.goto(f"{base}/")
-        without = page.evaluate(SUBJECT_SHOWN)
-        appearance.save(loaded, importance_words=True)
-        page.reload()
-        shown = page.evaluate(SUBJECT_SHOWN)
-    context.close()
-    assert len(shown) == len(without) >= 6 and [row["email"] for row in shown] == [row["email"] for row in without]
-    assert [row for row in without if row["shown"] < len(row["subject"])], ("some subjects are cut", width, without)
-    cut = {
-        row["subject"]: (before["shown"], row["shown"])
-        for row, before in zip(shown, without, strict=True)
-        if row["shown"] < before["shown"] - 2
-    }
-    assert not cut, (width, cut)
-    assert all(row["tag"] is True for row in shown), ("each word shown, inside the card", shown)
-    assert all(row["title"] == row["subject"] for row in shown), "the whole subject under the pointer"
 
 
 MODEL_FLAGS = """() => [...document.querySelectorAll('table.mail tbody tr')].map((tr) => {
@@ -887,7 +840,7 @@ def _classic_edge_of(store, email_id: str, colors: str) -> str | None:
 @pytest.mark.parametrize("path", ["/", "/digest"])
 def test_classic_today_and_the_digest_mark_critical_high_and_held_in_every_list(browser, settings, loaded, colors, path):
     """Settings says the classic pages follow it, and that without the importance words Critical, High and held
-    emails are marked by a colored edge; but classic Today's folder cards and the classic digest's lists of emails
+    emails are marked by a colored edge; but the emails that came in on classic Today and the classic digest's lists of emails
     marked none of them, the held wiring email, the CP2000 notice and the Critical duplicate invoice included. They
     have the Inbox's edges now, in the card's margin; a held email says so in words too, its red edge being nearly a
     Critical one's. The red box of emails to verify by phone has no edge, and says it."""
@@ -899,13 +852,15 @@ def test_classic_today_and_the_digest_mark_critical_high_and_held_in_every_list(
     with serving(web.create_app(settings, loaded)) as base:
         page.request.post(f"{base}/digest/rebuild", headers={"origin": base})
         page.goto(f"{base}{path}")
-        rows = page.evaluate(CLASSIC_LIST_EDGES, ".folder-card li:not(.muted)" if path == "/" else ".split.three ul.stack li")
+        page.evaluate(OPENED)
+        rows = page.evaluate(CLASSIC_LIST_EDGES, ".came-in li" if path == "/" else ".split.three ul.stack li")
         box = page.evaluate(CLASSIC_LIST_EDGES, ".panel.alert li")
         appearance.save(loaded, importance_words=True)
         page.reload()
-        worded = page.evaluate(CLASSIC_LIST_EDGES, ".folder-card li:not(.muted)" if path == "/" else ".split.three ul.stack li")
+        page.evaluate(OPENED)
+        worded = page.evaluate(CLASSIC_LIST_EDGES, ".came-in li" if path == "/" else ".split.three ul.stack li")
     context.close()
-    assert len(rows) >= 6 and box, (rows, box)
+    assert len(rows) >= 5 and box, (rows, box)
     marked = {}
     for row in rows:
         want = _classic_edge_of(loaded, row["email"], colors)
@@ -915,7 +870,8 @@ def test_classic_today_and_the_digest_mark_critical_high_and_held_in_every_list(
             assert row["width"] == ("4px" if want == rgb(pm.classic(colors)["--danger"]) else "3px"), row
             assert row["panel"] < row["edgeLeft"] < row["edgeRight"] < row["inside"], ("in the card's margin", path, row)
         assert row["word"] == ("Held for fraud" if want == rgb(pm.classic(colors)["--danger"]) else None), (path, row)
-    assert {"demo-bec-wire", "demo-tax", "demo-inv-10482-dup"} <= set(marked), marked
+    # Today lists the filed emails there (the bank statement is High), the digest every one that came in.
+    assert set(marked) if path == "/" else {"demo-bec-wire", "demo-tax", "demo-inv-10482-dup"} <= set(marked), marked
     assert len({row["inside"] for row in rows}) <= 3, ("each email's words start where the others' do", rows)
     assert all(row["edge"] is None and row["word"] is None for row in box), ("the box says it", box)
     assert [(row["email"], row["edge"]) for row in worded] == [(row["email"], row["edge"]) for row in rows], "the edges stay"
@@ -1299,7 +1255,8 @@ def test_windows_high_contrast_still_marks_critical_high_and_held(browser, setti
         page.goto(f"{base}/")
         page.wait_for_selector(".focus-item")
         today = page.evaluate(HC_CLASSIC)["focus"]
-        cards = page.evaluate(CLASSIC_LIST_EDGES, ".folder-card li:not(.muted)")
+        page.evaluate(OPENED)
+        cards = page.evaluate(CLASSIC_LIST_EDGES, ".came-in li")
         assert [row for row in cards if row["edge"]] and all(row["edge"] in (None, system["text"]) for row in cards), cards
         page.goto(f"{base}/inbox")
         page.wait_for_selector("table.mail tbody tr[data-email]")

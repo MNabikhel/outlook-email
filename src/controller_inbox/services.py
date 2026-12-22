@@ -18,7 +18,7 @@ from controller_inbox import cost_codes, fraud, sort_again, vision
 from controller_inbox.actions import held_words, local_today
 from controller_inbox.classify import month_end
 from controller_inbox.config import Settings
-from controller_inbox.digest import build_digest, markdown_to_show
+from controller_inbox.digest import build_digest, coming_up, markdown_to_show
 from controller_inbox.invoices import WHOLE_EMAIL
 from controller_inbox.models import IMPORTANCE_LABELS, ActionStatus, DocumentType, EmailRecord
 from controller_inbox.profile import is_finance
@@ -68,6 +68,24 @@ def today_fields(as_of: date, *, sample: bool) -> dict:
     }
 
 
+def meetings_on(store: Store, settings: Settings, first: date, last: date) -> list[dict]:
+    """The meetings between two days, as the calendar shows them."""
+    from controller_inbox import calendar_events, outlook_sync
+
+    start, end = calendar_events.utc_range(first, last, settings.tz)
+    # Outlook's meetings only while it is connected with the calendar on: a sync still running at Disconnect may
+    # have written some after they were cleared.
+    meetings = calendar_events.with_cautions(store, store.meetings_between(start, end, outlook=outlook_sync.calendar_on(store)))
+    return [calendar_events.shown(meeting, settings.tz) for meeting in meetings if _meeting_overlaps(meeting, first, last)]
+
+
+def _meeting_overlaps(meeting: dict, first: date, last: date) -> bool:
+    """All-day meetings are kept by date: they overlap the days, whatever the time zone."""
+    if not meeting["all_day"]:
+        return True
+    return meeting["start"][:10] <= last.isoformat() and meeting["end"][:10] > first.isoformat()
+
+
 def not_read(store: Store, settings: Settings) -> list[dict]:
     """Mail CloseDesk knows it couldn't read, for Today in both views: the messages in Outlook that couldn't be copied,
     each named so it can be opened there, and why Microsoft 365 couldn't be read. Each goes once it is read."""
@@ -96,8 +114,9 @@ def not_read(store: Store, settings: Settings) -> list[dict]:
 MOST_NOT_READ = 10
 
 
-def digest_now(store: Store, settings: Settings, as_of: date) -> dict:
-    """Today's digest as of ``as_of``, built fresh and not saved: the Today page, the focus list and the chat's."""
+def digest_now(store: Store, settings: Settings, as_of: date, *, whole: bool = False) -> dict:
+    """Today's digest as of ``as_of``, built fresh and not saved: the chat's focus list, and (``whole``: all of it, with
+    where the mail that came in went) the Today pages'."""
     from controller_inbox import statements
 
     statements.refresh(store, settings)
@@ -109,6 +128,7 @@ def digest_now(store: Store, settings: Settings, as_of: date) -> dict:
         lookback_days=settings.digest_lookback_days,
         save=False,
         finance=is_finance(settings, store),
+        whole=whole,
     )
 
 
@@ -125,6 +145,7 @@ def digest_view(store: Store, as_of: date, wanted: str = "", *, history: int = 3
         if isinstance(payload, dict):
             _give_focus_rows_their_importance(store, payload)
             _say_which_are_held(store, payload)
+            payload["coming_up"] = coming_up(payload)
             row = {**row, "markdown": markdown_to_show(row, payload)}
     saved = store.list_digests(limit=history)
     current = row["period_date"] if row else ""
@@ -379,14 +400,31 @@ def restore_bills(store: Store, settings: Settings, marked: list, today: date) -
             continue
 
 
-def set_task_status(store: Store, action_id: str, status: str) -> str:
-    """Tick a task off ("done") or put it back ("open"). The day it is open again (a date) when its email is put away
-    until later: until then the task waits with it, in neither list. "" otherwise."""
+def set_task_status(store: Store, settings: Settings, action_id: str, status: str, today: date) -> dict:
+    """Tick a task off ("done") or put it back ("open"). The email is marked done with its last task, unless it is held
+    as possible payment fraud or brings a bill that is still to pay; putting the task back puts the email back. What
+    ticking it did: how many of the email's tasks are ``left``, whether the email was ``closed``, and why not when it was
+    the last (``held``, or ``bill``: it stays in Bills to pay). ``waits``: the day a task put back is open again (a date)
+    when its email is put away until later; until then it waits with it, in neither list."""
     if status not in TASK_STATUSES:
         raise Invalid("A task is either open or done.")
-    if not store.set_action_status(action_id, status):
+    if status == "open":
+        if not store.reopen_task(action_id):
+            raise Missing(action_id)
+        return {"waits": store.later_day_of_task(action_id)}
+    did = store.finish_task(action_id)
+    if did is None:
         raise Missing(action_id)
-    return store.later_day_of_task(action_id) if status == "open" else ""
+    if did["bill"] and (did["left"] or did["held"] or not _on_bills(store, settings, did["email_id"], today)):
+        did["bill"] = False
+        did["closed"] = store.close_ticked(did["email_id"], action_id)  # a reply about an invoice, say: no bill itself
+    return did
+
+
+def _on_bills(store: Store, settings: Settings, email_id: str, today: date) -> bool:
+    from controller_inbox import bills
+
+    return any(bill["id"] == email_id for group in bills.board(store, settings, today)["groups"] for bill in group["bills"])
 
 
 def _recheck_behind(store: Store, settings: Settings, job, now) -> str:
@@ -454,6 +492,19 @@ def correct_category(store: Store, settings: Settings, email_id: str, category: 
         raise Invalid(str(exc), notice="correct-why" if category in {kind.value for kind in DocumentType} else "") from None
     refresh_digest(store, settings)
     return "corrected"
+
+
+def forget_lesson(store: Store, settings: Settings, correction_id: str) -> str:
+    """Take back what a correction teaches: what to say about it."""
+    from controller_inbox.learn import forget
+
+    try:
+        count = forget(store, settings, correction_id)
+    except KeyError:
+        raise Missing(correction_id) from None
+    refresh_digest(store, settings)
+    said = "Forgotten. The email you corrected stays as you filed it, and new mail no longer follows it."
+    return f"{said} {count} email{'' if count == 1 else 's'} it had filed {'was' if count == 1 else 'were'} filed again." if count else said
 
 
 def code_invoice(store: Store, settings: Settings, email_id: str, codes: list[str] | None = None, *, shown: list[str] | None = None) -> str:
@@ -536,11 +587,13 @@ def sort_offer(store: Store, job) -> dict | None:
 def stop_processing(job) -> str:
     """Ask the running job to stop: "stopping" (reading scans stops after its page), "stopping-model" (the model was
     hung up on: a file's summary or a related-mail question), "stopping-sort" (sorting the mail again stops after its
-    email), or "" when nothing is running."""
+    email), "stopping-files" (reading files again for a new version stops after its file), or "" when nothing is running."""
     now = job.snapshot() or {}
     model = bool(now.get("can_stop"))
     if not job.request_stop():
         return ""
     if (now.get("about") or {}).get("kind") == "sort":
         return "stopping-sort"
+    if model and now.get("stage") == "rereading":
+        return "stopping-files"
     return "stopping-model" if model else "stopping"

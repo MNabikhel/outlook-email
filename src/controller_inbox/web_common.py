@@ -12,8 +12,8 @@ from controller_inbox import agent, chats, fraud
 from controller_inbox.extract import extraction_failed
 
 NOTICES = {
-    "sample-blocked": "The sample mailbox was not loaded: it would erase your own mail. "
-    "Run the sample from a separate data folder instead (see README).",
+    "sample-blocked": "The sample mailbox was not loaded: your own mail is here, and the sample would replace it. "
+    "Nothing was changed.",
     "sample-busy": "The sample mailbox was not loaded: mail is being processed right now. Try again when it finishes.",
     "processing": "Processing started. This page updates as it goes.",
     "sorting": "Sorting your mail again. This page updates as it goes, and you can go on working.",
@@ -24,6 +24,7 @@ NOTICES = {
     "busy-vision": "The vision model is reading pages of a scan. Stop it from the bar at the top, or try again when it's done.",
     "stopping": "Stopping after the page being read now.",
     # Stop while a file's summary or a related-mail question was being written: the model is hung up on at once.
+    "stopping-files": "Stopping after this file. The rest of the run carries on, and the next one reads the files that are left.",
     "stopping-model": "Stopped the local model. The rest of the run carries on; what it didn't get to is done next run.",
     "profile": "Saved. The digest and Today page now use this profile; new mail is sorted with it.",
     "timezone": "Saved. Times and “today” now use this time zone.",
@@ -39,7 +40,7 @@ NOTICES = {
     "trust-added-going": "Domain saved. Its mail is being checked again now; you can carry on meanwhile.",
     "trust-reported-going": "Domain reported. Its mail is held already and is being filed again now; you can carry on meanwhile.",
     "trust-removed-going": "Removed. Its mail is being checked again now; you can carry on meanwhile.",
-    "fraud-safe": "Saved as not fraud. Mail it covers was checked again, and the fraud check learns from it.",
+    "fraud-safe": "Saved as not fraud. Mail it covers was checked again.",
     "fraud-reported": "Reported as fraud. Its files stay locked, and the fraud check learns from it.",
     "fraud-freemail": "That is a free email service anyone can sign up for, so it can't be trusted as a whole. "
     "Trust the sender's address instead.",
@@ -48,6 +49,10 @@ NOTICES = {
     "trust-added": "Domain saved. Its mail was checked again.",
     "trust-reported": "Domain reported. Its mail was checked again.",
     "trust-removed": "Removed. Its mail was checked again.",
+    "needs-me": "It is on Today until you mark it done.",
+    "filed-done": "Marked done: the filed emails you looked over. Undo is on the line they came from, until tomorrow.",
+    "filed-none": "Nothing was marked done: those emails changed since the page was opened. They are as they are now.",
+    "filed-back": "Put back: the filed emails you had marked done.",
     "later-away": "Put away until the day you picked. Until then it is under Later; on that day it is back on Today.",
     "later-past-due": "Put away until the day you picked, which is after it is due. It is under Later until then.",
     "later-back": "It is back: on Today, and in its folder.",
@@ -69,7 +74,8 @@ NOTICES = {
     "bill-asked": "Nothing was saved: that email isn't asked about any more. The bills are as they are now.",
     "bill-changed": "This email was read again since the page was opened. Its bills are as they are now: try again.",
     "bills-cleared": "Marked done: the bills due more than 30 days ago. They are in their folder under Done. Any you put away until later stay.",
-    "corrected": "Category corrected. Mail from this sender follows it, and the example is saved for the local model.",
+    "corrected": "Category corrected. Mail like it from this sender follows it, and the example is saved for the local model.",
+    "lesson-forgotten": "Forgotten. The email you corrected stays as you filed it; the others it had filed were filed again.",
     "findings-cleared": "Notes cleared. Ask CloseDesk reads the files fresh next time.",
     "indexing": "Indexing started. This page updates as it goes.",
     "indexed": "Indexed for search. Ask CloseDesk can now find these files by meaning.",
@@ -112,8 +118,23 @@ NOTICES = {
 # Files that download from the email page. Programs, scripts, and macro-enabled Office files stay in Outlook.
 DOWNLOADABLE = {
     ".pdf", ".docx", ".doc", ".rtf", ".xlsx", ".xls", ".csv", ".pptx", ".txt", ".png", ".jpg", ".jpeg",
-    ".gif", ".tif", ".tiff", ".bmp", ".msg", ".eml", ".ics",
+    ".gif", ".tif", ".tiff", ".bmp", ".msg", ".eml", ".ics", ".webp", ".jfif", ".heic", ".heif", ".ods", ".odt", ".odp", ".tsv",
+    ".xml", ".json", ".log", ".md", ".ppsx", ".potx", ".xltx", ".dotx",
 }
+_NOT_DOWNLOADED = {
+    ".zip": "A zip can hold programs, so it only opens from Outlook", ".html": "A web page can run scripts, so it only opens from Outlook",
+}
+_NOT_DOWNLOADED[".htm"] = _NOT_DOWNLOADED[".html"]
+
+
+def why_blocked(filename: str) -> str:
+    """Why a file has no Download, by its kind, or ""."""
+    suffix = Path(filename).suffix.lower()
+    if suffix in DOWNLOADABLE:
+        return ""
+    return _NOT_DOWNLOADED.get(suffix, "Only the usual documents and pictures download; programs, scripts, macro files and other kinds only open from Outlook")
+
+
 # Only mail files are handed to the OS; anything else dropped in the inbox could be a program.
 MAIL_FILES = {".msg", ".eml"}
 
@@ -170,7 +191,10 @@ def why_unreadable(att) -> str:
     """Why nothing of a file can be shown (it is empty, or damaged), or ""."""
     if not att.size_bytes and not (att.extracted_text or "").strip():
         return EMPTY
-    return UNREADABLE if extraction_failed(att.extracted_text) else ""
+    if not extraction_failed(att.extracted_text):
+        return ""
+    downloads = Path(att.filename or "").suffix.lower() in DOWNLOADABLE
+    return UNREADABLE if downloads else UNREADABLE.replace("Download it to check", "Open the original to check")
 
 
 def no_text_said(att) -> str:

@@ -208,6 +208,21 @@ def test_setup_asks_nobody_to_type_a_command(client, monkeypatch):
     assert ocr.missing_note() in text and "Ask IT" in text
 
 
+def test_the_classic_pages_say_where_outlook_is_connected(client, settings, tmp_path):
+    """CloseDesk opens on the classic pages, which only said to drag mail in; and their menu called Settings "Setup"."""
+    from fastapi.testclient import TestClient
+
+    from controller_inbox.store import Store
+    from controller_inbox.web import create_app
+
+    link = 'href="/app/settings#set-outlook"'
+    page = client.get("/settings").text
+    assert "<h3>Sync inbox</h3>" in page and link in page
+    assert 'data-icon="settings">Settings</a>' in page and "<title>Settings" in page
+    empty = TestClient(create_app(settings, Store(tmp_path / "empty.db"))).get("/").text
+    assert "Get started" in empty and link in empty
+
+
 def test_the_note_on_reading_scans_fits_the_python_it_runs_on():
     from controller_inbox import ocr
 

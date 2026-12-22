@@ -26,9 +26,11 @@ from controller_inbox import bills, fraud, invoices, links, statement_lines
 from controller_inbox.actions import received_day, statement_task
 from controller_inbox.config import Settings
 from controller_inbox.extract import currencies_in, extraction_failed
+from controller_inbox.file_kinds import not_read
 from controller_inbox.later import day_label
 from controller_inbox.models import AttachmentRecord, DocumentType, EmailRecord
 from controller_inbox.money import fmt_money, symbol_for
+from controller_inbox.senders import billing_service
 from controller_inbox.services import Invalid, board_day
 from controller_inbox.statement_lines import Line, key_of
 from controller_inbox.store import Store
@@ -51,11 +53,6 @@ _CAN_HAVE = {MISSING, NAMED, LOOK, BEFORE}
 # A file that wasn't told to be anything in particular may be the invoice; an order, a remittance or a credit never is.
 _MAY_BE = {DocumentType.OTHER, DocumentType.IMAGE_SCAN}
 _READABLE = re.compile(r"\.(?:pdf|tiff?|docx?)$", re.I)
-# Senders that carry many vendors' invoices from one address: the vendor is the name on the mail, not the domain.
-_BILLING_SERVICES = {
-    "intuit.com", "quickbooks.com", "bill.com", "xero.com", "freshbooks.com", "stripe.com", "paypal.com", "squareup.com", "waveapps.com",
-    "avidxchange.com", "coupahost.com", "ariba.com", "zohoinvoice.com", "zohobooks.com",
-}
 
 
 @dataclass
@@ -174,7 +171,7 @@ def _vendor(mail: _Mail, email: EmailRecord) -> _Vendor:
     if not domain:
         plain = " ".join(re.findall(r"\w+", name.lower()))
         return _Vendor(f"name:{plain}" if plain else f"email:{email.id}", name, "")
-    if any(fraud.same_or_under(domain, service) for service in _BILLING_SERVICES):
+    if billing_service(domain):  # many vendors' mail from one address: the vendor is the name on it, not the domain
         return _Vendor(f"{address} {name.lower()}", name, address, store.email_ids_from(sender=address, name=name))
     if domain in fraud.FREEMAIL:
         return _Vendor(address, name or address, address, store.email_ids_from(sender=address))
@@ -246,7 +243,7 @@ class _Finder:
         files = other.attachments
         if theirs:
             self.unread += sum(1 for att in files if _READABLE.search(att.filename or "") and att.document_type != _STATEMENT
-                               and (extraction_failed(att.extracted_text) or not (att.extracted_text or "").strip()))
+                               and (extraction_failed(att.extracted_text) or not_read(att.extracted_text) or not (att.extracted_text or "").strip()))
         # The digits of the numbers it has first: most mail has none of them, and that is quick to tell.
         texts = [other.subject or "", other.body_text or "", *other.extracted.invoice_numbers]
         for att in files:
@@ -520,6 +517,7 @@ def _short(day: date, today: date) -> str:
 
 def _not_on_it(store: Store, settings: Settings, email: EmailRecord, vendor: _Vendor, listed: set[str], today: date) -> tuple[list[dict[str, str]], int]:
     """This vendor's bills to pay, received before the statement, that it doesn't list: the first few, and how many more.
+    One on hold is owed all the same.
     Not those due so long ago that Bills to pay sets them apart as most likely paid."""
     ids = set(vendor.ids)
     if not ids:
@@ -527,7 +525,7 @@ def _not_on_it(store: Store, settings: Settings, email: EmailRecord, vendor: _Ve
     found = [
         {"email_id": bill["id"], "number": bill["invoice"], "amount_label": bill["amount_label"], "due_label": bill["due_label"]}
         for group in bills.board(store, settings, today, only=ids)["groups"] for bill in group["bills"]
-        if bill["id"] in ids and bills.is_owed(bill) and bill["invoice"] and key_of(bill["invoice"]) not in listed
+        if bill["id"] in ids and bill["counted"] and bill["group"] != "old" and bill["invoice"] and key_of(bill["invoice"]) not in listed
         and (bill["received_at"] or "") < (email.received_at or "")
     ]
     return found[:MOST_BILLS], max(0, len(found) - MOST_BILLS)
