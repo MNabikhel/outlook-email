@@ -116,11 +116,11 @@ def build_digest(
     week_end = (as_of + timedelta(days=7)).isoformat()
 
     # Counted with the rest all the same, so Today and Tasks say the same number.
-    late = sum(1 for a, _e in open_actions if a.due_date and a.due_date < today)
-    now_due = sum(1 for a, _e in open_actions if a.due_date == today)
-    overdue = [(a, e) for a, e in dated if a.due_date and a.due_date < today]
-    due_today = [(a, e) for a, e in dated if a.due_date == today]
-    due_week = sorted(((a, e) for a, e in dated if a.due_date and today < a.due_date <= week_end), key=lambda one: one[0].due_date)
+    late = sum(1 for a, _e in open_actions if a.late(today))
+    now_due = sum(1 for a, _e in open_actions if a.due_date == today and not a.late(today))
+    overdue = [(a, e) for a, e in dated if a.late(today)]
+    due_today = [(a, e) for a, e in dated if a.due_date == today and not a.late(today)]
+    due_week = sorted(((a, e) for a, e in dated if a.due_date and today < a.due_date <= week_end and not a.late(today)), key=lambda one: one[0].due_date)
     undated = [(a, e) for a, e in open_actions if not a.due_date]
 
     emails_by_id: dict[str, EmailRecord] = {e.id: e for e in window_emails}
@@ -272,9 +272,10 @@ def _focus(
             continue
         task_counts[email.id] += 1
         due = action.due_date
-        if due and due < today and not fraud:
+        overdue = action.late(today)
+        if overdue and not fraud:
             late.add(email.id)
-        if due == today:
+        if due == today and not overdue:
             now_due.add(email.id)
         if fraud:
             score, kind, label = 1000, "fraud", "Verify by phone"
@@ -282,9 +283,12 @@ def _focus(
             score, kind, label = BACK_TODAY, "back", "Back today"
         elif email.id in asked:
             score, kind, label = ASKED, "back", "You asked for it"
-        elif due and due < today:
-            days = (as_of - date.fromisoformat(due)).days
+        elif overdue:
+            days = (as_of - date.fromisoformat(action.own_day or due)).days
             score, kind, label = 500 + min(days, 30), "overdue", f"Overdue {days} day{'s' if days != 1 else ''}"
+            # A last day to pay by that is still to come within the week is what to act on: said as Tasks says it.
+            if (day := (sooner or {}).get(action.id)) and today <= day <= (as_of + timedelta(days=7)).isoformat():
+                label = "Overdue · asked for today" if day == today else f"Overdue · asked for by {_short_day(day)}"
         elif due == today:
             score, kind, label = 400, "due_today", "Due today"
         elif email.id in back:
@@ -370,7 +374,7 @@ def _more(focus: list[dict[str, Any]], open_actions, today: str, unlooked: set[s
     emails in Important with no task that nobody marked done, in words too, for every view to link to where they are."""
     listed = {row["email_id"] for row in focus}
     tasks = [action for action, stub in open_actions if stub.id not in listed]
-    overdue = sum(1 for action in tasks if action.due_date and action.due_date < today)
+    overdue = sum(1 for action in tasks if action.late(today))
     emails = len(unlooked - listed)
     also = " more" if focus else ""
     return {
@@ -514,6 +518,9 @@ def _email_card(email: EmailRecord, as_of: date | None = None) -> dict[str, Any]
 
 
 def _action_card(action, email, as_of: date | None = None) -> dict[str, Any]:
+    # An overdue bill with a later day to pay by is shown with the day it fell due.
+    if as_of:
+        action = replace(action, due_date=action.shown_day(as_of.isoformat()) or None)
     return {
         "id": action.id,
         "email_id": email.id,
