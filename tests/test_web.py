@@ -139,9 +139,9 @@ def test_folder_done_and_preview_correction(store, settings, as_of_now):
     assert f"/inbox/{email.id}/done?next=" in page.text
     assert f"/inbox/{held.id}/done?" not in page.text and f'href="/inbox/{held.id}#fraud">Review warning' in page.text
 
-    done = client.post(f"/inbox/{email.id}/done", params={"next": "/folder/important"}, follow_redirects=False)
     tasks = len(email.actions)
     said = f"/folder/important?closed={tasks}" + ("&bills=1" if services.bills_leaving(store, settings, email.id, as_of_now.date()) else "")  # what was done with it
+    done = client.post(f"/inbox/{email.id}/done", params={"next": "/folder/important"}, follow_redirects=False)
     assert done.status_code == 303 and done.headers["location"] == said
     assert store.is_done(email.id)
     assert f'data-email="{email.id}"' not in client.get("/folder/important").text

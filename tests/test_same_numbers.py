@@ -91,8 +91,9 @@ def test_only_another_copy_marked_done_says_a_bill_may_be_paid(store, settings, 
     talk = _mail(store, settings, "RE: Invoice PRK-88", body, sender="sam@acme.example", name="Sam Lee", reply_to=first.internet_message_id)
     store.set_done(talk.id, True)
     assert _board(store, settings)[1]["Invoice PRK-88"]["note"] == ""
-    _bill(store, settings, "PRK-88", "$3,400.00", "September 25, 2026", subject="Invoice PRK-88 again")
     store.set_done(first.id, True)
+    # It comes after the first was marked done (today, by this computer's clock): it may ask for the money again.
+    _bill(store, settings, "PRK-88", "$3,400.00", "September 25, 2026", subject="Invoice PRK-88 again", days=-20_000)
     assert "check it isn't paid already" in _board(store, settings)[1]["Invoice PRK-88 again"]["note"]
 
 

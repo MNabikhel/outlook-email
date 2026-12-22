@@ -95,8 +95,13 @@ def board(store: Store, settings: Settings, today: date, *, also: EmailRecord | 
     """``_board``, which says what is in it, kept until something it goes by changes: the mail, what you marked, the
     settings or the day. The caller's own to change."""
     found = _kept(store, settings, today, also, only)
-    del found["apart"], found["from"]
+    del found["apart"], found["from"], found["leaving"]
     return found
+
+
+def leaving(store: Store, settings: Settings, email_id: str, today: date) -> int:
+    """How many bills are no longer to pay once this email is marked done."""
+    return _kept(store, settings, today)["leaving"].get(email_id, 0)
 
 
 def _kept(store: Store, settings: Settings, today: date, also: EmailRecord | None = None, only: set[str] | None = None) -> dict[str, Any]:
@@ -171,6 +176,7 @@ def _board(store: Store, settings: Settings, today: date, also: EmailRecord | No
         if bill["hold"]:
             bill["group"] = "hold"
         bill["no_ok"] = said["any_ok"] and not bill["hold"] and not bill["ok"] and is_owed(bill)
+    leaves = _leaving(store, bills)
     for bill in [*bills, *dealt, *aside, *held, *extra]:
         for name in [name for name in bill if name.startswith("_")]:
             bill.pop(name)  # only to tell copies by, and what is written about it
@@ -196,6 +202,7 @@ def _board(store: Store, settings: Settings, today: date, also: EmailRecord | No
         # What is marked off on its own, of every email here: ``paying`` finds its bills there.
         "apart": [*dealt, *aside],
         "from": sorted(ids),
+        "leaving": leaves,
         "extra": [*extra, *(bill for bill in (*dealt, *aside) if also is not None and bill["id"] == also.id)],
         "totals": totals(owed),
         "count": len(owed),
@@ -618,6 +625,32 @@ def _marked_done(store: Store, settings: Settings, email_ids: list[str], today: 
     return out
 
 
+def _leaving(store: Store, bills: list[dict[str, Any]]) -> dict[str, int]:
+    """By email, how many bills are no longer to pay once it is marked done: its own, and one it has only a copy of, whose
+    other copy isn't added up any more then (``_mark_done_copies``). Not one that another copy still has to pay."""
+    by_number: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for bill in bills:
+        if bill["invoice"]:
+            by_number[invoice_key(bill["invoice"])].append(bill)
+    out: dict[str, set[Any]] = defaultdict(set)
+    for bill in bills:
+        if not bill["counted"] and bill["_copy_of"] is None:
+            continue
+        key, what = invoice_key(bill["invoice"]) if bill["invoice"] else "", (bill["amount"], bill["currency"])
+        copies = [other for other in by_number.get(key, ()) if other["id"] != bill["id"] and (other["amount"], other["currency"]) == what]
+        if copies:
+            apart = store.different_bills(bill["id"])
+            copies = [other for other in copies if other["id"] not in apart]
+        if all(_same_source(bill, other) for other in copies if other["counted"] or other["_copy_of"] == (bill["id"], bill["key"])):
+            out[bill["id"]].add((key, *what) if key else bill["key"])
+    return {email_id: len(found) for email_id, found in out.items()}
+
+
+def _same_source(bill: dict[str, Any], other: dict[str, Any]) -> bool:
+    """Whether two bills came from the same sender or are the same file."""
+    return bool(bill["_from"] and bill["_from"] == other["_from"] or bill["_sha256"] and bill["_sha256"] == other["_sha256"])
+
+
 def _mark_done_copies(store: Store, bills: list[dict[str, Any]], done: list[dict[str, Any]]) -> None:
     """A copy of a bill marked done, the same amount from the same sender, isn't to pay when it was here already then,
     and neither is the one that a corrected invoice you marked done replaced.
@@ -636,8 +669,7 @@ def _mark_done_copies(store: Store, bills: list[dict[str, Any]], done: list[dict
             continue
         apart = store.different_bills(bill["id"])
         for other, at in others:
-            same = bill["_from"] and bill["_from"] == other["_from"] or bill["_sha256"] and bill["_sha256"] == other["_sha256"]
-            if same and (bill["amount"], bill["currency"]) == (other["amount"], other["currency"]) and other["id"] not in apart and pay_word._stamp(bill["received_at"]) <= pay_word._stamp(at):
+            if _same_source(bill, other) and (bill["amount"], bill["currency"]) == (other["amount"], other["currency"]) and other["id"] not in apart and pay_word._stamp(bill["received_at"]) <= pay_word._stamp(at):
                 bill["counted"], bill["note"] = False, "Another copy of one you marked done: not added up"
                 break
             if _takes_the_place(other, bill, apart):
