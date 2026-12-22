@@ -27,6 +27,8 @@ _SHORT_FOR = {
 }
 _SHARED = frozenset("accounts accounting payable invoices invoice billing office admin info finance mail team payroll bookkeeping receivable controller contact inbox bills statements ap ar all staff everyone customers crews".split())
 _EVERYBODY = re.compile(r"\b(?:you\s+(?:both|all|two|guys)|both\s+of\s+you|(?:all|either|one|any)\s+of\s+you|y'all|any(?:one|body)|some(?:one|body)|every(?:one|body)|who)\b", re.IGNORECASE)
+# "All, ...", "Team - ...", "please all send", "each of you": the line turns to everybody.
+_TURNS_TO_ALL = re.compile(r"^\W*(?:(?:hi|hello|and|also)\s+)?(?:all|team|folks|guys|everyone|everybody|todos)\s*(?:[,:!\u2013\u2014]|-\s)|\b(?:please\s+all|all\s+please|each\s+of\s+you)\b", re.IGNORECASE)
 _TEXT = 20_000
 
 
@@ -88,6 +90,8 @@ def _asks(text: str) -> bool:
 
 def _bills(subject: str, own: str) -> bool:
     """A vendor's bill, or a word about one, is the business of whoever pays the bills, whomever it is written to."""
+    if re.search(r"\binvoices?\b|\bpast\s+due\b|\boverdue\b|\bremit\b|\bplease\s+pay\b", own, re.IGNORECASE) and re.search(r"[$\u20ac\u00a3]\s?\d|\d\.\d\d\b", own):
+        return True
     return bool(mail_words.states_a_bill(own) or mail_words.owes_by_a_day(own) or mail_words.sends_a_bill(own) or mail_words.asks_to_be_paid(own) or mail_words.charges_you(subject, own)
                 or mail_words.chases_an_invoice(subject, own) or mail_words.asks_when_paid(subject, own))
 
@@ -113,8 +117,10 @@ def somebody_else(subject: str, own: str, body: str, me: str, went_to: Iterable[
         for part in sentences(line[:2000]):
             if names := _names(part[:200]):
                 for_reader = not theirs(names)
+            if _given(part[:500], reader, rest):  # also "Maren will send the form" at the head of a line
+                return False
             if for_reader:
                 to_reader.append(part)
-            elif _given(part[:500], reader, rest) or (_EVERYBODY.search(part) and _asks(part[:500])):
+            elif _TURNS_TO_ALL.search(part[:500]) or (_EVERYBODY.search(part) and _asks(part[:500])):
                 return False
     return not (to_reader and _asks("\n".join(to_reader))) and not _bills(subject, own)
