@@ -1212,7 +1212,7 @@ def register_workspace(
     @api.get("/bills")
     def bills_to_pay():
         """The AP invoices not marked done, by when they are due, with what each week adds up to (bills.py)."""
-        return {**bills.board(store, settings, board_date()), "warned": bills.WARNED}
+        return {**bills.board(store, settings, board_date()), "warned": bills.WARNED, "older": sort_again.older_said(store)}
 
     @api.post("/bills/old/done")
     def old_bills_done(data: dict = Depends(json_body)):

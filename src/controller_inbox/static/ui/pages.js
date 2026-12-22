@@ -481,6 +481,7 @@ function askWhich(data, pay) {
 function billsNotes(data) {
   const old = data.groups.find((group) => group.key === "old");
   return [
+    data.older ? h("p", { class: "small" }, data.older) : null,
     data.no_amount || data.uncounted
       ? h(
           "p",
@@ -536,7 +537,7 @@ export function billsBrief(data, { show, putBack, pay }) {
     those done; ``show`` narrows the list beside it to a group; ``putBack`` puts back one that was taken off. */
 export function billsView(data, { clearOld, show, putBack, pay }) {
   const old = data.groups.find((group) => group.key === "old");
-  const [notes, csv] = billsNotes(data);
+  const [older, notes, csv] = billsNotes(data);
   return h(
     "div",
     { class: "page" },
@@ -548,6 +549,7 @@ export function billsView(data, { clearOld, show, putBack, pay }) {
       holdSaid(data),
       h("p", { class: "lede" }, "The invoices vendors sent you, by the day they are due. CloseDesk can't see what has been paid: mark a bill done once it is. What colleagues wrote about a bill is shown on it. CloseDesk reads the words; you decide."),
       discountsSaid(data),
+      older,
       billWeeks(data, show),
       notes,
       askWhich(data, pay),

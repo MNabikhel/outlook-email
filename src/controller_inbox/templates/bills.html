@@ -27,6 +27,7 @@
   {% if found.count and found.count == found.uncounted %}Nothing here is added up: each bill says why.
   {% elif found.count %}<b>{{ found.totals | join(' + ') or 'No amounts read' }}</b> in {{ found.count - found.uncounted }} bill{{ '' if found.count - found.uncounted == 1 else 's' }}{% if found.no_amount %}, {{ found.no_amount }} with no amount read{% endif %}.{% if found.uncounted %} {{ found.uncounted }} more not added up: {{ found.uncounted_said }}.{% endif %}
   {% else %}No bills to pay.{% endif %}
+  {% if older %}<b class="bills-older">{{ older }}</b>{% endif %}
   {% if found.on_hold.count %}<b class="bills-hold">{{ 'Another ' if found.count }}{{ found.on_hold.totals | join(' + ') or 'No amount read' }} in {{ found.on_hold.count }} bill{{ '' if found.on_hold.count == 1 else 's' }} is on hold{{ ' and not in this sum' if found.count }}.</b>{% endif %}
   {% if found.discounts.line %}<b class="bills-discounts">{{ found.discounts.line }}</b>{% endif %}
   CloseDesk can't see what has been paid: mark a bill done once it is. What colleagues wrote about a bill is shown on it. CloseDesk reads the words; you decide.
