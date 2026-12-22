@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import io
 import os
+import shutil
+import sqlite3
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -135,31 +138,73 @@ def store(settings: Settings) -> Store:
 _PER_TEST = {"data_dir", "inbox_dir"}
 
 
-@pytest.fixture(scope="session")
-def _sample(tmp_path_factory) -> tuple[Settings, dict]:
-    """The sample mailbox read once, for `loaded` to copy into each test.
+@contextmanager
+def _apart():
+    """For a mailbox read once for many tests. A session or module fixture is set up before a test's own fixtures, so
+    nothing a test patches can reach it; the environment, the graphics card and the table finder are kept as the
+    autouse fixtures above keep them for a test. Yields what to patch with while reading."""
+    from controller_inbox import memo, model_roles, table_finder
 
-    A session fixture is set up before a test's own fixtures, so nothing a test patches can reach it; the
-    environment and the table finder are kept as the autouse fixtures above keep them for a test.
-    """
-    from controller_inbox import memo, table_finder
-
-    root = tmp_path_factory.mktemp("sample")
     with pytest.MonkeyPatch.context() as patch:
         for key in list(os.environ):
             if key.startswith("CONTROLLER_INBOX_"):
                 patch.delenv(key, raising=False)
         patch.setenv("CONTROLLER_INBOX_LLM", "false")
+        patch.setattr(model_roles, "_apple_silicon", lambda: False, raising=False)
+        patch.setattr(model_roles, "_gpu_found", 0, raising=False)
 
         def refuse(_target):
             raise OSError("tests don't download the table finder")
 
         patch.setattr(table_finder, "_download", refuse)
         patch.setattr(table_finder, "_session", None)
+        memo.clear_all()
+        yield patch
+        memo.clear_all()
+
+
+@pytest.fixture(scope="session")
+def _sample(tmp_path_factory) -> tuple[Settings, dict]:
+    """The sample mailbox read once, for `loaded` to copy into each test."""
+    root = tmp_path_factory.mktemp("sample")
+    with _apart():
         settings = _test_settings(root)
         ingest_demo(Store(settings.db_path), settings, now=AS_OF_NOW)
-        memo.clear_all()
     return settings, settings.model_dump(exclude=_PER_TEST)
+
+
+@pytest.fixture(scope="module")
+def read_once(tmp_path_factory):
+    """``read_once(write)`` for a file's own mailbox: ``write(settings, store, patch)`` puts the mail in and reads it,
+    once, in a folder of its own. Gives those settings and what ``write`` returned; each test then takes its own copy
+    with `copy_of`, so nothing one test changes reaches another."""
+
+    def read(write):
+        with _apart() as patch:
+            settings = _test_settings(tmp_path_factory.mktemp("read_once"))
+            made = write(settings, Store(settings.db_path), patch)
+        return settings, made
+
+    return read
+
+
+@pytest.fixture
+def copy_of(store: Store, settings: Settings):
+    """``copy_of(read_settings)``: that reading's database and files, as this test's own."""
+
+    def copy(read: Settings) -> None:
+        _copy_reading(read, store, settings)
+
+    return copy
+
+
+def _copy_reading(read: Settings, store: Store, settings: Settings) -> None:
+    with sqlite3.connect(read.db_path) as source, sqlite3.connect(store.path) as target:
+        source.backup(target)
+    source.close()
+    target.close()
+    database = read.db_path.name
+    shutil.copytree(read.data_dir, settings.data_dir, ignore=shutil.ignore_patterns(database + "*"), dirs_exist_ok=True)
 
 
 def _only_a_new_database(settings: Settings) -> bool:
@@ -173,18 +218,11 @@ def _only_a_new_database(settings: Settings) -> bool:
 def loaded(_sample, store: Store, settings: Settings, as_of_now: datetime) -> Store:
     """The sample mailbox read as of `as_of_now`. Copied from one reading per session when this test's settings
     and folders are what that reading had (it gives the same mail, ids and files); read afresh otherwise."""
-    import shutil
-    import sqlite3
-
     template, wanted = _sample
     if as_of_now != AS_OF_NOW or settings.model_dump(exclude=_PER_TEST) != wanted or not _only_a_new_database(settings):
         ingest_demo(store, settings, now=as_of_now)
         return store
-    with sqlite3.connect(template.db_path) as source, sqlite3.connect(store.path) as target:
-        source.backup(target)
-    source.close()
-    target.close()
-    shutil.copytree(template.inbox_dir, settings.inbox_dir, dirs_exist_ok=True)
+    _copy_reading(template, store, settings)
     return store
 
 

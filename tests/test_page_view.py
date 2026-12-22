@@ -3,6 +3,7 @@ reading is, and what the vision model read in the same place. A file held as pos
 
 from __future__ import annotations
 
+import copy
 import json
 
 import pytest
@@ -58,10 +59,9 @@ def _scan_png() -> bytes:
     return vision.render(_invoice(), "invoice.pdf", 1, reader=page_view.VIEW)
 
 
-@pytest.fixture
-def files(store, settings, monkeypatch):
+def _write_and_read(settings, store, patch):
     # Reading the picture while it arrives isn't what these tests are about.
-    monkeypatch.setattr(ocr, "image_text", lambda _data: "")
+    patch.setattr(ocr, "image_text", lambda _data: "")
     settings.trusted_domains = "taz.com"
     settings.ensure_data_dir()
     write_msg(
@@ -92,6 +92,21 @@ def files(store, settings, monkeypatch):
         attachments=[("new bank letter.pdf", _invoice(), PDF)],
     )
     return {email.subject: email for email in ingest_folder(store, settings)}
+
+
+@pytest.fixture(scope="module")
+def _files_read(read_once):
+    return read_once(_write_and_read)
+
+
+@pytest.fixture
+def files(_files_read, copy_of, settings, monkeypatch):
+    """Three emails with files, read once for this file of tests; each test works on its own copy."""
+    read, emails = _files_read
+    monkeypatch.setattr(ocr, "image_text", lambda _data: "")
+    settings.trusted_domains = "taz.com"
+    copy_of(read)
+    return copy.deepcopy(emails)
 
 
 @pytest.fixture
