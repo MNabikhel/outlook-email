@@ -111,3 +111,11 @@ def test_the_line_on_today_names_a_file_that_could_not_be_read(store, settings, 
 
 def test_the_line_says_nothing_of_it_when_the_file_was_read(store, settings):
     assert "Couldn't read" not in filed(store, settings, "Invoice 9000.pdf", INVOICE).summary
+
+
+def test_the_line_on_today_names_a_zip_with_a_password(store, settings):
+    locked = bytearray(zipped(("Invoice.pdf", INVOICE)))
+    locked[locked.find(b"PK\x03\x04") + 6] |= 1
+    locked[locked.find(b"PK\x01\x02") + 8] |= 1
+    email = filed(store, settings, "Invoices.zip", bytes(locked))
+    assert "Couldn't read Invoices.zip" in email.summary, email.summary

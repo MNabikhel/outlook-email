@@ -128,13 +128,18 @@ def script_summary(email: EmailRecord, said: str | None = None) -> str:
         return line
     unread = [
         att.filename for att in email.attachments
-        if extraction_failed(att.extracted_text) or not_read(att.extracted_text) or (not att.size_bytes and not (att.extracted_text or "").strip())
+        if extraction_failed(att.extracted_text) or not_read(att.extracted_text) or _locked_zip(att.extracted_text) or (not att.size_bytes and not (att.extracted_text or "").strip())
     ]
     if not unread:
         return line
     what, them = (unread[0], "it") if len(unread) == 1 else (f"{len(unread)} of its files", "them")
     end = "" if line.endswith((".", "!", "?", "…")) else "."
     return f"{line}{end} Couldn't read {what}: open {them} to check.".lstrip(". ")
+
+
+def _locked_zip(text: str) -> bool:
+    """A zip's own text, naming a file in it that wasn't opened for its password (``extract.zip_text``)."""
+    return (text or "").startswith("[Zip file with ") and "(password-protected)" in text
 
 
 def _line(email: EmailRecord, said: str | None) -> str:
