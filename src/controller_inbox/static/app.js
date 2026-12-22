@@ -282,6 +282,61 @@
   }
   backToPlace();
 
+  /* Month-end: what is typed in a note and not saved stays when the page is loaded again (a tick, another row's note,
+     the new day's link, a save that was refused). */
+  const NOTES_KEY = "closedesk-month-notes";
+  const noteForms = $$(".month-noting form");
+  const fieldOf = (form, name) => form.elements.namedItem(name);
+  const asKept = (text) => text.replace(/\r/g, "").trim();
+  const typedNotes = () => noteForms.filter((form) => $("textarea", form).value !== $("textarea", form).defaultValue);
+  const month = $(".month-nav")?.dataset.month;
+  if (month) {
+    let sent = null;
+    let kept = {};
+    try {
+      kept = JSON.parse(sessionStorage.getItem(NOTES_KEY)) || {};
+    } catch (error) {
+      /* no storage here */
+    }
+    for (const form of noteForms) {
+      const note = kept[month]?.[fieldOf(form, "item").value];
+      const area = $("textarea", form);
+      if (!note || asKept(note.words) === asKept(area.value)) continue;
+      area.value = note.words;
+      // Not sent yet: it is still written over the note it started from. Sent and come back: the note there now is seen.
+      if (!note.sent) fieldOf(form, "was").value = note.was;
+      for (let fold = form.closest("details"); fold; fold = fold.parentElement.closest("details")) fold.open = true;
+    }
+    // A note whose row has gone from the page: its words are shown, to copy or throw away.
+    const on = new Set(noteForms.map((form) => fieldOf(form, "item").value));
+    for (const [item, note] of Object.entries(kept[month] || {})) {
+      if (on.has(item)) continue;
+      const lost = document.createElement("p");
+      lost.className = "notice";
+      lost.id = "month-lost";
+      lost.textContent = `This note wasn't saved, as its row isn't on the page any more: ${note.words} `;
+      const away = document.createElement("button");
+      Object.assign(away, { type: "button", className: "tiny ghost", textContent: "Throw it away" });
+      away.addEventListener("click", () => {
+        delete kept[month][item];
+        lost.remove();
+      });
+      lost.append(away);
+      $(".main .top").after(lost);
+    }
+    document.addEventListener("submit", (event) => (sent = event.target));
+    window.addEventListener("pagehide", () => {
+      const now = Object.fromEntries(typedNotes().map((form) => [fieldOf(form, "item").value, { words: $("textarea", form).value, was: fieldOf(form, "was").value, sent: form === sent }]));
+      // A note whose row isn't on this page is kept until it is thrown away.
+      for (const [item, note] of Object.entries(kept[month] || {})) if (!on.has(item)) now[item] = note;
+      try {
+        sessionStorage.setItem(NOTES_KEY, JSON.stringify({ ...kept, [month]: now }));
+      } catch (error) {
+        /* no storage here */
+      }
+    });
+  }
+
   /* Back (from an email's full page, say) and Reload come back to where the page was left. The browser does that by
      itself only where the window scrolls; on a wide one the list scrolls inside it. */
   const keptPlaces = () => {
@@ -2186,6 +2241,9 @@
       said.innerHTML = `It is ${escapeHtml(now.today_long)} now, and this page is from an earlier day. <a href="">Show it as it is today</a>`;
       $("a", said).addEventListener("click", (event) => {
         event.preventDefault();
+        // Month-end with no month in its address moves on after the 20th: not from under a note that was typed.
+        const [typed] = typedNotes();
+        if (typed && !new URLSearchParams(location.search).has("month")) return location.assign(`/month-end?month=${fieldOf(typed, "month").value}`);
         location.reload();
       });
       $(".main .top").after(said);
