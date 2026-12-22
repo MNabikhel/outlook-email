@@ -60,6 +60,11 @@ _FORMULA_RE = re.compile(r"(?:^|\s\()=[A-Z]")
 _BUCKET_RE = re.compile(r"(?i)(?:\d{1,3}\s*(?:-|–|to)\s*\d{1,3}|(?:over|>)\s*\d{1,3}|\d{1,3}\s*\+)(?:\s*days?)?")
 
 
+def is_range_of_days(cell: str) -> bool:
+    """An aging's column of days late: "1-30", "31-60 days", "Over 90"."""
+    return bool(_BUCKET_RE.fullmatch((cell or "").strip()))
+
+
 def without_formula(cell: str) -> str:
     """A workbook cell without the formula written after its value."""
     return re.sub(r"\s*\(=.*\)$", "", cell)

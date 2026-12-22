@@ -1084,12 +1084,14 @@ def _continues(lines: list[Line], start: int, index: int) -> bool:
     if line.size > median * limit:
         return False
     data_started = any(not ln.bold for ln in block)
-    words = [word.text for seg in line.segments for word in seg]
+    # An aging's ranges ("1-30 days", "Over 90") are names of columns, not figures.
+    ranges = sum(map(_days_late, line.segments))
+    words = [word.text for seg in line.segments if not _days_late(seg) for word in seg]
     # A new bold header (several cells, no figures) starts a new table. A single bold label
-    # is a group row inside this table ("Employees", "Contractors").
+    # is a group row inside this table ("Employees", "Contractors"). An aging's header under a statement's lines starts
+    # one whether it is bold or not.
     if (
-        data_started
-        and line.bold
+        (data_started and line.bold or ranges >= 2 and _figures_started(block))
         and len(line.segments) >= 2
         and words
         and not any(tables.is_value(word) for word in words)
@@ -1137,6 +1139,16 @@ def _continues(lines: list[Line], start: int, index: int) -> bool:
             return False
         above = nxt
     return False
+
+
+def _days_late(segment: list[Word]) -> bool:
+    """An aging's column name ("1-30 days", "Over 90"), which is no figure."""
+    return tables.is_range_of_days(" ".join(word.text for word in segment))
+
+
+def _figures_started(block: list[Line]) -> bool:
+    """A row of the block has an amount in it."""
+    return any(_amount_cell(word.text) for line in block for seg in line.segments[1:] if not _days_late(seg) for word in seg)
 
 
 def _under_first_heading(x0: float, x1: float, block: list[Line], columns: list[tuple[float, float]]) -> bool:
@@ -1462,9 +1474,10 @@ def _is_table(rows: list[Line]) -> bool:
         return True
     if len(rows) != 2 or len(rows[0].segments) < 2 or len(rows[1].segments) < 2:
         return False
-    top = [word.text for segment in rows[0].segments for word in segment]
+    top = [word.text for segment in rows[0].segments if not _days_late(segment) for word in segment]
     bottom = [word.text for segment in rows[1].segments for word in segment]
-    # A year or a date in the top row is a column name. An amount there means this is not a header.
+    # A year, a date or an aging's range of days in the top row is a column name. An amount there means this is not a
+    # header.
     if not top or any(word.endswith(":") for word in top) or any(_amount_cell(word) for word in top):
         return False
     return any(tables.is_value(word) for word in bottom)

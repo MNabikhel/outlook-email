@@ -7,6 +7,7 @@ import io
 import threading
 
 import pytest
+from helpers import PAGE
 from PIL import Image
 
 from controller_inbox import page_details, page_view, table_finder
@@ -14,7 +15,6 @@ from controller_inbox import page_details, page_view, table_finder
 np = pytest.importorskip("numpy")
 
 SAME = {"origin": "http://testserver"}
-PAGE = SAME
 
 
 class FakeSession:
