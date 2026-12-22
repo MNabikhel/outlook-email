@@ -138,6 +138,7 @@ def board(store: Store, settings: Settings, today: date, *, also: EmailRecord | 
     _mark_pay_apps(bills, every, done={one.email_id for one in every if store.is_done(one.email_id)} | {bill["id"] for bill in dealt})
     # What was marked done and is the same bill, or an older one of it: a hold on it is on this one too.
     gone = _marked_done(store, settings, [email_id for email_id in _same_app_done(store, bills, every) | done if email_id not in emails and (also is None or email_id != also.id)], today, near=near)
+    _mark_done_copies(store, bills, [*dealt, *gone])
     _mark_kin(store, [*bills, *dealt, *extra, *gone], every)
     said = pay_word.attach(store, settings, bills, today, dealt=[*dealt, *aside, *extra], gone=gone, near=near)
     for bill in bills:
@@ -530,6 +531,28 @@ def _marked_done(store: Store, settings: Settings, email_ids: list[str], today: 
         if not fraud.attachments_locked(email):
             out += [{**bill, "_gone": True} for bill in of_one(store, settings, email, today, near=near) if bill["mark"] != "not_bill"]
     return out
+
+
+def _mark_done_copies(store: Store, bills: list[dict[str, Any]], done: list[dict[str, Any]]) -> None:
+    """A copy of a bill marked done, the same amount from the same sender, isn't to pay when it was here already then.
+    One that came later is counted, and says that you marked one done: it may ask for the money again."""
+    counted = {(invoice_key(bill["invoice"]), bill["amount"], bill["currency"]) for bill in bills if bill["counted"] and bill["invoice"] and bill["amount"] is not None}
+    done = [bill for bill in done if bill["mark"] == "done" and (invoice_key(bill["invoice"]), bill["amount"], bill["currency"]) in counted]
+    if not done:
+        return
+    times = store.done_times([bill["id"] for bill in done if bill["_gone"]])
+    by_what: dict[tuple, list[tuple[dict[str, Any], str]]] = defaultdict(list)
+    for bill in done:
+        if (at := times.get(bill["id"]) if bill["_gone"] else bill["marked_at"]):
+            by_what[invoice_key(bill["invoice"]), bill["amount"], bill["currency"]].append((bill, at))
+    for bill in bills:
+        if not bill["counted"]:
+            continue
+        for other, at in by_what.get((invoice_key(bill["invoice"]), bill["amount"], bill["currency"]), ()):
+            same = bill["_from"] and bill["_from"] == other["_from"] or bill["_sha256"] and bill["_sha256"] == other["_sha256"]
+            if same and other["id"] not in store.different_bills(bill["id"]) and pay_word._stamp(bill["received_at"]) <= pay_word._stamp(at):
+                bill["counted"], bill["note"] = False, "Another copy of one you marked done: not added up"
+                break
 
 
 def _same_app_done(store: Store, bills: list[dict[str, Any]], every: list[payapp.PayApp]) -> set[str]:

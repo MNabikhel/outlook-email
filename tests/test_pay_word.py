@@ -49,6 +49,15 @@ def _states(store, settings):
     return {number: next((kind for kind in ("hold", "ok", "wrote") if bill[kind]), "") for number, bill in _page(store, settings)[1].items()}
 
 
+def test_a_copy_of_a_bill_marked_done_stays_out_of_the_total(store, settings):
+    _bill(store, settings)
+    _bill(store, settings, days=1, name="copy")
+    assert _page(store, settings)[0]["totals"] == ["$6,315.00"]
+    services.mark_done(store, "bill-TCC-20418", True)
+    found, rows = _page(store, settings)
+    assert found["totals"] == [] and rows["TCC-20418"]["note"] == "Another copy of one you marked done: not added up"
+
+
 # Reading one email -----------------------------------------------------------------------------------------------
 
 NOT_AN_OK = [
