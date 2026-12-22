@@ -3,6 +3,7 @@
   <span class="statement-state {{ statement.tone }}">{{ statement.badge }}</span>
   <h3>Statement check</h3>
   {{ say(statement_said) }}
+  {% if vendor_links and vendor_links.vendor %}<p class="muted small"><a href="/vendor/{{ vendor_links.vendor | urlencode }}">All that is known of this vendor</a></p>{% endif %}
   {% if statement.why %}
   <p>{{ statement.why }}{% if statement.file_n %} <a href="/inbox/{{ email.id }}/files/{{ statement.file_n }}">See what was read from it</a>{% endif %}</p>
   {% else %}

@@ -1019,3 +1019,30 @@ pre.body { max-height: none; }
 .file-look .grid .num { text-align: right; }
 .file-text > summary { margin: 12px 0; cursor: pointer; font-weight: 600; }
 @media print { .file-text:not([open]) { display: none; } .file-look .grid-wrap { overflow: visible; } }
+
+/* All that is known of one vendor (vendor.html). */
+.vendor { max-width: 860px; overflow-wrap: anywhere; }
+.vendor .panel { margin-bottom: 14px; }
+.vendor .panel p { margin: 0 0 8px; }
+.vendor .panel ul { margin: 0 0 10px; padding: 0; list-style: none; }
+.vendor .panel li { padding: 5px 0; border-top: 1px solid var(--line); }
+.vendor .panel li:first-child { border-top: 0; }
+.vendor .panel li small { display: block; }
+.vendor-h { font-weight: 650; }
+.vendor-sum { font-size: calc(19px * var(--size)); font-weight: 650; font-variant-numeric: tabular-nums; }
+.vendor-late { color: var(--danger); }
+.vendor-fact, .vendor-said { color: var(--warn); font-weight: 600; }
+.vendor-alert.stop { border-left: 3px solid var(--danger); }
+.vendor-alert.stop p:first-child { color: var(--danger); }
+.vendor-alert.check { border-left: 3px solid var(--warn); }
+.vendor summary { cursor: pointer; }
+.vendor-bills td small { display: block; }
+.vendor-bills .num { text-align: right; font-variant-numeric: tabular-nums; }
+.vendor-bills td.num { font-weight: 600; }
+.vendor-bills .uncounted td.num { color: var(--muted); font-weight: normal; }
+.vendor-earlier li > span:first-child { display: inline-block; min-width: 96px; color: var(--muted); }
+@media (max-width: 640px) {
+  table.vendor-bills tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
+  table.vendor-bills td.words { grid-column: 1; grid-row: 2; }
+  table.vendor-bills td.num { grid-column: 2; grid-row: 1 / 3; }
+}

@@ -7,6 +7,7 @@ import { h, icon, append, replace, toast, plural, reducedMotion } from "./dom.js
 import { getJSON, inSentence, postJSON, postStream, unanswered } from "./api.js";
 import { formatAnswer, mailHref, fileHref, lookedAt, whenSaid } from "./format.js";
 import { asked, questionId, stopWriting, tooLong, watchAnswer } from "./waiting.js";
+import { vendorUrl } from "./vendor.js";
 
 const CHAT_KEY = "closedesk-chat-id";
 const OPEN_KEY = "closedesk-ws-chat";
@@ -98,6 +99,7 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
             null,
             h("a", { href: mailHref(source), dataset: source.chat ? {} : { nav: "" }, target: source.chat ? "_blank" : null }, `[${source.n}] ${source.subject}`),
             source.sender ? h("small", null, ` · ${source.sender}`) : null,
+            source.vendor ? h("small", null, " · ", h("a", { href: vendorUrl(source.vendor.key), dataset: { nav: "" } }, `Vendor page: ${source.vendor.where}`)) : null,
             source.fraud ? h("span", { class: "chip chip-danger" }, "fraud check") : source.caution ? h("span", { class: "chip chip-warn" }, "Check before paying") : null
           )
         )

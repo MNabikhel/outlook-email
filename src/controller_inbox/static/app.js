@@ -920,6 +920,7 @@
             .map(
               (s) =>
                 `<li><a class="cite" href="${mailHref(s)}">[${s.n}] ${escapeHtml(s.subject)}</a> <small>${escapeHtml(s.sender)}</small>` +
+                (s.vendor ? ` <small>· <a href="/vendor/${encodeURIComponent(s.vendor.key)}">Vendor page: ${escapeHtml(s.vendor.where)}</a></small>` : "") +
                 (s.caution ? ' <span class="tag caution">Check before paying</span>' : "") +
                 (s.files || [])
                   .filter((file) => turn.text.toLowerCase().includes(file.name.toLowerCase()))

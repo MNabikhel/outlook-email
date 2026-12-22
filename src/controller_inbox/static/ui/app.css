@@ -1924,3 +1924,26 @@ dialog.update-ask progress { width: 100%; }
 .same-bill p { margin: 0 0 6px; color: var(--text); }
 .same-bill .row-actions { margin-top: 8px; }
 .not-same { background: var(--warn-soft); color: var(--warn); font-weight: 600; padding: 1px 5px; border-radius: 4px; }
+
+/* The vendor page (vendor.js). */
+.vendor .rd-inner, .vendor .rd-sec { overflow-wrap: anywhere; }
+.vendor .rd-subject:focus { outline: none; } /* the keys are put on it when the page opens; it does nothing */
+.vendor .rd-sec > p { margin: 0 0 6px; }
+.vendor .rd-sec > :last-child { margin-bottom: 0; }
+.vendor .rd-sec > .day-h { margin-top: 12px; }
+.vendor details { margin: 8px 0; }
+.vendor summary { cursor: pointer; }
+.vd-owed { font-size: calc(17px * var(--size)); font-weight: 650; font-variant-numeric: tabular-nums; }
+.vd-late { color: var(--danger); }
+.plain-list small.vd-late { color: var(--danger); }
+.vd-fact { margin: 0; color: var(--warn); font-weight: 550; }
+.vd-links { display: flex; flex-wrap: wrap; gap: 4px 16px; }
+.vd-bills, .vd-earlier { list-style: none; margin: 10px 0; padding: 0; }
+.vd-bill { display: grid; grid-template-columns: 116px minmax(0, 1fr) auto; gap: 2px 14px; padding: 8px 0; border-top: 1px solid var(--border); }
+.vd-bill small { display: block; color: var(--muted); font-size: calc(12.5px * var(--size)); }
+.vd-bill small.vd-fact { color: var(--warn); }
+.vd-sum { text-align: right; font-variant-numeric: tabular-nums; }
+.vd-bill.off .vd-sum b { color: var(--muted); font-weight: 500; }
+.vd-earlier li { display: flex; flex-wrap: wrap; gap: 2px 12px; padding: 4px 0; font-variant-numeric: tabular-nums; }
+.vd-earlier li > span:first-child { min-width: 88px; color: var(--muted); }
+@media (max-width: 520px) { .vd-bill { grid-template-columns: 88px minmax(0, 1fr) auto; column-gap: 10px; } }
