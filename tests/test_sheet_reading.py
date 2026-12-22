@@ -15,6 +15,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Font
 
 from controller_inbox import documents, sheet_preview, table_lookup, table_query
+from controller_inbox.extract import extract_fields
 
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 FIXTURES = Path(__file__).parent / "fixtures" / "old_workbooks"
@@ -296,7 +297,7 @@ def test_a_heading_over_two_months_names_both_months(name, make, merged_down):
 CURRENCIES = {
     '[$€-407] #,##0.00': "€1,234.50", '[$£-809]#,##0.00': "£1,234.50", '"$"#,##0.00': "$1,234.50", '$#,##0.00_);($#,##0.00)': "$1,234.50",
     '#,##0.00\\ "€"': "€1,234.50", '_($* #,##0.00_);_($* (#,##0.00);_($* "-"??_);_(@_)': "$1,234.50", '[$CHF] #,##0.00': "CHF 1,234.50",
-    '#,##0.00 [$USD]': "USD 1,234.50", '[$CA$-1009]#,##0.00': "CAD 1,234.50", '#,##0.00': "1,234.5",
+    '#,##0.00 [$USD]': "USD 1,234.50", '[$CA$-1009]#,##0.00': "CAD 1,234.50", '#,##0.00': "1,234.50",
 }
 
 
@@ -390,3 +391,16 @@ def test_the_query_leaves_out_hidden_rows_and_says_so():
     tables = table_query.Tables([("open.xlsx", _text(_filtered()))], "What is the total amount?")
     assert tables.run("SELECT SUM(amount) FROM t1")[1] == [(1275.75,)]
     assert "2 rows hidden in the sheet" in tables.schema()
+
+
+@pytest.mark.parametrize("number_format", ["#,##0.00", '"$"#,##0.00', "0.00", "General"])
+@pytest.mark.parametrize(("total", "amount"), [(1500.5, 1500.5), (1500.25, 1500.25), (1336.4112, 1336.41)])
+def test_the_total_of_an_excel_invoice_is_read_however_its_cents_end(number_format, total, amount):
+    if number_format == "General" and total != 1500.25:
+        return  # Excel shows 1500.5 there, and 1336.4112
+    text = _text(_book([("Sierra Signs", ""), ("Invoice Number", "SS-2"), ("Description", "Amount"), ("Total Due", total)], formats={"B4": number_format}))
+    assert extract_fields(text).primary_amount == amount
+
+
+def test_a_small_price_keeps_its_digits():
+    assert "$0.0375" in _text(_book([("Item", "Price"), ("Bolt", 0.0375)], formats={"B2": '"$"#,##0.00'}))

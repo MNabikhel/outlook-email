@@ -1895,8 +1895,12 @@ def _formatted(value, number_format) -> str:
             figure = f"{rounded:,.{places}f}" if "," in bare else f"{rounded:.{places}f}"
         else:
             figure = _fmt(abs(value), grouped="," in bare)
-            if sign and places:
-                # An amount of money has its cents: $1,234.50, not $1,234.5.
+            if places == 2 and isinstance(value, float) and abs(value) >= 100 and ("," in bare or sign):
+                # A total its formula works out to 1,336.4112 (a tax on it) is $1,336.41, as Excel shows it. A price of
+                # $0.0375 keeps its digits.
+                figure = f"{abs(Decimal(repr(value)).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)):{',' if ',' in bare else ''}.2f}"
+            if places and (sign or places == 2):
+                # As Excel shows it: $1,234.50, not $1,234.5, and 1,500.50 where the format has two decimals and no $.
                 whole, _point, cents = figure.partition(".")
                 figure = f"{whole}.{cents.ljust(places, '0')}"
         return f"{'-' if value < 0 else ''}{sign}{figure}"
