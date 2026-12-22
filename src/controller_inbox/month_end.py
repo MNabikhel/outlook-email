@@ -56,6 +56,7 @@ OPEN_GROUPS = (
 
 _PAGES = memo.LRU(8)
 _WORKING = threading.RLock()
+_MARKING = threading.Lock()
 
 
 def opens_on(today: date) -> date:
@@ -238,7 +239,7 @@ def _expected_row(found: monthly_bills.Expected, today: date) -> dict[str, Any]:
 def _row(kind: str, email_id: str, bill: str, vendor: str, **more: Any) -> dict[str, Any]:
     return {
         "kind": kind, "email_id": email_id, "bill": bill, "vendor": vendor, "number": "", "amount": None, "amount_label": "", "currency": "", "day": "", "came": "", "why": "", "usual": "", "due": "",
-        "earlier": [], "refs": [], "names": [], "ticked": False, "ticked_at": "", "note": "", "changed": "", **more,
+        "earlier": [], "refs": [], "names": [], "told_by": [], "ticked": False, "ticked_at": "", "note": "", "changed": "", **more,
     }
 
 
@@ -336,7 +337,7 @@ def _open(store: Store, settings: Settings, month: date, end: date, today: date,
 
 def _bill_row(bill: dict[str, Any], why: str) -> dict[str, Any]:
     came = date.fromisoformat(bill["received_on"])
-    return _row("open", bill["id"], bill["key"], bill["vendor"], number=bill["pay_app"] or bill["invoice"], amount=bill["amount"], amount_label=bill["amount_label"], currency=bill["currency"], day=came.isoformat(), came=_short(came), why=why)
+    return _row("open", bill["id"], bill["key"], bill["vendor"], number=bill["pay_app"] or bill["invoice"], amount=bill["amount"], amount_label=bill["amount_label"], currency=bill["currency"], day=came.isoformat(), came=_short(came), why=why, told_by=[bill["hold"]["email_id"]] if bill["hold"] else [])
 
 
 # Ticks and notes ---------------------------------------------------------------------------------------------------
@@ -365,7 +366,14 @@ def _find(mark: dict[str, Any], rows: dict[tuple[str, str], list[dict[str, Any]]
     """The row a tick or note is of. A vendor is found by any of its bills the row is based on. A bill read again may go by
     another key: when its email has only the one row, it is that."""
     same = rows.get((kind, mark["email_id"]), [])
-    return next((row for row in same if row["bill"] == mark["bill"]), None) or (same[0] if len(same) == 1 and (kind != "open" or bool(same[0]["bill"]) == bool(mark["bill"])) else None)
+    if found := next((row for row in same if row["bill"] == mark["bill"]), None):
+        return found
+    if len(same) != 1 or (kind == "open" and bool(same[0]["bill"]) != bool(mark["bill"])):
+        return None
+    row, said = same[0], mark["said"]
+    if kind in ("missing", "statement"):
+        return row if set(row["names"]) & set(said.get("names", [])) else None
+    return row if row["number"] == said.get("number", "") else None
 
 
 def _with_marks(store: Store, page: dict[str, Any]) -> None:
@@ -376,6 +384,10 @@ def _with_marks(store: Store, page: dict[str, Any]) -> None:
             rows.setdefault((row["kind"], email_id), []).append(row)
     marks = store.month_marks(page["month"])
     held = set(store.held_ids()) if marks else set()
+    if held:
+        near = bills.held_near(store)
+        held |= {one.id for one in store.get_emails([mark["email_id"] for mark in marks]).values() if fraud.as_model_reads(store, one, near=near) is not one}
+        theirs = [monthly_bills._goes_by(one["sender_name"] or "", one["sender_email"] or "") for one in store.held_mail()]
     for mark in marks:
         said = mark["said"]
         row = _find(mark, rows, mark["kind"])
@@ -385,10 +397,12 @@ def _with_marks(store: Store, page: dict[str, Any]) -> None:
             if mark["ticked_at"]:
                 was, is_now = said.get("amount_label", ""), row["amount_label"]
                 if was != is_now:
-                    row["changed"] = f"You ticked this at {was or 'no amount'}. It is {is_now or 'no amount'} now"
+                    row["changed"] = "Its amount changed since you ticked it" if mark["email_id"] in held else f"You ticked this at {was or 'no amount'}. It is {is_now or 'no amount'} now"
                 else:
                     row["ticked"], row["ticked_at"] = True, mark["ticked_at"][:10]
-        elif not held & {mark["email_id"], *said.get("refs", [])}:
+        elif not held & {mark["email_id"], *said.get("refs", []), *said.get("told_by", [])} and not (
+            held and mark["kind"] in ("missing", "statement") and any(monthly_bills._same(one, said.get("names", [])) for one in theirs)
+        ):
             page["off"].append(_row(**{key: said.get(key, "") for key in ("vendor", "number", "amount_label", "currency", "why", "usual", "came", "day")}, kind=mark["kind"], email_id=mark["email_id"], bill=mark["bill"],
                                     amount=said.get("amount"), earlier=said.get("earlier", []), refs=said.get("refs", []), ticked=bool(mark["ticked_at"]), ticked_at=mark["ticked_at"][:10], note=mark["note"],
                                     item="|".join((mark["kind"], mark["email_id"], mark["bill"]))))
@@ -407,7 +421,12 @@ def _say_what_came(store: Store, page: dict[str, Any]) -> None:
         row["changed"] = f"Came {came['came']}: {came['amount_label'] or 'no amount read'}" if came else ""
 
 
-def mark(store: Store, settings: Settings, today: date, month: str, which: str, *, ticked: bool | None = None, note: str | None = None) -> dict[str, Any]:
+def mark(*args, **kwargs):
+    with _MARKING:
+        return _mark(*args, **kwargs)
+
+
+def _mark(store: Store, settings: Settings, today: date, month: str, which: str, *, ticked: bool | None = None, note: str | None = None) -> dict[str, Any]:
     """Tick or note a row of a month's page (None leaves that as it is). What the row has now, and how many are ticked."""
     if _MONTH.fullmatch(month or "") is None:
         raise Invalid(notice="month-gone")
@@ -423,7 +442,7 @@ def mark(store: Store, settings: Settings, today: date, month: str, which: str, 
     off = row in page["off"]
     if old and old["ticked_at"] and ticked and row["ticked"]:
         at = old["ticked_at"]
-    said = old["said"] if old and off else {key: row[key] for key in ("vendor", "number", "amount", "amount_label", "currency", "why", "usual", "came", "day", "earlier", "refs", "names")}
+    said = old["said"] if old and off else {key: row[key] for key in ("vendor", "number", "amount", "amount_label", "currency", "why", "usual", "came", "day", "earlier", "refs", "names", "told_by")}
     if old and old["ticked_at"] and row["changed"] and not ticked and not off:
         at, ticked, said = old["ticked_at"], True, old["said"]  # a note on a changed row: what it was ticked at stays said
     store.set_month_mark(month, kind, email_id, bill, ticked_at=at if ticked else "", note=note, said=said)

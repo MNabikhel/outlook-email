@@ -738,6 +738,7 @@ class Store:
             conn.execute("DELETE FROM meetings")  # Outlook's calendar comes back on its next sync
             conn.execute("DELETE FROM held_gone")
             conn.execute("DELETE FROM requests_gone")
+            conn.execute("DELETE FROM month_marks")
             keep = ", ".join("?" for _ in SETTING_KEYS)
             conn.execute(f"DELETE FROM sync_state WHERE key NOT IN ({keep})", sorted(SETTING_KEYS))
         return removed
