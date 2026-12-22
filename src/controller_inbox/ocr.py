@@ -167,11 +167,31 @@ def line_boxes(data: bytes) -> list[dict] | None:
     return out
 
 
+def _quarters(image, lines: list) -> int:
+    """How many quarter turns to the left set the page upright: a sheet fed sideways or upside down has its longest lines
+    of text running that way, as RapidOCR's own check of each line tells. 0 when most of them are level."""
+    import numpy as np
+
+    crops_of, look = getattr(_engine, "get_crop_img_list", None), getattr(_engine, "text_cls", None)
+    if crops_of is None or look is None or len(lines) < 4:
+        return 0
+    boxes = sorted((np.array(line[0], dtype=np.float32) for line in lines), key=lambda box: -max(np.ptp(box[:, 0]), np.ptp(box[:, 1])))[:15]
+    crops = crops_of(np.array(image), boxes)  # each set level: a tall one by a quarter turn to the left
+    turns = [(np.ptp(box[:, 1]) >= 1.5 * np.ptp(box[:, 0])) + 2 * (label == "180") for box, (label, _sure) in zip(boxes, look(crops)[1])]
+    most = max(set(turns), key=turns.count)
+    return int(most) if turns.count(most) > 0.6 * len(turns) else 0
+
+
 def _rapid(data: bytes) -> str:
-    result = _read(data)
     from PIL import Image
 
+    result = _read(data)
     image = Image.open(io.BytesIO(data)).convert("RGB")
+    if turn := _quarters(image, result or []):
+        image = image.rotate(90 * turn, expand=True)
+        out = io.BytesIO()
+        image.save(out, "PNG")
+        result = _read(out.getvalue())
     hits = [cell for line in result or [] for cell in _cells(line)]
     hits += _missed_lines(_engine, image, hits)
     hits = [_reread_empty_parens(_engine, image, hit) for hit in hits]
