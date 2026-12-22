@@ -1656,6 +1656,11 @@ def _and_then(last: str, question: str, today: date) -> str:
     return whole if asked.came(whole, today) is not None else ""
 
 
+_DUE_AT_END = when_used(
+    r"\bdue\s+(?:at\s+)?(?:(?:the\s+)?(?:very\s+)?end\s+of\s+(?:(?:the|this)\s+)?(?P<unit>month|quarter|year)\b|(?P<short>month|quarter|year)[\s-]?end\b|eom\b)", re.I
+)
+
+
 def _with_due(question: str) -> str:
     """"What's our biggest bill this month?" and "What do we owe Harbor this week?" as "… due this month?"; "what did I
     miss?" with its day (``asked.missed``), shorthand written out (``asked.spelled_out``), and "how much cash do I need by
@@ -1667,6 +1672,8 @@ def _with_due(question: str) -> str:
         question = re.sub(r"\s*\bas\s+(?:of|at)\s+(?:today|now|this\s+(?:morning|afternoon|evening))\b", "", question, flags=re.I)
     question = re.sub(r"\bcan\s+wait\s+(?=(?:until|till?|before)\b)", "is not due ", question, flags=re.I)
     question = re.sub(r"\bcan(?:['’]?t|\s*not)\s+wait\s+(?:until|till?|before)\b", "is due before", question, flags=re.I)
+    if not re.search(r"\b(?:was|were|did)\b", question, re.I):  # "due at month end": all of it up to then, not that day's alone
+        question = _DUE_AT_END.sub(lambda match: f"due by the end of the {match['unit'] or match['short'] or 'month'}", question)
     question = _PAYING_OUT.sub("how much do we have to pay", question)
     question = _CASH_NEEDED.sub("how much do we have to pay by", question)
     if not (bill_order(question)[0] or re.search(r"\b(?:do|will)\s+we\s+(?:still\s+)?(?:owe|have\s+to\s+pay|need\s+to\s+pay)\b", question, re.I)) or asked.names_due(question):

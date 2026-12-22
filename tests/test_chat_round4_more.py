@@ -103,3 +103,15 @@ def test_a_thank_you_in_the_middle_is_not_the_end_of_the_email():
     text = "Got it.\nThank you.\nPlease also send the signed W-9 before we release anything.\n\nBest,\nMaya\n\nP.S. The gate code changed."
     said = _sentences(SimpleNamespace(sender_name="Maya Chen", body_text=text))
     assert "Please also send the signed W-9 before we release anything." in said and "P.S." in " ".join(said) and "Maya" not in said, said
+
+
+@pytest.mark.parametrize("question", ["what's due at month end", "what is due end of month", "what is due at the end of the month"])
+def test_what_is_due_at_month_end_is_all_of_it_up_to_that_day(talk, question):
+    said = talk(question)
+    assert "due by Thursday December 31" in said and "HS-7731" in said and "SE-2201" in said and "LT-5512" not in said, said
+
+
+@pytest.mark.parametrize("question,by", [("what is due on the last day of the month", False), ("what is due on December 31", False), ("what is due at the end of the day", False)])
+def test_a_day_asked_for_is_still_that_day_alone(talk, question, by):
+    said = talk(question)
+    assert "HS-7731" not in said and "due by" not in said, said
