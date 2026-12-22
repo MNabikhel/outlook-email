@@ -499,7 +499,7 @@ def _part_name(part) -> str:
     if not name:
         # Named only in its description, as some scanners do.
         said = _header(part, "content-description").strip()
-        name = said if _split_suffix(said)[1] and mimetypes.guess_type(said)[0] else ""
+        name = said if _split_suffix(said)[1] and kind_by_name(said) else ""
     return name
 
 
@@ -813,7 +813,7 @@ def _msg_attachment(message, att, pictures: BodyPictures, prefix: str, depth: in
     if isinstance(payload, (bytes, bytearray)):
         payload = bytes(payload)
         filename = typed_name(filename, "", payload)
-        content_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+        content_type = kind_by_name(filename) or "application/octet-stream"
         mail = mail_file_attachments(filename, content_type, payload, prefix, depth)
         if mail is not None:
             return mail
@@ -930,7 +930,7 @@ def _winmail_files(items: list[tnef.Item], prefix: str, depth: int) -> list[RawA
             found.append(not_read_note(item.name, prefix=prefix))
             continue
         name = typed_name(item.name or f"attachment-{number}", "", item.data)
-        ctype = mimetypes.guess_type(name)[0] or "application/octet-stream"
+        ctype = kind_by_name(name) or "application/octet-stream"
         mail = mail_file_attachments(name, ctype, item.data, prefix, depth)
         found.extend(mail if mail is not None else [_attachment(prefix + name, ctype, item.data)])
     return found
@@ -959,13 +959,28 @@ _ENDINGS = {
     "application/vnd.openxmlformats-officedocument.presentationml.presentation": ".pptx",
     "application/xml": ".xml", "text/xml": ".xml", "application/json": ".json",
 }
+# What a name's ending says the file is: a computer without Office doesn't know ".xlsx" by itself, and a workbook was
+# then called "Budget.xlsx.xlsx".
+_KINDS = {ending: kind for kind, ending in reversed(_ENDINGS.items())} | {
+    ".jpeg": "image/jpeg", ".tiff": "image/tiff", ".htm": "text/html", ".heif": "image/heif", ".vcs": "text/calendar",
+    ".xlsm": "application/vnd.ms-excel.sheet.macroEnabled.12", ".xlsb": "application/vnd.ms-excel.sheet.binary.macroEnabled.12",
+    ".docm": "application/vnd.ms-word.document.macroEnabled.12", ".pptm": "application/vnd.ms-powerpoint.presentation.macroEnabled.12",
+    ".ppt": "application/vnd.ms-powerpoint",
+}
+
+
+def kind_by_name(filename: str) -> str:
+    """The kind of file a name says it is ("application/pdf"), the same on every computer; "" when it says none."""
+    return _KINDS.get(_split_suffix(filename)[1].lower()) or mimetypes.guess_type(filename)[0] or ""
+
+
 _FIRST_BYTES = {b"%PDF-": ".pdf", b"\x89PNG\r\n": ".png", b"\xff\xd8\xff": ".jpg", b"GIF8": ".gif", b"II*\x00": ".tif", b"MM\x00*": ".tif"}
 
 
 def typed_name(filename: str, content_type: str, data: bytes) -> str:
     """A file's name with the ending of what it is ("Invoice" that is a PDF is "Invoice.pdf"), so it is read, shown and
     opened as one. A name that ends as some kind of file already is left alone."""
-    if mimetypes.guess_type(filename)[0] or _split_suffix(filename)[1].lower() in {".msg", ".eml", ".dat", ".p7m", ".p7s", ".asc"}:
+    if kind_by_name(filename) or _split_suffix(filename)[1].lower() in {".msg", ".eml", ".dat", ".p7m", ".p7s", ".asc"}:
         return filename
     ending = next((suffix for first, suffix in _FIRST_BYTES.items() if data.startswith(first)), "")
     if not ending and data.startswith(b"PK\x03\x04"):
@@ -1106,7 +1121,7 @@ def _file_attachment(path: Path) -> RawAttachment:
     return RawAttachment(
         id=path.name,
         filename=path.name,
-        content_type=mimetypes.guess_type(path.name)[0] or "application/octet-stream",
+        content_type=kind_by_name(path.name) or "application/octet-stream",
         size_bytes=len(data),
         content=data,
     )
