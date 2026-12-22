@@ -1055,6 +1055,11 @@ def did_they_send(store: Store, settings: Settings, question: str, today: date) 
     if came:
         shown = came[-3:]
         out.append(f"Yes. **{vendor.shown}**'s invoice {'; and '.join(said_of(one) + f' [{n}]' for n, one in enumerate(shown, start=1))}.")
+        ids = {one.id for one in shown}
+        again = [one for one in vendor.bills if one.id not in ids and not one.asks and any(monthly_bills.is_copy(one, first) for first in shown)][:3]
+        for one in again:
+            out.append(f"Another copy of it came {day_words(one.day.isoformat(), today)} [{len(shown) + 1}].")
+            shown = [*shown, one]
     else:
         shown = theirs[-1:]
         out.append(f"No. No invoice from **{vendor.shown}** for {month:%B} is in your mail. The last one, {said_of(shown[0])} [1].")
