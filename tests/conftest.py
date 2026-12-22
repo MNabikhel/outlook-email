@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import functools
 import io
 import os
 import shutil
@@ -309,6 +310,18 @@ def mail(store, settings):
 
 
 # ---------- A real browser (Playwright's Chromium), for the tests marked "browser" ----------
+
+
+def pytest_configure(config):
+    """Under pytest-xdist each worker reads pictures on one core: RapidOCR's own choice is every core for each read,
+    so workers reading at once fought over them and each read took several times as long. It reads the same."""
+    if not os.environ.get("PYTEST_XDIST_WORKER"):
+        return
+    try:
+        import rapidocr_onnxruntime
+    except ImportError:
+        return
+    rapidocr_onnxruntime.RapidOCR = functools.partial(rapidocr_onnxruntime.RapidOCR, intra_op_num_threads=1)
 
 
 @pytest.hookimpl(tryfirst=True)
