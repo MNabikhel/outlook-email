@@ -99,7 +99,7 @@
     {% if job.result.model %}{% if not (stopped and job.result.model_read_none) %}The local model read {{ job.result.read_by_bionic }}{% if job.result.avg_seconds %} (about {{ job.result.avg_seconds }}s each){% endif %}.{% endif %}{% elif not job.result.model_load and counts.read_by_bionic %}No local model was running, so your mail was sorted without it.{% endif %}
     {% if job.result.files_summarized %}Summarized {{ job.result.files_summarized }} file{{ '' if job.result.files_summarized == 1 else 's' }}.{% endif %}
     {{ job.result.files_left or '' }}
-    {% if job.result.failed_files %}{{ job.result.failed_files | length }} file(s) could not be read and were moved to <code>inbox/failed</code>.{% endif %}
+    {% if job.result.failed_files %}{% if job.result.failed_files | length == 1 %}{{ job.result.failed_files[0].file }}{% else %}{{ job.result.failed_files | length }} files{% endif %} couldn't be read: <a href="/">Today</a> says what to do.{% endif %}
     {% if job.result.model_load and not load_failed %}{{ job.result.model_load.message }}{% endif %}
     {# What needs a look comes last, after its words: the rest of the run went as said. #}
     {% if load_failed or stopped or job.result.graph_note %}<b class="job-flag">Needs a look:</b>{% endif %}

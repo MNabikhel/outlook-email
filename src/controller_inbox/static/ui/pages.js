@@ -59,7 +59,7 @@ export function getStarted(meta, actions) {
       h("p", { class: "kicker" }, meta.today_long),
       h("h1", { class: "page-title" }, "Get started"),
       h("p", { class: "lede" }, "No mail yet. Save messages from Outlook into the drop folder, then process them."),
-      ...notRead(meta.not_read),
+      ...notRead(meta.not_read, actions),
       h(
         "ol",
         { class: "set-steps" },
@@ -80,14 +80,22 @@ export function getStarted(meta, actions) {
 
 /* Mail CloseDesk knows it couldn't read (a message Outlook won't hand over, Microsoft 365 asking for a sign-in): named,
    so it can be opened where it is, until it comes in. */
-function notRead(rows) {
+function notRead(rows, actions) {
   return (rows || []).map((row) =>
     h(
       "section",
       { class: "card not-read" },
       h("h2", { class: "rd-h" }, icon("alert", 14), " ", row.title),
       h("p", null, row.text),
-      row.items.length ? itemList(row.items, "", (item) => [h("b", null, item.title), h("small", null, item.text)]) : null
+      row.items.length ? itemList(row.items, "", (item) => [h("b", null, item.title), h("small", null, item.text)]) : null,
+      row.files_to && actions
+        ? h(
+            "div",
+            { class: "row-actions" },
+            h("button", { type: "button", class: "btn btn-sm", onclick: () => actions.openFailed() }, "Open the folder"),
+            h("button", { type: "button", class: "btn btn-sm btn-primary", title: "Take this off Today. The files stay in their folder.", onclick: () => actions.okFailed(row.files_to) }, "OK")
+          )
+        : null
     )
   );
 }
@@ -239,7 +247,7 @@ export function todayBrief(data, meta, actions) {
           itemList(data.alerts, "", (item) => [levelTag(item), mailLink(item.id, item.subject, "today"), h("small", null, `${item.sender} · ${item.summary || ""}`)])
         )
       : null,
-    ...notRead(meta && meta.not_read),
+    ...notRead(meta && meta.not_read, actions),
     nextCard(data),
     meetingsCard(data.meetings_today || []),
   ].filter(Boolean);

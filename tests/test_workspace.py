@@ -507,6 +507,7 @@ def test_enter_on_a_page_box_opens_its_fix_card_and_stays_on_the_file(settings, 
         page.set_viewport_size({"width": 1440, "height": 900})
         page.goto(f"{base}/app/folder/{email.folder}")
         page.click(f".item[data-key='{email.id}'] .item-main")
+        page.click(".rd .file-more summary")
         page.click(".rd .file-actions a:has-text('Page')")
         page.wait_for_function("() => { const i = document.querySelector('.pv-sheet img'); return i && i.naturalWidth > 0; }")
         page.focus(".pv-box[aria-label='Amount']")
@@ -642,7 +643,7 @@ def test_process_new_mail_says_how_many_files_could_not_be_read(browser, serve, 
     page.click("#process-btn")
     page.wait_for_selector(".toast:has-text('Processed')", timeout=60000)
     text = page.inner_text(".toast:has-text('Processed')")
-    assert "1 file couldn't be read" in text and str(settings.inbox_failed) in text, text
+    assert "broken.msg couldn't be read: Today says what to do." in text, text
     page.context.close()
 
 

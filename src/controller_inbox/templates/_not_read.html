@@ -10,5 +10,9 @@
     {% endfor %}
   </ul>
   {% endif %}
+  {% if row.files_to %}
+  <form method="post" action="/files-not-read/ok" class="not-read-do"><input type="hidden" name="to" value="{{ row.files_to }}"/>
+    <button type="button" class="ghost" data-action="open-failed">Open the folder</button> <button type="submit">OK</button></form>
+  {% endif %}
 </section>
 {% endfor %}
