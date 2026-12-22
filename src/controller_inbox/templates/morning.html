@@ -90,6 +90,14 @@
 {% endif %}
 {% include "_not_read.html" %}
 
+{% if day.discounts.rows %}
+<section class="panel day-discounts">
+  <h3>Pay early and save</h3>
+  {% for d in day.discounts.rows %}<p><a href="/inbox/{{ d.id }}">{{ [d.vendor, d.invoice] | select | join(' · ') }}</a><br><b>{{ d.line }}</b></p>{% endfor %}
+  {% if day.discounts.more %}<p>{{ day.discounts.more }} more on <a href="/bills">Bills to pay</a>.</p>{% endif %}
+  <p class="muted small">CloseDesk can't see what has been paid. Check the bill's terms before you take anything off.</p>
+</section>
+{% endif %}
 {% if day.next %}
 <section class="panel day-next">
   <h2>Next</h2>

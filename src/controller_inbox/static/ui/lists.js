@@ -388,6 +388,10 @@ const saidLine = (one) =>
     h("span", null, one.line)
   );
 
+/** What comes off for paying early, with the bill's own words. */
+const discountLine = (one) =>
+  h("div", { class: "bill-discount" }, h("b", null, one.line), h("small", null, `${one.how}. The bill says: “${one.quote}”`));
+
 function billRow(d) {
   const late = d.group === "overdue" || d.group === "old";
   return [
@@ -404,6 +408,7 @@ function billRow(d) {
     h("div", { class: "item-subj" }, d.vendor),
     h("div", { class: "item-snip" }, [d.pay_app, d.invoice, d.po_label, d.file || d.subject, d.who].filter(Boolean).join(" · ")),
     [d.hold, d.ok, d.wrote, d.credit && { ...d.credit, kind: "credit" }].filter(Boolean).map(saidLine),
+    d.discount ? discountLine(d.discount) : null,
     d.locked || d.note || d.check || d.retainage_label || d.warned || d.caution || d.later || d.due_note || d.codes.length
       ? h(
           "div",

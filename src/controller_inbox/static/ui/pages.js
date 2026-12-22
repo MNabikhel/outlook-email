@@ -242,6 +242,21 @@ function cameLine(came, actions) {
   );
 }
 
+/** Discounts for paying early that end within a week. */
+function discountCard({ rows, more }) {
+  if (!rows.length) return null;
+  return card(
+    "Pay early and save",
+    h(
+      "ul",
+      { class: "plain-list" },
+      rows.map((d) => h("li", null, mailLink(d.id, [d.vendor, d.invoice].filter(Boolean).join(" · "), "bills"), h("small", null, d.line)))
+    ),
+    more ? h("p", { class: "small" }, `${more} more on `, h("a", { href: "/app/bills", dataset: { nav: "" } }, "Bills to pay"), ".") : null,
+    h("p", { class: "muted small" }, "CloseDesk can't see what has been paid. Check the bill's terms before you take anything off.")
+  );
+}
+
 /** The day is done: what comes next, as far as the calendar and the bills say. */
 const nextCard = (data) => (data.today.next.length ? card("Next", ...data.today.next.map((said) => h("p", { class: "day-next" }, said))) : null);
 
@@ -261,6 +276,7 @@ export function todayBrief(data, meta, actions) {
         )
       : null,
     ...notRead(meta && meta.not_read, actions),
+    discountCard(data.today.discounts),
     nextCard(data),
     meetingsCard(data.meetings_today || []),
   ].filter(Boolean);
@@ -413,6 +429,9 @@ const holdSaid = (data) => {
   return h("p", { class: "bills-hold" }, `${data.count ? "Another " : ""}${totals.join(" + ") || "No amount read"} in ${plural(count, "bill")} is on hold${data.count ? " and not in this sum" : ""}.`);
 };
 
+/** The discounts for paying early that are still open. */
+const discountsSaid = (data) => (data.discounts.line ? h("p", { class: "bills-discounts" }, data.discounts.line) : null);
+
 /** "Which bill is this about?": a colleague asked to hold something, and it isn't clear which bill. ``pay`` saves the
     answer. */
 function askWhich(data, pay) {
@@ -509,7 +528,7 @@ function retainageHeld(data) {
 /** Bills to pay above its list, in a window too narrow for the overview beside it: the total, the weeks, what the
     total leaves out and the spreadsheet, and what was taken off. */
 export function billsBrief(data, { show, putBack, pay }) {
-  return [data.count ? h("p", { class: "bills-total" }, billsTotal(data)) : null, holdSaid(data), askWhich(data, pay), billWeeks(data, show), ...billsNotes(data), retainageHeld(data), takenOff(data, putBack)].filter(Boolean);
+  return [data.count ? h("p", { class: "bills-total" }, billsTotal(data)) : null, holdSaid(data), discountsSaid(data), askWhich(data, pay), billWeeks(data, show), ...billsNotes(data), retainageHeld(data), takenOff(data, putBack)].filter(Boolean);
 }
 
 /** Bills to pay: what each week adds up to, the ones not to pay, and what is long past due. ``clearOld`` marks
@@ -527,6 +546,7 @@ export function billsView(data, { clearOld, show, putBack, pay }) {
       h("h1", { class: "page-title" }, billsTotal(data)),
       holdSaid(data),
       h("p", { class: "lede" }, "The invoices vendors sent you, by the day they are due. CloseDesk can't see what has been paid: mark a bill done once it is. What colleagues wrote about a bill is shown on it. CloseDesk reads the words; you decide."),
+      discountsSaid(data),
       billWeeks(data, show),
       notes,
       askWhich(data, pay),
