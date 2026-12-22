@@ -125,11 +125,11 @@ def _counts(row: Any, own: Collection[str]) -> bool:
     return not row["reply_to"] or fraud.domain_of(row["reply_to"]) in own
 
 
-def notes(store: Store, settings: Settings, today: date, *, near: Any = None) -> list[Note]:
+def notes(store: Store, settings: Settings, today: date, *, near: Any = None, ours: Collection[str] | None = None) -> list[Note]:
     """The latest emails from the user's own company that wrote something of their own, the oldest first."""
     from controller_inbox.actions import received_day
 
-    domains = company.ours(store, settings)
+    domains = company.ours(store, settings) if ours is None else ours
     if not domains:
         return []
     near = near if near is not None else fraud.held_neighbours(store)
@@ -531,7 +531,7 @@ def _unknown_number(words: str, today: date) -> set[str]:
 # --- What stands -------------------------------------------------------------------------------------------------
 
 
-def attach(store: Store, settings: Settings, bills: list[dict[str, Any]], today: date, *, dealt: list[dict[str, Any]] = (), gone: list[dict[str, Any]] = (), near: Any = None, talks: dict[str, set[str]] | None = None) -> dict[str, Any]:
+def attach(store: Store, settings: Settings, bills: list[dict[str, Any]], today: date, *, dealt: list[dict[str, Any]] = (), gone: list[dict[str, Any]] = (), near: Any = None, talks: dict[str, set[str]] | None = None, ours: Collection[str] | None = None) -> dict[str, Any]:
     """Give each bill what was written about paying it and what stands: ``said`` (all of it, the oldest first),
     ``hold``, ``ok``, ``wrote`` (the latest that says neither) and ``credit``. ``bills`` are those to pay, ``dealt``
     the others an email can be about, ``gone`` those of emails marked done that are one of ``bills`` again (``_kin``):
@@ -547,7 +547,7 @@ def attach(store: Store, settings: Settings, bills: list[dict[str, Any]], today:
     if not pool:
         return {"asks": [], "any_ok": False}
     marks = store.pay_marks()
-    found = notes(store, settings, today, near=near)
+    found = notes(store, settings, today, near=near, ours=ours)
     talked = _conversations(store, found, pool, {} if talks is None else talks)
     events: dict[int, list[dict[str, Any]]] = {id(bill): [] for bill in pool}
     asks: list[tuple[Note, Said, list[dict[str, Any]]]] = []

@@ -39,9 +39,10 @@ _COUNTRY_ENDING = re.compile(r"(?:com|co|net|org|gov|gob|ac|edu|ltd|plc|or|ne)\.
 _SENDING = memo.LRU(4)
 
 
-def sending(store: Store) -> frozenset[str]:
-    """Every domain that has sent mail which isn't held as possible payment fraud."""
-    word = store.bills_word()[1]
+def sending(store: Store, word: str = "") -> frozenset[str]:
+    """Every domain that has sent mail which isn't held as possible payment fraud. ``word``: the mail's
+    (``store.bills_word``), when the caller has it."""
+    word = word or store.bills_word()[1]
     return _SENDING.get_or((str(store.path), word), store.domains_not_held) if word else store.domains_not_held()
 
 
