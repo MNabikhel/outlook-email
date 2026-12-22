@@ -83,9 +83,9 @@
   const billsOff = Number(address.get("bills")) || 0; // and its bills, off Bills to pay
   // What ticking a task did when it was its email's last (static/ui/main.js says the same).
   const LAST = {
-    email: ". It was the last task, so the email is done too",
-    bill: ". Its bill stays in Bills to pay until you mark it done there",
-    held: ". The email is still held as possible payment fraud",
+    email: "It was the last task, so the email is done too",
+    bill: "Its bill stays in Bills to pay until you mark it done there",
+    held: "The email is still held as possible payment fraud",
   }[address.get("last")] || "";
   if (SAID.some((name) => address.has(name))) {
     const query = location.search.slice(1).split("&").filter((part) => !SAID.includes(part.split("=")[0])).join("&");
@@ -155,8 +155,10 @@
   function sayDone({ what, undo, mark, bill }) {
     if (!undo) return toast(`Put back: ${what}`);
     const tasks = closed ? `, with its ${closed === 1 ? "open task" : `${closed} open tasks`}` : "";
-    const off = billsOff ? `. Its ${billsOff === 1 ? "bill is" : `${billsOff} bills are`} off Bills to pay too` : "";
-    toast(mark === "not_bill" ? `Taken off, not a bill: ${what}` : `Marked done${tasks}: ${what}${LAST}${off}`, 8000, () => {
+    const off = billsOff ? `Its ${billsOff === 1 ? "bill is" : `${billsOff} bills are`} off Bills to pay too` : "";
+    // A task that ends in "?" or "!" needs no full stop before what follows (static/ui/main.js: stop).
+    const said = [`Marked done${tasks}: ${what}`, LAST, off].filter(Boolean).reduce((all, next) => `${all}${/[.?!…]$/.test(all) ? "" : "."} ${next}`);
+    toast(mark === "not_bill" ? `Taken off, not a bill: ${what}` : said, 8000, () => {
       const form = document.createElement("form");
       form.method = "post";
       form.action = `${undo}${undo.includes("?") ? "&" : "?"}next=${encodeURIComponent(here())}`;

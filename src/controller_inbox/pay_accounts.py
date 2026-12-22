@@ -9,11 +9,13 @@ from __future__ import annotations
 
 import re
 from collections.abc import Collection, Iterable
-from typing import TYPE_CHECKING
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
-from controller_inbox import company
+from controller_inbox import company, memo
 
 if TYPE_CHECKING:
+    from controller_inbox.config import Settings
     from controller_inbox.models import EmailRecord
     from controller_inbox.store import Store
 
@@ -135,7 +137,7 @@ def changed(store: Store, email: EmailRecord, *, ours: Collection[str] = (), lea
 _LONG = re.compile(r"(?<![\w.,$€£/#*-])\d{8,17}(?![\w/-]|[.,]\d)")
 _SENDING = re.compile(r"\b(?:pay(?:ment|ing)?|wir(?:e|es|ing)|money|funds|bank(?:ing)?|acct|accounts?|remit(?:tance|-to)?|routing|deposit|ach|switch(?:ed)?)\b", re.IGNORECASE)
 _NOT_AN_ACCOUNT = re.compile(
-    r"\b(?:invoices?|inv|bill|p\.?o\.?|orders?|job|ticket|tracking|check|cheque|ref(?:erence)?|confirmation|case|tel|phone|call|cell|mobile|fax|text|routing|aba)"
+    r"\b(?:invoices?|inv|bill|p\.?o\.?|orders?|job|ticket|tracking|check|cheque|ref(?:erence)?|confirmation|case|tel|phone|call|cell|mobile|fax|text|office|desk|direct\s+(?:line|dial)|routing|aba)"
     r"(?:\s+(?:number|no\.?|at|on|me))*\s*[:#.]?\s*$", re.IGNORECASE)
 _ROUTED = re.compile(r"\brouting\s+\*{4}(\d{4})\b", re.IGNORECASE)
 
@@ -147,9 +149,17 @@ def named(text: str) -> dict[str, str]:
     found = {match["last4"]: "" for match in _ENDING.finditer(text) if not _THEIRS.search(text, max(0, match.start() - 60), match.start())}
     for match in _LONG.finditer(text):
         start, end = match.span()
-        if _SENDING.search(text, max(0, start - _NEAR), min(len(text), end + 60)) and not _NOT_AN_ACCOUNT.search(text, max(0, start - 40), start):
+        if _SENDING.search(text, max(0, start - _NEAR), min(len(text), end + 60)) and not _NOT_AN_ACCOUNT.search(_without_list(text[max(0, start - _MOST_IN_LIST) : start], end - start)[-40:]):
             found.setdefault(match.group(0)[-4:], match.group(0))
     return found
+
+
+def _without_list(before: str, digits: int) -> str:
+    """What comes before a number, without the numbers of the same length listed just before it ("invoices 5512340001 and
+    5512346640"): what the first is called, they all are."""
+    while (earlier := _EARLIER_IN_LIST.search(before[-40:])) and len(earlier[1]) == digits:
+        before = before[: len(before) - len(earlier.group(0))]
+    return before
 
 
 def held_says(store: Store, row) -> str:
@@ -189,6 +199,141 @@ def of_held(store: Store, email: EmailRecord, own: str, *, colleague: bool) -> s
             if not store.account_was_known(last4, came, exclude=email.id):
                 return f"Account ending {last4}, as in “{row['subject']}” from {row['sender_name'] or row['sender_email']}, which is held."
     return ""
+
+
+# --- What the local model is shown ------------------------------------------------------------------------------------
+
+# A number as long as an account's, whole or in groups ("5580 216 640", "5580.216.640"), or an IBAN; not part of a word, a
+# code or an amount. After a comma, seven digits or more are no part of an amount ("061000104,5580216640").
+_TYPED = re.compile(
+    r"(?<![A-Za-z0-9$\u20ac\u00a3+])(?<![$\u20ac\u00a3] )(?<!\d\.)(?:(?P<iban>[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]{4}){2,7}(?:[ ]?[A-Z0-9]{1,3})?)|\d{7,17}|(?<!\d,)(?:\d{2,6}(?:[ \u00a0\u2010-\u2014-]\d{2,6}){1,7}|\d{2,6}(?:\.\d{2,6}){2,7}))(?![A-Za-z0-9]|\.\d|,\d(?!\d{6})|-(?!\d{9}(?![\d-]))\d)"
+)
+_CODE_BEFORE = re.compile(r"(?:\b(?!(?:ACH|ACCT|BANK|WIRE|ABA|RTN)\b)[A-Z]{1,5}|\w*\d\w*)[-_/]$")  # "INV-5512346640"; not "routing 061000104/5580216640"
+_ROUTING_BEFORE = re.compile(r"(?<!\d)\d{9}[/-]$")
+# "12-22-2026", "2026.12.22", "1.556.640": a day, or an amount as written abroad.
+_DAY_OR_AMOUNT = re.compile(r"(?:\d{1,2}([-. ])\d{1,2}\1(?:19|20)\d\d|(?:19|20)\d\d([-. ])\d{1,2}\2\d{1,2}|\d{1,3}(?:\.\d{3})+)$")
+# What a number is when it is no account. "invoice_numbers: 5512346640" is how CloseDesk itself writes it.
+_LABEL = re.compile(
+    r"(?:\b(?:invoices?|inv|bill|p\.?o\.?|purchase\s+orders?|orders?|job|ticket|tracking|ref(?:erences?)?|confirmation|case|permit|policy|g/?l|ledger|tel|phone|mobile|cell|fax)(?:[\s_-]*(?:numbers?|nos?|id|is|at|on)\b)*"
+    r"|\b(?:check|cheque)[\s_-]*(?:#|numbers?\b|no\b)"
+    r"|\b(?:call|text|phone|reach)\s+(?:(?:me|us|him|her|them|\w+)\s+)?(?:at|on)"
+    r"|(?:^|[\n|,;]\s*|\s)[tcmpofwd][:.])[\s:#.=\"'\[(-]*$",
+    re.IGNORECASE,
+)
+_EARLIER_IN_LIST = re.compile(r"(\d{7,17})(?:\s*[,;&]\s*(?:and\s+)?|\s+and\s+)$")
+_ABROAD = re.compile(r"\+\d[\d\s()-]{0,14}$")
+_PHONE_GROUPS = {(3, 3, 4), (3, 4), (5, 4)}  # and a ZIP+4
+_MOST_IN_LIST = 400  # characters
+_STORES = memo.LRU(4)
+_NAMED = memo.LRU(1024)
+_ORDINARY = memo.LRU(2048)
+
+
+def _all_named(text: str) -> dict[str, str]:
+    """``named``, with every other account the text has: "your account ****6640" too."""
+    return {**{match["last4"]: "" for match in _ENDING.finditer(text)}, **named(text)}
+
+
+class _Known:
+    """The accounts of the held emails by their last four digits: the whole numbers, where one was typed out; whether
+    one is known by those four alone; and when the first email that names it came."""
+
+    def __init__(self, store: Store):
+        self.store = store
+        self.whole: dict[str, set[str]] = {}
+        self.masked: set[str] = set()
+        self.came: dict[str, str] = {}
+        self.marker = ""
+        for row in store.held_mail():
+            came = min(row["received_at"] or "", row["created_at"] or "") or row["received_at"] or ""
+            says = "\n\n".join([row["subject"] or "", row["body_text"] or "", held_says(store, row)])
+            for last4, whole in _NAMED.get_or(says, lambda: _all_named(says)).items():
+                if whole:
+                    self.whole.setdefault(last4, set()).add(whole)
+                else:
+                    self.masked.add(last4)
+                self.came[last4] = min(self.came.get(last4, came), came)
+
+    def ordinary(self, written: str, digits: str, *, sure: bool) -> bool:
+        """Whether ordinary mail gave this number before the held email did, or has it as an invoice's."""
+        came = self.came[digits[-4:]]
+        self.marker = self.marker or self.store.invoices_marker()
+        key = (str(self.store.path), self.marker, written, came, sure)
+        return _ORDINARY.get_or(key, lambda: self.store.number_was_known({written, digits}, came, invoices=not sure))
+
+
+def without_held(settings: Settings, text: str) -> str:
+    """The text as the local model may see it: an account number known from a held email is cut to its last four digits,
+    also where whoever typed it again left out the word "account" ("Corinth, 5580216640")."""
+    return texts_without_held(settings, [text])[0]
+
+
+def texts_without_held(settings: Settings, texts: list[str]) -> list[str]:
+    """``without_held`` for each text; the held mail is looked at once, and only when a text has a long number."""
+    typed = [bool(text and _TYPED.search(text)) for text in texts]
+    known = _known(settings) if any(typed) else None
+    return [_without(text, known) if one else text for text, one in zip(texts, typed)]
+
+
+def messages_without_held(settings: Settings, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """``without_held`` for each message of a prompt, the text beside a picture too. ``messages`` stay as they were."""
+    parts = [part for message in messages for part in (message["content"] if isinstance(message.get("content"), list) else [message])]
+    keys = ["content" if "content" in part else "text" for part in parts]
+    said = [part.get(key) if isinstance(part.get(key), str) else "" for part, key in zip(parts, keys)]
+    cleaned = iter([{**part, key: new} if new != old else part for part, key, old, new in zip(parts, keys, said, texts_without_held(settings, said))])
+    return [{**message, "content": [next(cleaned) for _part in message["content"]]} if isinstance(message.get("content"), list) else next(cleaned) for message in messages]
+
+
+def _known(settings: Settings) -> _Known | None:
+    from controller_inbox.store import Store
+
+    path = Path(settings.db_path)
+    return _Known(_STORES.get_or(path, lambda: Store(path))) if path.exists() else None
+
+
+def _without(text: str, known: _Known | None) -> str:
+    if known is None or not known.came:
+        return text
+
+    def cut(match: re.Match[str]) -> str:
+        said = match.group(0)
+        if match["iban"]:
+            last4 = re.sub(r"\D", "", said)[-4:]
+            return f"IBAN ****{last4}" if len(re.sub(r"\s", "", said)) >= 15 and last4 in known.came else said
+        groups = list(re.finditer(r"\d+", said))
+        for size in range(len(groups), 0, -1):
+            for first in range(len(groups) - size + 1):
+                start, end = groups[first].start(), groups[first + size - 1].end()
+                if _is_held(text, match.start() + start, match.start() + end, [len(one.group(0)) for one in groups[first : first + size]], known, alone=size == len(groups)):
+                    return f"{said[:start]}****{re.sub(r'[^0-9]', '', said[start:end])[-4:]}{said[end:]}"
+        return said
+
+    return _TYPED.sub(cut, text)
+
+
+def _is_held(text: str, start: int, end: int, groups: list[int], known: _Known, *, alone: bool) -> bool:
+    written = text[start:end]
+    digits = re.sub(r"\D", "", written)
+    last4 = digits[-4:]
+    if last4 not in known.came or not 7 <= len(digits) <= 17 or _DAY_OR_AMOUNT.match(written):
+        return False
+    if digits in known.whole.get(last4, ()):
+        return not known.ordinary(written, digits, sure=True)
+    if last4 not in known.masked:
+        return False
+    # Only the last four digits are known, and another number can end the same.
+    before = text[max(0, start - _MOST_IN_LIST) : start]
+    if _CODE_BEFORE.search(before[-40:]) and not _ROUTING_BEFORE.search(before[-12:]):
+        return False
+    if len(groups) > 1:
+        if tuple(groups[-3:]) in _PHONE_GROUPS or tuple(groups) in _PHONE_GROUPS:
+            return False
+        # "5580 216 640" is one number; "12 450 6640" is as likely a row of figures, unless it speaks of paying.
+        if not (alone and groups[-1] < 4) and not _SENDING.search(text, max(0, start - _NEAR), end + 60):
+            return False
+    if groups == [3, 4] or _ABROAD.search(before[-20:]) or re.match(r"(?:19|20)\d\d(?:0[1-9]|1[0-2])(?:[0-2]\d|3[01])$", digits):
+        return False
+    return not _LABEL.search(_without_list(before, len(digits))[-60:]) and not known.ordinary(written, digits, sure=False)
 
 
 def _same_payee(email: EmailRecord, other: EmailRecord) -> bool:

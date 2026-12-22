@@ -3639,6 +3639,26 @@ class Store:
                 (before, exclude, f"%*{last4}%", f"%*{last4}%"),
             ).fetchone() is not None
 
+    def number_was_known(self, written: Iterable[str], before: str, *, invoices: bool = False) -> bool:
+        """Whether an email from before then, neither held nor cautioned, has this number (written any of these ways) in
+        its text or a file; with ``invoices``, or such an email of any day has it as an invoice's number."""
+        ordinary = f"NOT {_held_sql('e')} AND e.flags NOT LIKE '%\"payment_caution\"%'"
+        with self.connect() as conn:
+            for number in sorted(written):
+                if conn.execute(
+                    f"""SELECT 1 FROM emails e WHERE e.received_at < ? AND {ordinary} AND (instr(e.body_text, ?) OR instr(e.subject, ?)
+                          OR EXISTS (SELECT 1 FROM attachments a WHERE a.email_id = e.id AND instr(a.extracted_text, ?))) LIMIT 1""",
+                    (before, number, number, number),
+                ).fetchone():
+                    return True
+                if invoices and conn.execute(
+                    f"""SELECT 1 FROM emails e WHERE {ordinary} AND (EXISTS (SELECT 1 FROM json_each(e.extracted, '$.invoice_numbers') WHERE value = ?)
+                          OR EXISTS (SELECT 1 FROM attachments a, json_each(a.extracted_fields, '$.invoice_numbers') n WHERE a.email_id = e.id AND n.value = ?)) LIMIT 1""",
+                    (number, number),
+                ).fetchone():
+                    return True
+        return False
+
     def passing_on_held(self) -> list[str]:
         """The emails filed as passing on, or quoting, one held as possible payment fraud, as following it, or as giving
         its bank account."""

@@ -861,7 +861,9 @@ def assess(
     gift = _gift_ask(own) or _gift_ask(own_full)
     if gift:
         add("gift_cards", evidence.quote(gift.string, gift))
-    for key, said in pay_scams.found_in(own_full, ours=bool(trusted_domain)):
+    # Where the user's own company isn't known, a domain they trust stands for it.
+    colleague = bool(domain and domain_matches(domain, list(ctx.ours))) if ctx.ours else bool(trusted_domain)
+    for key, said in pay_scams.found_in(own_full, ours=bool(trusted_domain), colleague=colleague):
         add(key, evidence.quote(own_full, said))
     account = ACCOUNT_RE.search(own)
     if account:
