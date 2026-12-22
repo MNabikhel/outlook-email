@@ -60,6 +60,11 @@ _FORMULA_RE = re.compile(r"(?:^|\s\()=[A-Z]")
 _BUCKET_RE = re.compile(r"(?i)(?:\d{1,3}\s*(?:-|–|to)\s*\d{1,3}|(?:over|>)\s*\d{1,3}|\d{1,3}\s*\+)(?:\s*days?)?")
 
 
+def is_range_of_days(cell: str) -> bool:
+    """An aging's column of days late: "1-30", "31-60 days", "Over 90"."""
+    return bool(_BUCKET_RE.fullmatch((cell or "").strip()))
+
+
 def without_formula(cell: str) -> str:
     """A workbook cell without the formula written after its value."""
     return re.sub(r"\s*\(=.*\)$", "", cell)
@@ -141,11 +146,16 @@ def _repeated_apart(rows: list[list[str | None]]) -> bool:
 
 def _period_headings(rows: list[list[str | None]]) -> bool:
     """A first row of a word, then two or more distinct periods, each over a column of figures that are not periods
-    themselves: "Account | Sep 2026 | Oct 2026 | Nov 2026" over each account's months."""
+    themselves: "Account | Sep 2026 | Oct 2026 | Nov 2026" over each account's months. The word may be left out over
+    the accounts' names."""
     first = [(cell or "").strip() for cell in rows[0]]
     lead = next((cell for cell in first if cell), "")
-    if not lead or is_value(lead):
+    if not lead:
         return False
+    if is_value(lead):
+        under = [cell for row in rows[1:] if row and (cell := (row[0] or "").strip())]
+        if first[0] or len(under) < 2 or any(is_value(cell) for cell in under):
+            return False
     columns = [index for index, cell in enumerate(first) if cell and _PERIOD_RE.fullmatch(cell)]
     if len(columns) < 2 or len({first[index] for index in columns}) != len(columns):
         return False

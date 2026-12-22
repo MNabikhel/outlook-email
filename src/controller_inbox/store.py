@@ -1110,7 +1110,7 @@ class Store:
             for start in range(0, len(ids), 400):
                 chunk = ids[start : start + 400]
                 rows = conn.execute(
-                    f"""SELECT e.rowid AS stored, e.id, e.subject, e.sender_email, e.reply_to, e.internet_message_id, e.threading,
+                    f"""SELECT e.rowid AS stored, e.id, e.subject, e.sender_name, e.sender_email, e.reply_to, e.internet_message_id, e.threading,
                                e.created_at, e.received_at, e.flags, e.category, e.extracted,
                                EXISTS(SELECT 1 FROM attachments a WHERE a.email_id = e.id AND a.document_type = ?) AS invoice_file
                         FROM emails e WHERE e.id IN ({", ".join("?" * len(chunk))})""",
@@ -1126,6 +1126,7 @@ class Store:
                         id=row["id"],
                         stored=row["stored"],
                         subject=row["subject"] or "",
+                        sender_name=row["sender_name"] or "",
                         sender_email=row["sender_email"] or "",
                         reply_to=row["reply_to"] or "",
                         internet_message_id=row["internet_message_id"] or "",
@@ -1193,6 +1194,70 @@ class Store:
             if ids:
                 out[value] = ids
         return out
+
+    def mail_naming(self, numbers: dict[str, str]) -> dict[str, list[str]]:
+        """The emails that name each of these invoice numbers, given as {what to call it: the number}, whoever sent
+        them; held ones too. With or without "INV" before the digits it is one number."""
+        from controller_inbox import links
+
+        found: dict[str, list[str]] = {name: [] for name in numbers}
+        wanted: dict[str, list[str]] = {}
+        for name, number in numbers.items():
+            key = links.number_key(number)
+            plain = links._GENERIC_PREFIX.sub("", key)
+            for value in dict.fromkeys([key, plain, *([f"INV{plain}", f"INVOICE{plain}", f"IN{plain}", f"BILL{plain}"] if plain.isdigit() else [])]):
+                if value:
+                    wanted.setdefault(value, []).append(name)
+        with self.connect() as conn:
+            for chunk in _chunks(list(wanted)):
+                # A number of digits alone is filed under its sender: "harbor.example|55120".
+                rows = conn.execute(
+                    f"""SELECT substr(k.value, instr(k.value, '|') + 1) AS number, k.email_id FROM email_keys k JOIN emails e ON e.id = k.email_id
+                        WHERE k.kind = 'invoice' AND substr(k.value, instr(k.value, '|') + 1) IN ({', '.join('?' * len(chunk))}) ORDER BY e.received_at DESC""",
+                    chunk,
+                ).fetchall()
+                for row in rows:
+                    for name in wanted[row["number"]]:
+                        if row["email_id"] not in found[name]:
+                            found[name].append(row["email_id"])
+        for name, number in numbers.items():
+            if not found[name] and sum(ch.isdigit() for ch in number) < 4:  # too short to be filed under
+                found[name] = self.find_duplicate_invoices(number, "")
+        return found
+
+    def mail_saying(self, email_ids: list[str], words: list[str], *, limit: int = 20) -> list[str]:
+        """Which of these emails have all ``words`` in their subject, text or files, the newest first."""
+        if not words:
+            return []
+        one = "(e.subject || ' ' || COALESCE(e.body_text, '')) {like} OR EXISTS (SELECT 1 FROM attachments a WHERE a.email_id = e.id AND (a.filename || ' ' || COALESCE(a.extracted_text, '')) {like})".format(like=_LIKE)
+        values = [value for word in words for value in [f"%{_like_escape(word)}%"] * 2]
+        found: list[tuple[str, str]] = []
+        with self.connect() as conn:
+            for chunk in _chunks(email_ids):
+                found += [(row[0] or "", row[1]) for row in conn.execute(
+                    f"SELECT e.received_at, e.id FROM emails e WHERE e.id IN ({', '.join('?' * len(chunk))}) AND {' AND '.join(f'({one})' for _ in words)}", [*chunk, *values])]
+        return [email_id for _when, email_id in sorted(found, reverse=True)[:limit]]
+
+    def unread_files(self, email_ids: list[str], since: str) -> list[SimpleNamespace]:
+        """The files with no text of those of these emails received since then, not held ones, the newest first."""
+        found = []
+        with self.connect() as conn:
+            for chunk in _chunks(email_ids):
+                found += [SimpleNamespace(**dict(row)) for row in conn.execute(
+                    f"""SELECT a.filename, a.size_bytes, a.email_id, e.received_at FROM attachments a JOIN emails e ON e.id = a.email_id
+                        WHERE e.id IN ({', '.join('?' * len(chunk))}) AND e.received_at >= ? AND TRIM(COALESCE(a.extracted_text, '')) = '' AND NOT {_held_sql('e')}""", [*chunk, since])]
+        return sorted(found, key=lambda one: one.received_at or "", reverse=True)
+
+    def first_received(self) -> str:
+        """When the oldest email here was received."""
+        with self.connect() as conn:
+            return conn.execute("SELECT MIN(NULLIF(received_at, '')) FROM emails").fetchone()[0] or ""
+
+    def done_day(self, email_id: str) -> str:
+        """When an email was marked done, or ""."""
+        with self.connect() as conn:
+            row = conn.execute("SELECT COALESCE(done_at, '') FROM emails WHERE id = ?", (email_id,)).fetchone()
+        return row[0] if row else ""
 
     def file_link_keys(self, *, batch: int = 500) -> int:
         """File the emails stored before keys were (or with keys from an older version of links.py) under theirs,

@@ -11,8 +11,9 @@ against the cells known to be in each table, it put 99.9% and 98% of those cells
 boxes lining up found 47% and 60%; on 12 letters with no table it found none (README, "Finding tables on a page").
 Seven layout models were compared; larger ones did no better.
 
-The model isn't part of the download: it is fetched once (12 MB, checked against its SHA-256) the first time a page
-is shown, into the data folder. Until it is there, or without ONNX Runtime, tables are found as before.
+The model isn't part of CloseDesk's download, and nothing fetches it by itself: Settings → Reading scans says what it
+is, how big, and where it comes from, and its button fetches it once (``turn_on``: 12 MB, checked against its SHA-256)
+into the data folder. Until it is there, or without ONNX Runtime, tables are found as before.
 """
 
 from __future__ import annotations
@@ -21,7 +22,6 @@ import hashlib
 import io
 import logging
 import threading
-import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -31,6 +31,9 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 NAME = "yolov8n_layout_general6.onnx"
+# What Settings says before anyone clicks: how big it is, and whose site it comes from.
+SIZE = "12 MB"
+SITE = "modelscope.cn"
 URL = "https://www.modelscope.cn/models/RapidAI/RapidLayout/resolve/v1.2.0/onnx/360/yolov8n_layout_general6.onnx"
 SHA256 = "927b6edc268e896e6a170f7d78980591b408e04b3908f54d58eb69efd018c95"
 LABELS = ("Text", "Title", "Figure", "Table", "Caption", "Equation")
@@ -42,14 +45,10 @@ SURE = 0.25
 OVERLAP = 0.5
 # What a page's tables were found with: the model and how sure it had to be. Tables kept from another are found again.
 VERSION = f"{SHA256[:16]}-{SURE}"
-# After a failed download, wait this long before trying again.
-RETRY_SECONDS = 3600
 
 _session = None
 _session_lock = threading.Lock()
 _fetch_lock = threading.Lock()
-_fetching = False
-_last_try = 0.0
 
 
 def model_path(settings: Settings) -> Path:
@@ -70,28 +69,42 @@ def ready(settings: Settings) -> bool:
     return runtime() and model_path(settings).is_file()
 
 
-def fetch_later(settings: Settings) -> None:
-    """Fetch the model in the background, once, when it isn't here yet; a failed fetch is tried again an hour on."""
-    global _fetching, _last_try
-    if model_path(settings).is_file() or not runtime():
-        return
-    with _fetch_lock:
-        if _fetching or time.monotonic() - _last_try < RETRY_SECONDS and _last_try:
-            return
-        _fetching, _last_try = True, time.monotonic()
+def describe(settings: Settings) -> dict:
+    """What Settings shows: whether it is here, whether this computer can run it, its size and where it comes from."""
+    return {"here": model_path(settings).is_file(), "can_run": runtime(), "size": SIZE, "site": SITE}
 
-    def work() -> None:
-        global _fetching
+
+def turn_on(settings: Settings) -> str:
+    """Fetch the model, for someone who clicked its button in Settings: the only thing that does. The key of the
+    notice that says how it went."""
+    if not runtime():
+        return "table-finder-no-ocr"
+    with _fetch_lock:  # a second click waits for the first one's
+        if model_path(settings).is_file():
+            return "table-finder-on"
         try:
             _download(model_path(settings))
-            log.info("Fetched the table finder (%s)", NAME)
+        except ValueError as exc:
+            log.warning("The table finder was thrown away: %s", exc)
+            return "table-finder-wrong"
         except Exception as exc:  # noqa: BLE001 - without it, tables are found as before
             log.warning("Couldn't fetch the table finder: %s", exc)
-        finally:
-            with _fetch_lock:
-                _fetching = False
+            return "table-finder-failed"
+    log.info("Fetched the table finder (%s)", NAME)
+    return "table-finder-on"
 
-    threading.Thread(target=work, name="table-finder-fetch", daemon=True).start()
+
+def turn_off(settings: Settings) -> str:
+    """Remove the model from this computer. The key of the notice that says how it went."""
+    global _session
+    with _session_lock:
+        _session = None
+    try:
+        model_path(settings).unlink(missing_ok=True)
+    except OSError as exc:
+        log.warning("Couldn't remove the table finder: %s", exc)
+        return "table-finder-kept"
+    return "table-finder-off"
 
 
 def _download(target: Path) -> None:
@@ -131,9 +144,8 @@ def _model(settings: Settings):
 
 def find(settings: Settings, png: bytes) -> list[dict] | None:
     """The tables on the page: [{x, y, w, h (fractions of the page), score}], top to bottom; None when the model
-    isn't here (it is then fetched for next time) or couldn't run."""
+    isn't here or couldn't run."""
     if not ready(settings):
-        fetch_later(settings)
         return None
     try:
         return _find(_model(settings), png)
