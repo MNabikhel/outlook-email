@@ -10,6 +10,7 @@ from email.message import EmailMessage
 import pytest
 from openpyxl import Workbook
 
+from controller_inbox import services
 from controller_inbox.documents import xlsx_text
 from controller_inbox.extract import extract_fields
 from controller_inbox.folder_mail import ingest_folder
@@ -99,3 +100,46 @@ def test_a_number_that_is_no_date_stays_a_number(rows):
 def test_a_number_already_shown_with_a_format_is_left_as_it_is():
     text = xlsx_text(_book([["Due Date", 46374]], lambda sheet: setattr(sheet["B1"], "number_format", "#,##0.00")))
     assert "2026-" not in text
+
+
+def _formula(sheet):
+    sheet["B2"] = "=SUM(B3:B4)"
+
+
+def _lines(store, settings):
+    payload = services.digest_now(store, settings, TODAY, whole=True)
+    return [row["summary"] for row in [*payload["focus"], *payload["came"]["filed"]]]
+
+
+@pytest.mark.parametrize("rows", [[["Invoice 2201"], ["Total Due", None]], [["Invoice 2201"], ["Item", "Qty", "Amount"], ["Audit", 1, 5], ["Total", None, "=SUM(C3:C3)"]]])
+def test_a_total_that_is_a_formula_with_no_saved_value_is_said(store, settings, rows):
+    change = _formula if len(rows) == 2 else None
+    email = _mail(store, settings, "bill.xlsx", _book(rows, change))
+    assert email.extracted.primary_amount is None
+    assert "No amount: the total in bill.xlsx is a formula with no saved value" in email.summary
+    assert email.summary in _lines(store, settings)
+
+
+@pytest.mark.parametrize(
+    "name,data",
+    [
+        ("cm.xlsx", _book([["CREDIT MEMO CM-7"], ["Total Credit", "(405.94)"]])),
+        ("cm.pdf", build_pdf([[Text(72, 700, "CREDIT MEMO CM-7"), Text(72, 660, "Total Credit (405.94)")]])),
+    ],
+)
+def test_a_bracketed_credit_total_is_said(store, settings, name, data):
+    email = _mail(store, settings, name, data, subject="Credit memo CM-7")
+    assert email.extracted.primary_amount is None
+    assert "No amount to pay: it is a credit of (405.94)." in email.summary
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        [["Invoice 2201"], ["Total Due", 500]],
+        [["Invoice 2201"], ["Notes", "=A1"]],
+        [["Invoice 2201"], ["Subtotal", "(405.94)"]],
+    ],
+)
+def test_no_reason_is_given_where_there_is_none(store, settings, rows):
+    assert "No amount" not in _mail(store, settings, "bill.xlsx", _book(rows)).summary
