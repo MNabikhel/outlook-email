@@ -3,11 +3,12 @@ of the computer is asked once. Work is counted rather than timed, since test com
 
 from __future__ import annotations
 
+import gc
 from datetime import date
 
 from fastapi.testclient import TestClient
 
-from controller_inbox import month_end, today
+from controller_inbox import cli, month_end, today
 from controller_inbox.config import Settings
 from controller_inbox.pipeline import ingest_demo
 from controller_inbox.web import create_app
@@ -68,3 +69,24 @@ def test_today_is_not_sent_lists_it_never_shows(store, tmp_path):
     sent = client.get("/api/focus", headers={"X-CloseDesk": "1"}).json()
     assert "overdue" not in sent and "due_today" not in sent
     assert sent["focus"] and sent["kpis"]["overdue_actions"] >= 0 and "coming_up" in sent
+
+
+def test_a_running_closedesk_looks_for_garbage_less_often():
+    was = gc.get_threshold()
+    collections = 0
+
+    def counted(phase, info):
+        nonlocal collections
+        collections += phase == "start"
+
+    try:
+        cli._tidy_memory_less_often()
+        gc.collect()
+        gc.callbacks.append(counted)
+        kept = [{"row": n} for n in range(200_000)]
+        assert len(kept) == 200_000 and gc.isenabled()
+        assert collections < 20, collections
+    finally:
+        if counted in gc.callbacks:
+            gc.callbacks.remove(counted)
+        gc.set_threshold(*was)

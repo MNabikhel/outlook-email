@@ -3,6 +3,7 @@ from __future__ import annotations
 import errno
 import argparse
 import csv
+import gc
 import io
 import json
 import logging
@@ -862,6 +863,12 @@ def _graph_mailbox(settings: Settings, *, interactive: bool = False):
     return GraphMailbox(client)
 
 
+def _tidy_memory_less_often() -> None:
+    """A page of a big mailbox is made of hundreds of thousands of small records, and Python stopped to look for
+    garbage every few hundred of them: a third to a half of the time of the longest lists. It still looks, less often."""
+    gc.set_threshold(50_000)
+
+
 def _serve(settings: Settings, store: Store, host: str | None, port: int | None, *, startup=None) -> int:
     """Run the dashboard. ``startup``: work for the page's background job as it opens (``run``'s reading of new
     mail), given the job's progress function and whether it was asked to stop. Returns 0, or ``updates.UPDATE_AND_RESTART`` when Settings' Update
@@ -879,6 +886,7 @@ def _serve(settings: Settings, store: Store, host: str | None, port: int | None,
         if not port:
             return 1
         print(f"CloseDesk is at http://{settings.host}:{port}/  (press Ctrl+C to stop)")
+    _tidy_memory_less_often()
     app = create_app(settings, store)
     if _opened_meanwhile(settings.host, port):
         return 0  # before this one starts reading the new mail beside it
