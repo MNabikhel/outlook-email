@@ -292,7 +292,10 @@ def _optional(settings) -> list[Check]:
         from controller_inbox.local_llm import check_model
 
         status = check_model(settings, timeout=2, use_cache=False)
-        found.append(Check(OK, f"Local model: {status.model}") if status.active else Check(NOTE, "Local model: none running (optional; CloseDesk files mail without one)"))
+        if status.active and status.elsewhere:
+            found.append(Check(NOTE, f"Local model: {status.model}. Mail text is sent to {status.elsewhere}, which is not this computer"))
+        else:
+            found.append(Check(OK, f"Local model: {status.model}") if status.active else Check(NOTE, "Local model: none running (optional; CloseDesk files mail without one)"))
     except Exception:  # a model server answering oddly is not a set-up problem
         found.append(Check(NOTE, "Local model: couldn't be asked (optional)"))
     try:

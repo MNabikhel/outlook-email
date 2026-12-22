@@ -519,7 +519,7 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
   }
 
   function renderStatus() {
-    status.textContent = model.active ? `Answers from ${model.name} on this computer` : "No local model: answers come from looking things up";
+    status.textContent = model.active ? `Answers from ${model.name} ${model.where || "on this computer"}` : "No local model: answers come from looking things up";
   }
 
   function setBusy(value) {

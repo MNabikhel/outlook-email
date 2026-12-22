@@ -31,7 +31,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from controller_inbox import (
-    agent, appearance, backups, bills, calendar_events, cost_codes, documents, fixes, fraud, later, link_judge, links, local_llm, model_choice, model_fit, model_roles, ocr, outlook_desktop, outlook_sync, page_details, page_view,
+    agent, appearance, backups, bills, calendar_events, cost_codes, documents, fixes, fraud, later, link_judge, links, local_llm, model_choice, model_fit, model_roles, ocr, outlook_desktop, outlook_sync, page_details, page_view, payment_questions,
     semantic, services, shortcut, sort_again, statements, table_lookup, updates, version, vision,
 )
 from controller_inbox.local_llm import check_model
@@ -318,6 +318,7 @@ def register_workspace(
                 "name": model.model if model.active else "",
                 "label": model.model if model.active else ("off" if model.mode == "off" else "not running"),
                 "describe": model.describe(),
+                "where": model.where,
             },
             "models": model_roles.models_in_use(settings, status=model),
             "model_tip": tip,
@@ -625,6 +626,8 @@ def register_workspace(
                 and "trusted_domain" not in signal_keys,
             },
             "coding": coding,
+            # What is known about the invoices it asks to be paid for (payment_questions.py), or null.
+            "known": payment_questions.known(store, settings, email, today),
             "statement": statements.check(store, settings, email, today),
             "findings": [
                 {**row, "when": format_when(row.get("at") or "", settings.tz)} for row in store.findings(email.id, limit=20)
@@ -1307,6 +1310,7 @@ def register_workspace(
                 "describe": model.describe(),
                 "base_url": model.base_url,
                 "configured_url": settings.llm_base_url,
+                "elsewhere": model.elsewhere,
                 "error": model.error,
                 "loaded": list(model.loaded if model.lm_studio else model.models),
                 "server": "LM Studio" if model.lm_studio else "the model server",
