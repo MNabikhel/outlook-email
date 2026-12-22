@@ -278,13 +278,17 @@ def _email_taught(email: EmailRecord, field: str) -> None:
         email.extracted = with_taught(email.extracted, field, entry["value"], by=entry.get("by", "you"), label=entry.get("label", ""))
 
 
-def templates(store: Store, sender: str, *, not_attachment: str = "") -> list[dict]:
-    """What was taught on this sender's files, newest first, one per field and vendor: {field, label, position}, with
-    the way the label is looked for (``pick``) and the name at the top of the file it was taught on (``vendor``) when
-    they are known."""
+def templates(store: Store, email: EmailRecord | str, *, not_attachment: str = "") -> list[dict]:
+    """What was taught on the files of this email's sender, newest first, one per field and vendor: {field, label,
+    position}, with the way the label is looked for (``pick``) and the name at the top of the file it was taught on
+    (``vendor``) when they are known. From an address that sends many vendors' files, only what was taught on this
+    vendor's (``senders.fixes_for``); by the address alone when that is all that is given."""
+    from controller_inbox.senders import fixes_for
+
+    taught = store.sender_fixes(email, not_attachment=not_attachment) if isinstance(email, str) else fixes_for(store, email, not_attachment=not_attachment)
     seen: set[tuple[str, str]] = set()
     out = []
-    for fix in store.sender_fixes(sender, not_attachment=not_attachment):
+    for fix in taught:
         anchor = fix.get("anchor") or {}
         key = (fix["now"], anchor.get("vendor") or "")
         if fix["kind"] != "field" or key in seen or not anchor.get("label"):
@@ -502,7 +506,7 @@ def apply_learnt(store: Store, email: EmailRecord, *, as_of: date) -> list[str]:
     filled: list[str] = []
     merged = email.extracted
     for att in email.attachments:
-        learnt = templates(store, email.sender_email, not_attachment=att.id)
+        learnt = templates(store, email, not_attachment=att.id)
         if not learnt:
             continue
         att.extracted_fields, found = with_learnt(att.extracted_fields, att.extracted_text or "", learnt, as_of=as_of)
@@ -636,7 +640,7 @@ def file_read_again(store: Store, email: EmailRecord, att: AttachmentRecord, anc
     for field, entry in old.taught.items():
         if entry.get("by") == "you" and entry.get("value"):
             fresh = with_taught(fresh, field, str(entry["value"]), by="you", label=entry.get("label", ""))
-    learnt = templates(store, email.sender_email, not_attachment=att.id) if email.sender_email else []
+    learnt = templates(store, email, not_attachment=att.id) if email.sender_email else []
     fresh, _filled = with_learnt(fresh, text, learnt, as_of=anchor)
     return invoices.of_file(replace(att, extracted_text=text, extracted_fields=fresh), anchor)
 

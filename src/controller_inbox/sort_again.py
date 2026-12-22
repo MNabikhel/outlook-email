@@ -28,7 +28,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
-from controller_inbox import backups, cost_codes, fraud, links, pipeline, teach
+from controller_inbox import backups, cost_codes, fraud, learn, links, pipeline, teach
 from controller_inbox.actions import received_day
 from controller_inbox.config import Settings
 from controller_inbox.models import READING_VERSION, ActionStatus, DocumentType, EmailRecord
@@ -343,7 +343,8 @@ def read_again(store: Store, settings: Settings, stored: EmailRecord, ctx, *, no
     held = fraud.attachments_locked(email)
     if fraud.attachments_locked(stored) and not held:
         return stored, None  # only you let it go
-    if is_corrected(stored) and not held:  # what you said it is, and why it is shown as it is
+    # What you said it is, and why it is shown as it is. One that a correction of another email filed is read afresh.
+    if is_corrected(stored) and not held and learn.lesson_of(store, stored) is None:
         if email.category != stored.category:
             return teach.bill_read_again(store, settings, copy.deepcopy(stored)), check
         for name in ("folder", "model_status", "importance", "importance_score", "importance_reasons", "category_confidence"):

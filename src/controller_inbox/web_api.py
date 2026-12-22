@@ -31,8 +31,8 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from controller_inbox import (
-    agent, appearance, backups, bills, calendar_events, cost_codes, documents, fixes, fraud, later, link_judge, links, local_llm, model_choice, model_fit, model_roles, ocr, outlook_desktop, outlook_sync, page_details, page_view, payment_questions,
-    semantic, services, shortcut, sort_again, statements, table_finder, table_lookup, updates, version, vision,
+    agent, appearance, backups, bills, calendar_events, cost_codes, documents, fixes, fraud, later, learn, link_judge, links, local_llm, model_choice, model_fit, model_roles, ocr, outlook_desktop, outlook_sync, page_details, page_view, payment_questions,
+    semantic, senders, services, shortcut, sort_again, statements, table_finder, table_lookup, updates, version, vision,
 )
 from controller_inbox.local_llm import check_model
 from controller_inbox.models import DOCUMENT_LABELS, FOLDER_LABELS, IMPORTANCE_LABELS, ActionStatus, EmailRecord
@@ -569,6 +569,9 @@ def register_workspace(
             "reply_to": email.reply_to,
             "body": email.body_text or "",
             "reasons": [reason for reason in email.importance_reasons if reason],
+            # The correction of another email that this one is filed by, which can be taken back here (learn.py).
+            "lesson": learn.lesson_view(store, email),
+            "corrected_by_you": learn.corrected_by_you(email),
             "fields": {
                 "invoices": fields.invoice_numbers,
                 "pos": fields.po_numbers,
@@ -853,7 +856,8 @@ def register_workspace(
         else:
             boxes = [{**box, "model": None} for box in boxes]
         own = store.page_fixes(att.id, att.sha256, page=p)
-        learnt = store.sender_fixes(email.sender_email, not_attachment=att.id)
+        learnt = senders.fixes_for(store, email, not_attachment=att.id)
+        hidden: list[dict] = []
         # A PDF's own text is exact: a word fixed on a scan from the same sender isn't put on it.
         boxes = fixes.apply(boxes, own, learnt if found["source"] == "ocr" else [])
         known_fields = [att.extracted_fields, email.extracted]
@@ -866,7 +870,7 @@ def register_workspace(
         try:
             seen = page_view.found_tables(settings, data, att.filename, p, sha256=att.sha256) if boxes else None
             on_page = page_details.page_tables(boxes, found["source"], att.extracted_text or "", p, model_text, seen)
-            on_page = fixes.tables(boxes, on_page, own, learnt)
+            on_page = fixes.tables(boxes, on_page, own, learnt, hidden=hidden)
             details = page_details.key_details(boxes, found["source"], model_text, extracted)
             details = page_details.with_taught(details, boxes, [fix for fix in own if fix["kind"] == "field"])
         except Exception:
@@ -883,6 +887,8 @@ def register_workspace(
             "regions": boxes,
             "model_name": (vision.reader_name(reading.get("model") or "") or "The vision model") if reading is not None else "",
             "tables": on_page,
+            # Outlines left out because you said so of one on another of this sender's files.
+            "hidden_tables": hidden,
             "fields": details,
             "fixes": len(own),
             # Fields taught on this page (teach.py), drawn where they were shown.
@@ -1012,7 +1018,7 @@ def register_workspace(
             if still.get("by") == "you":
                 # An earlier fix of the same field on this file is used again.
                 return {"ok": True, "message": f"Taken back. {name} is {teach.shown(field, str(still.get('value') or ''), email.attachments[n - 1].extracted_fields)} again, as you showed it before."}
-            if any(t["field"] == field for t in teach.templates(store, email.sender_email)):
+            if any(t["field"] == field for t in teach.templates(store, email)):
                 return {"ok": True, "message": f"Taken back. {name} is read as the sender's other files taught it."}
             return {"ok": True, "message": f"Taken back. {name} is read as before, and isn't learnt for this sender."}
         if taken is not None and taken["kind"] == "text":
@@ -1237,6 +1243,12 @@ def register_workspace(
             )
         return answer(notice)
 
+    @api.post("/lessons/{correction_id}/forget")
+    def lesson_forget(correction_id: str):
+        """Take back what a correction teaches about its sender's other mail."""
+        with service_errors(missing="That correction is no longer there."):
+            return {"ok": True, "message": services.forget_lesson(store, settings, correction_id)}
+
     @api.post("/mail/{email_id}/coding")
     def mail_coding(email_id: str, data: dict = Depends(json_body)):
         # "codes": those picked; "shown", when the suggestion is confirmed: the codes the page suggested.
@@ -1355,6 +1367,7 @@ def register_workspace(
             "outlook": outlook_state(),
             "corrections": store.correction_count(),
             "corrections_file": str(settings.training_path),
+            "lessons": [{**row, "when": format_when(row["created_at"], settings.tz)} for row in learn.lessons_view(store)],
             "cost_codes": {"workbook": str(cost_codes.workbook_path(settings)), "counts": store.coding_counts()},
             "sample": {
                 "emails": counts["emails"],

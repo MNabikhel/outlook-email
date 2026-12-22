@@ -97,6 +97,7 @@ def held_words(flags: list[str]) -> HeldWords:
     return BANK_CHANGE_HELD
 
 
+GIFT_CALL_TITLE = "Call them before buying gift cards or sending codes"
 # The one task of an email that passes on a held one, when there was something to enter, approve or pay.
 CARRIED_TITLE = "Check the held email by phone before paying anything from this one"
 CARRIED_DETAIL = (
@@ -206,6 +207,16 @@ def extract_actions(
         add(
             "Confirm the bank-detail change by phone before paying",
             "Bank details on this email changed. Call a number you already have before paying the new account.",
+            as_of.isoformat(),
+            max(importance, Importance.HIGH, key=_RANK.index),
+            "caution_rule",
+        )
+    if "gift_card_request" in flags and not held:
+        # From someone you trust, whose address anyone can put on an email: no block, but a call before anything is bought.
+        add(
+            GIFT_CALL_TITLE,
+            "Asking for gift cards by email is a common fraud, also under a colleague's name. Call them on a number you already "
+            "have, not one from this email.",
             as_of.isoformat(),
             max(importance, Importance.HIGH, key=_RANK.index),
             "caution_rule",

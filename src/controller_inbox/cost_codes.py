@@ -23,7 +23,8 @@ from datetime import datetime, timezone
 from functools import cached_property
 from pathlib import Path
 
-from controller_inbox.models import DocumentType, EmailRecord
+from controller_inbox.models import EmailRecord
+from controller_inbox.senders import Vendor, same_vendor, vendor_of
 
 WORKBOOK = "AP cost codes.xlsx"
 HEADERS = ("Description", "Cost Code")
@@ -509,67 +510,7 @@ def by_description(email: EmailRecord, book: Codebook, *, limit: int = 3) -> lis
     return [*bought, *charged][:limit]
 
 
-# The vendor a code was confirmed for -------------------------------------------------------------------------
-
-# Services that send many vendors' invoices from one address, under the vendor's name or their own.
-_BILLING_SERVICES = frozenset(
-    "intuit.com quickbooks.com bill.com xero.com freshbooks.com stripe.com squareup.com square.com paypal.com melio.com meliopayments.com waveapps.com "
-    "zohoinvoice.com zohobooks.com sage.com coupahost.com ariba.com tipalti.com avidxchange.com invoicely.com invoiced.com".split()
-)
-
-
-@dataclass(frozen=True)
-class _Vendor:
-    printed: str = ""  # the name on the invoice
-    sender: str = ""  # the sender's name, when the vendor sent it
-    place: str = ""  # where the vendor's own mail is from, for one a colleague passed on
-    stem: str = ""  # the name in the address's domain ("staples"), when the vendor sent it
-
-
-def _vendor_of(email: EmailRecord, mailbox: str = "") -> _Vendor:
-    """Whose invoice an email brings, as far as it can be told. A colleague's, a scanner's or a dropped file's sender is
-    not the vendor, and neither is a billing service. ``mailbox``: the domain of the mailbox read, when it is known."""
-    from controller_inbox import invoices
-    from controller_inbox.fraud import FREEMAIL
-    from controller_inbox.pipeline import _colleague
-
-    address = (email.sender_email or "").lower()
-    domain = address.rpartition("@")[2]
-    own = {domain, mailbox, *(to.rpartition("@")[2].lower() for to in (email.threading or {}).get("to") or [])} - {""} - set(FREEMAIL)
-    files = [att.extracted_text for att in email.attachments if att.document_type == DocumentType.AP_INVOICE and att.extracted_text]
-    paper = files[0][:20_000] if files else ""  # an email's own words ("FYI", "Good morning") name nobody
-    if not domain or _colleague(email) or (domain == mailbox and domain not in FREEMAIL):
-        name, sent_from = invoices.forwarded_from(email.body_text or "", own)
-        place = sent_from if sent_from.rpartition("@")[2] in FREEMAIL else sent_from.rpartition("@")[2]
-        return _Vendor(invoices.vendor_name(paper, own, hint=sent_from), name, "" if _billing_service(place) else place)
-    service = _billing_service(domain)
-    name = re.split(r"\s+(?:via|through)\s+", (email.sender_name or "").strip(" \"'"), maxsplit=1, flags=re.I)[0]
-    if service and ("@" in name or invoices._plain(name).startswith((service, "quickbooks"))):
-        name = ""
-    stem = "" if service or domain in FREEMAIL else re.sub(r"[^a-z0-9]", "", domain.rsplit(".", 2 if re.search(r"\.(?:co|com|org|net)\.[a-z]{2}$", domain) else 1)[0].rpartition(".")[2])
-    return _Vendor(invoices.vendor_name(paper, set(), hint=address), name or ("" if service else address), "", stem)
-
-
-def _billing_service(domain: str) -> str:
-    """"bill" for hq.bill.com: the name of the billing service a domain is of, or ""."""
-    return next((service.partition(".")[0] for service in _BILLING_SERVICES if domain == service or domain.endswith(f".{service}")), "")
-
-
-def _same_vendor(one: _Vendor, other: _Vendor) -> bool:
-    """Whether two invoices from one address are surely one vendor's."""
-    from controller_inbox.invoices import _plain, _same_name
-
-    def alike(a: str, b: str) -> bool:
-        return bool(a and b) and (a.casefold() == b.casefold() or _same_name(a, b) or _same_name(b, a))
-
-    def names_the_address(vendor: _Vendor) -> bool:
-        return len(vendor.stem) >= 3 and any(_plain(name).startswith(vendor.stem) for name in (vendor.printed, vendor.sender) if "@" not in name)
-
-    if one.printed and other.printed:
-        return alike(one.printed, other.printed) or (names_the_address(one) and names_the_address(other))
-    if alike(one.sender, other.sender) or (one.place and one.place == other.place):
-        return True
-    return names_the_address(one) or names_the_address(other)  # the address is the vendor's own
+# The codes confirmed before ----------------------------------------------------------------------------------
 
 
 def _mailbox(settings) -> str:
@@ -583,7 +524,7 @@ class _Past:
     def __init__(self, store, settings=None) -> None:
         self.store = store
         self.mailbox = _mailbox(settings)
-        self._known: dict[str, list[tuple[str, list[dict], _Vendor | None]]] = {}
+        self._known: dict[str, list[tuple[str, list[dict], Vendor | None]]] = {}
 
     def codes(self, email: EmailRecord) -> tuple[list[dict], list[dict]]:
         """The codes last confirmed for this email's vendor, and, when there are none, the last confirmed for another
@@ -596,14 +537,14 @@ class _Past:
             emails = self.store.get_emails([email_id for email_id, _codes, _kept in rows])
             # Of an email deleted in Outlook since, the vendor kept with its codes; none kept matches no vendor for sure.
             self._known[address] = [
-                (email_id, codes, _vendor_of(emails[email_id], self.mailbox) if email_id in emails else _Vendor(**kept) if kept else None)
+                (email_id, codes, vendor_of(emails[email_id], self.mailbox) if email_id in emails else Vendor(**kept) if kept else None)
                 for email_id, codes, kept in rows
             ]
         rows = [row for row in self._known[address] if row[0] != email.id and row[1]]
         if not rows:
             return [], []
-        vendor = _vendor_of(email, self.mailbox)
-        same = next((codes for _id, codes, theirs in rows if theirs and _same_vendor(vendor, theirs)), None)
+        vendor = vendor_of(email, self.mailbox)
+        same = next((codes for _id, codes, theirs in rows if theirs and same_vendor(vendor, theirs)), None)
         return (same, []) if same else ([], rows[0][1])
 
 
@@ -791,7 +732,7 @@ def _vendor_kept(store, settings, email_id: str) -> dict:
     """Whose invoice it is, kept with the codes you confirm: it is still told apart from the address's other vendors
     once its email is deleted in Outlook."""
     email = store.get_email(email_id)
-    return asdict(_vendor_of(email, _mailbox(settings))) if email else {}
+    return asdict(vendor_of(email, _mailbox(settings))) if email else {}
 
 
 def _recheck_sender(store, settings, email_id: str) -> None:

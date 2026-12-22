@@ -40,7 +40,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from controller_inbox import (
-    agent, answers, appearance, backups, bills, chats, cost_codes, documents, fraud, later, links, local_llm, model_choice, model_fit, model_roles, ocr,
+    agent, answers, appearance, backups, bills, chats, cost_codes, documents, fraud, later, learn, links, local_llm, model_choice, model_fit, model_roles, ocr,
     outlook_sync, payment_questions, semantic, services, shortcut, sort_again, statements, table_finder, trouble, updates, version, vision,
 )
 from controller_inbox import today as today_page
@@ -128,6 +128,7 @@ templates.env.globals["coding_choices"] = cost_codes.choices
 templates.env.filters["money"] = lambda value: "" if value is None else f"${value:,.2f}"
 templates.env.filters["files_read"] = files_read_said
 templates.env.tests["held"] = fraud.attachments_locked
+templates.env.tests["corrected_by_you"] = learn.corrected_by_you
 templates.env.filters["label_doc"] = lambda value: DOCUMENT_LABELS.get(
     value if isinstance(value, DocumentType) else DocumentType(value), value
 )
@@ -679,6 +680,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             page="inbox",
             email=email,
             done=store.is_done(email.id),
+            lesson=learn.lesson_view(store, email),
             known=payment_questions.known(store, settings, email, board_date()),
             coding=store.cost_coding(email.id),
             codebook=cost_codes.load(settings),
@@ -922,6 +924,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             coding=store.cost_coding(email.id),
             codebook=cost_codes.load(settings),
             back=_local_path(next, "/"),
+            lesson=learn.lesson_view(store, email),
             done=store.is_done(email.id),
             has_original=original_path(email) is not None,
             original_downloads=original_downloads(original_path(email)),
@@ -1202,6 +1205,14 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             notice = services.correct_category(store, settings, email_id, category, reason, now=board_now())
         return RedirectResponse(_with_notice(next, fallback, notice), status_code=303)
 
+    @app.post("/lessons/{correction_id}/forget")
+    def forget_lesson(correction_id: str, next: str = Form("/settings#teaching")):
+        try:
+            services.forget_lesson(store, settings, correction_id)
+        except Missing:
+            pass  # gone already, which is what was asked
+        return RedirectResponse(_with_notice(next, "/settings#teaching", "lesson-forgotten"), status_code=303)
+
     @app.post("/inbox/{email_id}/coding/confirm")
     def confirm_coding(email_id: str, shown: list[str] = Form(default=[]), next: str = Form("")):
         return coding_change(email_id, next, None, shown)
@@ -1441,6 +1452,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             step_back_said=step_back_said["said"] if request.query_params.get("notice") in ("step-back", "step-back-refused") else "",
             shortcut=shortcut.offer(),
             sort_again=sort_again.describe(store),
+            lessons=learn.lessons_view(store),
             backup=backups.describe(store, settings),
             shortcut_said=shortcut_said if request.query_params.get("notice") == "shortcut" else None,
             vision_setup=vision_setup(model),

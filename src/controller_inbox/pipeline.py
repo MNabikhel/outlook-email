@@ -138,7 +138,7 @@ def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Ma
         att_classifications.append(_classify_file(raw, att.filename, att.content_type, att.extracted_text, att.size_bytes))
     for raw_att in attachments_raw:
         record, classified = _file_record(raw, raw_att, anchor)
-        _read_as_taught(store, raw.sender_email, record, anchor)
+        _read_as_taught(store, raw, record, anchor)
         att_records.append(record)
         att_classifications.append(classified)
     filed = [(att, c.document_type) for att, c in zip(att_records, att_classifications)]
@@ -209,6 +209,11 @@ def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Ma
         invitation=invitation,
         cleared="fraud_cleared" in verdicts,
         only_invitation=_only_invitation(att_records),
+        read_at=existing.created_at if existing is not None else "",
+        record=SimpleNamespace(
+            id=raw.id, subject=clean.subject, body_text=said, sender_name=raw.sender_name, sender_email=raw.sender_email, reply_to=raw.reply_to,
+            threading=dict(raw.threading), extracted=fields, attachments=[att for att, _kind in own_filed],
+        ),
     )
     _say_what_for(classified_email, check, verdicts)
 
@@ -361,13 +366,15 @@ def _keep_user_state(record: EmailRecord, latest: EmailRecord) -> bool:
     return changed
 
 
-def _read_as_taught(store: Store, sender: str, record: AttachmentRecord, anchor) -> None:
+def _read_as_taught(store: Store, raw: RawMessage, record: AttachmentRecord, anchor) -> None:
     """Fill the fields its sender's earlier files were taught (teach.py), read where those labels are printed."""
     from controller_inbox import teach
 
-    if not sender:
+    if not raw.sender_email:
         return
-    learnt = teach.templates(store, sender, not_attachment=record.id)
+    email = SimpleNamespace(id=raw.id, sender_name=raw.sender_name, sender_email=raw.sender_email, reply_to=raw.reply_to, body_text=raw.body_text,
+                            threading=dict(raw.threading), attachments=[record])
+    learnt = teach.templates(store, email, not_attachment=record.id)
     if not learnt:
         return
     record.extracted_fields, _filled = teach.with_learnt(record.extracted_fields, record.extracted_text or "", learnt, as_of=anchor)
@@ -505,7 +512,7 @@ def _add_files(
     records = [_file_record(raw, raw_att, anchor)[0] for raw_att in attachments_raw]
     for record in records:
         # Read with what the sender's earlier files were taught, as a file on a new email is.
-        _read_as_taught(store, raw.sender_email, record, anchor)
+        _read_as_taught(store, raw, record, anchor)
     # Keep dashboard edits from landing between this last read and the attachment merge.
     with store.transaction() as conn:
         email = store.get_email(email.id, conn=conn) or replace(email, read_as=b"")  # stored again when it was deleted meanwhile
@@ -724,8 +731,10 @@ def _classify(
     invitation: str = "",
     cleared: bool = False,
     only_invitation: bool = False,
+    record=None,
 ) -> Classification:
-    """Script classification, then any correction the user saved for this sender or subject. An email marked Not fraud
+    """Script classification, then any correction the user saved for mail like it (``learn.holds_for``, judged on
+    ``record``, the email itself). An email marked Not fraud
     (``cleared``) isn't held for a payment-instruction change they taught: that is their later word on it.
     ``copies``: those of ``holders`` it can be a repeat of (all of them). ``read_at``: when it was first read, for one
     sorted again (``learn.match_correction``).
@@ -734,7 +743,8 @@ def _classify(
     script draft is built, so it can see amounts and dates. A correction
     the user already saved is kept and is not sent back to the model.
     """
-    from controller_inbox.learn import apply_learned, match_correction, trusted_since
+    from controller_inbox.learn import HELD_BEFORE, PAYS, apply_learned, holds_for, match_correction, trusted_since
+    from controller_inbox.senders import many_senders
 
     own_file = any(c.document_type == DocumentType.AP_INVOICE for c in attachments)
     me = me or SimpleNamespace(id=email_id, subject=subject, sender_email=sender_email, threading={}, received_at="", flags=[], invoice_file=own_file)
@@ -764,11 +774,24 @@ def _classify(
         only_invitation=only_invitation,
         invoice_known=known,
     )
-    learned = match_correction(store, sender_email=sender_email, subject=subject, email_id=email_id, read_at=read_at)
-    taught_change = bool(learned) and learned.get("corrected_category") == DocumentType.PAYMENT_INSTRUCTION_CHANGE.value
-    if learned and (trusted_since(store, learned, sender_email=sender_email) or (cleared and taught_change)):
+    passed_over: list[dict] = []
+
+    def fits(lesson: dict) -> bool:
+        if lesson["corrected_category"] == DocumentType.PAYMENT_INSTRUCTION_CHANGE.value:
+            if cleared or trusted_since(store, lesson, sender_email=sender_email):
+                return False
+            passed_over.append(lesson)
+        return record is None or holds_for(store, lesson, classified, record, fraud=fraud, mailbox=settings.mailbox.rpartition("@")[2].strip().lower())
+
+    learned = match_correction(store, sender_email=sender_email, subject=subject, email_id=email_id, read_at=read_at, fits=fits)
+    own = bool(learned) and learned["email_id"] == email_id
+    if learned and own and learned["corrected_category"] == DocumentType.PAYMENT_INSTRUCTION_CHANGE.value and (cleared or trusted_since(store, learned, sender_email=sender_email)):
         learned = None
-    return apply_learned(classified, learned) if learned else classified
+    if learned:
+        return apply_learned(classified, learned, own=own)
+    if passed_over and record is not None and classified.document_type in PAYS and many_senders(record) != "service":
+        classified.importance_reasons = [HELD_BEFORE, *classified.importance_reasons]
+    return classified
 
 
 # "RE:" or "FW:" in any of the languages Outlook writes it (AW, WG, TR, SV, VS, RES, RV, ENC, ANTW, ODP, R, I), and
@@ -1074,7 +1097,8 @@ def score_again(
         conversation=conversation,
         holders=holders,
         copies=numbers.earlier(email, holders) if numbers else None,
-        read_at=email.created_at if numbers else "",
+        read_at=email.created_at,
+        record=email,
         me=me,
         email_id=email.id,
         subject=email.subject,
