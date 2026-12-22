@@ -3014,7 +3014,8 @@ class Store:
 
     def past_exchanges(self, *, exclude: str = "", limit: int = 2_000) -> list[dict[str, Any]]:
         """Question-and-answer pairs from other conversations, newest first. Only finished answers from the
-        model count: failed, stopped and plain-lookup replies are not worth learning from."""
+        model count: failed, stopped and plain-lookup replies are not worth learning from. Conversations answered at
+        the same time are saved one between the other, so each question is paired within its own."""
         with self.connect() as conn:
             rows = conn.execute(
                 """
@@ -3024,14 +3025,16 @@ class Store:
                 (exclude, limit),
             ).fetchall()
         pairs: list[dict[str, Any]] = []
-        answer: dict[str, Any] | None = None
+        answers: dict[str, dict[str, Any] | None] = {}  # by conversation: the answer whose question comes next
         for row in rows:
+            chat_id = row["chat_id"]
             if row["role"] == "assistant":
                 data = _loads(row["data"], {})
-                answer = dict(row) if data.get("mode") == "model" and not data.get("failed") else None
-            elif answer is not None and answer["chat_id"] == row["chat_id"]:
-                pairs.append({"chat_id": row["chat_id"], "title": row["title"], "question": row["text"], "answer": answer["text"], "at": row["at"]})
-                answer = None
+                # Two answers with no question between (an earlier version could save both questions first): whose is whose isn't known.
+                known = chat_id not in answers and data.get("mode") == "model" and not data.get("failed")
+                answers[chat_id] = dict(row) if known else None
+            elif answer := answers.pop(chat_id, None):
+                pairs.append({"chat_id": chat_id, "title": row["title"], "question": row["text"], "answer": answer["text"], "at": row["at"]})
         return pairs
 
     def delete_chat(self, chat_id: str) -> None:
