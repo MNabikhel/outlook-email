@@ -581,6 +581,8 @@ def extract_actions(
         else:
             about = f"when will invoice {invoice} be paid" if invoice else subject
         add(f"Reply to {who}: {about}", "They asked when it will be paid.", asked_day, _due_priority(asked_day, as_of, importance), "reply")
+    elif any(item.source == "not_read_rule" for item in items) and not body_tasks:
+        pass  # to read it in Outlook is all that can be done from here
     elif any(item.source == "pay_hold" for item in items) and "?" not in own:
         pass  # to hold it is what was asked
     elif (category == DocumentType.REPLY_NEEDED and not body_tasks) or ("asks_you" in flags and not held and not told and not items and (category != DocumentType.MEETING or (not invitation and not has_invite and not meeting_over and mail_words.open_question(own)))):
