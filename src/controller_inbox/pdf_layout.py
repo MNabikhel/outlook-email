@@ -399,6 +399,11 @@ def page_text(glyphs: list[Glyph], previous: list[Table] | None = None, rules: l
     index = 0
     for start, end in _table_blocks(lines):
         chunks.extend(_prose_chunks(lines[index:start]))
+        index = end
+        beside = _details_beside(lines[start:end])
+        if beside is not None:
+            chunks.extend(beside)
+            continue
         text, table, facts = _table(lines[start:end], None if found else previous)
         if facts:
             chunks.append(("facts", facts))
@@ -406,7 +411,6 @@ def page_text(glyphs: list[Glyph], previous: list[Table] | None = None, rules: l
             found.append(table)
         if text:
             chunks.append((_chunk_role(text, table), text))
-        index = end
     chunks.extend(_prose_chunks(lines[index:]))
     return PageText(_render_sections(chunks), found)
 
@@ -2034,7 +2038,8 @@ def _table(block: list[Line], previous: list[Table] | None) -> tuple[list[str], 
 
     bold_first = bolds[0] and not all(bolds[1:])
     heads = _header_depth(grid) if not peeled else 1
-    spanned = _span_labels(seg_rows[:heads], columns) if not peeled else None
+    details = _only_details(grid)
+    spanned = _span_labels(seg_rows[:heads], columns) if not peeled and not details else None
     header_mid = None if continued is not None else mids[0]
     if continued is not None:
         # More rows of the table on the page before, under its column names.
@@ -2046,7 +2051,7 @@ def _table(block: list[Line], previous: list[Table] | None) -> tuple[list[str], 
         )
     else:
         labels = None
-        header = tables.has_header(grid, bold_first=bold_first)
+        header = not details and tables.has_header(grid, bold_first=bold_first)
         if header:
             labels = [_clean_label(cell) for cell in grid[0]]
             grid, bolds, mids, row_x, cell_x, cell_end, sizes = (
@@ -2368,6 +2373,60 @@ def _side_by_side(grid: list[list[str]]) -> bool:
         return False
     alone = [index for index in right if index >= len(left)]
     return len(left) >= 2 and len(alone) >= 2 and not any(tables.is_value(grid[index][1]) for index in right)
+
+
+# The names an invoice, an order or a statement prints beside its details ("Invoice number:", "DUE DATE", "P.O. #").
+_PAPER = r"(?:invoice|inv\.?|bill|statement|credit(?:\s+(?:memo|note))?|document|doc\.?|(?:sales\s+|purchase\s+|work\s+)?order|quote|estimate|contract|receipt)"
+_PARTY = r"(?:account|acct\.?|customer|cust\.?|client|vendor|supplier|job|project|reference|ref\.?|(?:customer\s+)?p\.?\s?o\.?|tax|tracking)"
+_NUMBER = r"(?:no\.?|num\.?|number|nbr\.?|#|id|code|ref\.?|reference)"
+_DETAIL = re.compile(
+    rf"(?i)(?:{_PAPER}\s*{_NUMBER}|{_PARTY}(?:\s*{_NUMBER})?"
+    rf"|(?:(?:{_PAPER}|billing|issued?|due|payment(?:\s+due)?|ship(?:ping|ment|ped)?|delivery|service|posting|closing)\s+)?date(?:\s+(?:due|issued|of\s+(?:issue|invoice)))?"
+    r"|due(?:\s+(?:on|by))?|payment\s+due|pay\s+(?:by|before)|issued(?:\s+on)?|(?:payment\s+)?terms|ship\s+via|sales\s*(?:rep\.?|person)|(?:billing\s+|service\s+)?period"
+    r"|(?:total|amount|balance)\s+due|currency|page)\s*[:#.]?"
+)
+
+
+def _only_details(grid: list[list[str]]) -> bool:
+    """An invoice's details with nothing beside them ("Invoice No." | CP-3101, "Date" | 09/02/2026): every line is a
+    detail's name and its value, so the first is no heading of the others."""
+    names = [row[0].strip() for row in grid]
+    if len(grid) < 2 or any(len(row) != 2 or not row[1].strip() for row in grid) or not all(_DETAIL.fullmatch(name) for name in names):
+        return False
+    return len({name.lower() for name in names}) == len(names) and not _DETAIL.fullmatch(grid[0][1].strip())
+
+
+def _details_beside(block: list[Line]) -> list[tuple[str, list[str]]] | None:
+    """An invoice's details printed beside an address ("Bill to:", "Northwind Traders", "PO Box 118" | "Invoice
+    number:", "Due date:" | their values): the address and the line above it (the company's name | "INVOICE") as
+    lines, then each detail as "Due date: 10/14/2026". None for anything else: every line has at most one piece of
+    text on the left and one named detail on the right, and no name comes twice, as it would in a table's column."""
+    details: dict[int, tuple[str, str, float]] = {}
+    pieces = [[(segment[0].x0, segment[-1].x1, " ".join(word.text for word in segment).strip()) for segment in line.segments] for line in block]
+    for index, row in enumerate(pieces):
+        name = next((at for at, (_x0, _x1, text) in enumerate(row[:2]) if _DETAIL.fullmatch(text)), None)
+        if name is not None and len(row) == name + 2 and not _DETAIL.fullmatch(row[-1][2]):
+            details[index] = (row[name][2], row[-1][2], row[name][0])
+    names = [re.sub(r"\W", "", name).lower() for name, _value, _x in details.values()]
+    if len(details) < 2 or len(set(names)) != len(names):
+        return None
+    edge = min(x for _name, _value, x in details.values())
+    left: dict[int, str] = {}
+    right: dict[int, str] = {}
+    for index, row in enumerate(pieces):
+        rest = row[:-2] if index in details else row
+        for x0, x1, text in rest:
+            side = left if x1 < edge else right if x0 >= edge - 1 and index not in details else None
+            if side is None or index in side:
+                return None
+            side[index] = text
+    # An address goes down beside the details. Figures there are a table's, and so are more lines on the right.
+    if not any(min(details) <= index <= max(details) for index in left) or len(right) > 2 or len(left) < 2:
+        return None
+    if any(tables.is_value(text) and not re.search(r"[A-Za-z]|\d{3}\W+\d{4}", text) for text in left.values()):
+        return None
+    lines = [*left.values(), *right.values()]
+    return [("notes", lines), ("facts", [f"{name.rstrip(': ')}: {value}" for name, value, _x in details.values()])]
 
 
 def _prose(grid: list[list[str]]) -> bool:

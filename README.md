@@ -250,7 +250,7 @@ CloseDesk's own reader is built for the schedules accounting programs print (agi
 - rows without figures it didn't read (a table of contents, a list by date);
 - or rows whose figures CloseDesk read under the wrong names (a label run into the row above), unless CloseDesk's table of those figures adds up to its printed totals.
 
-CloseDesk's own tables are never taken away: every rule tried for replacing them made some of the schedules it reads well worse. A page of prose Camelot reads as a table is left out, and so are letters. Camelot's tables are written the way CloseDesk writes tables (`Label: value` rows), with their heading lines as printed.
+CloseDesk's own tables are never taken away: every rule tried for replacing them made some of the schedules it reads well worse. A page of prose Camelot reads as a table is left out, and so are letters, and a table that is CloseDesk's own rows again with the letterhead above them. Camelot's tables are written the way CloseDesk writes tables (`Label: value` rows), with their heading lines as printed.
 
 Camelot is installed by the launchers, tried once: where it can't be installed (an Intel Mac older than macOS 12 has no OpenCV build for it) that is remembered in `.venv/closedesk-setup.json` and it isn't tried again on each start, until an update changes what it needs (delete the file to try again). Where it isn't installed or it fails on a file, PDFs are read exactly as before.
 

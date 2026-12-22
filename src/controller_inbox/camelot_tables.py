@@ -15,9 +15,12 @@ added beside them when it reads what they don't:
   or two columns run together), unless CloseDesk's table of those figures adds up. A row of a register (a date,
   a merchant and a purpose) read by both but with its words split differently counts as read.
 
+A table whose rows are the ones CloseDesk read, under names of their own, is left out all the same when all it has
+besides is the letterhead or the "Bill to" above it, which the page's text has as lines (``_repeats``).
+
 Replacing CloseDesk's tables with Camelot's, under every rule tried, made some of the finance schedules CloseDesk
-reads well worse (a wrapped row read as two, columns run together); adding never did. A table read by both is
-then written twice, CloseDesk's first; each is a table of its own, so no total adds a row twice.
+reads well worse (a wrapped row read as two, columns run together); adding never did. A table the two read
+differently is then written twice, CloseDesk's first; each is a table of its own, so no total adds a row twice.
 
 Each Camelot table is written the way CloseDesk writes tables (``as_text``): dot leaders dropped, a "$" set apart
 joined to its figure, its heading lines kept as printed above it and joined into the column names. A table is only
@@ -51,6 +54,8 @@ ADD_MIN = 2
 ADD_SHARE = 0.1
 MIN_NEW = 2
 MAX_SEEN = 0.2
+# Left out when at most this share of its rows is read otherwise than CloseDesk read them (``_repeats``).
+MAX_OTHER = 0.2
 # Or when at least NAMED_MIN of its named rows, and NAMED_SHARE of them, have figures read under other names.
 NAMED_MIN = 2
 NAMED_SHARE = 0.3
@@ -302,7 +307,7 @@ def combine(page_text: str, grids: list[list[list[str]]]) -> str:
     docstring). CloseDesk's own tables always stay: replacing one, however the two were compared, made some of the
     finance schedules CloseDesk reads well worse. Camelot's tables, fullest first, are each added when they read
     figures not read yet (at least ``ADD_MIN``, and ``ADD_SHARE`` of their own), or are mostly rows not read yet (a
-    table of contents, a list by date)."""
+    table of contents, a list by date), and aren't the page's own rows over again with its letterhead."""
     if not grids:
         return page_text
     blocks = [match.group(0) for match in _BLOCK.finditer(page_text)]
@@ -315,8 +320,11 @@ def combine(page_text: str, grids: list[list[list[str]]]) -> str:
     checked = set().union(*(_figures_of(rows) for rows, block in zip(ours, blocks) if _adds_up(block)))
     read = [row for rows in ours for row in rows]
     added: list[int] = []
+    known = _as_read(page_text)
     for index in sorted(range(len(grids)), key=lambda i: -grid_keys(grids[i]).total()):
         grid = grids[index]
+        if _repeats(grid, *known):
+            continue
         # Renamed rows count in a table of several columns; two (a label and a value) are a block of details.
         renames = len(grid[0]) >= 3 and len(_figures_of(grid) & checked) < 2 and _adds_named_rows(grid, read)
         if _adds_figures(grid, read) or _mostly_new(grid, read) or renames:
@@ -324,6 +332,54 @@ def combine(page_text: str, grids: list[list[list[str]]]) -> str:
             read += grid
     text = page_text.strip()
     return "\n\n".join(part for part in [text, *(as_text(grids[index]) for index in sorted(added))] if part.strip())
+
+
+def _letters(text: str) -> str:
+    return re.sub(r"[\W_]", "", text).lower()
+
+
+def _as_read(page_text: str) -> tuple[set[str], set[str], set[str]]:
+    """The page's text as CloseDesk read it, as letters and digits: its table rows (and their column names), its
+    lines without column names, and the pieces of those lines (a name, its value)."""
+    rows, lines, pieces = set(), set(), set()
+    names = ""
+    for line in page_text.splitlines():
+        cells = [cell for cell in line.split(" | ") if cell.strip()]
+        if not cells or line.startswith("["):
+            names = ""
+            continue
+        values = [cell.partition(": ")[2] for cell in cells if ": " in cell]
+        if len(cells) > 1 and values:
+            # "Harbor > Item: A-100 | Qty: 25 | Subtotal": with and without the cells that have no column name.
+            bare = [cell.partition(": ")[2] if ": " in cell else cell for cell in cells]
+            rows |= {_letters("".join(value for value in kept if value.strip() != "not listed")) for kept in (values, bare)}
+            rows.add(names)
+            continue
+        names = _letters(line) if len(cells) > 1 else ""
+        lines.add(_letters(line))
+        for cell in cells:
+            name, _, value = cell.partition(": ")
+            pieces |= {_letters(cell), _letters(name), _letters(value)}
+    return rows - {""}, lines - {""}, pieces
+
+
+def _repeats(grid: list[list[str]], rows: set[str], lines: set[str], pieces: set[str]) -> bool:
+    """Whether a table is CloseDesk's own rows over again, with nothing besides but lines the page's text has already
+    (an invoice's letterhead read as the table's first rows). A table that gives column names to rows CloseDesk read
+    without any isn't."""
+    first = next((index for index, row in enumerate(grid) if any(_figure(cell) for cell in row[1:])), 0)
+    named = any(any(row[1:]) for row in grid[:first])
+    same = other = 0
+    for row in grid:
+        cells = [_letters(cell) for cell in row if _letters(cell)]
+        if not cells:
+            continue
+        whole = "".join(cells)
+        if whole in rows or (not named and len(cells) > 1 and whole in lines):
+            same += 1
+        elif whole not in lines and not all(cell in pieces for cell in cells):
+            other += 1
+    return same >= 2 and other <= MAX_OTHER * same
 
 
 def _adds_up(block: str) -> bool:
