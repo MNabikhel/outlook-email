@@ -401,6 +401,7 @@ class Owed:
     whole: bool = False  # it asks what is owed in all: the sum first
     not_compared: int = 0  # vendors owed in a currency the limit isn't in, or with no amount read
     held: int = 0
+    known: list[list[dict[str, Any]]] = field(default_factory=list)  # every vendor there is, listed or not
 
     @property
     def ids(self) -> list[str]:
@@ -443,12 +444,12 @@ def who_is_owed(store: Store, settings: Settings, question: str, today: date) ->
     vendors = []
     unread = []
     for theirs in bills.by_vendor(rows):
-        if theirs[0]["vendor"].startswith("Vendor not read"):
+        if not bills.vendor_named(theirs):
             unread += theirs
             continue
         for currency in sorted({bill["currency"] or "" for bill in theirs}):
             vendors.append([bill for bill in theirs if (bill["currency"] or "") == currency])
-    not_compared = 0
+    known, not_compared = vendors, 0
     if limit is not None:
         fit = [theirs for theirs in vendors if limit.compares(theirs[0]["currency"]) and (total := _sum(theirs)) is not None and limit.holds(float(total))]
         not_compared = sum(1 for theirs in vendors if not limit.compares(theirs[0]["currency"]) or _sum(theirs) is None)
@@ -462,7 +463,7 @@ def who_is_owed(store: Store, settings: Settings, question: str, today: date) ->
     vendors.sort(key=place)
     held = len(bills.board(store, settings, today)["held"])
     return Owed(vendors[: few or None], len(vendors), unread, [bill for bill in listed.bills or [] if not bills.is_owed(bill)], order,
-                said=listed.late or listed.said, limit=limit, not_compared=not_compared, held=held, whole=whole)
+                said=listed.late or listed.said, limit=limit, not_compared=not_compared, held=held, whole=whole, known=known)
 
 
 def owed_answer(note: str, owed: Owed, numbers: dict[str, int], *, for_model: bool = False) -> str:
@@ -489,7 +490,7 @@ def owed_answer(note: str, owed: Owed, numbers: dict[str, int], *, for_model: bo
         some = f", the amount of {missing} couldn't be read" if missing and missing < len(theirs) else ""
         warned = f" ({bills.WARNED})" if any(bill["warned"] for bill in theirs) else ""
         refs = "".join(f" [{number}]" for number in dict.fromkeys(numbers[bill["id"]] for bill in theirs if bill["id"] in numbers))
-        lines.append(f"- **{theirs[0]['vendor']}** · {what} · {len(theirs)} bill{'' if len(theirs) == 1 else 's'}{some}{warned}{refs}")
+        lines.append(f"- **{bills.vendor_said(theirs, owed.known)}** · {what} · {len(theirs)} bill{'' if len(theirs) == 1 else 's'}{some}{warned}{refs}")
     if len(owed.vendors) > MOST:
         lines.append(f"The first {MOST} are listed: Bills to pay, in the left menu, has every bill.")
     if len({theirs[0]["currency"] for theirs in owed.vendors if _sum(theirs) is not None}) > 1:
@@ -688,10 +689,11 @@ def owes_answer(note: str, listed, sources: list[EmailRecord], numbers: dict[str
 
     rows, rest = [row for row in listed.bills if bills.is_owed(row)], [row for row in listed.bills if not bills.is_owed(row)]
     owed = []
-    for theirs in bills.by_vendor(rows):
+    every = bills.by_vendor(rows)
+    for theirs in every:
         sums, unread = bills.totals(theirs), sum(1 for row in theirs if row["amount"] is None)
         what = " and ".join(sums) or "an amount that couldn't be read"
-        owed.append(f"**{theirs[0]['vendor']}** {what} on {_many(theirs)}" + (f" (the amount of {unread} couldn't be read)" if unread and sums else ""))
+        owed.append(f"**{bills.vendor_said(theirs, every)}** {what} on {_many(theirs)}" + (f" (the amount of {unread} couldn't be read)" if unread and sums else ""))
     if owed:
         several = f"{len(owed)} vendors fit “{listed.who}”. " if len(owed) > 1 and not listed.together else ""
         in_all = f", {' and '.join(bills.totals(rows))} in all" if len(owed) > 1 and listed.together else ""
@@ -701,7 +703,8 @@ def owes_answer(note: str, listed, sources: list[EmailRecord], numbers: dict[str
         if rest:
             lines.append("Not counted, as in Bills to pay:")
     else:
-        names = " and ".join(f"**{theirs[0]['vendor']}**" for theirs in bills.by_vendor(rest))
+        every = bills.by_vendor(rest)
+        names = " and ".join(f"**{bills.vendor_said(theirs, every)}**" for theirs in every)
         held = all(row["hold"] for row in rest)
         lines = [f"{note} {names}: {' and '.join(bills.totals(rest)) or 'no amount could be read'} on {_many(rest)}, on hold, so Bills to pay doesn't count {'it' if len(rest) == 1 else 'them'} as owed now:" if held
                  else f"{note} Bills to pay counts nothing as owed to {names} now. Not counted:"]

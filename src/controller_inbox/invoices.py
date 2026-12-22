@@ -749,9 +749,16 @@ def goes_with(name: str, domain: str) -> bool:
 def forwarded_from(body: str, own: set[str]) -> tuple[str, str]:
     """Who sent the email that a forward or reply quotes, from outside the domains ``own``: (name, address). Empty
     when it quotes nobody from outside, or mail from two places."""
+    from controller_inbox.fraud import FREEMAIL
+    from controller_inbox.senders import billing_service
+
     found = [(name.strip(), address.lower()) for name, address in _FROM_LINE.findall(body or "")]
     outside = [(name, address) for name, address in found if address.rpartition("@")[2] not in own]
     if len({address.rpartition("@")[2] for _name, address in outside}) != 1:
+        return "", ""
+    # At a free mail service each address is somebody else, and a billing service writes for each name it uses.
+    domain = outside[0][1].rpartition("@")[2]
+    if (domain in FREEMAIL and len({address for _name, address in outside}) > 1) or (billing_service(domain) and len({name.casefold() for name, _address in outside}) > 1):
         return "", ""
     name, address = outside[0]
     return ("" if "@" in name else name), address
