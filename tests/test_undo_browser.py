@@ -133,3 +133,54 @@ def test_done_on_an_email_says_its_bill_is_off_bills_to_pay(site, page, loaded):
     _ready(page, f"{site}/app/mail/demo-missing-att")
     page.locator(".rd-bar").get_by_role("button", name="Done", exact=True).click()
     page.locator(".toast", has_text="Its bill is off Bills to pay too.").wait_for()
+
+
+def test_z_again_undoes_the_one_before(site, page, loaded):
+    """Three rows done too fast: z three times puts all three back, not only the last ("Nothing to undo")."""
+    _ready(page, f"{site}/app/folder/informational")
+    rows = [row.get_attribute("data-key") for row in page.locator("#list .item").all()]
+    assert len(rows) >= 3
+    page.keyboard.press("j")
+    for left in range(2, -1, -1):
+        page.keyboard.press("e")
+        page.wait_for_function("(n) => document.querySelectorAll('#list .item').length === n", arg=len(rows) - 3 + left)
+        page.wait_for_timeout(300)
+    assert len(loaded.done_ids()) == 3
+    for back in range(1, 4):
+        page.keyboard.press("z")
+        page.wait_for_function("(n) => document.querySelectorAll('#list .item:not(.leaving)').length === n", arg=len(rows) - 3 + back)
+        page.locator(".toast", has_text="Undone").wait_for()
+    page.wait_for_timeout(500)
+    assert loaded.done_ids() == set() and [row.get_attribute("data-key") for row in page.locator("#list .item").all()] == rows
+    page.keyboard.press("z")
+    page.locator(".toast", has_text="Nothing to undo.").wait_for()
+
+
+def test_z_twice_at_once_undoes_two_not_one_twice(site, page, loaded):
+    _ready(page, f"{site}/app/folder/informational")
+    page.keyboard.press("j")
+    for done in (1, 2):
+        page.keyboard.press("e")
+        page.locator(".toast").get_by_role("button", name="Undo", exact=True).wait_for()
+        page.wait_for_timeout(500)
+        assert len(loaded.done_ids()) == done
+    page.keyboard.press("z")
+    page.keyboard.press("z")
+    page.wait_for_timeout(1200)
+    assert loaded.done_ids() == set()
+
+
+@pytest.mark.parametrize("path", ["app", "app/folder/important"])
+def test_undoing_later_opens_the_email_it_put_back(site, page, loaded, path):
+    """The next email stayed open, and the one brought back had to be looked for."""
+    _ready(page, f"{site}/{path}")
+    first = _open_after(page)
+    page.keyboard.press("l")
+    page.get_by_role("dialog").get_by_role("button", name="Next week").click()
+    page.wait_for_function("(id) => ![id, undefined].includes(document.querySelector('.rd[data-email]')?.dataset.email)", arg=first)
+    page.wait_for_timeout(400)
+    page.keyboard.press("z")
+    page.wait_for_selector(f'.rd[data-email="{first}"]')
+    page.wait_for_timeout(600)
+    assert _chosen(page) == first and not loaded.later_day(first)
+    page.locator(".rd-bar").get_by_role("button", name="Later", exact=True).wait_for()

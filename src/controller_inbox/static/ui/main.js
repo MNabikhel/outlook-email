@@ -44,7 +44,7 @@ const S = {
   back: false, // the browser's Back or Forward is being followed
   returning: false, // the page gone back to isn't drawn yet
   busy: new Set(), // the emails whose Done is on its way
-  undo: null, // { said, act, close }: the last thing done that can be undone (z)
+  undo: [], // { short, act, close, button }: what was done that can be undone, the last one at the end (z)
   email: null, // the open email's JSON
   shown: "", // what the reading pane shows, so a repeat visit doesn't redraw it
   listToken: 0,
@@ -1570,24 +1570,27 @@ function leaveAll(rows) {
   return () => back.sort((a, b) => a[0] - b[0]).forEach(([, putBack]) => putBack());
 }
 
-/** Say what was done, with Undo: the button, or z, also once the message has gone (until something else is done).
+const UNDO_KEPT = 50;
+
+/** Say what was done, with Undo: the button, or z, also once the message has gone (again, the one before it).
     ``act`` undoes it and gives whether it could. ``short``: what was done, without what is no longer true once it is
     undone (its bill stays, the email is done too). */
 function undoable(said, act, ms = 6500, short = said) {
   const mine = { short };
   mine.act = () => {
-    if (S.undo === mine) S.undo = null;
+    S.undo = S.undo.filter((one) => one !== mine);
     return act();
   };
   mine.close = toast(said, { action: "Undo", ms, onAction: mine.act });
   mine.button = undoShown();
-  S.undo = mine;
+  S.undo = [...S.undo, mine].slice(-UNDO_KEPT);
 }
 
-const undoShown = () => [...document.querySelectorAll("#toasts .toast-action")].find((button) => button.textContent === "Undo") || null;
+// Not one on its way out: z pressed twice at once is two of them.
+const undoShown = () => [...document.querySelectorAll("#toasts .toast:not(.leaving) .toast-action")].find((button) => button.textContent === "Undo") || null;
 
 async function undoLast() {
-  const last = S.undo;
+  const last = S.undo[S.undo.length - 1];
   // The Undo on the screen is of something else, done since (a reply closed, a box you fixed on a page): that one.
   const shown = undoShown();
   if (shown && !(last && last.button === shown)) return shown.click();
@@ -1928,7 +1931,7 @@ async function askLater(id) {
 
 /** Put an email away until a day, or bring it back (""). The day can be refused, so the rows go once the server has
     said yes: every row of the email in the list shown, but on All mail and in search, where it stays and says so. */
-async function setLater(id, until, { undo = false } = {}) {
+async function setLater(id, until, { undo = false, putBack = null } = {}) {
   let result;
   try {
     result = await postJSON(`/api/mail/${enc(id)}/later`, { until, undo });
@@ -1940,13 +1943,15 @@ async function setLater(id, until, { undo = false } = {}) {
   const stays = !spec || spec.key === "all" || spec.q || spec.key === "tasks:all" || spec.kind === "fraud" || spec.kind === "coding" || spec.kind === "bill";
   const goes = !stays && Boolean(until) !== Boolean(spec.later);
   const rows = goes && S.list.items ? S.list.items.filter((x) => x.emailId === id && !x.leaving) : [];
-  if (rows.length) leaveAll(rows);
+  const back = rows.length ? leaveAll(rows) : null;
+  // Undone: its rows are back where they stood, and it is the email open again if the next one still is (leave).
+  if (putBack) putBack();
   afterChange(result.counts);
   // Undone, or a list it stays in: read again (Today ranks its rows).
   if (!goes && spec) ensureList(spec.key, { force: true });
   if (S.email && S.email.id === id) reloadEmail();
   if (undo) toast(result.message);
-  else undoable(result.message, () => setLater(id, result.was, { undo: true }).then(() => false), 8000); // it says so itself
+  else undoable(result.message, () => setLater(id, result.was, { undo: true, putBack: back }).then(() => false), 8000); // it says so itself
 }
 
 /** What the keys act on: the email being read (``email``), with its row in the list when it has one there, or else the
