@@ -98,6 +98,7 @@ def test_a_bill_with_something_left_to_pay_stays(drop, bills, subject, body):  #
     "body",
     [
         "We'd like to go ahead with the room on January 9. Before our treasurer can cut the $150 deposit he needs an invoice from you and a W-9. Could you email both to me by Monday?",
+        "We'd like the hall on January 9. Before our treasurer can cut the $150 deposit he needs an invoice from the church and a W-9. Could you email both to me? He writes checks on Mondays so if we had it by this Monday that would be great.",
         "The board approved the $2,400 sponsorship. To pay it our office requires an invoice and your W-9. Please send them by Monday.",
         "Happy to pay the $600 for the training. Can you send me an invoice and a W-9 by Monday?",
     ],

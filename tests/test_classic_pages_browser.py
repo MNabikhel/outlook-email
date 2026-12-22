@@ -637,6 +637,22 @@ def test_done_on_a_task_says_which_with_an_undo_for_that_task_alone(desk, page, 
     assert desk.store.counts() == before
 
 
+@pytest.mark.parametrize("asked, said", [("Can you send it by end of day?", "day? It was the last"), ("Call them now!", "now! It was the last"), ("Send the W-9", "W-9. It was the last")])
+def test_no_full_stop_after_a_question(desk, page, asked, said):
+    page.goto(f"{desk.url}/actions")
+    page.wait_for_timeout(600)
+    for form in page.locator("form[action*='/complete']").all():
+        task = form.get_attribute("action").split("/")[2]
+        email = next(email for email in desk.store.list_emails(limit=200) if task in {item.id for item in email.actions})
+        if sum(item.status.value == "open" for item in email.actions) == 1 and email.category.value == "reply_needed":
+            break
+    form.evaluate("(form, what) => (form.dataset.what = what)", asked)
+    with page.expect_navigation():
+        form.locator("button").first.click()
+    page.wait_for_selector("#toast button")
+    assert said in _toast(page), _toast(page)
+
+
 def test_marked_done_goes_by_itself_and_isnt_said_again(desk, page):
     page.goto(f"{desk.url}/folder/important")
     page.wait_for_timeout(600)

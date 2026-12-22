@@ -27,7 +27,7 @@ try:
 except ImportError:
     np = None
 
-from controller_inbox import documents, memo
+from controller_inbox import documents, memo, pay_accounts
 from controller_inbox.config import Settings
 from controller_inbox.fraud import as_model_reads, attachments_locked, held_neighbours
 from controller_inbox.local_llm import auth_headers, http_method, lm_studio_root
@@ -110,6 +110,7 @@ def _embed(settings: Settings, texts: list[str], *, query: bool = False) -> list
         return None
     if "nomic" in model.lower():
         texts = [("search_query: " if query else "search_document: ") + text for text in texts]
+    texts = pay_accounts.texts_without_held(settings, texts)
     try:
         response = http_method("post")(
             base_url(settings) + "/embeddings",

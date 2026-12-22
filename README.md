@@ -494,6 +494,7 @@ src/controller_inbox/
   held_text.py      Finds a held email's own sentences in another email that passes it on
   pay_scams.py      Common scams that change no bank details: Zelle or crypto, a card's security code, a new site to pay on
   pay_accounts.py   The account a sender is paid to, by its last four digits, and whether an email gives another
+                    than before; a held email's account number is cut to those four in all the local model is given
   cost_codes.py     AP invoice cost coding against your own workbook of JDE codes
   invoices.py       The invoices an email brings: each one's number, amount, day due by its terms, and vendor
   payapp.py         A subcontractor's pay application: its lines read and added up again, compared with the one before
@@ -535,7 +536,7 @@ src/controller_inbox/
   agent.py          Ask CloseDesk's read-only tools, notepad, and context budget
   assistant.py      Ask CloseDesk chat and reply drafts (local model, or lookups without one)
   asked.py          The days and amounts a question names: "by Friday", "over $5,000", "in the next 7 days", the days mail came, and "and Friday?" after another question
-  bills_asked.py    What is on hold, who said OK, the retainage and the pay apps that don't match, asked of Ask CloseDesk: as Bills to pay has it
+  bills_asked.py    What is on hold, whom we owe the most, who said OK, the retainage and the pay apps that don't match, asked of Ask CloseDesk: as Bills to pay has it
   answers.py        An answer being written: it goes on when its page is left, and Stop ends it
   answer_check.py   Checks a finished answer's figures and citations against what was read
   chats.py          Ask CloseDesk conversations kept with their files, to reopen and to inform later answers
