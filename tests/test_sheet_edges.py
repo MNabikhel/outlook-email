@@ -441,7 +441,7 @@ def test_a_zero_padded_format_keeps_its_zeros():
 # What reaches the query ------------------------------------------------------------------------
 
 
-def test_tables_past_the_ones_loaded_are_named_in_the_schema():
+def test_more_sheets_alike_than_are_loaded_are_one_list_with_each_rows_sheet():
     wb = Workbook()
     wb.remove(wb.active)
     for month in ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"):
@@ -452,8 +452,9 @@ def test_tables_past_the_ones_loaded_are_named_in_the_schema():
     out = io.BytesIO()
     wb.save(out)
     text = documents.extract_document("E.xlsx", XLSX, out.getvalue())
-    schema = _tables(text, "What was the total travel spend for the year?", "E.xlsx").schema()
-    assert "not loaded" in schema and '"Jul 2026"' in schema and '"Dec 2026"' in schema
+    tables = _tables(text, "What was the total travel spend for the year?", "E.xlsx")
+    assert "12 sheets as one list" in tables.schema() and "Jul 2026" in tables.schema() and "Dec 2026" in tables.schema()
+    assert tables.run("SELECT SUM(amount) FROM t1 WHERE category = 'Travel'")[1] == [(18000.0,)]
 
 
 def test_a_variance_worked_out_as_actual_less_budget_is_the_worked_out_column():

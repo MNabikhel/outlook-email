@@ -157,6 +157,25 @@ def test_a_question_stopped_before_it_arrived_is_not_answered(settings, store, s
     assert [turn["text"] for turn in store.chat_turns(chat["id"])] == ["What is due?", STOPPED]
 
 
+def test_a_question_stopped_as_it_is_taken_is_saved_before_its_answer(settings, store, scripted, monkeypatch):
+    """Stop can come between the question's arrival and its saving: "Stopped" was saved above the question."""
+    scripted([_says("Two.")])  # the first is stopped before it is written
+    app = web.create_app(settings, store)
+    client = TestClient(app)
+    create = store.create_chat
+
+    def stopped_meanwhile(chat_id):
+        create(chat_id)
+        app.state.answers.stop(ask="q7")
+
+    monkeypatch.setattr(store, "create_chat", stopped_meanwhile)
+    ask = {"message": "What is due?", "chat_id": "0123456789ab"}
+    client.post("/chat", headers=PAGE, json={**ask, "ask": "q7"})
+    assert _until(lambda: not app.state.answers.writing(ask["chat_id"]))
+    client.post("/chat", headers=PAGE, json={**ask, "message": "And next week?", "ask": "q8"})
+    assert [turn["text"] for turn in store.chat_turns(ask["chat_id"])] == ["What is due?", STOPPED, "And next week?", "Two."]
+
+
 def test_a_question_that_could_not_be_taken_leaves_the_conversation_free(settings, store, scripted, monkeypatch):
     scripted([_says("Two.")])
     client = TestClient(web.create_app(settings, store), raise_server_exceptions=False)

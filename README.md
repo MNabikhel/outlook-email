@@ -26,7 +26,7 @@ Drag emails out of Outlook into a folder and open **CloseDesk**. You get a ranke
 - **Read an attachment:** on the email page, **Read text** shows every page, sheet, or slide; **Summarize** and **Ask…** send it to the chat.
 - **Fraud check:** a flagged email says why, with points per signal. Answer **Not fraud**, **Trust** the sender or their domain, or **This is fraud**; it learns from that, and everything is logged on the **Fraud check** page.
 - **Later:** puts an email away until a day you pick (tomorrow, next week, after the month closes, the day before it is due, or any date). It leaves Today, its folder and the open tasks, and is back on Today by itself on that day. **Undo**, after **Done** or (in the workspace) after **Later**, puts the email and its tasks back exactly as they were. Mail held as possible payment fraud can't be put away.
-- **Bills to pay:** the invoices vendors sent you, by the week they are due, with what each week adds up to. Another copy of a bill is counted once, currencies are added up separately, and mail held as possible payment fraud is never counted. CloseDesk can't see what has been paid, so mark a bill done once it is. Every invoice of an email has its own row. **Not a bill** takes a receipt, a quote or your own invoice off the list; it can be put back. What someone at your own company wrote about paying a bill ("OK to pay", "hold this one") is shown on it, with who, when and a link to the email; a bill on hold leaves the week totals and has a sum of its own. You can put a bill on hold or note an OK yourself. CloseDesk approves nothing. **Download as a spreadsheet** gives the list as a CSV file.
+- **Bills to pay:** the invoices vendors sent you, by the week they are due, with what each week adds up to. Another copy of a bill is counted once, currencies are added up separately, and mail held as possible payment fraud is never counted. CloseDesk can't see what has been paid, so mark a bill done once it is. Every invoice of an email has its own row. **Not a bill** takes a receipt, a quote or your own invoice off the list; it can be put back. What someone at your own company wrote about paying a bill ("OK to pay", "hold this one") is shown on it, with who, when and a link to the email; a bill on hold leaves the week totals and has a sum of its own. You can put a bill on hold or note an OK yourself. CloseDesk approves nothing. **Download as a spreadsheet** gives the list as a CSV file. A subcontractor's **pay application** (AIA G702 style) is listed for the payment it asks for this month, never its contract sum. Its lines are on the email, added up again and compared with the pay app before it in your mail; one whose figures don't match is on Today. The retainage held is one line at the foot of the page.
 - **Search:** press `/` to search everything.
 - **Draft a reply:** open an email and click **Draft a reply**.
 - **"Where is our payment?":** an email that asks opens with **What you know**: each invoice it names, when it came in, when it is due, and whether it is on your bills or marked done, or that it never came. The reply starts from that, with a blank for the pay day. It never has an amount or a colleague's words, and somebody the invoices aren't from is told nothing.
@@ -84,6 +84,8 @@ A second view of the same mailbox that works like a mail app: nothing reloads as
 - **Ask CloseDesk:** the chat docks on the right and shows its sources, steps and checks as it answers; on an email it asks about that email.
 - **Keys:** `j`/`k` move, `Enter` opens, `e` marks done (opens a held message for review in Today and mail lists), `l` puts away until later, `/` filters the list, `c` opens the chat, `Ctrl/Cmd+K` searches mail and jumps anywhere, `?` lists them all.
 - **Light or dark:** follows the computer, or pick one with the moon/sun button or in Settings.
+- **Times and dates** read one way on every page: "10:30am" and "Sep 22, 10:30am" (24-hour on a computer set to 24 hours), and "Mon Dec 21" for a day. File names, logs and CSV files keep 2026-12-21.
+- **Text size:** Settings → Appearance (Settings → Text size on the classic pages) makes all the text Normal, Large or Larger, in both views. Saved for CloseDesk on this computer. A file is shown as it is.
 - **Colors for color blindness:** Settings → Appearance (Settings → Colors on the classic pages) uses colors people with color blindness can tell apart (Critical and fraud turn crimson, done blue-green, and High and warnings stay amber), and can write Critical, High, Medium or Low on each email in the lists: the workspace's lists and digest, and Today and the digest on the classic pages (whose Inbox and folder lists show it in a column either way). An email held as possible fraud says Held for fraud instead, and says it is held with the box unticked too. With a Windows contrast theme (high contrast) on, Critical, High and held emails keep their edge, the same for all three, and the words tell them apart. Saved for CloseDesk on this computer.
 
 Every address is a link you can keep, such as `/app/mail/<id>` for an email or `/app/mail/<id>/file/1?tab=tables` for its first attachment's tables. Everything is served from this computer; nothing is loaded from the internet.
@@ -471,6 +473,8 @@ src/controller_inbox/
   pay_accounts.py   The account a sender is paid to, by its last four digits, and whether an email gives another
   cost_codes.py     AP invoice cost coding against your own workbook of JDE codes
   invoices.py       The invoices an email brings: each one's number, amount, day due by its terms, and vendor
+  payapp.py         A subcontractor's pay application: its lines read and added up again, compared with the one before
+                    it, the task to check one that doesn't match, and the retainage held
   bills.py          Bills to pay: the invoices not marked done, by when they are due, added up a week at a time
   pay_word.py       What colleagues wrote about paying a bill, and the holds and OKs set by hand
   payment_questions.py  "Where is our payment?": what is known about the invoices it names, and the reply that starts from it
@@ -513,7 +517,7 @@ src/controller_inbox/
   web.py            Local dashboard
   web_api.py        The workspace page (/app) and the JSON it is built from (/api)
   web_common.py     What both share: notices, which files download, same-page checks, finding an attachment
-  appearance.py     How the pages look: the colors for color blindness and the importance on each email, Settings → Appearance
+  appearance.py     How the pages look: how large the text is, the colors for color blindness and the importance on each email, Settings → Appearance
   services.py       What a button does, the same from the classic pages and the workspace
   doctor.py         The self-check: `controller_inbox doctor`, or `CloseDesk --check`
   trouble.py        A full disk or a database in use, told from a file that can't be read and said in plain words

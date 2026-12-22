@@ -54,6 +54,8 @@ WARNED = "A held email names this invoice: don't use bank details from it"
 # A vendor's "when is this paid?" about an invoice that isn't here: what they say is owed is not lost.
 ONLY_ASKED = "They ask when it is paid, and this email doesn't bring the invoice"
 MARKS = ("done", "not_bill")
+MOST_FOR_NAME = 20_000  # characters of an invoice read for whose it is
+_FROM_A_VENDOR = {DocumentType.AP_INVOICE, DocumentType.CREDIT_MEMO, DocumentType.VENDOR_STATEMENT, DocumentType.PURCHASE_ORDER}
 # What the total leaves out: each bill says which it is.
 UNCOUNTED = "another copy of a bill, or one that says nothing is due"
 UNCOUNTED_WITH_PAY_APPS = "another copy of a bill, one that a newer pay app replaces or that came with a pay app, or one that says nothing is due"
@@ -203,7 +205,16 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
     app = invoice.pay_app
     settled = invoice.amount is not None and invoice.amount <= 0 if app else bool(_NOTHING_DUE.search(invoice.text))
     locked = fraud.attachments_locked(email)
-    vendor, via, source = (email.sender_name or email.sender_email or "(unknown sender)", "", "") if locked else _vendor(email, invoice, settings)
+    sender = email.sender_name or email.sender_email or "(unknown sender)"
+    vendor, via, source = (sender, "", "") if locked else _vendor(email, invoice, settings)
+    # The company as the invoice prints it stands first when it goes with who sent it; else the sender does, and the
+    # invoice's name is only quoted: anyone can print a vendor's name.
+    printed = "" if locked or via or not email.sender_email else _printed_name(email, invoice, settings)
+    who = via
+    if printed and invoices.goes_with(printed, fraud.domain_of(email.sender_email)):
+        vendor, who = printed, f"from {sender}"
+    elif printed:
+        who = f"the invoice says {printed}"
     notes = ["It says nothing is due"] if settled else []
     # Of several invoices in one email, each has the PO it prints itself: the email's may be another's.
     orders = fields.po_numbers or ([] if email.extracted.several else email.extracted.po_numbers)
@@ -226,6 +237,9 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
         "vendor_email": "" if via else email.sender_email,
         # Who passed it on, when the vendor's name is the one on the invoice.
         "via": via,
+        # What stands under the vendor: who sent or passed it on, or the other name the invoice prints.
+        "who": who,
+        "sender": sender,
         "subject": email.subject or "(no subject)",
         "invoice": invoice.number,
         # A pay application: which one, what it says is held back, and what doesn't match (payapp.py).
@@ -288,6 +302,45 @@ def _place(address: str) -> str:
     """Where an address is from: its domain, or the address itself at a free mail service."""
     domain = (address or "").rpartition("@")[2].lower()
     return (address or "").lower() if domain in fraud.FREEMAIL else domain
+
+
+def _printed_name(email: EmailRecord, invoice: invoices.Invoice, settings: Settings) -> str:
+    """The company an outside sender's invoice prints as the vendor, when that isn't the sender's own name; else ""."""
+    paper = invoice.text if "#" in invoice.key else invoice.file.extracted_text or "" if invoice.file is not None else ""
+    if not paper:
+        return ""
+    domains = [settings.mailbox, *((email.threading or {}).get("to") or [])]
+    own = {address.rpartition("@")[2].strip().lower() for address in domains} - {"", fraud.domain_of(email.sender_email)} - set(fraud.FREEMAIL)
+    name = invoice.pay_app.get("by") or invoices.vendor_name(paper[:MOST_FOR_NAME], own, hint=email.sender_email)
+    return "" if not name or invoices.same_name(name, email.sender_name) else name
+
+
+def read_facts(email: EmailRecord, paying: list[dict[str, Any]]) -> dict[str, Any]:
+    """What an open email shows of its figures, day and vendor, in both views. ``paying`` is ``paying`` of it. A bill's
+    amount to pay comes first and is called so; the other figures are only also on it. The vendor is the one you
+    showed, the one read from its files, or the sender of a bill, never whoever writes about something else."""
+    from controller_inbox.pipeline import _colleague
+
+    fields = email.extracted
+    locked = fraud.attachments_locked(email)
+    main = fields.primary_amount
+    if locked:
+        vendors: list[str] = []
+    elif paying:
+        vendors = [bill["vendor"] for bill in paying if not bill["vendor"].startswith("Vendor not read")]
+    else:
+        vendors = [name for att in email.attachments for name in att.extracted_fields.vendor_candidates if name != email.sender_name]
+        if not vendors and email.category in _FROM_A_VENDOR and not _colleague(email):
+            vendors = [email.sender_name or email.sender_email]
+    if taught := (fields.taught.get("vendor") or {}).get("value"):
+        vendors = [taught, *vendors]
+    return {
+        "to_pay": email.category == DocumentType.AP_INVOICE and not locked and main is not None,
+        "amount": fields.primary_amount_text,
+        "also": [fields.amount_text(amount) for amount in fields.amounts if amount != main],
+        "due_note": next((bill["due_note"] for bill in paying if bill["due"] and bill["due"] == email.due_day), ""),
+        "vendors": [name for name in dict.fromkeys(vendors) if name][:3],
+    }
 
 
 def _vendor(email: EmailRecord, invoice: invoices.Invoice, settings: Settings) -> tuple[str, str, str]:
@@ -465,7 +518,7 @@ def as_csv(found: dict[str, Any]) -> str:
             writer.writerow([
                 bill["due"], label, cell(bill["vendor"]), cell(bill["vendor_email"]), cell(bill["invoice"]), cell(bill["po"]),
                 "" if bill["amount"] is None else f"{bill['amount']:.2f}", bill["currency"] or "USD", "yes" if is_owed(bill) else "no",
-                "; ".join(bill["codes"]), bill["codes_status"], *_said_cells(bill), cell("; ".join(part for part in (bill["via"], bill["due_note"], bill["note"], bill["check"], WARNED if bill["warned"] else "") if part)), cell(bill["subject"]),
+                "; ".join(bill["codes"]), bill["codes_status"], *_said_cells(bill), cell("; ".join(part for part in (bill["who"], bill["due_note"], bill["note"], bill["check"], WARNED if bill["warned"] else "") if part)), cell(bill["subject"]),
                 bill["received_on"] if bill["received_at"] else "", bill["id"], bill["pay_app"], bill["retainage_label"],
             ])
     return buf.getvalue()
