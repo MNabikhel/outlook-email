@@ -15,7 +15,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from controller_inbox import app_log, version
+from controller_inbox import app_log, trouble, version
 
 OK, NOTE, PROBLEM = "ok", "note", "problem"
 # The newest Python CloseDesk's tests run on. A newer one is tried all the same.
@@ -161,14 +161,21 @@ def _settings() -> tuple[object | None, Check]:
     return settings, Check(OK, "Settings: read")
 
 
+NO_ROOM = "Free some space on the disk (empty the Recycle Bin or the Trash, say), and open CloseDesk again. Your mail is safe."
+
+
 def _folders(settings) -> Check:
     try:
         settings.ensure_data_dir()
         for folder in (settings.data_dir, settings.inbox_incoming):
             probe = folder / ".closedesk-write-test"
-            probe.write_text("ok", encoding="utf-8")
-            probe.unlink()
+            try:
+                probe.write_text("ok", encoding="utf-8")
+            finally:
+                probe.unlink(missing_ok=True)
     except OSError as exc:
+        if trouble.said(exc) == trouble.FULL:
+            return Check(PROBLEM, "Folders: this computer's disk is full, so CloseDesk can't save anything", NO_ROOM)
         return Check(
             PROBLEM,
             f"Folders: CloseDesk can't write here ({exc})",
@@ -186,6 +193,8 @@ def _database(settings) -> Check:
         backups.look(settings)
         emails = store.counts()["emails"]
     except (sqlite3.Error, OSError) as exc:
+        if trouble.said(exc, settings.data_dir) == trouble.FULL:
+            return Check(PROBLEM, "Database: this computer's disk is full, so it can't be opened", NO_ROOM)
         if not backups.is_damage(exc):  # in use, out of reach, no room on the disk
             return Check(
                 PROBLEM,

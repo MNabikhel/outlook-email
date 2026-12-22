@@ -1802,12 +1802,13 @@ function finished(job) {
   if (job.state === "error" && job.about && job.about.kind === "vision") {
     return visionDone({ ...job.about, pages: 0, message: `The read stopped: ${job.error}` });
   }
-  if (job.state === "error") return toast(`${{ index: "Indexing", sort: "Sorting" }[job.about && job.about.kind] || "Processing"} stopped: ${job.error}`, { tone: "error", ms: 9000 });
+  if (job.state === "error") return toast(`${{ index: "Indexing", sort: "Sorting", recheck: "Checking for fraud again" }[job.about && job.about.kind] || "Processing"} stopped: ${job.error}`, { tone: "error", ms: 9000 });
   const result = job.result || {};
   // Sorted again after an update: what changed, and where to look at what is held now.
   if (result.kind === "sort") {
     return toast(result.message, { tone: "ok", ms: 20000, ...(result.held ? { action: "Fraud check", onAction: () => navigate("/app/fraud") } : {}) });
   }
+  if (result.kind === "recheck") return toast(result.message, { tone: "ok" });
   if (result.kind === "index") return toast(result.indexed ? `Indexed for search: ${plural(result.indexed, "email or file section", "emails and file sections")}.` : "Nothing new to index.", { tone: "ok" });
   if (result.kind === "vision") return visionDone(result);
   if (result.kind === "outlook") {
