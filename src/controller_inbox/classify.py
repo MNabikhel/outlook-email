@@ -714,6 +714,7 @@ _VENDORS_OWN = re.compile(
 # "Statement date" stands on a phone or power bill.
 _STATEMENT = re.compile(r"\b(?:statement|stmt)s?\b(?!\s+date)", re.IGNORECASE)
 _ACCOUNT_STATEMENT = re.compile(r"\b(?:statement\s+of\s+(?:your\s+)?account|account\s+statement)\b", re.IGNORECASE)
+_LISTS_BILLS = re.compile(r"\binvoices?\b|\binv\b|\bpast[\s-]due\b|\baging\b|\b31\s*-\s*60\b", re.IGNORECASE)
 # Statements that are reports: "Income_Statement_Nov.xlsx", "statement of cash flows", "statement of work".
 _REPORT_STATEMENT = re.compile(
     r"\b(?:income|financial|cash\s*flow|p\s?&\s?l|profit\s+and\s+loss)s?\s+statements?\b|\bstatements?\s+of\s+(?:cash|operations|income|work|"
@@ -1218,9 +1219,10 @@ def _settle_statements(scores: dict, *, subject: str, own: str, name: str, text:
     if not _STATEMENT.search(head) and not _ACCOUNT_STATEMENT.search(own):
         return
     if DocumentType.BANK_STATEMENT in scores and mail_words.owes_by_a_day(text or own) and not _BANKS_OWN.search(everything) and not (
-        _ACCOUNT_STATEMENT.search(everything) or re.search(r"\b(?:open|outstanding|unpaid)\s+invoices?\b", everything, re.IGNORECASE)
+        (_ACCOUNT_STATEMENT.search(everything) and _LISTS_BILLS.search(everything)) or re.search(r"\b(?:open|outstanding|unpaid)\s+invoices?\b", everything, re.IGNORECASE)
     ):
-        # A card's, a tax office's or a store's: what is owed, and by when. There is nothing to reconcile it with.
+        # A card's, a tax office's or a store's: what is owed, and by when. There is nothing to reconcile it with. One that
+        # lists invoices is a vendor's: each of those is a bill of its own already.
         scores.pop(DocumentType.BANK_STATEMENT)
         old = scores.get(DocumentType.AP_INVOICE, (0, [], []))
         scores[DocumentType.AP_INVOICE] = (max(84, old[0]), [*old[1], "It names what is owed and the day to pay it by"], old[2])

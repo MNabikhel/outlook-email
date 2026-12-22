@@ -127,6 +127,8 @@ def script_summary(email: EmailRecord, said: str | None = None) -> str:
         return lead_sentence(email.body_text)
     if "gift_card_request" in email.flags:
         return "Asks for gift cards. Call the person on a number you already have before you buy any or send codes."
+    from controller_inbox import statements
+
     label = DOCUMENT_LABELS.get(email.category, email.category.value)
     lead = lead_sentence(email.body_text)
     # A certificate's figures are limits of cover, not an amount to show.
@@ -141,11 +143,16 @@ def script_summary(email: EmailRecord, said: str | None = None) -> str:
     bits = [label]
     if email.extracted.several:
         bits = [email.extracted.invoice_label]
+    elif email.category == DocumentType.VENDOR_STATEMENT:
+        # The whole balance is not the first invoice's: it says how many there are instead.
+        if invoices := statements.listed(email):
+            bits.append(f"{invoices} {'invoice' if invoices == 1 else 'invoices'}")
     elif email.extracted.invoice_label:
         bits.append(email.extracted.invoice_label)
     amount = email.extracted.primary_amount
     if amount is not None:
-        bits.append(email.extracted.primary_amount_text)
+        balance = "balance " if email.category == DocumentType.VENDOR_STATEMENT and email.extracted.payable is not None else ""
+        bits.append(balance + email.extracted.primary_amount_text)
     if email.due_day:
         bits.append(f"{'first due' if email.extracted.several else 'due'} {day_words(email.due_day)}")
     line = " · ".join(bits)
@@ -165,12 +172,31 @@ _GREETING = re.compile(
     r"(?:team|all|folks|everyone|everybody)\s*[,!:.]?)\s*$",
     re.I,
 )
+# Several people greeted at once: "Hi Maya, Tom and Priya," and, on a line of its own, "Maya / Tom,".
+_A_NAME = r"[A-Z][\w.'’-]{1,20}"
+_NAMES_LINE = re.compile(
+    r"^(?:(?i:hi|hello|hey|dear|good\s+(?:morning|afternoon|evening))\s+)?" + _A_NAME + r"(?:\s*(?:,\s*and|,|/|&|\sand)\s*" + _A_NAME + r"){1,8}\s*[,:!\u2014\u2013-]\s*$"
+)
+_NAMES_FIRST = re.compile(
+    r"^(?i:hi|hello|hey|dear|good\s+(?:morning|afternoon|evening))\s+" + _A_NAME + r"(?:\s*[,/]\s*" + _A_NAME + r"){0,8}\s*(?:,\s*and|/|&|\sand)\s*" + _A_NAME + r"\s*[,:!\u2014\u2013-]+\s*"
+)
+# A few words that are the whole answer, though they are short.
+_ANSWER = re.compile(
+    r"^(?:approved|declined|denied|rejected|yes|no|not\s+yet|not\s+approved|(?:ok(?:ay)?|fine|good)\s+to\s+pay|do\s+not\s+pay|don['’]t\s+pay|agreed|confirmed|correct|done|paid|on\s+hold)[.!]?$", re.I
+)
+_THANKS = re.compile(r"^(?:many\s+)?thank(?:s|\s+you)\b(?!.*\b(?:but|however|please|still|need|can|could|would|once|if|when|will|until|except)\b)[^?]*$", re.I)
+_SIGNS_OFF = re.compile(r"^(?:best|kind|warm|regards|sincerely|cheers|thank|thanks|sent\s+from|get\s+outlook)\b", re.I)
 _FILLER = re.compile(
     r"^(?:please\s+(?:find|see)\s+(?:the\s+)?attached|(?:see|find)\s+attached|"
     r"(?:i\s+)?hope\s+(?:you|this|all)|thanks?(?:\s+you)?(?:\s+(?:so\s+much|again))?[,.!]|"
     r"thank\s+you\s+for\s+your\s+(?:email|message|note)|happy\s+(?:monday|friday))",
     re.I,
 )
+
+
+def _says_more(sentence: str) -> bool:
+    """Whether this is a sentence of its own after a thanks, not a name and a company under it."""
+    return len(sentence) >= 15 and sentence[-1] in ".!?" and bool(re.search(r"\s[a-z]{2,}", sentence)) and not _SIGNS_OFF.match(sentence) and not _FILLER.match(sentence)
 
 
 def lead_sentence(body: str, limit: int = 160) -> str:
@@ -181,16 +207,26 @@ def lead_sentence(body: str, limit: int = 160) -> str:
         text = text[: quote.start()]
     lines = [line.strip() for line in text.splitlines()]
     lines = [line for line in lines if line and not _GREETING.match(line)]
+    if lines and _NAMES_LINE.match(lines[0]) and not _ANSWER.match(re.split(r"[\s,]", lines[0])[0]):
+        lines = lines[1:]
+    if len(lines) > 1 and _ANSWER.match(lines[0]) and lines[0][-1] not in ".!":
+        lines[0] += "."
     flat = re.sub(r"\s+", " ", " ".join(lines)).strip()
+    flat = _NAMES_FIRST.sub("", flat, count=1)
     flat = re.sub(
         r"^(?:(?:hi|hello|hey|dear)(?:\s+[\w.'-]+){0,3}?|team|all|folks|everyone|everybody)\s*[,!:\u2014\u2013-]+\s*",
         "",
         flat,
         flags=re.I,
     )
-    for sentence in re.split(r"(?<=[.!?])\s+", flat):
-        sentence = sentence.strip()
+    sentences = [sentence.strip() for sentence in re.split(r"(?<=[.!?])\s+", flat)]
+    answer = f"{sentences[0]} " if _ANSWER.match(sentences[0]) else ""
+    for at, sentence in enumerate(sentences):
         if len(sentence) >= 15 and not _FILLER.match(sentence):
+            if at < 3 and _THANKS.match(sentence) and any(_says_more(later) for later in sentences[at + 1 : at + 4]):
+                continue
+            if answer:
+                sentence = answer + sentence
             sentence = sentence[0].upper() + sentence[1:]
             return sentence if len(sentence) <= limit else sentence[: limit - 1].rstrip() + "…"
     flat = flat[:limit]
