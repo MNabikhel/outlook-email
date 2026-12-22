@@ -1886,6 +1886,9 @@ def classify_email(
     else:
         email_type, weight, reasons = DocumentType.OTHER, 0, []
 
+    if DocumentType.AP_INVOICE in attachment_types:
+        # A vendor's W-9 sent along with their bill: the email is the bill, to be paid.
+        attachment_types = [item.document_type for item in attachments if not (item.document_type == DocumentType.TAX_DOCUMENT and "vendor_form" in item.flags)]
     if attachment_types:
         ranked = _rank_types(attachment_types)
         primary = ranked[0]
