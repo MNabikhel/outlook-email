@@ -1,0 +1,79 @@
+"""A charge said to have gone through with a number to ring, a small fee to release a parcel, the company's own web
+address said to be running out, and the company's address answered outside: each a caution, and honest mail like it quiet."""
+
+from __future__ import annotations
+
+import pytest
+
+from controller_inbox.fraud import TrustContext, assess
+
+US = "larchmontglass.example"
+
+
+def _check(body, *, sender="billing@stranger.example", subject="Notice", history=0, reply_to=""):
+    return assess(TrustContext(ours=frozenset({US})), subject=subject, body=body, sender_name="Notices", sender_email=sender,
+                  reply_to=reply_to, history=history, domain_history=history)
+
+
+TRICKS = {
+    "call_this_number": [
+        "Your plan has auto-renewed and $389.99 will appear on your statement. If you did not authorise this, call our cancellation desk on +1 (888) 555-0142.",
+        "Payment received: $512.00 for NetGuard Firewall. Didn't order? Speak to a billing agent: 1-877-555-0199.",
+    ],
+    "release_fee": [
+        "Your consignment is awaiting import duty of $3.47 and will be destroyed within 3 days. Click to pay: http://globalpost-clearance.example/release",
+        "An unpaid toll of $6.20 is on your vehicle. Pay within 12 hours to avoid penalties: http://tolls-settle.example/pay",
+    ],
+    "unordered_fee": [
+        "Your web address larchmontglass.example is due to expire. Renewal fee: $274.00. Telephone our officer on 0800 555 0117.",
+    ],
+}
+
+
+@pytest.mark.parametrize(("key", "body"), [(key, body) for key, bodies in TRICKS.items() for body in bodies])
+def test_the_trick_is_cautioned_not_held(key, body):
+    check = _check(body)
+    assert check.level == "caution" and key in check.flags
+
+
+@pytest.mark.parametrize("body", [body for bodies in TRICKS.values() for body in bodies])
+def test_the_same_words_from_someone_you_hear_from_stay_quiet(body):
+    assert _check(body, history=12).level == "none"
+
+
+@pytest.mark.parametrize("body", [
+    "Thanks for your order. $12.00 was charged to your card. Questions? Call 1-800-555-0100.",
+    "Your parcel is out for delivery. Track it: http://carrier.example/track/1",
+    "Invoice for delivery of glass: $1,240.00, due in 30 days. View it at http://haulier.example/i/9",
+    "Email ap@larchmontglass.example about the renewal of the lease, $900.00 a month. http://landlord.example",
+])
+def test_honest_charges_and_parcels_stay_quiet(body):
+    assert _check(body).level == "none"
+
+
+def test_our_address_answered_outside_about_pay_is_cautioned():
+    check = _check("Please re-enter your bank routing numbers for payroll by Friday.", sender=f"people@{US}",
+                   reply_to="hr-desk@payroll-verify.example")
+    assert check.level == "caution" and "own_reply_outside" in check.flags
+
+
+@pytest.mark.parametrize(("body", "reply_to"), [
+    ("Please fill in the holiday party survey by Friday.", "results@surveytool.example"),
+    ("Your payroll ticket has been logged; reply to add notes.", "tickets@helpdesk.example"),
+])
+def test_our_address_answered_by_a_tool_stays_quiet(body, reply_to):
+    assert "own_reply_outside" not in _check(body, sender=f"it@{US}", reply_to=reply_to).flags
+
+
+@pytest.mark.parametrize(("key", "body"), [
+    ("call_this_number", "The sum of 489.99 will show on your company statement. If this wasn't expected, our cancellations team is on 0808 157 0294."),
+    ("release_fee", "We tried to deliver but it was underpaid. Settle the 1.45 shortfall through the button below or the parcel goes back."),
+    ("sign_in_asked", "A protected document is waiting. View it by signing in with your Microsoft 365 account."),
+])
+def test_other_wordings_of_the_tricks(key, body):
+    assert key in _check(body).flags
+
+
+def test_store_vouchers_with_codes_to_send_are_gift_cards():
+    body = "Could you pick up eight store vouchers, scratch the back and send me photos of the codes? Keep it between us."
+    assert "gift_cards" in {item.key for item in _check(body, sender="gwen@gmail.com").signals}
