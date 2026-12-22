@@ -1132,6 +1132,39 @@ def _named_day(low: str, *, as_of: date, past: bool = False) -> date | None:
     return None
 
 
+# A weekday, "today" or "tomorrow" that the words round it count from: "the first Friday in January", "Friday week",
+# "the day after tomorrow". The coming one would be a wrong day, so these give none, but for a weekday of next week.
+_A_WEEKDAY_SAID = when_used(r"(?i)(?:(?:this\s+coming|this|next|coming)\s+)?(?:(?:mon|tues|wednes|thurs|fri|satur|sun)day|mon|tues?|wed|thu(?:rs?)?|fri|sat|sun)")
+_NEXT_WEEK_AFTER = when_used(r"(?i),?[ \t]+(?:of[ \t]+)?next[ \t]+week\b")
+_NEXT_WEEK_BEFORE = when_used(r"(?i)\bnext\s+week(?:,|\s+on)?\s+$")
+_ON_FROM_IT = when_used(r"(?i),?[ \t]+(?:week\b(?![ \t-]*(?:end|of\b|\d|['\u2019]))|fortnight\b|after[ \t]+next\b|(?:of[ \t]+)?(?:the[ \t]+)?following[ \t]+week\b|(?:of[ \t]+)?the[ \t]+week[ \t]+after\b)")
+_COUNTED_TO_IT = when_used(r"(?i)(?:\b(?:first|second|third|fourth|fifth|last|[1-5](?:st|nd|rd|th))|\b(?:weeks?|fortnight)\s+(?:from|after)|\bday\s+(?:after|before))\s+$")
+_BY_A_HOLIDAY = when_used(r"(?i),?\s+(after|following|before)\s+(?:the\s+)?(christmas|new\s+year|holidays?)\b")
+
+
+def meant_day(day: str, said: str, before: str, after: str, *, as_of: date) -> str | None:
+    """``day``, read from the words ``said``, as the words ``before`` and ``after`` them have it; None when they count
+    from it to another day."""
+    if said.lower() in ("today", "tomorrow"):
+        return None if re.search(r"(?i)\b(?:a\s+(?:week|fortnight)|day\s+(?:after|before))\s+$", before) else day
+    if not _A_WEEKDAY_SAID.fullmatch(said):
+        return day
+    found = date.fromisoformat(day)
+    if _NEXT_WEEK_AFTER.match(after) or _NEXT_WEEK_BEFORE.search(before):
+        return (as_of + timedelta(days=7 - as_of.weekday() + found.weekday())).isoformat()
+    if _ON_FROM_IT.match(after) or _COUNTED_TO_IT.search(before):
+        return None
+    if near := _BY_A_HOLIDAY.match(after):
+        if near[1].lower() != "before" and near[2].lower() == "holidays":
+            return None  # "Monday after the holidays": which Monday that is isn't said
+        # "The Friday before Christmas" isn't Christmas Day, nor "Monday after New Year" the one before it.
+        year = as_of.year - (as_of.month == 1)  # said in January, it is the holiday just gone
+        eve = date(year, 12, 31) if near[2].lower().startswith("new") else date(year, 12, 25)
+        if (found >= eve) if near[1].lower() == "before" else (found <= eve + timedelta(days=near[2].lower().startswith("new"))):
+            return None
+    return day
+
+
 def parse_due_date(raw: str, *, as_of: date, day_first: bool = False, past: bool = False) -> str | None:
     """The day a text names, as it was meant on ``as_of``, the day it was written. ``day_first``: 09/01 in it is the 9th
     of January. ``past``: it says the day has been ("was due the 5th")."""
@@ -1260,7 +1293,8 @@ def asked_by(sentence: str, *, as_of: date, alone: bool = True) -> str | None:
         if _I_WILL.search(sentence[max(0, match.start() - 80) : match.start()]):
             continue  # "I'll drop it by today"
         if not _when_done(match, as_of) and (day := parse_due_date(match.group("day"), as_of=as_of)):
-            return day
+            if day := meant_day(day, match.group("day"), sentence[: match.start("day")][-40:], sentence[match.end() : match.end() + 40], as_of=as_of):
+                return day
     if day := within_days(sentence or "", as_of=as_of):
         return day
     if eve := _NAMED_EVE.search(sentence or ""):  # "with us before Christmas Eve"
@@ -1302,7 +1336,9 @@ def _today_or_tomorrow(sentence: str, as_of: date) -> str | None:
         return None
     if found.group("week"):  # "could you cut that check this week?": by its Friday
         return parse_due_date("end of the week", as_of=as_of)
-    return (as_of + timedelta(days=1 if found.group("tomorrow") else 0)).isoformat()
+    day = (as_of + timedelta(days=1 if found.group("tomorrow") else 0)).isoformat()
+    said = "tomorrow" if found.group("tomorrow") else "today"
+    return meant_day(day, said, sentence[: found.start(said) if found.group(said) else found.start()][-40:], "", as_of=as_of)
 
 
 def _when_done(match: re.Match[str], as_of: date) -> bool:
@@ -1362,6 +1398,8 @@ def _due_dates(text: str, *, as_of: date, billed: bool) -> list[str]:
     day_first = reads_day_first(text, as_of)
     for match in DUE_RE.finditer(text):
         day = parse_due_date(match.group("day"), as_of=as_of, day_first=day_first, past=_WAS_DUE.search(text[max(0, match.start() - 12) : match.end()]) is not None)
+        if day:
+            day = meant_day(day, match.group("day"), text[max(0, match.start("day") - 40) : match.start("day")], text[match.end() : match.end() + 40], as_of=as_of)
         if not day:
             continue
         if "\n" in match.group(0) and re.search(r"[|\t]", text[text.rfind("\n", 0, match.start()) + 1 : match.start()]):
