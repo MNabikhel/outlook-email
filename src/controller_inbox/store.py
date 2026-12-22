@@ -1695,7 +1695,7 @@ class Store:
         sql = f"""
             SELECT a.*, e.subject AS email_subject, e.sender_name, e.sender_email,
                    e.category AS email_category, e.importance AS email_importance,
-                   e.received_at
+                   e.received_at, e.flags AS email_flags
             FROM action_items a
             JOIN emails e ON e.id = a.email_id
             WHERE {' AND '.join(clauses)}
@@ -1722,6 +1722,7 @@ class Store:
                 category_confidence=0,
                 importance=Importance(row["email_importance"]),
                 importance_score=0,
+                flags=json.loads(row["email_flags"] or "[]"),
             )
             results.append((action, stub))
         shown = on_hold.titled(self, [action for action, _stub in results])  # one to enter a bill on hold says so

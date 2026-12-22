@@ -151,6 +151,7 @@ def digest_view(store: Store, as_of: date, wanted: str = "", *, history: int = 3
         if isinstance(payload, dict):
             _give_focus_rows_their_importance(store, payload)
             _say_which_are_held(store, payload)
+            _say_which_to_check(store, payload)
             payload["coming_up"] = coming_up(payload)
             row = {**row, "markdown": markdown_to_show(row, payload)}
     saved = store.list_digests(limit=history)
@@ -242,6 +243,18 @@ def _say_which_are_held(store: Store, payload: dict) -> None:
             payload[name] = [item for item in rows if item not in held]
             alerts += [item for item in held if str(item.get("id") or "") not in listed]
             listed |= {str(item.get("id") or "") for item in held}
+
+
+def _say_which_to_check(store: Store, payload: dict) -> None:
+    """Which emails and tasks of a digest have a payment caution now ("Check before paying"), wherever it lists them: a
+    digest saved before it said so says it too. One whose email is gone keeps what was saved."""
+    new_mail = payload.get("new_mail")
+    lists = [value for value in [*payload.values(), *(new_mail.values() if isinstance(new_mail, dict) else ())] if isinstance(value, list)]
+    rows = [(str(item.get("email_id") or item.get("id") or ""), item) for items in lists for item in items if isinstance(item, dict)]
+    emails = store.get_emails([email_id for email_id, _item in rows])
+    for email_id, item in rows:
+        if email_id in emails:
+            item["caution"] = fraud.doubted(emails[email_id])
 
 
 def coding_counts(store: Store, settings: Settings) -> dict:

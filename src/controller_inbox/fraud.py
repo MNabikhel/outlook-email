@@ -114,6 +114,11 @@ LEARNABLE = {
 # What a check puts on an email besides the hold itself: all of it goes when the check comes out otherwise.
 CAUTION_FLAGS = {"payment_caution", "bank_change_caution", "gift_card_request", "reported_sender", "carries_held_mail", "quotes_held_mail"}
 
+# Said beside every email with a caution, wherever it is offered as work: the lists, Today, the tasks, the digest, the
+# spreadsheets and the chat.
+CHECK_FIRST = "Check before paying"
+HELD_NOTE = "Held as possible payment fraud: verify by phone"  # and beside a held one, in the spreadsheets
+
 HIGH_AT = 50
 CAUTION_AT = 20
 
@@ -1087,6 +1092,11 @@ def attachments_locked(email: "EmailRecord") -> bool:
     if "fraud_cleared" in email.flags:
         return False
     return "fraud_risk" in email.flags or email.category == DocumentType.PAYMENT_INSTRUCTION_CHANGE
+
+
+def doubted(email: "EmailRecord") -> bool:
+    """Whether the email has a caution: it isn't held, and is to be checked by phone before anything is paid."""
+    return "payment_caution" in email.flags and not attachments_locked(email)
 
 
 QUOTED_HELD = "(The quoted thread below this is left out: it includes an email held as possible payment fraud.)"

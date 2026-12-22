@@ -18,7 +18,7 @@ from typing import Any
 
 from controller_inbox.classify import month_end
 from controller_inbox.clock import aware_utc, day_words, parse_stamp
-from controller_inbox.fraud import attachments_locked
+from controller_inbox.fraud import CHECK_FIRST, attachments_locked, doubted
 from controller_inbox.models import (
     DOCUMENT_LABELS,
     FOLDER_LABELS,
@@ -249,6 +249,7 @@ def _focus(
     best: dict[str, dict[str, Any]] = {}
     task_counts: Counter[str] = Counter()
     late: set[str] = set()
+    calls: set[str] = set()  # emails whose row is the phone call before paying
     now_due: set[str] = set()  # held mail with them, as Tasks and the figures beside the list count it
 
     for action, stub in open_actions:
@@ -290,8 +291,14 @@ def _focus(
             continue
         score += _PRIORITY_WEIGHT.get(action.priority.value, 0) + email.importance_score // 10
         row = _focus_row(email, kind, label, score, action=action, stopped=held.get(action.id, ""))
-        if email.id not in best or best[email.id]["score"] < score:
+        # The call to make before paying is what the row says, whichever of the email's tasks is the more pressing.
+        if email.id in best and (action.source == "caution_rule") != (email.id in calls):
+            row = row if action.source == "caution_rule" else best[email.id]
+            best[email.id] = row | {"score": max(score, best[email.id]["score"])}
+        elif email.id not in best or best[email.id]["score"] < score:
             best[email.id] = row
+        if action.source == "caution_rule":
+            calls.add(email.id)
 
     for email in window_emails:
         if email.id in best or email.id in back or email.id in asked or email.folder != "important" or (email.id in done and not _is_fraud(email)):
@@ -414,6 +421,7 @@ def _focus_row(email: EmailRecord, kind: str, label: str, score: int, *, action=
         "importance": email.importance.value,
         "importance_label": IMPORTANCE_LABELS.get(email.importance, email.importance.value),
         "locked": attachments_locked(email),
+        "caution": doubted(email),
         "action_id": action.id if action else "",
         # "Task 2 of 3": which of the email's tasks this is, the ticked ones counted.
         "tasks_done": sum(1 for task in email.actions if task.status == ActionStatus.DONE),
@@ -475,6 +483,7 @@ def _email_card(email: EmailRecord, as_of: date | None = None) -> dict[str, Any]
         "importance": email.importance.value,
         "importance_label": IMPORTANCE_LABELS.get(email.importance, email.importance.value),
         "locked": attachments_locked(email),  # held as possible payment fraud: said instead of its importance
+        "caution": doubted(email),
         "score": email.importance_score,
         "flags": email.flags,
         "folder": email.folder,
@@ -503,7 +512,18 @@ def _action_card(action, email, as_of: date | None = None) -> dict[str, Any]:
         "subject": email.titled,
         "sender": email.sender_name or email.sender_email,
         "category": email.category.value,
+        "caution": doubted(email),
     }
+
+
+def _check(item: dict[str, Any]) -> str:
+    """"Check before paying", for an email with a caution or a task of one."""
+    return CHECK_FIRST if item.get("caution") and not item.get("locked") else ""
+
+
+def _checked(item: dict[str, Any], before: str = " · ") -> str:
+    """The same in bold, for the Markdown copy."""
+    return f"{before}**{_check(item)}**" if _check(item) else ""
 
 
 def render_markdown(payload: dict[str, Any]) -> str:
@@ -526,7 +546,7 @@ def render_markdown(payload: dict[str, Any]) -> str:
             extra = f" (+{row['more_tasks']} more)" if row.get("more_tasks") else ""
             lines.append(f"{row['rank']}. **{row['title']}** — {row['label']}{extra}")
             detail = row["summary"] or row["subject"]
-            lines.append(f"   {detail} · from {row['sender']}")
+            lines.append(f"   {detail} · from {row['sender']}{_checked(row)}")
         if more := more_said(payload):
             lines += ["", more]
     else:
@@ -534,7 +554,7 @@ def render_markdown(payload: dict[str, Any]) -> str:
     lines.append("")
     for heading, tasks in _also_due(payload):
         lines += [f"### {heading} ({len(tasks)})", ""]
-        lines += [f"- **{task['title']}** — due {task['due_label'] or day_words(task['due_date'])} · {task['subject']}" for task in tasks[:LISTED]]
+        lines += [f"- **{task['title']}** — due {task['due_label'] or day_words(task['due_date'])} · {task['subject']}{_checked(task)}" for task in tasks[:LISTED]]
         if len(tasks) > LISTED:
             lines.append(f"- …and {len(tasks) - LISTED} more in CloseDesk.")
         lines.append("")
@@ -546,7 +566,7 @@ def render_markdown(payload: dict[str, Any]) -> str:
             lines.append("- None.")
         for item in rows[:LISTED]:
             summary = f" — {item['summary']}" if item["summary"] and folder != "reference" else ""
-            lines.append(f"- **{item['subject']}** · {item['sender']}{summary}")
+            lines.append(f"- **{item['subject']}** · {item['sender']}{_checked(item)}{summary}")
         if len(rows) > LISTED:
             lines.append(f"- …and {len(rows) - LISTED} more in CloseDesk.")
         lines.append("")
@@ -554,7 +574,7 @@ def render_markdown(payload: dict[str, Any]) -> str:
     coming = coming_up(payload)
     for day in coming:
         lines += [f"### {day['label']}", ""]
-        lines += [f"- **{item['title']}** · {item['subject']}{_more_said(item)}" for item in day["items"]] + [""]
+        lines += [f"- **{item['title']}** · {item['subject']}{_more_said(item)}{_checked(item)}" for item in day["items"]] + [""]
     if not coming:
         lines += [f"- {NOTHING_COMING}", ""]
     finance = [
@@ -574,7 +594,7 @@ def render_markdown(payload: dict[str, Any]) -> str:
             for item in rows:
                 amount = f" · {_amount(item)}" if item["amount"] is not None else ""
                 due = f" · due {day_words(item['due'])}" if item["due"] else ""
-                lines.append(f"- {item['invoice'] or item['subject']}{amount}{due}")
+                lines.append(f"- {item['invoice'] or item['subject']}{amount}{due}{_checked(item)}")
             lines.append("")
     lines += [
         "## Snapshot",
@@ -652,7 +672,7 @@ def render_html(payload: dict[str, Any]) -> str:
         rest = [item for item in items if item.get("id") not in above]
         above.update(item["id"] for item in rest if item.get("id"))
         out = "".join(
-            line(item.get("subject") or "", item.get("sender") or "", _amount(item) if item.get("amount") is not None else "", f"due {due}" if (due := item.get("due_label") or day_words(item.get("due"))) else "")
+            line(item.get("subject") or "", item.get("sender") or "", _amount(item) if item.get("amount") is not None else "", f"due {due}" if (due := item.get("due_label") or day_words(item.get("due"))) else "", _check(item))
             for item in rest[: most or None]
         )
         there = len(items) - len(rest)
@@ -676,6 +696,7 @@ def render_html(payload: dict[str, Any]) -> str:
         said = [row["sender"], row["subject"] if row["subject"] != row["title"] else "", _amount(row) if row.get("amount") is not None else ""]
         if row.get("more_tasks"):
             said.append(f"+{row['more_tasks']} more")
+        said.append(_check(row))
         return " · ".join(one for one in said if one)
 
     focus = "".join(
@@ -691,10 +712,10 @@ def render_html(payload: dict[str, Any]) -> str:
         if rest:
             left = f"<p class='empty'>…and {len(rest) - LISTED} more in CloseDesk.</p>" if len(rest) > LISTED else ""
             more += f"<h3>{heading} <small>{len(rest)}</small></h3><ul class='list'>" + "".join(
-                line(task["title"], task.get("sender") or "", f"due {task['due_label']}" if task.get("due_label") else "") for task in rest[:LISTED]
+                line(task["title"], task.get("sender") or "", f"due {task['due_label']}" if task.get("due_label") else "", _check(task)) for task in rest[:LISTED]
             ) + f"</ul>{left}"
     coming = "".join(
-        f"<h3>{_esc(day['label'])}</h3><ul class='list'>" + "".join(line(item["title"], item["subject"] + _more_said(item)) for item in day["items"]) + "</ul>"
+        f"<h3>{_esc(day['label'])}</h3><ul class='list'>" + "".join(line(item["title"], item["subject"] + _more_said(item), _check(item)) for item in day["items"]) + "</ul>"
         for day in coming_up(payload)
     ) or f"<p class='empty'>{NOTHING_COMING}</p>"
     money = "".join(

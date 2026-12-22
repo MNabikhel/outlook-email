@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_level.html" import level, focus_edge, edge_class %}
+{% from "_level.html" import level, focus_edge, edge_class, check_first %}
 {% block title %}Daily digest · CloseDesk{% endblock %}
 {% block heading %}Daily digest{% endblock %}
 {% block body %}
@@ -10,6 +10,7 @@
     <li{{ edge_class(item) }}>
       <div>
         {{ level(item) }}
+        {{ check_first(item) }}
         <a href="/inbox/{{ item.email_id or item.id }}">{{ item.title or item.subject or '(no subject)' }}</a>
         <small>
           {{ item.sender or item.priority or '' }}
@@ -69,7 +70,7 @@
     <li class="focus-item {{ row.kind }}{{ focus_edge(row) }}">
       <span class="rank">{{ row.rank }}</span>
       <div class="focus-body">
-        <div class="focus-top"><span class="tag {{ row.kind }}">{{ row.label }}</span> {{ level(row) }} <a href="/inbox/{{ row.email_id }}">{{ row.title }}</a></div>
+        <div class="focus-top"><span class="tag {{ row.kind }}">{{ row.label }}</span> {{ level(row) }} {{ check_first(row) }} <a href="/inbox/{{ row.email_id }}">{{ row.title }}</a></div>
         <p>{{ row.summary or row.subject }}</p>
         <small>{{ row.sender }}{% if row.more_tasks %} · +{{ row.more_tasks }} more{% endif %}</small>
       </div>
