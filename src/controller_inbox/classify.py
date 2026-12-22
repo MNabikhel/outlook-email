@@ -1413,6 +1413,7 @@ FOR_INFORMATION = frozenset({
 })
 # How soon a date has to be for a notice about it to need the reader now.
 SOON = 14
+_STATEMENT_READY = re.compile(r"\bstatements?\b.{0,40}\b(?:ready|available|online)\b", re.IGNORECASE)
 _PAYROLL_WORD = re.compile(r"\b(?:payroll|time\s?cards?|time\s?sheets?|paychecks?|direct\s+deposit)\b", re.IGNORECASE)
 
 
@@ -1422,7 +1423,9 @@ def _who_acts(category: DocumentType, said: DocumentType, subject: str, own: str
     own words are, beside its files."""
     if category in {DocumentType.NEWSLETTER, DocumentType.PAYMENT_INSTRUCTION_CHANGE} or said == DocumentType.NEWSLETTER or AUTO_REPLY_RE.search(subject):
         return category, []
-    machine = mail_words.from_a_machine(sender) or said == DocumentType.NOTIFICATION
+    # "Your statement is ready. Please reconcile before month end." is the bank's standing line, not a person asking.
+    ready = category == DocumentType.BANK_STATEMENT and not colleague and _STATEMENT_READY.search(subject)
+    machine = mail_words.from_a_machine(sender) or said == DocumentType.NOTIFICATION or bool(ready)
     bulk = bool(mail_words.BULK_ADDRESS.search(sender)) or (not colleague and mail_words.pitches(own))
     fresh = "" if mail_words.REPLY_SUBJECT.match(subject) else subject
     words = f"{fresh}\n\n{own}"
