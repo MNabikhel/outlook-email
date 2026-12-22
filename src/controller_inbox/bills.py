@@ -405,6 +405,7 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
         # For a bill with no number: the same words again, and whether it only asks again for an earlier one.
         "_said": hashlib.sha1(" ".join(invoice.text.split()).encode("utf-8", "replace")).hexdigest(),
         "_reminds": not locked and plain_bills.reminds(email.subject or "", own_words(email.body_text or "")),
+        "_words": "" if locked else f"{email.subject or ''}\n{own_words(email.body_text or '')}",
         "_copy_of": None,
         "_corrects": not locked and not app and _corrects(email, invoice, not via),
         "_asks": False,  # it only asks when the invoice is paid
@@ -671,7 +672,11 @@ ALIKE = "Same sender and amount as another bill: check it isn't the same one"
 
 def _asks_again(bill: dict[str, Any], first: dict[str, Any]) -> bool:
     """Whether a later bill, one of the two without a number, is the earlier one again: the same email or file, or a reminder.
-    Never with another day due: next month's rent is a bill of its own."""
+    Never with another day due (next month's rent is a bill of its own), but for a reminder that names the earlier one's
+    number: "we have not received rent KP-4471" asks for that one, by whatever day it now gives."""
+    number = first["invoice"]
+    if bill["_reminds"] and len(number) > 3 and re.search(r"\d", number) and re.search(rf"(?<![\w-]){re.escape(number)}(?![\w-])", bill["_words"], re.IGNORECASE):
+        return True
     if bill["due"] and first["due"] and bill["due"] != first["due"]:
         return False
     near = (date.fromisoformat(bill["received_on"]) - date.fromisoformat(first["received_on"])).days <= _SAME_MONTH

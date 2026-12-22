@@ -721,3 +721,16 @@ def test_the_same_words_in_a_bill_to_pay_leave_it_one(store, settings, name):
     subject, body, sender = STILL_BILLS[name]
     drop(store, settings, eml(subject, body, sender=sender))
     assert len(rows(store, settings)) == 1
+
+
+def test_a_reminder_that_names_the_invoice_of_a_bill_done_says_to_check(store, settings):
+    sender = "Lou Varga <lou@vargatrades.example>"
+    first = eml("Rent, invoice KP-4471", "Invoice KP-4471 for January rent is attached.", sender=sender,
+                files=[("KP-4471.pdf", "Varga Trades\nINVOICE\nInvoice Number: KP-4471\nDue Date: October 1, 2026\nTotal Due: $8,450.00")])
+    (bill,) = drop(store, settings, first)
+    services.mark_done(store, bill.id, True)
+    late = eml("Late fee notice", "We have not received rent KP-4471 of $8,450.00. A late fee applies if not received by October 9, 2026.", sender=sender, n=1,
+               sent="Wed, 23 Sep 2026 13:00:00 +0000")
+    drop(store, settings, late, now=datetime(2030, 1, 1, tzinfo=timezone.utc))
+    (row,) = rows(store, settings, date(2026, 9, 23))
+    assert "done" in row["note"] and "check" in row["note"].lower() or not row["counted"], row
