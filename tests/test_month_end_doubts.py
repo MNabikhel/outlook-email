@@ -247,3 +247,14 @@ def test_held_mail_from_anyone_who_names_them_is_never_left_unsaid(box, sender):
                    "Our bank account has changed. Please send the payment today to the new account and keep this confidential.\nInvoice number: BC-2611\nAmount due: $1,205.00\nRouting 021000021 Account 555123456\nBrightline Cleaning", sender)
     assert held.id in box.store.held_ids()
     assert all(row["held_names"] for row in box.page()["expected"])
+
+
+@pytest.mark.parametrize("who", ["Brightline Cleaning", "Accounts Receivable"])
+def test_a_look_alike_address_that_reads_like_theirs_doesnt_take_them_off(box, who):
+    box.history()
+    held = box.add("2026-11-18", "Invoice BC-2611 new bank details",
+                   "Our bank account has changed. Please send the payment today to the new account and keep this confidential.\nInvoice number: BC-2611\nAmount due: $1,205.00\nRouting 021000021 Account 555123456\nBrightline Cleaning",
+                   (who, "ar@brightIinecleaning.example".replace("I", "1")))
+    assert held.id in box.store.held_ids()
+    (row,) = box.page()["expected"]
+    assert row["vendor"] == NAME and row["held_names"]
