@@ -180,6 +180,14 @@ def test_a_copied_reply_format_is_never_a_summary(loaded, settings):
     assert email.summary == script_line and not any("one sentence" in reason for reason in email.importance_reasons)
 
 
+def test_an_amount_written_only_in_the_message_is_not_made_up_and_the_day_of_a_date_is_no_amount(loaded):
+    email = loaded.get_email("demo-inv-10482")
+    email.body_text += "\nThe freight of 1,377.25 comes on a separate bill on September 22, 2026."
+    for said in ("Freight of $1,377.25 follows.", "Freight of USD 1,377.25 follows.", "Freight of 1,377.25 follows."):
+        assert ungrounded_amounts(said, email) == [], said
+    assert ungrounded_amounts("A fee of $22 applies.", email) == ["$22"] and ungrounded_amounts("A fee of EUR 22 applies.", email) == ["EUR 22"]
+
+
 def test_a_figure_the_user_asked_a_draft_to_give_is_not_made_up(loaded):
     email = loaded.get_email("demo-inv-10482")
     assert ungrounded_amounts("We can pay $5,000 now.", email) == ["$5,000"]

@@ -293,7 +293,7 @@ def _more(focus: list[dict[str, Any]], open_actions, today: str, unlooked: set[s
     emails in Important with no task that nobody marked done, in words too, for every view to link to where they are."""
     listed = {row["email_id"] for row in focus}
     tasks = [action for action, stub in open_actions if stub.id not in listed]
-    overdue = sum(1 for action in tasks if action.source != "fraud_rule" and action.due_date and action.due_date < today)
+    overdue = sum(1 for action in tasks if action.due_date and action.due_date < today)
     emails = len(unlooked - listed)
     also = " more" if focus else ""
     return {
@@ -327,9 +327,9 @@ def _focus_row(email: EmailRecord, kind: str, label: str, score: int, *, action=
         "kind": kind,
         "label": label,
         "score": score,
-        "title": action.title if action else email.subject,
+        "title": action.title if action else email.titled,
         "summary": email.summary,
-        "subject": email.subject,
+        "subject": email.titled,
         "sender": email.sender_name or email.sender_email,
         "email_id": email.id,
         # The email's importance, written on it on Today and the digest when Setup → Colors asks for it; an email held
@@ -384,7 +384,7 @@ def _is_fraud(email: EmailRecord) -> bool:
 def _email_card(email: EmailRecord, as_of: date | None = None) -> dict[str, Any]:
     return {
         "id": email.id,
-        "subject": email.subject,
+        "subject": email.titled,
         "sender": email.sender_name or email.sender_email,
         "sender_email": email.sender_email,
         "received_at": email.received_at,
@@ -418,7 +418,7 @@ def _action_card(action, email, as_of: date | None = None) -> dict[str, Any]:
         "due_label": _short_day(action.due_date, as_of) if action.due_date else "",
         "priority": action.priority.value,
         "source": action.source,
-        "subject": email.subject,
+        "subject": email.titled,
         "sender": email.sender_name or email.sender_email,
         "category": email.category.value,
     }
@@ -651,6 +651,15 @@ def page_to_show(row: dict[str, Any]) -> str:
         return render_html(json.loads(payload) if isinstance(payload, str) else payload)
     except (KeyError, TypeError, ValueError, AttributeError):
         return row["html"].replace("</head>", f"  <style>\n{COLORS_CSS}\n  </style>\n</head>", 1)
+
+
+def markdown_to_show(row: dict[str, Any], payload: dict[str, Any] | None) -> str:
+    """A saved digest's Markdown copy, from ``payload`` as the page shows it now: an email held or cleared since says so
+    here too. One this version can't write again (saved in another shape) is as it was saved."""
+    try:
+        return render_markdown(payload)
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return row.get("markdown") or ""
 
 
 def _utc_stamp(value: datetime) -> str:

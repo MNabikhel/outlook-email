@@ -1,0 +1,63 @@
+"""The statement check in a real browser: the workspace's card and the classic page's, wide and on a phone."""
+
+from __future__ import annotations
+
+import pytest
+
+from controller_inbox import web
+from liveserver import serving
+from test_statements import _today, fill  # noqa: F401 - the day the tests are on
+
+DRAFT = ".draft .draft-text"
+
+
+@pytest.fixture
+def mailbox(store, settings):
+    fill(store, settings)
+    with serving(web.create_app(settings, store)) as base:
+        yield base
+
+
+def _fits(page) -> bool:
+    return page.evaluate("() => document.documentElement.scrollWidth <= window.innerWidth")
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize("width", [1366, 390])
+def test_the_workspace_card(mailbox, page, width):
+    page.set_viewport_size({"width": width, "height": 900})
+    page.goto(f"{mailbox}/app/mail/stmt")
+    page.wait_for_selector("#rd-statement .stmt li")
+    page.locator("#rd-statement").scroll_into_view_if_needed()
+    assert _fits(page) and page.locator("#rd-statement .stmt").first.locator("li").count() == 5
+    assert page.evaluate("() => { const c = document.querySelector('#rd-statement'); return c.scrollWidth <= c.clientWidth; }")
+
+    page.click("button[aria-label='We have it: RC-2219']")
+    page.wait_for_selector("#rd-statement :text('You said you have it')")
+    page.click(".toast button:has-text('Undo')")
+    page.wait_for_selector("button[aria-label='We have it: RC-2219']")
+
+    page.click("#rd-statement button:has-text('Ask for the 2 missing invoices')")
+    page.wait_for_function(f"() => document.querySelector('{DRAFT}')?.value.includes('RC-2212')")
+    assert "RC-2225" not in page.input_value(DRAFT)
+
+    page.click("#rd-statement a:has-text('RC-2207')")
+    page.wait_for_url("**/app/mail/second/file/1?tab=preview")
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize("width", [1366, 390])
+def test_the_classic_card(mailbox, page, width):
+    page.set_viewport_size({"width": width, "height": 900})
+    page.goto(f"{mailbox}/inbox/stmt")
+    page.wait_for_selector("#statement tbody tr")
+    page.locator("#statement").scroll_into_view_if_needed()
+    assert _fits(page)
+
+    page.click("button[aria-label='We have it: RC-2219']")
+    page.wait_for_selector("#statement .notice:has-text('Saved.')")
+    page.click("#statement button[aria-label='Undo: we have RC-2219']")
+    page.wait_for_selector("button[aria-label='We have it: RC-2219']")
+
+    page.click("#statement button[data-about='statement']")
+    page.wait_for_function("() => [...document.querySelectorAll('.draft-text')].some((box) => box.value.includes('RC-2212'))")

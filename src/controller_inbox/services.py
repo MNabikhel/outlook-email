@@ -17,7 +17,7 @@ from controller_inbox import cost_codes, fraud, sort_again, vision
 from controller_inbox.actions import held_words, local_today
 from controller_inbox.classify import month_end
 from controller_inbox.config import Settings
-from controller_inbox.digest import build_digest
+from controller_inbox.digest import build_digest, markdown_to_show
 from controller_inbox.invoices import WHOLE_EMAIL
 from controller_inbox.models import IMPORTANCE_LABELS, ActionStatus, DocumentType, EmailRecord
 from controller_inbox.profile import is_finance
@@ -97,6 +97,9 @@ MOST_NOT_READ = 10
 
 def digest_now(store: Store, settings: Settings, as_of: date) -> dict:
     """Today's digest as of ``as_of``, built fresh and not saved: the Today page, the focus list and the chat's."""
+    from controller_inbox import statements
+
+    statements.refresh(store, settings)
     return build_digest(
         store,
         as_of=as_of,
@@ -121,6 +124,7 @@ def digest_view(store: Store, as_of: date, wanted: str = "", *, history: int = 3
         if isinstance(payload, dict):
             _give_focus_rows_their_importance(store, payload)
             _say_which_are_held(store, payload)
+            row = {**row, "markdown": markdown_to_show(row, payload)}
     saved = store.list_digests(limit=history)
     current = row["period_date"] if row else ""
     older, newer = store.digests_beside(current) if current else ("", "")
@@ -225,7 +229,8 @@ def coding_rows(store: Store, settings: Settings, status: str, q: str = "", *, l
 
 
 def mark_done(store: Store, email_id: str, done: bool) -> int:
-    """Mark an email done, or not done after all. How many of its tasks that closed or opened with it."""
+    """Mark an email done, or not done after all: one that was put away until later is again (``later.shown`` says until
+    when). How many of its tasks that closed or opened with it."""
     if not store.has_email(email_id):
         raise Missing(email_id)
     return store.set_done(email_id, done)
@@ -285,6 +290,55 @@ def mark_bill(store: Store, settings: Settings, email_id: str, bill: str, mark: 
     return {"mark": mark, "email_done": finished, "tasks": tasks, "left": len(left)}
 
 
+def mark_paying(
+    store: Store, settings: Settings, email_id: str, bill: str, state: str, today: date,
+    *, who: str = "", day: str = "", reason: str = "", note_id: str = "",
+) -> str:
+    """What the user says about paying one bill (pay_word.py): "hold" it, "lifted", "ok" for an OK that ``who`` gave them
+    on ``day`` (by phone, say), or "undo" the last of these. With ``note_id``, a colleague's email that asks to hold a
+    bill without saying which: "hold" puts it on this one, in the colleague's words, and "not" says it is about none of
+    them. It moves no money, closes no task, and lifts no warning. The key of the notice that says what was done."""
+    from controller_inbox import bills, pay_word
+
+    if state not in pay_word.STATES:
+        raise Invalid("A bill is put on hold, taken off hold, or given an OK.")
+    who, reason = " ".join(who.split())[:80], " ".join(reason.split())[:200]
+    if state == "undo":
+        return "bill-undone" if store.drop_pay_mark([(email_id, bill)]) else "bill-nothing"
+    email = store.get_email(email_id)
+    if email is None:
+        raise Missing(email_id)
+    if fraud.attachments_locked(email):
+        raise Invalid(notice="bill-held")
+    if state == "not":
+        store.add_pay_mark(email_id, "", "not", note_id=email_id)
+        return "bill-none"
+    found = [one.key for one in bills.of_email(store, settings, email, today)]
+    bill = bill or (found[0] if len(found) == 1 else "")
+    if bill not in found:
+        raise Invalid(notice="bill-changed")
+    said_on, address = today.isoformat(), ""
+    if note_id:
+        ask = next((one for one in bills.board(store, settings, today)["asks"] if one["id"] == note_id), None)
+        note = store.get_email(note_id)
+        if state != "hold" or ask is None or note is None:
+            raise Invalid(notice="bill-asked")
+        who, address, reason, said_on = note.sender_name or note.sender_email, note.sender_email.lower(), ask["words"][:300], ask["day"]
+    elif state == "ok":
+        if not who:
+            raise Invalid(notice="bill-who")
+        try:
+            said_on = (date.fromisoformat(day) if day else today).isoformat()
+        except ValueError:
+            raise Invalid(notice="bill-day") from None
+        if said_on > today.isoformat():
+            raise Invalid(notice="bill-day")
+    else:
+        who = ""
+    store.add_pay_mark(email_id, bill, state, who=who, address=address, said_on=said_on, reason=reason, note_id=note_id)
+    return {"hold": "bill-on-hold", "lifted": "bill-lifted", "ok": "bill-ok"}[state]
+
+
 def _tasks_to_enter(email: EmailRecord, invoice, *, alone: bool) -> list[str]:
     """The email's tasks to enter one of its invoices. One written before a task said which invoice it is for, or by
     the local model, is known by the invoice's number, or by what it asks when the email has only one."""
@@ -304,10 +358,11 @@ def _tasks_to_enter(email: EmailRecord, invoice, *, alone: bool) -> list[str]:
 
 def clear_old_bills(store: Store, settings: Settings, today: date) -> list[dict[str, str]]:
     """Mark done the bills due too long ago to be still owed (``bills.OLD_DAYS``), as the Bills page offers. Which
-    they were, so Undo can put them back; another bill of the same email that isn't old stays."""
+    they were, so Undo can put them back; another bill of the same email that isn't old stays, and so does one you put
+    away until later: you want to see that one again."""
     from controller_inbox import bills
 
-    old = next(group["bills"] for group in bills.board(store, settings, today)["groups"] if group["key"] == "old")
+    old = [bill for group in bills.board(store, settings, today)["groups"] if group["key"] == "old" for bill in group["bills"] if not bill["later"]]
     for bill in old:
         mark_bill(store, settings, bill["id"], bill["key"], "done", today)
     return [{"id": bill["id"], "bill": bill["key"]} for bill in old]
@@ -323,12 +378,14 @@ def restore_bills(store: Store, settings: Settings, marked: list, today: date) -
             continue
 
 
-def set_task_status(store: Store, action_id: str, status: str) -> None:
-    """Tick a task off ("done") or put it back ("open")."""
+def set_task_status(store: Store, action_id: str, status: str) -> str:
+    """Tick a task off ("done") or put it back ("open"). The day it is open again (a date) when its email is put away
+    until later: until then the task waits with it, in neither list. "" otherwise."""
     if status not in TASK_STATUSES:
         raise Invalid("A task is either open or done.")
     if not store.set_action_status(action_id, status):
         raise Missing(action_id)
+    return store.later_day_of_task(action_id) if status == "open" else ""
 
 
 def fraud_verdict(store: Store, settings: Settings, email_id: str, choice: str, note: str = "", *, now=None) -> str:
@@ -345,11 +402,11 @@ def fraud_verdict(store: Store, settings: Settings, email_id: str, choice: str, 
     return "fraud-safe" if verdict == "safe" else "fraud-reported"
 
 
-def correct_category(store: Store, settings: Settings, email_id: str, category: str, reason: str) -> str:
+def correct_category(store: Store, settings: Settings, email_id: str, category: str, reason: str, *, now=None) -> str:
     from controller_inbox.learn import record_correction
 
     try:
-        record_correction(store, settings, email_id=email_id, corrected_category=category, reason=reason)
+        record_correction(store, settings, email_id=email_id, corrected_category=category, reason=reason, now=now)
     except KeyError:
         raise Missing(email_id) from None
     except ValueError as exc:
@@ -372,20 +429,29 @@ def forget_lesson(store: Store, settings: Settings, correction_id: str) -> str:
     return f"{said} {count} email{'' if count == 1 else 's'} it had filed {'was' if count == 1 else 'were'} filed again." if count else said
 
 
-def code_invoice(store: Store, settings: Settings, email_id: str, codes: list[str] | None = None) -> str:
-    """Confirm the suggested cost code (``codes`` None), or change it to ``codes`` and confirm that."""
+def code_invoice(store: Store, settings: Settings, email_id: str, codes: list[str] | None = None, *, shown: list[str] | None = None) -> str:
+    """Confirm the suggested cost code (``codes`` None; ``shown``: the codes the page suggested), or change it to
+    ``codes`` and confirm that."""
     if not store.has_email(email_id):
         raise Missing(email_id)
     try:
         if codes is None:
-            cost_codes.confirm(store, settings, email_id)
+            cost_codes.confirm(store, settings, email_id, shown)
         else:
             cost_codes.revise(store, settings, email_id, codes)
     except ValueError as exc:
-        ticked = any(code.strip() for code in codes or [])
-        why = "coding-nothing" if codes is None else "coding-unlisted" if ticked else "coding-none"
+        ticked = any(code.strip() for code in codes or shown or [])
+        why = "coding-nothing" if codes is None and not shown else "coding-unlisted" if ticked else "coding-none"
         raise Invalid(str(exc), notice=why) from None
     return "coding-confirmed" if codes is None else "coding-revised"
+
+
+def findings(store: Store, email: EmailRecord, limit: int = 20) -> list[dict]:
+    """What Ask CloseDesk noted while reading an email's files, for its page. None while it is held as possible payment
+    fraud, or passes on one that is: the notes say what those files say (the account to pay, say)."""
+    if fraud.attachments_locked(email) or fraud.carries_held_mail(store, email):
+        return []
+    return store.findings(email.id, limit=limit)
 
 
 def clear_findings(store: Store, email_id: str) -> str:

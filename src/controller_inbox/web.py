@@ -39,7 +39,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from controller_inbox import (
     agent, answers, appearance, backups, bills, chats, cost_codes, documents, fraud, later, learn, links, local_llm, model_choice, model_fit, model_roles, ocr,
-    outlook_sync, semantic, services, shortcut, sort_again, updates, version, vision,
+    outlook_sync, payment_questions, semantic, services, shortcut, sort_again, statements, table_finder, updates, version, vision,
 )
 from controller_inbox.assistant import answer_stream, draft_reply
 from controller_inbox.cli import DEMO_NOW, export_actions_csv, files_read_said, load_sample
@@ -577,6 +577,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             tasks = services.mark_done(store, email_id, not undo)
         # How many of its tasks were closed with it goes along, for the page to say (app.js).
         back = _with_notice(next, "/", str(tasks), said="closed") if tasks and not undo else _local_path(next, "/")
+        if undo and later.shown(store, email_id, board_date()):  # as it was before it was done
+            back = _with_notice(next, "/", "later-again")
         return RedirectResponse(back, status_code=303)
 
     @app.post("/inbox/{email_id}/later")
@@ -625,6 +627,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
 
     @app.get("/inbox/{email_id}", response_class=HTMLResponse)
     def email_detail(request: Request, email_id: str):
+        statements.refresh(store, settings)  # before the email is read: its task's title may change
         email = store.get_email(email_id)
         if not email:
             raise HTTPException(status_code=404, detail="Message not found")
@@ -636,6 +639,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             email=email,
             done=store.is_done(email.id),
             lesson=learn.lesson_view(store, email),
+            known=payment_questions.known(store, settings, email, board_date()),
             coding=store.cost_coding(email.id),
             codebook=cost_codes.load(settings),
             has_original=original_path(email) is not None,
@@ -644,7 +648,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             check=fraud_view(email),
             files=file_cards(email),
             locked=fraud.attachments_locked(email),
-            findings=store.findings(email.id, limit=20),
+            findings=services.findings(store, email),
+            statement=statements.check(store, settings, email, board_date()),
             sender_domain=fraud.domain_of(email.sender_email),
             freemail=fraud.domain_of(email.sender_email) in fraud.FREEMAIL,
         )
@@ -822,7 +827,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
                 {"key": key, "label": fraud.LABELS.get(key, key), "points": fraud.POINTS[key], "weight": weights.get(key, 1.0)}
                 for key in sorted(fraud.LEARNABLE, key=lambda item: -fraud.POINTS[item])
             ],
-            flagged=store.flagged(limit=pages["page_size"], offset=pages["offset"]),
+            flagged=fraud.flagged(store, limit=pages["page_size"], offset=pages["offset"]),
             flagged_counts=flagged_counts,
             **pages,
             log=store.fraud_log(limit=60),
@@ -876,6 +881,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             request,
             "_preview.html",
             email=email,
+            known=payment_questions.known(store, settings, email, board_date()),
             coding=store.cost_coding(email.id),
             codebook=cost_codes.load(settings),
             back=_local_path(next, "/"),
@@ -955,7 +961,10 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             raise HTTPException(status_code=404, detail="Message not found")
         data = await json_body(request)
         instructions = str(data.get("instructions") or "")[:300]
-        return JSONResponse(await run_in_threadpool(draft_reply, settings, email, instructions=instructions, store=store))
+        if data.get("about") == "statement":
+            with service_errors(invalid=409):
+                return JSONResponse(await run_in_threadpool(statements.ask, store, settings, email, board_date()))
+        return JSONResponse(await run_in_threadpool(draft_reply, settings, email, instructions=instructions, store=store, today=board_date()))
 
     # The answers being written now. A page that opens one of their conversations (another tab, or the page loaded
     # again) shows that it is, and the answer once it is there.
@@ -970,12 +979,13 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         try:
             store.create_chat(chat_id)
             saved = store.chat_turns(chat_id)
-            history = chats.history_for_model(store, saved)
+            drew_on: list[str] = []  # what the earlier answers the model is given were written from
+            history = chats.history_for_model(store, saved, drew_on=drew_on)
             if not saved:
                 store.touch_chat(chat_id, title=chats.title_for(question))
             store.add_chat_turn(chat_id, "user", question)
             uploads = chats.chat_mail(store, chat_id)
-            past = chats.past_context(store, question, exclude=chat_id)
+            past = chats.past_context(store, question, exclude=chat_id, drew_on=drew_on)
             before = chats.last_cited(saved)
             if uploads is not None and not any(card.get("chat") for turn in saved[-1:] for card in turn.get("sources") or []):
                 before = []  # files added since the last answer: the question is about those
@@ -1000,6 +1010,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
                 uploads=uploads,
                 past=past,
                 before=before,
+                drew_on=drew_on,
             )
 
         writing.write(answer, first, events)
@@ -1144,7 +1155,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     def correct_category(email_id: str, category: str = Form(...), reason: str = Form(""), next: str = Form("")):
         fallback = f"/inbox/{email_id}"
         with service_errors(invalid=400, back=lambda why: _with_notice(next, fallback, why, "correct")):
-            notice = services.correct_category(store, settings, email_id, category, reason)
+            notice = services.correct_category(store, settings, email_id, category, reason, now=board_now())
         return RedirectResponse(_with_notice(next, fallback, notice), status_code=303)
 
     @app.post("/lessons/{correction_id}/forget")
@@ -1156,20 +1167,35 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         return RedirectResponse(_with_notice(next, "/settings#teaching", "lesson-forgotten"), status_code=303)
 
     @app.post("/inbox/{email_id}/coding/confirm")
-    def confirm_coding(email_id: str, next: str = Form("")):
-        return coding_change(email_id, next, None)
+    def confirm_coding(email_id: str, shown: list[str] = Form(default=[]), next: str = Form("")):
+        return coding_change(email_id, next, None, shown)
 
     @app.post("/inbox/{email_id}/coding/revise")
     def revise_coding(email_id: str, codes: list[str] = Form(default=[]), next: str = Form("")):
         return coding_change(email_id, next, codes)
 
-    def coding_change(email_id: str, next: str, codes: list[str] | None) -> RedirectResponse:
+    def coding_change(email_id: str, next: str, codes: list[str] | None, shown: list[str] | None = None) -> RedirectResponse:
         def back(notice: str) -> str:
             return _with_notice(next, f"/inbox/{email_id}", notice, "coding")
 
         with service_errors(invalid=400, back=back):
-            notice = services.code_invoice(store, settings, email_id, codes)
+            notice = services.code_invoice(store, settings, email_id, codes, shown=shown)
         return RedirectResponse(back(notice), status_code=303)
+
+    @app.post("/inbox/{email_id}/statement")
+    def statement_have(email_id: str, number: str = Form(""), undo: str = Form("")):
+        """"We have it" on an invoice of a vendor's statement (statements.py), or its Undo."""
+        def back(notice: str) -> str:
+            return _with_notice(f"/inbox/{email_id}", "/", notice, "statement")
+
+        email = store.get_email(email_id)
+        if not email:
+            raise SentBack(404, "Message not found", _with_notice("/", "/", "mail-gone"))
+        try:
+            statements.have(store, settings, email, number[:80], not undo, board_date())
+        except Invalid as exc:
+            raise SentBack(400, str(exc), back("statement-refused")) from None
+        return RedirectResponse(back("statement-have-not" if undo else "statement-have"), status_code=303)
 
     @app.get("/coding", response_class=HTMLResponse)
     def coding_page(request: Request, status: str = "review", q: str = "", page: int = 1):
@@ -1256,6 +1282,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     def actions_page(request: Request, status: str = "open"):
         status = status if status in ("open", "done", "all") else "open"
         today = board_date()
+        statements.refresh(store, settings)
         rows = store.list_actions(status=status if status != "all" else None)
         # Open tasks due before today, on every tab: the Done tab lists none of them.
         overdue = store.list_actions(status="open", due_on_or_before=(today - timedelta(days=1)).isoformat())
@@ -1277,8 +1304,9 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     @app.post("/actions/{action_id}/reopen")
     def reopen_action(action_id: str, next: str = Query("/actions?status=done")):
         with service_errors(missing="Task not found", gone="task-gone", back=lambda why: _with_notice(next, "/actions?status=done", why)):
-            services.set_task_status(store, action_id, "open")
-        return RedirectResponse(_local_path(next, "/actions?status=done"), status_code=303)
+            waits = services.set_task_status(store, action_id, "open")
+        back = _with_notice(next, "/actions?status=done", "task-later") if waits else _local_path(next, "/actions?status=done")
+        return RedirectResponse(back, status_code=303)
 
     @app.get("/attachments", response_class=HTMLResponse)
     def attachments_page(request: Request, type: str = "", page: int = 1):
@@ -1379,6 +1407,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             backup=backups.describe(store, settings),
             shortcut_said=shortcut_said if request.query_params.get("notice") == "shortcut" else None,
             vision_setup=vision_setup(model),
+            table_finder=table_finder.describe(settings),
             search=semantic.coverage(store, settings),
             timezone_choice=settings.timezone,
             timezone_options=_timezone_options(settings.timezone),
@@ -1445,6 +1474,12 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         except ValueError:
             return RedirectResponse("/settings#vision", status_code=303)
         return RedirectResponse("/settings?notice=vision-saved#vision", status_code=303)
+
+    @app.post("/settings/table-finder")
+    def save_table_finder(on: str = Form(...)):
+        """Setup → Reading scans: the one yes that downloads the table finder, or its removal."""
+        notice = table_finder.turn_on(settings) if on == "1" else table_finder.turn_off(settings)
+        return RedirectResponse(f"/settings?notice={notice}#table-finder", status_code=303)
 
     # What Setup's buttons do, shared by the classic forms and the workspace's Settings page. Each returns the
     # key of the notice that says what happened (see NOTICES).
@@ -1599,6 +1634,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
 
     @app.get("/export/actions.csv")
     def export_csv():
+        statements.refresh(store, settings)
         return Response(
             content=export_actions_csv(store).encode("utf-8-sig"),  # with the mark that says it is UTF-8, for Excel (bills.csv)
             media_type="text/csv; charset=utf-8",

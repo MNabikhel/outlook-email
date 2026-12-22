@@ -16,12 +16,12 @@ from dataclasses import replace
 from datetime import datetime, timezone
 
 from controller_inbox import invoices, senders
-from controller_inbox.actions import extract_actions, keep_task_status, local_today, received_day
+from controller_inbox.actions import extract_actions, keep_task_status, local_today, received_day, tasks_before
 from controller_inbox.calendar_events import all_over, invitation_method
 from controller_inbox.classify import _INVOICE_TYPES as INVOICE_TYPES
 from controller_inbox.classify import Classification, score_importance
 from controller_inbox.config import Settings
-from controller_inbox.models import DOCUMENT_LABELS, ActionStatus, DocumentType, EmailRecord, Importance
+from controller_inbox.models import DOCUMENT_LABELS, ActionStatus, Changed, DocumentType, EmailRecord, Importance
 from controller_inbox.profile import is_finance
 from controller_inbox.store import Store
 
@@ -276,7 +276,11 @@ def record_correction(
     email_id: str,
     corrected_category: str,
     reason: str,
+    now: datetime | None = None,
 ) -> dict:
+    """File an email under the category the user says it is, and remember that for its sender. ``now``: the board's
+    moment, which in the sample mailbox is the sample's own day."""
+    now = now or datetime.now(timezone.utc)
     email = store.get_email(email_id)
     if email is None:
         raise KeyError(email_id)
@@ -294,11 +298,39 @@ def record_correction(
         "reason": reason[:500],
         "sender_email": (email.sender_email or "").lower(),
         "subject": email.subject,
-        "created_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
+        "created_at": now.astimezone(timezone.utc).replace(microsecond=0).isoformat(),
     }
     store.add_correction(row)
     export_training(store, settings)
+    logged: set[str] = set()
+    while True:
+        try:
+            email, recheck, was_held = _file_corrected(store, settings, email, row, now=now, logged=logged)
+        except Changed:  # read or filed again by a run this moment: your correction goes on what it is now
+            email = store.get_email(email_id)
+            if email is None:
+                raise KeyError(email_id) from None
+            continue
+        break
 
+    from controller_inbox import calendar_events, cost_codes, fraud, pipeline
+
+    if recheck is not None:
+        fraud.save_check(store, email, recheck, now=now)
+        if fraud.attachments_locked(email) != was_held:
+            pipeline.follow_hold_change(store, settings, email, now=now)
+            fraud.recheck_passed_on(store, settings, [email.id], now=now)
+    calendar_events.follow_hold(store, settings, email, now=now)  # held or cleared by the correction: its meetings follow
+
+    cost_codes.refresh(store, settings, email_ids=[email.id])
+    return row
+
+
+def _file_corrected(store: Store, settings: Settings, email: EmailRecord, row: dict, *, now: datetime, logged: set[str]):
+    """Save ``email`` under the correction ``row``: its flags, priority, tasks and words follow. Returns it, the fraud
+    check it was given when the correction is a verdict too, and whether it was held before. ``logged``: the verdicts
+    this correction has put in the fraud log already."""
+    corrected, reason = DocumentType(row["corrected_category"]), row["reason"]
     learned = Classification(
         document_type=email.category,
         confidence=email.category_confidence,
@@ -323,20 +355,23 @@ def record_correction(
     if was_fraud != (corrected == DocumentType.PAYMENT_INSTRUCTION_CHANGE):
         keep, drop = ("fraud_confirmed", "fraud_cleared") if not was_fraud else ("fraud_cleared", "fraud_confirmed")
         learned.flags = [flag for flag in learned.flags if flag != drop] + [keep]
-        check = store.fraud_check(email.id)
-        store.log_fraud(
-            {
-                "at": row["created_at"],
-                "email_id": email.id,
-                "event": "marked_safe" if was_fraud else "marked_fraud",
-                "level": check["level"] if check else "",
-                "score": check["score"] if check else 0,
-                "sender_email": row["sender_email"],
-                "subject": email.subject,
-                "signals": check["signals"] if check else [],
-                "note": f"scope: email — category corrected to {DOCUMENT_LABELS[corrected]}: {reason[:200]}",
-            }
-        )
+        event = "marked_safe" if was_fraud else "marked_fraud"
+        if event not in logged:
+            logged.add(event)
+            check = store.fraud_check(email.id)
+            store.log_fraud(
+                {
+                    "at": row["created_at"],
+                    "email_id": email.id,
+                    "event": event,
+                    "level": check["level"] if check else "",
+                    "score": check["score"] if check else 0,
+                    "sender_email": row["sender_email"],
+                    "subject": email.subject,
+                    "signals": check["signals"] if check else [],
+                    "note": f"scope: email — category corrected to {DOCUMENT_LABELS[corrected]}: {reason[:200]}",
+                }
+            )
         # Checked again under that verdict, before it is scored and its tasks are written, as Not fraud does it: changed
         # bank details still get a caution and a phone call before anyone pays.
         recheck = fraud.assess_email(store, fraud.trust_context(store, settings), replace(email, flags=learned.flags))
@@ -345,7 +380,7 @@ def record_correction(
             learned.flags.append("duplicate_invoice")
 
     # Text dates are read from the day it arrived; priorities are measured from today.
-    today = local_today(settings.tz)
+    today = local_today(settings.tz, now)
     received_on = received_day(email.received_at, settings.tz, fallback=today)
     if corrected != DocumentType.PAYMENT_INSTRUCTION_CHANGE:
         # Score it again as the corrected category, as a refiled email is (pipeline.rescore_stored):
@@ -374,7 +409,7 @@ def record_correction(
     email.importance_reasons = [f"You corrected this to {DOCUMENT_LABELS[corrected]}: {reason}"] + [
         item for item in learned.importance_reasons if not item.startswith("You corrected")
     ]
-    stored = list(email.actions)
+    stored = tasks_before(email)
     meetings = store.email_meetings(email.id)  # an Outlook meeting request has no file to say what it is
     # One that passes on a held email is filed by what is its own, as when it was read.
     said, fields, files = email.body_text, email.extracted, email.attachments
@@ -394,7 +429,7 @@ def record_correction(
         as_of=today,
         received_on=received_on,
         invitation=invitation_method(email.attachments, meetings),
-        meeting_over=all_over(meetings, datetime.now(timezone.utc)),
+        meeting_over=all_over(meetings, now),
         entered_elsewhere=pipeline.only_asks_when_paid(email) or pipeline.entered_elsewhere(store, email),
     )
     # The tasks are written again for the new category; one it still asks for keeps what the user did with it.
@@ -408,18 +443,8 @@ def record_correction(
 
     assign_script_draft(email, said)
     email.model_status = "corrected"
-    store.upsert_email(email)
-    if recheck is not None:
-        fraud.save_check(store, email, recheck)
-        if fraud.attachments_locked(email) != was_held:
-            pipeline.follow_hold_change(store, settings, email)
-            fraud.recheck_passed_on(store, settings, [email.id])
-    from controller_inbox import calendar_events, cost_codes
-
-    calendar_events.follow_hold(store, settings, email)  # held or cleared by the correction: its meetings follow
-
-    cost_codes.refresh(store, settings, email_ids=[email.id])
-    return row
+    store.upsert_email(email, unless_changed=True)
+    return email, recheck, was_held
 
 
 def export_training(store: Store, settings: Settings) -> None:

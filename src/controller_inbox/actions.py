@@ -15,6 +15,7 @@ from controller_inbox.models import (
     ActionItem,
     ActionStatus,
     DocumentType,
+    EmailRecord,
     ExtractedFields,
     Importance,
 )
@@ -101,7 +102,7 @@ GIFT_CALL_TITLE = "Call them before buying gift cards or sending codes"
 CARRIED_TITLE = "Check the held email by phone before paying anything from this one"
 CARRIED_DETAIL = (
     "This passes on an email held as possible payment fraud. Call its sender on a number you already have, not one from the "
-    "email. The tasks to enter or pay come back when you mark the held email Not fraud."
+    "email. The tasks to enter or pay come back when you mark the held email Not fraud (or this one, once that email is no longer in your mail)."
 )
 CARRIED_SUMMARY = "Passes on an email held as possible payment fraud. Don't enter or pay anything from it until that is checked by phone."
 # What such an email asks for because of the one it passes on, not its sender's own question.
@@ -225,6 +226,10 @@ def extract_actions(
             "duplicate_rule",
         )
 
+    if "not_read" in flags and not held:
+        add(f"Read in Outlook: {subject}", "CloseDesk couldn't read this email: it is encrypted, or signed in a way only Outlook opens.",
+            as_of.isoformat(), Importance.MEDIUM, "not_read_rule")
+
     if "missing_attachment" in flags and not held:  # a held email isn't written back to
         add(
             f"Request the missing attachment: {subject}",
@@ -274,8 +279,7 @@ def extract_actions(
         )
     elif category == DocumentType.VENDOR_STATEMENT:
         add(
-            _named("Check", "vendor statement", None, subject),
-            "Compare it with AP: invoices that never arrived, amounts that differ, and what is past due.",
+            *statement_task(subject),
             None,
             importance if importance != Importance.LOW else Importance.MEDIUM,
             "vendor_statement",
@@ -394,6 +398,25 @@ def extract_actions(
         add(f"Accept or decline: {subject}", "Meeting invitation waiting on your answer.", due, Importance.MEDIUM, "meeting")
 
     return items
+
+
+def tasks_before(email: EmailRecord) -> list[ActionItem]:
+    """An email's tasks as the user left them, for reading or filing it again. On an email put away until later
+    (later.py) the open ones are only quiet until it is back, and on one marked done they were done with it, not one by
+    one: a new reading that doesn't ask for one replaces it, as on any other email, or it would come back beside the
+    task that took its place. (``Store.upsert_email`` saves them quiet, or done, again.)"""
+    return [
+        replace(item, status=ActionStatus.OPEN)
+        if (item.status == ActionStatus.SNOOZED and email.away) or (item.status == ActionStatus.DONE and item.id in email.done_with)
+        else item
+        for item in email.actions
+    ]
+
+
+def statement_task(subject: str) -> tuple[str, str]:
+    """The task of a vendor's statement, until it is checked against the mail (``statements.refresh``)."""
+    title = _named("Check", "vendor statement", None, subject)
+    return title, "Compare it with AP: invoices that never arrived, amounts that differ, and what is past due."
 
 
 def keep_task_status(fresh: list[ActionItem], stored: list[ActionItem]) -> list[ActionItem]:

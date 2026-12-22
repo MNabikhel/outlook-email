@@ -195,6 +195,11 @@ def conversation_members(store, email_id: str, threading: dict | None, message_i
     return set(_conversation(store, email_id, mine)) - {email_id} if mine else set()
 
 
+def conversation_of_keys(store, values) -> set[str]:
+    """The stored emails in the conversation of one that is no longer stored, by the keys it was filed under."""
+    return set(_conversation(store, "", [(kind, value) for value in values for kind in ("thread", "msg")])) - {""}
+
+
 def sender_domain(email: EmailRecord) -> str:
     return (email.sender_email or "").rpartition("@")[2].lower()
 
@@ -639,14 +644,11 @@ def kept_file(settings, source_path: str | None):
 
 
 def _file_threading(path) -> dict:
-    from email import policy
-    from email.parser import BytesParser
-
     from controller_inbox import folder_mail
 
     if path.suffix.lower() == ".eml":
         with path.open("rb") as handle:
-            return folder_mail.eml_threading(BytesParser(policy=policy.default).parse(handle, headersonly=True))
+            return folder_mail.eml_threading(folder_mail.parsed_mail(handle.read(500_000), headers_only=True))
     import extract_msg
 
     message = extract_msg.Message(str(path), delayAttachments=True)

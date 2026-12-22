@@ -14,13 +14,14 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
-from controller_inbox import backups, calendar_events, cost_codes, link_judge, links, model_choice
+from controller_inbox import backups, calendar_events, cost_codes, link_judge, links, model_choice, statements
 from controller_inbox.clock import parse_stamp
 from controller_inbox.config import Settings
 from controller_inbox.digest import build_digest, write_digest_files
 from controller_inbox.file_summaries import summarize_files
 from controller_inbox.folder_mail import ingest_folder, reread_attachments
 from controller_inbox.local_llm import LocalReader, check_model, llm_active, stoppable
+from controller_inbox.models import Changed
 from controller_inbox.profile import is_finance
 from controller_inbox.fraud import as_model_reads, attachments_locked
 from controller_inbox.reading import build_packet, overlay_reading
@@ -198,7 +199,10 @@ def _read_waiting(
         if current is None or current.model_status != "script_draft" or build_packet(as_model_reads(store, current), corrections) != packet:
             continue
         overlay_reading(current, parsed, now=now, tz=settings.tz)
-        store.upsert_email(current)
+        try:
+            store.upsert_email(current, unless_changed=True)
+        except Changed:
+            continue
         result["read_ids"].append(email.id)
     result["stats"] = reader.stats
     # How long this model takes an email here, for Settings to suggest a faster one when it is slow.
@@ -287,6 +291,7 @@ def outlook_run(
         if on_progress:
             on_progress("digest", 1, 1, "Writing the digest")
         as_of = board_day(store, settings, now)
+        statements.refresh(store, settings)
         payload = build_digest(
             store,
             as_of=as_of,
@@ -469,6 +474,7 @@ def _run_overnight(
     if on_progress:
         on_progress("digest", 1, 1, "Writing the digest")
     as_of = board_day(store, settings, now)
+    statements.refresh(store, settings)
     payload = build_digest(
         store,
         as_of=as_of,
