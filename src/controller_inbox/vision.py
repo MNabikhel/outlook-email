@@ -30,6 +30,7 @@ from dataclasses import dataclass, field, replace
 from decimal import Decimal, InvalidOperation
 from html.parser import HTMLParser
 from pathlib import Path
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 import httpx
@@ -692,8 +693,20 @@ _SECRET_HEADING = re.compile(
 )
 
 
+# A whole date, or an amount: no account number is written so. "Account No" joined to the heading beside it says nothing
+# of these.
+_DATE_OR_AMOUNT = re.compile(
+    r"\s*(?:(?:0?[1-9]|[12]\d|3[01])/(?:0?[1-9]|[12]\d|3[01])/(?:\d{2}|(?:19|20)\d\d)|(?:19|20)\d\d-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])|"
+    r"[A-Za-z]{3,9}\.?\s+\d{1,2},?\s+(?:19|20)\d\d|\d{1,2}[- ][A-Za-z]{3,9}[- ](?:19|20)?\d\d|"
+    r"[-(]?\s*[$€£]?\s*[-(]?(?:\d{1,3}(?:,\d{3})+|\d{1,9})\.\d{2}\s*\)?-?|[-(]?[$€£]\s*\d{1,3}(?:,\d{3})*\)?)\s*"
+)
+
+
 def _masked_cell(heading: str, cell: str) -> str:
-    """A table cell masked to its last four digits when its column heading names a bank account or routing number."""
+    """A table cell masked to its last four digits when its column heading names a bank account or routing number. A
+    date or an amount is never one."""
+    if _DATE_OR_AMOUNT.fullmatch(cell or ""):
+        return cell
     digits = re.sub(r"\D", "", cell or "")
     if len(digits) <= 8 and _BOOKS.search(heading or "") and not re.search(r"(?i)\bbank|\brouting|\biban|\baba\b", heading):
         return cell  # an account of the books ("GL Account No.")
@@ -1208,6 +1221,9 @@ def _table_lines(header: list[str], rows: list[list[str]]) -> list[str]:
 
     if rows and _second_heading(header, rows[0]):
         header, rows = _joined_headings(header, rows[0]), rows[1:]
+    if (at := tables.wider_heading(header, rows)) is not None:
+        under = rows[at + 1 :]
+        return [*_table_lines([cell for cell in header if cell] or header, [row[: len(header)] for row in rows[:at]]), "", "[table]", *_table_lines(rows[at], under)]
     header = _aligned(header, rows)
     width = max([len(header), *(len(row) for row in rows)]) if rows else len(header)
     labels = [*header, *[""] * (width - len(header))]
@@ -2036,6 +2052,8 @@ def files_to_read(
     return out
 
 
+# The scans ``read_waiting`` found nothing left to read in, since CloseDesk started.
+_NOTHING_WAITING = memo.LRU(50_000)
 # One run may read at most this many pages, however fast they go.
 RUN_PAGES = 60
 # Before this computer's speed is known, a page is taken to need this long (a laptop without a graphics card).
@@ -2073,8 +2091,28 @@ def read_waiting(
         """The files with pages waiting. Those the server failed on lately come last: were it the page that brings it
         down, the others are still read."""
         last = []
-        for email in store.list_emails(limit=400):
-            for _position, att, data, pages in files_to_read(store, settings, email, doubtful=False):
+        # All the mail, not only the newest: a first sync brings more scans than one night reads. What had nothing waiting
+        # the last time isn't opened again (its file is read from the disk to tell), until its readings, the model or
+        # what is held change.
+        scans: dict[str, list[tuple]] = {}
+        known = (str(store.path), reading_model(settings), hash(tuple(store.held_ids())))
+        for row in store.file_heads():
+            if readable_file(row["filename"]) and looks_scanned(SimpleNamespace(filename=row["filename"], extracted_text=row["extracted_text"])):
+                scans.setdefault(row["email_id"], []).append((*known, row["id"], row["sha256"], row["readings"], row["failures"]))
+        for email_id, keys in scans.items():
+            if all(_NOTHING_WAITING.get(key) for key in keys):
+                continue
+            if should_stop and should_stop():
+                total.stopped = True
+                return
+            email = store.get_email(email_id)
+            if email is None:
+                continue
+            files = files_to_read(store, settings, email, doubtful=False)
+            if not files:
+                for key in keys:
+                    _NOTHING_WAITING.put(key, True)
+            for _position, att, data, pages in files:
                 if ready := [page for page in pages if (att.id, page) not in put_off]:
                     yield email, att, data, ready
                 if again := [page for page in pages if (att.id, page) in put_off]:

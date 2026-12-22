@@ -1210,6 +1210,7 @@ def test_a_meeting_over_several_days_says_its_last_day(tmp_path):
     script = tmp_path / "times.mjs"
     script.write_text(
         f"import {{ meetingTime, meetingWhen }} from {json.dumps((UI / 'format.js').as_uri())};\n"
+        "globalThis.document = { documentElement: { dataset: {} } };\n"  # a page of a computer not set to 24 hours
         "const m = (start, end) => ({ start, end, all_day: !start.includes('T') });\n"
         "for (const [a, b] of [['2026-10-05T09:00', '2026-10-05T10:30'], ['2026-10-05T22:00', '2026-10-06T02:00'], ['2026-10-05T09:00', '2026-10-06T00:00'],\n"
         "  ['2026-10-05T09:00', '2026-10-07T17:00'], ['2026-10-05T17:00', '2026-10-06T09:00'], ['2026-10-05', '2026-10-06'], ['2026-10-05', '2026-10-08'], ['2026-10-30', '2026-11-03']])\n"

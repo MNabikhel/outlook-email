@@ -5,6 +5,7 @@ import hashlib
 import io
 import re
 from datetime import date, datetime, timedelta
+from decimal import Decimal
 from html import unescape
 from typing import Iterable
 
@@ -12,7 +13,7 @@ from dateutil import parser as date_parser
 
 from controller_inbox import money
 from controller_inbox.classify import reads_as_credit, strip_html_comments
-from controller_inbox import file_kinds
+from controller_inbox import file_kinds, tables
 from controller_inbox.documents import TRACKED, cap, decode_text, extract_document, markup_table_text, without_deletions
 from controller_inbox.models import ExtractedFields
 from controller_inbox.ocr import image_text
@@ -51,7 +52,7 @@ INVOICE_RE = re.compile(_INVOICE_WORD + _NUMBER_WORD + r"[\s#:._-]*(" + _INVOICE
 # "Invoices 55120, 55163 and 55170", "invoices #55120 ($2,310.00) & 55163": each number after the plural is one.
 _INVOICES_RE = re.compile(r"(?<![^\W_])(?:invoices|invs\.?)(?![^\W_])", re.IGNORECASE)
 _LISTED_ID = re.compile(r"(?:[A-Z]{1,6}[-_/]?)?\d[A-Z0-9]*(?:[-_][A-Z0-9]*\d[A-Z0-9]*)*(?:-(?:RET|R))?(?![\w%]|[.,]\d)", re.IGNORECASE)
-_BETWEEN_LISTED = re.compile(r"(?:\s{1,9}|\([^()\n]{0,60}\)|[$€£]\s?\d[\d,]*(?:\.\d\d)?|\d[\d,]*\.\d\d(?![\d.])|[,;&+#:/]|(?:and|or|nos?|numbers?|for)\b\.?)", re.IGNORECASE)
+_BETWEEN_LISTED = re.compile(r"(?:\s{1,9}|\([^()\n]{0,60}\)|[$€£]\s?\d[\d,]*(?:\.\d\d)?|\d[\d,]*\.\d\d(?![\d.])|[,;&+#:/]|(?:and|or|nos?|numbers?)\b\.?|for(?=\s{1,3}(?:[$€£]|\d[\d,]*\.\d\d(?!\d))))", re.IGNORECASE)
 
 
 def _listed_invoices(text: str) -> list[tuple[int, str]]:
@@ -1109,12 +1110,45 @@ def parse_due_date(raw: str, *, as_of: date, day_first: bool = False, past: bool
     return parsed.isoformat()
 
 
-def asked_by(sentence: str, *, as_of: date) -> str | None:
-    """The day a sentence asks for something by ("can you send it by EOD Wednesday"), or None."""
+def asked_by(sentence: str, *, as_of: date, alone: bool = True) -> str | None:
+    """The day a sentence asks for something by ("can you send it by EOD Wednesday"), or None. ``alone``: also "today" or
+    "tomorrow" with no "by" ("please reply today")."""
     for match in _ASKED_RE.finditer(sentence or ""):
         if not _when_done(match, as_of) and (day := parse_due_date(match.group("day"), as_of=as_of)):
             return day
-    return None
+    return _today_or_tomorrow((sentence or "")[:600], as_of) if alone else None
+
+
+# "Reply today", "can you send it tomorrow morning?": a day with no "by" before it, for something asked of the reader.
+_ASK_VERB = re.compile(
+    r"(?i)\b(?:reply|respond|answer|get\s+back|call|phone|ring|send|resend|forward|confirm|check|review|look|approve|sign|pay|release|process|post|enter|update|fix|correct|"
+    r"finish|complete|submit|upload|book|order|ship|deliver|void|cancel|reconcile|run|print|file|bring|let\s+(?:me|us)\s+know|needs?|get|do|have)\b"
+)
+_DAY_ALONE = re.compile(
+    r"(?i)\b(?:(?:(?:by|before)\s+)?(?P<today>today|tonight|this\s+(?:morning|afternoon|evening)|eod|cob)|(?P<tomorrow>tomorrow))\b(?!['\u2019]s|\s+(?:is|was|are|were|will)\b)"
+)
+# "The invoice I sent today", "the payment received today", "the call today": the day of something else.
+_ANOTHERS_DAY = re.compile(
+    r"(?i)\b(?:i|we|they|he|she|you(?!\s+to\b)|that|which|who)\s|"
+    r"\b(?:for|from|of|in|on|as\s+of|since|until|till|after|at|not|is|are|was|were|came|sent|went|ran|paid|done|made|got|gave|left|due|meetings?|calls?|visits?|lunch|deliver(?:y|ies)|appointments?|\w+ed)\s*$"
+)
+_NOT_ASKED = re.compile(r"(?i)\b(?:not|never|no)\b|n['\u2019]t\b|\b(?:i|we|they|he|she)(?:['\u2019]ll|\s+(?:will|can|just|already|plan|did|have|had))\b")
+
+
+def _today_or_tomorrow(sentence: str, as_of: date) -> str | None:
+    """The day a request names with no "by" ("please check the line and reply today"), or None. Of "today or tomorrow",
+    the later."""
+    found = None
+    for match in _DAY_ALONE.finditer(sentence):
+        if found is None or not re.fullmatch(r"\s*(?:or|,)\s*", sentence[found.end() : match.start()]):
+            before = sentence[: match.start()]
+            verb = next((one for one in _ASK_VERB.finditer(before)), None)
+            if verb is None or _NOT_ASKED.search(before) or _ANOTHERS_DAY.search(before[verb.end() :]):
+                continue
+        found = match
+    if found is None:
+        return None
+    return (as_of + timedelta(days=1 if found.group("tomorrow") else 0)).isoformat()
 
 
 def _when_done(match: re.Match[str], as_of: date) -> bool:
@@ -1349,7 +1383,7 @@ def _figure(match: re.Match[str]) -> float | None:
 _REMITTANCE = re.compile(r"(?i)\b(?:remittance|payment)\s+(?:advice|notice|detail|summary)|\bpayment\s+remittance\b")
 _SENT_RE = re.compile(
     r"(?i)\b(?P<label>(?:total\s+)?net\s+(?:amount\s+)?(?:paid|payment)|(?:total\s+)?(?:ach|check|cheque|eft|wire|deposit)\s+(?:amount|total)|(?:total\s+)?(?:payment\s+amount|amount\s+paid)|total\s+paid|"
-    r"(?:check|cheque|ach|eft|wire)\s+(?:(?:no\.?|number|#)\s*)?[\w-]{0,20}\s*(?:for|of|in\s+the\s+amount\s+of))\s*[:|-]?\s*" + _MARK + r"?\s*(?P<amount>\d[\d,]{0,15}\.\d{2})(?!\d)"
+    r"(?:check|cheque|ach|eft|wire)\s{1,8}(?:(?:no\.?|number|#)\s{0,8})?[\w-]{0,20}\s{0,8}(?:for|of|in\s+the\s+amount\s+of))\s{0,8}(?:[:|-]\s{0,8})?" + _MARK + r"?\s{0,8}(?P<amount>\d[\d,]{0,15}\.\d{2})(?!\d)"
 )
 
 
@@ -1519,6 +1553,41 @@ def _invoice_numbers(text: str, *, as_of: date) -> list[str]:
     return [value for value in _unique([*sure, *less]) if not printed or value in printed or value not in in_name]
 
 
+_CELL_FIGURE = re.compile(r"-?" + _MARK + r"?\s?-?(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)(?: \(.*\))?")
+
+
+_QUARTER = re.compile(r"(?i)(?:q[1-4]|[1-4]q|(?:1st|2nd|3rd|4th)\s+q(?:uarter|tr))(?:\W{0,2}(?:fy)?\s?(?:20)?\d\d)?")
+
+
+def _by_period(line: str) -> list[Decimal]:
+    """The figures of a table's total row that stand under months, quarters or years ("Oct: 65,645 | Nov: 62,150.5"),
+    when they differ: none of them is the total. [] for any other line."""
+    if line.count(" | ") < 2 or not re.search(r"(?i)\btotal\b", line):
+        return []
+    cells = [re.sub(r"^[A-Z]{1,3}\d{1,7}(?: \((.*)\))?$", r"\1", head) + f"\n{value.strip()}" for head, _sep, value in (cell.strip().partition(": ") for cell in line.split(" | "))]
+    pairs = [tuple(cell.split("\n", 1)) for cell in cells]
+    if not any(is_total_word(value, due=False) for _head, value in pairs[:2]):
+        return []
+    found = [Decimal(figure.group(1).replace(",", "")) for head, value in pairs if (tables.is_period(head) or _QUARTER.fullmatch(head)) and (figure := _CELL_FIGURE.fullmatch(value))]
+    return found if len(set(found)) > 1 else []
+
+
+def _without_periods(text: str, amounts: list[float], placed: list[tuple[int, float]]) -> list[float]:
+    """The amounts, without those of a table by month whose total row has one total for each: only the column that is
+    the others' sum is the table's total, and with no such column no figure of it is the amount."""
+    if " | " not in text:
+        return amounts
+    for line in text.splitlines():
+        if not (found := _by_period(line)):
+            continue
+        whole = [figure for figure in found if len(found) > 2 and abs(sum(found) - 2 * figure) < 1]
+        if len(whole) == 1:
+            return [float(whole[0]), *(amount for amount in amounts if amount != float(whole[0]) and Decimal(str(amount)) not in found)]
+        apart = {amount for at, amount in placed if text[text.rfind("\n", 0, at) + 1 : text.find("\n", at) % (len(text) + 1)].count(" | ") < 2}
+        return [amount for amount in amounts if amount in apart]
+    return amounts
+
+
 def extract_fields(text: str, *, as_of: date, extra_vendor: str | None = None) -> ExtractedFields:
     text = without_deletions(in_english(text))  # a figure struck out under Track Changes isn't the invoice's
     if reads_as_credit(text):
@@ -1562,6 +1631,8 @@ def extract_fields(text: str, *, as_of: date, extra_vendor: str | None = None) -
     payable, not_owed = _owed(text, placed)
     if payable is not None and payable not in amounts[:8]:
         amounts = [payable, *[amount for amount in amounts if amount != payable]]
+    if payable is None:
+        amounts = _without_periods(text, amounts, placed)
     due_dates = _due_dates(text, as_of=as_of, billed=bool(invoices or amounts))
     vendors = _unique(m.group(1).strip(" \t-,.") for m in VENDOR_RE.finditer(text))
     if extra_vendor:

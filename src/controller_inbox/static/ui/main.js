@@ -606,12 +606,15 @@ function renderItems() {
   const count = $(".list-count", listPane);
   // What the words typed keep is of the rows here; what a quick filter keeps, of them all.
   const kept = keptCount(shown);
+  // The words typed look through the rows here only: a list with more of them says so, and where the others are found.
+  const partly = !!S.query.trim() && matching > items.length;
   // Today's line says how many there are; here, only what a filter keeps of them.
-  if (count) count.textContent = kept === total ? (spec.kind === "focus" ? "" : String(total)) : `${kept} of ${total}`;
+  if (count) count.textContent = partly ? `${kept} in the first ${items.length}` : kept === total ? (spec.kind === "focus" ? "" : String(total)) : `${kept} of ${total}`;
   // A phone shows Today's list without the overview beside it: its warnings and meetings come first here. So do
   // what the bills of each week add up to.
   const empty = (spec.kind === "focus" || spec.key === "all") && S.meta && !S.meta.counts.emails;
   const brief = !S.list.data ? [] : empty ? [getStarted(S.meta, { processMail, loadSample })] : spec.kind === "focus" ? [fraudCheckLink(S.list.data), ...todayBrief(S.list.data, S.meta, todayActions)].filter(Boolean) : spec.kind === "bill" ? billsBrief(S.list.data, { show: showGroup, putBack: putBillBack, pay: payMark }) : spec.kind === "coding" ? codingBrief(S.list.data, { openCodes, check: checkCoding }) : [];
+  if (partly && shown.length) brief.push(h("p", { class: "muted small" }, `Only the first ${items.length} of ${matching} are looked through. Press Enter in the box to search all mail.`));
   const top = brief.length ? h("div", { class: "list-brief" }, ...brief) : null;
   const whole = S.filter === "all" && !S.query.trim();
   // What still needs the reader and isn't on Today's list (past its end, or older): counted, with where it is.
@@ -1550,11 +1553,17 @@ function undoable(said, act, ms = 6500) {
     return act();
   };
   mine.close = toast(said, { action: "Undo", ms, onAction: mine.act });
+  mine.button = undoShown();
   S.undo = mine;
 }
 
+const undoShown = () => [...document.querySelectorAll("#toasts .toast-action")].find((button) => button.textContent === "Undo") || null;
+
 async function undoLast() {
   const last = S.undo;
+  // The Undo on the screen is of something else, done since (a reply closed, a box you fixed on a page): that one.
+  const shown = undoShown();
+  if (shown && !(last && last.button === shown)) return shown.click();
   if (!last) return toast("Nothing to undo.");
   last.close();
   if (await last.act()) toast(`Undone: ${last.said}`);
@@ -1844,7 +1853,8 @@ async function payMark(mark) {
     billsChanged(result.counts);
     if (S.email) ctx.reload();
     const undo = { id: mark.id, bill: mark.bill || "", state: "undo" };
-    toast(result.message, mark.state === "undo" ? { tone: "ok" } : { action: "Undo", ms: 6500, onAction: () => payMark(undo) });
+    if (mark.state === "undo") toast(result.message, { tone: "ok" });
+    else undoable(result.message, () => payMark(undo).then(() => false)); // it says so itself
     return true;
   } catch (error) {
     toast(error.message, { tone: "error", ms: 6000 });

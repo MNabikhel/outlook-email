@@ -314,6 +314,7 @@ def mark_bill(store: Store, settings: Settings, email_id: str, bill: str, mark: 
                 if key not in marks:
                     close(key, "done")  # marked done with the email: only this one is to pay again
         tasks += store.unmark_bill(email_id, bill)
+        _settle_pay_app(store, settings, email_id)
         return {"mark": "", "email_done": False, "tasks": tasks, "left": 0}
     left = [key for key in others if key not in marks]
     finished = not left and (mark == "done" or any(marks[key]["mark"] == "done" for key in others))
@@ -322,7 +323,17 @@ def mark_bill(store: Store, settings: Settings, email_id: str, bill: str, mark: 
         if mark == "done":
             store.unmark_bill(email_id, bill)  # done with its email, and put back with it
         tasks += store.set_done(email_id, True)
+    if mark == "not_bill":
+        _settle_pay_app(store, settings, email_id)
     return {"mark": mark, "email_done": finished, "tasks": tasks, "left": len(left)}
+
+
+def _settle_pay_app(store: Store, settings: Settings, email_id: str) -> None:
+    """A pay app that is no bill replaces none, and none is compared with it: the tasks of the others say so."""
+    from controller_inbox import payapp
+
+    if (email := store.get_email(email_id)) is not None and any(att.extracted_fields.pay_app for att in email.attachments):
+        payapp.settle(store, settings, email)
 
 
 def mark_paying(

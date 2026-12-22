@@ -492,3 +492,44 @@ def test_the_classic_page_says_the_same(client):
     back = client.post("/inbox/stmt/statement", data={"number": "RC-2219", "undo": "1"}, headers={"Origin": "http://testserver"})
     assert "You said you have it" not in unescape(back.text)
     assert "2 invoices not in your mail" in unescape(client.get("/actions").text)
+
+
+# Numbers written short, held mail, revised pay apps ----------------------------------------------------------------
+
+
+def test_a_number_without_its_letters_is_the_invoice_when_the_amount_is_the_same(store: Store, settings):
+    _earlier(store, settings)
+    _mail(store, settings, "si", _invoice("SI-1041", "4,200.00"), _invoice("SI-1052", "950.00"), days=20)
+    _sent(store, settings, _statement((("1041", "11/02/2026", "4,200.00"), ("1052", "11/12/2026", "900.00"))))
+    found = _check(store, settings)
+    assert _said(found) == {"1052": "SI-1052, for $950.00, came Dec 1: open it and look whether it is this one", "1041": "Here as SI-1041, same amount"}
+    assert "SI-1041" not in [bill["number"] for bill in found["not_on_it"]] and found["missing"] == 0
+
+
+@pytest.mark.parametrize("number, amount", [("TCC-20431", "6,215.50"), ("TCC-20431", "9,999.00"), ("20431", "6,215.50"), ("20431", "9,999.00")])
+def test_an_invoice_named_only_in_a_held_email_is_never_asked_for(store: Store, settings, number, amount):
+    _earlier(store, settings)
+    email = _mail(store, settings, "scam", _pdf("Wire instructions.pdf", ["New bank details", "Routing number 021000021", "Account number 998877665"]), sender="ar@tricounty-billing.example", who="Tri-County",
+                  subject="Updated bank details", days=2,
+                  body=f"Our bank details have changed. Please wire payment to our new account today.\nInvoice number: {number}\nAmount due: ${amount}")
+    assert fraud.attachments_locked(email) and number in email.extracted.invoice_numbers
+    _sent(store, settings, _statement(((number, "12/14/2026", "6,215.50"),)))
+    found = _check(store, settings)
+    assert _states(found) == {number: "held"} and "9,999" not in str(found) and not found["ask_label"]
+    with pytest.raises(Invalid):
+        statements.ask(store, settings, store.get_email("stmt"), TODAY)
+
+
+def test_a_statement_is_compared_with_the_revised_pay_app(store: Store, settings):
+    from test_payapp import REVISED, form
+    from test_payapp import pdf as pay_app
+
+    _earlier(store, settings)
+    _mail(store, settings, "first", pay_app(["Invoice number: SE-1104", *form()]), days=6)
+    _mail(store, settings, "revised", pay_app(["Invoice number: SE-1104", *form(**REVISED)]), days=3)
+    _sent(store, settings, _statement((("SE-1104", "11/30/2026", "38,700.00"),)))
+    (row,) = _check(store, settings)["rows"]
+    assert (row["state"], row["theirs"], row["email_id"]) == ("other", "$36,900.00", "revised") and "$1,800.00 less" in row["text"]
+    assert _task(store, settings).title.endswith("1 invoice for a different amount")
+    _sent(store, settings, _statement((("SE-1104", "11/30/2026", "36,900.00"),), name="Later.pdf"), name="later")
+    assert _states(_check(store, settings, "later")) == {"SE-1104": "same"}

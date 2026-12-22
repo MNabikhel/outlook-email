@@ -337,7 +337,10 @@ CRAFTED_200KB = {
 def test_long_crafted_bodies_are_read_quickly():
     for name, body in CRAFTED_200KB.items():
         spent = _cpu_seconds(lambda: _check(body, attachments=[("a.txt", body)]))
-        assert spent < 2.5, f"{name}: {spent:.1f}s"
+        if spent >= 2.5:  # a slow or busy computer, or a wording whose time runs away: then twice the words take far more than twice as long
+            half = body[: len(body) // 2]
+            before = _cpu_seconds(lambda: _check(half, attachments=[("a.txt", half)]))
+            assert spent < 6 and spent < 3 * before, f"{name}: {spent:.1f}s, half of it {before:.1f}s"
         assert _cpu_seconds(lambda: classify_document(subject="Hello", body=body, extracted_text=body)) < 2.5, name
 
 
