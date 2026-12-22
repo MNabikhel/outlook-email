@@ -660,3 +660,8 @@ def test_bills_stay_quick(store, settings):
     started = time.perf_counter()
     bills.board(store, settings, TODAY)
     assert time.perf_counter() - started < 3  # about half a second on a quiet computer
+
+
+def test_please_hold_payment_is_one_task_not_an_answer_to_write_too(store, settings):
+    email = _mail(store, settings, "hold-please", "Harbor Steel HS-7731", "Dana,\n\nPlease hold payment on Harbor Steel invoice HS-7731 until they replace the damaged beams.\n\nMike")
+    assert [task.title.split(":")[0] for task in email.actions] == ["Hold invoice HS-7731"]
