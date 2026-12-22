@@ -975,6 +975,33 @@
 
   const nearBottom = () => chatLog.scrollHeight - chatLog.scrollTop - chatLog.clientHeight < 80;
 
+  /* "Today", "Yesterday", "Sep 22", or "Sep 22, 2025" in another year. */
+  function dayWord(stamp) {
+    const when = new Date(stamp);
+    const days = Math.round((zoneDay(new Date()) - zoneDay(when)) / 86400000);
+    if (days === 0) return "Today";
+    if (days === 1) return "Yesterday";
+    const year = zoneParts(when).year === zoneParts(new Date()).year ? undefined : "numeric";
+    return when.toLocaleDateString("en-US", { timeZone: displayZone, month: "short", day: "numeric", year });
+  }
+
+  function timeWord(stamp) {
+    const parts = zoneParts(new Date(stamp));
+    return shared().clockTime ? shared().clockTime(`2000-01-01T${parts.hour}:${parts.minute}`) : "";
+  }
+
+  /* A line above a question says its day, when it isn't the day of the line before. */
+  function dayLine(turn) {
+    if (turn.role !== "user" || !turn.at) return;
+    const last = [...chatLog.querySelectorAll(".msg-day")].pop();
+    if (last && last.dataset.day === dayWord(turn.at)) return;
+    const line = document.createElement("p");
+    line.className = "msg-day";
+    line.dataset.day = dayWord(turn.at);
+    line.textContent = `${dayWord(turn.at)}, ${timeWord(turn.at)}`;
+    chatLog.append(line);
+  }
+
   function renderTurn(turn, bubble) {
     const el = bubble || document.createElement("div");
     // An answer being written is followed only from the end of the chat, not away from what is being read above.
@@ -1050,7 +1077,10 @@
         $("summary", box).addEventListener("click", () => (thought.open = !box.open));
       }
     }
-    if (!bubble) chatLog.append(el);
+    if (!bubble) {
+      dayLine(turn);
+      chatLog.append(el);
+    }
     if (follow) chatLog.scrollTop = chatLog.scrollHeight;
     return el;
   }
@@ -1258,7 +1288,7 @@
     openChat(false);
     if (!turns.length) chatLog.innerHTML = "";
     const answer = { role: "assistant", text: "", sources: [], steps: [], notes: [], pending: true };
-    for (const turn of [{ role: "user", text: question }, answer]) {
+    for (const turn of [{ role: "user", text: question, at: new Date().toISOString() }, answer]) {
       turns.push(turn);
       bubbles.set(turn, renderTurn(turn));
     }
@@ -1604,8 +1634,7 @@
       .map((item) => {
         const label = dayLabel(item.updated_at);
         const heading = label !== group ? `<li class="chat-history-day">${escapeHtml((group = label))}</li>` : "";
-        const parts = zoneParts(new Date(item.updated_at));
-        const time = shared().clockTime ? shared().clockTime(`2000-01-01T${parts.hour}:${parts.minute}`) : "";
+        const time = `${dayWord(item.updated_at)}, ${timeWord(item.updated_at)}`;
         const bits = [`${item.questions} question${item.questions === 1 ? "" : "s"}`];
         if (item.files) bits.push(`${item.files} file${item.files === 1 ? "" : "s"}`);
         return (
