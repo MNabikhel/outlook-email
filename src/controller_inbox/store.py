@@ -3710,11 +3710,11 @@ class Store:
             ).fetchall()
         return [row["id"] for row in rows]
 
-    def wrote_before(self, received_at: str, *, sender: str = "", domain: str = "") -> int:
-        """How many emails an address, or anyone at a domain, had sent by then."""
+    def bills_before(self, received_at: str, *, sender: str = "", domain: str = "") -> int:
+        """How many emails with a bill an address, or anyone at a domain, had sent by then."""
         with self.connect() as conn:
             return conn.execute(
-                f"SELECT COUNT(*) FROM emails WHERE lower(sender_email) {_LIKE if domain else '= ?'} AND received_at < ? AND {_NOT_FLAGGED}",
+                f"SELECT COUNT(*) FROM emails WHERE lower(sender_email) {_LIKE if domain else '= ?'} AND received_at < ? AND category = 'ap_invoice' AND {_NOT_FLAGGED}",
                 (f"%@{_like_escape(domain.lower())}" if domain else sender.lower(), received_at, *_NOT_FLAGGED_ARGS),
             ).fetchone()[0]
 

@@ -15,7 +15,7 @@ from controller_inbox.classify import _negated
 # A sentence, over line ends but not over an empty line. Its length has a limit, so a long email is still read quickly.
 _SENTENCE = re.compile(r"(?:[^.!?\n]|\.(?=\S)|\n(?![ \t]*\n)){1,500}")
 _WORTH_READING = re.compile(
-    r"zelle|venmo|cash\s?app|bitcoin|\bbtc\b|crypto|ethereum|usd[tc]\b|tether|\bbc1|\b0x|prepaid|cvv|cvc|security\s+code|portal|website|page|link|password|code\s+on|bank\w*\s+(?:log|user|sign|pass|cred)|qr\s+code|difference|excess|remainder|overpa",
+    r"zelle|venmo|cash\s?app|bitcoin|\bbtc\b|crypto|ethereum|usd[tc]\b|tether|\bbc1|\b0x|prepaid|cvv|cvc|security\s+code|portal|website|page|link|password|code\s+on|bank\w*\s+(?:log|user|sign|pass|cred)|qr\s+code|difference|excess|remainder|overpa|(?:by|via)\s+wire",
     re.I,
 )
 _WARNS = re.compile(r"\b(?:never|nobody|no\s+one|beware|scam\w*|phishing)\b", re.I)
@@ -113,7 +113,7 @@ def found_in(text: str, *, ours: bool = False, colleague: bool = False) -> Itera
                                                            or _PASSWORD_ENDS.search(sentence) and _BY_LINK.search(text[match.start() : match.end() + 300]))),
             ("bank_login", not denied and _BANK_LOGIN.search(sentence)),
             # Not "scan the QR code to view and pay your bill", as a utility prints it.
-            ("scan_to_sign", not ours and not denied and _SCAN.search(sentence) and _TO_SEE.search(sentence) and not re.search(r"\bpay\b", sentence, re.I)),
+            ("scan_to_sign", not ours and not denied and _SCAN.search(sentence) and _TO_SEE.search(sentence) and not re.search(r"\bpay\b(?!\s+(?:statement|stub|slip))", sentence, re.I)),
             ("sent_too_much", _BACK_BY_WIRE.search(sentence) and _TOO_MUCH.search(f"{earlier} {sentence}")),
         ):
             if found and key not in said:

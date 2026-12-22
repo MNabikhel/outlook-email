@@ -29,6 +29,8 @@ SIGN = "A payment authorization is waiting. Sign in with your company email pass
     ("Can you send me the company card number, expiry and the code on the back?", "card_details"),
     ("Your mailbox password will expire in 4 hours. Keep the same password by signing in here: https://m365.example/login", "mail_password"),
     ("Verify your bank login within 24 hours to receive pending payments.", "bank_login"),
+    ("To see your new pay statement, scan the QR code and sign in.", "scan_to_sign"),
+    ("We donated $9,000 by accident instead of $900. Could you return the balance by wire today?", "sent_too_much"),
     ("Scan the QR code with your phone to review and sign the wire authorization.", "scan_to_sign"),
     ("We mistakenly sent you a check for $9,800. Please deposit it and wire the difference of $5,000 back to our agent.", "sent_too_much"),
 ])

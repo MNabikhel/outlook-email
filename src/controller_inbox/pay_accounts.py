@@ -166,7 +166,7 @@ def _places(text: str, *, sending: bool = True) -> Iterator[tuple[re.Match[str],
 
 # What says that the account beside it isn't the usual one, or is where somebody's money is to go from now on.
 _ANOTHER = re.compile(
-    r"\b(?:new|different|another|other|alternat(?:e|ive)|second(?:ary)?|personal|correct(?:ed)?|right|holding)\s+(?:[\w-]+\s+){0,2}?(?:accounts?|acct|bank(?:ing)?|one|details)\b"
+    r"\b(?:new|different|another|other|alternat(?:e|ive)|second(?:ary)?|personal|correct(?:ed)?|right|holding)\s+(?:[\w-]+\s+){0,2}?(?:accounts?|acct|bank(?:ing)?|details)\b"
     r"|\b(?:accounts?|acct|bank)\b[^.\n]{0,40}?\b(?:wrong|incorrect|closed|(?:has|have|is)\s+(?:now\s+)?(?:moved|with|at))\b"
     r"|\bclosed\s+(?:our|my|the)\s+(?:[\w-]+\s+){0,2}?(?:accounts?|acct)\b|\bno\s+longer\s+(?:us(?:e|ing)|with|bank\w*|at)\b"
     r"|\bprepaid\s+card\b|\bresend\b|\binstead\b(?!\s+of\s+(?:(?:by|a|paper)\s+){0,2}(?:checks?|cheques?|cards?|cash)\b)|\bfollowing\s+(?:bank\s+)?account\s*,?\s+not\b"
@@ -188,18 +188,21 @@ def _routing_number(digits: str) -> bool:
 
 
 def _first_time(store: Store, email: EmailRecord) -> bool:
-    """Its sender wrote three times or more before, and never gave an account."""
+    """Its sender sent two bills or more before, and never gave an account."""
     from controller_inbox.fraud import FREEMAIL, domain_of
 
     domain = domain_of(email.sender_email)
     who = {"sender": email.sender_email} if domain in FREEMAIL or not domain else {"domain": domain}
     before = email.received_at or ""
-    return bool(email.sender_email) and store.wrote_before(before, **who) >= 3 and not store.account_mail_before(before, exclude=email.id, **who, limit=1)
+    return bool(email.sender_email) and store.bills_before(before, **who) >= 2 and not store.account_mail_before(before, exclude=email.id, **who, limit=1)
 
 
-def unseen(store: Store, email: EmailRecord, own: str, everything: str, *, colleague: bool) -> str:
+_UNSEEN = "Gives an account ending {} to pay, which no earlier email has."
+
+
+def unseen(store: Store, email: EmailRecord, own: str, everything: str, *, colleague: bool, leave_out: Iterable[str] = ()) -> str:
     """The email gives an account to pay that no ordinary mail named before it, and says that it isn't the usual one, or a
-    colleague asks to pay it, or its sender never gave one in all their mail before: "Gives an account ending 2345 to pay, which no earlier email has.", else "". No list of
+    colleague asks to pay it, or a vendor whose earlier bills had none gives one, here or in a file: "Gives an account ending 2345 to pay, which no earlier email has.", else "". No list of
     wordings: a bill's own bank details, with nothing said of another account, stay quiet. ``own``: what the sender
     wrote; ``everything``: the thread below it too, where a colleague's "please key it in" has the vendor's letter."""
     first = lru_cache(maxsize=1)(lambda: _first_time(store, email))
@@ -223,7 +226,10 @@ def unseen(store: Store, email: EmailRecord, own: str, everything: str, *, colle
             read.add((last4, whole))
             came = email.received_at or ""
             if not (store.account_was_known(last4, came, exclude=email.id) or (whole and store.number_was_known({whole}, came))):
-                return f"Gives an account ending {last4} to pay, which no earlier email has."
+                return _UNSEEN.format(last4)
+    for last4 in {last4 for one in given(email, "", leave_out=leave_out) for last4 in one}:
+        if first() and not store.account_was_known(last4, email.received_at or "", exclude=email.id):
+            return _UNSEEN.format(last4)
     return ""
 
 

@@ -73,6 +73,7 @@ def test_a_colleagues_ordinary_numbers_and_questions_stay_quiet(office, body):
 @pytest.mark.parametrize("body", [
     f"Invoice 9 for $2,200.00. We have moved to a bigger shop at 40 Dock St. {FOOT}",
     f"Invoice 9 for $2,200.00. Please pay by ACH instead of a card. {FOOT}",
+    f"Sorry, wrong amount on invoice 9. The right one is attached, $310.00. {FOOT}",
     f"This letter confirms that our bank details have not changed. {FOOT}. If anyone tells you otherwise, call us.",
 ])
 def test_a_new_vendors_own_bank_details_stay_quiet(office, body):
@@ -89,6 +90,18 @@ def test_a_known_account_and_one_you_cleared_are_no_news(office):
     assert "payment_caution" in first.flags
     services.fraud_verdict(store, settings, "b1", "safe", now=NOW)
     assert "payment_caution" not in put(store, settings, "b2", subject="Baltic again", sender=f"tom@{OWN}", name="Tom", body=ask).flags
+
+
+def test_a_vendors_first_account_in_a_file_is_called_first_and_a_new_vendors_is_not(office):
+    """The changed PDF: nothing is said of it in the email."""
+    store, settings = office
+    file = [("773.txt", f"INVOICE 773\nTotal due $2,303.00\nDue October 9, 2026\n{FOOT}")]
+    known = put(store, settings, "f1", subject="Invoice 773", sender=KEYSTONE, name="Keystone Concrete", body="Invoice 773 is attached.", files=file)
+    assert fraud.doubted(known), _signals(store, "f1")
+    for n in range(4):  # one who wrote before, of other things
+        put(store, settings, f"q{n}", subject="Site visit", sender="jo@dalepaving.example", name="Jo Dale", body="See you on site on Monday.", when=NOW - timedelta(days=9 - n))
+    file = [("P-1.txt", "Dale Paving\nINVOICE P-1\nTotal due $900.00\nRouting 043000096\nAccount 7781200341")]
+    assert "payment_caution" not in put(store, settings, "q9", subject="Invoice P-1", sender="jo@dalepaving.example", name="Jo Dale", body="Our first invoice is attached.", files=file).flags
 
 
 def test_a_first_account_from_a_vendor_judged_again_later_stays_as_it_was(office):

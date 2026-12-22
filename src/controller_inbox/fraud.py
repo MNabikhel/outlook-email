@@ -1106,7 +1106,7 @@ def assess_email(store: "Store", ctx: TrustContext, email: "EmailRecord", *, als
         key = "account_changed" if another else "account_unseen"
         if not another and not {"bank_change", "held_account"} & {item.key for item in check.signals} and not told:
             whole = strip_notices(normalize_text(email.body_text or ""))
-            another = pay_accounts.unseen(store, email, strip_notices(own_words(normalize_text(own))), whole, colleague=company.colleague(email, ctx.ours) is not False)
+            another = pay_accounts.unseen(store, email, strip_notices(own_words(normalize_text(own))), whole, colleague=company.colleague(email, ctx.ours) is not False, leave_out=carried.files)
         if another:
             check.signals.append(Signal(key, POINTS[key], another))
             check.score += POINTS[key]
