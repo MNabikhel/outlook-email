@@ -182,3 +182,13 @@ def test_a_balance_forward_paid_off_on_the_statement_is_no_longer_owed():
     assert not found.why and _open(_table(*FORWARD, total="5,100.00")) == {"1041": Decimal("4200.00"), "1052": Decimal("900.00")}
     part = [row.replace("3,000.00 | 0.00", "2,000.00 | 1,000.00") for row in FORWARD]
     assert read(_table(*part, total="6,100.00")).why == "forward"
+
+
+def test_every_open_statement_is_kept_as_read_until_the_next_mail(monkeypatch):
+    """They are all checked again when mail comes: with room for fewer of them, each was read again every time."""
+    texts = [f"Statement of account {number}" for number in range(300)]
+    read_now, work = [], statement_lines._read_text
+    monkeypatch.setattr(statement_lines, "_read_text", lambda text: read_now.append(text) or work(text))
+    for text in [*texts, *texts]:
+        read(text)
+    assert read_now == texts
