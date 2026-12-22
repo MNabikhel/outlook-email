@@ -896,6 +896,8 @@ def assess(
         if route:
             add("payment_route", evidence.quote(own_full, route))
         moved = trick_shapes.another_account(own_full)
+        if not moved and domain in FREEMAIL and history == 0:
+            moved = trick_shapes.personal_handover(own_full)
         if moved:
             add("account_passed_on", evidence.quote(own_full, moved))
     gift = _gift_ask(own) or _gift_ask(own_full)

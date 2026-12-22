@@ -375,6 +375,15 @@ _DO_NOT_USE = when_used(
     r"|\bassigned\s+(?:its|their|our|all)\s+(?:book\s+debts|receivables|accounts\s+receivable)\b(?!\s+(?:report|review|task|ledger|aging|ageing|work))"
     r"|\b(?:can|could)\s+(?:my|our)\s+(?:wages|salary|pay(?:cheque|check)?)\s+go\s+(?:somewhere\s+else|(?:in)?to\s+(?:a\s+|my\s+)?(?:new|different|another))\b"
     r"|\b(?:my|our)\s+(?:wages?|salary|pay(?:cheque|check)?)\s+(?:to\s+)?(?:go|be\s+(?:paid|sent))\s+(?:somewhere\s+else|(?:in)?to\s+(?:a\s+|my\s+)?(?:new|different|another))\b", re.I)
+# Money said to be over, or a credit to be paid out, to an account named or given there.
+_OVER = when_used(r"\b(?:over-?pa(?:id|yment)|paid\s+(?:us\s+)?(?:twice|too\s+much)|double\s+payment|duplicate\s+payment|in\s+error|by\s+mistake|credit\s+(?:note|memo|balance))\b", re.I)
+_BACK_TO = when_used(
+    r"\b(?:return|refund|repay|reimburse|send|pay|transfer|remit|wire)\b[^.\n]{0,80}?\b(?:(?:to|into)\s+(?:(?:this|the\s+following|our\s+new|a\s+different|another)\s+(?:bank\s+)?account\b|(?:the\s+)?(?:bank\s+)?account\s+(?:below|here)\b|(?:this\s+|the\s+)?iban\b|sort\s+code\b|\d\d-\d\d-\d\d\b))", re.I)
+# A cheque to go to a new place, or made out to somebody else.
+_CHEQUES_ELSEWHERE = when_used(
+    r"(?<!your )\bnew\s+(?:che(?:ck|que)|lockbox|remittance)\s+(?:mailing\s+)?address\b"
+    r"|\b(?:send|post|mail|drop)\s+(?:(?:the|their|all|future|our|any)\s+){0,2}che(?:ck|que)s?\b[^.\n]{0,30}?\b(?:to|at)\s+(?=(?:p\.?\s?o\.?\s+box|\d+\s+[A-Za-z]|our\s+new|this\s+address|the\s+address))[^.\n]{0,60}?\b(?:instead|from\s+now\s+on|going\s+forward)\b"
+    r"|\bmake\s+(?:(?:the|their|that|this)\s+)?che(?:ck|que)s?\s+(?:out|payable)\s+to\b[^.\n]{0,60}?\binstead\b", re.I)
 # "Our remittance particulars have been refreshed: …": with the account beside it, not a change of routine.
 _REFRESHED = when_used(
     r"\b(?:previous|old|former|earlier)\s+(?:(?:bank|payment|remittance)\s+(?:details|instructions)|particulars)\s+(?:are|is|have\s+been|has\s+been)\s+(?:now\s+)?(?:retired|withdrawn|superseded|obsolete|no\s+longer)\b"
@@ -387,10 +396,22 @@ _USE_INSTEAD = when_used(
 _DETAILS_COME = when_used(r"\bdetails\b|\bnew\s+bank\b|\bgoing\s+forward\b|\biban\b|\brouting\b|\bsort\s+code\b|\d\d-\d\d-\d\d\b", re.I)
 
 
+# "We will refund it to your account": nothing for the reader to send.
+_THEY_WILL = when_used(r"\b(?:we|i)(?:['’]ll|\s+will|\s+can|\s+have|['’]ve)\s+(?:\w+\s+){0,2}?(?:return|refund|repay|reimburse|send|sent|pay|paid|transfer|wire)\w*\b|\b(?:to|into)\s+your\b|\b(?:was|were|been|will\s+be)\s+(?:sent|paid|refunded|returned)\b", re.I)
+
+
+def personal_handover(own: str) -> re.Match[str] | None:
+    """From a mailbox anyone can open, never heard from: an account to pay, with its number and bank."""
+    found = _NUMBERED.search(own)
+    return found if found and _AT_A_BANK.search(own) and not _NOT_PAID_TO.search(own) else None
+
+
 def another_account(own: str) -> re.Match[str] | None:
     """Money said to go somewhere new in words the bank-change wording misses: a colleague passing on an account
     ("the new account for them is …, at …"), or "our old account is shut", "payments should now go to …"."""
-    if found := _DO_NOT_USE.search(own):
+    if found := _DO_NOT_USE.search(own) or _CHEQUES_ELSEWHERE.search(own):
+        return found
+    if _OVER.search(own) and (found := _BACK_TO.search(own)) and not _THEY_WILL.search(own[max(0, found.start() - 60) : found.end()]):
         return found
     if (found := _NO_LONGER.search(own) or _USE_INSTEAD.search(own)) and _DETAILS_COME.search(own):
         return found
