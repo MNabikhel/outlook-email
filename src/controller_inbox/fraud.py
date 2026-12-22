@@ -1277,14 +1277,24 @@ def carries_held_mail(store: "Store", email: "EmailRecord") -> bool:
 
 
 def drew_on_held(store: "Store", email_ids: "Iterable[str]") -> bool:
-    """Whether any of the emails something was written from (an earlier answer, a note) is held as possible payment
-    fraud now, was when it was deleted in Outlook, or passes such an email on: what was written may say what it says."""
+    """Whether any of the emails something was written from (an earlier answer, a note) is ``held_among`` them: what was
+    written may say what it says."""
+    return bool(held_among(store, email_ids))
+
+
+def held_among(store: "Store", email_ids: "Iterable[str]") -> set[str]:
+    """Of these emails, those held as possible payment fraud now, those that were when they were deleted in Outlook, and
+    those that pass such an email on."""
     ids = list(dict.fromkeys(email_ids))
     if not ids or not store.held_ids():
-        return False
-    if store.held_gone(ids):
-        return True
-    return any(attachments_locked(email) or carries_held_mail(store, email) for email in store.get_emails(ids).values())
+        return set()
+    near = held_neighbours(store) if len(ids) > 8 else None
+    found = set(store.held_gone(ids))
+    for email in store.get_emails(ids).values():
+        carries = Carried() if attachments_locked(email) else _carried(store, email, near)
+        if attachments_locked(email) or carries.quotes or carries.files:
+            found.add(email.id)
+    return found
 
 
 def _held_file_name(filename: str, number: int) -> str:

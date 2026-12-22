@@ -37,7 +37,7 @@ from controller_inbox.asked import named_day as _named_day
 from controller_inbox.asked import period as _period
 from controller_inbox.clock import day_words
 from controller_inbox.config import Settings
-from controller_inbox.fraud import as_model_reads, attachments_locked, drew_on_held, left_out_held, rows_as_model_reads
+from controller_inbox.fraud import as_model_reads, attachments_locked, held_among, left_out_held, rows_as_model_reads
 from controller_inbox.local_llm import (
     AskedAgain,
     ContextOverflow,
@@ -1937,7 +1937,7 @@ def answer_stream(
         event["warning"] = FRAUD_WARNING
     if use_model:
         # Emails the prompt says something of that are no numbered source: one of them held later, the answer is not
-        # given back to the model (``fraud.drew_on_held``). Not one held now: nothing it says is in the prompt.
+        # given back to the model (``chats._turn_cites_locked_mail``). Not one held now: nothing it says is in the prompt.
         listed = searched.get("listed")
         beside = [
             *(drew_on or []),
@@ -1946,8 +1946,9 @@ def answer_stream(
             *(email.id for email in (listed.emails if listed is not None else [])),
             *(calendar.brought_by if isinstance(calendar, CalendarSource) else []),
         ]
-        numbered = {email.id for email in sources}
-        event["drew_on"] = [one for one in dict.fromkeys(beside) if one and one not in numbered and not drew_on_held(store, [one])]
+        beside = [one for one in dict.fromkeys(beside) if one and one not in {email.id for email in sources}]
+        held = held_among(store, beside)
+        event["drew_on"] = [one for one in beside if one not in held]
     current = next((email for email in sources if email.id == email_id), None)
     if current is not None and asks_about_locked_files(current, question):
         event["mode"] = "lookup"
