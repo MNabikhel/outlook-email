@@ -205,3 +205,36 @@ def test_an_address_made_of_the_names_words(name, domain):
 @pytest.mark.parametrize("domain", ["northfork-pay.example", "labnorthfork.example"])
 def test_an_address_of_other_words(domain):
     assert not invoices.goes_with("Dental Northfork Lab", domain)
+
+
+@pytest.mark.parametrize("line", ["Invoice: 5120 | Delivered: 11/25/26", "Invoice: 5120 | Service date: 11/25/26"])
+def test_a_day_to_come_or_with_its_own_label_is_not_the_date_beside_the_heading(line):
+    assert invoices.invoice_date(f"Alder Tool Co\n{line}\nFuel 40.00\nNet 30", TODAY, "5120") is None
+
+
+@pytest.mark.parametrize(
+    "terms",
+    [
+        "Zahlung innerhalb von 10 Tagen mit 2% Skonto, 30 Tage netto",
+        "Zahlbar innerhalb von 10 Tagen abzüglich 2 % Skonto oder innerhalb von 30 Tagen netto.",
+        "Bei Zahlung innerhalb von 10 Tagen gewähren wir\n2% Skonto.",
+        "Pago a 10 días con 2% de descuento, neto 30 días",
+        "Pagamento entro 10 giorni sconto 2%",
+        "Acompte payable à 8 jours",
+    ],
+)
+def test_days_for_a_discount_or_a_part_give_no_due_day(terms):
+    text = f"Facture 9001\nDate: 01/12/2026\n{terms}\nTotal TTC 100,00 €"
+    assert invoices.terms_due(text, TODAY, "9001") == (None, "")
+
+
+@pytest.mark.parametrize("terms", ["Règlement à 30 jours, pas d'escompte", "Zahlbar innerhalb von 30 Tagen ohne Abzug", "Paiement à 30 jours.\nEscompte : néant"])
+def test_foreign_days_to_pay_in_full_still_give_a_due_day(terms):
+    day, _note = invoices.terms_due(f"Facture 9001\n{terms}\nTotal TTC 100,00 €", TODAY, "9001")
+    assert day is not None
+
+
+def test_the_next_part_has_its_own_day():
+    text = "Invoice 9001\nDue date: February 5, 2027\nFirst payment $444.00 due January 5\nFinal payment $1,036.00 due February 5\nTotal $1,480.00"
+    fields = extract_fields(text, as_of=date(2026, 12, 22))
+    assert (fields.payable, fields.primary_due) == (444.0, "2027-01-05")

@@ -1590,6 +1590,15 @@ def _sent(text: str) -> float | None:
     return None
 
 
+def _next_part(text: str, printed: set[float], as_of: date) -> tuple[str, float] | None:
+    """The day and sum of the part of a bill to be paid next (bill_lines.next_part)."""
+    def day(raw: str) -> str | None:
+        raw = raw.strip()
+        return parse_due_date(raw, as_of=as_of) if _DAY_CELL.fullmatch(raw) or _DAY_AND_MONTH.fullmatch(raw) else None
+
+    return bill_lines.next_part(text, printed, day, as_of.isoformat())
+
+
 def _owed(text: str, figures: list[tuple[int, float]], as_of: date) -> tuple[float | None, list[float]]:
     """What the text says is to be paid, and the figures it names as something else. ``figures`` is every amount read,
     with where it starts.
@@ -1628,8 +1637,8 @@ def _owed(text: str, figures: list[tuple[int, float]], as_of: date) -> tuple[flo
         last = found[-1][0]
         owed = max(amount for label, amount in found if label == last)
         return (owed if owed >= 0.01 else None), not_owed
-    if (part := bill_lines.next_part(text, {amount for _at, amount in figures}, lambda raw: parse_due_date(raw, as_of=as_of) if _DAY_CELL.fullmatch(raw.strip()) or _DAY_AND_MONTH.fullmatch(raw.strip()) else None, as_of.isoformat())) is not None:
-        return part, not_owed
+    if (part := _next_part(text, {amount for _at, amount in figures}, as_of)) is not None:
+        return part[1], not_owed
     under = [m.end() for m in _SUBTOTAL_RE.finditer(text)]
     if under:
         totals = [_figure(m) for m in _TOTAL_RE.finditer(text, under[-1])]
@@ -1653,6 +1662,23 @@ def _owed(text: str, figures: list[tuple[int, float]], as_of: date) -> tuple[flo
 # English before the text is read, so its number, total and due date are found as an English one's are.
 _FOREIGN_INVOICE = re.compile(r"\b(?:rechnung|facture|factura|fattura)", re.IGNORECASE)
 _NUMBER_SIGN = r"(?:\s*[-:]?\s*(?:nr\.?|nummer|n\.?[°ºo]\.?|num[ée]ro|n[úu]m(?:ero)?\.?|numero))?"
+_NOT_IN_FULL = re.compile(r"\d\s?%|skonto|escompte|descuento|sconto|rabais|remise|(?<!ohne )abzug|acompte|anzahlung|anticipo|acconto", re.IGNORECASE)
+_NO_DISCOUNT = re.compile(r"(?:pas\s+d['\u2019]|aucun\s+|sans\s+|kein\s+|sin\s+|senza\s+|nessuno\s+)(?:escompte|skonto|descuento|sconto|rabais|remise)", re.IGNORECASE)
+
+
+def _for_less(match: re.Match) -> bool:
+    """Whether the days a foreign invoice gives are for paying less, or a part: its line says so, or the line it runs on to."""
+    text = match.string
+    start = text.rfind("\n", 0, match.start()) + 1
+    end = text.find("\n", match.end())
+    line = text[max(start, match.start() - 100) : len(text) if end < 0 else end][:250]
+    if end >= 0 and not line.rstrip().endswith((".", ";")):
+        after = text[end + 1 : end + 100].split("\n")[0].lstrip()
+        if after[:1].islower() or after[:1].isdigit():
+            line = f"{line} {after}"
+    return bool(_NOT_IN_FULL.search(_NO_DISCOUNT.sub("", line)))
+
+
 _FOREIGN_WORDS = (
     # "Facture d'acompte 26-1147", "Factura de exportación E N.º 0002-31": the kind of invoice, and its letter, before its number.
     (re.compile(r"\b(?:rechnungs?|(?:facture|factura|fattura)(?:\s{1,9}(?:d['\u2019]\s?|de\s{1,3}|di\s{1,3})[^\W\d_]{3,14}(?![^\W_]))?(?:\s{1,9}[A-E](?=\s{1,9}n))?)" + _NUMBER_SIGN + r"\s*:?\s*(?=[A-Z]{0,6}[-/]?\d)", re.IGNORECASE), "invoice no. "),
@@ -1660,7 +1686,8 @@ _FOREIGN_WORDS = (
     (re.compile(r"\b(?:(?:acompte|solde|montant|reste|somme|net|total)(?:[ \t]{1,9}(?:\d{1,3}[ \t]?%|ttc|d[ûu]))?[ \t]{1,9}(?:[àa][ \t]{1,9}(?:payer|r[ée]gler)(?![ \t]{1,9}avant)|d[ûu])(?!\w)|"
                 r"saldo\s+(?:pendiente|a\s+pagar)|importe\s+a\s+pagar)", re.IGNORECASE), "total due"),
     # "Règlement à 30 jours", "Zahlbar innerhalb von 14 Tagen", "Pago a 30 días". The days of a discount have another word before them.
-    (re.compile(r"\b(?:r[èe]glement|paiement|payable|zahlbar|zahlungsziel|zahlung|pago|pagamento|pagadero|pagabile)\b(?:[ \t]{1,9}(?:net|[àa]|sous|dans|les|innerhalb|binnen|von|in|en|entro)){0,4}[ \t:]{1,9}(\d{1,3})[ \t]{1,9}(?:jours|tagen?|d[íi]as|giorni)\b", re.IGNORECASE), r"net \1 days"),
+    # Not beside a discount or a part paid ahead: those days aren't when the whole is due.
+    (re.compile(r"\b(?:r[èe]glement|paiement|payable|zahlbar|zahlungsziel|zahlung|pago|pagamento|pagadero|pagabile)\b(?:[ \t]{1,9}(?:net|[àa]|sous|dans|les|innerhalb|binnen|von|in|en|entro)){0,4}[ \t:]{1,9}(\d{1,3})[ \t]{1,9}(?:jours|tagen?|d[íi]as|giorni)\b", re.IGNORECASE), lambda m: m.group(0) if _for_less(m) else f"net {m.group(1)} days"),
     (re.compile(r"(?<=days, )soit[ \t]{1,9}(?:le|au)[ \t]{1,9}(?=\d)", re.IGNORECASE), "due "),
     (re.compile(r"\b(?:rechnungsbetrag|gesamtbetrag|endbetrag|zahlbetrag|zu\s+zahlen(?:der\s+betrag)?|montant\s+total|total\s+ttc|(?:total|net)\s+[àa]\s+payer|"
                 r"total\s+a\s+pagar|importe\s+total|totale\s+(?:da\s+pagare|fattura))\b", re.IGNORECASE), "total due"),
@@ -1883,6 +1910,10 @@ def extract_fields(text: str, *, as_of: date, extra_vendor: str | None = None) -
     if payable is None:
         amounts = _without_periods(text, amounts, placed)
     due_dates = _due_dates(text, as_of=as_of, billed=bool(invoices or amounts))
+    part = _next_part(text, {amount for _at, amount in placed}, as_of)
+    if part and part[1] == payable:
+        # The part's own day goes with its sum, not the day of the whole or of the last part.
+        due_dates = [part[0], *[day for day in due_dates if day != part[0]]]
     vendors = _unique(m.group(1).strip(" \t-,.") for m in VENDOR_RE.finditer(text))
     if extra_vendor:
         vendors = _unique([extra_vendor, *vendors])
