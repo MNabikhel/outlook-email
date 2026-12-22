@@ -1186,7 +1186,7 @@ a.kpi:hover { border-color: var(--border-strong); text-decoration: none; }
 .plain-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
 .plain-list li { padding: 6px 0; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 1px; min-width: 0; }
 .plain-list li:first-child { border-top: 0; padding-top: 0; }
-.not-read li { overflow-wrap: anywhere; }
+.not-read p, .not-read li { overflow-wrap: anywhere; }
 .day-h { margin: 12px 0 4px; font-size: calc(13px * var(--size)); font-weight: 650; color: var(--text-2); }
 .card > .rd-h:not(:first-child) { margin-top: 16px; }
 .rd-h + .day-h { margin-top: 0; }
@@ -1679,7 +1679,7 @@ a.kpi:hover { border-color: var(--border-strong); text-decoration: none; }
 
 /* The small preview on an email's attachment. */
 .file.has-thumb { padding-top: 0; overflow: hidden; }
-.file-thumb { position: relative; display: block; height: 150px; margin: 0 -12px 10px; border-bottom: 1px solid var(--border); background: var(--surface-2); overflow: hidden; text-decoration: none; }
+.file-thumb { position: relative; display: block; height: 84px; margin: 0 -12px 10px; border-bottom: 1px solid var(--border); background: var(--surface-2); overflow: hidden; text-decoration: none; }
 .file-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: top center; background: #fff; }
 .file-thumb.image img { object-fit: contain; }
 .file-thumb-wait { position: absolute; inset: 0; background: linear-gradient(90deg, transparent, var(--surface), transparent); background-size: 200% 100%; animation: thumb-wait 1.2s linear infinite; }
@@ -1852,6 +1852,7 @@ dialog.update-ask progress { width: 100%; }
 .list-brief, .list-foot { display: none; }
 /* One closed line on what came in, and in it the filed emails to look over. */
 .came-in { margin: 0; overflow-wrap: anywhere; }
+.came-undo { margin-top: 8px; }
 .came-in summary { cursor: pointer; line-height: 1.5; }
 .came-in .look { color: var(--accent); white-space: nowrap; }
 .came-in summary:hover .look { text-decoration: underline; }
@@ -1941,6 +1942,8 @@ dialog.update-ask progress { width: 100%; }
    The open email, digest or settings page in full; with none open, the list and its overview. On screen each scrolls
    in its own pane, so paper would get the first screen only. In the light colours whatever the theme. */
 @media print {
+  .rd-body.cut { max-height: none; -webkit-mask-image: none; mask-image: none; }
+  .rd-body-more { display: none; }
   :root:root:root {
     color-scheme: light;
     --bg: #ffffff; --surface: #ffffff; --surface-2: #ffffff; --surface-3: #eef0f4;
@@ -1969,8 +1972,18 @@ dialog.update-ask progress { width: 100%; }
   .enter, .item.leaving { animation: none; }
 }
 
+/* The invoice, amount and due day under the sender; the first lines of a long message; a file's other actions. */
+.rd-short { margin: 0; font-size: calc(14px * var(--size)); font-weight: 600; font-variant-numeric: tabular-nums; }
+.rd-body.cut { max-height: calc(14 * 1.55em); overflow: hidden; -webkit-mask-image: linear-gradient(#000 80%, transparent); mask-image: linear-gradient(#000 80%, transparent); }
+.rd-body-more { margin-top: 8px; }
+.file-more { display: contents; }
+.file-more > summary { list-style: none; }
+.file-more > summary::-webkit-details-marker { display: none; }
+.file-more[open] > summary { background: var(--surface-3); }
+.file-more-list { display: flex; gap: 4px; flex-wrap: wrap; flex-basis: 100%; }
+
 /* The other email with the same invoice number, and what differs. */
 .rd-alert.plain { background: var(--surface); border-color: var(--border-strong, var(--border)); }
 .same-bill p { margin: 0 0 6px; color: var(--text); }
 .same-bill .row-actions { margin-top: 8px; }
-.differs { background: var(--warn-soft); color: var(--warn); font-weight: 600; padding: 1px 5px; border-radius: 4px; }
+.not-same { background: var(--warn-soft); color: var(--warn); font-weight: 600; padding: 1px 5px; border-radius: 4px; }

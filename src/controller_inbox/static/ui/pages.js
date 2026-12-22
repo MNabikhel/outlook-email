@@ -59,7 +59,7 @@ export function getStarted(meta, actions) {
       h("p", { class: "kicker" }, meta.today_long),
       h("h1", { class: "page-title" }, "Get started"),
       h("p", { class: "lede" }, "No mail yet. Save messages from Outlook into the drop folder, then process them."),
-      ...notRead(meta.not_read),
+      ...notRead(meta.not_read, actions),
       h(
         "ol",
         { class: "set-steps" },
@@ -80,14 +80,22 @@ export function getStarted(meta, actions) {
 
 /* Mail CloseDesk knows it couldn't read (a message Outlook won't hand over, Microsoft 365 asking for a sign-in): named,
    so it can be opened where it is, until it comes in. */
-function notRead(rows) {
+function notRead(rows, actions) {
   return (rows || []).map((row) =>
     h(
       "section",
       { class: "card not-read" },
       h("h2", { class: "rd-h" }, icon("alert", 14), " ", row.title),
       h("p", null, row.text),
-      row.items.length ? itemList(row.items, "", (item) => [h("b", null, item.title), h("small", null, item.text)]) : null
+      row.items.length ? itemList(row.items, "", (item) => [h("b", null, item.title), h("small", null, item.text)]) : null,
+      row.files_to && actions
+        ? h(
+            "div",
+            { class: "row-actions" },
+            h("button", { type: "button", class: "btn btn-sm", onclick: () => actions.openFailed() }, "Open the folder"),
+            h("button", { type: "button", class: "btn btn-sm btn-primary", title: "Take this off Today. The files stay in their folder.", onclick: () => actions.okFailed(row.files_to) }, "OK")
+          )
+        : null
     )
   );
 }
@@ -125,6 +133,10 @@ function sortOffer(offer, actions) {
   );
 }
 
+/** The figures count tasks, the list's filters its emails: where the two differ (an email with two tasks, one put away),
+    the figure says what it counts, so the same words never stand by two numbers. */
+const tasksSaid = (words, tasks, emails) => (tasks === emails ? words : `Tasks ${words.toLowerCase()}`);
+
 export function todayView(data, meta, actions) {
   if (!meta.counts.emails && actions) return getStarted(meta, actions);
   const k = data.kpis;
@@ -142,8 +154,8 @@ export function todayView(data, meta, actions) {
         "div",
         { class: "kpis" },
         kpi("Open tasks", k.open_actions, "", "/app/tasks"),
-        kpi("Overdue", k.overdue_actions, k.overdue_actions ? "warn" : ""),
-        kpi("Due today", k.due_today),
+        kpi(tasksSaid("Overdue", k.overdue_actions, data.focus.filter((row) => row.overdue).length), k.overdue_actions, k.overdue_actions ? "warn" : ""),
+        kpi(tasksSaid("Due today", k.due_today, data.focus.filter((row) => row.due_today).length), k.due_today),
         kpi("Fraud flags", meta.counts.fraud_alerts, meta.counts.fraud_alerts ? "danger" : "", "/app/fraud"),
         meta.coding.review && !meta.coding.waiting ? kpi("AP to code", meta.coding.review, "", "/app/coding") : null
       ),
@@ -183,7 +195,12 @@ export const fraudCheckLink = (data) =>
 /** One closed line on every email that came in. Opened, it lists the filed ones: "Needs me" puts one on Today, and those
     with nothing left to do are marked done together. */
 export function cameIn(data, actions) {
-  const came = data.today.came_in;
+  const n = data.today.undo;
+  const line = cameLine(data.today.came_in, actions);
+  return n ? h("div", null, line, h("button", { type: "button", class: "btn btn-sm came-undo", onclick: (event) => actions.undoFiled(event.currentTarget) }, `Undo (${n} marked done)`)) : line;
+}
+
+function cameLine(came, actions) {
   if (!came.filed.length) return h("p", { class: "came-in" }, came.line);
   const n = came.closable.length;
   return h(
@@ -239,7 +256,7 @@ export function todayBrief(data, meta, actions) {
           itemList(data.alerts, "", (item) => [levelTag(item), mailLink(item.id, item.subject, "today"), h("small", null, `${item.sender} · ${item.summary || ""}`)])
         )
       : null,
-    ...notRead(meta && meta.not_read),
+    ...notRead(meta && meta.not_read, actions),
     nextCard(data),
     meetingsCard(data.meetings_today || []),
   ].filter(Boolean);

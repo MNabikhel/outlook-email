@@ -90,8 +90,9 @@ def _meeting_overlaps(meeting: dict, first: date, last: date) -> bool:
 
 def not_read(store: Store, settings: Settings) -> list[dict]:
     """Mail CloseDesk knows it couldn't read, for Today in both views: the messages in Outlook that couldn't be copied,
-    each named so it can be opened there, and why Microsoft 365 couldn't be read. Each goes once it is read."""
-    from controller_inbox import outlook_sync
+    each named so it can be opened there, the dropped files that couldn't be read (until OK), and why Microsoft 365
+    couldn't be read. Each goes once it is read."""
+    from controller_inbox import outlook_sync, unread_files
     from controller_inbox.overnight import GRAPH_NOTE_KEY
 
     found = []
@@ -107,6 +108,8 @@ def not_read(store: Store, settings: Settings) -> list[dict]:
                 "items": items,
             }
         )
+    if files := unread_files.view(store, settings):
+        found.append(files)
     note = store.get_state(GRAPH_NOTE_KEY) if settings.graph_configured else ""
     if note:
         found.append({"title": "Microsoft 365 mail wasn't read", "text": note, "items": []})
@@ -119,9 +122,10 @@ MOST_NOT_READ = 10
 def digest_now(store: Store, settings: Settings, as_of: date, *, whole: bool = False) -> dict:
     """Today's digest as of ``as_of``, built fresh and not saved: the chat's focus list, and (``whole``: all of it, with
     where the mail that came in went) the Today pages'."""
-    from controller_inbox import statements
+    from controller_inbox import on_hold, statements
 
     statements.refresh(store, settings)
+    on_hold.refresh(store, settings)
     return build_digest(
         store,
         as_of=as_of,
@@ -341,13 +345,15 @@ def mark_paying(
     on ``day`` (by phone, say), or "undo" the last of these. With ``note_id``, a colleague's email that asks to hold a
     bill without saying which: "hold" puts it on this one, in the colleague's words, and "not" says it is about none of
     them. It moves no money, closes no task, and lifts no warning. The key of the notice that says what was done."""
-    from controller_inbox import bills, pay_word
+    from controller_inbox import bills, on_hold, pay_word
 
     if state not in pay_word.STATES:
         raise Invalid("A bill is put on hold, taken off hold, or given an OK.")
     who, reason = " ".join(who.split())[:80], " ".join(reason.split())[:200]
     if state == "undo":
-        return "bill-undone" if store.drop_pay_mark([(email_id, bill)]) else "bill-nothing"
+        dropped = store.drop_pay_mark([(email_id, bill)])
+        on_hold.refresh(store, settings, today)
+        return "bill-undone" if dropped else "bill-nothing"
     email = store.get_email(email_id)
     if email is None:
         raise Missing(email_id)
@@ -355,6 +361,7 @@ def mark_paying(
         raise Invalid(notice="bill-held")
     if state == "not":
         store.add_pay_mark(email_id, "", "not", note_id=email_id)
+        on_hold.refresh(store, settings, today)
         return "bill-none"
     found = [one.key for one in bills.of_email(store, settings, email, today)]
     bill = bill or (found[0] if len(found) == 1 else "")
@@ -379,6 +386,7 @@ def mark_paying(
     else:
         who = ""
     store.add_pay_mark(email_id, bill, state, who=who, address=address, said_on=said_on, reason=reason, note_id=note_id)
+    on_hold.refresh(store, settings, today)
     return {"hold": "bill-on-hold", "lifted": "bill-lifted", "ok": "bill-ok"}[state]
 
 

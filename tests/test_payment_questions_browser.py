@@ -22,7 +22,7 @@ def test_what_you_know_and_the_reply_in_the_browser(store, settings, page, drop,
         page.goto(f"{base}{path}{email.id}")
         page.wait_for_selector(box)
         words = page.locator(box).inner_text()
-        assert "came in Nov 6, due Dec 5, on your bills" in words and "not in your mail. They say $1,145.00" in words
+        assert "came in Nov 6, due Dec 5 (16 days late), on your bills" in words and "not in your mail. They say $1,145.00" in words
         if width == 1366:
             assert page.locator(box).bounding_box()["y"] < 700, "seen without scrolling"
         page.get_by_role("button", name="Draft").first.click()

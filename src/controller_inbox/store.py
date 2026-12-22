@@ -839,12 +839,16 @@ class Store:
             self._quiet(conn, email.id)
         elif done:
             now = conn.execute("SELECT id, status, COALESCE(source, '') AS source FROM action_items WHERE email_id = ?", (email.id,)).fetchall()
-            let_go = _waits_for_a_check(_loads(filed["flags"], []), filed["category"]) and not _waits_for_a_check(email.flags, email.category.value)
+            waits = _waits_for_a_check(email.flags, email.category.value)
+            # Done before it was held: its tasks went while it is, and are done with it again once it is let go. One
+            # marked done while it was held gets them for the first time, open.
+            was_done = with_it - {row["id"] for row in rows}
+            let_go = _waits_for_a_check(_loads(filed["flags"], []), filed["category"]) and not waits and not was_done
             new = [] if let_go else [
                 row["id"] for row in now if row["status"] == "open" and row["id"] not in status and row["source"] not in _PHONE_SOURCES
             ]
             conn.executemany("UPDATE action_items SET status = 'done' WHERE id = ?", [(task,) for task in new])
-            kept = [row["id"] for row in now if row["id"] in with_it]
+            kept = sorted(with_it) if waits else [row["id"] for row in now if row["id"] in with_it]
             conn.execute("UPDATE emails SET done_tasks = ? WHERE id = ?", (json.dumps(kept + new), email.id))
 
     def _file_keys(self, conn: sqlite3.Connection, email: EmailRecord) -> None:
@@ -1686,6 +1690,8 @@ class Store:
         if due_to:
             clauses.append("a.due_date IS NOT NULL AND a.due_date <= ?")
             params.append(due_to)
+        from controller_inbox import on_hold
+
         sql = f"""
             SELECT a.*, e.subject AS email_subject, e.sender_name, e.sender_email,
                    e.category AS email_category, e.importance AS email_importance,
@@ -1718,7 +1724,8 @@ class Store:
                 importance_score=0,
             )
             results.append((action, stub))
-        return results
+        shown = on_hold.titled(self, [action for action, _stub in results])  # one to enter a bill on hold says so
+        return [(action, stub) for action, (_was, stub) in zip(shown, results, strict=True)]
 
     def set_action_status(self, action_id: str, status: str, *, conn: sqlite3.Connection | None = None) -> bool:
         """Tick a task off, or open it again: on an email put away until later it waits with the others ("snoozed") and
@@ -1915,6 +1922,26 @@ class Store:
                 "SELECT id, email_id, title, detail FROM action_items WHERE source = 'vendor_statement' AND status != 'done' ORDER BY id"
             ).fetchall()
 
+    def tasks_of(self, source: str) -> list[ActionItem]:
+        """Every task of one kind, done or not."""
+        with self.connect() as conn:
+            return [_action_from_row(row) for row in conn.execute("SELECT * FROM action_items WHERE source = ? ORDER BY id", (source,))]
+
+    def holds_marker(self) -> str:
+        """Changes when anything does that says which bills are on hold, or which task is for one (on_hold.py)."""
+        with self.connect() as conn:
+            return self.invoices_marker() + repr([tuple(conn.execute(sql).fetchone()) for sql in (
+                "SELECT COUNT(*), MAX(n) FROM pay_marks",
+                "SELECT COUNT(*), total(rowid), MAX(at) FROM copy_answers",
+                "SELECT COUNT(*), total(rowid), MAX(done_at) FROM emails WHERE COALESCE(done_at, '') != ''",
+                "SELECT COUNT(*), total(rowid), total(rowid * length(title)) FROM action_items WHERE status != 'done' AND source IN ('invoice', 'bionic', 'pay_hold')",
+            )])
+
+    def done_in(self, conversations: set[str]) -> set[str]:
+        """The emails of these conversations that are marked done."""
+        with self.connect() as conn:
+            return {row["id"] for row in _in_chunks(conn, "SELECT id FROM emails WHERE COALESCE(done_at, '') != '' AND conversation_id IN ({})", sorted(conversations))}
+
     def retitle_task(self, action_id: str, title: str, detail: str) -> None:
         with self.connect() as conn:
             conn.execute("UPDATE action_items SET title = ?, detail = ? WHERE id = ?", (title, detail, action_id))
@@ -1938,11 +1965,12 @@ class Store:
         with self.connect() as conn:
             return {row["id"]: row["rowid"] for row in conn.execute("SELECT rowid, id FROM emails")}
 
-    def done_invoices(self) -> list[tuple[str, str, str, str]]:
+    def done_invoices(self, *, copies: bool = False) -> list[tuple[str, str, str, str]]:
         """The invoices of the bills marked done, as ``find_duplicate_invoices`` finds them, in one go: (number, its
         sender's address, the file's SHA-256, the email's id). Not of mail that only names one (a colleague's question),
-        nor of mail held as possible payment fraud: marking those done says nothing about the bill."""
-        done = _INVOICES_HELD.format(emails=f"WHERE COALESCE(done_at, '') != '' AND {_BRINGS_INVOICE} AND NOT {_HELD_SQL} AND NOT ({_CLOSED_COPY})")
+        nor of mail held as possible payment fraud: marking those done says nothing about the bill.
+        ``copies``: those closed as another copy of a bill instead."""
+        done = _INVOICES_HELD.format(emails=f"WHERE COALESCE(done_at, '') != '' AND {_BRINGS_INVOICE} AND NOT {_HELD_SQL} AND {'' if copies else 'NOT '}({_CLOSED_COPY})")
         with self.connect() as conn:
             rows = conn.execute(f"SELECT number, sender_email, sha256, email_id FROM ({done}) WHERE COALESCE(number, '') != ''").fetchall()
         return [(row["number"], row["sender_email"] or "", row["sha256"] or "", row["email_id"]) for row in rows]
@@ -2155,6 +2183,15 @@ class Store:
                 marks = ", ".join("?" for _ in chunk)
                 found |= {row[0] for row in conn.execute(f"SELECT id FROM emails WHERE id IN ({marks}) AND {_BRINGS_INVOICE}", chunk)}
         return found
+
+    def bills_without_file(self, domains: Iterable[str]) -> list[str]:
+        """The emails from these domains filed as an invoice to pay that bring no invoice file."""
+        domains = sorted(domains)
+        with self.connect() as conn:
+            rows = conn.execute(
+                f"""SELECT e.id FROM emails e WHERE lower(substr(e.sender_email, instr(e.sender_email, '@') + 1)) IN ({', '.join('?' * len(domains))})
+                    AND e.category = 'ap_invoice' AND NOT EXISTS (SELECT 1 FROM attachments a WHERE a.email_id = e.id AND a.document_type = 'ap_invoice')""", domains).fetchall()
+        return [row[0] for row in rows]
 
     def unpaid_invoice_ids(self) -> list[str]:
         """Emails to enter in AP (``_BRINGS_INVOICE``), not marked done, newest first (bills.py)."""

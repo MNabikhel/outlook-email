@@ -4,7 +4,8 @@
     {{ email.category.value | label_doc }}{% if email.folder %} · {{ email.folder | capitalize }}{% endif %}
   </p>
   <h2>{{ email.titled }}</h2>
-  <p class="muted">{{ email.sender_name or email.sender_email }}{% if email.sender_name and email.sender_email %} &lt;{{ email.sender_email }}&gt;{% endif %} · {{ email.received_at | shortdt }}</p>
+  <p class="muted">{{ email.sender_name or email.sender_email }}{% if email.sender_name and email.sender_email %} &lt;{{ email.sender_email }}&gt;{% endif %} · {{ email.received_at | shortdt }}{% if sent_to %} · <span title="{{ sent_to | join(', ') }}">to {{ sent_to[0] }}{% if sent_to | length > 1 %}, +{{ sent_to | length - 1 }}{% endif %}</span>{% endif %}</p>
+  {% if in_short %}<p class="in-short">{{ in_short }}</p>{% endif %}
   {% if locked %}
   <p class="warn-box">Held as possible payment fraud. Verify by phone using a number you already have. Don't pay, and don't reply with account details.{% if email.attachments %} Its files are locked until you mark it safe.{% endif %}</p>
   {% elif 'payment_caution' in email.flags %}
@@ -12,16 +13,15 @@
   {% endif %}
   {% include "_same_bill.html" %}
   {% include "_done.html" %}
-  {% if email.summary %}<p class="preview-summary">{{ email.summary }}</p>{% endif %}
+  {% if summary %}<p class="preview-summary">{{ summary }}</p>{% endif %}
   {% with known_class="preview-part" %}{% include "_known.html" %}{% endwith %}
   {% include "_mail_tools.html" %}
-  {% with coding_class="preview-part" %}{% include "_coding_panel.html" %}{% endwith %}
 
-  {% if email.actions %}
+  {% if tasks %}
   <section class="preview-part">
     <h3>Tasks</h3>
     <ul class="actions">
-      {% for action in email.actions %}
+      {% for action in tasks %}
       <li class="{{ 'is-done' if action.status.value == 'done' else '' }}">
         <div>
           <strong>{{ action.title }}</strong>
@@ -40,7 +40,7 @@
 
   <section class="preview-part">
     <h3>Email</h3>
-    <pre class="body">{{ email.body_text or '(no text)' }}</pre>
+    {% include "_message.html" %}
   </section>
 
   {% if files %}
@@ -63,6 +63,7 @@
     </ul>
   </section>
   {% endif %}
+  {% with coding_class="preview-part" %}{% include "_coding_panel.html" %}{% endwith %}
   {% if lesson %}
   <div class="preview-part">
     <p>{{ lesson.said }}</p>

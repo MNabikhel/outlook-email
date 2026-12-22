@@ -89,6 +89,8 @@ def build_digest(
 ) -> dict[str, Any]:
     """``finance`` adds month-end and close sections; invoices and cash show whenever there are any. ``whole``, for the
     Today pages: every row of the focus list, not the first ``FOCUS_LIMIT``, and where each email that came in went."""
+    from controller_inbox import on_hold
+
     tz = tz or generated_at.tzinfo or timezone.utc
     store.wake_later(as_of.isoformat())  # what was put away until today is back
     start, end = digest_window(as_of, tz, lookback_days)
@@ -156,18 +158,20 @@ def build_digest(
         )
     ]
 
-    focus = _focus(as_of, window_emails, open_actions, full, done, store.back_days(), store.asked_ids(), start=start)
-    came = _came_in(window_emails, {row["email_id"] for row in focus}, away, done, as_of) if whole else None
+    focus = _focus(as_of, window_emails, open_actions, full, done, store.back_days(), store.asked_ids(), start=start, held=on_hold.line_of_task(store))
+    listed = {row["email_id"] for row in focus}
+    came = _came_in(window_emails, listed, away, done, as_of)
     focus = focus if whole else focus[:FOCUS_LIMIT]
     more = _more(focus, open_actions, today, store.unlooked_ids())
-    by_folder = {name: [e for e in to_do if (e.folder or "informational") == name] for name in FOLDER_LABELS}
+    # What needs you is what is on the list, as Today counts it: also filed mail you asked for, or with a task due now.
+    by_folder = {name: [e for e in to_do if ("important" if e.id in listed else e.folder or "informational") == name] for name in FOLDER_LABELS}
     newsletters = sum(1 for e in by_folder["informational"] if e.category == DocumentType.NEWSLETTER)
 
     close_day = month_end(as_of)
     kpis = {
         "emails": len(window_emails),
         "total_emails": total_emails,
-        "need_you": len(by_folder["important"]),
+        "need_you": came["need_you"],
         "dealt_with": len(window_emails) - len(to_do),
         "worth_knowing": len(by_folder["informational"]),
         "filed": len(by_folder["reference"]),
@@ -214,7 +218,7 @@ def build_digest(
         "close_items": [_email_card(e, as_of) for e in close_items],
     }
     payload["coming_up"] = coming_up(payload)
-    if came is not None:
+    if whole:
         payload["came"] = came
     if not save:
         return payload
@@ -226,24 +230,26 @@ def build_digest(
 
 def _focus(
     as_of: date, window_emails, open_actions, full, done: set[str] | frozenset[str] = frozenset(),
-    back: dict[str, str] | None = None, asked: set[str] | frozenset[str] = frozenset(), *, start: datetime,
+    back: dict[str, str] | None = None, asked: set[str] | frozenset[str] = frozenset(), *, start: datetime, held: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """Rank what the manager should do first. One row per email, best reason wins.
 
     Mail marked done is left out, except a payment-change warning: it stays until its phone check is done. ``back``:
     mail put away until a day that has come (the day, by email): on the list until it is dealt with, however old it is.
     ``asked``: mail the person put on the list ("Needs me"), there until it is dealt with too.
+    ``held``: by its task, who put a bill on hold.
     ``start``: where the window of new mail starts; a request from before it that is still open says since when it waits.
     ``for_today`` says whether a row is among those left for today: not one from before the window that is only due in the
     days ahead, or waits with no date, or one request would keep the day open all week.
     """
-    back = back or {}
+    back, held = back or {}, held or {}
     today = as_of.isoformat()
     waiting_from = datetime.combine(as_of - timedelta(days=WAITING_DAYS), time.min, tzinfo=start.tzinfo)
     window_ids = {e.id for e in window_emails}
     best: dict[str, dict[str, Any]] = {}
     task_counts: Counter[str] = Counter()
     late: set[str] = set()
+    now_due: set[str] = set()  # held mail with them, as Tasks and the figures beside the list count it
 
     for action, stub in open_actions:
         email = full(stub.id)
@@ -256,6 +262,8 @@ def _focus(
         due = action.due_date
         if due and due < today and not fraud:
             late.add(email.id)
+        if due == today:
+            now_due.add(email.id)
         if fraud:
             score, kind, label = 1000, "fraud", "Verify by phone"
         elif back.get(email.id, "") >= today:
@@ -281,7 +289,7 @@ def _focus(
         else:
             continue
         score += _PRIORITY_WEIGHT.get(action.priority.value, 0) + email.importance_score // 10
-        row = _focus_row(email, kind, label, score, action=action)
+        row = _focus_row(email, kind, label, score, action=action, stopped=held.get(action.id, ""))
         if email.id not in best or best[email.id]["score"] < score:
             best[email.id] = row
 
@@ -312,6 +320,7 @@ def _focus(
         row["rank"] = index
         row["for_today"] = row["email_id"] in window_ids or row["kind"] not in ("due_soon", "due_week", "waiting")
         row["overdue"] = row["email_id"] in late
+        row["due_today"] = row["email_id"] in now_due
         row["more_tasks"] = max(0, task_counts.get(row["email_id"], 0) - (1 if row.get("action_id") else 0))
     return ranked
 
@@ -390,13 +399,13 @@ def _back_label(day: str, today: str) -> str:
     return "Back today" if day >= today else f"Back since {_short_day(day)}"
 
 
-def _focus_row(email: EmailRecord, kind: str, label: str, score: int, *, action=None) -> dict[str, Any]:
+def _focus_row(email: EmailRecord, kind: str, label: str, score: int, *, action=None, stopped: str = "") -> dict[str, Any]:
     return {
         "kind": kind,
         "label": label,
         "score": score,
         "title": action.title if action else email.titled,
-        "summary": email.summary,
+        "summary": stopped or email.summary,  # who stopped it, before what the email says
         "subject": email.titled,
         "sender": email.sender_name or email.sender_email,
         "email_id": email.id,
