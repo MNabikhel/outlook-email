@@ -354,6 +354,7 @@ def test_a_question_without_its_mark_is_one(drop):  # noqa: F811
     [
         ("That works. Post it on the 31st and send me the entry number after.", "2026-12-31"),
         ("Book it to 6400.", None),
+        ("Void check 10442 and send me the new number afterwards.", None),
         ("Void check 10442 and reissue it to the new address.", None),
         ("Pay the Harlan bill Tuesday.", "2026-12-22"),
         ("Call Harlan about the credit.", None),

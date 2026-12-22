@@ -356,7 +356,7 @@ _FIRST_HALF = re.compile(r"\b(?:find|reach\s+out|sign|print|complete|fill|downlo
 _FINISHES = re.compile(r"(?:find\s+out|sign|return|send|e-?mail|forward|mail|give|let|tell|show|fix|submit|upload|attach)\b", re.IGNORECASE)
 
 # "... and make a list of what's missing", "and send the vendor a copy", "and run it again": of what the first half is about.
-_OF_THE_FIRST = re.compile(r"[^,;.?!\n]*?\b(?:a\s+copy|copies|the\s+(?:original|total|result|answer)s?|again|a\s+list\s+of\s+what|a\s+new\s+one|give\s+(?:me|us)\s+a\s+(?:call|shout|ring|buzz|holler))\b", re.IGNORECASE)
+_OF_THE_FIRST = re.compile(r"[^,;.?!\n]*?\b(?:a\s+copy|copies|the\s+(?:original|total|result|answer)s?|again|a\s+list\s+of\s+what|a\s+new\s+one|give\s+(?:me|us)\s+a\s+(?:call|shout|ring|buzz|holler)|(?:after|afterwards|when\s+(?:it\s+is|it's|you're)\s+done)(?=\s*(?:[.!?]|$)))\b", re.IGNORECASE)
 
 
 def wants_work(sentence: str) -> bool:
