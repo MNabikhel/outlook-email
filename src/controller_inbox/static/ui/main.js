@@ -5,7 +5,7 @@
 import { $, h, icon, replace, toast, plural, isTyping, keepTabIn, reducedMotion, skeletonList, skeletonReader } from "./dom.js";
 import { getJSON, inSentence, postJSON } from "./api.js";
 import { alsoWaiting, hasWords, listSpec, loadList, needsReview, pageOf, rowEl, rowId, toReview, typedWords } from "./lists.js";
-import { emailView, fileView, errorView, closeTip, draftReply, openOriginal, showPosition } from "./reader.js";
+import { emailView, fileView, errorView, closeTip, draftReply, openOriginal, showPosition, toKept } from "./reader.js";
 import { todayView, todayBrief, cameIn, fraudCheckLink, getStarted, fraudView, codingView, codingBrief, billsView, billsBrief, digestView, emptyReader } from "./pages.js";
 import { createSettings } from "./settings.js";
 import { createChat } from "./chat.js";
@@ -847,7 +847,7 @@ function move(dir) {
   S.sel = shown[i].key;
   updateSelection();
   // Keys act on the list from now on (Enter opens the row, not a link that had focus).
-  if (!listPane.contains(document.activeElement)) focusList();
+  if (document.activeElement !== $(".items", listPane)) focusList(); // nor a quick filter just chosen
   if (reading) {
     // Reading: the next email opens as you move, like a mail app's reading pane.
     clearTimeout(stepTimer);
@@ -1848,6 +1848,8 @@ async function putBillBack(bill, button) {
 /** What you say about paying a bill (a hold, its end, an OK you were given), with Undo. ``undo``: the bill it was set
     on, when that isn't the one named. False when it was refused, with why. */
 async function payMark(mark) {
+  // Undo in the message goes with it: the keys go back to the bill.
+  if (mark.state === "undo" && $("#toasts").contains(document.activeElement)) toKept(`pay ${mark.bill} hold`);
   try {
     const result = await postJSON("/api/bills/pay", mark);
     billsChanged(result.counts);
