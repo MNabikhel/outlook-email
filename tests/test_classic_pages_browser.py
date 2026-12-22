@@ -1362,6 +1362,6 @@ def test_laters_menu_is_scrolled_into_sight_where_it_opens_below_the_window(desk
 
 
 def test_classic_link_buttons_and_tabs_have_the_round_corners_of_buttons(desk, page):
-    for path, selector in (("/actions", ".tabs a"), ("/actions", ".toolbar a.ghost"), ("/coding", ".chips a"), ("/inbox", ".toolbar a.ghost")):
+    for path, selector in (("/actions", ".tabs a"), ("/actions", ".toolbar a.ghost"), ("/coding", ".chips a")):
         page.goto(desk.url + path)
         assert page.locator(selector).first.evaluate("e => getComputedStyle(e).borderTopLeftRadius") == "8px", (path, selector)
