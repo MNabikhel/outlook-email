@@ -1228,7 +1228,8 @@ def test_an_update_still_running_after_the_laptop_slept_is_left_alone(launch, mo
     )
     try:
         assert holder.stdout.readline().strip() == "held"
-        monkeypatch.setattr(launch, "_started_at", lambda pid: time.time() - 3600)  # running since before it said so
+        # Running since before it said so (asked of the system, this stand-in started only now).
+        monkeypatch.setattr(launch, "_alive", lambda pid, started=0.0, **_: pid == holder.pid and holder.poll() is None)
         download = launch.ROOT / ".update-abc"
         download.mkdir()
         mark = launch.ROOT / launch.UPDATING_MARK
