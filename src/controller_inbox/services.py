@@ -288,18 +288,10 @@ def bills_to_pay(store: Store, settings: Settings, email_id: str, today: date) -
 
 
 def bills_leaving(store: Store, settings: Settings, email_id: str, today: date) -> int:
-    """How many bills leave Bills to pay when this email is marked done: not one that another email has a copy of, which
-    is still to pay there."""
+    """How many bills are no longer to pay in Bills to pay once this email is marked done (``bills.leaving``)."""
     from controller_inbox import bills
-    from controller_inbox.store import invoice_key
 
-    if not store.bringing_invoices([email_id]) or (email := store.get_email(email_id)) is None:
-        return 0
-    copies = {other for number in email.extracted.invoice_numbers for other in store.find_duplicate_invoices(number, email_id)}
-    listed = [bill for group in bills.board(store, settings, today, only={email_id, *copies})["groups"] for bill in group["bills"]]
-    # Of the copies of one bill, one is counted.
-    copied = {(invoice_key(bill["invoice"]), bill["amount"], bill["currency"]) for bill in listed if bill["id"] != email_id and not bill["counted"]}
-    return sum(1 for bill in listed if bill["id"] == email_id and bill["counted"] and (invoice_key(bill["invoice"]), bill["amount"], bill["currency"]) not in copied)
+    return bills.leaving(store, settings, email_id, today) if store.bringing_invoices([email_id]) else 0
 
 
 def mark_done(store: Store, email_id: str, done: bool) -> int:

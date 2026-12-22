@@ -42,7 +42,7 @@ def test_done_goes_back_saying_how_many_tasks_were_closed_with_the_email(client,
     tasks = _statuses(loaded, "demo-inv-10482-dup").count("open")
     assert tasks > 1
     done = client.post("/inbox/demo-inv-10482-dup/done?next=/folder/important%3Flimit%3D400%23mail-demo-pbc")
-    assert done.headers["location"] == f"/folder/important?limit=400&closed={tasks}#mail-demo-pbc"
+    assert done.headers["location"] == f"/folder/important?limit=400&closed={tasks}&bills=1#mail-demo-pbc"
     # Said once: a form on the page that says it doesn't carry it on, and undoing it says nothing of the kind.
     page = client.get(f"/folder/important?closed={tasks}").text
     assert "closed=" not in page
@@ -63,12 +63,25 @@ def test_done_on_an_email_says_when_its_bill_leaves_bills_to_pay(client, loaded)
 
 
 @pytest.mark.parametrize("copy", ["demo-inv-10482", "demo-inv-10482-dup"])
-def test_done_on_one_copy_of_a_bill_doesnt_say_the_bill_is_off_bills_to_pay(client, copy):
-    """The other copy is still to pay there, for the same total."""
-    before = client.get("/api/bills").json()["totals"]
-    assert "its bill goes off Bills to pay" not in client.get(f"/inbox/{copy}").text
-    assert client.post(f"/api/mail/{copy}/done", json={"done": True}).json()["bills"] == 0
-    assert client.get("/api/bills").json()["totals"] == before
+def test_done_on_either_copy_of_a_bill_says_the_bill_is_off_bills_to_pay(client, copy):
+    """The other copy isn't added up any more then, so the total goes down by the bill."""
+    owed = lambda: client.get("/api/bills").json()["totals"]  # noqa: E731
+    before = owed()
+    assert "its bill goes off Bills to pay" in client.get(f"/inbox/{copy}").text
+    assert client.post(f"/api/mail/{copy}/done", json={"done": True}).json()["bills"] == 1
+    assert owed() != before
+
+
+def test_done_on_a_bill_whose_other_copy_is_still_to_pay_says_nothing_of_it(client, loaded, settings):
+    """The same number, amount and vendor from another address: that one is still added up."""
+    from controller_inbox import bills
+
+    kept = bills.board(loaded, settings, TODAY)
+    row = next(bill for group in kept["groups"] for bill in group["bills"] if bill["id"] == "demo-inv-10482")
+    mine = {**row, "counted": True, "_copy_of": None, "_from": "a.example", "_sha256": ""}
+    other = {**mine, "id": "other", "counted": False, "_copy_of": (mine["id"], mine["key"]), "_from": "b.example"}
+    assert bills._leaving(loaded, [mine, other]) == {}
+    assert bills._leaving(loaded, [mine, {**other, "_from": "a.example"}]) == {mine["id"]: 1, "other": 1}
 
 
 def test_undo_puts_an_email_back_where_done_took_it_from(client, loaded):
