@@ -1,0 +1,46 @@
+{# A vendor's statement beside the invoices in the mail (statements.py). Needs: email, statement, say. #}
+<section class="panel" id="statement">
+  <span class="statement-state {{ statement.tone }}">{{ statement.badge }}</span>
+  <h3>Statement check</h3>
+  {{ say(statement_said) }}
+  {% if statement.why %}
+  <p>{{ statement.why }}{% if statement.file_n %} <a href="/inbox/{{ email.id }}/files/{{ statement.file_n }}">See what was read from it</a>{% endif %}</p>
+  {% else %}
+  <p>{{ statement.head }}{% if statement.since %} <span class="muted">Checked against the mail here since {{ statement.since }}.</span>{% endif %}</p>
+  <table class="statement-table">
+    <thead><tr><th scope="col">Invoice</th><th scope="col">Date</th><th scope="col" class="sum">On the statement</th><th scope="col">In your mail</th></tr></thead>
+    <tbody>
+      {% for row in statement.rows %}
+      <tr class="{{ 'is-open' if row.ends else '' }}">
+        <td><b>{{ row.number }}</b></td>
+        <td class="day">{{ row.date_label }}</td>
+        <td class="sum">{{ row.amount_label }}</td>
+        <td class="said">
+          {% if row.email_id %}<a href="/inbox/{{ row.email_id }}{% if row.file_n %}/files/{{ row.file_n }}{% endif %}">{{ row.text }}</a>{% else %}{{ row.text }}{% endif %}
+          {% if row.can_have or row.have %}
+          <form method="post" action="/inbox/{{ email.id }}/statement">
+            <input type="hidden" name="number" value="{{ row.number }}"/>
+            {% if row.have %}<input type="hidden" name="undo" value="1"/>{% endif %}
+            <button type="submit" class="tiny ghost" aria-label="{{ 'Undo: we have' if row.have else 'We have it:' }} {{ row.number }}"{% if not row.have %} title="It came another way: on paper, through a portal, to a colleague"{% endif %}>{{ 'Undo' if row.have else 'We have it' }}</button>
+          </form>
+          {% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% if statement.also %}<p class="muted">Also on it: {{ statement.also | join('; ') }}</p>{% endif %}
+  {% if statement.not_on_it %}
+  <h4>In Bills to pay but not on this statement</h4>
+  <ul class="plain">
+    {% for bill in statement.not_on_it %}
+    <li><a href="/inbox/{{ bill.email_id }}"><b>{{ bill.number }}</b> {{ bill.amount_label }}</a> <span class="muted">{{ 'due ' ~ bill.due_label if bill.due_label else 'no due date' }}</span></li>
+    {% endfor %}
+  </ul>
+  <p class="muted">{% if statement.more_not_on_it %}And {{ statement.more_not_on_it }} more in Bills to pay. {% endif %}Paid already, or left off by the vendor. Mark it done if it is paid.</p>
+  {% endif %}
+  {% if statement.ask_label %}<p><button type="button" data-action="draft" data-about="statement" data-id="{{ email.id }}">{{ statement.ask_label }}</button></p>{% endif %}
+  {% if statement.unread %}<p>{{ statement.unread }} file{{ '' if statement.unread == 1 else 's' }} from this vendor couldn't be read: an invoice may be in {{ 'it' if statement.unread == 1 else 'one of them' }}.</p>{% endif %}
+  {% if statement.missing %}<p class="muted">“Not in your mail” can still mean it came on paper, through a portal or to a colleague.</p>{% endif %}
+  {% endif %}
+</section>

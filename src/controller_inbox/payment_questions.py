@@ -244,6 +244,8 @@ def known(store: Store, settings: Settings, email: EmailRecord, today: date) -> 
         if sure or line["state"] in ("bill", "done", "off", "held"):
             found.append(line)
     lines, more, head = found[:MOST_LINES], max(0, len(found) - MOST_LINES), ""
+    if not found and email.category == DocumentType.VENDOR_STATEMENT:
+        return None  # what it lists is checked against the mail in a box of its own (statements.py)
     if not found and not asked.colleague:
         theirs = [i for i in asked.from_them() if i in on_bills]
         rows = [(card, bill) for card in asked.cards(theirs) if not fraud.attachments_locked(card) and _brings(card)

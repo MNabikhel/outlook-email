@@ -293,7 +293,7 @@ def _more(focus: list[dict[str, Any]], open_actions, today: str, unlooked: set[s
     emails in Important with no task that nobody marked done, in words too, for every view to link to where they are."""
     listed = {row["email_id"] for row in focus}
     tasks = [action for action, stub in open_actions if stub.id not in listed]
-    overdue = sum(1 for action in tasks if action.source != "fraud_rule" and action.due_date and action.due_date < today)
+    overdue = sum(1 for action in tasks if action.due_date and action.due_date < today)
     emails = len(unlooked - listed)
     also = " more" if focus else ""
     return {

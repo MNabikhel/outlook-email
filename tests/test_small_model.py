@@ -120,15 +120,16 @@ def test_reader_stops_when_the_server_is_down(settings):
     assert len(calls) == 1, "no more calls after the server went away"
 
 
-def test_reader_stops_after_three_unusable_replies(settings):
+def test_reader_stops_after_five_unusable_replies(settings):
     def handler(request):
         return httpx.Response(200, json=_reply("I am not sure what this is."))
 
     reader = _reader(settings, handler)
-    for _ in range(3):
+    for _ in range(5):
+        assert not reader.stopped
         assert reader.read({"subject": "x"}) is None
     assert reader.stopped
-    assert reader.stats.failed == 3
+    assert reader.stats.failed == 5
 
 
 def test_read_queue_leaves_mail_filed_when_the_model_dies(loaded, settings):
