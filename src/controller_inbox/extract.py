@@ -648,21 +648,58 @@ def _rtf_text(data: bytes) -> str:
     return collapse_ws(re.sub(r"(?: \| )+(?=\n|$)", "", text))
 
 
-def explode_archives(items: list, *, limit: int = 40) -> list:
-    """Unpack zip attachments into the files inside, so a zipped workbook is still classified. A zip with files
-    that weren't unpacked (too many, too large, password-protected) is kept too: its text says which they are."""
-    from controller_inbox.models import RawAttachment
+MAX_ZIP_DEPTH = 3  # a zip in a zip in a zip
+MAX_ZIP_FILES = 40
 
-    exploded: list[RawAttachment] = []
+
+class _Room:
+    """How much is still unpacked from one zip and the zips inside it, together."""
+
+    def __init__(self, files: int = MAX_ZIP_FILES) -> None:
+        self.limit = self.files = files
+        self.bytes = MAX_UNZIPPED
+        self.read = 0  # how many files were unpacked, the zips among them left out
+
+
+def explode_archives(items: list, *, limit: int = MAX_ZIP_FILES) -> list:
+    """Unpack zip attachments into the files inside, so a zipped workbook is still classified, and the zips among those
+    too. A zip with files that weren't unpacked (too many, too large, password-protected, too deep) is kept too: its
+    text says which they are."""
+    exploded: list = []
     for item in items:
-        name = (item.filename or "").lower()
-        if not name.endswith(".zip") and "zip" not in (item.content_type or "").lower():
+        if not _is_zip(item):
             exploded.append(item)
             continue
-        skipped: list[tuple[str, str]] = []
-        inner = _unzip(item, limit=limit, skipped=skipped)
-        exploded.extend(_read_mail_files(item, inner) + ([item] if skipped else []) if inner else [item])
+        inner, skipped = _unpack(item, _Room(limit))
+        exploded.extend(inner + ([item] if skipped else []) if inner else [item])
     return exploded
+
+
+def _is_zip(item) -> bool:
+    """Whether an attachment is a zip to unpack: by its name, or by its type when its name doesn't say it is something
+    else (a workbook is a zip inside, and some mail programs send it as one)."""
+    name = (item.filename or "").lower()
+    if name.endswith(".zip"):
+        return True
+    return "zip" in (item.content_type or "").lower() and not name.endswith((".xlsx", ".xlsm", ".docx", ".docm", ".pptx", ".pptm", ".odt", ".ods", ".odp"))
+
+
+def _unpack(item, room: _Room, depth: int = 1) -> tuple[list, list[tuple[str, str]]]:
+    """The files in a zip, in the zips inside it and on the emails inside it, and the files left packed, each with the
+    zips it is in before its name and why. ([], []) for one that can't be opened, which is kept as it came."""
+    skipped: list[tuple[str, str]] = []
+    out = []
+    for part in _read_mail_files(item, _unzip(item, room, skipped)):
+        if not _is_zip(part):
+            out.append(part)
+            continue
+        if depth >= MAX_ZIP_DEPTH:
+            skipped.append((part.filename, "too many zips inside one another"))
+            continue
+        inner, left = _unpack(part, room, depth + 1)
+        skipped += [(f"{part.filename} › {name}", why) for name, why in left]
+        out += inner if inner or left else [part]
+    return out, skipped
 
 
 def _read_mail_files(item, parts: list) -> list:
@@ -687,32 +724,33 @@ MAX_UNZIPPED = 100_000_000
 MAX_ZIP_RATIO = 100
 
 
-def _zip_plan(infos: list, limit: int) -> tuple[list, list[tuple[str, str]]]:
-    """The entries of a zip to unpack, and the files left packed with the reason why."""
+def _zip_plan(infos: list, room: _Room) -> tuple[list, list[tuple[str, str]]]:
+    """The entries of a zip to unpack, taken off ``room``, and the files left packed with the reason why."""
     chosen, skipped = [], []
-    total = 0
     for info in infos:
         filename = _basename(_entry_name(info))
         if info.is_dir() or info.filename.startswith("__MACOSX") or not filename or filename.startswith("."):
             continue
-        if len(chosen) >= limit:
-            skipped.append((filename, f"past the first {limit} files"))
+        nested = filename.lower().endswith(".zip")  # not a file to read itself: the files in it count
+        if room.files <= 0:
+            skipped.append((filename, f"past the first {room.limit} files"))
         elif info.file_size > 30_000_000:
             skipped.append((filename, "over 30 MB"))
         # zipfile stops reading an entry at its stated size, so the stated sizes bound what is unpacked.
-        elif total + info.file_size > MAX_UNZIPPED or (
-            info.file_size > 1_000_000 and info.file_size > MAX_ZIP_RATIO * info.compress_size
-        ):
+        elif info.file_size > room.bytes or (info.file_size > 1_000_000 and info.file_size > MAX_ZIP_RATIO * info.compress_size):
             skipped.append((filename, "unpacks to too much"))
         elif info.flag_bits & 0x1:
             skipped.append((filename, "password-protected"))
         else:
             chosen.append(info)
-            total += info.file_size
+            room.files -= not nested
+            room.read += not nested
+            room.bytes -= info.file_size
     return chosen, skipped
 
 
-def _unzip(item, *, limit: int, skipped: list | None = None) -> list:
+def _unzip(item, room: _Room, skipped: list) -> list:
+    """The files in a zip, one level; those left packed are added to ``skipped``."""
     import zipfile
 
     from controller_inbox.models import RawAttachment
@@ -723,14 +761,16 @@ def _unzip(item, *, limit: int, skipped: list | None = None) -> list:
         archive = zipfile.ZipFile(io.BytesIO(item.content))
     except Exception:  # damaged in ways zipfile reports differently (bad name encoding, unknown version): kept as is
         return []
-    chosen, left = _zip_plan(archive.infolist(), limit)
+    chosen, left = _zip_plan(archive.infolist(), room)
+    skipped += left
     out = []
     for info in chosen:
         filename = _basename(_entry_name(info))
         try:
             payload = archive.read(info)
         except Exception:
-            left.append((filename, "damaged"))
+            skipped.append((filename, "damaged"))
+            room.read -= 1
             continue
         out.append(
             RawAttachment(
@@ -741,28 +781,23 @@ def _unzip(item, *, limit: int, skipped: list | None = None) -> list:
                 content=payload,
             )
         )
-    if skipped is not None:
-        skipped.extend(left)
     return out
 
 
 def zip_text(data: bytes) -> str:
     """A zip's own text: which of its files CloseDesk didn't unpack, and why. The files it did unpack are read
     as attachments of their own."""
-    import zipfile
+    from controller_inbox.models import RawAttachment
 
-    try:
-        infos = zipfile.ZipFile(io.BytesIO(data)).infolist()
-    except Exception:
-        return ""
-    chosen, skipped = _zip_plan(infos, 40)
+    room = _Room()
+    _parts, skipped = _unpack(RawAttachment(id="zip", filename="", content_type="application/zip", size_bytes=len(data), content=data), room)
     if not skipped:
         return ""
     shown = [f"- {name} ({why})" for name, why in skipped[:60]]
     if len(skipped) > 60:
         shown.append(f"- … and {len(skipped) - 60} more")
     return (
-        f"[Zip file with {len(chosen) + len(skipped)} files. CloseDesk read {len(chosen)} of them separately and did not "
+        f"[Zip file with {room.read + len(skipped)} files. CloseDesk read {room.read} of them separately and did not "
         f"unpack these; open the zip to see them:]\n" + "\n".join(shown)
     )
 

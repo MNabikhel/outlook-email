@@ -59,6 +59,7 @@ export function getStarted(meta, actions) {
       h("p", { class: "kicker" }, meta.today_long),
       h("h1", { class: "page-title" }, "Get started"),
       h("p", { class: "lede" }, "No mail yet. Save messages from Outlook into the drop folder, then process them."),
+      ...notRead(meta.not_read),
       h(
         "ol",
         { class: "set-steps" },
@@ -73,6 +74,20 @@ export function getStarted(meta, actions) {
         h("button", { type: "button", class: "btn", onclick: actions.loadSample }, "Load sample mailbox")
       ),
       h("p", { class: "muted small" }, "The sample mailbox lets you try it first; it is removed the first time you process your own mail. ", h("a", { href: "/app/settings", dataset: { nav: "" } }, "More on getting mail in"), ".")
+    )
+  );
+}
+
+/* Mail CloseDesk knows it couldn't read (a message Outlook won't hand over, Microsoft 365 asking for a sign-in): named,
+   so it can be opened where it is, until it comes in. */
+function notRead(rows) {
+  return (rows || []).map((row) =>
+    h(
+      "section",
+      { class: "card not-read" },
+      h("h2", { class: "rd-h" }, icon("alert", 14), " ", row.title),
+      h("p", null, row.text),
+      row.items.length ? itemList(row.items, "", (item) => [h("b", null, item.title), h("small", null, item.text)]) : null
     )
   );
 }
@@ -214,6 +229,7 @@ export function todayBrief(data, meta, actions) {
           itemList(data.alerts, "", (item) => [levelTag(item), mailLink(item.id, item.subject, "today"), h("small", null, `${item.sender} · ${item.summary || ""}`)])
         )
       : null,
+    ...notRead(meta && meta.not_read),
     nextCard(data),
     meetingsCard(data.meetings_today || []),
   ].filter(Boolean);
@@ -241,7 +257,7 @@ function meetingsCard(meetings) {
             },
             m.subject
           ),
-          h("small", null, [meetingTime(m), m.location, m.cancelled ? "cancelled" : ""].filter(Boolean).join(" · ")),
+          h("small", null, [meetingTime(m), m.location, m.cancelled ? "cancelled" : "", m.off_calendar ? "not on your Outlook calendar" : ""].filter(Boolean).join(" · ")),
           m.caution ? h("p", { class: "tag tag-due_soon cal-caution-note", "aria-hidden": "true" }, icon("alert", 13), " ", m.caution) : null
         )
       )

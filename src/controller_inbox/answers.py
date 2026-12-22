@@ -29,13 +29,15 @@ class AnswerLog:
 
     def __init__(self) -> None:
         self.text = ""
-        self.data: dict = {"sources": [], "steps": [], "notes": []}
+        self.data: dict = {"sources": [], "steps": [], "notes": [], "drew_on": []}
 
     def take(self, event: dict) -> None:
         kind = event.get("type")
         if kind == "sources":
             self.data["sources"] = event.get("sources") or []
             self.data["mode"] = event.get("mode", "")
+            # The emails it is written from beside its sources (``chats._turn_cites_locked_mail``).
+            self.data["drew_on"] = list(dict.fromkeys([*self.data["drew_on"], *(event.get("drew_on") or [])]))
             if event.get("warning"):
                 self.data["warning"] = event["warning"]
         elif kind == "warning":

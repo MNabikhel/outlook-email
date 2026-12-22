@@ -52,7 +52,7 @@
       {% elif counts.waiting_on_bionic %}
       Filed by the fast scripts. Start LM Studio's server and click <b>Process new mail</b> for the model's one-line summaries.
       {% else %}
-      Everything has been read.{% if day.left %} Work down the list; mark a task done and it drops off.{% endif %}
+      {% if not not_read %}Everything has been read. {% endif %}{% if day.left %}Work down the list; mark a task done and it drops off.{% endif %}
       {% endif %}
     </p>
   </div>
@@ -89,6 +89,7 @@
   </ul>
 </section>
 {% endif %}
+{% include "_not_read.html" %}
 
 {% if day.next %}
 <section class="panel day-next">

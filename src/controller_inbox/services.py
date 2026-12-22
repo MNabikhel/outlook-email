@@ -85,9 +85,40 @@ def _meeting_overlaps(meeting: dict, first: date, last: date) -> bool:
     return meeting["start"][:10] <= last.isoformat() and meeting["end"][:10] > first.isoformat()
 
 
+def not_read(store: Store, settings: Settings) -> list[dict]:
+    """Mail CloseDesk knows it couldn't read, for Today in both views: the messages in Outlook that couldn't be copied,
+    each named so it can be opened there, and why Microsoft 365 couldn't be read. Each goes once it is read."""
+    from controller_inbox import outlook_sync
+    from controller_inbox.overnight import GRAPH_NOTE_KEY
+
+    found = []
+    rows = outlook_sync.missing(store)
+    if rows:
+        one = len(rows) == 1
+        items = [{"title": outlook_sync.missing_name(row, settings), "text": row["error"]} for row in rows[:MOST_NOT_READ]]
+        more = f" The first {MOST_NOT_READ} of {len(rows)} are listed." if len(rows) > MOST_NOT_READ else ""
+        found.append(
+            {
+                "title": "An email in Outlook couldn't be read" if one else f"{len(rows)} emails in Outlook couldn't be read",
+                "text": f"{'It isn' if one else 'They aren'}'t in CloseDesk: open {'it' if one else 'them'} in Outlook. Each sync tries again.{more}",
+                "items": items,
+            }
+        )
+    note = store.get_state(GRAPH_NOTE_KEY) if settings.graph_configured else ""
+    if note:
+        found.append({"title": "Microsoft 365 mail wasn't read", "text": note, "items": []})
+    return found
+
+
+MOST_NOT_READ = 10
+
+
 def digest_now(store: Store, settings: Settings, as_of: date, *, whole: bool = False) -> dict:
     """Today's digest as of ``as_of``, built fresh and not saved: the chat's focus list, and (``whole``: all of it, with
     where the mail that came in went) the Today pages'."""
+    from controller_inbox import statements
+
+    statements.refresh(store, settings)
     return build_digest(
         store,
         as_of=as_of,
@@ -277,6 +308,55 @@ def mark_bill(store: Store, settings: Settings, email_id: str, bill: str, mark: 
     return {"mark": mark, "email_done": finished, "tasks": tasks, "left": len(left)}
 
 
+def mark_paying(
+    store: Store, settings: Settings, email_id: str, bill: str, state: str, today: date,
+    *, who: str = "", day: str = "", reason: str = "", note_id: str = "",
+) -> str:
+    """What the user says about paying one bill (pay_word.py): "hold" it, "lifted", "ok" for an OK that ``who`` gave them
+    on ``day`` (by phone, say), or "undo" the last of these. With ``note_id``, a colleague's email that asks to hold a
+    bill without saying which: "hold" puts it on this one, in the colleague's words, and "not" says it is about none of
+    them. It moves no money, closes no task, and lifts no warning. The key of the notice that says what was done."""
+    from controller_inbox import bills, pay_word
+
+    if state not in pay_word.STATES:
+        raise Invalid("A bill is put on hold, taken off hold, or given an OK.")
+    who, reason = " ".join(who.split())[:80], " ".join(reason.split())[:200]
+    if state == "undo":
+        return "bill-undone" if store.drop_pay_mark([(email_id, bill)]) else "bill-nothing"
+    email = store.get_email(email_id)
+    if email is None:
+        raise Missing(email_id)
+    if fraud.attachments_locked(email):
+        raise Invalid(notice="bill-held")
+    if state == "not":
+        store.add_pay_mark(email_id, "", "not", note_id=email_id)
+        return "bill-none"
+    found = [one.key for one in bills.of_email(store, settings, email, today)]
+    bill = bill or (found[0] if len(found) == 1 else "")
+    if bill not in found:
+        raise Invalid(notice="bill-changed")
+    said_on, address = today.isoformat(), ""
+    if note_id:
+        ask = next((one for one in bills.board(store, settings, today)["asks"] if one["id"] == note_id), None)
+        note = store.get_email(note_id)
+        if state != "hold" or ask is None or note is None:
+            raise Invalid(notice="bill-asked")
+        who, address, reason, said_on = note.sender_name or note.sender_email, note.sender_email.lower(), ask["words"][:300], ask["day"]
+    elif state == "ok":
+        if not who:
+            raise Invalid(notice="bill-who")
+        try:
+            said_on = (date.fromisoformat(day) if day else today).isoformat()
+        except ValueError:
+            raise Invalid(notice="bill-day") from None
+        if said_on > today.isoformat():
+            raise Invalid(notice="bill-day")
+    else:
+        who = ""
+    store.add_pay_mark(email_id, bill, state, who=who, address=address, said_on=said_on, reason=reason, note_id=note_id)
+    return {"hold": "bill-on-hold", "lifted": "bill-lifted", "ok": "bill-ok"}[state]
+
+
 def _tasks_to_enter(email: EmailRecord, invoice, *, alone: bool) -> list[str]:
     """The email's tasks to enter one of its invoices. One written before a task said which invoice it is for, or by
     the local model, is known by the invoice's number, or by what it asks when the email has only one."""
@@ -400,7 +480,7 @@ def start_processing(store: Store, settings: Settings, job) -> str:
 
     started = job.start(
         lambda progress: run_overnight(
-            store, settings, sync_graph=False, on_progress=progress, vision_minutes=vision.process_minutes(settings),
+            store, settings, on_progress=progress, vision_minutes=vision.process_minutes(settings),
             should_stop=lambda: job.stopping,
         )
     )

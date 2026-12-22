@@ -243,6 +243,7 @@
     if (link.closest(".drawer-bar")) return null;
     const url = new URL(link.getAttribute("href") || "", location.href);
     if (url.origin !== location.origin) return null;
+    if (url.hash && url.pathname === location.pathname) return null; // a part of this page ("Wrong?")
     const match = url.pathname.match(MAIL_PATH);
     return match ? decodeURIComponent(match[1]) : null;
   }
@@ -371,6 +372,19 @@
     const say = event.target.name === "codes" && $("[data-code-pick]", event.target.form);
     if (say) say.hidden = true;
   });
+  /* The same button pressed again while CloseDesk still works on the first press: sent once, so a verdict or a
+     correction isn't learned from twice. With something else chosen meanwhile, it is sent. */
+  const sent = new Map();
+  document.addEventListener("submit", (event) => {
+    const form = event.target;
+    if (event.defaultPrevented || form.getAttribute("method") !== "post") return;
+    const button = event.submitter || form;
+    const says = new URLSearchParams(new FormData(form)).toString();
+    const before = sent.get(button);
+    if (before && before.says === says && Date.now() - before.at < 30000) return event.preventDefault();
+    sent.set(button, { says, at: Date.now() });
+  });
+  window.addEventListener("pageshow", () => sent.clear()); // Back to this page: its buttons work again
   document.addEventListener("submit", keepPlace);
 
   /* A reply being written is kept in the tab's own storage until the tab is closed, so reading another email, marking
@@ -456,7 +470,9 @@
     const back = $("[data-action='undo-draft']", box);
     box.hidden = false;
     // A reply is there already: back to it, as it was left. Redo asks for another.
-    if (text.value.trim() && !box.contains(button)) return text.focus({ preventScroll: true });
+    // The request to a vendor (about a statement) is another text: what is there can be brought back.
+    if (text.value.trim() && !box.contains(button) && !button.dataset.about) return text.focus({ preventScroll: true });
+    if (button.dataset.about) box.scrollIntoView({ block: "center" });
     const before = { text: text.value, note: note.textContent, mail: box.dataset.mail, safety: box.classList.contains("safety") };
     // What is there stays until the new draft has come, and can't be typed over by it meanwhile.
     text.readOnly = true;
@@ -467,15 +483,18 @@
       const response = await fetch(`/inbox/${encodeURIComponent(id)}/draft`, {
         method: "POST",
         headers: JSON_HEADERS,
-        body: JSON.stringify({ instructions: $(".draft-ask", box).value }),
+        body: JSON.stringify({ instructions: $(".draft-ask", box).value, about: button.dataset.about || "" }),
       }).catch(() => null);
       if (!response) throw new Error(NOT_ANSWERING);
-      if (!response.ok) throw new Error(`Couldn't write a draft: the server said ${response.status}.`);
+      if (!response.ok) {
+        const why = button.dataset.about ? await response.json().catch(() => null) : null;
+        throw new Error((why && why.detail) || `Couldn't write a draft: the server said ${response.status}.`);
+      }
       const data = await response.json();
       fillReply(box, {
         text: data.text || before.text,
         ask: $(".draft-ask", box).value,
-        note: data.mode === "model" ? "Written by your local model. Check it before sending." : data.note || "",
+        note: [data.mode === "model" ? "Written by your local model. Check it before sending." : "", data.note].filter(Boolean).join(" "),
         mail: (data.mailto || "").split("&body=")[0],
         safety: data.mode === "safety",
       });
@@ -532,6 +551,8 @@
   let live = null; // the conversation an answer is being written in, kept while another is shown
   let answering = null; // what ends this page's reading of that answer
   let questionNo = ""; // the page's own number for its question, to stop it by
+  let adding = []; // files still being read: { id, round, names }, the conversation they go to (no id: a new one)
+  let making = null; // that new conversation, on its way
   let missed = false; // something was asked or added in another window while this one was busy: look again after
   let lookTimer = 0;
   const bubbles = new WeakMap(); // each turn's element, so an answer is drawn where it is after coming back to it
@@ -568,8 +589,17 @@
     chatHint.textContent = "";
   }
 
-  /* A question sent while an answer is written stays in the box, and the line above it says why. */
+  const isHere = (upload) => (upload.id ? upload.id === chatId : upload.round === chatRound);
+  const addingHere = () => adding.filter(isHere).flatMap((upload) => upload.names);
+
+  /* A question sent while an answer is written, or a file is read, stays in the box, and the line above it says why. */
   function notYet() {
+    const names = addingHere();
+    if (!busy && names.length) {
+      const what = names.length === 1 ? `${names[0]} is` : `${names.length} files are`;
+      chatHint.textContent = `Not sent yet: ${what} still being read. Press Enter again once ${names.length === 1 ? "it is" : "they are"} done.`;
+      return;
+    }
     const why = chatSend.disabled ? "the model is being reloaded" : live && live.turns !== turns ? "an answer in another conversation is still being written" : "the answer above is still being written";
     chatHint.textContent = `Not sent yet: ${why}. Press Enter again once it is done${chatSend.disabled ? "" : ", or Stop to end it"}.`;
   }
@@ -675,8 +705,12 @@
     }
   }
 
+  const nearBottom = () => chatLog.scrollHeight - chatLog.scrollTop - chatLog.clientHeight < 80;
+
   function renderTurn(turn, bubble) {
     const el = bubble || document.createElement("div");
+    // An answer being written is followed only from the end of the chat, not away from what is being read above.
+    const follow = !bubble || nearBottom();
     el.className = `msg ${turn.role}${turn.pending ? " pending" : ""}`;
     if (turn.role === "user") {
       el.textContent = turn.text;
@@ -747,7 +781,7 @@
       }
     }
     if (!bubble) chatLog.append(el);
-    chatLog.scrollTop = chatLog.scrollHeight;
+    if (follow) chatLog.scrollTop = chatLog.scrollHeight;
     return el;
   }
 
@@ -820,7 +854,7 @@
     const own = turns.filter((turn) => !turn.elsewhere).length;
     const same = own === saved.turns.length && chatFiles.length === saved.files.length && stillAnswering(saved) === own < turns.length;
     if (same && saved.answering) return lookLater(id, LOOK_AGAIN_MS); // nothing new yet
-    const top = chatLog.scrollHeight - chatLog.scrollTop - chatLog.clientHeight < 80 ? null : chatLog.scrollTop;
+    const top = nearBottom() ? null : chatLog.scrollTop;
     // "Not sent yet: the answer above is still being written": not any more.
     if (!stillAnswering(saved) && turns.some((turn) => turn.elsewhere)) chatHint.textContent = "";
     showSaved(saved);
@@ -913,15 +947,20 @@
     if (!response || !response.ok) return;
     const { model } = await response.json();
     line.toggleAttribute("data-active", Boolean(model.active));
-    line.textContent = model.active ? `Answers from ${model.name} on this computer` : "No local model running: I'll look things up instead";
+    line.textContent = model.active ? `Answers from ${model.name} ${model.where}` : "No local model running: I'll look things up instead";
   }
+
+  /* The email the words in the box are about (null: all mail), when it isn't simply the one open: as long as they
+     begin as they were put there ("About <file>:", or a question kept for later). */
+  let about = null; // { lead, id, file }
+  const aboutBox = () => (about && chatInput.value.startsWith(about.lead) ? about.id : undefined);
 
   /* The question waits in the box, and the line above it says why. */
   function hold(question, emailId, why = "") {
     openChat();
     const typed = chatInput.value.trim();
     chatInput.value = typed ? `${chatInput.value}\n${question}` : question;
-    if (!typed && emailId) chatInput.dataset.emailId = emailId;
+    if (!typed) about = emailId === undefined ? null : { lead: question, id: emailId };
     if (why) chatHint.textContent = `Not sent yet. ${why}`;
     else notYet();
   }
@@ -929,11 +968,15 @@
   async function ask(question, emailId) {
     question = (question || "").trim();
     if (!question) return;
-    if (busy) return hold(question, emailId); // asked from somewhere else on the page meanwhile (a file, an email)
+    if (busy || addingHere().length) return hold(question, emailId); // asked from somewhere else on the page meanwhile (a file, an email)
     setBusy(true);
     closeHistory();
     // Load the saved conversation first: its earlier turns go above this question.
     await chatLoaded();
+    if (addingHere().length) {
+      setBusy(false);
+      return hold(question, emailId);
+    }
     if (turns.some((turn) => turn.elsewhere)) {
       // An answer another window asked for, or the page before this one: one at a time in a conversation.
       setBusy(false);
@@ -960,8 +1003,8 @@
     let lost = false; // the page is being left, or CloseDesk stopped: the answer may still be on its way
     try {
       // null: about all mail, whatever is open; none given: the email open.
-      const about = emailId === null ? null : emailId || chatInput.dataset.emailId || currentEmailId();
-      const body = { message: question, chat_id: chatId, email_id: about, ask: questionNo };
+      const mail = emailId === null ? null : emailId || currentEmailId();
+      const body = { message: question, chat_id: chatId, email_id: mail, ask: questionNo };
       await shared().postStream("/chat", body, (event) => {
         if (event.type === "chat") {
           talk.id = event.id;
@@ -1249,8 +1292,10 @@
       return ask(`Summarize the attachment "${file}": what it is, the key figures, and anything I need to act on.`, id);
     }
     openChat(false);
-    chatInput.value = `About "${file}": `;
-    chatInput.dataset.emailId = id;
+    // What is typed already stays, after the file's name (this one's, not another's before it).
+    const typed = about?.file && aboutBox() !== undefined ? chatInput.value.slice(about.lead.length) : chatInput.value;
+    about = { lead: `About "${file}": `, id, file: true };
+    chatInput.value = about.lead + typed.trimStart();
     chatInput.focus();
     chatInput.setSelectionRange(chatInput.value.length, chatInput.value.length);
   }
@@ -1343,8 +1388,9 @@
   const fileSize = (bytes) =>
     bytes >= 1e6 ? `${(bytes / 1e6).toFixed(1)} MB` : bytes >= 1e3 ? `${Math.round(bytes / 1e3)} KB` : `${bytes} B`;
 
-  function renderFiles(pending = []) {
+  function renderFiles() {
     if (!filesRow) return;
+    const pending = addingHere();
     filesRow.hidden = !chatFiles.length && !pending.length;
     filesRow.innerHTML =
       chatFiles
@@ -1358,12 +1404,23 @@
         .join("") + pending.map((name) => `<span class="chat-file pending">${escapeHtml(name)}<small>Reading…</small></span>`).join("");
   }
 
-  async function ensureChat() {
-    if (chatId) return chatId;
-    const response = await fetch("/chats", { method: "POST", headers: JSON_HEADERS });
-    if (!response.ok) throw new Error(String(response.status));
-    rememberChat((await response.json()).id);
-    return chatId;
+  /* The conversation files are added to: the one shown, or a new one. Another shown meanwhile stays on screen. */
+  function ensureChat() {
+    if (chatId) return Promise.resolve(chatId);
+    const round = chatRound;
+    if (making && making.round === round) return making.id;
+    const made = (async () => {
+      const response = await fetch("/chats", { method: "POST", headers: JSON_HEADERS });
+      if (!response.ok) throw new Error(`the server said ${response.status}`);
+      const { id } = await response.json();
+      for (const upload of adding) if (!upload.id && upload.round === round) upload.id = id;
+      if (!chatId && round === chatRound) rememberChat(id);
+      return id;
+    })();
+    making = { round, id: made };
+    const over = () => making?.id === made && (making = null);
+    made.then(over, over);
+    return made;
   }
 
   async function addFiles(list) {
@@ -1372,7 +1429,13 @@
     // As in ask(): a conversation still loading would replace the list of files this upload returns.
     await chatLoaded();
     openChat(false);
-    renderFiles(files.map((file) => file.name));
+    const upload = { id: chatId, round: chatRound, names: files.map((file) => file.name) };
+    adding.push(upload);
+    renderFiles();
+    const what = files.length === 1 ? files[0].name : `${files.length} files`;
+    let said = "";
+    let trouble = false;
+    let added = null;
     try {
       const id = await ensureChat();
       const form = new FormData();
@@ -1380,25 +1443,35 @@
       const response = await fetch(`/chats/${encodeURIComponent(id)}/files`, { method: "POST", headers: { "X-CloseDesk": "1" }, body: form });
       if (!response.ok) throw new Error(`the server said ${response.status}`);
       const result = await response.json();
-      chatFiles = result.files || [];
-      if (live && live.turns === turns) live.files = chatFiles;
+      added = result.files || [];
+      if (live && live.id === id) live.files = added;
       chatNews(id);
-      // Said in the chat, above the box: a message over the page lay on the box it asks to type in.
-      chatHint.textContent = result.problems && result.problems.length ? result.problems.join(" ") : `Added ${files.length === 1 ? files[0].name : `${files.length} files`}. Ask away.`;
+      trouble = Boolean(result.problems && result.problems.length);
+      said = trouble ? result.problems.join(" ") : `Added ${what}. Ask away.`;
     } catch (error) {
-      chatHint.textContent = `The files weren't added (${error.message}).`;
+      trouble = true;
+      said = `The files weren't added (${error.message}).`;
     }
+    const here = isHere(upload);
+    adding = adding.filter((other) => other !== upload);
+    // Another conversation is shown by now: these files aren't in it, and only trouble with them is said.
+    if (!here) return trouble ? toast(said, 8000) : undefined;
+    if (added) chatFiles = added;
+    // Said in the chat, above the box: a message over the page lay on the box it asks to type in.
+    chatHint.textContent = said;
     renderFiles();
     chatInput.focus();
   }
 
   async function removeFile(n) {
-    const response = await fetch(`/chats/${encodeURIComponent(chatId)}/files/${n}/delete`, { method: "POST", headers: JSON_HEADERS }).catch(() => null);
+    const id = chatId;
+    const response = await fetch(`/chats/${encodeURIComponent(id)}/files/${n}/delete`, { method: "POST", headers: JSON_HEADERS }).catch(() => null);
+    if (id !== chatId) return;
     chatHint.textContent = response && response.ok ? "" : "That file couldn't be removed.";
     if (chatHint.textContent) return;
     chatFiles = (await response.json()).files || [];
     if (live && live.turns === turns) live.files = chatFiles;
-    chatNews(chatId);
+    chatNews(id);
     renderFiles();
   }
 
@@ -1491,12 +1564,17 @@
       event.preventDefault();
       // Only a click on Stop stops an answer: Enter on the next question keeps the question, and the answer.
       if (busy) return event.submitter === chatSend ? stopAnswer() : chatInput.value.trim() ? notYet() : undefined;
+      if (addingHere().length) return chatInput.value.trim() ? notYet() : undefined;
       const question = chatInput.value;
-      const emailId = chatInput.dataset.emailId;
+      const emailId = aboutBox();
       chatInput.value = "";
-      delete chatInput.dataset.emailId;
+      about = null;
       ask(question, emailId);
     });
+    // Send is Stop once it is pressed: the second click of a double-click doesn't end the answer.
+    chatSend.addEventListener("click", (event) => event.detail > 1 && event.preventDefault());
+    // Emptied, or begun with other words: about the email open again.
+    chatInput.addEventListener("input", () => aboutBox() === undefined && (about = null));
     chatInput.addEventListener("keydown", (event) => {
       if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
         event.preventDefault();
@@ -1551,7 +1629,8 @@
       const remove = event.target.closest("[data-chat-delete]");
       if (remove) return deleteChat(remove.dataset.chatDelete);
       const file = event.target.closest("[data-file-remove]");
-      if (file) return removeFile(file.dataset.fileRemove);
+      // The second click of a double-click lands on the file that moved up.
+      if (file) return event.detail > 1 ? undefined : removeFile(file.dataset.fileRemove);
     });
     // Another window (the pop-out or a second tab) switched conversations: follow it when idle.
     window.addEventListener("storage", (event) => {
@@ -1621,7 +1700,7 @@
     }
 
     const suggestion = target.closest("[data-ask]");
-    if (suggestion) return ask(suggestion.dataset.ask, suggestion.dataset.askEmail);
+    if (suggestion) return ask(suggestion.dataset.ask, suggestion.hasAttribute("data-ask-all") ? null : suggestion.dataset.askEmail);
 
     // Not the second click of the double-click that opened it, which lands here.
     if (target === backdrop) return event.detail > 1 ? undefined : closePreview();
@@ -1630,6 +1709,8 @@
 
     const link = target.closest("a[href]");
     if (link) {
+      // From the preview to a part of the page under it ("See why"): the preview gives way.
+      if (link.hash && link.pathname === location.pathname && drawer?.contains(link)) closePreview();
       if (chatWindow && !link.target && !link.hasAttribute("download") && link.origin === location.origin) {
         event.preventDefault();
         return openBeside(link.href);
