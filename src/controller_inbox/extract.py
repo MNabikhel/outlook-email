@@ -1147,11 +1147,11 @@ def parse_due_date(raw: str, *, as_of: date, day_first: bool = False, past: bool
 _I_WILL = when_used(r"(?i)\b(?:i|we|he|she|they)(?:['\u2019]ll|\s+will)\s+(?!need\b|want\b|have\s+to\b|be\s+(?:looking|expecting|needing)\b|expect\b|look\b|require\b)(?:[\w'\u2019]+\s+){1,6}$")
 # "Return it within 30 days of the date of this letter", "respond within 48 hours", "file it within 7 days of service".
 _WITHIN_DAYS = when_used(
-    r"(?i)\bwithin\s+(?:the\s+next\s+)?(?:(?P<word>[a-z]+(?:[\s-](?:two|four|five|eight))?)[\s-]+)?(?:\(?(?P<count>\d{1,3})\)?[\s-]*)?(?P<kind>(?:calendar|business|working)\s+)?(?P<unit>days?|hours|hrs?|weeks?)\b"
+    r"(?i)\b(?:within|in(?=\s+(?:\d{1,2}|two|three|four|five|seven|ten)\s+days?\s*\?))\s+(?:the\s+next\s+)?(?:(?P<word>[a-z]+(?:[\s-](?:two|four|five|eight))?)[\s-]+)?(?:\(?(?P<count>\d{1,3})\)?[\s-]*)?(?P<kind>(?:calendar|business|working)\s+)?(?P<unit>days?|hours|hrs?|weeks?)\b"
     r"(?P<from>\s+(?:of|from|after|following)\s+(?:(?:the\s+)?date\s+of\s+)?(?:receipt|receiving|service|being\s+served|today|(?:this|the)\s+(?:date\s+of\s+(?:this\s+)?)?(?:letter|notice|e-?mail|message|request|date))\b)?(?P<after>[^.;\n]{0,12})")
 _DAY_COUNTS = {"three": 3, "five": 5, "seven": 7, "ten": 10, "fourteen": 14, "fifteen": 15, "twenty": 20, "thirty": 30, "forty-five": 45, "sixty": 60, "two": 2, "four": 4, "one": 1, "a": 1}
 # What the reader is told to do, before it; and what else has so many days: a refund, a reply of theirs, a dispute, a rule.
-_TOLD_TO = when_used(r"(?i)\b(?:complete|approve|return|file|respond|reply|answer|correct|resubmit|submit|provide|send|sign|notify|confirm|contact\s+us|report|appeal|request|cure|remedy|post|upload|deliver|mail|pay|remit)\b")
+_TOLD_TO = when_used(r"(?i)\b(?:complete|approve|return|file|respond|reply|answer|correct|resubmit|submit|provide|send|sign|notify|confirm|contact\s+us|report|appeal|request|we\s+(?:further\s+)?require|cure|remedy|post|upload|deliver|mail|pay|remit)\b")
 _THEIR_DAYS = when_used(
     r"(?i)\b(?:if|unless|should\s+you|we(?:['\u2019]ll|\s+will|\s+aim|\s+try|\s+can)|i(?:['\u2019]ll|\s+will)|(?:will|should|can|may)\s+(?:be\s+)?(?:arrive|receive|hear|ship|reply|respond|refund\w*|process\w*|deliver\w*|get)|disput\w*|return(?:s|ed)|refund\w*|exchange\w*|"
     r"discount|shortages?|damag\w*|was|were|usually|typically|normally|invoices|policy|disagree|appeal)\b|%")
