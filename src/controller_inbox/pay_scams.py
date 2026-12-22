@@ -75,6 +75,8 @@ _THEY_SEND = re.compile(
     r"|\b(?:was|were|has\s+been|have\s+been)\s+(?:wired|sent|paid|returned|refunded)\b(?!\s+(?:too\s+much|in\s+error|by\s+(?:mistake|accident)))", re.I)
 _OWN_BILL = re.compile(r"\bpay\b(?!\s+(?:statement|stub|slip))|\b(?:view|see|open|download)\s+(?:your|this|the)\s+(?:invoice|bill|statement)s?\b(?![^.\n]{0,60}\b(?:sign|log)\b)", re.I)
 _TO_SEE = re.compile(r"\b(?:view|open|see|access|review|sign|download|release)\b.{0,60}?\b(?:documents?|files?|invoices?|payments?|remittances?|authori[sz]ation|statements?|voicemail)\b", re.I | re.S)
+# The thing named before the password is asked for: "a file was shared with you. Sign in … to view it."
+_TO_SEE_IT = re.compile(r"\bto\s+(?:view|open|see|access|review|read|download)(?:\s+(?:it|them))?\s*(?=[.!:\n]|$)", re.I)
 
 
 # "Can you pay the $50 lunch with Venmo and expense it?": a colleague's small everyday spending, by an app.
@@ -114,7 +116,7 @@ def found_in(text: str, *, ours: bool = False, colleague: bool = False) -> Itera
             ("odd_payment", _odd_payment(sentence) and not (colleague and _everyday(f"{earlier} {sentence}", text[match.end() : match.end() + 300]))),
             ("card_details", not denied and _CARD_CODE.search(sentence) and not _BY_PHONE.search(sentence)),
             ("new_portal", _new_portal(sentence, earlier, text[match.end() : match.end() + 500])),
-            ("mail_password", not ours and not denied and (_MAIL_PASSWORD.search(sentence) and _TO_SEE.search(f"{earlier} {sentence}")
+            ("mail_password", not ours and not denied and (_MAIL_PASSWORD.search(sentence) and (_TO_SEE.search(f"{earlier} {sentence}") or _TO_SEE_IT.search(sentence))
                                                            or _PASSWORD_ENDS.search(sentence) and _BY_LINK.search(text[match.start() : match.end() + 300]))),
             # Not the program that reads your statements: "your bank feed needs attention, update your bank login".
             ("bank_login", not denied and _BANK_LOGIN.search(sentence) and not re.search(r"\bbank(?:ing)?\s+(?:feeds?|connections?)\b", f"{earlier} {sentence}", re.I)),

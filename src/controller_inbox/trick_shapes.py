@@ -248,6 +248,24 @@ def _sign_in(own: str) -> re.Match[str] | None:
     return _GIVE_PASSWORD.search(text) if _MAILBOX.search(own) else None
 
 
+# Online banking or a way to send money is said to be stopped, and a link in the email is how to get it back.
+_BANKING = r"\b(?:(?:online|business|mobile)\s+banking|bank(?:ing)?\s+(?:access|account|profile)|(?:ach|wire)(?:\s+(?:access|services?|origination|transfers?))?)\b"
+_STOPPED = r"\b(?:suspended|locked|restricted|frozen|disabled|deactivated|blocked|limited)\b"
+_BANKING_STOPPED = re.compile(rf"{_BANKING}[^.!?\n]{{0,80}}?{_STOPPED}|{_STOPPED}[^.!?\n]{{0,40}}?{_BANKING}", re.I)
+_GET_BACK = r"\b(?:restore|reactivate|unlock|re-?enable|regain|reinstate|within\s+\d{1,3}\s+hours)\b"
+_ACT = r"\b(?:sign|log)\s?(?:in|on)\b|\b(?:click|verify|confirm|validate)\b"
+_ACT_TO_GET_BACK = re.compile(rf"(?:{_ACT})[^.!?\n]{{0,80}}?{_GET_BACK}|{_GET_BACK}[^.!?\n]{{0,80}}?(?:{_ACT})", re.I)
+
+
+def _locked_out(own: str) -> re.Match[str] | None:
+    if not _LINK.search(own) or not _BANKING_STOPPED.search(own):
+        return None
+    for sentence in _SENTENCE.finditer(own):
+        if not _NOT_ASKED.search(sentence.group(0)) and (found := _ACT_TO_GET_BACK.search(sentence.group(0))):
+            return found
+    return None
+
+
 # ---- a fee nobody ordered ----
 
 _REGISTER = re.compile(
@@ -258,9 +276,12 @@ _PAPERS = re.compile(
     r"|\bcertificate\s+of\s+(?:good\s+standing|status|existence)\b|\bbeneficial\s+ownership\b", re.I)
 _A_MARK = re.compile(r"\btrade\s?marks?\b|\b(?:your|protected|the)\s+marks?\b|\bpatents?\b", re.I)
 _MARK_FEE = re.compile(r"\b(?:publication|publishing|registration|register|database|monitoring|renewal|entry)\b[^.\n]{0,60}(?:\bfees?\b|\d\.\d\d\b)", re.I)
-_LISTED = re.compile(r"\b(?:listing|entry|inclusion|profile|advert\w*)\b", re.I)
-_LISTED_IN = re.compile(r"\b(?:director(?:y|ies)|registers?|registry|(?:business|trade|city)\s+guide|year\s?book|(?:print|online)\s+edition|catalogue)\b", re.I)
-_FEE = re.compile(r"\bfees?\b|\b(?:total|balance|amount\s+due)\b[^\n]{0,60}\d\.\d\d\b", re.I)
+_LISTED = re.compile(r"\b(?:listing|entry|inclusion|profile|advert\w*|search(?:\s+engine)?\s+registration)\b", re.I)
+_LISTED_IN = re.compile(
+    r"\b(?:director(?:y|ies)|registers?|registry|(?:business|trade|city)\s+guide|year\s?book|(?:print|online)\s+edition|catalogue)\b"
+    # A paid place in web searches, billed as if the web address depended on it.
+    r"|\b(?:search(?:\s+engine)?|domain(?:\s+name)?|web(?:site)?)\s+listing\b|\bsearch(?:\s+engine)?\s+registration\b", re.I)
+_FEE = re.compile(r"\bfees?\b|\bpay\s+[$£€]\s?\d|\b(?:total|balance|amount\s+due)\b[^\n]{0,60}\d\.\d\d\b", re.I)
 _BY_WHEN = re.compile(
     r"\b(?:respond|reply|return|pay|payment|due|settled?|remit)\b(?:[^.\n]|\.(?=\d)){0,50}?\b(?:by|before|within)\b|\bno\s+later\s+than\b|\bwithin\s+(?:\w+\s+)?\(?\d{1,3}\)?\s+(?:business\s+)?(?:days|hours)\b", re.I)
 _THREAT = re.compile(
@@ -304,7 +325,7 @@ def found_in(
     host = _foreign_link(own, ours) if "://" in own else ""
     if host:
         yield "sign_in_asked", "", f"its link goes to {host[:120]}, which belongs to whoever has the end of that name"
-    elif stranger and (asked := _sign_in(own)):
+    elif stranger and (asked := _sign_in(own) or _locked_out(own)):
         yield "sign_in_asked", asked.group(0), ""
     if stranger and not answers and (asked := _fee(domain, name, subject, own, files)):
         yield "unordered_fee", "", f"“{' '.join(asked.group(0).split())[:120]}”, from {name or domain}"

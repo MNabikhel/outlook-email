@@ -312,7 +312,9 @@ GIFT_SEND_CODES_RE = re.compile(r"(?<!not )(?<!n't )(?<!never )\bsend\b[^.\n]{0,
 # purchase gift cards" or "never buy gift cards for anyone who emails you".
 GIFT_ASK_RE = re.compile(
     r"(?<!not )(?<!n't )(?<!never )"
-    r"\b(?:buy|purchase|pick\s+up|get\s+(?:me|us|some|them|a\s+few)|grab|send\s+(?:me|us)|need|scratch|codes?|card\s+numbers|pins?)\b",
+    # "Your gift card purchase receipt" tells of a purchase already made.
+    r"\b(?:buy|purchase(?!\s+(?:receipts?|confirmation|summary|(?:is|was)\s+(?:complete|successful|confirmed))\b)|"
+    r"pick\s+up|get\s+(?:me|us|some|them|a\s+few)|grab|send\s+(?:me|us)|need|scratch|codes?|card\s+numbers|pins?)\b",
     re.I,
 )
 # Store and prepaid cards that aren't called gift cards: "five Apple cards", "Amazon e-codes", "Vanilla Visa prepaid
