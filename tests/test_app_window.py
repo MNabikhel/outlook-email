@@ -2421,6 +2421,66 @@ def test_an_update_that_never_ends_is_given_up_on_and_closedesk_opens_as_it_is(c
     thread.join(10)
 
 
+class SleepyClock:
+    """The clock of a laptop that slept an hour between two looks (Windows' goes on meanwhile)."""
+
+    def __init__(self) -> None:
+        self.slept = 0.0
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+    def monotonic(self) -> float:
+        return time.monotonic() + self.slept
+
+
+def test_a_laptop_that_slept_while_closedesk_opened_is_waited_for(computer, tmp_path, monkeypatch):
+    # The lid closed in the seconds CloseDesk takes to open: at the first look after waking, the window ended the
+    # CloseDesk that was about to answer and said it didn't open in time.
+    clock = SleepyClock()
+    monkeypatch.setattr(app_window, "time", clock)
+    webview = FakeWebview()
+    app = make_app(webview, computer, tmp_path)
+    looks: list = []
+
+    def answers(_url):
+        looks.append(1)
+        if len(looks) == 1:
+            clock.slept += 3600
+        return len(looks) > 2
+
+    app.answers = answers
+    thread, _ = running(app)
+    window = window_of(webview)
+    until(lambda: URL in window.urls(), what="CloseDesk")
+    assert not computer.servers()[0].terminated and len(computer.servers()) == 1
+    app.answers = computer.answers
+    window.person_closes()
+    thread.join(10)
+
+
+def test_a_laptop_that_slept_during_another_update_still_waits_for_it(computer, tmp_path, monkeypatch, capsys):
+    # CloseDesk opened then would run from a folder that update is about to replace.
+    clock = SleepyClock()
+    monkeypatch.setattr(app_window, "time", clock)
+    computer.update_code = app_window.UPDATE_UNDER_WAY
+    computer.updating = True
+    webview = FakeWebview()
+    app = make_app(webview, computer, tmp_path)
+    thread, _ = running(app)
+    window = window_of(webview)
+    until(lambda: URL in window.urls())
+    computer.servers()[0].end(updates.UPDATE_AND_RESTART)
+    until(lambda: "Another update runs" in capsys.readouterr().out, what="the wait")
+    clock.slept += 3600
+    time.sleep(0.3)
+    assert len(computer.servers()) == 1 and "still running" not in capsys.readouterr().out
+    computer.updating = False
+    until(lambda: len(computer.servers()) == 2, what="CloseDesk once that update is done")
+    window.person_closes()
+    thread.join(10)
+
+
 def test_a_window_closed_during_an_update_that_never_ends_doesnt_wait_for_good(computer, tmp_path):
     computer.update_code = None
     webview = FakeWebview()
