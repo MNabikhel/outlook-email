@@ -1535,7 +1535,8 @@ def _names_mail(question: str) -> list[str]:
 _ADD_UP = when_used(
     r"^\W*(?:(?:and|so|ok|okay)\W+)*(?:how\s+much(?:\s+(?:is|are|was|were|do|does)\s+(?:they|those|these|them|that|it)(?:\s+(?:all|both))?(?:\s+(?:come\s+to|add\s+up\s+to|total))?)?(?:\s+(?:in\s+(?:all|total)|altogether|together|combined))?|"
     r"(?:(?:what(?:['’]?s|\s+is)\s+)?(?:the|their)\s+)?(?:(?:grand\s+)?total|sum)(?:\s+(?:amount|of\s+(?:those|them|these)))?|(?:please\s+)?(?:add|sum|total)\s+(?:them|those|these|it|that)(?:\s+(?:all|up))*|"
-    r"what\s+(?:do|does)\s+(?:they|those|these|it|that)\s+(?:all\s+)?(?:add\s+up\s+to|come\s+to|total(?:\s+up\s+to)?))\W*$",
+    r"what\s+(?:do|does)\s+(?:they|those|these|it|that)\s+(?:all\s+)?(?:add\s+up\s+to|come\s+to|total(?:\s+up\s+to)?))"
+    r"(?:\s+(?:for|of|on)\s+(?:those|them|these)(?:\s+(?:bills|invoices|ones))?)?\W*$",
     re.I,
 )
 
@@ -1567,6 +1568,8 @@ def _of_the_last(store: Store, settings: Settings, question: str, before: list[E
     window, limit, order = due_window(question, today), amount_window(question), asked.order(question)
     if not today or (window is None and limit is None and not order[0] and not _ADD_UP.match(question) and not bills_asked.asks_what_is_owed(re.sub(r"\b(?:them|him|her)\b", " ", question))):
         return None
+    if _ADD_UP.match(question):  # a vendor's statement listed beside their bills is no bill to add
+        before = [email for email in before if email.category != DocumentType.VENDOR_STATEMENT] or before
     listed = _bills_listed(store, settings, window, limit, [], today, order=order, among=[email.id for email in before])
     if listed.among != len(before):
         return None
@@ -1752,6 +1755,7 @@ class Listed:
     undated_sums: str = ""
     together: bool = False  # with ``owes``: it names several, so their sum is asked for too
     none_from: list[str] = field(default_factory=list)  # of those, the ones with no bill
+    overdue_bills: str = ""  # of mail listed as overdue, what its bills in Bills to pay come to
     owes: bool = False  # it asks what one vendor is owed: ``bills_asked.owes_answer`` says it
     statement: tuple[str, str] = ("", "")  # with ``owes``, the email with their newest statement, and the day it came
     late: str = ""  # with ``order`` or ``among``, ``said`` when bills overdue already are among ``bills``: "due this month or already overdue"
@@ -1961,7 +1965,14 @@ def _list_of(store: Store, settings: Settings, question: str, searched: dict[str
         overdue = sum(1 for email in due_mail(store, asked.due("overdue", date.fromisoformat(today))) if email.id not in ids and wanted(email))
     if not emails and not overdue and (terms or kinds):
         return None
-    return Listed(window, limit, emails[: MAX_DUE + 1], overdue=overdue, held=held, who=" ".join(_as_typed(term, question) for term in terms))
+    late = ""
+    if window is not None and window.said == "overdue" and limit is None and not terms and not kinds:
+        # The mail has no sum: what its bills come to is Bills to pay's, so "what is overdue?" says it too.
+        from controller_inbox import bills
+
+        rows = [row for row in _bills_listed(store, settings, window, None, [], today).bills or [] if bills.is_owed(row)]
+        late = " and ".join(bills.totals(rows))
+    return Listed(window, limit, emails[: MAX_DUE + 1], overdue=overdue, held=held, who=" ".join(_as_typed(term, question) for term in terms), overdue_bills=late)
 
 
 def _bills_listed(store: Store, settings: Settings, window: asked.Due | None, limit: asked.Amount | None, terms: list[str], today: str, *, order: tuple[str, int] = ("", 0), among: list[str] | None = None, each: list[list[str]] | None = None) -> Listed:
@@ -2106,6 +2117,8 @@ def _bills_answer(note: str, listed: Listed, sources: list[EmailRecord], numbers
         whose = f"{listed.who} bill" if listed.who else "bill"
         none = f"none of the {listed.among} bills in the last answer" if listed.among > 1 else "the bill in the last answer is not" if listed.among else f"no {whose}"
         none = f"{none} {said}" if listed.among == 1 else f"{none} {'fits and ' if listed.fits else ''}is {said}"
+        if listed.among and not (listed.said or listed.late or listed.fits):  # "total them", of bills on hold
+            none = "nothing in the last answer counts as owed now"
         lines = [f"{note} {none[:1].upper()}{none[1:]}." if not rest else f"{note} Apart from what isn't counted, {none}."]
     if rest:
         room = max(MAX_UNCOMPARED, MAX_DUE - len(rows))
@@ -2210,6 +2223,8 @@ def _listed_answer(note: str, listed: Listed, sources: list[EmailRecord], number
     lines += [line for _day, line in sorted(rows, key=lambda row: row[0])]
     if len(emails) > MAX_DUE:
         lines.append(f"The first {MAX_DUE} are listed: ask about " + ("a shorter period" if listed.window is not None else "a larger amount") + " for the rest.")
+    if listed.overdue_bills:
+        lines.append(f"Overdue bills in Bills to pay come to {listed.overdue_bills}: ask *which bills are overdue?* to see them.")
     if any(is_fraud(email) for email in emails):
         lines.append(FRAUD_WARNING)
     return "\n".join([*lines, *([] if for_model else _also(listed))])
@@ -2943,6 +2958,8 @@ def answer_stream(
     follows = follows_up(question, [carried[one] for one in before or [] if one in carried])
     if follows and uploads is not None and _means_added(uploads, question):
         follows = []
+    if follows and day and bills_asked.names_another(store, settings, question, follows, day):
+        follows = []  # "did northwind send their invoice?" after Acme's bills is about Northwind
     stands = None
     if meeting is None and today:
         # "What is on hold?", "who approved SE-2201?", "how much retainage are we holding?": as Bills to pay has it.
@@ -3060,6 +3077,16 @@ def answer_stream(
     if uploads is None and bills_asked.asks_what_did_not_come(question):
         yield {"type": "sources", "sources": [], "mode": "lookup"}
         yield {"type": "delta", "text": bills_asked.NOT_COME}
+        yield {"type": "done"}
+        return
+    if day and uploads is None and meeting is None and not email_id and (found_off := bills_asked.discounts_open(store, settings, question, day)):
+        # "Which discounts end soon?": the day each one ends, not the day its bill is due.
+        brought = store.get_emails(list(dict.fromkeys(row["id"] for row in found_off)))
+        emails = list(brought.values())
+        emails.sort(key=lambda email: next(n for n, row in enumerate(found_off) if row["id"] == email.id))
+        cards = source_cards(emails, settings)
+        yield {"type": "sources", "sources": cards, "mode": "lookup"}
+        yield {"type": "delta", "text": bills_asked.discounts_answer(found_off, {card["id"]: card["n"] for card in cards})}
         yield {"type": "done"}
         return
     if uploads is None and asks_to_act(typed):

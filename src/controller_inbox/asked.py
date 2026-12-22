@@ -44,7 +44,7 @@ _SHORTHAND = {
     "yesterday": "yday|yest|yestarday|yesteday|yesterdy|yesturday|ysterday", "monday": "monady|mondya", "tuesday": "tuseday|teusday|tuesady",
     "wednesday": "wensday|wednsday|wendsday|wedensday", "thursday": "thurdsay|thrusday|thurday|thursady", "friday": "firday|friady|fridya",
     "invoice": "invocie|invioce|invoce|inovice", "invoices": "invocies|invioces|invoces|inovices", "received": "recieved|recived",
-    "receive": "recieve", "overdue": "over-due|ovedue|overdeu", "statement": "stmt|statment", "statements": "stmts|statments", "approved": "aproved|approvd",
+    "receive": "recieve", "overdue": "over-due|ovedue|overdeu", "what": "wat|wut|waht", "statement": "stmt|statment", "statements": "stmts|statments", "approved": "aproved|approvd",
 }
 _SHORT = {short: word for word, shorts in _SHORTHAND.items() for short in shorts.split("|")}
 # Not in a number or a file's name: "STMT-1101", "stmt.pdf".

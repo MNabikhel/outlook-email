@@ -725,6 +725,49 @@ def of_open_aging(opened: EmailRecord, question: str) -> bool:
             and any(att.filename.lower().endswith(DATA_FILE_EXTENSIONS) and re.search(r"\bage?ing\b", f"{opened.subject} {att.filename}", _I) for att in opened.attachments))
 
 
+def names_another(store: Store, settings: Settings, question: str, last: list[EmailRecord], today: date) -> bool:
+    """Whether "did northwind send their invoice?" names a vendor with a bill, typed in any case, that none of the last
+    answer's emails is about. Any other question stays with those emails ("which of those are not from Harbor?")."""
+    from controller_inbox.assistant import _is_about
+
+    if not _DID_THEY_SEND.match(question):
+        return False
+    rows = _every_bill(store, settings, today)
+    return any(len(term) > 3 and not any(ch.isdigit() for ch in term) and of_vendor(rows, [term]) and not any(_is_about(email, [term]) for email in last)
+               for term in _asked_terms(question))
+
+
+_DID_THEY_SEND = when_used(r"\W*(?:(?:and|so|ok|okay)\W+)*(?:did|has|have)\b(?!.*\b(?:those|these|them|not)\b)[^?.!\n]{0,60}\b(?:send|sent|bill(?:ed)?|invoiced?)\b", _I)
+_DISCOUNT = when_used(r"\bdiscounts?\b", _I)
+_ANOTHER_DISCOUNT = when_used(r"\b(?:quotes?|estimates?|proposals?|orders?|pric(?:e|es|ing)|coupons?|codes?|sales?|customers?|we\s+(?:give|gave|offer\w*)|did\s+we|missed|lost|took|taken)\b", _I)
+
+
+def discounts_open(store: Store, settings: Settings, question: str, today: date) -> list[dict[str, Any]]:
+    """The bills with an early-payment discount still to be had, the one ending first first, for a question about
+    discounts: a named vendor's alone. Empty when it asks something else, or there are none."""
+    if not _DISCOUNT.search(question) or _ANOTHER_DISCOUNT.search(question) or _A_MESSAGE.search(question) or asked.on_a_document(question):
+        return []
+    every = _every_bill(store, settings, today)
+    rows = [row for row in every if row["discount"]]
+    numbers = {invoice_key(term) for term in _asked_terms(question) if any(ch.isdigit() for ch in term)}
+    if by_number := [row for row in every if row["invoice"] and invoice_key(row["invoice"]) in numbers]:
+        return [row for row in by_number if row["discount"]]  # "discount on NL-550?": that one alone
+    named = [term for term in _asked_terms(question) if len(term) > 3 and of_vendor(every, [term])]
+    if named:
+        rows = [row for row in rows if any(of_vendor([row], [term]) for term in named)]
+    return sorted(rows, key=lambda row: row["discount"]["day"] or "9999")
+
+
+def discounts_answer(rows: list[dict[str, Any]], numbers: dict[str, int]) -> str:
+    lines = [f"Early-payment discount{'' if len(rows) == 1 else 's'} still open in Bills to pay, the one ending first first:"]
+    for row in rows:
+        name = row["invoice"] or row["pay_app"]
+        amount = " and ".join(bills.totals([row]))
+        lines.append(f"- **{row['vendor']}** · {' '.join(part for part in (name, amount) if part)}: {row['discount']['line']} [{numbers[row['id']]}]")
+    lines.append("Bills to pay, in the left menu, shows each bill's own words about its discount.")
+    return "\n".join(lines)
+
+
 def owed_to(store: Store, settings: Settings, question: str, today: date):
     """What the vendor (or on the invoice) a question names is owed, as Bills to pay has it, as an answer's list
     (``assistant.Listed``); None when it asks something else, or Bills to pay has no bill of theirs."""
