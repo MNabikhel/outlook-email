@@ -397,6 +397,17 @@ _SHORT_SAYS = _OWED_SAYS | set("amt amount left goes going out run check cheque 
 _SAYS_MORE = when_used(r"\b(?:(?:to|amounts?)\s+(?:finish|date|paid)|completed|not|no|except|excluding|besides|but|without|other|another|new|if|average|last|latest|recent|them|they|their|those|these|him|her|first\s+(?:bill|invoice)|was|were|did|had|when\s+(?:did|will|can|do))\b|n['’]t\b", _I)
 
 
+# "How many bills do we have to pay?", "how many unpaid bills?", "how many Acme bills are open?". It says they are still to
+# pay, or it is another count: "how many bills did we get?".
+_STILL = r"(?:open|unpaid|outstanding)"
+_WE_PAY = r"(?:(?:do\s+|are\s+)?(?:we|i)\s+(?:still\s+)?(?:owe|(?:have|need)\s+to\s+pay)|(?:are\s+(?:there\s+)?)?(?:still\s+)?to\s+(?:be\s+)?p(?:ay|aid))"
+_NAME = r"(?!(?:of|the|our|are|do|did|have|we|i)\b)[\w&'’.-]+(?:\s+(?!(?:are|do|did|we|i|is)\b)[\w&'’.-]+){0,3}?"
+_HOW_MANY_OPEN = when_used(
+    rf"\W*how\s+many\s+(?=[^?]*\b(?:{_STILL}|owe|pay|paid)\b)(?:{_STILL}\s+)?(?:(?P<who>(?!{_STILL}\b){_NAME})\s+)?(?:{_STILL}\s+)?{_BILLS}"
+    rf"(?:\s+(?:from|for)\s+(?P<from>{_NAME}))??(?:\s+(?:(?:are\s+(?:there\s+)?)?(?:still\s+)?{_STILL}|are\s+there|{_WE_PAY}(?:\s+(?P<from2>(?!(?:now|today|in)\b){_NAME}))??))?"
+    r"(?:\s+(?:now|right\s+now|in\s+(?:all|total)|altogether))?\W*", _I)
+
+
 _AND_IS_IT_LATE = when_used(
     r"(?P<owe>[^?.!]*\b(?:owe|owed|outstanding)\b[^?.!]*?)\s*[,?]?\s+(?:and|also)\s+(?:is|are)\s+(?:any(?:thing|\s+of\s+(?:it|them|that))?|it|some\s+of\s+(?:it|them))\s+(?:over\s?due|late|past[- ]due)\W*",
     re.IGNORECASE,
@@ -412,6 +423,13 @@ def in_full(store: Store, settings: Settings, question: str, today: date) -> str
     if two := _AND_IS_IT_LATE.fullmatch(question):
         # "What do we owe them, and is any of it overdue?": the first half lists each bill and marks the late ones.
         return in_full(store, settings, f"{two['owe']}?", today)
+    if counted := _HOW_MANY_OPEN.fullmatch(question):
+        # "How many bills do we have to pay?": the page's count, not how many emails are labelled an invoice.
+        who = counted["who"] or counted["from"] or counted["from2"] or ""
+        if not who:
+            return "how much do we owe?"
+        if of_vendor(_every_bill(store, settings, today), _asked_terms(who)):
+            return f"how much do we owe {who}?"
     a_bill = bool(re.search(rf"\b{_BILLS}\b|\bbill\b", question, _I))
     if len(question) > 120 or (a_bill and asked.names_due(question) == "due") or asks_who_is_owed(question) or kind_of(question) or _NOT_THEIRS.search(question) or _PAID.search(question) or asked.on_a_document(question) or asks_about_meetings(question) or asked.names_came(question):
         return question
@@ -984,10 +1002,21 @@ def beside(store: Store, settings: Settings, emails: list[EmailRecord], today: d
     if not ids:
         return {}
     out: dict[str, list[dict[str, Any]]] = {}
-    for group in bills.board(store, settings, today)["groups"]:
-        for row in group["bills"]:
-            if row["id"] in ids and (row["hold"] or row["ok"] or row["check"] or row["warned"]):
-                out.setdefault(row["id"], []).append(row)
+    rows = [row for group in bills.board(store, settings, today)["groups"] for row in group["bills"] if row["id"] in ids]
+    parts: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for row in rows:
+        if row["invoice"] and row["counted"] and row["due"] and row["amount"] is not None:
+            parts.setdefault((row["id"], invoice_key(row["invoice"])), []).append(row)
+    for row in rows:
+        # A bill payable in parts has a row for each: the email's own line gives only one of their sums and days.
+        theirs = parts.get((row["id"], invoice_key(row["invoice"] or "")), [])
+        if len({one["due"] for one in theirs}) < 2:
+            theirs = []
+        if theirs and row is theirs[0]:
+            each = ", ".join(f"{one['amount_label']} due {day_words(one['due'], date.fromisoformat(one['due']))}" for one in sorted(theirs, key=lambda one: one["due"]))
+            row = {**row, "in_parts": each}
+        if row["hold"] or row["ok"] or row["check"] or row["warned"] or row.get("in_parts"):
+            out.setdefault(row["id"], []).append(row)
     return out
 
 
@@ -1014,7 +1043,7 @@ def said_of(rows: list[dict[str, Any]]) -> str:
     """How the bills of one email stand, in the page's words: "SE-2201: On hold: you, Dec 21: short shipped"."""
     out = []
     for row in rows:
-        said = [row["check"], bills.WARNED if row["warned"] else "", *(one["line"].rstrip(".") for one in (row["hold"], row["ok"]) if one)]
+        said = [f"payable in parts: {row['in_parts']}" if row.get("in_parts") else "", row["check"], bills.WARNED if row["warned"] else "", *(one["line"].rstrip(".") for one in (row["hold"], row["ok"]) if one)]
         name = row["invoice"] or row["pay_app"]
         out.append((f"{name}: " if name else "") + "; ".join(part for part in said if part))
     return " · ".join(out)
