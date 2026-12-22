@@ -111,7 +111,7 @@ def titled(store: Store, tasks: list[ActionItem]) -> list[ActionItem]:
         if task.id in statements and task.status != ActionStatus.DONE else task for task in tasks
     ]
     tasks = [
-        replace(task, title=f"Don't enter {task.title.removeprefix('Code and enter ')}: {replaced[task.id]}")
+        replace(task, title=f"Don't enter {task.title.removeprefix('Code and enter ').removeprefix('Check ')}: {replaced[task.id]}")
         if task.id in replaced and task.status != ActionStatus.DONE else task for task in tasks
     ]
     return [

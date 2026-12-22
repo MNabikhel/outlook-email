@@ -5,15 +5,16 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
 
-from controller_inbox import bills, cancelled, fraud, invoices, services
+from controller_inbox import bills, cancelled, fraud, invoices, on_hold, services
 from controller_inbox.demo import make_pdf
 from controller_inbox.extract import currencies_in, extract_fields
-from controller_inbox.models import DocumentType, ExtractedFields, RawAttachment, RawMessage
+from controller_inbox.models import ActionItem, ActionStatus, DocumentType, ExtractedFields, Importance, RawAttachment, RawMessage
 from controller_inbox.pipeline import process_message
 from controller_inbox.teach import with_taught
 from helpers import PAGE
@@ -1024,3 +1025,17 @@ def test_another_senders_or_another_word_is_still_looked_at(store, settings, mor
     _bill(store, settings, "HB-77", "Amount due: $450.00", days=3)
     _cancel(store, settings, **more)
     assert _copies(store)
+
+
+@pytest.mark.parametrize(
+    "title, said",
+    [
+        ("Code and enter invoice HB-5 ($450.00)", "Don't enter invoice HB-5 ($450.00): replaced by the newer one"),
+        ("Check credit HB-5 ($450.00)", "Don't enter credit HB-5 ($450.00): replaced by the newer one"),
+        ("Check cancelled invoice HB-5", "Don't enter cancelled invoice HB-5: replaced by the newer one"),
+    ],
+)
+def test_a_replaced_credit_or_cancelled_task_is_worded_properly(store, title, said):
+    task = ActionItem(id="t", email_id="e", title=title, detail="", due_date=None, priority=Importance.MEDIUM, status=ActionStatus.OPEN, source="invoice", created_at=NOW.isoformat())
+    store.set_state(on_hold.STATE_KEY, json.dumps({"replaced": {"t": "replaced by the newer one"}}))
+    assert [one.title for one in on_hold.titled(store, [task])] == [said]
