@@ -120,18 +120,20 @@ def test_today_and_the_digest_say_one_number_of_emails_that_need_you(client, loa
 
 
 def test_the_digest_says_when_it_was_written_and_what_to_do(client, loaded, settings):
+    from controller_inbox.clock import clock_time
+
     client.post("/digest/rebuild")
     page = client.get("/digest").text
     at = datetime.fromisoformat(loaded.get_digest("2026-09-22")["generated_at"]).astimezone(settings.tz)
-    assert f"Written at {at:%H:%M}." in page
+    assert f"Written at {clock_time(at)}." in page
     assert "What you have done since is still on it" in page
     build_digest(loaded, as_of=date(2026, 9, 21), generated_at=datetime(2026, 9, 21, 12, tzinfo=timezone.utc), tz=settings.tz)
     older = client.get("/digest?date=2026-09-21").text
-    assert re.search(r"Written Sep 21\S*( 2026)? at \d\d:\d\d\.", older) and "still on it" not in older
+    assert re.search(r"Written Sep 21\S*( 2026)? at \d{1,2}(:\d\d)?[ap]m\.", older) and "still on it" not in older
 
 
 def test_today_doesnt_ask_for_what_is_running(client):
-    assert "click <b>Process new mail</b>" in client.get("/").text
+    assert "mark a task done and it drops off" in client.get("/").text
     end = threading.Event()
     assert client.app.state.job.start(lambda progress: (progress("reading", 1, 4, "An email"), end.wait(30)) and {})
     try:
