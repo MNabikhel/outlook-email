@@ -707,6 +707,8 @@ def settle(store: Store, settings: Settings, email: EmailRecord, *, now: datetim
 def _set_tasks(store: Store, email_id: str, wanted: list[tuple[str, str, str]], now: datetime, today: date, said: str) -> bool:
     """False, with nothing changed, when the user reported, trusted or corrected something since ``said``: what is wanted
     was worked out before that, and an email held meanwhile must get no task to pay by."""
+    from controller_inbox.fraud import attachments_locked
+
     with store.transaction() as conn:
         if store.said_by_user(conn=conn) != said:
             return False
@@ -715,6 +717,8 @@ def _set_tasks(store: Store, email_id: str, wanted: list[tuple[str, str, str]], 
             return True
         done = store.bill_marks([email_id]).get(email_id, {})
         wanted = [one for one in wanted if one[0] not in done]
+        if attachments_locked(email):  # held since: nothing to check before paying it
+            wanted = []
         had = [item for item in email.actions if item.source == SOURCE]
         titles = {title.lower() for _key, title, _why in wanted}
         kept = [item for item in had if item.status != ActionStatus.OPEN or item.title.lower() in titles]
