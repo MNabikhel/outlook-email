@@ -130,7 +130,7 @@ def test_every_press_on_one_email_teaches_the_fraud_check_once(store, settings):
     assert store.fraud_check("a")["signals"]
     services.fraud_verdict(store, settings, "a", "safe", now=NOW)
     once = fraud.learned_weights(store)
-    assert min(once.values()) == 0.85
+    assert once and set(once.values()) == {1.0}, "what is right about one email quietens the check for nobody else"
     for choice in ("safe:sender", "safe:sender", "safe:domain", "safe"):
         services.fraud_verdict(store, settings, "a", choice, now=NOW)
     assert len(store.fraud_log(events=LOG)) == 5 and fraud.learned_weights(store) == once

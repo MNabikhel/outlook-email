@@ -2611,18 +2611,13 @@ class Store:
                     row["created_at"],
                 ),
             )
-            # What you said of this email before no longer teaches anything: your latest word on it does.
-            conn.execute(
-                "UPDATE corrections SET forgotten_at = ? WHERE email_id = ? AND id != ? AND COALESCE(forgotten_at, '') = ''",
-                (row["created_at"], row["email_id"], row["id"]),
-            )
 
     def list_corrections(self) -> list[dict[str, Any]]:
         """What your corrections teach about other mail, newest first: not those you took back (``forget_correction``), nor
-        a payment-instruction change you said since is not fraud (``_TAKEN_BACK``)."""
+        a payment-instruction change you said since is not fraud, nor one you corrected otherwise since (``_TEACHES``)."""
         with self.connect() as conn:
             rows = conn.execute(
-                f"SELECT * FROM corrections WHERE COALESCE(forgotten_at, '') = '' AND NOT {_TAKEN_BACK} ORDER BY created_at DESC, rowid DESC"
+                f"SELECT * FROM corrections WHERE {_TEACHES} ORDER BY created_at DESC, rowid DESC"
             ).fetchall()
         return [dict(row) for row in rows]
 
@@ -2632,9 +2627,10 @@ class Store:
         return dict(row) if row else None
 
     def forget_correction(self, correction_id: str, *, at: str) -> None:
-        """The email you corrected stays as you filed it; its sender's other mail no longer follows it."""
+        """The email you corrected stays as you filed it; its sender's other mail no longer follows it, nor what you
+        said of that email before."""
         with self.connect() as conn:
-            conn.execute("UPDATE corrections SET forgotten_at = ? WHERE id = ?", (at, correction_id))
+            conn.execute("UPDATE corrections SET forgotten_at = ? WHERE email_id = (SELECT email_id FROM corrections WHERE id = ?)", (at, correction_id))
 
     def email_correction(self, email_id: str) -> dict[str, Any] | None:
         """The latest correction saved for this email, one you took back for other mail too."""
@@ -2646,7 +2642,7 @@ class Store:
 
     def correction_count(self) -> int:
         with self.connect() as conn:
-            return conn.execute(f"SELECT COUNT(*) AS n FROM corrections WHERE COALESCE(forgotten_at, '') = '' AND NOT {_TAKEN_BACK}").fetchone()["n"]
+            return conn.execute(f"SELECT COUNT(*) AS n FROM corrections WHERE {_TEACHES}").fetchone()["n"]
 
     # Notes the chat kept while reading an email's files -------------------------------------
 
@@ -3655,6 +3651,12 @@ _TAKEN_BACK = (
     " FROM fraud_log f WHERE f.email_id = corrections.email_id AND f.event IN ('marked_safe', 'marked_fraud') ORDER BY f.id DESC LIMIT 1), 0))"
 )
 
+# The corrections that count for other mail: your latest word on each email, unless you took it back.
+_TEACHES = (
+    f"(COALESCE(forgotten_at, '') = '' AND NOT {_TAKEN_BACK} AND NOT EXISTS (SELECT 1 FROM corrections later WHERE later.email_id = corrections.email_id"
+    f" AND later.rowid > corrections.rowid AND NOT {_TAKEN_BACK.replace('corrections.', 'later.').replace('(corrected_category', '(later.corrected_category')}))"
+)
+
 # The quick filters above the workspace's mail lists (static/ui/lists.js, ``mailFilters``), for a list too long to be
 # sent whole: what each keeps, as the page decides it for the rows it has.
 QUICK_FILTERS = {
@@ -4108,12 +4110,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     if "bill" not in {row[1] for row in conn.execute("PRAGMA table_info(action_items)")}:
         _add_column(conn, "ALTER TABLE action_items ADD COLUMN bill TEXT DEFAULT ''")
     if "forgotten_at" not in {row[1] for row in conn.execute("PRAGMA table_info(corrections)")}:
-        if _add_column(conn, "ALTER TABLE corrections ADD COLUMN forgotten_at TEXT DEFAULT ''"):
-            # Of an email corrected more than once, only the last word teaches (add_correction).
-            conn.execute(
-                """UPDATE corrections SET forgotten_at = created_at WHERE EXISTS (
-                   SELECT 1 FROM corrections later WHERE later.email_id = corrections.email_id AND later.rowid > corrections.rowid)"""
-            )
+        _add_column(conn, "ALTER TABLE corrections ADD COLUMN forgotten_at TEXT DEFAULT ''")
     # Every column of the meetings table the schema has and an older database doesn't (a calendar build kept fewer).
     meeting_cols = {row[1] for row in conn.execute("PRAGMA table_info(meetings)")}
     for name, definition in _schema_columns("meetings"):
