@@ -332,3 +332,23 @@ def test_this_is_fraud_stays_readable_under_the_mouse(site, page, loaded):
         button.hover()
         page.wait_for_timeout(400)
         assert button.evaluate(look) == before, theme  # its red and its words; only a shade darker
+
+
+def test_a_second_enter_after_a_refused_correction_saves_nothing(site, page, loaded):
+    """Held from another tab since this one was loaded: the correction is refused and the page drawn again, with the
+    category now on file chosen. The keys are not left on the button, so Enter again can't save that one."""
+    page.goto(f"{site}/app/mail/demo-inv-10482")
+    fold = page.locator("details", has=page.locator("summary", has_text="Wrong category?"))
+    fold.locator("summary").click()
+    fold.locator("textarea").fill("It is from the bank.")
+    page.request.post(f"{site}/api/mail/demo-inv-10482/fraud", data={"choice": "fraud:email"}, headers={"X-CloseDesk": "1"})
+    sent = []
+    page.on("request", lambda r: sent.append(r.url) if r.url.endswith("/category") else None)
+    fold.get_by_role("button", name="Save and learn").focus()
+    page.keyboard.press("Enter")
+    page.wait_for_selector(".rd-alert")
+    page.wait_for_timeout(500)
+    page.keyboard.press("Enter")
+    page.wait_for_timeout(500)
+    assert len(sent) == 1, sent
+    assert "It is from the bank." in fold.locator("textarea").input_value()

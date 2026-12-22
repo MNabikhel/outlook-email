@@ -933,6 +933,7 @@ function correction(d, ctx) {
       ctx.reload(true);
     } catch (error) {
       toast(error.message, { tone: "error" });
+      reason.focus(); // the keys leave the button: the page drawn again may have another category chosen
       ctx.reload(true); // held since this page was loaded: it is shown as it is now, and what was typed is kept
     }
   };
