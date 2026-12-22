@@ -11,7 +11,9 @@
   {% if copy.closed %}<p class="muted">You closed this one as another copy.</p>
   {% else %}
   <form method="post" action="/inbox/{{ email.id }}/copy" class="same-bill-answers">
-    {% if copy.bills > 1 %}<a class="ghost" href="/bills">Mark it in Bills to pay</a>{% else %}<button type="submit" name="answer" value="same">Same bill: close this copy</button>{% endif %}
+    {% if copy.bills > 1 %}<a class="ghost" href="/bills">Mark it in Bills to pay</a>{% elif not copy.which %}<button type="submit" name="answer" value="same">Same bill: close this copy</button>{% endif %}
+    {% if copy.which %}<button type="submit" name="answer" value="this">Same bill: this one holds</button>
+    {% if copy.bills <= 1 %}<button type="submit" name="answer" value="other">Same bill: the other one holds</button>{% endif %}{% endif %}
     <button type="submit" name="answer" value="different" class="ghost">Different bills</button>
   </form>
   {% endif %}

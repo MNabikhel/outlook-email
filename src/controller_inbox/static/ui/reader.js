@@ -138,7 +138,7 @@ function copyBox(d, ctx) {
   const say = async (answer, button) => {
     button.disabled = true;
     try {
-      const result = await postJSON(`${mailPath(d.id)}/copy`, { answer });
+      const result = await postJSON(`/api/mail/${enc(d.id)}/copy`, { answer });
       toast(result.message, { tone: "ok", ms: 7000 });
       ctx.reload(true);
     } catch (error) {
@@ -171,7 +171,12 @@ function copyBox(d, ctx) {
             { class: "row-actions" },
             c.bills > 1
               ? h("a", { class: "btn btn-sm", href: "/app/bills", dataset: { nav: "" } }, "Mark it in Bills to pay")
-              : btn("Same bill: close this copy", { class: "btn-sm btn-primary", onclick: (event) => say("same", event.currentTarget) }),
+              : c.which
+                ? null
+                : btn("Same bill: close this copy", { class: "btn-sm btn-primary", onclick: (event) => say("same", event.currentTarget) }),
+            // With another amount, which of the two is to be paid is for the user to say.
+            c.which ? btn("Same bill: this one holds", { class: "btn-sm btn-primary", onclick: (event) => say("this", event.currentTarget) }) : null,
+            c.which && c.bills <= 1 ? btn("Same bill: the other one holds", { class: "btn-sm", onclick: (event) => say("other", event.currentTarget) }) : null,
             btn("Different bills", { class: "btn-sm", onclick: (event) => say("different", event.currentTarget) })
           )
     )

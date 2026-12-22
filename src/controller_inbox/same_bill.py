@@ -58,7 +58,8 @@ def view(store: Store, settings, email: EmailRecord, today: date) -> dict | None
     mine, count = _bill(store, settings, email, invoice_key(number), today)
     rows = []
     for other in others[:MOST]:
-        differs, same_file = _differs(email, mine, other, _bill(store, settings, other, invoice_key(number), today)[0])
+        theirs = _bill(store, settings, other, invoice_key(number), today)[0]
+        differs, same_file = _differs(email, mine, other, theirs)
         rows.append({
             "id": other.id, "sender": other.sender_name or other.sender_email or "an unknown sender", "subject": other.titled,
             "when": format_when(other.received_at or "", settings.tz, today), "same_file": same_file, "done": store.is_done(other.id),
@@ -68,28 +69,53 @@ def view(store: Store, settings, email: EmailRecord, today: date) -> dict | None
         "invoice": number,
         "others": rows,
         "more": max(0, len(others) - MOST),
+        # With another amount, "the same bill" doesn't say which of the two is to be paid: that is asked.
+        "which": _which_holds(store, settings, email, others, today),
         "closed": email.id in store.closed_copies(),
         # An email that brings other bills too isn't closed for one of them.
         "bills": count,
     }
 
 
+def _which_holds(store: Store, settings, email: EmailRecord, others: list[EmailRecord], today: date) -> bool:
+    """Whether closing one of them has to say which: one that is still to pay has another amount than this one."""
+    key = invoice_key(email.extracted.primary_invoice or "")
+    mine = _bill(store, settings, email, key, today)[0]
+    theirs = [_bill(store, settings, other, key, today)[0] for other in others if not store.is_done(other.id)]
+    return any((bill.get("amount"), bill.get("currency")) != (mine.get("amount"), mine.get("currency")) for bill in theirs)
+
+
 def answer(store: Store, settings, email_id: str, said: str, *, now=None) -> str:
     """"same": this email is another copy of a bill that is in the mail already, so it is done, without the bill being
-    called done. "different": they are two bills, so this one isn't flagged because of the others any more. The key of
-    the notice that says what was done."""
+    called done. When the amounts differ, it is "other" (the other one holds, and this one is closed) or "this" (this one
+    holds, and the others are closed as copies). "different": they are two bills, so this one isn't flagged because of
+    the others any more. The key of the notice that says what was done."""
     email = store.get_email(email_id)
     if email is None:
         raise Missing(email_id)
-    if said not in ("same", "different"):
+    if said not in ("same", "this", "other", "different"):
         raise Invalid("Say whether it is the same bill or a different one.")
     if fraud.attachments_locked(email):
         raise Invalid(notice="copy-held")
-    others = [other.id for other in store.get_emails(repeats(store, email)).values() if not fraud.attachments_locked(other)]
+    found = [other for other in store.get_emails(repeats(store, email)).values() if not fraud.attachments_locked(other)]
+    others = [other.id for other in found]
     if "duplicate_invoice" not in email.flags or not others:
         raise Invalid(notice="copy-none")
-    if said == "same":
-        today = received_day(None, settings.tz)
+    today = received_day(None, settings.tz)
+    if said == "same" and _which_holds(store, settings, email, found, today):
+        raise Invalid(notice="copy-which")
+    if said == "this":
+        left = [other for other in found if not store.is_done(other.id)]  # one marked done was dealt with: it is no copy
+        if not left:
+            raise Invalid(notice="copy-none")
+        if any(len(bills.of_one(store, settings, other, today)) > 1 for other in left):
+            raise Invalid(notice="copy-others")
+        for other in left:
+            store.answer_copy(other.id, [email_id], "same")
+            store.set_done(other.id, True)
+        fraud.refile_checked(store, settings, email, now=now, settle=False)
+        return "copy-this"
+    if said in ("same", "other"):
         if len(bills.of_one(store, settings, email, today)) > 1:
             raise Invalid(notice="copy-several")
         store.answer_copy(email_id, others, "same")

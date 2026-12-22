@@ -948,8 +948,8 @@ def _repeats(store: Store, me, holders: list[str], conversation: set[str], *, ow
     Everything else counts, as two copies of an invoice always did. Held or cautioned mail is never let off. Mail held as
     possible fraud is no duplicate of anything else: it is held, and flagged itself."""
     found = [other for other in holders if other != me.id]
-    if found:  # not those you said bring another bill (same_bill.py)
-        apart = store.different_bills(me.id)
+    if found:  # not those you said bring another bill, or closed as copies of this one (same_bill.py)
+        apart = store.different_bills(me.id) | store.closed_for(me.id)
         found = [other for other in found if other not in apart]
     if not found:
         return []

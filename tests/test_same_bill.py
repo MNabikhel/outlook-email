@@ -46,8 +46,8 @@ def test_the_box_names_the_other_email_and_what_differs(store, settings, client)
     assert client.get(f"/api/mail/{again}").json()["copy"] == box
     page = client.get(f"/inbox/{again}").text
     assert f'href="/inbox/{first}">Coastal Print AR' in page and "$450.00 more on this one." in page
-    assert "Same bill: close this copy" in page and "Different bills" in page
-    assert "Same bill: close this copy" in client.get(f"/inbox/{again}/preview").text
+    assert "Same bill: this one holds" in page and "Same bill: the other one holds" in page and "Different bills" in page
+    assert "Same bill: this one holds" in client.get(f"/inbox/{again}/preview").text
 
 
 def test_closing_the_copy_says_nothing_of_the_bill(store, settings, client):
@@ -89,3 +89,69 @@ def test_a_held_email_has_no_such_task_or_buttons(store, settings, client):
     for said in ("same", "different"):
         assert client.post(f"/api/mail/{held}/copy", json={"answer": said}).status_code == 400
     assert not store.is_done(held) and store.different_bills(held) == set()
+
+
+# Two amounts: which one holds is the user's to say, and an invoice that says it is the corrected one replaces the other -----
+
+
+def _bills(store, settings, today=TODAY):
+    found = bills.board(store, settings, today)
+    return found, {bill["id"]: bill for group in found["groups"] for bill in group["bills"]}
+
+
+def test_same_bill_with_another_amount_asks_which_one_holds(store, settings, client):
+    first, again = read(store, settings, "a"), read(store, settings, "b", amount="1,650.00", hours=5)
+    assert same_bill.view(store, settings, store.get_email(again), TODAY)["which"] is True
+    refused = client.post(f"/api/mail/{again}/copy", json={"answer": "same"})
+    assert refused.status_code == 400 and "which one holds" in refused.text and not store.is_done(again)
+    assert "The other one is closed" in client.post(f"/api/mail/{again}/copy", json={"answer": "this"}).json()["message"]
+    assert store.is_done(first) and not store.is_done(again) and flagged(store, again) == (False, [])
+    found, rows = _bills(store, settings)
+    assert found["totals"] == ["$1,650.00"] and rows[again]["note"] == ""
+    # Not done after all: both are there, and each says so.
+    client.post(f"/api/mail/{first}/done", json={"done": False})
+    assert all("different amount" in bill["note"] for bill in _bills(store, settings)[1].values())
+
+
+def test_the_other_one_holds(store, settings, client):
+    first, again = read(store, settings, "a"), read(store, settings, "b", amount="1,650.00", hours=5)
+    assert client.post(f"/inbox/{again}/copy", data={"answer": "other"}, follow_redirects=False).headers["location"].endswith("notice=copy-closed")
+    assert store.is_done(again) and not store.is_done(first)
+
+
+def test_a_paid_one_is_not_closed_as_a_copy(store, settings, client):
+    first, again = read(store, settings, "a"), read(store, settings, "b", amount="1,650.00", hours=5)
+    store.set_done(first, True)
+    assert same_bill.view(store, settings, store.get_email(again), TODAY)["which"] is False
+    assert client.post(f"/api/mail/{again}/copy", json={"answer": "this"}).status_code == 400
+    assert first not in store.closed_copies()
+
+
+CORRECTED = "Please use this corrected invoice in place of the one we sent.\nInvoice number: CP-5521\nAmount due: $950.00\nDue date: October 15, 2026\n"
+
+
+def test_a_corrected_invoice_replaces_the_one_before_it(store, settings, client):
+    first, again = read(store, settings, "a"), read(store, settings, "b", hours=5, body=CORRECTED)
+    found, rows = _bills(store, settings)
+    assert found["totals"] == ["$950.00"] and rows[again]["counted"]
+    assert not rows[first]["counted"] and rows[first]["note"] == "Replaced by the corrected one of Sep 21: not added up"
+    tasks = {task["title"]: task["detail"] for task in client.get(f"/api/mail/{first}").json()["tasks"]}
+    assert "Don't enter invoice CP-5521 ($1,200.00): replaced by the corrected one of Sep 21" in tasks
+    # You say they are two bills: both count.
+    client.post(f"/api/mail/{again}/copy", json={"answer": "different"})
+    assert _bills(store, settings)[0]["totals"] == ["$2,150.00"]
+
+
+@pytest.mark.parametrize(("body", "sender"), [
+    ("Updated with the late fee.\nInvoice number: CP-5521\nAmount due: $945.00\n", ""),
+    ("If you need a corrected invoice, call us.\nInvoice number: CP-5521\nAmount due: $945.00\n", ""),
+    ("This is not a corrected invoice.\nInvoice number: CP-5521\nAmount due: $945.00\n", ""),
+    (CORRECTED, "Coastal Print AR <ar@coastalprint-billing.net>"),
+])
+def test_only_the_same_sender_saying_so_replaces_a_bill(store, settings, body, sender):
+    read(store, settings, "a")
+    read(store, settings, "b", hours=5, body=body, **({"sender": sender} if sender else {}))
+    rows = _bills(store, settings)[1].values()
+    assert all(bill["counted"] for bill in rows)
+    if not sender:
+        assert [bill["note"] for bill in rows] == ["Same invoice number as another bill, with a different amount"] * 2

@@ -1897,6 +1897,12 @@ class Store:
                 "SELECT other_id FROM copy_answers WHERE email_id = ? AND answer = 'different'"
                 " UNION SELECT email_id FROM copy_answers WHERE other_id = ? AND answer = 'different'", (email_id, email_id))}
 
+    def closed_for(self, email_id: str) -> set[str]:
+        """The emails closed as a copy of this one, for as long as they are done."""
+        with self.connect() as conn:
+            return {row[0] for row in conn.execute(
+                f"SELECT id FROM emails WHERE {_CLOSED_COPY} AND id IN (SELECT email_id FROM copy_answers WHERE other_id = ? AND answer = 'same')", (email_id,))}
+
     def done_times(self, email_ids: list[str]) -> dict[str, str]:
         """When each of these emails was marked done, by id; none for one that isn't, or was closed as another copy."""
         with self.connect() as conn:

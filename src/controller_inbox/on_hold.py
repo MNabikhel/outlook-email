@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import date
 from typing import Any
@@ -20,6 +21,7 @@ from controller_inbox.store import Store
 
 STATE_KEY = "bills_on_hold"
 SOURCE = "pay_hold"
+VERSION = 2  # what is kept is worked out again after an update that changes what it holds
 log = logging.getLogger(__name__)
 
 
@@ -29,22 +31,30 @@ def refresh(store: Store, settings: Settings, today: date | None = None) -> None
 
     try:
         today = today or board_day(store, settings)
-        marker = hashlib.sha256(repr([today, settings.mailbox, store.holds_marker()]).encode()).hexdigest()
+        marker = hashlib.sha256(repr([VERSION, today, settings.mailbox, store.holds_marker()]).encode()).hexdigest()
         was = _kept(store)
         if was.get("marker") == marker:
             return
         found = bills.board(store, settings, today)
-        held = [bill for group in found["groups"] for bill in group["bills"] if bill["hold"]]
+        listed = [bill for group in found["groups"] for bill in group["bills"]]
+        held = [bill for bill in listed if bill["hold"]]
+        replaced = _entering(store, settings, [bill for bill in listed if bill["replaced"]], today, lambda bill: bill["replaced"])
         closed = _settle(store, settings, found, set(was.get("closed", [])), today)
-        now = {"marker": marker, "tasks": _entering(store, settings, held, today), "bills": {_name(bill["id"], bill["invoice"]): bill["hold"]["line"] for bill in held if bill["invoice"]}, "closed": sorted(closed)}
+        now = {"marker": marker, "tasks": _entering(store, settings, held, today, lambda bill: bill["hold"]["line"]), "replaced": replaced, "bills": {_name(bill["id"], bill["invoice"]): bill["hold"]["line"] for bill in held if bill["invoice"]}, "closed": sorted(closed)}
         store.set_state(STATE_KEY, json.dumps(now))
     except Exception:  # the page or digest is shown either way, and Bills to pay says what is on hold
         log.warning("Couldn't work out which bills are on hold", exc_info=True)
 
 
 def titled(store: Store, tasks: list[ActionItem]) -> list[ActionItem]:
-    """The tasks as they are shown: one to enter a bill on hold says so, and who stopped it."""
-    held = _kept(store).get("tasks", {}) if tasks else {}
+    """The tasks as they are shown: one to enter a bill on hold says so, and who stopped it; one to enter an invoice that
+    a corrected one replaced says not to."""
+    kept = _kept(store) if tasks else {}
+    held, replaced = kept.get("tasks", {}), kept.get("replaced", {})
+    tasks = [
+        replace(task, title=f"Don't enter {task.title.removeprefix('Code and enter ')}: {replaced[task.id]}")
+        if task.id in replaced and task.status != ActionStatus.DONE else task for task in tasks
+    ]
     return [
         replace(task, title=f"On hold: {task.title}", detail=" ".join(part for part in (held[task.id], task.detail) if part))
         if task.id in held and task.status != ActionStatus.DONE else task for task in tasks
@@ -73,13 +83,13 @@ def _name(email_id: str, number: str) -> str:
     return f"{links.number_key(number)} {email_id}"
 
 
-def _entering(store: Store, settings: Settings, held: list[dict[str, Any]], today: date) -> dict[str, str]:
-    """The tasks to enter the bills on hold, each with who stopped it."""
+def _entering(store: Store, settings: Settings, listed: list[dict[str, Any]], today: date, says: Callable[[dict[str, Any]], str]) -> dict[str, str]:
+    """The tasks to enter these bills, each with what is said of its bill (who stopped it, what replaced it)."""
     from controller_inbox.services import _tasks_to_enter
 
     by_email: dict[str, dict[str, str]] = {}
-    for bill in held:
-        by_email.setdefault(bill["id"], {})[bill["key"]] = bill["hold"]["line"]
+    for bill in listed:
+        by_email.setdefault(bill["id"], {})[bill["key"]] = says(bill)
     tasks = {}
     for email in store.get_emails(list(by_email)).values():
         invoices = bills.of_email(store, settings, email, today)

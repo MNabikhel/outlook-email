@@ -7,7 +7,7 @@ than counted as owed. One that is no bill at all (a receipt, a quote, an invoice
 bill" and listed last, from where it can be put back.
 
 What the totals leave out, and the page says so on the bill: mail held as possible payment fraud (listed on its own),
-another copy of a bill already counted (the same invoice number and amount), an invoice that says nothing is due, and an
+another copy of a bill already counted (the same invoice number and amount), one that a corrected invoice replaced, an invoice that says nothing is due, and an
 invoice that came with a pay application of another amount.
 Amounts in different currencies are never added together.
 
@@ -29,7 +29,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
 
-from controller_inbox import company, fraud, invoices, links, pay_word, payapp
+from controller_inbox import company, fraud, invoices, links, pay_sentences, pay_word, payapp
 from controller_inbox.config import Settings
 from controller_inbox.later import day_label
 from controller_inbox.models import DocumentType, EmailRecord
@@ -54,14 +54,25 @@ APART = ("hold", "old")  # not in the total owed: each has its own sum
 WARNED = "A held email names this invoice: don't use bank details from it"
 # A vendor's "when is this paid?" about an invoice that isn't here: what they say is owed is not lost.
 ONLY_ASKED = "They ask when it is paid, and this email doesn't bring the invoice"
+DIFFERENT_AMOUNT = "Same invoice number as another bill, with a different amount"
 MARKS = ("done", "not_bill")
 MOST_FOR_NAME = 20_000  # characters of an invoice read for whose it is
 _FROM_A_VENDOR = {DocumentType.AP_INVOICE, DocumentType.CREDIT_MEMO, DocumentType.VENDOR_STATEMENT, DocumentType.PURCHASE_ORDER}
 # What the total leaves out: each bill says which it is.
 UNCOUNTED = "another copy of a bill, or one that says nothing is due"
+UNCOUNTED_WITH_REPLACED = "another copy of a bill, one that a corrected invoice replaces, or one that says nothing is due"
 UNCOUNTED_WITH_PAY_APPS = "another copy of a bill, one that a newer pay app replaces or that came with a pay app, or one that says nothing is due"
 # An invoice number with letters at its end, as ``invoice_key`` writes it, and what it is without them.
 _WITH_ENDING = re.compile(r"(.*\d)-?[a-z]{1,3}")
+# "CORRECTED INVOICE", "Revised invoice TC-20431", "Invoice TC-20431 (corrected)": the invoice that takes another's place.
+_CORRECTED = re.compile(
+    r"\b(?:corrected|revised|amended)\s+(?:copy\s+of\s+(?:the\s+|our\s+)?)?(?:invoice|bill)\b(?!\s+(?:is|was|will|to\s+follow|follows|on\s+request))"
+    r"|\b(?:invoice|bill)\s+(?:(?:no\.?|number|#)\s{0,3})?[\w-]{0,30}\d[\w-]{0,30}\s{0,3}[-,(]{0,2}\s{0,3}(?:corrected|revised|amended)\b"
+    r"|\b(?:replaces|supersedes|in\s+place\s+of|to\s+replace)\s+(?:the\s+|our\s+|your\s+)?(?:\w{1,20}\s+){0,2}?(?:invoice|bill|one|copy|version)\b",
+    re.I,
+)
+# One that is asked for, promised or ruled out: "if you need a corrected invoice", "this is not a corrected invoice".
+_NOT_YET = re.compile(r"\b(?:if|when|once|unless|until|not|never|no|need\w*|request\w*|require\w*|will|would|can|could|should|may|ask\w*|wait\w*|any)\b|n't\b|\?", re.I)
 _RETAINAGE = re.compile(r"\b(?:retainage|retention)\b", re.I)
 MOST_SET_ASIDE = 50  # how many of those taken off are listed
 
@@ -164,7 +175,7 @@ def board(store: Store, settings: Settings, today: date, *, also: EmailRecord | 
         # Those "Mark all done" takes: not one you put away until later (services.clear_old_bills).
         "old_to_clear": sum(1 for bill in bills if bill["group"] == "old" and not bill["later"]),
         "uncounted": sum(1 for bill in owed if not bill["counted"]),
-        "uncounted_said": UNCOUNTED_WITH_PAY_APPS if any(bill["pay_app"] for bill in owed) else UNCOUNTED,
+        "uncounted_said": UNCOUNTED_WITH_PAY_APPS if any(bill["pay_app"] for bill in owed) else UNCOUNTED_WITH_REPLACED if any(bill["replaced"] for bill in owed) else UNCOUNTED,
         "no_amount": sum(1 for bill in owed if bill["counted"] and bill["amount"] is None),
     }
 
@@ -300,11 +311,13 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
         # Whether it is in the totals, and why not (or what to look at) in a few words.
         "counted": not settled and not invoice.came_with,
         "note": ". ".join(notes),
+        "replaced": "",  # by which corrected invoice
         "_retainage": _holds_back(invoice.text),
         "_from": source or _place(email.sender_email),
         "_sha256": invoice.file.sha256 if invoice.file is not None else "",
         "_conversation": email.conversation_id,
         "_copy_of": None,
+        "_corrects": not locked and not app and _corrects(email, invoice, not via),
         "_asks": False,  # it only asks when the invoice is paid
         # The bills that are this one in another copy or for another amount have the same (``_mark_kin``).
         "_kin": (email.id, invoice.key),
@@ -317,6 +330,18 @@ def _holds_back(text: str) -> bool:
     """Whether an invoice speaks of retainage; the plain words are looked for first, as most have neither."""
     low = text.lower()
     return ("retainage" in low or "retention" in low) and bool(_RETAINAGE.search(text))
+
+
+def _corrects(email: EmailRecord, invoice: invoices.Invoice, own: bool) -> bool:
+    """Whether an invoice says that it takes the place of one sent before: at its top, in its file's name, in the
+    subject, or in what its sender wrote (``own``: not in a colleague's words, who passed it on)."""
+    if {"payment_caution", "bank_change_caution", "carries_held_mail", "quotes_held_mail"} & set(email.flags):
+        return False  # a mail that is doubted takes no bill off the total
+    paper = invoice.text[:600].splitlines() if invoice.file is not None else []
+    said = [invoice.file_name.replace("_", " "), *(line for line in paper if len(line) <= 80)]
+    if not email.extracted.several:  # else which of them it is about can't be told
+        said += [email.subject, *(pay_sentences.sentences(pay_sentences.typed(email.body_text or "")[:4000]) if own else ())]
+    return any(_CORRECTED.search(one) and not _NOT_YET.search(one) for one in said)
 
 
 def _nothing_due(text: str) -> bool:
@@ -427,7 +452,8 @@ def _group(day: date | None, received: date, today: date) -> str:
 
 def _mark_copies(store: Store, bills: list[dict[str, Any]], dealt: list[dict[str, Any]]) -> set[str]:
     """Another copy of a bill (the same number and amount) is counted once: the first received is the bill, or, when
-    that one is from too long ago to be in the total, the first that is ("Second notice", with a new day). One with the same number and another amount says so, and so does one whose invoice was marked done already (an email, or one
+    that one is from too long ago to be in the total, the first that is ("Second notice", with a new day). With the same number and another amount both count
+    and say so, unless the later says it is the corrected one (``_corrects``) and is from the same sender: then the one before isn't added up. One says so, too, whose invoice was marked done already (an email, or one
     bill of it: ``dealt``). A number of digits alone is one sender's (``links.one_senders``): two vendors' invoice 1001
     are two bills, unless it is the same file. The emails marked done or closed as a copy that have a
     number of these bills."""
@@ -465,10 +491,24 @@ def _mark_copies(store: Store, bills: list[dict[str, Any]], dealt: list[dict[str
             if theirs and None in (bill["amount"], *(other["amount"] for other in theirs)):
                 bill["note"] = "Same invoice number as another bill: check it isn't the same one"
             elif theirs:
-                bill["note"] = "Same invoice number as another bill, with a different amount"
+                bill["note"] = DIFFERENT_AMOUNT
+                for other in theirs:
+                    other["note"] = other["note"] or DIFFERENT_AMOUNT
             elif bill["amount"] is not None and any((other["amount"], other["currency"]) == what for other in others):
                 bill["note"] = "Another sender has a bill with this number and amount: check it isn't the same one"
             kept.append(bill)
+        for bill in same:
+            newer = [other for other in same if other["_corrects"] and other["received_at"] > bill["received_at"] and other["_from"] and other["_from"] == bill["_from"] and None not in (other["amount"], bill["amount"])
+                     and other["amount"] != bill["amount"] and other["currency"] == bill["currency"] and other["id"] not in apart.get(bill["id"], ()) and (other["group"] != "old" or bill["group"] == "old")]
+            if newer and bill["counted"]:
+                by = max(newer, key=lambda other: other["received_at"])
+                came = date.fromisoformat(by["received_on"])
+                bill["counted"], bill["replaced"] = False, f"replaced by the corrected one of {came:%b} {came.day}"
+                bill["note"] = f"{bill['replaced'][:1].upper()}{bill['replaced'][1:]}: not added up"
+        # What only a replaced one differs from is no question any more.
+        for bill in same:
+            if bill["counted"] and bill["note"] == DIFFERENT_AMOUNT and not any(other is not bill and other["counted"] and other["note"] == DIFFERENT_AMOUNT for other in same):
+                bill["note"] = ""
         for bill in same:
             if bill["counted"] and any(alike(bill, place, sha256) for place, sha256 in done.get(key, [])):
                 bill["note"] = "You marked an email with this invoice number done: check it isn't paid already"
