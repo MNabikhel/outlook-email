@@ -3571,7 +3571,7 @@ def _payment_reply(settings: Settings, store: Store, email: EmailRecord, box: di
     if finished.get("reason") == "length":
         return _reply(email, plain, "facts", f"{note} What you asked for isn't in it: the model's reply was cut off.")
     if not text or not payment_questions.keeps_the_facts(text, plain, instructions):
-        return _reply(email, plain, "facts", f"{note} The model changed a fact, so this is the reply without what you asked for.")
+        return _reply(email, plain, "facts", f"{note} The model changed or added a fact, so this is the reply without what you asked for.")
     return _reply(email, text, "facts", f"Written by your local model. {note}")
 
 

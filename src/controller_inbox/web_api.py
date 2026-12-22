@@ -31,8 +31,8 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from controller_inbox import (
-    agent, appearance, backups, bills, calendar_events, cost_codes, documents, fixes, fraud, later, learn, link_judge, links, local_llm, model_choice, model_fit, model_roles, ocr, outlook_desktop, outlook_sync, page_details, page_view, pay_word, payapp, payment_questions,
-    same_bill, semantic, senders, services, shortcut, sort_again, statements, table_finder, table_lookup, updates, version, vision,
+    agent, appearance, backups, bills, calendar_events, cost_codes, documents, fixes, fraud, later, learn, link_judge, links, local_llm, model_choice, model_fit, model_roles, ocr, on_hold, open_email, outlook_desktop, outlook_sync, page_details, page_view, pay_word, payapp, payment_questions,
+    same_bill, semantic, senders, services, shortcut, sort_again, statements, table_finder, table_lookup, unread_files, updates, version, vision,
 )
 from controller_inbox.local_llm import check_model
 from controller_inbox.models import DOCUMENT_LABELS, FOLDER_LABELS, IMPORTANCE_LABELS, ActionStatus, EmailRecord
@@ -368,21 +368,9 @@ def register_workspace(
     def focus():
         today = board_date()
         payload = services.digest_now(store, settings, today, whole=True)
-        emails = store.get_emails([row["email_id"] for row in payload["focus"]])
-        rows = []
-        for row in payload["focus"]:
-            email = emails.get(row["email_id"])
-            rows.append(
-                {
-                    **row,
-                    "importance": email.importance.value if email else "",
-                    "importance_label": IMPORTANCE_LABELS.get(email.importance, email.importance.value) if email else "",
-                    "files": len(email.attachments) if email else 0,
-                    "locked": fraud.attachments_locked(email) if email else False,
-                    "when": short_when(email.received_at, settings.tz, today) if email else "",
-                }
-            )
-        return {
+        rows = [{**row, "when": short_when(row["received_at"], settings.tz, today)} for row in payload["focus"]]
+        # Plain values already: sent as they are, without FastAPI encoding every one of thousands of rows.
+        return JSONResponse({
             "headline": payload["headline"],
             # How many are left for the day, whether it is done, and where the mail that came in went (today.py).
             "today": today_page.board(store, settings, today, payload),
@@ -397,7 +385,7 @@ def register_workspace(
             "coming_up": payload["coming_up"],
             "new_mail": {name: len(items) for name, items in payload["new_mail"].items()},
             "meetings_today": services.meetings_on(store, settings, today, today),
-        }
+        })
 
     # The days the calendar is asked for: before the first dates there are and after the last, no day can be counted.
     first_day, last_day = date(1970, 1, 1), date(2200, 12, 31)
@@ -516,6 +504,7 @@ def register_workspace(
     @api.get("/mail/{email_id}")
     def mail_detail(email_id: str):
         statements.refresh(store, settings)  # before the email is read: its task's title may change
+        on_hold.refresh(store, settings)
         email = known(email_id)
         cost_codes.refresh(store, settings, email_ids=[email.id])
         today = board_date()
@@ -554,6 +543,7 @@ def register_workspace(
                     preview=not broken and vision.readable_file(att.filename) and vision.can_render() and kept,
                     show=show_as(att) if kept and not broken else "",
                     zip=came_in(att),
+                    left_out=card["left_out"],
                 )
             files.append(item)
         coding = store.cost_coding(email.id)
@@ -577,6 +567,11 @@ def register_workspace(
             "sender_name": email.sender_name,
             "reply_to": email.reply_to,
             "body": email.body_text or "",
+            # What is said under the subject, and whether only its first lines show at first (open_email.py).
+            "to": open_email.sent_to(email),
+            "summary": open_email.summary(email),
+            "in_short": open_email.in_short(email, today),
+            "long": open_email.is_long(email.body_text or ""),
             "reasons": [reason for reason in email.importance_reasons if reason],
             # The correction of another email that this one is filed by, which can be taken back here (learn.py).
             "lesson": learn.lesson_view(store, email),
@@ -609,7 +604,7 @@ def register_workspace(
                     "priority_label": IMPORTANCE_LABELS.get(action.priority, action.priority.value),
                     "status": action.status.value,
                 }
-                for action in email.actions
+                for action in on_hold.titled(store, email.actions)
             ],
             "pay_apps": payapp.view(store, settings, email),
             "attachments": files,
@@ -1062,6 +1057,7 @@ def register_workspace(
         status = status if status in {"open", "done", "all"} else "open"
         today = board_date()
         statements.refresh(store, settings)
+        on_hold.refresh(store, settings)
         items = []
         for action, email in store.list_actions(status=None if status == "all" else status):
             items.append(
@@ -1087,10 +1083,10 @@ def register_workspace(
     @api.get("/fraud")
     def fraud_overview():
         today = board_date()
-        checked = fraud.flagged(store, limit=1000)
+        checked = fraud.flagged(store, limit=-1)
         # Each email's importance, and whether it is held: a Caution email that is Critical or High has the edge of
         # its importance, and its word when Settings → Appearance asks, as in the mail lists.
-        emails = store.get_emails([row["email_id"] for row in checked])
+        emails = store.get_emails([row["email_id"] for row in checked], brief=True)
         flagged = [
             {
                 "id": row["email_id"],
@@ -1181,7 +1177,7 @@ def register_workspace(
         """Mark the long past due bills done, or put back the ones it marked (``undo``: those it answered with)."""
         undo = data.get("undo")
         if isinstance(undo, list):
-            services.restore_bills(store, settings, undo[:5000], board_date())
+            services.restore_bills(store, settings, undo, board_date())
             return {"ok": True, "bills": [], "counts": store.counts()}
         return {"ok": True, "bills": services.clear_old_bills(store, settings, board_date()), "counts": store.counts()}
 
@@ -1253,6 +1249,12 @@ def register_workspace(
             return {"ok": True, "status": "snoozed", "message": f"Its email is put away until {day}: the task comes back with it.", "counts": store.counts()}
         return {"ok": True, "status": status, **did, "counts": store.counts()}
 
+    @api.post("/files-not-read/ok")
+    def files_not_read_ok(data: dict = Depends(json_body)):
+        """The files that couldn't be read have been seen: they go from Today, and stay in their folder."""
+        unread_files.ok(store, str(data.get("to") or ""))
+        return {"not_read": services.not_read(store, settings)}
+
     @api.post("/mail/{email_id}/copy")
     def mail_copy(email_id: str, data: dict = Depends(json_body)):
         """An email with another's invoice number: "same", close this copy, or "different", two bills (same_bill.py)."""
@@ -1270,13 +1272,15 @@ def register_workspace(
 
     @api.post("/today/filed/done")
     async def filed_done(request: Request):
-        """Mark done the filed emails the page showed (``ids``), or put back the ones it marked (``undo``)."""
+        """Mark done the filed emails the page showed (``ids``), or put back the ones it marked (``undo``: their ids, or true for
+        all of today's)."""
         data = await json_body(request)
         undo, ids = data.get("undo"), data.get("ids")
-        if isinstance(undo, list):
-            today_page.undo_filed(store, board_date(), [str(one) for one in undo[:5000]])
+        if undo is True or isinstance(undo, list):
+            with service_errors():
+                today_page.undo_filed(store, board_date(), None if undo is True else [str(one) for one in undo])
             return {"ok": True, "ids": [], "counts": store.counts()}
-        wanted = [str(one) for one in ids[:5000]] if isinstance(ids, list) else []
+        wanted = [str(one) for one in ids] if isinstance(ids, list) else []
         return {"ok": True, "ids": today_page.mark_filed_done(store, settings, board_date(), wanted), "counts": store.counts()}
 
     @api.post("/mail/{email_id}/fraud")

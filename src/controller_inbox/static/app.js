@@ -346,6 +346,17 @@
     }
   }
 
+  // The folder with the files that couldn't be read, opened on this computer.
+  async function openFailed() {
+    try {
+      const response = await fetch("/files-not-read/open", { method: "POST", headers: JSON_HEADERS });
+      const data = (await response.json().catch(() => null)) || {};
+      toast(response.ok ? data.message || "Opened the folder." : refusal(response, data), 6000);
+    } catch (error) {
+      toast(NOT_ANSWERING, 8000);
+    }
+  }
+
   // Revise: narrow the list of cost codes as you type.
   document.addEventListener("input", (event) => {
     const filter = event.target.closest("[data-code-filter]");
@@ -1328,15 +1339,15 @@
     return when.toLocaleDateString(undefined, { month: "long", year: "numeric", timeZone: displayZone });
   }
 
-  async function showHistory() {
+  async function showHistory(limit = 100) {
     const query = historySearch.value.trim();
-    const response = await fetch(`/chats?q=${encodeURIComponent(query)}`).catch(() => null);
+    const response = await fetch(`/chats?q=${encodeURIComponent(query)}&limit=${limit}`).catch(() => null);
     if (!response || !response.ok) {
       const why = response ? `Past conversations couldn't be loaded (the server said ${response.status}).` : NOT_ANSWERING;
       historyList.innerHTML = `<li class="chat-history-empty" role="status">${escapeHtml(why)}</li>`;
       return;
     }
-    const saved = (await response.json()).chats;
+    const { chats: saved, total } = await response.json();
     if (!saved.length) {
       historyList.innerHTML = `<li class="chat-history-empty">${query ? "No conversation mentions that." : "Your conversations will show up here."}</li>`;
       return;
@@ -1361,6 +1372,12 @@
         );
       })
       .join("");
+    if (total > saved.length) {
+      historyList.insertAdjacentHTML(
+        "beforeend",
+        `<li class="chat-history-empty">The newest ${saved.length} of ${total}. <button type="button" class="tiny ghost" data-chat-more="${limit}">Show more</button></li>`
+      );
+    }
   }
 
   function toggleHistory() {
@@ -1634,13 +1651,19 @@
     let searchTimer = null;
     historySearch.addEventListener("input", () => {
       clearTimeout(searchTimer);
-      searchTimer = setTimeout(showHistory, 200);
+      searchTimer = setTimeout(() => showHistory(), 200);
     });
     chat.addEventListener("click", (event) => {
       const open = event.target.closest("[data-chat-open]");
       if (open) {
         closeHistory();
         return loadChat(open.dataset.chatOpen);
+      }
+      const more = event.target.closest("[data-chat-more]");
+      if (more) {
+        const had = Number(more.dataset.chatMore);
+        // The first conversation it brings has the focus, as the button pressed is gone.
+        return showHistory(had + 100).then(() => historyList.querySelectorAll("[data-chat-open]")[had]?.focus());
       }
       const remove = event.target.closest("[data-chat-delete]");
       if (remove) return deleteChat(remove.dataset.chatDelete);
@@ -1681,6 +1704,8 @@
           return openOriginal(id);
         case "open-codes":
           return openCodes();
+        case "open-failed":
+          return openFailed();
         case "draft":
           return draftReply(id, actionButton);
         case "copy-draft":
@@ -1763,6 +1788,32 @@
   const citedPart = $(".file-part.target");
   if (citedPart && !location.hash) ($("mark.cited", citedPart) || citedPart).scrollIntoView({ block: "center" });
 
+  /* A hold, an OK or "We have it" loads the page again: the keys go back to that bill or invoice, not to the top. */
+  const KEYS_AT = "closedesk-keys-at";
+  const rowOf = (form) => {
+    const said = (name) => form.elements[name]?.value || "";
+    if (form.closest("#paying")) return `pay ${said("bill")} ${said("state") === "ok" ? "ok" : "hold"}`;
+    return form.closest("#statement") && form.elements.number ? `stmt ${said("number")}` : "";
+  };
+  document.addEventListener("submit", (event) => {
+    const row = event.target instanceof HTMLFormElement ? rowOf(event.target) : "";
+    try {
+      if (row) sessionStorage.setItem(KEYS_AT, JSON.stringify([location.pathname, row, Date.now()]));
+    } catch (error) {
+      /* no storage: the page starts at its panel */
+    }
+  });
+  try {
+    const [path, row, at] = JSON.parse(sessionStorage.getItem(KEYS_AT) || "[]");
+    sessionStorage.setItem(KEYS_AT, "[]");
+    const form = path === location.pathname && Date.now() - at < 30000 ? $$("#paying form, #statement form").find((one) => rowOf(one) === row) : null;
+    const control = form && $(form.closest("#paying") ? "summary" : "button", form.closest("details") || form);
+    // Once the browser has gone to the panel, which takes the keys from where they were.
+    if (control) window.addEventListener("load", () => setTimeout(() => control.focus()));
+  } catch (error) {
+    /* no storage */
+  }
+
   // Later's menu (_later.html) closes when another opens, on a click elsewhere, and on Esc.
   const closeMenus = (except = null) => {
     const open = $$("details.later[open]").filter((menu) => menu !== except);
@@ -1777,6 +1828,14 @@
       if (menu) {
         event.preventDefault();
         $("summary", menu).focus();
+        return;
+      }
+      // "Put on hold" and "Note an OK": the form closes, and the keys go back to what opened it.
+      const form = event.target instanceof Element ? event.target.closest(".pay-actions details[open]") : null;
+      if (form) {
+        event.preventDefault();
+        form.open = false;
+        $("summary", form).focus();
         return;
       }
       const inChat = !chatWindow && chat?.contains(event.target);

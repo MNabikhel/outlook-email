@@ -921,7 +921,7 @@ def test_the_printed_digest_keeps_its_red_words_without_background_graphics(brow
         printed = page.evaluate(PRINTED)
     context.close()
     seen = {row["what"] for row in printed}
-    assert {"alert heading", "tag fraud", "tag overdue", "tag due_today"} <= seen, seen
+    assert {"alert heading", "tag overdue", "tag due_today"} <= seen, seen  # a held email is only in the red box
     assert all(row["color"] == "rgb(255, 255, 255)" for row in on_screen if row["what"] != "tag due_today"), ("white on red on screen", on_screen)
     for row in printed:
         assert row["fill"] == "rgba(0, 0, 0, 0)" and row["box"] in ("rgba(0, 0, 0, 0)", row["fill"]), ("nothing rests on a fill", row)

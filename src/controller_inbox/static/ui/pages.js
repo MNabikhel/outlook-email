@@ -1,7 +1,7 @@
 /* What the reading pane shows when no email is open (the day's overview, the fraud and coding summaries),
    and the daily digest. The Settings page is settings.js. */
 
-import { h, icon, plural, toast } from "./dom.js";
+import { h, icon, plural, replace, toast } from "./dom.js";
 import { meetingTime } from "./format.js";
 import { edgeClass, levelTag } from "./lists.js";
 
@@ -59,7 +59,7 @@ export function getStarted(meta, actions) {
       h("p", { class: "kicker" }, meta.today_long),
       h("h1", { class: "page-title" }, "Get started"),
       h("p", { class: "lede" }, "No mail yet. Save messages from Outlook into the drop folder, then process them."),
-      ...notRead(meta.not_read),
+      ...notRead(meta.not_read, actions),
       h(
         "ol",
         { class: "set-steps" },
@@ -80,14 +80,22 @@ export function getStarted(meta, actions) {
 
 /* Mail CloseDesk knows it couldn't read (a message Outlook won't hand over, Microsoft 365 asking for a sign-in): named,
    so it can be opened where it is, until it comes in. */
-function notRead(rows) {
+function notRead(rows, actions) {
   return (rows || []).map((row) =>
     h(
       "section",
       { class: "card not-read" },
       h("h2", { class: "rd-h" }, icon("alert", 14), " ", row.title),
       h("p", null, row.text),
-      row.items.length ? itemList(row.items, "", (item) => [h("b", null, item.title), h("small", null, item.text)]) : null
+      row.items.length ? itemList(row.items, "", (item) => [h("b", null, item.title), h("small", null, item.text)]) : null,
+      row.files_to && actions
+        ? h(
+            "div",
+            { class: "row-actions" },
+            h("button", { type: "button", class: "btn btn-sm", onclick: () => actions.openFailed() }, "Open the folder"),
+            h("button", { type: "button", class: "btn btn-sm btn-primary", title: "Take this off Today. The files stay in their folder.", onclick: () => actions.okFailed(row.files_to) }, "OK")
+          )
+        : null
     )
   );
 }
@@ -125,6 +133,10 @@ function sortOffer(offer, actions) {
   );
 }
 
+/** The figures count tasks, the list's filters its emails: where the two differ (an email with two tasks, one put away),
+    the figure says what it counts, so the same words never stand by two numbers. */
+const tasksSaid = (words, tasks, emails) => (tasks === emails ? words : `Tasks ${words.toLowerCase()}`);
+
 export function todayView(data, meta, actions) {
   if (!meta.counts.emails && actions) return getStarted(meta, actions);
   const k = data.kpis;
@@ -142,8 +154,8 @@ export function todayView(data, meta, actions) {
         "div",
         { class: "kpis" },
         kpi("Open tasks", k.open_actions, "", "/app/tasks"),
-        kpi("Overdue", k.overdue_actions, k.overdue_actions ? "warn" : ""),
-        kpi("Due today", k.due_today),
+        kpi(tasksSaid("Overdue", k.overdue_actions, data.focus.filter((row) => row.overdue).length), k.overdue_actions, k.overdue_actions ? "warn" : ""),
+        kpi(tasksSaid("Due today", k.due_today, data.focus.filter((row) => row.due_today).length), k.due_today),
         kpi("Fraud flags", meta.counts.fraud_alerts, meta.counts.fraud_alerts ? "danger" : "", "/app/fraud"),
         meta.coding.review && !meta.coding.waiting ? kpi("AP to code", meta.coding.review, "", "/app/coding") : null
       ),
@@ -183,7 +195,12 @@ export const fraudCheckLink = (data) =>
 /** One closed line on every email that came in. Opened, it lists the filed ones: "Needs me" puts one on Today, and those
     with nothing left to do are marked done together. */
 export function cameIn(data, actions) {
-  const came = data.today.came_in;
+  const n = data.today.undo;
+  const line = cameLine(data.today.came_in, actions);
+  return n ? h("div", null, line, h("button", { type: "button", class: "btn btn-sm came-undo", onclick: (event) => actions.undoFiled(event.currentTarget) }, `Undo (${n} marked done)`)) : line;
+}
+
+function cameLine(came, actions) {
   if (!came.filed.length) return h("p", { class: "came-in" }, came.line);
   const n = came.closable.length;
   return h(
@@ -239,7 +256,7 @@ export function todayBrief(data, meta, actions) {
           itemList(data.alerts, "", (item) => [levelTag(item), mailLink(item.id, item.subject, "today"), h("small", null, `${item.sender} · ${item.summary || ""}`)])
         )
       : null,
-    ...notRead(meta && meta.not_read),
+    ...notRead(meta && meta.not_read, actions),
     nextCard(data),
     meetingsCard(data.meetings_today || []),
   ].filter(Boolean);
@@ -570,6 +587,22 @@ export function digestView(data, { rebuild } = {}) {
       h("small", null, [item.sender || item.priority || "", item.due_label || item.due_date || item.due ? `due ${item.due_label || item.due_date || item.due}` : "", item.amount ? item.amount_label || `$${Number(item.amount).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : ""].filter(Boolean).join(" · ")),
       summary && item.summary ? h("p", { class: "muted small" }, item.summary) : null,
     ]);
+  // A card that lists the first few says how many more there are, and shows them: what was open on the digest's own day
+  // is only here.
+  const few = (items, most, ...how) => {
+    items = items || [];
+    if (items.length <= most) return [list(items, ...how)];
+    const box = h("div", null, list(items.slice(0, most), ...how));
+    const more = h("button", { type: "button", class: "btn btn-sm", onclick: () => {
+      replace(box, list(items, ...how));
+      more.remove();
+      const next = box.querySelectorAll("li")[most];
+      const link = next && next.querySelector("a");
+      if (link) link.focus({ preventScroll: true });
+    } }, `Show ${items.length - most} more`);
+    return [box, more];
+  };
+  const undated = p.undated_actions || [];
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(data.markdown || "");
@@ -611,7 +644,7 @@ export function digestView(data, { rebuild } = {}) {
             "div",
             { class: "cards3" },
             [["important", "Needs you"], ["informational", "Worth knowing"], ["reference", "Filed for reference"]].map(([key, label]) =>
-              card(`${label} (${(p.new_mail[key] || []).length})`, list((p.new_mail[key] || []).slice(0, 12), "None.", key !== "reference"))
+              card(`${label} (${(p.new_mail[key] || []).length})`, ...few(p.new_mail[key], 12, "None.", key !== "reference"))
             )
           )
         : null,
@@ -623,7 +656,7 @@ export function digestView(data, { rebuild } = {}) {
         comingUp(p.coming_up || []),
         p.finance || (p.invoices_to_enter || []).length || (p.cash_to_apply || []).length
           ? card("Invoices to enter", list(p.invoices_to_enter, "No new vendor invoices."), h("h2", { class: "rd-h" }, "Cash to apply"), list(p.cash_to_apply, "No remittances."), ...(p.finance ? [h("h2", { class: "rd-h" }, "Close / reconcile"), list(p.close_items, "No close items.")] : []))
-          : card("Open tasks with no due date", list((p.undated_actions || []).slice(0, 8), "Nothing undated is open."))
+          : card(`Open tasks with no due date${undated.length ? ` (${undated.length})` : ""}`, ...few(undated, 8, "Nothing undated is open."))
       ),
       data.markdown
         ? h("details", { class: "card" }, h("summary", { class: "rd-h" }, "Markdown copy"), h("div", { class: "row-actions" }, h("button", { type: "button", class: "btn btn-sm", onclick: copy }, icon("copy", 14), "Copy")), h("pre", { class: "md-copy" }, data.markdown))

@@ -839,12 +839,16 @@ class Store:
             self._quiet(conn, email.id)
         elif done:
             now = conn.execute("SELECT id, status, COALESCE(source, '') AS source FROM action_items WHERE email_id = ?", (email.id,)).fetchall()
-            let_go = _waits_for_a_check(_loads(filed["flags"], []), filed["category"]) and not _waits_for_a_check(email.flags, email.category.value)
+            waits = _waits_for_a_check(email.flags, email.category.value)
+            # Done before it was held: its tasks went while it is, and are done with it again once it is let go. One
+            # marked done while it was held gets them for the first time, open.
+            was_done = with_it - {row["id"] for row in rows}
+            let_go = _waits_for_a_check(_loads(filed["flags"], []), filed["category"]) and not waits and not was_done
             new = [] if let_go else [
                 row["id"] for row in now if row["status"] == "open" and row["id"] not in status and row["source"] not in _PHONE_SOURCES
             ]
             conn.executemany("UPDATE action_items SET status = 'done' WHERE id = ?", [(task,) for task in new])
-            kept = [row["id"] for row in now if row["id"] in with_it]
+            kept = sorted(with_it) if waits else [row["id"] for row in now if row["id"] in with_it]
             conn.execute("UPDATE emails SET done_tasks = ? WHERE id = ?", (json.dumps(kept + new), email.id))
 
     def _file_keys(self, conn: sqlite3.Connection, email: EmailRecord) -> None:
@@ -1377,17 +1381,44 @@ class Store:
                 return None
             return _hydrate(conn, [row])[0]
 
-    def get_emails(self, email_ids: list[str], *, conn: sqlite3.Connection | None = None) -> dict[str, EmailRecord]:
-        """The stored emails among ``email_ids``, by id, each as ``get_email`` gives it (missing ones left out)."""
+    def get_emails(self, email_ids: list[str], *, brief: bool = False, conn: sqlite3.Connection | None = None) -> dict[str, EmailRecord]:
+        """The stored emails among ``email_ids``, by id, each as ``get_email`` gives it (missing ones left out).
+        ``brief``: without what their pages don't list (``_NOT_BRIEF``)."""
         ids = list(dict.fromkeys(str(email_id) for email_id in email_ids))
         if not ids:
             return {}
         with self._use(conn) as conn:
-            rows = []
+            rows, wanted = [], _columns(conn, "emails", brief)
             for chunk in _chunks(ids):
                 marks = ", ".join("?" for _ in chunk)
-                rows.extend(conn.execute(f"SELECT * FROM emails WHERE id IN ({marks})", chunk).fetchall())
-            return {email.id: email for email in _hydrate(conn, rows)}
+                rows.extend(conn.execute(f"SELECT {wanted} FROM emails WHERE id IN ({marks})", chunk).fetchall())
+            return {email.id: email for email in _hydrate(conn, rows, brief=brief)}
+
+    def ids_after(self, newest: int) -> list[str]:
+        """The ids of the emails older than the ``newest`` last ones."""
+        with self.connect() as conn:
+            return [row["id"] for row in conn.execute("SELECT id FROM emails ORDER BY received_at DESC LIMIT -1 OFFSET ?", (newest,)).fetchall()]
+
+    def file_heads(self) -> list[sqlite3.Row]:
+        """Every file on the mail, the newest mail's first: its email, name, SHA-256, how its text begins and how many of
+        its pages were read a second time, or failed to be (``vision.read_waiting``)."""
+        with self.connect() as conn:
+            return conn.execute(
+                """SELECT a.id, a.email_id, a.filename, COALESCE(a.sha256, '') AS sha256, substr(a.extracted_text, 1, 400) AS extracted_text,
+                          (SELECT COUNT(*) FROM page_readings p WHERE p.attachment_id = a.id) AS readings,
+                          (SELECT COUNT(*) FROM page_failures f WHERE f.attachment_id = a.id) AS failures
+                   FROM attachments a JOIN emails e ON e.id = a.email_id ORDER BY e.received_at DESC, e.rowid DESC, a.rowid"""
+            ).fetchall()
+
+    def every_email(self, *, size: int = 200) -> Iterator[EmailRecord]:
+        """All the mail, newest first, read ``size`` at a time: a large mailbox never sits in memory whole. What comes in
+        meanwhile isn't among it, and what is deleted meanwhile is left out."""
+        with self.connect() as conn:
+            ids = [row["id"] for row in conn.execute("SELECT id FROM emails ORDER BY received_at DESC").fetchall()]
+        for start in range(0, len(ids), size):
+            part = ids[start : start + size]
+            emails = self.get_emails(part)
+            yield from (emails[one] for one in part if one in emails)
 
     def came_since_last_read(self, today: str, earliest: str, before: str) -> str:
         """When the first email came in that was received before ``before`` but after mail was last read on an earlier
@@ -1435,6 +1466,7 @@ class Store:
         order: str | None = None,
         limit: int = 200,
         offset: int = 0,
+        brief: bool = False,
     ) -> list[EmailRecord]:
         """List messages.
 
@@ -1444,6 +1476,7 @@ class Store:
         first, then by score, oldest first within a tie). ``offset`` skips that
         many for the next page; ``count_emails`` gives the total. ``held=False`` leaves out mail held as possible
         payment fraud (``held=True`` gives only that). ``only`` keeps one quick filter's mail (``QUICK_FILTERS``).
+        ``brief`` leaves out the texts (``_NOT_BRIEF``), for a list of many.
         """
         clauses, params = self._email_filters(
             importance=importance, category=category, flag=flag, q=q, folder=folder, model_status=model_status,
@@ -1461,13 +1494,13 @@ class Store:
         if words:
             order_sql = f"({' AND '.join([_STARTS_WORD] * len(words))}) DESC, {order_sql}"
             params.extend(pattern + _like_escape(word) + "%" for word in words for pattern in _BEFORE_A_WORD)
-        sql = f"SELECT * FROM emails WHERE {' AND '.join(clauses)} ORDER BY {order_sql} LIMIT ? OFFSET ?"
         params.extend([limit, max(0, offset)])
         with self.connect() as conn:
+            sql = f"SELECT {_columns(conn, 'emails', brief)} FROM emails WHERE {' AND '.join(clauses)} ORDER BY {order_sql} LIMIT ? OFFSET ?"
             rows = conn.execute(sql, params).fetchall()
             # In the order get_email gives them (it reads them the same way): the overnight run compares an email
             # listed here with the same email read again by get_email, and files in another order would never match.
-            emails = _hydrate(conn, rows)
+            emails = _hydrate(conn, rows, brief=brief)
         return [email for email in emails if not flag or flag in email.flags]
 
     def count_emails(self, **filters: Any) -> int:
@@ -1657,6 +1690,8 @@ class Store:
         if due_to:
             clauses.append("a.due_date IS NOT NULL AND a.due_date <= ?")
             params.append(due_to)
+        from controller_inbox import on_hold
+
         sql = f"""
             SELECT a.*, e.subject AS email_subject, e.sender_name, e.sender_email,
                    e.category AS email_category, e.importance AS email_importance,
@@ -1689,7 +1724,8 @@ class Store:
                 importance_score=0,
             )
             results.append((action, stub))
-        return results
+        shown = on_hold.titled(self, [action for action, _stub in results])  # one to enter a bill on hold says so
+        return [(action, stub) for action, (_was, stub) in zip(shown, results, strict=True)]
 
     def set_action_status(self, action_id: str, status: str, *, conn: sqlite3.Connection | None = None) -> bool:
         """Tick a task off, or open it again: on an email put away until later it waits with the others ("snoozed") and
@@ -1886,6 +1922,26 @@ class Store:
                 "SELECT id, email_id, title, detail FROM action_items WHERE source = 'vendor_statement' AND status != 'done' ORDER BY id"
             ).fetchall()
 
+    def tasks_of(self, source: str) -> list[ActionItem]:
+        """Every task of one kind, done or not."""
+        with self.connect() as conn:
+            return [_action_from_row(row) for row in conn.execute("SELECT * FROM action_items WHERE source = ? ORDER BY id", (source,))]
+
+    def holds_marker(self) -> str:
+        """Changes when anything does that says which bills are on hold, or which task is for one (on_hold.py)."""
+        with self.connect() as conn:
+            return self.invoices_marker() + repr([tuple(conn.execute(sql).fetchone()) for sql in (
+                "SELECT COUNT(*), MAX(n) FROM pay_marks",
+                "SELECT COUNT(*), total(rowid), MAX(at) FROM copy_answers",
+                "SELECT COUNT(*), total(rowid), MAX(done_at) FROM emails WHERE COALESCE(done_at, '') != ''",
+                "SELECT COUNT(*), total(rowid), total(rowid * length(title)) FROM action_items WHERE status != 'done' AND source IN ('invoice', 'bionic', 'pay_hold')",
+            )])
+
+    def done_in(self, conversations: set[str]) -> set[str]:
+        """The emails of these conversations that are marked done."""
+        with self.connect() as conn:
+            return {row["id"] for row in _in_chunks(conn, "SELECT id FROM emails WHERE COALESCE(done_at, '') != '' AND conversation_id IN ({})", sorted(conversations))}
+
     def retitle_task(self, action_id: str, title: str, detail: str) -> None:
         with self.connect() as conn:
             conn.execute("UPDATE action_items SET title = ?, detail = ? WHERE id = ?", (title, detail, action_id))
@@ -1909,11 +1965,12 @@ class Store:
         with self.connect() as conn:
             return {row["id"]: row["rowid"] for row in conn.execute("SELECT rowid, id FROM emails")}
 
-    def done_invoices(self) -> list[tuple[str, str, str, str]]:
+    def done_invoices(self, *, copies: bool = False) -> list[tuple[str, str, str, str]]:
         """The invoices of the bills marked done, as ``find_duplicate_invoices`` finds them, in one go: (number, its
         sender's address, the file's SHA-256, the email's id). Not of mail that only names one (a colleague's question),
-        nor of mail held as possible payment fraud: marking those done says nothing about the bill."""
-        done = _INVOICES_HELD.format(emails=f"WHERE COALESCE(done_at, '') != '' AND {_BRINGS_INVOICE} AND NOT {_HELD_SQL} AND NOT ({_CLOSED_COPY})")
+        nor of mail held as possible payment fraud: marking those done says nothing about the bill.
+        ``copies``: those closed as another copy of a bill instead."""
+        done = _INVOICES_HELD.format(emails=f"WHERE COALESCE(done_at, '') != '' AND {_BRINGS_INVOICE} AND NOT {_HELD_SQL} AND {'' if copies else 'NOT '}({_CLOSED_COPY})")
         with self.connect() as conn:
             rows = conn.execute(f"SELECT number, sender_email, sha256, email_id FROM ({done}) WHERE COALESCE(number, '') != ''").fetchall()
         return [(row["number"], row["sender_email"] or "", row["sha256"] or "", row["email_id"]) for row in rows]
@@ -2127,15 +2184,23 @@ class Store:
                 found |= {row[0] for row in conn.execute(f"SELECT id FROM emails WHERE id IN ({marks}) AND {_BRINGS_INVOICE}", chunk)}
         return found
 
-    def unpaid_invoice_ids(self, *, limit: int = 3000) -> list[str]:
+    def bills_without_file(self, domains: Iterable[str]) -> list[str]:
+        """The emails from these domains filed as an invoice to pay that bring no invoice file."""
+        domains = sorted(domains)
+        with self.connect() as conn:
+            rows = conn.execute(
+                f"""SELECT e.id FROM emails e WHERE lower(substr(e.sender_email, instr(e.sender_email, '@') + 1)) IN ({', '.join('?' * len(domains))})
+                    AND e.category = 'ap_invoice' AND NOT EXISTS (SELECT 1 FROM attachments a WHERE a.email_id = e.id AND a.document_type = 'ap_invoice')""", domains).fetchall()
+        return [row[0] for row in rows]
+
+    def unpaid_invoice_ids(self) -> list[str]:
         """Emails to enter in AP (``_BRINGS_INVOICE``), not marked done, newest first (bills.py)."""
         with self.connect() as conn:
             rows = conn.execute(
                 f"""
                 SELECT id FROM emails WHERE COALESCE(done_at, '') = '' AND {_BRINGS_INVOICE}
-                ORDER BY received_at DESC LIMIT ?
-                """,
-                (limit,),
+                ORDER BY received_at DESC
+                """
             ).fetchall()
         return [row[0] for row in rows]
 
@@ -3008,7 +3073,8 @@ class Store:
         return dict(row) if row else None
 
     def list_chats(self, query: str = "", *, limit: int = 100) -> list[dict[str, Any]]:
-        """Conversations with something in them, newest first; ``query`` matches titles and what was said."""
+        """Conversations with something in them, newest first, ``limit`` at most; ``query`` matches titles and what was
+        said."""
         query = query.strip()
         like = _contains(_fold(query)[:_TERM_CHARS])
         with self.connect() as conn:
@@ -3382,8 +3448,11 @@ class Store:
     def held_gone(self, email_ids: Iterable[str]) -> dict[str, dict[str, Any]]:
         """Of these emails, the ones that were held when they were deleted in Outlook: ``files`` and ``texts`` (the
         SHA-256 of each file, and of its text: ``held_text.text_key``), ``invoices``, and whether the user had marked it."""
+        ids = list(email_ids)
+        if not ids:
+            return {}
         with self.connect() as conn:
-            rows = _in_chunks(conn, "SELECT email_id, files, texts, invoices, marked FROM held_gone WHERE email_id IN ({})", list(email_ids))
+            rows = _in_chunks(conn, "SELECT email_id, files, texts, invoices, marked FROM held_gone WHERE email_id IN ({})", ids)
         return {row["email_id"]: {**{key: set(_loads(row[key], [])) for key in ("files", "texts", "invoices")}, "marked": bool(row["marked"])}
                 for row in rows}
 
@@ -3957,18 +4026,35 @@ def _chunks(items: list) -> Iterator[list]:
         yield items[start : start + _IN_CHUNK]
 
 
-def _hydrate(conn: sqlite3.Connection, rows: list[sqlite3.Row]) -> list[EmailRecord]:
+# What a list or a count doesn't need of an email and its files: what they say, who it was sent to and what was read in
+# the files. A mailbox's texts are a hundred megabytes, which Today read at every opening, for thousands of emails with
+# an open task.
+_NOT_BRIEF = {"emails": {"body_text", "threading"}, "attachments": {"extracted_text", "extracted_fields", "classification_reasons"}}
+
+
+def _columns(conn: sqlite3.Connection, table: str, brief: bool) -> str:
+    """What to read of ``table``: all of it, or with ``brief`` its ``_NOT_BRIEF`` columns empty. The others are asked of
+    the table, so one added to it is never left out here."""
+    if not brief:
+        return "*"
+    names = [row["name"] for row in conn.execute(f"PRAGMA table_info({table})")]
+    return ", ".join(f"'' AS {name}" if name in _NOT_BRIEF[table] else name for name in names)
+
+
+def _hydrate(conn: sqlite3.Connection, rows: list[sqlite3.Row], *, brief: bool = False) -> list[EmailRecord]:
     """The emails for these ``emails`` rows, in their order, with their files (by name), tasks (soonest due, then
-    most urgent), page readings and fixes: a few queries for all of them, not a few for each."""
+    most urgent), page readings and fixes: a few queries for all of them, not a few for each. ``brief``: rows read
+    without ``_NOT_BRIEF``, and the files without their text and what was read in it."""
     if not rows:
         return []
     ids = list(dict.fromkeys(row["id"] for row in rows))
     attachments: dict[str, list[sqlite3.Row]] = {}
     actions: dict[str, list[sqlite3.Row]] = {}
+    of_files = _columns(conn, "attachments", brief)
     for chunk in _chunks(ids):
         marks = ", ".join("?" for _ in chunk)
         for item in conn.execute(
-            f"SELECT * FROM attachments WHERE email_id IN ({marks}) ORDER BY filename, rowid", chunk
+            f"SELECT {of_files} FROM attachments WHERE email_id IN ({marks}) ORDER BY filename, rowid", chunk
         ).fetchall():
             attachments.setdefault(item["email_id"], []).append(item)
         for item in conn.execute(
@@ -3977,11 +4063,11 @@ def _hydrate(conn: sqlite3.Connection, rows: list[sqlite3.Row]) -> list[EmailRec
             chunk,
         ).fetchall():
             actions.setdefault(item["email_id"], []).append(item)
-    file_ids = [item["id"] for items in attachments.values() for item in items]
+    file_ids = [] if brief else [item["id"] for items in attachments.values() for item in items]
     readings = _readings_for(conn, file_ids)
     fixes = _fixes_for(conn, file_ids)
     return [
-        _email_from_rows(row, attachments.get(row["id"], []), actions.get(row["id"], []), readings, fixes) for row in rows
+        _email_from_rows(row, attachments.get(row["id"], []), actions.get(row["id"], []), readings, fixes, brief=brief) for row in rows
     ]
 
 
@@ -4079,6 +4165,8 @@ def _email_from_rows(
     action_rows: list[sqlite3.Row],
     readings: dict[str, dict[int, dict]] | None = None,
     fixes: dict[str, list[dict]] | None = None,
+    *,
+    brief: bool = False,
 ) -> EmailRecord:
     readings = readings or {}
     fixes = fixes or {}
@@ -4134,7 +4222,8 @@ def _email_from_rows(
         actions=[_action_from_row(item) for item in action_rows],
         away=bool(_col(row, "later_until", "")),
         done_with=tuple(_ids(_col(row, "done_tasks", ""))) if _col(row, "done_at", "") else (),
-        read_as=_filed_as(row, attachment_rows),
+        # A brief one's is no email's mark: saving it, which would lose its text, raises ``Changed``.
+        read_as=row["id"].encode() + b"\0brief" if brief else _filed_as(row, attachment_rows),
     )
 
 

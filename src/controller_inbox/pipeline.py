@@ -261,7 +261,7 @@ def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Ma
         sender_name=raw.sender_name,
         sender_email=raw.sender_email,
         received_at=raw.received_at.astimezone(timezone.utc).isoformat(),
-        body_text=body_text[:50_000],
+        body_text=_kept_body(body_text),
         body_preview=clean.body_preview[:500],
         has_attachments=has_files,
         outlook_importance=raw.outlook_importance,
@@ -321,6 +321,7 @@ def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Ma
             reassess_email(store, settings, store.get_email(record.id) or record, now=now)
         cost_codes.refresh(store, settings, email_ids=[record.id])
         _settle_conversation(store, settings, store.get_email(record.id) or record, conversation, now=now)
+        _settle_questions(store, settings, store.get_email(record.id) or record, now=now)
         payapp.settle(store, settings, record, now=now)
         stored = store.get_email(record.id) or record
         if was_gone or attachments_locked(stored) != (existing is not None and attachments_locked(existing)):
@@ -676,6 +677,17 @@ def _add_new_files(store: Store, settings: Settings, mailbox: Mailbox, raw: RawM
     return process_message(copy, store, settings, now=now)
 
 
+# Characters of an email's own text that are kept, as of a file's (documents.MAX_TEXT). The fraud check reads all of it when
+# the email comes, and what is kept each time it is checked again.
+MAX_BODY = 400_000
+
+
+def _kept_body(text: str) -> str:
+    if len(text) <= MAX_BODY:
+        return text
+    return f"{text[:MAX_BODY]}\n\n[This email goes on: CloseDesk keeps its first {MAX_BODY:,} characters. Open it in Outlook to read the rest.]"
+
+
 def invites(raw: RawMessage, email_id: str, now: datetime) -> list:
     """The meetings an email's invitations name: its .ics files, and the meeting of an Outlook meeting request, at
     most ``calendar_events.MAX_ROWS``, read within ``calendar_events.ICS_SECONDS`` for them all."""
@@ -759,7 +771,8 @@ def _classify(
         from controller_inbox.payment_questions import names_one_we_have
 
         known = names_one_we_have(store, settings, me, own_words(body))
-    duplicate = bool(fields.primary_invoice and _repeats(store, me, holders if copies is None else copies, conversation or set(), own_file=own_file, fraud=fraud))
+    duplicate = bool(fields.primary_invoice and _repeats(store, me, holders if copies is None else copies, conversation or set(), own_file=own_file, fraud=fraud,
+                                                               asks=not own_file and mail_words.asks_when_paid(subject, own_words(body))))
     classified = classify_email(
         subject=subject,
         body=body,
@@ -909,6 +922,12 @@ def only_asks_when_paid(email: EmailRecord) -> bool:
     return _only_asks_when_paid(SimpleNamespace(subject=email.subject, invoice_file=any(att.document_type == DocumentType.AP_INVOICE for att in email.attachments)), email.body_text)
 
 
+def _asks_when_paid(email: EmailRecord) -> bool:
+    """Whether a stored email asks when an invoice is paid and doesn't bring its file. It may set the invoice out: until
+    the invoice comes, that is all there is of it."""
+    return not _has_invoice_file(email) and mail_words.asks_when_paid(email.subject, own_words(email.body_text or ""))
+
+
 # Mail that may name an invoice's number without being the invoice: a question about it, its parcel's notice, a thank-you.
 ONLY_NAMES_IT = {
     DocumentType.REPLY_NEEDED, DocumentType.APPROVAL_REQUEST, DocumentType.NOTIFICATION, DocumentType.INTERNAL_FYI, DocumentType.MEETING,
@@ -926,14 +945,22 @@ def _holders(store: Store, invoice: str | None) -> list[str]:
     return store.find_duplicate_invoices(invoice, "") if invoice else []
 
 
-def _repeats(store: Store, me, holders: list[str], conversation: set[str], *, own_file: bool, fraud: str = "") -> list[str]:
+def _as_when_first_read(me) -> None:
+    """Forget how a stored email was filed: held until now, it would else count as held while it is let go, and be
+    called a duplicate of the scam that names its invoice."""
+    me.flags = []
+    me.__dict__.pop("category", None)
+
+
+def _repeats(store: Store, me, holders: list[str], conversation: set[str], *, own_file: bool, fraud: str = "", asks: bool = False) -> list[str]:
     """The other emails with ``me``'s invoice number (``holders``: all that have it), as possible duplicates.
 
     Each email is judged on itself, never by trusting another, and comes out the same whichever is read first. A
     reply or forward in the conversation that brings no invoice file (a colleague's "which PO is this for?", the
     vendor's answer, anyone's) is no second invoice: it never counts against the invoice, and isn't flagged unless it
     came from outside the invoice's side (``_sent_to``) and so keeps a "Code and enter" of its own. Nor is mail that only
-    names it (``ONLY_NAMES_IT``). A reply that brings the invoice file again, sent after the invoice, is the copy: it is
+    names it (``ONLY_NAMES_IT``), nor one that asks when it is paid, filed as a bill until the invoice came (it
+    counts for another that asks, ``asks``). A reply that brings the invoice file again, sent after the invoice, is the copy: it is
     flagged (when it is read, or when the invoice is filed after it), and the invoice isn't flagged because of it.
     Everything else counts, as two copies of an invoice always did. Held or cautioned mail is never let off. Mail held as
     possible fraud is no duplicate of anything else: it is held, and flagged itself."""
@@ -949,6 +976,9 @@ def _repeats(store: Store, me, holders: list[str], conversation: set[str], *, ow
         return found
     found = [other for other in found if other not in heads or not (attachments_locked(heads[other]) or "carries_held_mail" in heads[other].flags)]
     found = [other for other in found if other not in heads or heads[other].invoice_file or heads[other].category not in ONLY_NAMES_IT]
+    if not asks:
+        asking = {email.id for email in store.get_emails([other for other in found if other in heads and not heads[other].invoice_file]).values() if _asks_when_paid(email)}
+        found = [other for other in found if other not in asking]
     if _talk(me) and not own_file:
         # Written about an invoice in its conversation, from its side: no copy of it. From anyone else (a lookalike
         # the fraud check didn't catch), it keeps a "Code and enter" of its own, so it is compared with the invoice.
@@ -1026,6 +1056,26 @@ def _settle_conversation(store: Store, settings: Settings, record: EmailRecord, 
     _refile_others(store, settings, again, now=now)
 
 
+def _settle_questions(store: Store, settings: Settings, record: EmailRecord, *, now: datetime | None) -> None:
+    """An invoice read after an email that asks when it is paid: until then that email was all there was of it, and
+    stood on Bills to pay. Now the invoice is the bill, and the question is filed again, as the reply to write that it is
+    when it is read second."""
+    from controller_inbox import asked_numbers, pay_word
+
+    brings = record.category == DocumentType.AP_INVOICE or _has_invoice_file(record)
+    numbers = {asked_numbers.same_number(number) for number in record.extracted.invoice_numbers} if brings else set()
+    if not numbers or _doubtful(record) or _asks_when_paid(record):
+        return
+    sides = {domain_of(record.sender_email or ""), domain_of(record.reply_to or ""), pay_word.home(store, settings)} - {""}
+    again = []
+    for email in store.get_emails([one for one in store.bills_without_file(sides) if one != record.id]).values():
+        if not attachments_locked(email) and _asks_when_paid(email):
+            named = asked_numbers.read(f"{email.subject}\n{own_words(email.body_text or '')}")
+            if numbers & {asked_numbers.same_number(number) for number in asked_numbers.every_number(named)}:
+                again.append(email.id)
+    _refile_others(store, settings, again, now=now)
+
+
 def _refile_others(store: Store, settings: Settings, email_ids: list[str], *, now: datetime | None) -> None:
     """File these stored emails again under a fresh fraud check, kept as fraud.refile_checked keeps it (saved, its
     meetings following a hold), without settling their conversations again in turn."""
@@ -1083,6 +1133,7 @@ def rescore_stored(
         if attachments_locked(email) != was_held:
             _refile_holders(store, settings, email, holders, conversation, now=now)
         _settle_conversation(store, settings, email, conversation, now=now)
+        _settle_questions(store, settings, email, now=now)
     payapp.settle(store, settings, email, now=now)
     return store.get_email(email.id) or email
 
@@ -1116,7 +1167,7 @@ def score_again(
                                                 invoice_key="")
     me.invoice_key = invoice_key(fields.primary_invoice)
     me.invoice_file = any(c.document_type == DocumentType.AP_INVOICE for c in attachments)
-    me.flags = []  # judged under ``check``, the level it is filed again under
+    _as_when_first_read(me)  # judged under ``check``, the level it is filed again under
     holders = numbers.holders(fields.primary_invoice) if numbers else _holders(store, fields.primary_invoice)
     # What its invitation is: its .ics file, else the meetings saved from it (an Outlook meeting request has no file).
     meetings = store.email_meetings(email.id)
@@ -1223,8 +1274,8 @@ def repeats(store: Store, email: EmailRecord, *, fraud: str = "") -> list[str]:
 
     conversation = conversation_members(store, email.id, email.threading, email.internet_message_id, email.conversation_id)
     me = heads[0]
-    me.flags = []
-    return _repeats(store, me, _holders(store, email.extracted.primary_invoice), conversation, own_file=me.invoice_file, fraud=fraud)
+    _as_when_first_read(me)
+    return _repeats(store, me, _holders(store, email.extracted.primary_invoice), conversation, own_file=me.invoice_file, fraud=fraud, asks=_asks_when_paid(email))
 
 
 def follow_hold_change(store: Store, settings: Settings, email: EmailRecord, *, now: datetime | None = None) -> None:
@@ -1234,3 +1285,4 @@ def follow_hold_change(store: Store, settings: Settings, email: EmailRecord, *, 
     conversation = conversation_members(store, email.id, email.threading, email.internet_message_id, email.conversation_id)
     _refile_holders(store, settings, email, _holders(store, email.extracted.primary_invoice), conversation, now=now)
     _settle_conversation(store, settings, email, conversation, now=now)
+    _settle_questions(store, settings, email, now=now)

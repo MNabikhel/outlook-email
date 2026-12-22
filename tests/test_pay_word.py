@@ -137,9 +137,9 @@ def test_the_words_are_a_piece_of_the_email():
 
 def test_a_long_note_is_quick():
     for text in ("a " * 100_000, "1-" * 100_000, "hold " * 40_000, "hold-1-" * 30_000, "\n" * 200_000, "ok to pay " * 20_000, " " * 200_000, "approved, " * 20_000, ". " * 100_000):
-        started = time.perf_counter()
+        started = time.process_time()
         assert "ok" not in _kinds(f"x\n{text}\nok to pay")
-        assert time.perf_counter() - started < 1.5, text[:12]
+        assert time.process_time() - started < 1.5, text[:12]
 
 
 # Whose mail counts -----------------------------------------------------------------------------------------------
@@ -467,6 +467,35 @@ def test_a_credit_that_cannot_be_worked_out_has_no_sum(store, settings, more):
     assert _page(store, settings)[1]["RC-2207"]["credit"]["line"] == "Credit CM-0418 names this invoice, arrived Dec 21"
 
 
+def test_one_credit_sent_twice_is_one_credit(store, settings):
+    _bill(store, settings, "RC-2207", "22,750.00", sender=("Ridgeline Concrete AR", "ar@rconcrete.example"))
+    _credit(store, settings)
+    _credit(store, settings, "CM0418", days=0.05)
+    line = _page(store, settings)[1]["RC-2207"]["credit"]["line"]
+    assert "$1,240.91, arrived Dec 21" in line and line.endswith("$21,509.09 would be left") and "together" not in line
+    _credit(store, settings, "CM-0418-", "900.00", days=0.02)  # and again for another amount: which one holds isn't known
+    line = _page(store, settings)[1]["RC-2207"]["credit"]["line"]
+    assert "name" in line and "left" not in line
+
+
+def test_a_credit_whose_number_was_not_read_may_be_the_one_before_it(store, settings):
+    _bill(store, settings, "RC-2207", "22,750.00", sender=("Ridgeline Concrete AR", "ar@rconcrete.example"))
+    _credit(store, settings)
+    assert not _credit(store, settings, "CM 0418", days=0.05).extracted.credit_number
+    line = _page(store, settings)[1]["RC-2207"]["credit"]["line"]
+    assert line == "Credits CM-0418 and 1 with no number read name this invoice, arrived Dec 21"
+
+
+def test_a_held_email_with_two_invoices_has_both_numbers_and_no_amount(store, settings):
+    sender = ("Bright Signal", "ar@brightsignal.example")
+    _mail(store, settings, "two", "Invoices", "Two for you.", sender=sender, files=[_file("90233", "1,200.00"), _file("90234", "300.00")])
+    fraud.record_fraud_verdict(store, settings, "two", verdict="fraud", scope="email", note="", now=NOW)
+    _bill(store, settings, "90234", "300.00", sender=sender)
+    found, by = _page(store, settings)
+    assert [(bill["invoice"], bill["amount"], bill["amount_label"]) for bill in found["held"]] == [("90233, 90234", None, "")]
+    assert by["90234"]["warned"]
+
+
 def test_a_credit_from_someone_else_is_not_this_bills(store, settings):
     _bill(store, settings, "RC-2207", "22,750.00", sender=("Ridgeline Concrete AR", "ar@rconcrete.example"))
     _credit(store, settings, sender=("Someone", "x@other.example"))
@@ -628,6 +657,22 @@ def test_a_hold_is_opened_set_and_undone_in_the_workspace(store, settings, page,
 
 
 @pytest.mark.browser
+def test_paying_this_bill_opens_the_email_at_its_card_in_the_classic_view(store, settings, page):
+    from controller_inbox import web
+    from liveserver import serving
+
+    _filled(store, settings)
+    with serving(web.create_app(settings, store)) as base:
+        page.goto(f"{base}/bills")
+        page.click("a.pay-link >> nth=0")
+        page.wait_for_url("**/inbox/*#paying")
+        assert page.locator("#paying h3").inner_text() == "Paying this bill"
+        page.goto(f"{base}/bills")
+        page.click(".bill-said.hold a")
+        page.wait_for_url("**/inbox/*#said")
+
+
+@pytest.mark.browser
 def test_the_classic_forms_work_without_scripts(store, settings, browser):
     from controller_inbox import web
     from liveserver import serving
@@ -665,3 +710,246 @@ def test_bills_stay_quick(store, settings):
 def test_please_hold_payment_is_one_task_not_an_answer_to_write_too(store, settings):
     email = _mail(store, settings, "hold-please", "Harbor Steel HS-7731", "Dana,\n\nPlease hold payment on Harbor Steel invoice HS-7731 until they replace the damaged beams.\n\nMike")
     assert [task.title.split(":")[0] for task in email.actions] == ["Hold invoice HS-7731"]
+
+
+# Whose words, which vendor, which pay app ------------------------------------------------------------------------
+
+HARBOR = ("Harbor Rental", "ar@harbor.example")
+BAYOU = ("Bayou Supply", "ar@bayou.example")
+
+
+def _rows(store, settings):
+    """{the bill's email: its row}, the held out."""
+    return {bill["id"]: bill for group in bills.board(store, settings, TODAY)["groups"] for bill in group["bills"]}
+
+
+def _stands(store, settings):
+    return {name: next((kind for kind in ("hold", "ok", "wrote") if bill[kind]), "") for name, bill in _rows(store, settings).items()}
+
+
+def _two(store, settings, *vendors):
+    for name, sender, number, amount in vendors:
+        _bill(store, settings, number, amount, sender=sender, name=name)
+
+
+def test_an_ok_for_another_vendor_is_not_this_bills(store, settings):
+    _two(store, settings, ("h", HARBOR, "1001", "400.00"))
+    for n, body in enumerate(("OK to pay Bayou invoice 1001.", "OK to pay invoice 1001 from Bayou.", "Please pay Bayou.", "Approved. This is for Bayou.")):
+        _mail(store, settings, f"m{n}", "RE: Invoice 1001", body, answers="h", days=0.9 - n / 10)
+        assert _stands(store, settings)["h"] in ("", "wrote"), body
+    _mail(store, settings, "right", "RE: Invoice 1001", "OK to pay Harbor invoice 1001.", answers="h", days=0.1)
+    assert _stands(store, settings) == {"h": "ok"}
+
+
+def test_one_number_of_two_vendors_goes_to_the_one_named(store, settings):
+    _two(store, settings, ("h", HARBOR, "1001", "400.00"), ("b", BAYOU, "1001", "900.00"))
+    _mail(store, settings, "ok", "RE: Invoice 1001", "OK to pay 1001 from Bayou.", answers="h")
+    assert _stands(store, settings) == {"h": "wrote", "b": "ok"}
+    _mail(store, settings, "stop", "RE: Invoice 1001", "Hold Bayou 1001.", answers="h", days=0.5)
+    assert _stands(store, settings) == {"h": "wrote", "b": "hold"}
+
+
+def test_a_vendor_named_in_another_ones_conversation(store, settings):
+    _two(store, settings, ("t", CONCRETE, "TCC-20418", "6,315.00"), ("h", HARBOR, "HM-3318", "900.00"))
+    _mail(store, settings, "ok", "RE: Invoice TCC-20418", "Please pay Harbor.", answers="t")
+    assert "ok" not in _stands(store, settings).values()
+    _mail(store, settings, "stop", "RE: Invoice TCC-20418", "Hold Harbor's check.", answers="t", days=0.5)
+    found = bills.board(store, settings, TODAY)
+    assert "hold" not in _stands(store, settings).values() and [bill["id"] for bill in found["asks"][0]["bills"]] == ["h"]
+
+
+def test_a_vendor_that_is_not_here_is_asked_about(store, settings):
+    _two(store, settings, ("h", HARBOR, "1001", "400.00"))
+    _mail(store, settings, "ok", "RE: Invoice 1001", "OK to pay 1001.", answers="h", days=2)
+    _mail(store, settings, "stop", "RE: Invoice 1001", "Hold Bayou 1001.", answers="h")
+    bill = _rows(store, settings)["h"]
+    assert bill["hold"] is None and bill["ok"] is None and [ask["id"] for ask in bills.board(store, settings, TODAY)["asks"]] == ["stop"]
+
+
+@pytest.mark.parametrize("body", [
+    "Harbor says:\nPlease release payment for TCC-20418.", "Below is from the vendor\n\nPlease pay TCC-20418\n\nThanks\nVera", "OK to pay TCC-20418.\nVera Lund\nTri-County Concrete", "OK to pay TCC-20418.\n\nThanks,\nVera",
+    "Hi Mike,\n\nPlease pay TCC-20418.\n\nThanks", "Mike, please pay TCC-20418.", "Approved by Tony.", "OK to pay.\n\nThis is for Bayou.", "OK to pay. 90234", "OK to pay in December.",
+])
+def test_an_ok_that_may_be_someone_elses_or_for_something_else(store, settings, body):
+    _bill(store, settings)
+    _mail(store, settings, "ok", "RE: Invoice TCC-20418", body, answers="bill-TCC-20418")
+    assert _states(store, settings) == {"TCC-20418": "wrote"}
+
+
+@pytest.mark.parametrize("body", [
+    "OK to pay.\n\nThanks,\nMike", "OK to pay TCC-20418.\n\nMichael Reyes\nProject Manager\nRidgeline Builders\n1200 Main St, Austin TX 78701\n512-555-0134", "Dana,\nOK to pay TCC-20418.\nMR", "OK to pay, Dana. Thanks", "Hi Dana,\n\nApproved. Code to 03-300 Concrete.\n\nMike Reyes",
+    "OK to pay Tri-County TCC-20418", "Please pay Tri-County.",
+])
+def test_an_ok_in_ones_own_name_counts(store, settings, body):
+    _bill(store, settings)
+    _mail(store, settings, "ok", "RE: Invoice TCC-20418", body, answers="bill-TCC-20418")
+    assert _states(store, settings) == {"TCC-20418": "ok"}
+
+
+# What may be a stop ----------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("body, stands", [
+    ("Hold for lien waiver.", "hold"), ("Don't issue the check.", "hold"), ("We are holding payment until the waiver comes in.", "hold"), ("Withhold payment please.", "hold"), ("Hold #20418", "hold"), ("This hasn't been approved.", "hold"),
+    ("Should we hold this?", "wrote"), ("Hold 10%.", "wrote"), ("Wait, this looks like a duplicate.", "wrote"), ("Never mind what I said.", "wrote"),
+    ("We cannot hold this any longer, pay it.", "ok"), ("Our account is on hold until we pay this.", "ok"), ("Don't pay late again please.", "ok"), ("Hold the check at the front desk, he will pick it up.", "ok"), ("Thanks!", "ok"),
+    ("They will put us on credit hold if we don't pay.", "ok"),
+])
+def test_an_ok_never_stands_after_what_may_be_a_stop(store, settings, body, stands):
+    _bill(store, settings)
+    _mail(store, settings, "ok", "RE: Invoice TCC-20418", "OK to pay TCC-20418.", days=2)
+    _mail(store, settings, "later", "RE: Invoice TCC-20418", body, answers="bill-TCC-20418")
+    assert _states(store, settings) == {"TCC-20418": stands}
+    found, by = _page(store, settings)
+    assert found["count"] == (0 if stands == "hold" else 1)
+    if stands == "wrote":
+        _mail(store, settings, "chat", "RE: Invoice TCC-20418", "Thanks.", answers="bill-TCC-20418", days=0.5)
+        bill = _page(store, settings)[1]["TCC-20418"]
+        assert bill["ok"] is None and bill["wrote"]["email_id"] == "later" and bill["wrote"]["line"].endswith("look before you pay.")
+        _mail(store, settings, "ok2", "RE: Invoice TCC-20418", "OK to pay TCC-20418.", days=0.2)
+        assert _states(store, settings) == {"TCC-20418": "ok"} and _page(store, settings)[1]["TCC-20418"]["wrote"] is None
+
+
+def _file(number, amount):
+    return RawAttachment(id=number, filename=f"Invoice_{number}.txt", content_type="text/plain", size_bytes=90, content=f"Bright Signal LLC\nINVOICE\nInvoice number: {number}\nAmount due: ${amount}\nDue date: December 24, 2026\n".encode())
+
+
+@pytest.mark.parametrize("body, on", [
+    ("Hold 90233, pay 90234.", {"90233"}), ("Pay 90234 but hold 90233", {"90233"}), ("90234 is fine, hold 90233", {"90233"}), ("Hold both.", None), ("OK to pay 90233, hold the other one", {"90234"}), ("Hold 90233 and 90234 until Friday", {"90233", "90234"}),
+    ("90234 is wrong, don't pay it. 90233 is good.", {"90234"}),
+])
+def test_each_part_of_a_sentence_goes_to_its_bill(store, settings, body, on):
+    _mail(store, settings, "two", "FW: Bright Signal", "Two for you.", files=[_file("90233", "1,200.00"), _file("90234", "300.00")], days=2)
+    _mail(store, settings, "says", "RE: Bright Signal", body, answers="two")
+    states = _states(store, settings)
+    assert "ok" not in states.values() and {number for number, state in states.items() if state == "hold"} == (on or set())
+    assert bool(bills.board(store, settings, TODAY)["asks"]) == (on is None)
+
+
+@pytest.mark.parametrize("body", ["Hold released.", "The hold is lifted.", "Hold is off, pay it.", "OK to pay now, the hold is lifted."])
+def test_the_one_who_held_it_says_it_is_over(store, settings, body):
+    _bill(store, settings)
+    _mail(store, settings, "stop", "RE: Invoice TCC-20418", "Please hold TCC-20418.", sender=MARCUS, days=2)
+    _mail(store, settings, "over", "RE: Invoice TCC-20418", body, sender=MARCUS, answers="bill-TCC-20418")
+    found, by = _page(store, settings)
+    assert by["TCC-20418"]["hold"] is None and found["count"] == 1
+
+
+# The app's own request -------------------------------------------------------------------------------------------
+
+
+def test_the_request_for_an_ok_is_no_answer_and_its_answer_is_one(store, settings):
+    _bill(store, settings)
+    draft = unquote(bills.paying(store, settings, store.get_email("bill-TCC-20418"), TODAY)[0]["ask"])
+    subject, _amp, body = draft.removeprefix("mailto:?subject=").partition("&body=")
+    _mail(store, settings, "asks", subject, body, sender=("Dana", DANA), days=2)
+    bill = _page(store, settings)[1]["TCC-20418"]
+    assert bill["hold"] is None and bill["ok"] is None and not any(task.source == "pay_hold" for task in store.get_email("asks").actions)
+    _mail(store, settings, "says", f"RE: {subject}", f"OK to pay TCC-20418\n\nFrom: Dana <{DANA}>\nSent: Friday, December 18, 2026\nTo: Mike\nSubject: {subject}\n\n{body}", answers="asks")
+    assert _states(store, settings) == {"TCC-20418": "ok"}
+
+
+# Copies and revisions --------------------------------------------------------------------------------------------
+
+
+def _app(store, settings, name, n=4, *, days=5.0, subject="", extra=(), **lines):
+    from test_payapp import form, pdf
+
+    return _mail(store, settings, name, subject or f"Pay App {n} - Riverside Medical", "Our pay application is attached.", sender=("Summit Electrical", "billing@summitelectric.example"), days=days, files=[pdf([*form(n, **lines), *extra])])
+
+
+REVISED = dict(done=270000, retainage=27000, earned=243000, due=40500)
+THREE = dict(done=225000, retainage=22500, earned=202500, previous=150000, due=52500)
+
+
+@pytest.mark.parametrize("body", ["OK to pay. This is for pay app 3.", "OK to pay. Pay App 3, thanks", "OK to pay. App 3", "Approved. This is for application 3.", "Approved. #3", "OK to pay app 3.", "Approved, app three"])
+def test_an_ok_for_one_pay_app_is_not_the_next_ones(store, settings, body):
+    _app(store, settings, "a3", 3, days=30, **THREE)
+    _app(store, settings, "a4", 4)
+    _mail(store, settings, "ok", "RE: Pay App 4 - Riverside Medical", body, answers="a4")
+    assert _rows(store, settings)["a4"]["ok"] is None
+    _mail(store, settings, "ok4", "RE: Pay App 4 - Riverside Medical", "OK to pay app 4.", answers="a4", days=0.5)
+    assert _rows(store, settings)["a4"]["ok"] and _rows(store, settings)["a3"]["ok"] is None
+
+
+def test_a_hold_finds_the_pay_app_by_vendor_and_number(store, settings):
+    _app(store, settings, "a3", 3, days=30, **THREE)
+    _app(store, settings, "a4", 4)
+    _mail(store, settings, "stop", "Waiver", "Dana, please hold Summit pay app 4 until we have their lien waiver for pay app 3.")
+    assert _stands(store, settings) == {"a3": "wrote", "a4": "hold"} and bills.board(store, settings, TODAY)["asks"] == []
+
+
+def test_a_hold_on_another_pay_app_than_the_conversations(store, settings):
+    _app(store, settings, "a4", 4)
+    _mail(store, settings, "stop", "RE: Pay App 4", "Hold pay app 3.", answers="a4")
+    assert _stands(store, settings) == {"a4": "wrote"} and [ask["id"] for ask in bills.board(store, settings, TODAY)["asks"]] == ["stop"]
+
+
+@pytest.mark.parametrize("revised", [{}, REVISED])
+@pytest.mark.parametrize("on", ["first", "second"])
+def test_a_hold_is_on_every_copy_and_revision_of_a_pay_app(store, settings, revised, on):
+    _app(store, settings, "first")
+    if on == "second":
+        _app(store, settings, "second", days=2, extra=["Sent again"], **revised)
+    services.mark_paying(store, settings, on, "", "hold", TODAY, reason="waiver missing")
+    _app(store, settings, "second", days=2, extra=["Sent again"], **revised)
+    found, rows = bills.board(store, settings, TODAY), _rows(store, settings)
+    assert found["count"] == 0 and found["on_hold"]["count"] == 1 and rows["first"]["hold"] and "waiver missing" in rows["second"]["hold"]["line"]
+    if revised:
+        other = rows["second" if on == "first" else "first"]["hold"]["line"]
+        assert other.endswith("holds this one too.") and ("$38,700.00" if on == "first" else "$40,500.00") in other
+        services.mark_paying(store, settings, "second", "", "lifted", TODAY)
+        assert not any(bill["hold"] for bill in _rows(store, settings).values())
+
+
+def test_a_hold_on_an_invoice_is_on_the_revised_one(store, settings):
+    _bill(store, settings, name="old", days=6)
+    services.mark_paying(store, settings, "old", "", "hold", TODAY, reason="wrong qty")
+    _bill(store, settings, amount="6,000.00", name="new", days=1)
+    rows = _rows(store, settings)
+    assert rows["new"]["hold"]["line"] == "On hold: you, Dec 21: wrong qty. It was said of the $6,315.00 one that came Dec 15, and holds this one too."
+
+
+@pytest.mark.parametrize("amount", ["6,315.00", "6,000.00"])
+@pytest.mark.parametrize("how", ["you", "mail"])
+def test_a_hold_outlives_the_copy_that_is_marked_done(store, settings, amount, how):
+    _bill(store, settings, name="old", days=6)
+    if how == "you":
+        services.mark_paying(store, settings, "old", "", "hold", TODAY, reason="wrong qty")
+    else:
+        _mail(store, settings, "stop", "RE: your email", "Please hold this, wrong qty.", answers="old", days=4)
+    _bill(store, settings, amount=amount, name="new", days=1)
+    services.mark_done(store, "old", True)
+    bill = _rows(store, settings)["new"]
+    assert bill["hold"] and "wrong qty" in bill["hold"]["line"] and "which you marked done" in bill["hold"]["line"] and bills.board(store, settings, TODAY)["count"] == 0
+
+
+def test_an_ok_does_not_pass_from_a_done_copy_or_a_revised_one(store, settings):
+    _bill(store, settings, name="old", days=6)
+    services.mark_paying(store, settings, "old", "", "ok", TODAY, who="Mike")
+    _bill(store, settings, amount="7,000.00", name="new", days=1)
+    assert _rows(store, settings)["new"]["ok"] is None
+    _bill(store, settings, name="new", days=1)
+    services.mark_done(store, "old", True)
+    assert _rows(store, settings)["new"]["ok"] is None
+
+
+def test_a_hold_is_on_a_bill_whose_other_copy_was_closed_as_the_same(store, settings):
+    from controller_inbox import same_bill
+
+    _bill(store, settings, name="old", days=6)
+    _bill(store, settings, name="new", days=2)
+    services.mark_paying(store, settings, "new", "", "hold", TODAY, reason="wrong qty")
+    assert same_bill.answer(store, settings, "new", "same") == "copy-closed"
+    assert _rows(store, settings)["old"]["hold"] and bills.board(store, settings, TODAY)["count"] == 0
+
+
+def test_a_hold_is_not_on_what_you_said_is_a_different_bill(store, settings):
+    from controller_inbox import same_bill
+
+    _bill(store, settings, name="old", days=6)
+    _bill(store, settings, amount="700.00", name="new", days=2)
+    services.mark_paying(store, settings, "new", "", "hold", TODAY, reason="wrong qty")
+    assert _rows(store, settings)["old"]["hold"]
+    assert same_bill.answer(store, settings, "new", "different") == "copy-different"
+    assert _rows(store, settings)["old"]["hold"] is None and _rows(store, settings)["new"]["hold"]

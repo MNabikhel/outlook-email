@@ -95,7 +95,7 @@ Every address is a link you can keep, such as `/app/mail/<id>` for an email or `
 **Settings → Sync inbox**, in the workspace, copies mail straight from classic Outlook on this computer, through Outlook's own programming interface: no Microsoft 365 app, no IT approval, nothing leaves the computer.
 
 - **Read only.** CloseDesk lists Outlook's folders, reads each folder's list of messages, and saves a `.msg` copy of each new one into `inbox/processed/outlook/`. It never moves, marks read, flags, categorizes, changes or deletes anything in Outlook (`tests/test_outlook_desktop.py` checks the code for any such call).
-- **What it follows.** Each sync copies new mail from the folders you pick (the Inbox and the folders inside it by default) received in the last 7, 30, 90 or 365 days. Read/unread, flags and moves between folders follow Outlook. Mail you delete in Outlook (in Deleted Items, Junk, or gone for good) is removed from CloseDesk; what you taught CloseDesk on it (a correction, a field, a fix on a page, a cost code) and the fraud log are kept. Mail moved to a folder that isn't synced stays.
+- **What it follows.** Each sync copies new mail from the folders you pick (the Inbox and the folders inside it by default) received in the last 7, 30, 90 or 365 days, and after CloseDesk was closed for longer than that, everything since a folder was last read. Read/unread, flags and moves between folders follow Outlook. Mail you delete in Outlook (in Deleted Items, Junk, or gone for good) is removed from CloseDesk; what you taught CloseDesk on it (a correction, a field, a fix on a page, a cost code) and the fraud log are kept. Mail moved to a folder that isn't synced stays.
 - **When.** **Sync automatically** syncs when CloseDesk starts and every 5, 15, 30 or 60 minutes while it's open; between starts it waits for Outlook to be open rather than starting Outlook in the background. With it off, **Sync now** syncs whenever you click it. **Process new mail** also syncs when automatic sync is on.
 - **Safe on a bad day.** A folder Outlook can't read this time removes nothing. A message counts as deleted only when it's in Deleted Items or Junk (in any language), or Outlook no longer has it anywhere: one archived or moved to another folder, even where Outlook gives it a new id, is found by its Message-ID and kept. A folder you picked that was renamed or deleted in Outlook is reported. The mail of a shared mailbox or archive that isn't open in Outlook just now stays as it is, with what you marked done, and its folder stays picked.
 - **Nothing left out unsaid.** A message Outlook wouldn't give is tried again at each sync, and until one works it is named on **Today** (its subject, folder and when it came) with the reason, so you can open it in Outlook.
@@ -486,6 +486,10 @@ src/controller_inbox/
                     it, the task to check one that doesn't match, and the retainage held
   bills.py          Bills to pay: the invoices not marked done, by when they are due, added up a week at a time
   pay_word.py       What colleagues wrote about paying a bill, and the holds and OKs set by hand
+  open_email.py     What stands under an open email's subject, and how much of a long message shows at first
+  unread_files.py   Dropped files that couldn't be read, on Today until OK, and Outlook archives, which aren't read
+  pay_sentences.py  What one email says about paying: an OK, a stop, or the end of one, a clause at a time
+  on_hold.py        That a bill is on hold, on its task and in the statement check, and the "Hold invoice" task closed when it is over
   same_bill.py      Two emails with one invoice number: which, what differs, and what you said of them
   payment_questions.py  "Where is our payment?": what is known about the invoices it names, and the reply that starts from it
   asked_numbers.py  Which invoices such an email names, one by one, in a list or by a pay app's number, and what it says each is

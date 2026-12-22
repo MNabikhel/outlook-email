@@ -47,6 +47,7 @@ class Sentence:
     words: int
     figure: bool  # it gives a number or an amount
     asks: bool  # it asks to change bank details or to buy gift cards
+    longest: str  # its longest word: a text without it hasn't the sentence
 
 
 @dataclass(frozen=True)
@@ -116,7 +117,7 @@ def _read(body: str) -> tuple[tuple[str, ...], tuple[Sentence, ...]]:
         if len(said) >= MIN_WORDS:
             asks = asks_in(part)
             if asks or not (bare or at >= signed or _COMMON.search(part)):
-                sentences.append(Sentence(f" {' '.join(said)} ", first, len(said), bool(_FIGURE.search(part) or "****" in part), asks))
+                sentences.append(Sentence(f" {' '.join(said)} ", first, len(said), bool(_FIGURE.search(part) or "****" in part), asks, max(said, key=len)))
         first += len(said)
     return words, tuple(sentences)
 
@@ -133,6 +134,13 @@ def carried(body: str, held: Iterable[HeldText], *, sender_email: str, received_
     sender = (sender_email or "").strip().lower()
     held = [text for text in held if (text.sentences or colleague) and text.sender_email != sender and text.before(received_at)]
     if not held or not (body or "").strip():
+        return []
+    # Asked of every email of a list (Bills to pay), nearly all of which carry nothing: taking a text apart into words
+    # is the slow part, so only one with a sentence's longest word in it is, or for a held email with no sentence of its
+    # own, its sender's address (``_whole``).
+    low = body.lower()
+    held = [text for text in held if (any(sentence.longest in low for sentence in text.sentences) if text.sentences else text.sender_email in low)]
+    if not held:
         return []
     said = _SAID.get_or(body, lambda: _said(body))
     found = []
