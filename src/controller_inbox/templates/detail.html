@@ -198,6 +198,9 @@
     {% if 'user_trained' in email.flags %}
     <p class="note">{{ lesson.said if lesson else 'This category came from a correction you saved.' }}</p>
     {% endif %}
+    {% if locked %}
+    <p class="note">This email is held as possible payment fraud. Saving another category also marks it Not fraud: it is no longer held, and its files open. Verify it by phone first.</p>
+    {% endif %}
     <form method="post" action="/inbox/{{ email.id }}/correct">
       <label>Correct category
         <select name="category">

@@ -268,3 +268,38 @@ def test_a_draft_reply_confirms_nothing_until_the_call_is_made(store, settings, 
     assert "queue" not in draft["text"] and "received" not in draft["text"] and draft["note"].startswith(assistant.CALL_FIRST_NOTE), draft
     follow = put(store, settings, "h2", subject="HS-7721", sender="ar@harborsteel.example", name="Harbor Steel", body="Is the update done?", answers="h1", when=NOW - timedelta(hours=1))
     assert assistant.draft_reply(settings, follow, store=store)["mode"] == "safety"
+
+
+# ---- "Wrong category?" on a held email --------------------------------------------------------------------------
+
+
+def test_correcting_a_held_emails_category_says_it_also_lets_it_go(client, store, settings, held):
+    for page in ("/inbox/h1", "/inbox/h1/preview"):
+        said = client.get(page).text
+        assert "Saving another category also marks it Not fraud" in said, page
+        assert "Saving another category" not in client.get(page.replace("h1", "h0")).text
+    sent = client.post("/api/mail/h1/category", json={"category": "vendor_statement", "reason": "their statement"}, headers={"X-CloseDesk": "1"}).json()
+    assert "marked Not fraud" in sent["message"] and not fraud.attachments_locked(store.get_email("h1"))
+    sent = client.post("/api/mail/h0/category", json={"category": "vendor_statement", "reason": "their statement"}, headers={"X-CloseDesk": "1"}).json()
+    assert "Not fraud" not in sent["message"]
+
+
+@pytest.mark.browser
+def test_the_form_says_so_in_the_workspace_too(site, page, loaded, settings):
+    put(loaded, settings, "h1", subject="HS-7721", sender="ar@harborsteel.example", name="Harbor Steel", body=HARBOR)
+    page.goto(f"{site}/app/mail/h1")
+    page.locator("summary", has_text="Wrong category?").click()
+    page.get_by_text("Saving another category also marks it Not fraud").wait_for()
+    form = page.locator(".correct-form")
+    form.locator("select").select_option("vendor_statement")
+    assert form.locator("button").inner_text().strip() == "Not fraud: save and learn"
+    form.locator("select").select_option("payment_instruction_change")
+    assert form.locator("button").inner_text().strip() == "Save and learn"
+
+
+@pytest.mark.browser
+def test_the_workspaces_rows_have_the_mark(site, page, loaded, settings, as_of_now):
+    put(loaded, settings, "w1", when=as_of_now, now=as_of_now)
+    for where in ("/app", "/app/tasks"):
+        page.goto(site + where)
+        page.locator(".item", has_text="Robert Lang").first.locator(".chip", has_text=SAID).wait_for()

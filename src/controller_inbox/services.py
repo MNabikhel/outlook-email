@@ -525,6 +525,8 @@ def fraud_verdict(store: Store, settings: Settings, email_id: str, choice: str, 
 def correct_category(store: Store, settings: Settings, email_id: str, category: str, reason: str, *, now=None) -> str:
     from controller_inbox.learn import record_correction
 
+    before = store.get_email(email_id)
+    held = before is not None and fraud.attachments_locked(before)
     try:
         record_correction(store, settings, email_id=email_id, corrected_category=category, reason=reason, now=now)
     except KeyError:
@@ -533,7 +535,8 @@ def correct_category(store: Store, settings: Settings, email_id: str, category: 
         # A category that isn't one is no slip of the person's: the pages offer the ones there are.
         raise Invalid(str(exc), notice="correct-why" if category in {kind.value for kind in DocumentType} else "") from None
     refresh_digest(store, settings)
-    return "corrected"
+    after = store.get_email(email_id) if held else None
+    return "corrected-safe" if after is not None and not fraud.attachments_locked(after) else "corrected"
 
 
 def forget_lesson(store: Store, settings: Settings, correction_id: str) -> str:

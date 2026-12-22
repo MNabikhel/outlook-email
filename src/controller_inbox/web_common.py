@@ -78,6 +78,8 @@ NOTICES = {
     "bill-asked": "Nothing was saved: that email isn't asked about any more. The bills are as they are now.",
     "bill-changed": "This email was read again since the page was opened. Its bills are as they are now: try again.",
     "bills-cleared": "Marked done: the bills due more than 30 days ago. They are in their folder under Done. Any you put away until later stay.",
+    "corrected-safe": "Category corrected, and marked Not fraud: it is no longer held and its files open. If you haven't called the sender yet, do before you pay. "
+    "To hold it again, choose This is fraud in its fraud check.",
     "corrected": "Category corrected. Mail like it from this sender follows it, and the example is saved for the local model.",
     "lesson-forgotten": "Forgotten. The email you corrected stays as you filed it; the others it had filed were filed again.",
     "findings-cleared": "Notes cleared. Ask CloseDesk reads the files fresh next time.",

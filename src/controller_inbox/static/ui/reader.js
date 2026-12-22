@@ -903,6 +903,14 @@ function correction(d, ctx) {
     const category = select.value === d.category ? "" : select.value;
     keep(d.id, "correction", fold.open || category || reason.value ? { open: fold.open, category, reason: reason.value } : null);
   };
+  // On a held email another category is a "Not fraud" too, so the form says so, and the button as well.
+  const clears = () => Boolean(d.locked) && select.value !== "payment_instruction_change";
+  const button = btn("Save and learn", { class: "btn-sm btn-primary", onclick: once(() => save()) });
+  const saying = () => {
+    button.lastChild.textContent = clears() ? "Not fraud: save and learn" : "Save and learn";
+  };
+  select.addEventListener("change", saying);
+  saying();
   const save = async () => {
     if (reason.value.trim().length < 3) {
       reason.focus();
@@ -921,7 +929,10 @@ function correction(d, ctx) {
     { class: "rd-sec rd-fold", open: left.open ? true : null, ontoggle: note, oninput: note },
     h("summary", { class: "rd-h" }, "Wrong category?", h("span", { class: "rd-h-aside" }, d.category_label)),
     h("p", { class: "muted small" }, "Say what this actually is, and why. Mail like it from this sender follows the correction, and the example is saved for the local model."),
-    h("div", { class: "correct-form" }, select, reason, btn("Save and learn", { class: "btn-sm btn-primary", onclick: once(save) }))
+    d.locked
+      ? h("p", { class: "note" }, "This email is held as possible payment fraud. Saving another category also marks it Not fraud: it is no longer held, and its files open. Verify it by phone first.")
+      : null,
+    h("div", { class: "correct-form" }, select, reason, button)
   );
   return fold;
 }
