@@ -104,6 +104,8 @@ SOFT_BANK = {"bank_change_quoted", "bank_change_attachment", "model_said_bank_ch
 # Worth a phone call before paying, from anyone and whatever the score: never enough to hold an email.
 CALL_FIRST = {"bank_change_told", "payment_route"}
 CONTEXT = CORE | SOFT_BANK | CALL_FIRST | {"account_numbers", "payment_request", "lookalike_domain", "display_name_spoof", "reported"}
+# What a caution about something else than bank details or gift cards is worth a phone call for.
+ASKS = {"account_numbers", "payment_request", "lookalike_domain"}
 # What a report teaches to weigh more: what sets the email apart. Not that it asks for a payment, gives an account or is due
 # today, as every vendor's ordinary invoice does.
 LEARNABLE = {
@@ -112,7 +114,7 @@ LEARNABLE = {
 }
 
 # What a check puts on an email besides the hold itself: all of it goes when the check comes out otherwise.
-CAUTION_FLAGS = {"payment_caution", "bank_change_caution", "gift_card_request", "reported_sender", "carries_held_mail", "quotes_held_mail"}
+CAUTION_FLAGS = {"payment_caution", "bank_change_caution", "call_first", "gift_card_request", "reported_sender", "carries_held_mail", "quotes_held_mail"}
 
 # Said beside every email with a caution, wherever it is offered as work: the lists, Today, the tasks, the digest, the
 # spreadsheets and the chat.
@@ -389,7 +391,11 @@ class FraudCheck:
             # "bank_change_caution" says the caution is about changed bank details, so the summary and tasks say so.
             bank = {item.key for item in self.signals} & ({"bank_change", "account_changed"} | SOFT_BANK | CALL_FIRST)
             gifts = any(item.key == "gift_cards" for item in self.signals)
-            return ["payment_caution", *(["bank_change_caution"] if bank else []), *(["gift_card_request"] if gifts else []), *passed_on]
+            # Neither, and still about money, or from a copy of an address you know: a call before anything is paid or
+            # sent. Not a borrowed name alone, on an email that asks for nothing.
+            call = not bank and not gifts and not passed_on and any(item.key in ASKS for item in self.signals)
+            return ["payment_caution", *(["bank_change_caution"] if bank else []), *(["gift_card_request"] if gifts else []),
+                    *(["call_first"] if call else []), *passed_on]
         return passed_on
 
     def signal_dicts(self) -> list[dict]:

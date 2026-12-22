@@ -6,10 +6,11 @@ from __future__ import annotations
 import csv
 import io
 import json
+from datetime import timedelta
 
 import pytest
 
-from controller_inbox import cli, fraud, services
+from controller_inbox import actions, cli, fraud, services
 from controller_inbox.models import RawAttachment, RawMessage
 from controller_inbox.pipeline import process_message
 from test_fraud import NOW
@@ -85,3 +86,28 @@ def test_the_bills_spreadsheet_says_it(store, settings):
         files=[("BP-55.txt", "Birch Plumbing\nINVOICE BP-55\nDue date: October 1, 2026\nTotal amount due: $7,700.00")])
     rows = list(csv.DictReader(io.StringIO(bills.as_csv(bills.board(store, settings, NOW.date())))))
     assert [SAID in row["note"] for row in rows if row["invoice"] == "BP-55"] == [True], rows
+
+
+def test_a_boss_from_a_copied_address_is_in_front_of_you_with_a_call_to_make_first(store, settings):
+    """However it is worded: filed as "Other" it was in Informational, with no task and not on Today."""
+    fraud.set_domain_trust(store, settings, "ridgelinebuild.example")
+    put(store, settings, "k1", subject="Lunch", sender="karen.holt@ridgelinebuild.example", name="Karen Holt", body="Are you in on Thursday?")
+    email = put(store, settings, "k2", subject="Wire this morning", sender="karen.holt@ridgelinebuiId.example", name="Karen Holt",
+                reply_to="karen.holt@exec-office.example",
+                body="I need a wire of $48,750.00 sent today to our outside counsel. I am in meetings and can't talk. Reply here and I "
+                     "will send the wire details. This is confidential.")
+    assert email.folder == "important" and email.actions[0].title == actions.CALL_TITLE, (email.folder, email.actions)
+    row = next(row for row in services.digest_now(store, settings, NOW.date())["focus"] if row["email_id"] == "k2")
+    assert row["title"] == actions.CALL_TITLE and row["caution"]
+
+
+def test_the_call_comes_first_on_today_when_another_task_is_later_overdue(store, settings, wire):
+    row = next(row for row in services.digest_now(store, settings, NOW.date() + timedelta(days=3))["focus"] if row["email_id"] == "w1")
+    assert row["title"] == actions.CALL_TITLE and row["more_tasks"] == 1
+
+
+def test_a_borrowed_name_that_asks_for_nothing_stays_where_it_was(store, settings):
+    fraud.set_domain_trust(store, settings, "ridgelinebuild.example")
+    put(store, settings, "p1", subject="Lunch", sender="priya.shah@ridgelinebuild.example", name="Priya Shah", body="Are you in on Thursday?")
+    email = put(store, settings, "p2", subject="Class times", sender="priya@harborlaneyoga.example", name="Priya Shah", body="Our winter class times are out.")
+    assert email.folder == "informational" and not email.actions, (email.folder, email.flags, email.actions)

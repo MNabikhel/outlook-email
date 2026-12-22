@@ -88,7 +88,7 @@ def script_folder(category: DocumentType, importance: Importance, flags: list[st
         return "important"
     if "not_read" in flags:
         return "important"  # what it asks isn't known: only Outlook opens it
-    if {"bank_change_caution", "gift_card_request"} & set(flags):
+    if {"bank_change_caution", "gift_card_request", "call_first"} & set(flags):
         return "important"  # there is a call to make before any money goes
     if category != DocumentType.NEWSLETTER and {"asks_you", "act_by", "answers_you"} & set(flags):
         return "important"  # whatever it is about, someone waits for the reader
