@@ -112,7 +112,7 @@ Mail is identified by its `Message-ID`, so the same email saved twice — or onc
 
 A picture in the body of an email (a photo of a receipt, a pasted screenshot, a letter sent as a picture) is listed, read and checked for payment fraud like an attached one; logos, signature pictures and tracking pixels are left out. A zip's files are read, and those of zips inside it, three deep. What an email only links to (a file shared from OneDrive) or holds in a form that can't be opened is listed by name with a note that says so. An encrypted email says that it is, and stays with what needs you.
 
-Supported attachments: PDF, Excel (`.xlsx`, `.xlsm`, `.xls`), Word (`.docx`), PowerPoint (`.pptx`), CSV, TSV, TXT, RTF, HTML, and ZIP. Scanned PDF pages and pictures are read with OCR on the laptop: the launchers install the RapidOCR add-on (`pip install -e ".[ocr]"`, Python 3.12 or older), and Tesseract is used instead if that's what is installed. A page fed sideways or saved in strips is read as a viewer shows it, and one with only a line typed on it ("Scanned with CamScanner", a fax's header) is read as the scan it is. A scanned page says so in the text, so figures from it can be checked against the file. **Settings** shows which OCR is in use.
+Supported attachments: PDF, Excel (`.xlsx`, `.xlsm`, `.xls`), Word (`.docx`, with its footnotes and comments), PowerPoint (`.pptx`, `.ppsx`), CSV, TSV, TXT, RTF, HTML, XML, and ZIP. A `.doc` or `.xls` that is really RTF, a web page or a newer Office file, as many programs send, is read as what it is. A Word 97–2003 `.doc`, an `.xlsb`, an OpenDocument file and an iPhone's HEIC photo can't be read: the file's card and its text say which kind it is, that nothing in it was checked, and what to ask the sender for. Scanned PDF pages and pictures are read with OCR on the laptop: the launchers install the RapidOCR add-on (`pip install -e ".[ocr]"`, Python 3.12 or older), and Tesseract is used instead if that's what is installed. A page fed sideways or saved in strips is read as a viewer shows it, and one with only a line typed on it ("Scanned with CamScanner", a fax's header) is read as the scan it is. A scanned page says so in the text, so figures from it can be checked against the file. **Settings** shows which OCR is in use.
 
 ## Scripts extract. The local model decides.
 
@@ -483,6 +483,7 @@ src/controller_inbox/
   tables.py         Table rows as text: header-named cells, empty cells written out
   table_lookup.py   The rows a question names, and totals, counts and filters worked out from them
   table_query.py    A file's tables as a read-only database the model writes one query over
+  file_kinds.py     What a file really is by its first bytes, XML as lines, and the note on a kind that isn't read
   sheet_preview.py  A file as it looks, for the Preview tab: sheets, Word, slides, text, zips
   ocr.py            Scanned pages and pictures to text (RapidOCR, else Tesseract)
   vision.py         Scanned pages read again by a model that can see, compared with OCR figure by figure
