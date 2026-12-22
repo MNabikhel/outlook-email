@@ -26,7 +26,7 @@ import threading
 import time
 import zipfile
 from contextlib import closing
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Callable
 
@@ -71,12 +71,14 @@ def folder(settings: Settings) -> Path:
 
 
 def copies(settings: Settings) -> list[Path]:
-    """The daily copies, newest first."""
+    """The daily copies, newest first. One dated past tomorrow was made while the computer's clock was ahead: when is
+    not known, so it counts as the oldest, and goes first (tomorrow's can be real: the time zone may have changed)."""
     try:
         found = [path for path in folder(settings).iterdir() if _day(path) and path.is_file()]
     except OSError:
         return []
-    return sorted(found, key=lambda path: path.name, reverse=True)
+    latest = datetime.now(settings.tz).date() + timedelta(days=1)
+    return sorted(found, key=lambda path: (_day(path) <= latest, path.name), reverse=True)
 
 
 def _day(path: Path) -> date | None:
