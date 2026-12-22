@@ -1648,7 +1648,8 @@
   }
 
   async function deleteChat(id) {
-    if (!window.confirm("Delete this conversation and the files added to it?")) return;
+    const ask = shared().confirmAfterKeys || ((question) => window.confirm(question));
+    if (!(await ask("Delete this conversation and the files added to it?"))) return;
     const response = await fetch(`/chats/${encodeURIComponent(id)}/delete`, { method: "POST", headers: JSON_HEADERS }).catch(() => null);
     if (!response || !response.ok) return toast("That conversation couldn't be deleted.");
     if (live && live.id === id) stopAnswer();

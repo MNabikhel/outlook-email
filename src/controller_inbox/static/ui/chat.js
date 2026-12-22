@@ -3,7 +3,7 @@
    POST /chat, the same endpoint and events the classic chat uses. The question is about the open email unless you
    un-scope it. An answer is written to its end when the page is left; Stop ends it (waiting.js). */
 
-import { h, icon, append, replace, toast, plural, reducedMotion } from "./dom.js";
+import { h, icon, append, replace, toast, plural, reducedMotion, confirmAfterKeys } from "./dom.js";
 import { getJSON, inSentence, postJSON, postStream, unanswered } from "./api.js";
 import { formatAnswer, mailHref, fileHref, lookedAt, whenSaid } from "./format.js";
 import { asked, questionId, stopWriting, tooLong, watchAnswer } from "./waiting.js";
@@ -932,7 +932,7 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
   }
 
   async function remove(id) {
-    if (!window.confirm("Delete this conversation and the files added to it?")) return;
+    if (!(await confirmAfterKeys("Delete this conversation and the files added to it?"))) return;
     try {
       await postJSON(`/chats/${encodeURIComponent(id)}/delete`);
     } catch (error) {

@@ -3,7 +3,7 @@
    Each change goes to the same server code as the classic form; the page is then drawn again from what the
    server says now, with a line under the change saying what happened. */
 
-import { $, $$, h, icon, keysAfterReload, plural, replace, saveFrom, skeletonReader, toast } from "./dom.js";
+import { $, $$, h, icon, keysAfterReload, plural, replace, saveFrom, skeletonReader, toast, confirmAfterKeys } from "./dom.js";
 import { clockTime } from "./format.js";
 import { getJSON, inSentence, postJSON, unanswered } from "./api.js";
 
@@ -1159,9 +1159,10 @@ export function createSettings(ctx) {
       checked: o.calendar,
       saveIt: (box, settled) => save("outlook", "/api/settings/outlook/calendar", { on: box.checked }, box, { settled }),
     });
-    const disconnect = (event) => {
-      if (!window.confirm("Stop reading Outlook? The mail CloseDesk copied stays here. Meetings read from your Outlook calendar are removed from CloseDesk's calendar (not from Outlook). Connecting again asks again.")) return;
-      save("outlook", "/api/settings/outlook/disconnect", {}, event.currentTarget, { busyText: "Disconnecting…", after: () => (draft = null) });
+    const disconnect = async (event) => {
+      const button = event.currentTarget;
+      if (!(await confirmAfterKeys("Stop reading Outlook? The mail CloseDesk copied stays here. Meetings read from your Outlook calendar are removed from CloseDesk's calendar (not from Outlook). Connecting again asks again."))) return;
+      save("outlook", "/api/settings/outlook/disconnect", {}, button, { busyText: "Disconnecting…", after: () => (draft = null) });
     };
     return section(
       "outlook",
@@ -1255,7 +1256,9 @@ export function createSettings(ctx) {
     });
     document.body.append(dialog);
     dialog.showModal();
-    $("button[value=connect]", dialog).focus();
+    // Cancel has the keys, as "Not now" does on the update question: Enter pressed twice on "Connect to Outlook"
+    // mustn't agree to it.
+    $("button[value=cancel]", dialog).focus();
   }
 
   function sample() {

@@ -114,6 +114,31 @@ export function isTyping(target, { text = false } = {}) {
   return !text && target.tagName === "SELECT";
 }
 
+/* A question in the computer's own window (window.confirm) has OK chosen: Enter still held, or pressed again, would
+   answer it before it was read. Asked from the keys, it waits until Enter is let go and quiet for a moment; a second
+   press meanwhile is the same question, not another. */
+let enterDown = false;
+let enterAt = -Infinity;
+let asking = false;
+const QUIET = 400; // ms
+window.addEventListener("keydown", (event) => {
+  if (event.key === "Enter") [enterDown, enterAt] = [true, performance.now()];
+}, true);
+for (const name of ["keyup", "blur"]) window.addEventListener(name, (event) => {
+  if (name === "blur" || event.key === "Enter") enterDown = false;
+}, true);
+
+export async function confirmAfterKeys(question) {
+  if (asking) return false;
+  asking = true;
+  try {
+    while (enterDown || performance.now() - enterAt < QUIET) await new Promise((resolve) => setTimeout(resolve, 50));
+    return window.confirm(question);
+  } finally {
+    asking = false;
+  }
+}
+
 export const reducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 /* Icons: stroke paths on a 24px grid, drawn with SVG elements (no markup strings). */

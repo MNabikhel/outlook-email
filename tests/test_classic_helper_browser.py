@@ -1,6 +1,13 @@
-"""Keys and names in both views: Esc in a reply being written leaves the field, not the preview."""
+"""Keys and names in both views: Esc in a reply being written leaves the field, not the preview, and
+Enter held or pressed again doesn't answer a question by itself."""
 
 from __future__ import annotations
+
+import pytest
+
+from controller_inbox import chats, outlook_sync, web
+from liveserver import serving
+from test_settings_page_browser import _settings, outlook  # noqa: F401  (a made-up classic Outlook)
 
 TYPED = "Yes, go ahead. Dan"
 
@@ -23,3 +30,68 @@ def test_the_first_esc_in_a_reply_leaves_the_box_not_the_preview(site, page, loa
     page.locator("tr[data-email='demo-approval'] a.subj").first.click()
     page.locator(box).wait_for()
     assert page.input_value("#drawer .draft-ask") == TYPED and page.input_value(box) == TYPED
+
+
+def _questions(page):
+    """What the page asked, each answered Cancel."""
+    asked = []
+    page.on("dialog", lambda dialog: (asked.append(dialog.message), dialog.dismiss()))
+    return asked
+
+
+def _enter_held_then_pressed_twice(page, button, asked):
+    # Held: the question waits until the key is let go, so the key's repeats can't answer it.
+    button.focus()
+    page.keyboard.down("Enter")
+    page.wait_for_timeout(600)
+    page.keyboard.down("Enter")  # the key repeating
+    assert asked == []
+    page.keyboard.up("Enter")
+    page.wait_for_timeout(900)
+    assert len(asked) == 1
+    # Pressed twice, quickly: asked once, after the second press, not between the two where it would answer it.
+    button.focus()
+    page.keyboard.press("Enter")
+    page.wait_for_timeout(100)
+    assert len(asked) == 1
+    page.keyboard.press("Enter")
+    page.wait_for_timeout(900)
+    assert len(asked) == 2
+
+
+@pytest.mark.parametrize("path, history", [("inbox", "[data-action='chat-history']"), ("app", "#chat [aria-label='Past conversations']")])
+def test_enter_held_or_pressed_twice_does_not_delete_a_conversation(site, page, loaded, settings, path, history):
+    chat = chats.new_id()
+    loaded.create_chat(chat)
+    chats.add_file(loaded, settings, chat, "made-up.txt", "text/plain", b"Invoice A-1, total $10.00")
+    asked = _questions(page)
+    page.goto(f"{site}/{path}")
+    page.click("#chat-toggle" if path == "inbox" else "#chat-btn")
+    page.click(history)
+    button = page.locator("#chat [aria-label='Delete this conversation']")
+    button.wait_for()
+    _enter_held_then_pressed_twice(page, button, asked)
+    assert loaded.chat_files(chat)
+
+
+def test_enter_held_or_pressed_twice_does_not_disconnect_outlook(settings, store, page, outlook):
+    outlook_sync.connect(store, calendar=False)
+    asked = _questions(page)
+    with serving(web.create_app(settings, store)) as base:
+        _settings(page, base)
+        button = page.locator("#set-outlook-disconnect")
+        _enter_held_then_pressed_twice(page, button, asked)
+        assert button.is_visible()
+
+
+def test_enter_pressed_twice_on_connect_to_outlook_does_not_agree_to_it(settings, store, page, outlook):
+    posted = []
+    page.on("request", lambda request: posted.append(request.url) if request.url.endswith("/outlook/connect") else None)
+    with serving(web.create_app(settings, store)) as base:
+        _settings(page, base)
+        page.focus("#set-outlook-connect")
+        page.keyboard.press("Enter")
+        page.locator("dialog.consent").wait_for()
+        page.keyboard.press("Enter")
+        page.wait_for_timeout(500)
+        assert posted == [] and not page.locator("dialog.consent").count()
