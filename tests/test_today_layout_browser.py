@@ -71,6 +71,7 @@ def test_ask_stays_available_inside_a_preview(site, page):
 def test_closing_chat_returns_keyboard_focus_to_attachment(site, page):
     page.goto(f"{site}/inbox/demo-inv-10482")
     ask = page.locator('[data-action="ask-file"]:not([data-mode])').first
+    page.locator("details:has([data-action='ask-file']) > summary").first.click()  # it is under More
     ask.click()
     page.keyboard.press("Escape")
     assert ask.evaluate("el => el === document.activeElement")

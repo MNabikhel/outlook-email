@@ -1,5 +1,5 @@
 {# What colleagues wrote about paying each bill of this email, and a hold or an OK set here. Needs: email, paying, today. #}
-{% macro said_line(one) %}<li class="bill-said {{ one.kind }}">{{ one.line }}{% if one.email_id %} <a href="/inbox/{{ one.email_id }}#said">Open the email</a>{% endif %}</li>{% endmacro %}
+{% macro said_line(one) %}<li class="bill-said {{ one.kind }}">{{ one.line }}{% if one.email_id %} <a data-full href="/inbox/{{ one.email_id }}#said">Open the email</a>{% endif %}</li>{% endmacro %}
 {% macro pay_form(bill, state) %}<form method="post" action="/bills/pay"><input type="hidden" name="id" value="{{ email.id }}"/><input type="hidden" name="bill" value="{{ bill.key }}"/><input type="hidden" name="state" value="{{ state }}"/><input type="hidden" name="next" value="/inbox/{{ email.id }}"/>{{ caller() }}</form>{% endmacro %}
 {% if paying %}
 <section class="panel paying" id="paying">

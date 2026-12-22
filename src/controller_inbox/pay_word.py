@@ -760,20 +760,25 @@ def _credit(bill: dict[str, Any], credits: list[dict[str, Any]], hold: dict[str,
     whether they were used already."""
     if not bill["_number"]:
         return None
-    mine: dict[str, dict[str, Any]] = {}
+    mine: dict[str, list[dict[str, Any]]] = {}
     for credit in credits:
         if bill["_number"] in credit["named"] and credit["email_id"] != bill["id"] and (
             credit["from"] == bill["_from"] or (credit["ours"] and (not links.one_senders(bill["invoice"]) or _vendor_named(bill, credit["text"])))
         ):
-            mine[credit["number"] or credit["email_id"]] = credit
+            mine.setdefault(links.number_key(credit["number"]) or credit["email_id"], []).append(credit)
     if not mine:
         return None
-    every = list(mine.values())
+    every = [same[-1] for same in mine.values()]
+    amounts = [(credit["amount"], credit["currency"]) for credit in every]
+    # One sent again for another amount, or one that may be another of these with its number unread: no sum is certain.
+    sure = all(len({(credit["amount"], credit["currency"]) for credit in same}) == 1 for same in mine.values()) and not any(
+        not credit["number"] and amounts.count((credit["amount"], credit["currency"])) > 1 for credit in every)
     numbers = [credit["number"] for credit in every if credit["number"]]
-    name = f"Credit{'' if len(every) == 1 else 's'} {' and '.join(numbers)}".strip()
-    plain = all(credit["amount"] and credit["currency"] == bill["currency"] and len(credit["named"]) == 1 for credit in every)
+    unread = len(every) - len(numbers)
+    name = f"Credit{'' if len(every) == 1 else 's'} {' and '.join([*numbers, *([f'{unread} with no number read'] if unread and numbers else [])])}".strip()
+    plain = sure and all(credit["amount"] and credit["currency"] == bill["currency"] and len(credit["named"]) == 1 for credit in every)
     total = round(sum(credit["amount"] or 0 for credit in every), 2)
-    last = every[-1]
+    last = max(every, key=lambda credit: credit["at"])
     after = hold is not None and last["day"].isoformat() > hold["day"]
     arrived = f", arrived {_day(last['day'], today)}" + (", after this hold" if after else "")
     if plain and bill["amount"] is not None and total <= bill["amount"]:
@@ -822,12 +827,18 @@ def _not_a_bills(said: Said) -> bool:
     return bool(_WRITTEN_CHECK.search(said.words)) or {match.group(0).lower() for match in HOLD.finditer(normalize_text(said.words)[:1000])} <= {"dispute", "disputed", "disputing"}
 
 
+# "I put it on hold and asked them for a credit": done, by the one who writes.
+_HELD_ALREADY = re.compile(r"\b(?:i|we)(?:'ve|\s+have|\s+already)?\b[^.?!\n]{0,80}?\b(?:put|placed|got|have)\b[^.?!\n]{0,40}\bon\s+hold\b", _I)
+
+
 def holds_asked(subject: str, body: str, numbers: list[str] = ()) -> list[tuple[str, str]]:
     """What an email asks to hold: each invoice's number ("" when it gives none) and the sentence. ``numbers`` are the
     invoice numbers read in it."""
     found: dict[str, tuple[str, str]] = {}
     for said in read(subject, body or ""):
         if said.kind != "hold" or _not_a_bills(said):
+            continue
+        if _HELD_ALREADY.search(said.words) and not re.search(r"\byou\b[^.?!\n]{0,30}\b(?:put|hold|keep)\b|\bplease\b", said.words, _I):
             continue
         written = links._numbers_written(_unlabelled(said.words))
         named = [number for number in numbers if links.number_key(number) in written] or [

@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Protocol
 
-from controller_inbox import company, invoices, mail_words, payapp, trouble
+from controller_inbox import company, invoices, mail_asks, mail_words, payapp, trouble
 from controller_inbox.actions import extract_actions, held_words, keep_task_status, received_day, tasks_before
 from controller_inbox.classify import Classification, classify_document, classify_email, is_data_file, own_words
 from controller_inbox.clock import aware_utc, parse_stamp
@@ -226,7 +226,7 @@ def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Ma
         merged_fields.mentions_attachment
         and not has_files
         and "missing_attachment" not in classified_email.flags
-        and ATTACHMENT_MENTION_RE.search(f"{raw.subject}\n{own_words(raw.body_text)}")
+        and ATTACHMENT_MENTION_RE.search(mail_asks.without_your_file(f"{raw.subject}\n{own_words(raw.body_text)}"))
     ):
         classified_email.flags.append("missing_attachment")
 
@@ -493,7 +493,7 @@ def _classify_file(raw: RawMessage, filename: str, content_type: str, text: str,
         has_text=has_text(text),
         empty=not size,
         payment_rule=False,
-        own_domains=company.bills_as(raw, ours),
+        own_domains=company.own_mail(raw, ours),
     )
 
 
@@ -795,6 +795,8 @@ def _classify(
         only_invitation=only_invitation,
         pay_hold=fraud not in {"caution", "high"} and _asks_to_hold(me, subject, body, fields, ours),
         invoice_known=known,
+        readers=_readers(me, ours),
+        filenames=tuple(att.filename for att in getattr(record, "attachments", None) or []),
     )
     passed_over: list[dict] = []
 
@@ -830,6 +832,13 @@ def _replying(record) -> bool:
     """A reply or forward: it answers another email, or says so in its subject."""
     info = getattr(record, "threading", None) or {}
     return bool(info.get("in_reply_to") or info.get("references")) or bool(_REPLY_SUBJECT.match(getattr(record, "subject", "") or ""))
+
+
+def _readers(record, ours: Collection[str]) -> frozenset[str]:
+    """The addresses it was sent to at the user's own company, or the only one there is."""
+    went_to = [address.lower() for address in (getattr(record, "threading", None) or {}).get("to") or []]
+    own = company.own_mail(record, ours)
+    return frozenset(went_to if len(went_to) == 1 else [address for address in went_to if domain_of(address) in own])
 
 
 def _asks_to_hold(record, subject: str, body: str, fields, ours: Collection[str]) -> bool:
@@ -1224,7 +1233,7 @@ def stored_kind(email: EmailRecord, att: AttachmentRecord, ours: Collection[str]
         has_text=has_text(att.extracted_text),
         empty=not att.size_bytes,
         payment_rule=False,
-        own_domains=company.bills_as(email, ours),
+        own_domains=company.own_mail(email, ours),
     )
 
 

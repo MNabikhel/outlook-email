@@ -131,8 +131,9 @@ def own_names(email: Any, own: Collection[str]) -> set[str]:
     return went_to - {sender} or ({sender} - {""} if not _free(sender) else set())
 
 
-def bills_as(email: Any, own: Collection[str]) -> set[str]:
-    """The domains an invoice or pay application is taken to be the user's own by, so that it is no bill to pay. When the
+def own_mail(email: Any, own: Collection[str]) -> set[str]:
+    """The domains of the user's own company as an email tells them: by them an invoice or pay application is known to be
+    the user's own, so that it is no bill to pay, and which of those it went to are its readers. When the
     company can't be told, that is the only one the email went to, if any: one of ours listed as a bill is seen, but a
     vendor's bill taken for ours, because they copied their boss, is missed."""
     went_to = _went_to(email)

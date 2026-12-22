@@ -34,9 +34,9 @@
   {% if wrote.any %}{% include "_paying_panel.html" %}{% endif %}
   <section class="panel">
     <h3>Action items</h3>
-    {% if email.actions %}
+    {% if tasks %}
     <ul class="actions">
-      {% for action in email.actions %}
+      {% for action in tasks %}
       <li>
         <div>
           <strong>{{ action.title }}</strong>
@@ -133,7 +133,7 @@
       <p class="muted">No particular reason: filed by its category.</p>
       {% endif %}
       {# The reasons above say who waits for an answer, in words. #}
-      {% set flags = email.flags | reject('in', ['needs_model', 'asks_you', 'act_by', 'for_information', 'pay_hold']) | list %}
+      {% set flags = email.flags | reject('in', ['needs_model', 'asks_you', 'act_by', 'for_information', 'pay_hold', 'answers_you', 'receipts']) | list %}
       {% if flags %}
       <div class="flags big">
         {% for flag in flags %}

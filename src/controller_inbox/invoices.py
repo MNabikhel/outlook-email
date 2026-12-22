@@ -15,12 +15,14 @@ given the day they come to, said as such ("Net 30 from Dec 14").
 from __future__ import annotations
 
 import calendar
+import hashlib
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from functools import lru_cache
 
+from controller_inbox import memo
 from controller_inbox.extract import _ANY_DATE, _one_row_tables, extract_fields, parse_due_date, reads_day_first
 from controller_inbox.models import AttachmentRecord, DocumentType, EmailRecord, ExtractedFields
 from controller_inbox.store import invoice_key
@@ -223,7 +225,7 @@ def invoice_date(text: str, received: date, number: str = "") -> date | None:
         lines = [line for line in text[:4000].split("\n") if line.strip() and not _MARKER.match(line)]
         return [match.group(1) for line in lines[:16] if (match := _DATE_LINE.fullmatch(line))]
 
-    beside = re.compile(rf"(?<![\w-]){re.escape(number)}\s*(?:/|,?\s*(?:dated|of)\b)\s*({_ANY_DATE})", re.I) if number else None
+    beside = re.compile(rf"(?<![\w-]){re.escape(number)}\s*(?:/|,?\s*(?:date[d:]?|of)(?![a-z]))\s*({_ANY_DATE})", re.I) if number else None
     for given in (
         [match.group(1) for match in _LABELLED_DATE.finditer(text)],
         [match.group(1) for match in beside.finditer(text)] if beside else [],
@@ -581,7 +583,17 @@ def forwarded_from(body: str, own: set[str]) -> tuple[str, str]:
     return ("" if "@" in name else name), address
 
 
+# Whose each invoice is: Bills to pay asks it of every bill at each opening, and it goes through the whole paper.
+_VENDORS = memo.LRU(8_000)
+
+
 def vendor_name(text: str, own: set[str], hint: str = "") -> str:
+    """``_vendor_name``, worked out once for each paper."""
+    key = (hashlib.sha1(text.encode("utf-8", "replace")).digest(), frozenset(own), hint)
+    return _VENDORS.get_or(key, lambda: _vendor_name(text, own, hint))
+
+
+def _vendor_name(text: str, own: set[str], hint: str = "") -> str:
     """The vendor's name as its invoice prints it, or "" when it can't be told: the one labelled as the vendor, or
     whom to pay, or the one at the top, when the invoice bears it out (a company's ending, its address or website, the
     name again further down, or the title "Invoice" right under it). Never the customer's, nor that of the user's

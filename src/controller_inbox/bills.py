@@ -138,7 +138,8 @@ def board(store: Store, settings: Settings, today: date, *, also: EmailRecord | 
     for bill in [*bills, *dealt, *aside, *held, *extra]:
         for name in [name for name in bill if name.startswith("_")]:
             bill.pop(name)  # only to tell copies by, and what is written about it
-    doubted = {invoice_key(bill["invoice"]) for bill in held if bill["invoice"]} | {invoice_key(email.extracted.primary_invoice) for email in put_aside}
+    scams = [*warnings, *put_aside, *(email for email in emails.values() if fraud.attachments_locked(email))]
+    doubted = {invoice_key(number) for email in scams for number in ([email.extracted.primary_invoice] + (email.extracted.invoice_numbers if email.extracted.several else [])) if number}
     for bill in bills:
         bill["warned"] = bool(bill["invoice"]) and invoice_key(bill["invoice"]) in doubted
     groups = []
@@ -199,9 +200,16 @@ def of_one(store: Store, settings: Settings, email: EmailRecord, today: date, *,
 
 
 def _held_bill(email: EmailRecord, received: date, today: date, settings: Settings) -> dict[str, Any]:
-    """A bill held as possible payment fraud, as the held email has it: nothing is worked out from its text."""
+    """A bill held as possible payment fraud, as the held email has it: nothing is worked out from its text.
+    One with several invoices has all their numbers and no amount: what was read is their sum, and no one's."""
     fields = email.extracted
-    return _bill(email, invoices.Invoice("", None, fields, "", fields.primary_invoice or "", fields.primary_amount, fields.primary_due or ""), received, today, settings)
+    if not fields.several:
+        return _bill(email, invoices.Invoice("", None, fields, "", fields.primary_invoice or "", fields.primary_amount, fields.primary_due or ""), received, today, settings)
+    numbers = fields.invoice_numbers
+    named = ", ".join(numbers[:4]) + (f" and {len(numbers) - 4} more" if len(numbers) > 4 else "")
+    bill = _bill(email, invoices.Invoice("", None, fields, "", named, None, ""), received, today, settings)
+    bill["note"] = f"It brings {fields.several} invoices"
+    return bill
 
 
 def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: date, settings: Settings, ours: Collection[str] = ()) -> dict[str, Any]:
@@ -292,7 +300,7 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
         # Whether it is in the totals, and why not (or what to look at) in a few words.
         "counted": not settled and not invoice.came_with,
         "note": ". ".join(notes),
-        "_retainage": bool(_RETAINAGE.search(invoice.text)),
+        "_retainage": _holds_back(invoice.text),
         "_from": source or _place(email.sender_email),
         "_sha256": invoice.file.sha256 if invoice.file is not None else "",
         "_conversation": email.conversation_id,
@@ -305,10 +313,22 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
     }
 
 
+def _holds_back(text: str) -> bool:
+    """Whether an invoice speaks of retainage; the plain words are looked for first, as most have neither."""
+    low = text.lower()
+    return ("retainage" in low or "retention" in low) and bool(_RETAINAGE.search(text))
+
+
 def _nothing_due(text: str) -> bool:
-    """Whether an invoice says nothing is due. Most have no "0.00" anywhere, and searching pages of terms for the words
-    in front of it took most of the page's time."""
-    return ("0.00" in text or "0,00" in text) and bool(_NOTHING_DUE.search(text))
+    """Whether an invoice says nothing is due. Few have a figure of just 0.00 ("1,500.00" isn't one), and searching pages
+    of terms for the words in front of it took most of the page's time."""
+    for zero in ("0.00", "0,00"):
+        at = text.find(zero)
+        while at >= 0:
+            if not (at and text[at - 1] in "0123456789.,"):
+                return bool(_NOTHING_DUE.search(text))
+            at = text.find(zero, at + 1)
+    return False
 
 
 def _po_said(orders: list[str]) -> str:
