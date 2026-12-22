@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from typing import Protocol
 
 from controller_inbox import invoices, mail_words
-from controller_inbox.actions import extract_actions, held_words, keep_task_status, received_day
+from controller_inbox.actions import extract_actions, held_words, keep_task_status, received_day, tasks_before
 from controller_inbox.classify import Classification, classify_document, classify_email, is_data_file, own_words
 from controller_inbox.clock import aware_utc, parse_stamp
 from controller_inbox.config import Settings
@@ -31,6 +31,7 @@ from controller_inbox.fraud import (
     domain_of,
     reassess_email,
     recheck_passed_on,
+    refile_checked,
     save_check,
     trust_context,
 )
@@ -81,6 +82,15 @@ def process_message(
     # sent (``anchor``); how urgent or overdue it is now is judged against today (``as_of``).
     as_of = as_of or now.astimezone(settings.tz).date()
     anchor = sent_date(raw.received_at, settings, fallback=as_of)
+    files = list(raw.attachments)
+    if mailbox is not None:
+        from controller_inbox.folder_mail import unsealed, without_quoted
+
+        if not files and (raw.has_attachments or raw.has_pictures):
+            files = without_quoted(store, raw.id, list(mailbox.get_attachments(raw.id)))
+        said, files = unsealed(raw.body_text, files)
+        if said != raw.body_text:
+            raw = replace(raw, body_text=said, body_preview=said[:240])
     # The raw text is kept for field extraction (it needs the account digits to see that a bank
     # change is asked for); everything stored or shown is built from the masked text.
     clean = replace(
@@ -89,11 +99,6 @@ def process_message(
         body_text=redact_financial_secrets(raw.body_text),
         body_preview=redact_financial_secrets(raw.body_preview or raw.body_text[:240]),
     )
-    files = list(raw.attachments)
-    if mailbox is not None and not files and (raw.has_attachments or raw.has_pictures):
-        from controller_inbox.folder_mail import without_quoted
-
-        files = without_quoted(store, raw.id, list(mailbox.get_attachments(raw.id)))
     if mailbox is not None and existing is None and files:
         # Mail read from a mailbox (Microsoft 365, the sample) keeps its files as they came, as the drop folder and
         # classic Outlook keep theirs: the Preview tab, Download and the page view open them.
@@ -229,7 +234,7 @@ def process_message(
         or _entered_elsewhere(store, me, holders, conversation, own_file=me.invoice_file, fraud=check.level),
     )
     if existing is not None:
-        actions = keep_task_status(actions, existing.actions)
+        actions = keep_task_status(actions, tasks_before(existing))
 
     # Nothing is written back to the mailbox: Outlook and Microsoft 365 are only read.
     writeback_status = existing.writeback_status if existing is not None and existing.writeback_status == "written" else "skipped"
@@ -266,13 +271,14 @@ def process_message(
 
     assign_script_draft(record, said if check.passes_on else None)
     # Reading the files takes a while (a scan is read with OCR), and meanwhile the user may give a fraud verdict on
-    # the email or snooze or finish its tasks. That is read again with the write lock held, so it is kept rather than
+    # the email, correct it, or put away or finish its tasks. That is read again with the write lock held, so it is kept rather than
     # overwritten from the copy read at the start. (Done is never written here: upsert_email leaves it alone.)
     # An invitation on mail held as possible payment fraud is no meeting: its text never reaches the calendar, only
     # which meeting it named, so Outlook's own copy of that meeting isn't shown either.
     with store.transaction() as conn:
         latest = store.get_email(raw.id, conn=conn)
         verdict_changed = latest is not None and _keep_user_state(record, latest)
+        corrected = latest is not None and existing is not None and latest.model_status == "corrected" != existing.model_status
         store.upsert_email(record, conn=conn)
         store.save_invites(record.id, found, sender=raw.sender_email, received=record.received_at, held=attachments_locked(record),
                            sender_name=raw.sender_name,
@@ -285,7 +291,10 @@ def process_message(
     from controller_inbox import cost_codes
 
     try:
-        if verdict_changed:
+        if corrected:
+            # Filed again under the correction saved meanwhile (learn.match_correction finds it).
+            refile_checked(store, settings, store.get_email(record.id) or record, now=now)
+        elif verdict_changed:
             # Checked again under the verdict given meanwhile, as it would have been from the start.
             reassess_email(store, settings, store.get_email(record.id) or record, now=now)
         else:
@@ -328,7 +337,7 @@ def _keep_user_state(record: EmailRecord, latest: EmailRecord) -> bool:
     verdicts = [flag for flag in latest.flags if flag in VERDICT_FLAGS]
     changed = verdicts != [flag for flag in record.flags if flag in VERDICT_FLAGS]
     record.flags = [flag for flag in record.flags if flag not in VERDICT_FLAGS] + verdicts
-    record.actions = keep_task_status(record.actions, latest.actions)
+    record.actions = keep_task_status(record.actions, tasks_before(latest))
     return changed
 
 
@@ -621,9 +630,10 @@ def _another_scan(stored: EmailRecord, raw: RawMessage) -> bool:
 def _add_new_files(store: Store, settings: Settings, mailbox: Mailbox, raw: RawMessage, stored: EmailRecord, *, now: datetime | None) -> EmailRecord | None:
     """Add the files of another copy of a stored message that aren't stored with it yet, as the drop folder does.
     None when it brings none."""
-    from controller_inbox.folder_mail import _new_files, without_quoted, write_extracted
+    from controller_inbox.folder_mail import _new_files, unsealed, without_quoted, write_extracted
 
-    copy = replace(raw, id=stored.id, source=stored.source, attachments=without_quoted(store, stored.id, list(mailbox.get_attachments(raw.id))))
+    _said, files = unsealed(raw.body_text, list(mailbox.get_attachments(raw.id)))
+    copy = replace(raw, id=stored.id, source=stored.source, attachments=without_quoted(store, stored.id, files))
     copy.attachments = _new_files(settings, copy, stored)
     if not copy.attachments:
         return None
@@ -934,8 +944,6 @@ def _settle_conversation(store: Store, settings: Settings, record: EmailRecord, 
 def _refile_others(store: Store, settings: Settings, email_ids: list[str], *, now: datetime | None) -> None:
     """File these stored emails again under a fresh fraud check, kept as fraud.refile_checked keeps it (saved, its
     meetings following a hold), without settling their conversations again in turn."""
-    from controller_inbox.fraud import refile_checked
-
     ctx = trust_context(store, settings) if email_ids else None
     for email_id in email_ids:
         if (stored := store.get_email(email_id)) is not None:
@@ -972,12 +980,15 @@ def rescore_stored(
     The mail around it follows (``settle``), as if it had been read as it is now: when it is held now, or no longer
     held, the other emails with its invoice number are filed again (held mail is no duplicate of anything, so their
     duplicate flags change), and an invoice that is clean now settles its conversation (``_settle_conversation``).
+
+    Raises ``Changed``, with nothing saved, when the user gave a verdict on it or corrected it since ``email`` was
+    loaded: ``fraud.reassess_email`` and ``fraud.refile_checked`` file it again from what it is now.
     """
     # How it was filed until now. Not ``attachments_locked``: "Not fraud" puts its flag on the email first.
     was_held = "fraud_risk" in email.flags or email.category == DocumentType.PAYMENT_INSTRUCTION_CHANGE
     passed_on = "carries_held_mail" in email.flags
     holders, conversation = score_again(store, settings, email, check, now=now)
-    store.upsert_email(email)
+    store.upsert_email(email, unless_changed=True)
     if attachments_locked(email) != was_held or ("carries_held_mail" in email.flags) != passed_on:
         from controller_inbox import cost_codes
 
@@ -1074,7 +1085,7 @@ def score_again(
         or _entered_elsewhere(store, me, holders, conversation, own_file=me.invoice_file, fraud=check.level),
     )
     # As when the email is read again: the new reading's tasks, keeping what the user did with each.
-    email.actions = keep_task_status(fresh, email.actions)
+    email.actions = keep_task_status(fresh, tasks_before(email))
     from controller_inbox.reading import assign_script_draft
 
     assign_script_draft(email, said if check.passes_on else None)

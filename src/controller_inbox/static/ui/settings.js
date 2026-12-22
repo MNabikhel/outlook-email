@@ -767,7 +767,7 @@ export function createSettings(ctx) {
             { class: "set-help" },
             "Off: a table on a scan is found only where its text lines up in columns. The table finder is an extra file that also finds the others, from the picture of the page. It is not part of CloseDesk: it is ",
             b(`one download of ${finder.size} from ${finder.site}`),
-            ", a download site in China, made only when you click here. Nothing about you or your mail is sent, and afterwards it works on this computer without the internet."
+            ", a download site in China, made only when you click here. None of your mail is sent; the site sees this computer's internet address, as any website does. Afterwards it works without the internet."
           ),
       finder.here
         ? actions("table-finder", h("button", { type: "button", class: "btn btn-quiet btn-sm", onclick: set(false, "Removing…") }, "Remove it from this computer"))

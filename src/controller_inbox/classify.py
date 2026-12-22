@@ -10,6 +10,7 @@ from functools import lru_cache
 from controller_inbox import mail_words
 from controller_inbox.clock import day_words
 from controller_inbox.models import DocumentType, ExtractedFields, Importance
+from controller_inbox.sealed import not_opened
 
 
 @dataclass
@@ -1522,6 +1523,9 @@ def classify_email(
         confidence = max(confidence, 0.8)
         reasons.append(_INVITATION_REASONS.get(invitation, "Meeting invitation"))
 
+    if not_opened(body):
+        combined_flags.append("not_read")
+
     # "Please find attached" in the quoted email a reply carries is no file this one forgot.
     from controller_inbox.extract import ATTACHMENT_MENTION_RE
 
@@ -1680,6 +1684,9 @@ def _importance(
     if category in {DocumentType.NEWSLETTER, DocumentType.INTERNAL_FYI}:
         score -= 20
         reasons.append("Informational / newsletter")
+    if "not_read" in flags:
+        score += 15
+        reasons.append("Encrypted or signed: only Outlook can open it")
     if "missing_attachment" in flags:
         score += 15
         reasons.append("Claimed attachment is missing")

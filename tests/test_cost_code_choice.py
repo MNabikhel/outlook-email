@@ -196,8 +196,8 @@ def test_a_code_confirmed_during_a_check_is_kept(settings, store, monkeypatch, b
 
     monkeypatch.setattr(cost_codes, "suggest", confirmed_meanwhile)
     if becomes == "no invoice":
-        was = cost_codes.is_ap_invoice
-        monkeypatch.setattr(cost_codes, "is_ap_invoice", lambda email: email.id != "i2" and was(email))
+        was = store.bringing_invoices
+        monkeypatch.setattr(store, "bringing_invoices", lambda ids: was(ids) - {"i2"})
     cost_codes.refresh(store, settings, email_ids=["i0", "i1", "i2"], force=True)
     kept = store.cost_coding("i2")
     assert kept["status"] == "confirmed" and kept["codes"][0]["code"] == LEGAL and kept["decided_at"]
