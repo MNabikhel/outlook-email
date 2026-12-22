@@ -23,7 +23,7 @@ from datetime import datetime, timezone
 from functools import cached_property
 from pathlib import Path
 
-from controller_inbox.models import EmailRecord
+from controller_inbox.models import DocumentType, EmailRecord
 
 WORKBOOK = "AP cost codes.xlsx"
 HEADERS = ("Description", "Cost Code")
