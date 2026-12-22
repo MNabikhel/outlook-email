@@ -308,3 +308,19 @@ def test_a_very_long_email_is_read_quickly(seed):
         read("Invoice 1", body)
     mail_words.owes_by_a_day(body), mail_words.writes_out_a_bill(body), mail_words.only_wants_an_answer(body), mail_words.duty_day(seed, as_of=date(2026, 12, 17))
     assert time.monotonic() - began < 30
+
+
+@pytest.mark.parametrize("body, is_bill", [
+    ("Heres my bill for the sidewalk\n\ndemo 600\nform and pour 2,250\ntotal 2,850.00", True),
+    ("Work on the sidewalk is done, bill to follow this week.\n\nThanks, Manny", False),
+    ("Thanks for the invoice copy, all good on our end.", False),
+])
+def test_a_small_vendors_plain_bill_is_a_bill(drop, body, is_bill):  # noqa: F811
+    assert (drop("sidewalk", body, sender="Manny Ortiz <manny.concrete@gmail.com>").category == DocumentType.AP_INVOICE) is is_bill
+
+
+def test_a_question_from_an_automated_address_still_waits_for_an_answer(drop):  # noqa: F811
+    asked = drop("Accrual question", "Can you send me the September accrual schedule by tomorrow noon?", sender="Dana Reed <quickbooks@notification.intuit.com>")
+    assert asked.category == DocumentType.REPLY_NEEDED and asked.folder == "important"
+    told = drop("Your report is ready", "Your weekly report is ready. This mailbox is not monitored, please do not reply.", sender="QuickBooks <no-reply@notification.intuit.com>")
+    assert told.category != DocumentType.REPLY_NEEDED
