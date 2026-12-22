@@ -44,6 +44,8 @@ FOLDER_LIST_KEY = "outlook_folder_list"
 ACCOUNT_KEY = "outlook_account"
 LAST_SYNC_KEY = "outlook_last_sync"
 LAST_RESULT_KEY = "outlook_last_result"
+# When each folder was last read to its end ({path: stamp}): what came since is read next, however long ago that was.
+READ_TO_KEY = "outlook_read_to"
 # The last sync that didn't work ({"at", "error"}), shown on Settings → Sync inbox until a sync works again.
 LAST_ERROR_KEY = "outlook_last_error"
 # The messages Outlook wouldn't hand over when last tried: named on Today and in Settings until they come in.
@@ -161,7 +163,7 @@ def disconnect(store: Store) -> None:
     """Stop reading Outlook. The mail copied stays; the meetings read from its calendar go (they would only go
     stale); connecting again asks again."""
     store.set_state(CONSENT_KEY, "revoked")
-    for key in (CALENDAR_KEY, CALENDAR_LAST_KEY, CALENDAR_READ_KEY, LAST_SYNC_KEY, LAST_ERROR_KEY, MISSING_KEY):
+    for key in (CALENDAR_KEY, CALENDAR_LAST_KEY, CALENDAR_READ_KEY, LAST_SYNC_KEY, READ_TO_KEY, LAST_ERROR_KEY, MISSING_KEY):
         store.set_state(key, "")
     store.set_state(AUTO_KEY, "0")
     store.forget_meetings("outlook")
@@ -301,6 +303,19 @@ def _passed(then: datetime, now: datetime, wait: timedelta) -> bool:
     return not timedelta(0) <= now - then < wait
 
 
+def _read_to(store: Store) -> dict[str, datetime]:
+    """When each folder was last read to its end. An earlier version kept only the last sync: that is it for the folders
+    with mail from it."""
+    try:
+        kept = json.loads(store.get_state(READ_TO_KEY) or "null")
+        if kept is None:
+            last = store.get_state(LAST_SYNC_KEY)
+            kept = {row["folder"]: last for row in store.outlook_items().values()} if last else {}
+        return {path: datetime.fromisoformat(stamp) for path, stamp in kept.items()}
+    except (ValueError, AttributeError, TypeError):
+        return {}
+
+
 class NotConnected(RuntimeError):
     """The user hasn't agreed (Settings → Sync inbox) that CloseDesk reads Outlook."""
 
@@ -330,11 +345,14 @@ def sync(store: Store, settings: Settings, session, *, now: datetime | None = No
 
     seen: list[Seen] = []
     read: set[str] = set()
+    read_to = _read_to(store)
     for path in paths:
         if not _connected(store):
             return report  # Disconnected while the folders were read: no more is read from Outlook
         try:
-            seen.extend(session.scan(path, since))
+            # Closed for longer than the look-back, what came meanwhile is copied too; a day more, for mail that reached
+            # Outlook late.
+            seen.extend(session.scan(path, min(since, read_to[path] - timedelta(days=1)) if path in read_to else since))
             read.add(path)
         except OutlookError as exc:
             report["failed"].append({"folder": path, "error": str(exc)[:300]})
@@ -480,6 +498,9 @@ def sync(store: Store, settings: Settings, session, *, now: datetime | None = No
         still = [row for row in missing(store) if row["folder"] in paths and row["folder"] not in read]
         store.set_state(MISSING_KEY, json.dumps([*report["missing"], *still]), conn=conn)
         store.set_state(LAST_SYNC_KEY, stamp, conn=conn)
+        # One that couldn't be read this time goes on from where it was; one no longer picked starts afresh if it is again.
+        reached = {path: at.isoformat() for path, at in read_to.items() if path in paths or path in cfg["folders"]} | dict.fromkeys(read, stamp)
+        store.set_state(READ_TO_KEY, json.dumps(reached), conn=conn)
         store.set_state(LAST_ERROR_KEY, "", conn=conn)
         # What couldn't be read is kept as a count and the first reason, for the card's "Last sync" line.
         failed = {"failed": len(report["failed"]), "problem": report["failed"][0]["error"] if report["failed"] else ""}

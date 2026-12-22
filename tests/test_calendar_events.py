@@ -563,7 +563,7 @@ def test_outlooks_copy_of_an_invitation_held_as_it_arrived_is_not_shown(store, s
 def test_a_hostile_invitation_is_read_in_a_moment(store):
     import time as clock
 
-    many = _ics(*[_event(f"UID:n{n}", "SUMMARY:x", f"DTSTART:202610{1 + n % 28:02d}T090000Z", "DTEND:20261001T100000Z") for n in range(400)])
+    many = _ics(*[_event(f"UID:n{n}", "SUMMARY:x", f"DTSTART:202610{1 + n % 28:02d}T090000Z", "DTEND:20261001T100000Z") for n in range(cal.MAX_EVENTS + 200)])
     never = _ics(*[_event(f"UID:i{n}", "SUMMARY:Never", "DTSTART:20261005T090000Z", "DTEND:20261005T100000Z",
                           "RRULE:FREQ=DAILY;BYMONTH=2;BYMONTHDAY=31") for n in range(400)])
     ancient = _ics(*[_event(f"UID:a{n}", "SUMMARY:Ancient", "DTSTART:00010101T090000Z", "DTEND:00010101T100000Z",
