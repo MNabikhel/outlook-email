@@ -1410,7 +1410,7 @@ _OTHER_PAPERS = (DocumentType.PURCHASE_ORDER, DocumentType.PACKING_SLIP, Documen
 
 # "The invoice is attached", "view your bill", "your payment is past due": an invoice that is here, or a sum that is owed.
 _HERE_OR_OWED = when_used(
-    r"\b(?:attach\w*|enclos\w*|adjunt\w*|anex\w*|anbei|anhang|ci-joint\w*|allegat\w*|below|send(?:ing)?|sent|view|see|pay|paid|download|open|ready|available|submit\w*|find|forward\w*|new|due|here|status|late|unpaid|outstanding|received?|dated)\b|"
+    r"\b(?:attach\w*|enclos\w*|adjunt\w*|anex\w*|anbei|anhang|ci-joint\w*|allegat\w*|below|send(?:ing)?|sent|view|see|pay|paid|download|open|ready|available|submit\w*|find|forward\w*|new|due|here|heres|status|late|unpaid|outstanding|received?|dated)\b|"
     r"\b(?:past\s+due|overdue|(?:amount|balance|payment|total)\s+(?:is\s+|was\s+)?(?:due|owed|owing))\b", re.IGNORECASE
 )
 _OWED_WORDS = when_used(r"\b(?:past\s+due|overdue|you\s+owe|unpaid|outstanding|(?:amount|balance|payment|total|invoice|bill)\s+(?:is\s+|was\s+)?(?:now\s+)?(?:due|owed|owing))\b", re.IGNORECASE)
@@ -1419,8 +1419,8 @@ _BILL_WORD = when_used(r"\b(?:invoices?|inv|bills?|billed|billing\s+statement|fa
 _A_RATE = when_used(r"\$\s?\d[\d,]*(?:\.\d\d)?\s*(?:/|\b(?:an?|per|each)\b)", re.IGNORECASE)
 
 
-# "Bill is 7800", "total came to 1,250": a sum said without its mark is still a sum.
-_BILL_IS = when_used(r"\b(?:bill|invoice|total)\s+(?:is|was|comes?\s+to|came\s+(?:out\s+)?to)\s+(?:\d{1,3}(?:,\d{3})+|\d{2,7})\b(?![/%-])", re.IGNORECASE)
+# "Bill is 7800", "total came to 1,250", "total 2,850.00": a sum said without its mark is still a sum.
+_BILL_IS = when_used(r"\btotal:?[^\S\n]{1,5}\d[\d,]{0,11}\.\d\d\b(?![/%-])|\b(?:bill|invoice|total)\s+(?:is|was|comes?\s+to|came\s+(?:out\s+)?to)\s+(?:\d{1,3}(?:,\d{3})+|\d{2,7})\b(?![/%-])", re.IGNORECASE)
 _NEEDS_INVOICES = when_used(r"\b(?:need|want|missing|looking\s+for|(?:send|get|find)\s+(?:me|us)|waiting\s+(?:on|for)|copies\s+of)\b[^.\n]{0,40}\binvoices?\b", re.IGNORECASE)
 _PAYING = when_used(r"\b(?:pay|payable|payment|remit|due\s+(?:date|by|on|upon)|checks?\s+(?:to|payable)|net\s+\d\d)\b", re.IGNORECASE)
 
@@ -1613,7 +1613,7 @@ def _who_acts(
         return DocumentType.NOTIFICATION, ["act_by"]
     if category in _SAY_NOTHING_OF_IT | _ABOUT_A_PAPER and not (to_another or machine or bulk) and not (who_owes.settled(subject, own) or who_owes.is_over(subject, own) or sent_to_many.only_advice(subject, own)) and mail_words.leans_on_you(subject, own):
         return category if category in _ABOUT_A_PAPER else DocumentType.REPLY_NEEDED, ["asks_you"]
-    if machine and category in {DocumentType.OTHER, DocumentType.INTERNAL_FYI, DocumentType.REPLY_NEEDED}:
+    if machine and (category in {DocumentType.OTHER, DocumentType.INTERNAL_FYI} or (category == DocumentType.REPLY_NEEDED and not mail_words.open_question(own))):
         category = DocumentType.NOTIFICATION  # nobody reads an answer to it, and nothing in it is open
     if category == DocumentType.OTHER and colleague and not has_files:
         return DocumentType.INTERNAL_FYI, []  # a colleague's news, which asks nothing
@@ -1691,7 +1691,7 @@ def classify_document(
         if payapp.is_ours(app, own_domains):
             return Classification(DocumentType.AR_INVOICE, 0.9, ["your own pay application"])
         return Classification(DocumentType.AP_INVOICE, 0.9, ["a pay application"])
-    if DocumentType.AP_INVOICE in scores and (only_mentions_an_invoice(subject, body, own_file=True) or mail_words.invoice_to_come(body) or plain_bills.no_bill_yet(own_words(normalize_text(body))) or (extracted_text.strip() and _names_no_bill(subject, own_words(normalize_text(body))))):
+    if DocumentType.AP_INVOICE in scores and (only_mentions_an_invoice(subject, body, own_file=True) or mail_words.invoice_to_come(body) or plain_bills.no_bill_yet(own_words(normalize_text(body))) or (extracted_text.strip() and not _BILL_WORD.search(subject) and _names_no_bill(subject, own_words(normalize_text(body))))):
         # A logo on an out-of-office reply, a newsletter's PDF: "invoice" is only in the email's words.
         if DocumentType.AP_INVOICE not in score_rules(subject="", body="", filename=filename, extracted_text=extracted_text, payment_rule=False):
             scores.pop(DocumentType.AP_INVOICE)
