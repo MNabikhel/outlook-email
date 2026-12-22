@@ -1218,7 +1218,13 @@ def follows_up(question: str, before: list[EmailRecord]) -> list[EmailRecord]:
     rest = asked.without_amount(asked.without_due(question))
     if of_those and _BUT_NOT.search(rest) and (_BUT_NOT.search(past := _past_the_day(question)) or not _named_terms(past)):
         return before  # "which of those are not from Harbor?", when none is
-    if _missing(_named_terms(rest), before) and not all(attachments_locked(email) for email in before):
+    named = _named_terms(rest)
+    if all(attachments_locked(email) for email in before):
+        # Held mail's text isn't read, so only a name ("Fernway") that isn't its sender's or in its subject says the
+        # question is about someone else.
+        if any(re.search(rf"\b{re.escape(term.capitalize())}", rest) and not any(_is_about(email, [term]) for email in before) for term in named):
+            return []
+    elif _missing(named, before):
         return []
     if (nth := _NTH.search(question)) and len(before) > 1:
         place = _PLACE[nth[1].lower()]
