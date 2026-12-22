@@ -602,7 +602,7 @@ export function digestView(data, { rebuild } = {}) {
         card("Due today", list(p.due_today, "Nothing due today.")),
         comingUp(p.coming_up || []),
         p.finance || (p.invoices_to_enter || []).length || (p.cash_to_apply || []).length
-          ? card("Invoices to enter", list(p.invoices_to_enter, "No new vendor invoices."), h("h2", { class: "rd-h" }, "Cash to apply"), list(p.cash_to_apply, "No remittances."))
+          ? card("Invoices to enter", list(p.invoices_to_enter, "No new vendor invoices."), h("h2", { class: "rd-h" }, "Cash to apply"), list(p.cash_to_apply, "No remittances."), ...(p.finance ? [h("h2", { class: "rd-h" }, "Close / reconcile"), list(p.close_items, "No close items.")] : []))
           : card("Open tasks with no due date", list((p.undated_actions || []).slice(0, 8), "Nothing undated is open."))
       ),
       data.markdown

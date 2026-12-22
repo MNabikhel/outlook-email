@@ -427,6 +427,8 @@ The digest is the thing to read with coffee. It opens with one sentence — for 
 - **Coming up** in the next 7 days
 - **Invoices & payments** when there are any: invoices to enter and cash to apply (the finance profile adds a month-end countdown and close / bank-rec items)
 
+The printable page has each email once, one line each: a heading says how many it has and how many of them are above. A normal day fits one sheet.
+
 Each day is stored in SQLite (browse it under **Past digests**, or `digest --history`) and written under `data/digests/` as Markdown, HTML (standalone, printable), and JSON. `CONTROLLER_INBOX_DIGEST_LOOKBACK_DAYS` widens the window by working days (2 on a Monday starts Thursday).
 
 ## Categories it knows
