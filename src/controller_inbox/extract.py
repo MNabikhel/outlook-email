@@ -1346,7 +1346,7 @@ def _figure(match: re.Match[str]) -> float | None:
 _REMITTANCE = re.compile(r"(?i)\b(?:remittance|payment)\s+(?:advice|notice|detail|summary)|\bpayment\s+remittance\b")
 _SENT_RE = re.compile(
     r"(?i)\b(?P<label>(?:total\s+)?net\s+(?:amount\s+)?(?:paid|payment)|(?:total\s+)?(?:ach|check|cheque|eft|wire|deposit)\s+(?:amount|total)|(?:total\s+)?(?:payment\s+amount|amount\s+paid)|total\s+paid|"
-    r"(?:check|cheque|ach|eft|wire)\s+(?:(?:no\.?|number|#)\s*)?[\w-]{0,20}\s*(?:for|of|in\s+the\s+amount\s+of))\s*[:|-]?\s*" + _MARK + r"?\s*(?P<amount>\d[\d,]{0,15}\.\d{2})(?!\d)"
+    r"(?:check|cheque|ach|eft|wire)\s{1,8}(?:(?:no\.?|number|#)\s{0,8})?[\w-]{0,20}\s{0,8}(?:for|of|in\s+the\s+amount\s+of))\s{0,8}(?:[:|-]\s{0,8})?" + _MARK + r"?\s{0,8}(?P<amount>\d[\d,]{0,15}\.\d{2})(?!\d)"
 )
 
 

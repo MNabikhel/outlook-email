@@ -676,8 +676,20 @@ _SECRET_HEADING = re.compile(
 )
 
 
+# A whole date, or an amount: no account number is written so. "Account No" joined to the heading beside it says nothing
+# of these.
+_DATE_OR_AMOUNT = re.compile(
+    r"\s*(?:(?:0?[1-9]|[12]\d|3[01])/(?:0?[1-9]|[12]\d|3[01])/(?:\d{2}|(?:19|20)\d\d)|(?:19|20)\d\d-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])|"
+    r"[A-Za-z]{3,9}\.?\s+\d{1,2},?\s+(?:19|20)\d\d|\d{1,2}[- ][A-Za-z]{3,9}[- ](?:19|20)?\d\d|"
+    r"[-(]?\s*[$€£]?\s*[-(]?(?:\d{1,3}(?:,\d{3})+|\d{1,9})\.\d{2}\s*\)?-?|[-(]?[$€£]\s*\d{1,3}(?:,\d{3})*\)?)\s*"
+)
+
+
 def _masked_cell(heading: str, cell: str) -> str:
-    """A table cell masked to its last four digits when its column heading names a bank account or routing number."""
+    """A table cell masked to its last four digits when its column heading names a bank account or routing number. A
+    date or an amount is never one."""
+    if _DATE_OR_AMOUNT.fullmatch(cell or ""):
+        return cell
     digits = re.sub(r"\D", "", cell or "")
     return f"****{digits[-4:]}" if len(digits) >= 4 and _SECRET_HEADING.search(heading or "") else cell
 
@@ -1139,6 +1151,9 @@ def _table_lines(header: list[str], rows: list[list[str]]) -> list[str]:
 
     if rows and _second_heading(header, rows[0]):
         header, rows = _joined_headings(header, rows[0]), rows[1:]
+    if (at := tables.wider_heading(header, rows)) is not None:
+        under = rows[at + 1 :]
+        return [*_table_lines([cell for cell in header if cell] or header, [row[: len(header)] for row in rows[:at]]), "", "[table]", *_table_lines(rows[at], under)]
     header = _aligned(header, rows)
     width = max([len(header), *(len(row) for row in rows)]) if rows else len(header)
     labels = [*header, *[""] * (width - len(header))]

@@ -217,7 +217,10 @@ def table_json(table: table_lookup.Table, number: int) -> dict[str, Any]:
     verdict = table_lookup.verify(table)
     labels = list(table.labels)
     rows = []
-    for row in table.rows[:MAX_TABLE_ROWS]:
+    # Cells past the last heading get a column without a name: by its letters in a sheet, in their order elsewhere.
+    unnamed = [{ref.rstrip("0123456789") or f"{at:03}": (ref, value) for at, (ref, value) in enumerate(row.extra)} for row in table.rows[:MAX_TABLE_ROWS]]
+    more = sorted({column for row in unnamed for column, (_ref, value) in row.items() if value}, key=lambda column: (len(column), column))
+    for row, own in zip(table.rows[:MAX_TABLE_ROWS], unnamed):
         refs = {label: ref for (label, _value), ref in zip(row.cells, row.refs)}
         # The total cells a check message is about ("Totals (Net pay): printed 6,982.60, ..."), to mark on the grid.
         flagged = [
@@ -226,9 +229,9 @@ def table_json(table: table_lookup.Table, number: int) -> dict[str, Any]:
         ]
         rows.append(
             {
-                "cells": [row.value(label) for label in labels],
-                "refs": [refs.get(label, "") for label in labels],
-                "flags": flagged,
+                "cells": [row.value(label) for label in labels] + [own.get(column, ("", ""))[1] for column in more],
+                "refs": [refs.get(label, "") for label in labels] + [own.get(column, ("", ""))[0] for column in more],
+                "flags": flagged + [""] * len(more),
                 "total": row.total,
                 "name": row.name,
                 "group": row.group,
@@ -238,8 +241,8 @@ def table_json(table: table_lookup.Table, number: int) -> dict[str, Any]:
     return {
         "n": number,
         "where": table.where,
-        "labels": labels,
-        "kinds": [table.kinds.get(label, "text") for label in labels],
+        "labels": labels + ["(no heading)"] * len(more),
+        "kinds": [table.kinds.get(label, "text") for label in labels] + ["text"] * len(more),
         "rows": rows,
         "truncated": max(0, len(table.rows) - MAX_TABLE_ROWS),
         # A sheet or file too long to read to its end: how many of its rows were not read (0 when that isn't known).
