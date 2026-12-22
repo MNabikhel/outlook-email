@@ -421,7 +421,7 @@ class ProcessJob:
             with local_llm.stop_slot(self._slot):
                 result, state, error = target(self.progress), "done", ""
         except Exception as exc:  # the page shows the error instead of a dead spinner
-            result, state, error = None, "error", trouble.said(exc)
+            result, state, error = None, "error", trouble.said(exc) or trouble.folder_blocked(exc)
             if not error:
                 error = str(exc)
                 if self.about is None:  # Process new mail: the computer's known troubles say what to do, this one doesn't
