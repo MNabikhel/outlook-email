@@ -25,16 +25,18 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
+import httpx
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from controller_inbox import (
     agent, appearance, backups, bills, calendar_events, cost_codes, documents, fixes, fraud, later, link_judge, links, local_llm, model_choice, model_fit, model_roles, ocr, outlook_desktop, outlook_sync, page_details, page_view,
-    semantic, services, shortcut, table_lookup, updates, version, vision,
+    semantic, services, shortcut, sort_again, statements, table_lookup, updates, version, vision,
 )
 from controller_inbox.local_llm import check_model
 from controller_inbox.models import DOCUMENT_LABELS, FOLDER_LABELS, IMPORTANCE_LABELS, ActionStatus, EmailRecord
+from controller_inbox.overnight import GRAPH_NOTE_KEY
 from controller_inbox.profile import active_profile, set_profile
 from controller_inbox.clock import day_words, effective_timezone, format_when, offset_label, on_daylight_time, set_timezone, zone_name
 from controller_inbox.config import PROFILES
@@ -78,6 +80,8 @@ STAGES = {
     "summarizing": "Summarizing attachments",
     "vision": "Reading scans with the vision model",
     "indexing": "Indexing for search",
+    "copying": "Making a copy of your mail first",
+    "sorting": "Sorting your mail again",
     "linking": "Looking for related mail",
     "digest": "Writing the digest",
 }
@@ -301,6 +305,9 @@ def register_workspace(
         # A model that fits this computer better than the one answering, offered once on Today.
         tip = model_choice.recommendation(settings, store, model)
         update = updates.status(store, settings)
+        # Whether to sort the mail an older version read again, asked once after an update.
+        sorting = services.sort_offer(store, snapshot)
+        not_read = services.not_read(store, settings)
         return {
             **services.today_fields(today, sample=sample),
             "finance": active_profile(settings, store) == "finance",
@@ -314,6 +321,8 @@ def register_workspace(
             },
             "models": model_roles.models_in_use(settings, status=model),
             "model_tip": tip,
+            "sort_again": sorting,
+            "not_read": not_read,
             "job": {**snapshot, "stage_label": STAGES.get(snapshot["stage"], snapshot["stage"])},
             # This copy's version, and whether a newer one is ready (the top bar's "Update ready").
             "closedesk": {key: update[key] for key in ("label", "newer", "message")},
@@ -333,7 +342,7 @@ def register_workspace(
             # Changes whenever a count, what is in a list or the day does ("Due today" is overdue after midnight, and
             # another time zone moves every time), so the page knows when its lists are out of date.
             "version": hashlib.sha256(
-                json.dumps([today.isoformat(), settings.tz.key, counts, coding, store.marker(), last_run, snapshot["finished_at"], tip and [tip["current"], tip["suggested"]]], sort_keys=True).encode()
+                json.dumps([today.isoformat(), settings.tz.key, counts, coding, store.marker(), last_run, snapshot["finished_at"], tip and [tip["current"], tip["suggested"]], sorting, not_read], sort_keys=True).encode()
             ).hexdigest()[:12],
         }
 
@@ -442,7 +451,7 @@ def register_workspace(
         today = board_date()
         return {
             "meeting": calendar_events.shown(meeting, settings.tz),
-            "related": [mail_card(email, settings.tz, today) for email in calendar_events.related_mail(store, meeting)],
+            "related": [mail_card(email, settings.tz, today) for email in calendar_events.related_mail(store, meeting, own={settings.mailbox.lower()})],
         }
 
     @api.get("/mail")
@@ -512,6 +521,7 @@ def register_workspace(
 
     @api.get("/mail/{email_id}")
     def mail_detail(email_id: str):
+        statements.refresh(store, settings)  # before the email is read: its task's title may change
         email = known(email_id)
         cost_codes.refresh(store, settings, email_ids=[email.id])
         today = board_date()
@@ -615,6 +625,7 @@ def register_workspace(
                 and "trusted_domain" not in signal_keys,
             },
             "coding": coding,
+            "statement": statements.check(store, settings, email, today),
             "findings": [
                 {**row, "when": format_when(row.get("at") or "", settings.tz)} for row in store.findings(email.id, limit=20)
             ],
@@ -651,10 +662,18 @@ def register_workspace(
             raise HTTPException(409, "Start the local model to have it look for related mail.")
         if fraud.attachments_locked(email):
             raise HTTPException(409, "This email is held as possible payment fraud, so it isn't shown to the model.")
-        verdicts = await run_in_threadpool(link_judge.judge, store, settings, email)
+        unanswered: list[str] = []
+        try:
+            verdicts = await run_in_threadpool(link_judge.judge, store, settings, email, unanswered=unanswered)
+        except (httpx.HTTPError, local_llm.ContextOverflow) as exc:
+            raise HTTPException(503, local_llm.failure_note(exc, settings).replace("ask again", "try again").replace("Ask again", "Try again")) from None
         same = sum(1 for verdict in verdicts if verdict["same"])
+        if unanswered and not verdicts:
+            raise HTTPException(503, "The local model gave no answer that could be used. Another model may do better: choose one in Settings → Local model.")
         if same:
             message = f"Found {same} more related email{'s' if same != 1 else ''}."
+        elif unanswered:
+            message = f"The local model gave no usable answer about {len(unanswered)} of the {len(unanswered) + len(verdicts)} likeliest emails; the others aren't about the same matter."
         elif verdicts:
             message = "Looked at the likeliest emails: none is about the same matter."
         else:
@@ -917,9 +936,14 @@ def register_workspace(
                 raise HTTPException(status_code=400, detail="That box isn't on this page any more. Open the page again.")
             if not now.strip():
                 raise HTTPException(status_code=400, detail="Type what the page says there.")
-            fix = fixes.text_fix(boxes[index], now)
+            fix = fixes.text_fix(boxes[index], now, boxes)
             fix_id = store.add_page_fix({**fix, "attachment_id": att.id, "sha256": att.sha256, "page": p, "sender": email.sender_email})
-            message = "Fixed. The file's text has it now, and the same word is put right on this sender's later files." if fixes.learnable(fix["was"], fix["now"]) else "Fixed. The file's text has it now."
+            if fix_id in fixes.not_placed(vision.shown_text(store.stored_text(att.id) or "", store.page_readings(att.id, att.sha256)), store.page_fixes(att.id, att.sha256)):
+                message = f"Fixed on this page. Where “{fix['was']}” is in the file's text couldn't be told, so its text is as it was."
+            else:
+                message = "Fixed. The file's text has it now."
+            if state["source"] == "ocr" and fixes.learnable(fix["was"], fix["now"]):
+                message += " The same word is put right on the Page tab of this sender's later scans."
             # Filing the email again can take a moment: off the event loop.
             message += await run_in_threadpool(read_fixed, email.id, n)
             return {"ok": True, "id": fix_id, "message": message}
@@ -933,6 +957,7 @@ def register_workspace(
             except (TypeError, KeyError, ValueError) as exc:
                 detail = str(exc) if isinstance(exc, ValueError) and " " in str(exc) else "Drag a box round the value."
                 raise HTTPException(status_code=400, detail=detail) from None
+            fix = teach.learnable(fix, att.extracted_text or "", as_of=anchor_day)
             fix_id = store.add_page_fix({**fix, "attachment_id": att.id, "sha256": att.sha256, "page": p, "sender": email.sender_email})
             label = fix["anchor"]["label"]
 
@@ -946,6 +971,8 @@ def register_workspace(
             message = f"{teach.FIELDS[field]} set to {fix['was']}."
             if label:
                 message += f" Learned for {who}: their next files are read after “{label}”."
+            elif fix["anchor"].get("unread"):
+                message += f" The label beside it, “{fix['anchor']['unread']}”, doesn't lead to it in the file's text, so it's set for this file only."
             else:
                 message += " No label was printed beside it, so it's set for this file only."
             if others:
@@ -1017,6 +1044,7 @@ def register_workspace(
     def tasks(status: str = "open"):
         status = status if status in {"open", "done", "all"} else "open"
         today = board_date()
+        statements.refresh(store, settings)
         items = []
         for action, email in store.list_actions(status=None if status == "all" else status):
             items.append(
@@ -1211,6 +1239,15 @@ def register_workspace(
             notice = services.code_invoice(store, settings, email_id, [str(code) for code in codes][:20] if isinstance(codes, list) else None)
         return answer(notice)
 
+    @api.post("/mail/{email_id}/statement")
+    async def mail_statement(request: Request, email_id: str):
+        """"We have it" on an invoice of a vendor's statement (statements.py), or no longer."""
+        data = await json_body(request)
+        have = data.get("have") is not False
+        with service_errors():
+            await run_in_threadpool(statements.have, store, settings, known(email_id), str(data.get("number") or "")[:80], have, board_date())
+        return answer("statement-have" if have else "statement-have-not")
+
     @api.post("/mail/{email_id}/findings/clear")
     def mail_findings_clear(email_id: str):
         with service_errors():
@@ -1221,6 +1258,15 @@ def register_workspace(
     def process():
         started = services.start_processing(store, settings, job) == "processing"
         return {"ok": True, "started": started, "job": job.snapshot()}
+
+    @api.post("/sort-again")
+    async def sort_mail_again(request: Request):
+        """Today's question whether to sort the mail an older version read again ({answer: "yes" or "no"}), and
+        Settings' button for it ("yes")."""
+        data = await json_body(request)
+        with service_errors():
+            notice = services.answer_sorting(store, settings, job, str(data.get("answer") or ""))
+        return {"ok": True, "started": notice == "sorting", "message": NOTICES[notice], "job": job.snapshot()}
 
     @api.post("/process/stop")
     def process_stop():
@@ -1298,6 +1344,7 @@ def register_workspace(
             },
             "runs": {name: format_when(store.get_state(key) or "", settings.tz) for name, key in RUN_STATES.items()},
             "graph_configured": settings.graph_configured,
+            "graph_note": (store.get_state(GRAPH_NOTE_KEY) or "") if settings.graph_configured else "",
             "outlook": outlook_state(),
             "corrections": store.correction_count(),
             "corrections_file": str(settings.training_path),
@@ -1309,6 +1356,7 @@ def register_workspace(
                 "can_load": not (counts["emails"] and store.real_mail_count()),
             },
             "job": {**snapshot, "stage_label": STAGES.get(snapshot["stage"], snapshot["stage"])},
+            "sort_again": sort_again.describe(store),
             "backups": backups.describe(store, settings),
             "about": {
                 "version": version.label(), "python": platform.python_version(), "folder": str(version.ROOT),

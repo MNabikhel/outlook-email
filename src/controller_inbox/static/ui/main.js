@@ -272,7 +272,9 @@ function renderTop() {
                 {
                   type: "button",
                   class: "btn btn-sm btn-quiet",
-                  title: job.can_stop
+                  title: job.about && job.about.kind === "sort"
+                    ? "Stop after the email being read now: what is sorted stays so, and Settings goes on from there"
+                    : job.can_stop
                     ? "Stop the local model now: the rest of the run carries on, and what it didn't get to is done next run"
                     : "Stop reading pages with the vision model after the page being read now",
                   onclick: stopJob,
@@ -561,7 +563,7 @@ function renderItems() {
   // A phone shows Today's list without the overview beside it: its warnings and meetings come first here. So do
   // what the bills of each week add up to.
   const empty = (spec.kind === "focus" || spec.key === "all") && S.meta && !S.meta.counts.emails;
-  const brief = !S.list.data ? [] : empty ? [getStarted(S.meta, { processMail, loadSample })] : spec.kind === "focus" ? todayBrief(S.list.data, S.meta, { loadModel, keepModel }) : spec.kind === "bill" ? billsBrief(S.list.data, { show: showGroup, putBack: putBillBack }) : [];
+  const brief = !S.list.data ? [] : empty ? [getStarted(S.meta, { processMail, loadSample })] : spec.kind === "focus" ? todayBrief(S.list.data, S.meta, { loadModel, keepModel, sortAgain }) : spec.kind === "bill" ? billsBrief(S.list.data, { show: showGroup, putBack: putBillBack }) : [];
   const top = brief.length ? h("div", { class: "list-brief" }, ...brief) : null;
   const whole = S.filter === "all" && !S.query.trim();
   // What still needs the reader and isn't on Today's list (past its end, or older): counted, with where it is.
@@ -823,7 +825,7 @@ function showOverview() {
   const key = `overview:${spec.key}:${data ? "data" : "none"}:${S.meta ? S.meta.version : ""}`;
   if (S.shown === key) return;
   if (!data) return setReader(skeletonReader(), key, { animate: false });
-  if (spec.kind === "focus") setReader(todayView(data, S.meta, { processMail, loadSample, loadModel, keepModel }), key);
+  if (spec.kind === "focus") setReader(todayView(data, S.meta, { processMail, loadSample, loadModel, keepModel, sortAgain }), key);
   else if (spec.kind === "fraud") setReader(fraudView(data), key);
   else if (spec.kind === "coding") setReader(codingView(data), key);
   else if (spec.kind === "bill") setReader(billsView(data, { clearOld: clearOldBills, show: showGroup, putBack: putBillBack }), key);
@@ -1103,7 +1105,7 @@ async function rebuildDigest(button) {
 }
 
 // What a run started in Settings is called until the next look at it.
-const STARTED = { index: "Indexing for search", outlook: "Copying mail from Outlook" };
+const STARTED = { index: "Indexing for search", outlook: "Copying mail from Outlook", sort: "Sorting your mail again" };
 
 const settings = createSettings({
   appearance: () => ({
@@ -1789,8 +1791,9 @@ function toldOnOpening(job) {
     (job.state === "error" ||
       Boolean(result.model && result.model_note) ||
       Boolean(result.model_load && result.model_load.failed) ||
-      Boolean((result.outlook && result.outlook.note) || (result.failed_files || []).length));
-  if (wrong) finished(job);
+      Boolean((result.outlook && result.outlook.note) || result.graph_note || (result.failed_files || []).length));
+  // What sorting the mail again changed is said even so: it may have gone on after the page was closed.
+  if (wrong || result.kind === "sort") finished(job);
   else remember(job);
 }
 
@@ -1802,8 +1805,12 @@ function finished(job) {
   if (job.state === "error" && job.about && job.about.kind === "vision") {
     return visionDone({ ...job.about, pages: 0, message: `The read stopped: ${job.error}` });
   }
-  if (job.state === "error") return toast(`${job.about && job.about.kind === "index" ? "Indexing" : "Processing"} stopped: ${job.error}`, { tone: "error", ms: 9000 });
+  if (job.state === "error") return toast(`${{ index: "Indexing", sort: "Sorting" }[job.about && job.about.kind] || "Processing"} stopped: ${job.error}`, { tone: "error", ms: 9000 });
   const result = job.result || {};
+  // Sorted again after an update: what changed, and where to look at what is held now.
+  if (result.kind === "sort") {
+    return toast(result.message, { tone: "ok", ms: 20000, ...(result.held ? { action: "Fraud check", onAction: () => navigate("/app/fraud") } : {}) });
+  }
   if (result.kind === "index") return toast(result.indexed ? `Indexed for search: ${plural(result.indexed, "email or file section", "emails and file sections")}.` : "Nothing new to index.", { tone: "ok" });
   if (result.kind === "vision") return visionDone(result);
   if (result.kind === "outlook") {
@@ -1813,10 +1820,12 @@ function finished(job) {
     // The model stopped reading the new mail partway (it ran out of memory, say): why, as Process new mail says.
     const stopped = result.model && result.model_note ? ` ${result.model_note}` : "";
     const failed = Boolean((result.outlook && result.outlook.note) || (load && load.failed) || stopped);
+    // A message or a folder Outlook wouldn't hand over is named in what is said.
+    const unread = ((result.outlook && result.outlook.failed) || []).length > 0;
     // An automatic sync that found nothing new says nothing.
     if (!result.quiet || !(job.about && job.about.auto) || failed) {
       const said = `${result.message || "Outlook synced."}${load ? ` ${load.message}` : ""}${stopped}`;
-      toast(said, { tone: failed ? "error" : "ok", ms: load || stopped ? 12000 : 7000 });
+      toast(said, { tone: failed || unread ? "error" : "ok", ms: load || stopped || unread ? 12000 : 7000 });
     }
     return;
   }
@@ -1834,6 +1843,8 @@ function finished(job) {
   const left = result.files_left ? ` ${result.files_left}` : "";
   const processed = `${read ? `Processed. ${read}` : "Processed."}${left}`;
   const synced = result.outlook_message ? ` ${result.outlook_message}` : "";
+  // Microsoft 365 couldn't be read (it needs a sign-in, say): why, or the rest would read as all done.
+  const cloud = result.graph_note ? ` ${result.graph_note}` : "";
   // The start loaded a model in LM Studio (or couldn't, and says why).
   const load = result.model_load || null;
   const loaded = load ? ` ${load.message}` : "";
@@ -1841,11 +1852,11 @@ function finished(job) {
   // is well while the mail waits unread.
   const stopped = result.model && result.model_note ? ` ${result.model_note}` : "";
   const failed = (result.failed_files || []).length;
-  const wrong = Boolean((load && load.failed) || stopped);
-  if (!failed) return toast(`${processed}${synced}${loaded}${stopped}`, { tone: wrong ? "error" : "ok", ms: load || stopped || left ? 12000 : 6000 });
+  const wrong = Boolean((load && load.failed) || stopped || cloud);
+  if (!failed) return toast(`${processed}${synced}${cloud}${loaded}${stopped}`, { tone: wrong ? "error" : "ok", ms: load || wrong || left ? 12000 : 6000 });
   // A file that can't be read is moved aside, not retried: say so, and where it went.
   const where = (S.meta && S.meta.failed_folder) || "inbox/failed";
-  toast(`${processed}${synced}${loaded}${stopped} ${failed === 1 ? "1 file couldn't be read and was" : `${failed} files couldn't be read and were`} moved to ${where}.`, { tone: "error", ms: 12000 });
+  toast(`${processed}${synced}${cloud}${loaded}${stopped} ${failed === 1 ? "1 file couldn't be read and was" : `${failed} files couldn't be read and were`} moved to ${where}.`, { tone: "error", ms: 12000 });
 }
 
 async function syncOutlook() {
@@ -1902,6 +1913,25 @@ function loadModel(tip, button) {
 
 function keepModel(tip, button) {
   return modelTipAction("/api/settings/chat-model/keep", { model: tip.current }, button, "Saving…");
+}
+
+/* Today's question after an update, whether to sort the mail again: begun, or put away. */
+async function sortAgain(answer, button) {
+  button.disabled = true;
+  try {
+    const reply = await postJSON("/api/sort-again", { answer });
+    toast(reply.message, { ms: 7000 });
+    if (S.meta && reply.started) {
+      S.jobSeq += 1;
+      S.meta.job = { ...reply.job, stage_label: "Starting" };
+      renderTop();
+    }
+  } catch (error) {
+    button.disabled = false;
+    toast(error.message, { tone: "error", ms: 9000 });
+  }
+  // Today is drawn again without the question.
+  await poll();
 }
 
 async function processMail() {

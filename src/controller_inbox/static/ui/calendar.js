@@ -3,7 +3,7 @@
    about it. Keys: t today, d / w / m day, week, month, ← / → back and on. */
 
 import { h, icon, plural, replace } from "./dom.js";
-import { clockTime as timeLabel, meetingTime } from "./format.js";
+import { clockTime as timeLabel, meetingTime, meetingWhen } from "./format.js";
 
 const enc = encodeURIComponent;
 const DAY_MS = 86400000;
@@ -152,7 +152,7 @@ function sourceNote(source) {
 }
 
 function chip(meeting, open, { time = true } = {}) {
-  const said = `${meetingTime(meeting)} · ${meeting.subject}${meeting.location ? ` · ${meeting.location}` : ""}${meeting.cancelled ? " (cancelled)" : ""}${meeting.caution ? `. ${meeting.caution}` : ""}`;
+  const said = `${meetingTime(meeting)} · ${meeting.subject}${meeting.location ? ` · ${meeting.location}` : ""}${meeting.cancelled ? " (cancelled)" : ""}${meeting.off_calendar ? " · not on your Outlook calendar" : ""}${meeting.caution ? `. ${meeting.caution}` : ""}`;
   return h(
     "button",
     {
@@ -289,13 +289,13 @@ function layout(meetings, least) {
 /* ---------- One meeting, and its mail ---------- */
 
 async function showMeeting(panel, meeting, ctx) {
-  const when = meetingTime(meeting, { whole: true });
+  const when = meetingWhen(meeting);
   const facts = [
     ["When", when],
     meeting.location ? ["Where", meeting.location] : null,
     meeting.organizer ? ["Organizer", meeting.organizer] : null,
     meeting.attendees.length ? ["With", meeting.attendees.join(", ")] : null,
-    ["From", meeting.source === "outlook" ? "Your Outlook calendar" : meeting.source === "demo" ? "The sample calendar" : `An invitation emailed by ${meeting.sender || "someone"}`],
+    ["From", meeting.source === "outlook" ? "Your Outlook calendar" : meeting.source === "demo" ? "The sample calendar" : `An invitation emailed by ${meeting.sender || "someone"}${meeting.off_calendar ? ". It isn't on your Outlook calendar." : ""}`],
   ].filter(Boolean);
   const list = h("div", { class: "cal-related" }, h("p", { class: "muted small" }, "Looking for the mail about it…"));
   const ask = h(
@@ -334,7 +334,7 @@ async function showMeeting(panel, meeting, ctx) {
               )
             )
           )
-        : h("p", { class: "muted small" }, "No mail names this meeting or comes from its people near its date.")
+        : h("p", { class: "muted small" }, "No mail near its date names this meeting, and its people wrote nothing in the two working days before it.")
     );
   } catch (error) {
     list.replaceChildren(h("p", { class: "muted small" }, error.message));

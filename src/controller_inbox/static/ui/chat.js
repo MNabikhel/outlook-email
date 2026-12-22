@@ -41,6 +41,7 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
   let loadRound = 0; // a later load wins over an earlier one
   let busy = false;
   let controller = null;
+  let put = ""; // "About <file>: ", put in the box by the file's own button
   let questionNo = ""; // the page's own number for the question being answered, to stop it by
   let live = null; // the conversation an answer is being written in: { id, title, turns, files }, kept while another is shown
   let files = []; // the files added to the conversation shown
@@ -976,6 +977,8 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
     grow();
     ask(question);
   });
+  // Send is Stop once it is pressed: the second click of a double-click doesn't end the answer.
+  send.addEventListener("click", (event) => event.detail > 1 && event.preventDefault());
   const grow = () => {
     input.style.height = "auto";
     input.style.height = `${Math.min(input.scrollHeight, 160)}px`;
@@ -1034,11 +1037,14 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
       model = next || model;
       renderStatus();
     },
+    /** ``text`` goes in front of what is typed already, in place of what was put there before. */
     prefill(text) {
       open();
-      input.value = text;
+      const typed = input.value.startsWith(put) ? input.value.slice(put.length) : input.value;
+      put = text;
+      input.value = text + typed.trimStart();
       grow();
-      input.setSelectionRange(text.length, text.length);
+      input.setSelectionRange(input.value.length, input.value.length);
     },
   };
 }

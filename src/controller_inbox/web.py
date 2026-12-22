@@ -39,7 +39,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from controller_inbox import (
     agent, answers, appearance, backups, bills, chats, cost_codes, documents, fraud, later, links, local_llm, model_choice, model_fit, model_roles, ocr,
-    outlook_sync, semantic, services, shortcut, updates, version, vision,
+    outlook_sync, semantic, services, shortcut, sort_again, statements, updates, version, vision,
 )
 from controller_inbox.assistant import answer_stream, draft_reply
 from controller_inbox.cli import DEMO_NOW, export_actions_csv, files_read_said, load_sample
@@ -61,6 +61,7 @@ from controller_inbox.config import PROFILES, Settings
 from controller_inbox.digest import more_said, page_to_show
 from controller_inbox.local_llm import check_model, set_min_context, use_chat_model
 from controller_inbox.models import DOCUMENT_LABELS, FOLDER_LABELS, IMPORTANCE_LABELS, DocumentType, Importance
+from controller_inbox.overnight import GRAPH_NOTE_KEY
 from controller_inbox.profile import active_profile, set_profile
 from controller_inbox.services import Invalid, Missing
 from controller_inbox.store import Store
@@ -302,9 +303,13 @@ class ProcessJob:
                 "stopping": self._stop.is_set(),
                 # How long the step being done has taken: a summary can keep the same line up for many minutes.
                 "step_seconds": max(0, int(self.clock() - self._since)) if running else 0,
-                # Stop would hang up on the model now (the pages offer it then, as they do while scans are read).
-                "can_stop": running and handle is not None and not handle.done,
+                # Stop would hang up on the model now (the pages offer it then, as they do while scans are read), or
+                # stops sorting the mail again after the email it is at.
+                "can_stop": running and ((handle is not None and not handle.done) or (self._sorting() and not self._stop.is_set())),
             }
+
+    def _sorting(self) -> bool:
+        return (self.about or {}).get("kind") == "sort" and self.stage != "digest"
 
     def close(self, *, stopping_automatic: bool = False) -> bool:
         """No job starts after this (CloseDesk stops to update). False, and nothing closed, while one is running;
@@ -368,10 +373,10 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     store = store or Store(settings.db_path)
     apply_saved_timezone(settings, store)
     vision.apply_saved_mode(settings, store)
-    local_llm.remember_thinking(store)
+    local_llm.remember_learned(store)
     saved_context = store.get_state(MIN_CONTEXT_KEY)
     if saved_context and saved_context.isdigit():
-        set_min_context(settings, int(saved_context))
+        set_min_context(settings, int(saved_context), starting=True)
     app = FastAPI(title="CloseDesk", docs_url=None, redoc_url=None)
     app.add_middleware(LocalHostOnly, allowed=allowed_hosts(settings.host, settings.allowed_hosts))
     app.mount("/static", StaticFiles(directory=str(PACKAGE_DIR / "static")), name="static")
@@ -419,6 +424,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             "counts": counts,
             **services.today_fields(today, sample=sample),
             "graph_configured": settings.graph_configured,
+            "graph_note": (store.get_state(GRAPH_NOTE_KEY) or "") if settings.graph_configured else "",
             "outlook_connected": bool(outlook_sync.routes(store, settings)),
             "model": check_model(settings),
             "job": base_job,
@@ -489,7 +495,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     @app.get("/", response_class=HTMLResponse)
     def home(request: Request):
         if not store.list_emails(limit=1):
-            return render(request, "empty.html", page="home")
+            return render(request, "empty.html", page="home", not_read=services.not_read(store, settings))
         payload = services.digest_now(store, settings, board_date())
         return render(
             request,
@@ -497,8 +503,18 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             page="home",
             heading="Today",
             payload=payload,
+            sort_offer=services.sort_offer(store, job.snapshot()),
             model_tip=model_choice.recommendation(settings, store),
+            not_read=services.not_read(store, settings),
         )
+
+    @app.post("/sort-again")
+    def sort_mail_again(answer: str = Form("")):
+        try:
+            notice = services.answer_sorting(store, settings, job, answer)
+        except services.Invalid as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        return RedirectResponse(f"/?notice={notice}", status_code=303)
 
     def more_link(request: Request, emails: list, total: int, limit: int) -> dict:
         """What the page says when a long list stops short, and the link that shows another 200, from the last row shown
@@ -608,6 +624,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
 
     @app.get("/inbox/{email_id}", response_class=HTMLResponse)
     def email_detail(request: Request, email_id: str):
+        statements.refresh(store, settings)  # before the email is read: its task's title may change
         email = store.get_email(email_id)
         if not email:
             raise HTTPException(status_code=404, detail="Message not found")
@@ -627,6 +644,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             files=file_cards(email),
             locked=fraud.attachments_locked(email),
             findings=store.findings(email.id, limit=20),
+            statement=statements.check(store, settings, email, board_date()),
             sender_domain=fraud.domain_of(email.sender_email),
             freemail=fraud.domain_of(email.sender_email) in fraud.FREEMAIL,
         )
@@ -936,6 +954,9 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             raise HTTPException(status_code=404, detail="Message not found")
         data = await json_body(request)
         instructions = str(data.get("instructions") or "")[:300]
+        if data.get("about") == "statement":
+            with service_errors(invalid=409):
+                return JSONResponse(await run_in_threadpool(statements.ask, store, settings, email, board_date()))
         return JSONResponse(await run_in_threadpool(draft_reply, settings, email, instructions=instructions, store=store))
 
     # The answers being written now. A page that opens one of their conversations (another tab, or the page loaded
@@ -1144,6 +1165,21 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             notice = services.code_invoice(store, settings, email_id, codes)
         return RedirectResponse(back(notice), status_code=303)
 
+    @app.post("/inbox/{email_id}/statement")
+    def statement_have(email_id: str, number: str = Form(""), undo: str = Form("")):
+        """"We have it" on an invoice of a vendor's statement (statements.py), or its Undo."""
+        def back(notice: str) -> str:
+            return _with_notice(f"/inbox/{email_id}", "/", notice, "statement")
+
+        email = store.get_email(email_id)
+        if not email:
+            raise SentBack(404, "Message not found", _with_notice("/", "/", "mail-gone"))
+        try:
+            statements.have(store, settings, email, number[:80], not undo, board_date())
+        except Invalid as exc:
+            raise SentBack(400, str(exc), back("statement-refused")) from None
+        return RedirectResponse(back("statement-have-not" if undo else "statement-have"), status_code=303)
+
     @app.get("/coding", response_class=HTMLResponse)
     def coding_page(request: Request, status: str = "review", q: str = "", page: int = 1):
         size, page = 200, max(1, min(page, 100_000))  # a longer number than the database takes is past the last page too
@@ -1229,6 +1265,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     def actions_page(request: Request, status: str = "open"):
         status = status if status in ("open", "done", "all") else "open"
         today = board_date()
+        statements.refresh(store, settings)
         rows = store.list_actions(status=status if status != "all" else None)
         # Open tasks due before today, on every tab: the Done tab lists none of them.
         overdue = store.list_actions(status="open", due_on_or_before=(today - timedelta(days=1)).isoformat())
@@ -1347,6 +1384,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             wait_problem=wait_problem["said"] if request.query_params.get("notice") == "model-wait-refused" else "",
             step_back_said=step_back_said["said"] if request.query_params.get("notice") in ("step-back", "step-back-refused") else "",
             shortcut=shortcut.offer(),
+            sort_again=sort_again.describe(store),
             backup=backups.describe(store, settings),
             shortcut_said=shortcut_said if request.query_params.get("notice") == "shortcut" else None,
             vision_setup=vision_setup(model),
@@ -1570,6 +1608,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
 
     @app.get("/export/actions.csv")
     def export_csv():
+        statements.refresh(store, settings)
         return Response(
             content=export_actions_csv(store).encode("utf-8-sig"),  # with the mark that says it is UTF-8, for Excel (bills.csv)
             media_type="text/csv; charset=utf-8",

@@ -24,6 +24,13 @@
     <button type="submit" data-icon="refresh" {{ 'disabled' if job.state == 'running' else '' }}>Process new mail</button>
   </form>
 </section>
+{% if sort_offer %}
+{# After an update: mail an older version read can be sorted again (sort_again.py). Asked once. #}
+<div class="sort-offer" id="sort-offer">
+  <p>{{ sort_offer.message }} <span class="muted">{{ sort_offer.detail }}</span></p>
+  <form method="post" action="/sort-again" class="inline"><button type="submit" name="answer" value="yes">Sort again</button> <button type="submit" name="answer" value="no" class="ghost">Not now</button></form>
+</div>
+{% endif %}
 {% if model_tip %}
 <div class="model-tip" id="model-tip">
   <p>{{ model_tip.message }}</p>
@@ -46,6 +53,7 @@
   </ul>
 </section>
 {% endif %}
+{% include "_not_read.html" %}
 
 <section class="focus">
   <h2>Your focus today</h2>
@@ -112,7 +120,7 @@
       <li class="muted">Nothing new here.</li>
       {% endfor %}
     </ul>
-    {% if rows | length > 6 %}<a class="more" href="{{ href }}">See all {{ rows | length }}</a>{% endif %}
+    {% if rows | length > 6 %}<a class="more" href="{{ href }}">See all in {{ {'important': 'Important', 'informational': 'Informational', 'reference': 'Reference'}[folder] }} ({{ counts[folder] }})</a>{% endif %}
   </article>
   {% endfor %}
 </section>

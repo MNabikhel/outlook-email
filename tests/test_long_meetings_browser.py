@@ -16,9 +16,9 @@ MEETINGS = [
     # uid, start, end, all day, short, in the meeting's panel
     ("audit", "2026-12-21T09:00:00-05:00", "2026-12-23T17:00:00-05:00", False,
      "Mon, Dec 21, 9am – Wed, Dec 23, 5pm", "Monday, December 21, 9am – Wednesday, December 23, 5pm"),
-    ("leave", "2026-12-22", "2026-12-25", True, "Tue, Dec 22 – Thu, Dec 24, all day", "Tuesday, December 22 – Thursday, December 24, all day"),
+    ("leave", "2026-12-22", "2026-12-25", True, "All day, Tue, Dec 22 – Thu, Dec 24", "Tuesday, December 22 – Thursday, December 24 · all day"),
     ("cutover", "2026-12-22T22:00:00-05:00", "2026-12-23T02:00:00-05:00", False,
-     "Tue, Dec 22, 10pm – Wed, Dec 23, 2am", "Tuesday, December 22, 10pm – Wednesday, December 23, 2am"),
+     "10pm–2am", "Tuesday, December 22 · 10pm–2am"),  # one night: on the day it starts
     ("midnight", "2026-12-21T21:00:00-05:00", "2026-12-22T00:00:00-05:00", False, "9pm–12am", "Monday, December 21 · 9pm–12am"),
     ("closed", "2026-12-21", "2026-12-22", True, "All day", "Monday, December 21 · all day"),
     ("call", "2026-12-21T09:30:00-05:00", "2026-12-21T10:00:00-05:00", False, "9:30am–10am", "Monday, December 21 · 9:30am–10am"),

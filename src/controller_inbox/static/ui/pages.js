@@ -59,6 +59,7 @@ export function getStarted(meta, actions) {
       h("p", { class: "kicker" }, meta.today_long),
       h("h1", { class: "page-title" }, "Get started"),
       h("p", { class: "lede" }, "No mail yet. Save messages from Outlook into the drop folder, then process them."),
+      ...notRead(meta.not_read),
       h(
         "ol",
         { class: "set-steps" },
@@ -77,6 +78,20 @@ export function getStarted(meta, actions) {
   );
 }
 
+/* Mail CloseDesk knows it couldn't read (a message Outlook won't hand over, Microsoft 365 asking for a sign-in): named,
+   so it can be opened where it is, until it comes in. */
+function notRead(rows) {
+  return (rows || []).map((row) =>
+    h(
+      "section",
+      { class: "card not-read" },
+      h("h2", { class: "rd-h" }, icon("alert", 14), " ", row.title),
+      h("p", null, row.text),
+      row.items.length ? itemList(row.items, "", (item) => [h("b", null, item.title), h("small", null, item.text)]) : null
+    )
+  );
+}
+
 /* A gentle line when a downloaded model fits this computer better than the one answering. Nothing changes until
    the user clicks Load; Keep stops CloseDesk asking about this model. */
 function modelTip(tip, actions) {
@@ -90,6 +105,22 @@ function modelTip(tip, actions) {
       { class: "model-tip-actions" },
       h("button", { type: "button", class: "btn btn-sm btn-primary", onclick: (event) => actions.loadModel(tip, event.currentTarget) }, `Load ${tip.suggested}`),
       h("button", { type: "button", class: "btn btn-sm", onclick: (event) => actions.keepModel(tip, event.currentTarget) }, `Keep ${tip.current}`)
+    )
+  );
+}
+
+/* After an update: mail an older version read can be sorted again. Asked once; either answer puts it away. */
+function sortOffer(offer, actions) {
+  if (!offer || !actions || !actions.sortAgain) return null;
+  return h(
+    "div",
+    { class: "sort-offer", role: "status" },
+    h("p", null, offer.message, " ", h("span", { class: "muted" }, offer.detail)),
+    h(
+      "div",
+      { class: "model-tip-actions" },
+      h("button", { type: "button", class: "btn btn-sm", onclick: (event) => actions.sortAgain("yes", event.currentTarget) }, "Sort again"),
+      h("button", { type: "button", class: "btn btn-sm btn-quiet", onclick: (event) => actions.sortAgain("no", event.currentTarget) }, "Not now")
     )
   );
 }
@@ -145,10 +176,11 @@ export function todayView(data, meta, actions) {
   );
 }
 
-/** The top of Today: a model that would fit better, the payment warnings and today's meetings. A phone, which
+/** The top of Today: whether to sort the mail again after an update, a model that would fit better, the payment warnings and today's meetings. A phone, which
     shows the list on its own, shows these above it (main.js). */
 export function todayBrief(data, meta, actions) {
   return [
+    sortOffer(meta && meta.sort_again, actions),
     modelTip(meta && meta.model_tip, actions),
     data.alerts && data.alerts.length
       ? h(
@@ -159,6 +191,7 @@ export function todayBrief(data, meta, actions) {
           itemList(data.alerts, "", (item) => [levelTag(item), mailLink(item.id, item.subject, "today"), h("small", null, `${item.sender} · ${item.summary || ""}`)])
         )
       : null,
+    ...notRead(meta && meta.not_read),
     meetingsCard(data.meetings_today || []),
   ].filter(Boolean);
 }
@@ -185,7 +218,7 @@ function meetingsCard(meetings) {
             },
             m.subject
           ),
-          h("small", null, [meetingTime(m), m.location, m.cancelled ? "cancelled" : ""].filter(Boolean).join(" · ")),
+          h("small", null, [meetingTime(m), m.location, m.cancelled ? "cancelled" : "", m.off_calendar ? "not on your Outlook calendar" : ""].filter(Boolean).join(" · ")),
           m.caution ? h("p", { class: "tag tag-due_soon cal-caution-note", "aria-hidden": "true" }, icon("alert", 13), " ", m.caution) : null
         )
       )
@@ -280,7 +313,8 @@ function billWeeks(data, show) {
   );
 }
 
-const billsTotal = (data) => (data.count ? `${data.totals.join(" + ") || "No amounts read"} in ${plural(data.count - data.uncounted, "bill")}` : "No bills to pay.");
+const billsTotal = (data) =>
+  !data.count ? "No bills to pay." : data.count === data.uncounted ? "Nothing here is added up: each bill says why." : `${data.totals.join(" + ") || "No amounts read"} in ${plural(data.count - data.uncounted, "bill")}`;
 
 /** What the total leaves out, and the bills as a spreadsheet. */
 function billsNotes(data) {

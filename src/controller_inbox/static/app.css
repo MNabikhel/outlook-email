@@ -110,6 +110,7 @@ table.mail tr:hover td { background: #fbf8f1; }
 .correct label { display: block; font-size: 13px; margin: 10px 0; }
 .note { background: #f3ecda; border-left: 3px solid var(--gold); padding: 8px 10px; margin: 8px 0 0; }
 .panel h2, .panel h3 { font-family: var(--serif); margin: 0 0 10px; font-size: 18px; font-weight: 600; }
+.panel.not-read { margin: 16px 0; }
 .panel.alert { background: var(--danger); color: #fff; border-color: var(--danger-deep); }
 .panel.alert a { color: #fff; }
 .panel.alert small, .panel.alert .muted { color: #f3c5cc; }
@@ -364,6 +365,9 @@ ul.stack li:is(.imp-critical, .imp-high, .is-held)::before { content: ""; positi
 .chat-model-form select { display: block; margin-top: 3px; max-width: 100%; }
 .chat-model-form p { flex-basis: 100%; margin: 0; }
 /* A model that fits this computer better, suggested once: the user loads it or keeps theirs. */
+.sort-offer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; margin: 0 0 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); font-size: 13px; }
+.sort-offer p { flex: 1 1 320px; margin: 0; }
+.sort-offer form { margin: 0; }
 .model-tip { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 0 0 12px; padding: 10px 12px; border: 1px solid var(--line); border-left: 3px solid var(--warn); border-radius: 8px; background: var(--card); font-size: 13px; }
 .model-tip p { flex-basis: 100%; margin: 0; color: var(--warn); }
 .model-tip form { margin: 0; }
@@ -411,6 +415,7 @@ table.mail tr.is-open td { background: #f1ead9; }
 .preview pre.body { max-height: none; }
 .preview-foot { margin-top: 20px; font-size: 14px; }
 .warn-box { background: var(--danger); color: #fff; padding: 10px 12px; border-radius: 8px; margin: 10px 0; }
+.warn-box a { color: #fff; text-decoration: underline; }
 .mail-tools { display: flex; gap: 8px; flex-wrap: wrap; margin: 12px 0; }
 .mail-tools a.ghost { border-radius: 8px; }
 .draft-box { border: 1px solid var(--line); border-radius: 12px; padding: 12px; background: #fff; margin: 0 0 12px; }
@@ -435,7 +440,8 @@ table.mail tr.is-open td { background: #f1ead9; }
 .chat { position: fixed; right: 22px; bottom: 22px; z-index: 60; width: min(420px, calc(100vw - 24px)); height: min(600px, calc(100vh - 44px)); max-width: calc(100vw - 24px); max-height: calc(100vh - 24px); background: var(--card); border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 16px 48px rgba(18, 36, 63, 0.28); display: flex; flex-direction: column; overflow: hidden; transition: width 0.18s ease, height 0.18s ease; }
 .chat.large { width: min(880px, calc(100vw - 44px)); height: calc(100vh - 44px); }
 .chat.resizing { transition: none; user-select: none; }
-body.drawer-open .chat { right: min(622px, calc(100vw - 420px)); }
+/* Beside an open email: as wide as the room left of it, however large it was made. */
+body.drawer-open .chat { right: min(622px, calc(100vw - 420px)); max-width: max(408px, calc(100vw - 634px)); }
 .chat-head { display: flex; gap: 8px; align-items: center; padding: 12px 14px; background: var(--navy-2); color: #f4efe4; }
 .chat-head div { flex: 1; min-width: 0; }
 .chat-head strong { display: block; font-family: var(--serif); font-size: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -531,7 +537,7 @@ body.chat-window .msg { max-width: min(88%, 760px); }
   .top-search input { width: 100%; font-size: 16px; padding-right: 8px; }
   .top-search { width: 100%; }
   .top-search kbd { display: none; }
-  .chat, body.drawer-open .chat { right: 12px; }
+  .chat, body.drawer-open .chat { right: 12px; max-width: calc(100vw - 24px); }
 }
 
 .profile-form { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin: 4px 0 8px; }
@@ -683,6 +689,27 @@ details.correct summary { cursor: pointer; font-family: var(--serif); font-size:
 .coding-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .coding-head h3 { margin: 0; }
 .coding-head + .notice { margin-top: 10px; }
+/* A vendor's statement beside the invoices in the mail (_statement.html). */
+#statement h4 { margin: 16px 0 4px; font-size: 14px; }
+.statement-state { float: right; font-size: 13px; font-weight: 600; color: var(--muted); }
+.statement-state.ok { color: var(--green); }
+.statement-state.warn { color: var(--warn); }
+.statement-table { width: 100%; border-collapse: collapse; margin: 6px 0; font-size: 14px; }
+.statement-table th { text-align: left; font-size: 11.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.03em; color: var(--muted); padding: 6px 12px 6px 0; }
+.statement-table td { padding: 7px 12px 7px 0; border-top: 1px solid var(--line); vertical-align: top; overflow-wrap: anywhere; }
+.statement-table .sum { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.statement-table .day { white-space: nowrap; }
+.statement-table tr.is-open td.said { font-weight: 600; }
+.statement-table .said a { text-decoration: underline; text-underline-offset: 2px; }
+.statement-table form { display: inline-block; margin: 0 0 0 8px; }
+@media screen and (max-width: 640px) {
+  .statement-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  .statement-table, .statement-table tbody { display: block; }
+  .statement-table tr { display: flex; flex-wrap: wrap; gap: 2px 12px; padding: 8px 0; border-top: 1px solid var(--line); }
+  .statement-table td { display: block; padding: 0; border: 0; }
+  .statement-table td.said { flex-basis: 100%; }
+  .statement-table form { display: block; margin: 6px 0 0; }
+}
 .coding-state { display: inline-block; font-size: 12px; font-weight: 600; padding: 2px 10px; border-radius: 10px; background: var(--chip); color: var(--muted); white-space: nowrap; }
 /* A code to confirm in the blue of a choice to make (as the classic Medium pill, which needs a look but isn't urgent):
    the old gold sat on top of the amber of "No code found" beside it, and the pale green of "Confirmed". */
@@ -879,7 +906,7 @@ table.bills .uncounted td.num { text-decoration: line-through; color: var(--mute
 @media print {
   html, body { background: #fff; color: #000; }
   .shell, .shell > .main { display: block; height: auto; overflow: visible; padding: 0; margin: 0; }
-  .rail, .top-tools, .kpis, .drawer, .drawer-backdrop, .chat, .toast, .job, .mail-tools, .draft-box, .list-more a, .model-tip,
+  .rail, .top-tools, .kpis, .drawer, .drawer-backdrop, .chat, .toast, .job, .mail-tools, .draft-box, .list-more a, .model-tip, .sort-offer,
   .correct, .file-nav, details.later, a.review-warning, a[download], .today-note, .written-hint, .main button, .main form, .main .notice { display: none !important; }
   .toolbar .tabs a:not(.on), .toolbar .chips a:not(.on), .toolbar .ghost { display: none; }
   .tabs a.on, .chips a.on { background: none; color: #000; border: 0; padding: 0; font-weight: 600; }
