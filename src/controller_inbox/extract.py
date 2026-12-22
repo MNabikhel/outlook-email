@@ -1206,6 +1206,10 @@ _THEIR_DAYS = when_used(
     r"discount|shortages?|damag\w*|was|were|usually|typically|normally|invoices|policy|disagree|appeal)\b|%")
 
 
+# "So we can get it reviewed in good time, could you send it in 3 days?": why it is asked, not a day of theirs.
+_SO_THAT_WE_CAN = when_used(r"(?i)\bso\s+(?:that\s+)?(?:we|i)\s+can\b[^,.\n]*,")
+
+
 _FOR_LESS = when_used(r"(?i)\bdiscount\b|\d\s*%|\bsave\b")  # "pay within 10 days to take the discount": the bill has longer
 
 
@@ -1214,6 +1218,7 @@ def within_days(sentence: str, *, as_of: date, written: date | None = None) -> s
     this message". They count from the day the email came, or from the letter's own date (``written``) where it says so."""
     for match in _WITHIN_DAYS.finditer(sentence[:1500]):
         before = re.split(r"[;\n]|\.\s", sentence[max(0, match.start() - 200) : match.start()])[-1]
+        before = _SO_THAT_WE_CAN.sub(" ", before)
         count = int(match.group("count") or _DAY_COUNTS.get(" ".join((match.group("word") or "").lower().split()).replace(" ", "-"), 0))
         if not count or not _TOLD_TO.search(before) or _THEIR_DAYS.search(before) or _FOR_LESS.search(sentence[match.end("unit") : match.end("unit") + 80]):
             continue
@@ -1243,6 +1248,9 @@ def written_on(text: str, *, as_of: date) -> date | None:
     return day if day and 0 <= (as_of - day).days <= 60 else None
 
 
+_NAMED_EVE = when_used(r"(?i)\b(by|before)\s+(christmas|new\s+year['\u2019]?s)\s+eve\b")
+
+
 def asked_by(sentence: str, *, as_of: date, alone: bool = True) -> str | None:
     """The day a sentence asks for something by ("can you send it by EOD Wednesday"), or None. ``alone``: also "today" or
     "tomorrow" with no "by" ("please reply today")."""
@@ -1255,6 +1263,11 @@ def asked_by(sentence: str, *, as_of: date, alone: bool = True) -> str | None:
             return day
     if day := within_days(sentence or "", as_of=as_of):
         return day
+    if eve := _NAMED_EVE.search(sentence or ""):  # "with us before Christmas Eve"
+        named = date(as_of.year, 12, 24 if eve[2].lower().startswith("christmas") else 31)
+        named -= timedelta(days=eve[1].lower() == "before")
+        if named >= as_of:
+            return named.isoformat()
     return _today_or_tomorrow((sentence or "")[:600], as_of) if alone else None
 
 

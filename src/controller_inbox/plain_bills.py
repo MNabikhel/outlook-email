@@ -70,7 +70,9 @@ _LAST_ON_LINE = when_used(r"(?:^|[ \t.:=|])(?:" + _MARK + r")?(?P<sum>" + _NUMBE
 # A price for one of something, a rate, a sum off or paid, a fee for being late: none is what is owed.
 _RATE_BEFORE = when_used(
     r"(?:@|\bat|\bx|\bless|\bminus|\bper\s+\w+|\b(?:instead\s+of|rather\s+than)(?:\s+the)?)\s*$|\bcontract(?:\s+(?:price|sum|amount))?\b[^.,$\n]{0,24}$|-\s*$|\b(?:deposit|payments?|paid|received|credits?|discount|sub-?total|retainage\s+held|late\s+(?:fee|charge)|service\s+charge|limit|previous\s+balance|prior\s+balance|opening\s+balance|"
-    r"balance\s+forward|deductible|reserve|budget|minimum(?:\s+(?:payment|amount))?(?:\s+due)?|over|under|up\s+to|more\s+than|less\s+than|save|refund\w*|was\s+for)\b[^.$\n]{0,24}$",
+    r"balance\s+forward|deductible|reserve|budget|minimum(?:\s+(?:payment|amount))?(?:\s+due)?|over|under|up\s+to|more\s+than|less\s+than|save|refund\w*|was\s+for)\b"
+    # "You paid the deposit, the balance of X": X is what is left, not what was paid.
+    r"(?:(?![,;]\s{0,3}(?:(?:and|so)\s+)?the\s+(?:balance|rest|remainder|remaining)\b)[^.$\n]){0,24}$",
     re.IGNORECASE,
 )
 _RATE_AFTER = when_used(
@@ -436,6 +438,10 @@ def no_bill_yet(own: str) -> bool:
 _SUM_LINE = when_used(r"^[^\S\n]*(?:total\s+)?(?:balance|(?:amount|balance|total)\s+due)\b[^:\n$]{0,20}:[^\S\n]*\$\s?\d", re.IGNORECASE | re.MULTILINE)
 
 
+# "The deposit is paid, the balance of X is due": what is paid is the deposit, and the balance is still a bill.
+_DEPOSIT_IN = when_used(r"\bdeposit\s+(?:is|was|has\s+been)\s+paid(?=[,;]\s{0,3}(?:(?:and|so)\s+)?the\s+(?:balance|rest|remainder)\b)", re.IGNORECASE)
+
+
 def of_mail(subject: str, own: str, *, asked: bool = False) -> PlainBill | None:
     """The bill an outsider's own words are, or None. ``own``: what they wrote, without the thread under it.
     ``asked``: a colleague who passes it on asks to have it paid."""
@@ -443,7 +449,7 @@ def of_mail(subject: str, own: str, *, asked: bool = False) -> PlainBill | None:
         return None
     own = own[: 4 * MOST]  # what says that it is paid, or pays itself, is looked for further on than the sum
     text = _straight(own)[:MOST]
-    said = _FINE.sub(" ", f"{_straight(subject)}\n{text}")
+    said = _DEPOSIT_IN.sub(" ", _FINE.sub(" ", f"{_straight(subject)}\n{text}"))
     deposit = _deposit(f"{_straight(subject)}\n{text}")
     if deposit is not None:
         said = _OF_AN_ORDER.sub(" ", said)
