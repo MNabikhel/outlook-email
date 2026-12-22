@@ -33,6 +33,9 @@ BODY_CHARS, FILE_CHARS = 4000, 1500
 _THEIRS_TO_DO = re.compile(
     r"\b(?:i|we)(?:'ll|\s+will|\s+can)\b(?:(?!\b(?:but|if|unless|until|once|you)\b)(?:[^.?!\n]|\.(?=\d))){0,120}\b(?:myself|ourselves)\b|\bleave\s+(?:it|this|that)\s+(?:with|to)\s+(?:me|us)\b|"
     r"\bhere(?:'s|\s+is)\s+what\s+we\s+(?:covered|discussed|went\s+over|talked\s+about)\b", re.IGNORECASE)
+# What a copier writes over every scan it sends, whatever the scan says.
+_COPIERS_NOTE = re.compile(
+    r"\byou\s+have\s+received\s+a\s+scan(?:ned\s+(?:document|file|image))?\s+from\b|\bscanned\s+and\s+sent\s+to\s+you\s+(?:using|from|by)\b", re.IGNORECASE)
 _WEB = re.compile(r"(?:https?://|www\.)\S{1,300}|\S{1,80}@\S{1,80}", re.IGNORECASE)
 _TOKEN = re.compile(r"\$\s?\d[\d,.]*|\d[\d,.:/-]*|[a-z]+(?:'[a-z]+)?|\?")
 _KINDS_OF_WORD = {
@@ -59,6 +62,13 @@ def _tokens(text: str, readers: set[str]) -> list[str]:
 
 def _words(place: str, tokens: list[str]) -> set[str]:
     return {f"{place}:{word}" for word in tokens} | {f"{place}:{one} {two}" for one, two in zip(tokens, tokens[1:])}
+
+
+def said_in(own: str, letters: Iterable[str]) -> str:
+    """The words to weigh as the email's own: the letter's when the email holds no more than a copier's note over a scan."""
+    if len(own) <= 400 and _COPIERS_NOTE.search(own):
+        return "\n".join(text[:BODY_CHARS] for text in letters if text.strip()) or own
+    return own
 
 
 def signs(

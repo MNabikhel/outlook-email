@@ -14,7 +14,7 @@ import pytest
 
 from controller_inbox import learn, worth_a_look
 from controller_inbox.models import DocumentType, ExtractedFields
-from test_mail_kinds import COLLEAGUE, drop, tasks  # noqa: F401
+from test_mail_kinds import COLLEAGUE, drop, pdf, tasks  # noqa: F401
 
 ROOT = Path(__file__).resolve().parent.parent
 PLAIN = ("Cooler", "The new cooler came in Tuesday and it is by the back door.")
@@ -97,6 +97,21 @@ def test_filed_again_it_is_the_same(drop, store, settings, sure):  # noqa: F811
     check = fraud.assess_email(store, fraud.trust_context(store, settings), email)
     again = pipeline.rescore_stored(store, settings, email, check, now=NOW)
     assert (again.folder, tasks(again), again.flags) == (email.folder, tasks(email), email.flags)
+
+
+@pytest.mark.parametrize("note", [
+    "You have received a scanned document from the device FRONT DESK. Pages: 1",
+    "The attached document was scanned and sent to you using a Xerox WorkCentre.",
+])
+def test_a_scan_is_weighed_by_its_letter_not_by_the_copiers_note(drop, sure, note):  # noqa: F811
+    drop("Scan from copier", note, sender="Copier <copier@harborpointgroup.com>", files=[("SKM_1.pdf", pdf("The site plan is on file."))])
+    assert "site plan" in sure[0]["own"] and "scanned" not in sure[0]["own"]
+
+
+def test_what_a_person_says_of_a_scan_is_still_weighed(drop, sure):  # noqa: F811
+    said = "I got a scanned document from the county and it has our old address on it."
+    drop("County letter", said, sender=COLLEAGUE, files=[("SKM_1.pdf", pdf("The site plan is on file."))])
+    assert "old address" in sure[0]["own"]
 
 
 def _signs(**changed) -> set[str]:

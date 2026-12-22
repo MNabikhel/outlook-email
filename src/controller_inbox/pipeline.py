@@ -846,7 +846,7 @@ def _worth_a_look(classified: Classification, me, record, *, fraud: str, **said)
 def _weighed(classified: Classification, me, record, *, subject: str, body: str, fields, ours: Collection[str]) -> dict:
     """What ``worth_a_look.signs`` is given of an email."""
     text = normalize_text(body)
-    own = own_words(text)
+    own = worth_a_look.said_in(own_words(text), [att.extracted_text or "" for att in record.attachments])
     return dict(
         subject=normalize_text(subject), own=own, files=[f"{att.filename}\n{att.extracted_text or ''}" for att in record.attachments],
         category=classified.document_type, fields=fields, sender=record.sender_email or "",
