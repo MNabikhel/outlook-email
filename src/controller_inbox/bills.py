@@ -573,13 +573,9 @@ def _mark_copies(store: Store, bills: list[dict[str, Any]], dealt: list[dict[str
                 bill["note"] = "Another sender has a bill with this number and amount: check it isn't the same one"
             kept.append(bill)
         for bill in same:
-            newer = [other for other in same if other["_corrects"] and other["received_at"] > bill["received_at"] and other["_from"] and other["_from"] == bill["_from"] and None not in (other["amount"], bill["amount"])
-                     and other["amount"] != bill["amount"] and other["currency"] == bill["currency"] and other["id"] not in apart.get(bill["id"], ()) and (other["group"] != "old" or bill["group"] == "old")]
+            newer = [other for other in same if _takes_the_place(other, bill, apart.get(bill["id"], ())) and (other["group"] != "old" or bill["group"] == "old")]
             if newer and bill["counted"]:
-                by = max(newer, key=lambda other: other["received_at"])
-                came = date.fromisoformat(by["received_on"])
-                bill["counted"], bill["replaced"] = False, f"replaced by the corrected one of {came:%b} {came.day}"
-                bill["note"] = f"{bill['replaced'][:1].upper()}{bill['replaced'][1:]}: not added up"
+                _mark_replaced(bill, max(newer, key=lambda other: other["received_at"]))
         # What only a replaced one differs from is no question any more.
         for bill in same:
             if bill["counted"] and bill["note"] == DIFFERENT_AMOUNT and not any(other is not bill and other["counted"] and other["note"] == DIFFERENT_AMOUNT for other in same):
@@ -598,6 +594,21 @@ def _mark_copies(store: Store, bills: list[dict[str, Any]], dealt: list[dict[str
     return {email_id for _number, _address, _sha256, email_id in known if email_id not in talk} | closed
 
 
+def _takes_the_place(newer: dict[str, Any], bill: dict[str, Any], apart: Collection[str]) -> bool:
+    """Whether a bill with the same number says that it is this one corrected: from the same sender, sent later, for
+    another amount, and not one you said is a different bill (``apart``)."""
+    return bool(
+        newer["_corrects"] and newer["received_at"] > bill["received_at"] and newer["_from"] and newer["_from"] == bill["_from"] and None not in (newer["amount"], bill["amount"])
+        and newer["amount"] != bill["amount"] and newer["currency"] == bill["currency"] and newer["id"] not in apart
+    )
+
+
+def _mark_replaced(bill: dict[str, Any], by: dict[str, Any], done: str = "") -> None:
+    came = date.fromisoformat(by["received_on"])
+    bill["counted"], bill["replaced"] = False, f"replaced by the corrected one of {came:%b} {came.day}{done}"
+    bill["note"] = f"{bill['replaced'][:1].upper()}{bill['replaced'][1:]}: not added up"
+
+
 def _marked_done(store: Store, settings: Settings, email_ids: list[str], today: date, *, near=None) -> list[dict[str, Any]]:
     """The bills of emails marked done, only to know what was written about paying them. None of held mail."""
     out = []
@@ -608,24 +619,29 @@ def _marked_done(store: Store, settings: Settings, email_ids: list[str], today: 
 
 
 def _mark_done_copies(store: Store, bills: list[dict[str, Any]], done: list[dict[str, Any]]) -> None:
-    """A copy of a bill marked done, the same amount from the same sender, isn't to pay when it was here already then.
+    """A copy of a bill marked done, the same amount from the same sender, isn't to pay when it was here already then,
+    and neither is the one that a corrected invoice you marked done replaced.
     One that came later is counted, and says that you marked one done: it may ask for the money again."""
-    counted = {(invoice_key(bill["invoice"]), bill["amount"], bill["currency"]) for bill in bills if bill["counted"] and bill["invoice"] and bill["amount"] is not None}
-    done = [bill for bill in done if bill["mark"] == "done" and (invoice_key(bill["invoice"]), bill["amount"], bill["currency"]) in counted]
+    counted = {invoice_key(bill["invoice"]) for bill in bills if bill["counted"] and bill["invoice"] and bill["amount"] is not None}
+    done = [bill for bill in done if bill["mark"] == "done" and invoice_key(bill["invoice"]) in counted]
     if not done:
         return
     times = store.done_times([bill["id"] for bill in done if bill["_gone"]])
-    by_what: dict[tuple, list[tuple[dict[str, Any], str]]] = defaultdict(list)
+    by_number: dict[str, list[tuple[dict[str, Any], str]]] = defaultdict(list)
     for bill in done:
-        if (at := times.get(bill["id"]) if bill["_gone"] else bill["marked_at"]):
-            by_what[invoice_key(bill["invoice"]), bill["amount"], bill["currency"]].append((bill, at))
+        if (at := times.get(bill["id"]) if bill["_gone"] else bill["marked_at"]):  # none for one closed as a copy
+            by_number[invoice_key(bill["invoice"])].append((bill, at))
     for bill in bills:
-        if not bill["counted"]:
+        if not bill["counted"] or not (others := by_number.get(invoice_key(bill["invoice"]))):
             continue
-        for other, at in by_what.get((invoice_key(bill["invoice"]), bill["amount"], bill["currency"]), ()):
+        apart = store.different_bills(bill["id"])
+        for other, at in others:
             same = bill["_from"] and bill["_from"] == other["_from"] or bill["_sha256"] and bill["_sha256"] == other["_sha256"]
-            if same and other["id"] not in store.different_bills(bill["id"]) and pay_word._stamp(bill["received_at"]) <= pay_word._stamp(at):
+            if same and (bill["amount"], bill["currency"]) == (other["amount"], other["currency"]) and other["id"] not in apart and pay_word._stamp(bill["received_at"]) <= pay_word._stamp(at):
                 bill["counted"], bill["note"] = False, "Another copy of one you marked done: not added up"
+                break
+            if _takes_the_place(other, bill, apart):
+                _mark_replaced(bill, other, ", which you marked done")
                 break
 
 

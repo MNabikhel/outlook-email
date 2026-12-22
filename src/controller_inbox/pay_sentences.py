@@ -115,9 +115,11 @@ _MAYBE = re.compile(r"\b(?:if|might|maybe|perhaps|(?-i:may)|could|would|probably
 _IF_NOT_SENT = re.compile(r"\bif\s+(?:you|we|it)\s*(?:have|has|'ve)?\s*(?:not|n'?t)\b", _I)
 _ASIDE = re.compile(r"\blike\s+last\b|\btwice\b|\b(?:let\s+me\s+know|tell\s+me|advise)\b.{0,60}\b(?:if|whether)\b", _I)
 _CAN_YOU = re.compile(r"\W{0,9}(?:\w{1,30}\W{1,9})?(?:(?:can|could|would|will)\s+you\b|(?:please|pls)\b(?!\s+(?:confirm|advise|let|tell)))", _I)
+# "The hold is over.": not "over two weeks old", "over the damaged beams" or "over $500".
+_OVER = r"over\b(?=\s*(?:$|[^\w\s$€£]|(?:now|today|already|and|so|since|as|thanks?|please|go|we|you|it)\b))"
 LIFT = re.compile(
     r"\b(?:released?|lift(?:ed)?|removed?|take\s+off|took\s+off|drop(?:ped)?|clear(?:ed)?|end(?:ed)?)\s+(?:the\s+|this\s+|that\s+|my\s+|our\s+|\w{1,30}'s\s+)?hold\b|\b(?:take|took|taken|comes?|came)\s+(?:(?:it|this|that|these|both|" + _NUM + r")\s+)?off\s+(?:of\s+)?hold\b|\b(?:off|no\s+longer\s+on)\s+hold\b"
-    r"|\bholds?\s+(?:on\s+(?:this|it|that|(?:invoice\s+|bill\s+)?" + _NUM + r")\s+)?(?:(?:is|was|has\s+been|can\s+be|are|have\s+been|now|is\s+now)\s+)?(?:released|lifted|removed|ended|dropped|cleared)\b|\bholds?\s+(?:on\s+(?:this|it|that|(?:invoice\s+|bill\s+)?" + _NUM + r")\s+)?(?:is|was|are|has\s+been)\s+(?:now\s+)?(?:off|over|gone)\b(?!\s+(?:on|pay))|\bhold's\s+(?:released|lifted|removed|over|off|gone)\b"
+    r"|\bholds?\s+(?:on\s+(?:this|it|that|(?:invoice\s+|bill\s+)?" + _NUM + r")\s+)?(?:(?:is|was|has\s+been|can\s+be|are|have\s+been|now|is\s+now)\s+)?(?:released|lifted|removed|ended|dropped|cleared)\b|\bholds?\s+(?:on\s+(?:this|it|that|(?:invoice\s+|bill\s+)?" + _NUM + r")\s+)?(?:is|was|are|has\s+been)\s+(?:now\s+)?(?:(?:off|gone)\b(?!\s+(?:on|pay))|" + _OVER + r")|\bhold's\s+(?:(?:released|lifted|removed|off|gone)\b|" + _OVER + r")"
     r"|\bun-?hold\b|\byou\s+(?:can|may)\s+(?:now\s+)?release\s+(?:invoice\s+|bill\s+)?" + _NUM + r"(?=\W*(?:$|now\b|thanks\b|thank\s+you\b))",
     _I,
 )

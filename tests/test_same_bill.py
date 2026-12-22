@@ -181,6 +181,18 @@ def test_a_corrected_invoice_replaces_the_one_before_it(store, settings, client)
     assert _bills(store, settings)[0]["totals"] == ["$2,150.00"]
 
 
+def test_the_replaced_one_stays_out_of_the_total_when_the_corrected_one_is_done(store, settings, client):
+    first, again = read(store, settings, "a"), read(store, settings, "b", hours=5, body=CORRECTED)
+    client.post(f"/api/mail/{again}/done", json={"done": True})
+    found, rows = _bills(store, settings)
+    assert found["totals"] == [] and rows[first]["note"] == "Replaced by the corrected one of Sep 21, which you marked done: not added up"
+    assert any(task["title"].startswith("Don't enter invoice CP-5521") for task in client.get(f"/api/mail/{first}").json()["tasks"])
+    # Closed because the older one holds, it replaces nothing.
+    client.post(f"/api/mail/{again}/done", json={"done": False})
+    client.post(f"/api/mail/{again}/copy", json={"answer": "other"})
+    assert _bills(store, settings)[0]["totals"] == ["$1,200.00"]
+
+
 @pytest.mark.parametrize(("body", "sender"), [
     ("Updated with the late fee.\nInvoice number: CP-5521\nAmount due: $945.00\n", ""),
     ("If you need a corrected invoice, call us.\nInvoice number: CP-5521\nAmount due: $945.00\n", ""),
