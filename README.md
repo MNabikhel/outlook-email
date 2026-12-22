@@ -539,6 +539,8 @@ src/controller_inbox/
                     CloseDesk started as (what it says and compares, whatever CloseDesk-Update puts in its folder); and
                     whose it is (its folder's and user's fingerprints, in /health): only your own is shown instead of a
                     second started
+  under_way.py      What CloseDesk is doing that closing it would cut off (mail, an answer, a backup), in one sentence:
+                    closing the window asks with it, and Update now waits with it
   updates.py        Whether a newer CloseDesk is out (asked of GitHub as it opens and once a day), the question the
                     first page asks about it, and Settings' Update button
   app_window.py     The CloseDesk window (`launch.py --app`, pywebview): starts CloseDesk and shows it, stops it when

@@ -35,7 +35,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
-from controller_inbox import app_log, version
+from controller_inbox import app_log, under_way, version
 
 log = logging.getLogger(__name__)
 
@@ -86,7 +86,8 @@ NEWEST_HERE = "This is the newest version."
 UPDATED_HERE = "CloseDesk was updated to this version on {day}."
 UPDATE_LATER = "To update later on, close CloseDesk and double-click CloseDesk-Update in its folder: your mail and settings are kept."
 UPDATING = "CloseDesk closes, fetches the new version and opens again by itself in a minute or two. Your mail and settings are kept."
-BUSY = "CloseDesk is processing mail now. It can update once that is done."
+# (What it says instead while something else is under way: under_way.py.)
+BUSY = under_way.update_waits(["mail"])
 # Update now while CloseDesk read new mail by itself (as it opened, or the automatic Outlook sync): that is stopped.
 READ_AGAIN = "What it was reading by itself is picked up when it opens again."
 # Update now from a page shown before CloseDesk was updated (another tab, another window): the page's version is gone.
@@ -425,6 +426,11 @@ def updating_message(app_state) -> str:
     return f"{UPDATING} {READ_AGAIN}" if getattr(app_state, "update_cut_reading", False) else UPDATING
 
 
+def waits_for(app_state) -> str:
+    """What Update now waits for, as the pages say it ("" when it can update now): work the person asked for."""
+    return under_way.update_waits(under_way.going(app_state, own=False))
+
+
 def refusal(job_state: str) -> str:
     """Why CloseDesk can't stop to update now ("" when it can)."""
     if not version.running()[0]:
@@ -448,19 +454,26 @@ def stop_to_update(app_state, job_state: str, *, shown: str = "") -> str:
     question = getattr(app_state, "update_question", None)
     why = refusal(job_state)
     if why:
-        if why == BUSY and question is not None:
+        if why != BUSY:
+            return why
+        if question is not None:
             question.hold()
-        return why
+        return waits_for(app_state) or BUSY
     stop = getattr(app_state, "stop_server", None)
     if stop is None:  # served some other way than ``cli._serve``: nothing would start it again
         return NO_LAUNCHER
     # From here no new work starts (the automatic Outlook sync, say), so none is cut off when CloseDesk stops. Work
     # that started after the page looked holds the update back.
-    job = getattr(app_state, "job", None)
-    if job is not None and not job.close(stopping_automatic=True):
+    job, work = getattr(app_state, "job", None), getattr(app_state, "work", None)
+    clear = work is None or work.close()
+    if clear and job is not None and not job.close(stopping_automatic=True):
+        clear = False
+        if work is not None:
+            work.reopen()
+    if not clear:
         if question is not None:
             question.hold()
-        return BUSY
+        return waits_for(app_state) or BUSY
     # What CloseDesk was reading by itself was asked to stop (job.close): it is picked up when CloseDesk opens again.
     app_state.update_cut_reading = job is not None and job.snapshot()["state"] == "running"
     app_state.update_asked = True
@@ -517,7 +530,7 @@ UNFINISHED = (
 )
 # The app has no console window: what went wrong is in its log.
 UNFINISHED_IN_APP = "The update didn't finish, so CloseDesk opened as it was. Your mail and settings are kept; what went wrong is written in {log}."
-DONE = "The mail is done: CloseDesk can update now."
+DONE = "That is done: CloseDesk can update now."
 # Update now found nothing newer to download: GitHub's list of changes names a newer version before its download has it.
 NEWEST_TITLE = "No newer version to download yet"
 NEWEST_SAID = (
@@ -613,8 +626,9 @@ class Question:
         with self._lock:
             self._held = True
 
-    def view(self, store, settings, job_state: str) -> dict[str, Any]:
-        """What the page asks, if anything: ``ask`` when it should, ``checking`` while the answer isn't in yet."""
+    def view(self, store, settings, job_state: str, *, waits: str = "") -> dict[str, Any]:
+        """What the page asks, if anything: ``ask`` when it should, ``checking`` while the answer isn't in yet.
+        ``waits``: what Update now would wait for (``waits_for``)."""
         here = launcher_here()
         with self._lock:
             open_ = here and self._begun and not self._answered
@@ -636,11 +650,12 @@ class Question:
             "message": f"CloseDesk {shown['latest']} is out; you have {shown['mine']}." if newer else "",
             "whats_new": shown.get("whats_new", "") if newer else "",
             "how": ASK_HOW,
-            # Update now while mail is processed is refused with BUSY; DONE says it can be done once that's over
+            # Update now while something is under way is refused with what it is; DONE says it can be done once that's over
             # (``held``: it was refused so, on this page or one before it).
-            "busy": job_state == "running",
+            "busy": bool(waits) or job_state == "running",
             "held": held,
-            "busy_message": BUSY,
+            "busy_message": waits or BUSY,
+            "busy_end": under_way.WAITS_END,
             "done_message": DONE,
             # Update now from a page shown before CloseDesk was updated (another tab): refused so, and not offered again.
             "meanwhile_message": UPDATED_MEANWHILE,
