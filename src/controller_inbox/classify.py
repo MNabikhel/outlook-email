@@ -1549,6 +1549,7 @@ def _who_acts(
         day = mail_words.duty_day(waits, as_of=as_of) or the_day(own, as_of=as_of)
         if (day is None and not mail_words.tells_you_to(waits)) or (day and (date.fromisoformat(day) - as_of).days > SOON):
             waits = ""
+    asks = asks or (colleague and category in _SAY_NOTHING_OF_IT and not (to_another or machine or bulk) and not who_owes.settled(subject, own) and bool(mail_words.told_to_do(own)))
     if asks:
         if category in {DocumentType.OTHER, DocumentType.INTERNAL_FYI}:
             category = DocumentType.REPLY_NEEDED

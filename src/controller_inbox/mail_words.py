@@ -224,7 +224,10 @@ _TELLS = re.compile(
     r"(?:^|[.,;:]\s*|\b(?:please|and|but|also)\s+)(?:make|be)\s+sure\s+(?!you\s+have\b)[a-z]+\s+[a-z]{2,}|"
     r"\b(?:i|we)\s+(?:(?:'ll|will|do|still|also|really|just)\s+)*need\s+(?:you|someone|somebody)\s+to\s+[a-z]{2,}|"
     r"(?<!if )(?<!do )\byou(?:'ll|\s+will)?\s+(?:(?:still|also|just)\s+)?need\s+to\s+" + _WORK + r"\b|"
-    r"^\W*(?:[a-z]+\s*[,-]\s*)?(?:please\s+)?(?:send|forward|e-?mail|get)\s+(?:me|us)\s+(?!to\b|a\s+(?:break|moment|minute)\b)[a-z]",
+    r"^\W*(?:[a-z]+\s*[,-]\s*)?(?:please\s+)?(?:send|forward|e-?mail|get)\s+(?:me|us)\s+(?!to\b|a\s+(?:break|moment|minute)\b)[a-z]|"
+    # "Post it on the 31st and send me the number", "Book it to 6400": said to the reader with no "please".
+    r"^[^\w\n]{0,20}(?:(?:ok(?:ay)?|yes|yep|sure|then|just|so|[a-z]+,)[\s,-]+){0,2}(?:post|book|accrue|reclass(?:ify)?|record|void|reverse|pay|enter|code|reconcile|write|submit|correct|charge|expense)\s+(?:it|them|those|these|this|that|both)\b"
+    r"(?!\s+(?:forward|online|was|were|is|are|note|has|had|sold|said|came))",
     re.IGNORECASE | re.MULTILINE,
 )
 _NEEDS = re.compile(
@@ -319,6 +322,24 @@ def requests(own: str) -> list[str]:
     lead = asked_list(own).lead
     asked = [part for part in parts if asks_for_something(part) or part == lead]
     return asked or [part for part in parts if _WE_NEED_TO.search(_straight(part)) and not _ONLY_IF.search(_straight(part)) and not _ASKS.search(part)]
+
+
+# "Void check 10442 and reissue it", "Pay the Harlan bill Friday", "Call Harlan about the credit": work a colleague gives with no
+# "please". Not "Post office is closed Friday", nor "Check run went out": the verb needs a thing behind it, and no verb after that.
+_PLAIN_WORK = re.compile(
+    r"^[^\w\n]{0,20}(?:(?:ok(?:ay)?|yes|yep|then|also|so|and|[a-z]{2,15},)[\s,-]+){0,2}(?:"
+    r"(?:void|reverse|post|pay|book|accrue|reclass(?:ify)?|record|enter|code|re-?issue|correct|fix|update|cancel|move|transfer|remove|delete|close(?:\s+out)?|apply|split|cut|add|send|scan|file|change|email|release)\s+"
+    r"(?:(?:the|that|this|these|those|his|her|their|our|my|all|both|each|an?)\s+(?!(?:rest|best|way|link|day|night|time|same|other|hell)\b)\w|(?:checks?|p\.?o\.?|invoices?|inv|bills?|je|entry)\s+#?(?:[a-z]{1,4}-?)?\d)|"
+    r"add\s+\w+\s+to\s+(?:the|our|my)\b|(?:call|ask|tell|email)\s+(?!me\b|us\b|it\b|in\b|out\b|off\b)\w+(?:\s+\w+)?\s+(?:about|for|to|if|whether|that)\b|use\s+(?:account\s+|gl\s+)?\d{4,}\b)", re.IGNORECASE)
+_IT_WAS = re.compile(r"^\W*(?:\w+\W+){1,3}?(?:is|are|was|were|went|came|has|have|had|will|did|looks?|got)\b", re.IGNORECASE)
+
+
+def told_to_do(own: str) -> list[str]:
+    """The sentences in which a colleague gives the reader work in plain words, without asking: only for a colleague's mail, as a
+    vendor's or a system's "Send the payment to ..." is their standing line."""
+    if to_everybody(own) or sells(own):
+        return []
+    return [part for part in sentences(own) if len(part) <= 400 and _PLAIN_WORK.search(_straight(part)) and not _IT_WAS.search(_straight(part)) and not _ONLY_IF.search(_straight(part)) and not _FOR_QUESTIONS.search(part) and not _is_a_compliment(_straight(part))]
 
 
 def wants_a_call(sentence: str) -> bool:

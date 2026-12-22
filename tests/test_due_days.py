@@ -346,3 +346,41 @@ def test_a_question_without_its_mark_is_one(drop):  # noqa: F811
     assert str(lost.folder) == "important" and [task.due_date for task in lost.actions] == [None]
     assert not mail_words.open_question("Here is what we do. This is how I do it.")
     assert plain_bills.day_to_pay("Check is fine, but paying before the 15th would be great.", as_of=TODAY) == "2027-01-15"
+
+
+@pytest.mark.parametrize(
+    ("body", "day"),
+    [
+        ("That works. Post it on the 31st and send me the entry number after.", "2026-12-31"),
+        ("Book it to 6400.", None),
+        ("Void check 10442 and reissue it to the new address.", None),
+        ("Pay the Harlan bill Tuesday.", "2026-12-22"),
+        ("Call Harlan about the credit.", None),
+        ("Add Lena to the approval list.", None),
+    ],
+)
+def test_work_a_colleague_gives_without_a_please_is_a_task(drop, body, day):  # noqa: F811
+    email = drop("Re: accrual", body, sender=COLLEAGUE)
+    assert str(email.folder) == "important" and [task.due_date for task in email.actions] == [day], [(task.title, task.due_date) for task in email.actions]
+
+
+@pytest.mark.parametrize(
+    ("sender", "body"),
+    [
+        (COLLEAGUE, "Post office is closed Friday."),
+        (COLLEAGUE, "Check run went out Thursday."),
+        (COLLEAGUE, "Transfer went through this morning."),
+        (COLLEAGUE, "Posted it on the 31st."),
+        (COLLEAGUE, "I will post it on the 31st."),
+        (COLLEAGUE, "Thanks for the help, pay it forward!"),
+        (COLLEAGUE, "Record it was not, but a good game."),
+    ],
+)
+def test_words_that_only_look_like_work_are_none(drop, sender, body):  # noqa: F811
+    email = drop("Note", body, sender=sender)
+    assert str(email.folder) != "important" and not email.actions, [(task.title, task.due_date) for task in email.actions]
+
+
+def test_a_vendors_standing_line_adds_no_task_to_its_bill(drop):  # noqa: F811
+    bill = drop("Invoice 8841", "Invoice 8841 for $140.00 is due January 8, 2027. Send the payment to PO Box 12, Dayton. Add the invoice number to the check.", sender=OUTSIDE)
+    assert [task.source for task in bill.actions] == ["invoice"]

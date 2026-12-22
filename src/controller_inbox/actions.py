@@ -446,6 +446,8 @@ def extract_actions(
         theirs = bool({"carries_held_mail", "quotes_held_mail"} & set(flags)) and _ANSWERS_RE.match(subject or "")
         open_kind = category in _OPEN_KINDS or ("asks_you" in flags and not any(item.source == "invoice" for item in items))
         asked = list(dict.fromkeys([*(mail_words.requests(own) if open_kind else []), *given]))
+        if not asked and category == DocumentType.REPLY_NEEDED and "asks_you" in flags and not mail_words.open_question(own) and not mail_words.leans_on_you(subject, own):
+            asked = mail_words.told_to_do(own)
         asked_day = mail_asks.day_for_it(own, as_of=read_from, asked=asked, written=written) if not told else None
         if asked_day is None and not told and not theirs and not any(day_asked(part) for part in _sentences(own) if part in asked or ACTION_RE.search(part)):
             handed_on = len(own.split()) < 40 and _ANSWERS_RE.match(subject or "") and not mail_words.REPLY_SUBJECT.match(subject or "")
