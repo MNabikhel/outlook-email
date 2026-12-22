@@ -35,7 +35,7 @@ from __future__ import annotations
 import re
 import statistics
 from dataclasses import dataclass, field
-from functools import lru_cache
+from functools import cached_property, lru_cache
 
 from controller_inbox import tables, totals
 
@@ -73,6 +73,11 @@ class Line:
     piece_gap: float = 0.0
     # The column edges of the table region this line is in, outer bounds included (empty when none were found).
     grid: tuple[float, ...] = ()
+
+    @cached_property
+    def figures(self) -> int:
+        """How many of its words are figures, counted once: finding a page's columns asks it of each row again and again."""
+        return sum(_amount_cell(word.text) for word in self.words)
 
     @property
     def bold(self) -> bool:
@@ -122,7 +127,7 @@ def know_euro_width() -> None:
             widths.setdefault("€", 600 if name.startswith("Courier") else 500 if name.startswith("Times") else 556)
 
 
-def glyphs_of(layout) -> list[Glyph]:
+def glyphs_of(layout, turn: int | None = None) -> list[Glyph]:
     """Characters of a pdfminer page (``extract_pages(..., laparams=None)``).
 
     A name turned on its side (a schedule's column headings) is not upright. Those letters
@@ -130,20 +135,24 @@ def glyphs_of(layout) -> list[Glyph]:
     other names, so the row is readable instead of dropped.
 
     A page whose text mostly runs up (or down) the page is a sheet printed sideways without the
-    page saying so: it is read turned upright (see ``_page_turn``).
+    page saying so: it is read turned upright (``turn``, else what ``page_turn`` says).
     """
     from pdfminer.layout import LTChar
 
     out: list[Glyph] = []
     turned: list[_Turned] = []
-    turn = _page_turn(layout)
+    heavy: dict[str, bool] = {}  # each font, and whether it is a bold one
+    if turn is None:
+        turn = page_turn(layout)
 
     def walk(item) -> None:
         if isinstance(item, LTChar):
             text = item.get_text()
             if text and item.x1 > item.x0 and item.y1 > item.y0:
-                font = (item.fontname or "").lower()
-                bold = any(mark in font for mark in ("bold", "black", "heavy", "semibold", "demi"))
+                font = item.fontname or ""
+                bold = heavy.get(font)
+                if bold is None:
+                    bold = heavy[font] = any(mark in font.lower() for mark in ("bold", "black", "heavy", "semibold", "demi"))
                 if not turn:
                     x0, x1, y0, y1, upright, upward, size = item.x0, item.x1, item.y0, item.y1, _upright(*item.matrix[:4]), item.matrix[1] > 0, item.size
                 else:
@@ -173,7 +182,7 @@ def _upright(a: float, b: float, c: float, d: float) -> bool:
     return a * d > abs(b * c)
 
 
-def _page_turn(layout) -> int:
+def page_turn(layout) -> int:
     """Which way a page printed sideways must be turned to read it: 0 for a page that reads upright, 90 when most
     of its letters run up the page (it is turned a quarter clockwise), -90 when they run down it, 180 when they
     are upside down.
@@ -370,13 +379,14 @@ class Rule:
     y1: float
 
 
-def rules_of(layout) -> list[Rule]:
+def rules_of(layout, turn: int | None = None) -> list[Rule]:
     """The vertical borders drawn on a pdfminer page: thin lines and rectangles running down it
-    (down the page as it reads, for a page printed sideways; see ``_page_turn``)."""
+    (down the page as it reads, for a page printed sideways; see ``page_turn``)."""
     from pdfminer.layout import LTCurve
 
     found: list[Rule] = []
-    turn = _page_turn(layout)
+    if turn is None:
+        turn = page_turn(layout)
 
     def walk(item) -> None:
         if isinstance(item, LTCurve):
@@ -812,7 +822,7 @@ def _first_figure_row(lines: list[Line], rows: list[int]) -> int | None:
     """Where the rows of figures start (a position in ``rows``): the first row with at least half as many
     figures as the rows with figures usually have. A date in a heading ("Balance 12/31/26" over twelve
     months of figures) or on a note above the table ("As of: August 31, 2026") does not start them."""
-    counts = [sum(_amount_cell(word.text) for word in lines[index].words) for index in rows]
+    counts = [lines[index].figures for index in rows]
     usual = statistics.median([count for count in counts if count] or [0])
     return next((pos for pos, count in enumerate(counts) if count and count >= 0.5 * usual), None)
 
@@ -891,7 +901,7 @@ def _same_columns(lines: list[Line], region: list[int]) -> list[list[int]]:
 
 def _body_rows(lines: list[Line], rows: list[int]) -> list[int]:
     """The rows of figures (two or more; a dated note above a table has one)."""
-    return [index for index in rows if sum(_amount_cell(word.text) for word in lines[index].words) >= 2]
+    return [index for index in rows if lines[index].figures >= 2]
 
 
 def _in_gaps(lines: list[Line], rows: list[int], others: list[int]) -> float:
