@@ -81,7 +81,7 @@ def test_msg_with_forwarded_email_attached(store, settings, monkeypatch):
             self.data = data
 
     class FakeMessage:
-        def __init__(self, path):
+        def __init__(self, path, **options):
             self.subject = "FW: vendor dispute"
             self.sender = "Pat Lee <pat@corp.example>"
             self.body = "See the forwarded note below. Can you handle this?"
@@ -228,7 +228,7 @@ def test_msg_strings_lose_outlook_padding(store, settings, monkeypatch):
     import extract_msg
 
     class FakeMessage:
-        def __init__(self, path):
+        def __init__(self, path, **options):
             self.subject = "Test: multiple To recipients\x00\x00\x00   "
             self.sender = None
             self.body = "Body\x00"

@@ -310,7 +310,7 @@ function attachments(d, ctx) {
         SEARCH_STATE[file.search] ? h("span", { class: "chip faint" }, SEARCH_STATE[file.search]) : null
       ),
       locked
-        ? h("p", { class: "file-locked" }, d.locked ? "Locked: possible payment fraud. Not shown, downloaded or read by Ask CloseDesk until you mark the email safe." : "Locked: from an email held as possible payment fraud. Not shown, downloaded or read by Ask CloseDesk until you mark that email safe.")
+        ? h("p", { class: "file-locked" }, d.locked ? "Locked: possible payment fraud. Not shown, downloaded or read by Ask CloseDesk until you mark the email safe." : "Locked: from an email held as possible payment fraud. Not shown, downloaded or read by Ask CloseDesk until you mark that email safe (or this one Not fraud, once that email is no longer in your mail).")
         : file.clip
           ? h("p", { class: "file-clip" }, file.clip)
           : h("p", { class: "file-clip muted" }, PICTURED.test(file.kind) ? "No readable text (a scan or a picture)." : "No readable text."),
