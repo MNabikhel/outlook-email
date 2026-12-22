@@ -35,7 +35,7 @@ from typing import TYPE_CHECKING
 
 import httpx
 
-from controller_inbox import memo, ocr, tables
+from controller_inbox import long_scans, memo, ocr, tables
 from controller_inbox.documents import MARKER_RE, MAX_PDF_PAGES, PAGE_MARKER_RE
 from controller_inbox.local_llm import (
     EmptyReply,
@@ -1503,7 +1503,9 @@ def _ungrouped(page: str) -> str:
 
 def said_something(first: str) -> bool:
     """Whether the first reading has the page's text at all (a scan without OCR has "(no text on this page)")."""
-    text = re.sub(r"^\[[^\]\n]*\]\s*$", " ", first or "", flags=re.M).replace("(no text on this page)", " ")
+    text = re.sub(r"^\[[^\]\n]*\]\s*$", " ", first or "", flags=re.M)
+    for mark in ("(no text on this page)", long_scans.NOT_YET, long_scans.LEFT):
+        text = text.replace(mark, " ")
     return len(text.split()) >= 3
 
 
@@ -2023,7 +2025,7 @@ def unread_pages(
 
 def looks_scanned(att: AttachmentRecord) -> bool:
     head = (att.extracted_text or "")[:400]
-    return Path(att.filename or "").suffix.lower() in IMAGE_SUFFIXES or "read with OCR" in head or head.startswith("[This PDF looks scanned")
+    return Path(att.filename or "").suffix.lower() in IMAGE_SUFFIXES or "read with OCR" in head or head.startswith("[This PDF looks scanned") or long_scans.waits(head)
 
 
 def files_to_read(

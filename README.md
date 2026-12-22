@@ -110,6 +110,8 @@ Every address is a link you can keep, such as `/app/mail/<id>` for an email or `
 
 Originals move to `inbox/processed/`, by day; the files that came beside a message go in a folder with its name, so the day's folder can be dropped in again as it is. Unpacked copies are written to `inbox/extracted/`. A file that cannot be read moves to `inbox/failed/` with a `.why.txt` note instead of being retried forever. When the disk is full, another program holds the database or the database is damaged, the files stay in the drop folder and are read on the next run.
 
+A long scan doesn't hold up the mail behind it. While mail comes in, the scanned pages of one file are read for a minute, and those of one email for three; the file then says at its top which pages aren't read yet, and they are read once the other mail is in (**Reading the rest of long scans**), before the local model starts. The fraud check sees each page, and the email is filed again from the whole file. At most 40 scanned pages of a PDF are read; one with more says which it didn't. **Stop** in the bar at the top ends reading after the page or email being read: the mail that is left stays in the drop folder, and pages that are left wait for the next run. A file over 20 MB is read after the others, a damaged PDF is given up on after a minute, and a file CloseDesk was closed on three times moves to `inbox/failed/`.
+
 Mail is identified by its `Message-ID`, so the same email saved twice — or once as `.msg` and once as `.eml` — is one record. A message the model already read, or that you corrected, is never reset by dropping it again.
 
 A picture in the body of an email (a photo of a receipt, a pasted screenshot, a letter sent as a picture) is listed, read and checked for payment fraud like an attached one; logos, signature pictures and tracking pixels are left out. A zip's files are read, and those of zips inside it, three deep. What an email only links to (a file shared from OneDrive) or holds in a form that can't be opened is listed by name with a note that says so. An encrypted email says that it is, and stays with what needs you.
@@ -510,6 +512,7 @@ src/controller_inbox/
   file_kinds.py     What a file really is by its first bytes, XML as lines, and the note on a kind that isn't read
   sheet_preview.py  A file as it looks, for the Preview tab: sheets, Word, slides, text, zips
   ocr.py            Scanned pages and pictures to text (RapidOCR, else Tesseract)
+  long_scans.py     A long scan read a minute's worth while mail comes in, and the rest after it
   vision.py         Scanned pages read again by a model that can see, compared with OCR figure by figure
   page_view.py      A page as a picture with a box over each piece of text read there, and how sure each reading is
   page_details.py   The tables and key details on a page, tied to the boxes they were read from

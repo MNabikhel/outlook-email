@@ -281,6 +281,10 @@ function renderTop() {
                   class: "btn btn-sm btn-quiet",
                   title: job.about && job.about.kind === "sort"
                     ? "Stop after the email being read now: what is sorted stays so, and Settings goes on from there"
+                    : job.stage === "importing"
+                    ? "Stop after the page or email being read now: the mail that is left stays in the drop folder and is read next time"
+                    : job.stage === "scans"
+                    ? "Stop after the page being read now: the pages that are left are read next time"
                     : job.stage === "rereading"
                     ? "Stop after the file being read now: the rest of the run carries on, and the next one reads the files that are left"
                     : job.can_stop

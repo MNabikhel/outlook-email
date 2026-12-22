@@ -77,6 +77,7 @@ STAGES = {
     "model": "Loading a model in LM Studio",
     "outlook": "Copying mail from Outlook",
     "importing": "Reading files",
+    "scans": "Reading the rest of long scans",
     "rereading": "Re-reading attachments",
     "reading": "Local model reading",
     "summarizing": "Summarizing attachments",
@@ -1752,7 +1753,7 @@ def register_workspace(
         from controller_inbox.overnight import RunBusy, outlook_run
 
         try:
-            return outlook_run(store, settings, on_progress=progress, auto=auto)
+            return outlook_run(store, settings, on_progress=progress, auto=auto, should_stop=lambda: job.stopping)
         except RunBusy:
             message = "Another run was processing mail, so Outlook wasn't synced. It syncs next time."
             return {"kind": "outlook", "message": message, "outlook": {}, "quiet": auto}
