@@ -57,7 +57,7 @@ _TOTAL_AFTER = re.compile(
 # "202 total", where no sum has a dollar sign or cents.
 _BARE_TOTAL_AFTER = re.compile(r"(?<![\w.,$/#-])(?P<sum>\d{3,6})(?:\s+(?:total|altogether|all\s+in|in\s+all|even)\b)", re.IGNORECASE)
 # "4 visits x 110 = 440": the only line there is, worked out.
-_WORKED_OUT = re.compile(r"\d[\d,]*(?:\.\d+)?[^\S\n]*(?:[a-z]{1,12}\.?[^\S\n]+)?(?:x|@|at|times)[^\S\n]*\$?\d[\d,]*(?:\.\d+)?[^\S\n]*(?:=|equals)[^\S\n]*(?:" + _MARK + r")?(?P<sum>" + _NUMBER + r")(?![\d%]|[.,]\d)", re.IGNORECASE)
+_WORKED_OUT = re.compile(r"(?<![\d,])\d[\d,]{0,14}(?:\.\d+)?[^\S\n]*(?:[a-z]{1,12}\.?[^\S\n]+)?(?:x|@|at|times)[^\S\n]*\$?\d[\d,]{0,14}(?:\.\d+)?[^\S\n]*(?:=|equals)[^\S\n]*(?:" + _MARK + r")?(?P<sum>" + _NUMBER + r")(?![\d%]|[.,]\d)", re.IGNORECASE)
 # What it is for, called by its name: "My fee is $3,000", "a premium instalment of $1,210.40".
 _NAMED = re.compile(
     r"\b(?:fee|charge|rent|premium|instal+ment|assessment|dues|payment|bill|tab|labou?r|cost|invoice|service|rental|amount|sum|draw|retainer|tuition|share)\b(?:\s+(?:for|on)\s+[^.$\n]{1,50}?)?(?:,[^.$\n]{1,40}?,)?" + _THEN + _SUM,
@@ -229,6 +229,8 @@ def _deposit(text: str) -> float | None:
 
 # --- Words that want it paid ---------------------------------------------------------------------------------------------------------
 
+# Nothing but "as usual" or "please" may follow the day: "By Friday please send the report" is about the report.
+_JUST_THAT = r"[ ,]{0,3}(?:(?:the\s+)?(?:same\s+)?(?:as|like)\s+(?:always|usual)(?:[ ,]{1,3}please)?|please(?:[ ,]{1,3}(?:same\s+)?as\s+(?:always|usual))?)[ \t]{0,3}(?=[.!\n]|$)"
 _DAY = mail_words._DAY_SAID
 _PAY_ME = re.compile(
     r"\b(?:please|kindly|pls)\s+(?:(?:just|also)\s+)?(?:pay|remit|settle|mail|send\s+(?:(?:me|us|in|along)\s+)?(?:(?:the|a|your|my|our)\s+)?(?:\w+\s+)?(?:checks?|cheques?|payment|balance|remaining|remainder|rest|\$)|include\s+(?:the\s+)?(?:account|unit|lot|invoice|policy|permit|suite))\b|"
@@ -241,7 +243,7 @@ _PAY_ME = re.compile(
     r"\b(?:half|\d\d\s?%)\s+now\b(?=[^.?!\n]{0,20}\b(?:half|rest|balance|remainder|remaining|other|\d\d\s?%))|\bappreciate\s+(?:prompt\s+|your\s+)?payment\b|\b(?:check|cash|card|venmo|zelle)(?:\s*,\s*\w+)?\s*,?\s+or\s+(?:check|cash|card|venmo|zelle)\b|\bmail\s+(?:a\s+)?check\b|\badd\s+it\s+to\s+your\s+next\s+(?:payment|check)\b|"
     r"\b(?:include|put)\s+(?:it|this|that)\s+(?:with|in|on)\s+(?:the|your)\s+next\s+(?:check|payment|pay)\b|\b(?:billed|charged|put\s+it|put)\s+(?:it\s+)?(?:to|on)\s+(?:the|your|an?)\s+(?:\w+\s+){0,2}account\b|"
     r"\b(?:here(?:'s|\s+is)|this\s+is)\s+what(?:'s|\s+is)\s+(?:owed|due)\b|\bget\s+(?:that|this|it|me)\s+(?:out|paid|to\s+me|taken\s+care\s+of)\b|\bsquare\s+(?:up|with)\b|\bwe're\s+square\b|\bsettle\s+up\b|\b(?:no\s+rush|no\s+hurry|whenever\s+you)\b[^.\n]{0,40}|\btime\s+to\s+bill\b|"
-    r"\b(?:put|drop|get|pick\s+up|(?:swing|come|stop)\s+by\s+for)\s+(?:(?:me|us)\s+)?(?:a|the|your|my|our)\s+(?:check|cheque|payment)\b|\bdrop\s+(?:it|that)\s+off\b|\bmake\s+(?:it|that|them)\s+out\s+to\b|\bmake\s+(?:(?:a|the|your|all)\s+)?(?:checks?|cheques?)\s+(?:out|payable|to)\b|\d\s+(?:total,?\s+)?please\b|(?:^|[.!]\s+)by\s+(?:the\s+)?" + _DAY + r"[^.\n]{0,30}\b(?:please|as\s+(?:always|usual))\b|\blast\s+day\s+to\s+pay\b|"
+    r"\b(?:put|drop|get|pick\s+up|(?:swing|come|stop)\s+by\s+for)\s+(?:(?:me|us)\s+)?(?:a|the|your|my|our)\s+(?:check|cheque|payment)\b|\bdrop\s+(?:it|that)\s+off\b|\bmake\s+(?:it|that|them)\s+out\s+to\b|\bmake\s+(?:(?:a|the|your|all)\s+)?(?:checks?|cheques?)\s+(?:out|payable|to)\b|\d\s+(?:total,?\s+)?please\b|(?:^|[.!]\s+)by\s+(?:the\s+)?" + _DAY + _JUST_THAT + r"|\blast\s+day\s+to\s+pay\b|"
     r"\b(?:mail|send|drop)\s+(?:that|it)\s+(?:to\s+(?:me|us)|over|along)\b|\b(?:get(?:ting)?|be)\s+paid\s+(?:by|before|this|next|on)\b|\b(?:bring|get)\s+(?:your|the|this)\s+(?:\w+\s+)?(?:account|membership|balance)\s+(?:current|up\s+to\s+date)\b|"
     r"\b(?:the\s+)?(?:usual|same|normal|regular)\s+terms\b|\bpayment\s+(?:to|via|through)\s+(?:my|our)\b|\boutstanding\s+since\b|\bdue\s+(?:me|us)\b|\b(?:not|n't)\s+(?:yet\s+)?(?:reached\s+us|arrived|come\s+in|been\s+received)\b|\bcheck\s+run\b|\bnow\s+payable\b|"
     r"\b(?:please|pls|kindly|if|can|could)\b[^.?!\n]{0,60}?\b(?:payment|pay)\s+run\b|\b(?:can|could|need)\b[^.?!\n]{0,30}?\bw(?:ith|/)?\s+(?:the|your|this\s+week's)\s+(?:[\w']+\s+){0,2}checks\b|\b(?:please|kindly|(?:would|could|can)\s+you)\s+(?:please\s+|kindly\s+)?(?:arrange\s+(?:for\s+)?(?:the\s+)?payment|(?:cut|write)\s+(?:(?:me|us)\s+)?(?:that|this)\s+check)\b|"
@@ -558,7 +560,7 @@ _FOR_PAYING = re.compile(r"\b(?:pay\w*|paid|due|remit\w*|checks?|cheques?|money|
 _PAY_WORD = re.compile(r"\b(?:due|pay|payment|balance|remit)\b", re.IGNORECASE)
 
 
-_BY_ITSELF = re.compile(r"(?:^|[.!]\s+)by\s+(?P<day>(?:the\s+)?(?:\d{1,2}(?:st|nd|rd|th)|(?:mon|tues|wednes|thurs|fri)day|" + r"(?:jan|feb|mar|apr|may|june?|july?|aug|sept?|oct|nov|dec)[a-z]*\.?\s+\d{1,2}))\b[^.!?\n]{0,40}\b(?:please|as\s+(?:always|usual))\b", re.IGNORECASE)
+_BY_ITSELF = re.compile(r"(?:^|[.!]\s+)by\s+(?P<day>(?:the\s+)?(?:\d{1,2}(?:st|nd|rd|th)|(?:mon|tues|wednes|thurs|fri)day|" + r"(?:jan|feb|mar|apr|may|june?|july?|aug|sept?|oct|nov|dec)[a-z]*\.?\s+\d{1,2}))\b" + _JUST_THAT, re.IGNORECASE)
 
 
 def _said_by_itself(own: str, as_of: date) -> str | None:
