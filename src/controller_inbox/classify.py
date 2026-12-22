@@ -1283,7 +1283,7 @@ def _settle_statements(scores: dict, *, subject: str, own: str, name: str, text:
         scores.pop(DocumentType.BANK_STATEMENT, None)  # an invoice in a file called "Statement 12-2026.pdf"
         return
     due = _ACCOUNT_STATEMENT.search(everything) and re.search(r"\b(?:amount|balance)\s+due\b", everything, re.IGNORECASE)
-    adds_up = bool(text and re.search(r"\b(?:total|account|current)\s+balance\b", text, re.IGNORECASE))
+    adds_up = bool(text and re.search(r"\b(?:total|account|current)\s+balance\b|\btotal\s+outstanding\b", text, re.IGNORECASE))
     if not _VENDORS_OWN.search(everything) and not adds_up and not (due and not re.search(r"\b(?:invoice|bill)\b", everything, re.IGNORECASE)):
         return
     if any(_sender_hit(sender, needle) for rule in RULES if rule.document_type == DocumentType.BANK_STATEMENT for needle in rule.sender_keywords):
