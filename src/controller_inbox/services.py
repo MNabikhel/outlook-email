@@ -18,7 +18,7 @@ from controller_inbox import cost_codes, fraud, sort_again, vision
 from controller_inbox.actions import held_words, local_today
 from controller_inbox.classify import month_end
 from controller_inbox.config import Settings
-from controller_inbox.digest import build_digest, markdown_to_show
+from controller_inbox.digest import build_digest, coming_up, markdown_to_show
 from controller_inbox.invoices import WHOLE_EMAIL
 from controller_inbox.models import IMPORTANCE_LABELS, ActionStatus, DocumentType, EmailRecord
 from controller_inbox.profile import is_finance
@@ -145,6 +145,7 @@ def digest_view(store: Store, as_of: date, wanted: str = "", *, history: int = 3
         if isinstance(payload, dict):
             _give_focus_rows_their_importance(store, payload)
             _say_which_are_held(store, payload)
+            payload["coming_up"] = coming_up(payload)
             row = {**row, "markdown": markdown_to_show(row, payload)}
     saved = store.list_digests(limit=history)
     current = row["period_date"] if row else ""
