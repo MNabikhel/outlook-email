@@ -23,13 +23,13 @@ from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 
 from controller_inbox import table_lookup, tables
+from controller_inbox.query_checks import Checked, Checks, in_question, is_percent
+from controller_inbox.sql_reading import Unreadable
 from controller_inbox.table_lookup import Table
 
 MAX_TABLES = 6
 # Tables of one row (an aging's buckets, an invoice's header box) loaded beside those, at most.
 MAX_ONE_ROW_TABLES = 4
-# Words that can follow a table's name in FROM or JOIN without being an alias for it.
-_SQL_WORDS = {"where", "group", "order", "limit", "join", "left", "right", "inner", "outer", "cross", "on", "using", "union", "having", "natural"}
 MAX_RESULT_ROWS = 25
 # Distinct names listed for a text column, so the model writes them as the sheet does.
 MAX_NAMES = 30
@@ -180,6 +180,7 @@ class Column:
     written: dict[str, str] = field(default_factory=dict)  # a value as stored -> as the sheet writes it
     under: str = ""  # the heading merged over this column and its neighbours ("Due From (payable entity)")
     most: bool = False  # its formula holds on most rows, not every one (a footer row or two works otherwise)
+    footers: int = 0  # its last rows its formula isn't about ("Balance per GL" under a rollforward)
     same_as: str = ""  # in a _cells table: the table whose column this repeats
     running: str = ""  # a running balance: what each row adds to the row above's ("+ charges - payments")
     newest_first: bool = False  # a running balance listed newest first (a bank export): each row adds to the row below's
@@ -187,6 +188,7 @@ class Column:
     day_first: bool = False  # dates: written day first (31/10/2026)
     currencies: list[str] = field(default_factory=list)  # figures: the currencies its cells are in, when more than one
     by: str = ""  # with ``currencies``: the column that says which each row is in
+    blanks: int = 0  # how many of its rows have nothing in it
 
 
 @dataclass
@@ -211,6 +213,9 @@ class Result:
     names: list[str]
     rows: list[tuple]
     more: bool = False
+    # What to say beside the rows ("2 of the 14 rows of t1 have no match in the other table and are left out").
+    notes: list[str] = field(default_factory=list)
+    checked: Checked | None = None  # which of the sheet's columns each result is
 
 
 class Tables:
@@ -339,6 +344,7 @@ class Tables:
             if column.kind == "figure":
                 figures = [row[index] for row in values if isinstance(row[index], float)]
                 column.below = (sum(1 for figure in figures if figure < 0), len(figures))
+            column.blanks = sum(1 for row in values if row[index] is None)
         self._db.execute(
             f"CREATE TABLE {name} ({', '.join(f'{c.name} {_sql_type(c.kind)}' for c in columns)})"
         )
@@ -395,6 +401,7 @@ class Tables:
             for row in values
             for index, month in zip(family, months)
         ]
+        value.blanks = sum(1 for row in rows if row[-1] is None)
         name = f"{sheet.name}_cells"
         self._db.execute(f"CREATE TABLE {name} ({', '.join(f'{c.name} {_sql_type(c.kind)}' for c in cells_columns)})")
         self._db.executemany(f"INSERT INTO {name} VALUES ({', '.join('?' * len(cells_columns))})", rows)
@@ -463,6 +470,11 @@ class Tables:
     def run(self, sql: str) -> tuple[list[str], list[tuple], bool]:
         """Run one SELECT: (column names, rows, whether there were more). Raises ``ValueError`` or
         ``sqlite3.Error`` with a message the model can act on."""
+        found, _checks = self.worked_out("", sql)
+        return found.names, found.rows, found.more
+
+    def worked_out(self, plan: str, sql: str) -> tuple[Result, Checks]:
+        """``run``, with what the query's parts and the rows it matched say about its result (``query_checks``)."""
         sql = (sql or "").strip().rstrip(";").strip()
         if not re.match(r"(?is)^(select|with)\b", sql):
             raise ValueError("write one SELECT statement")
@@ -481,30 +493,27 @@ class Tables:
         ):
             # Every row of one table against every row of another: its sums are many times too large.
             raise ValueError("the tables are separate lists: query one at a time, or JOIN them ON a column they share")
-        for sheet, column in self._added_up(bare, "currencies"):
-            if not re.search(rf"(?i)\b(?:where|on|group\s+by|partition\s+by|when)\b[^;]*\b{column.by}\b", bare):
-                raise ValueError(
-                    f"{column.name} in {sheet.name} is in more than one currency ({', '.join(column.currencies)}), which don't add up: "
-                    f"GROUP BY {column.by} and show it beside each total, or pick one with WHERE"
-                )
-        for sheet, column in self._added_up(bare, "running"):
-            raise ValueError(
-                f"{column.name} in {sheet.name} is a running balance: each row's already includes every row above it, "
-                f"so adding it up means nothing. Take the {'first' if column.newest_first else 'last'} row's {column.name}, or add up the columns it moves by "
-                f"({column.running})"
-            )
+        try:
+            checks = Checks(self.sheets, sql, lambda text: self._fetch(text)[1])
+        except Unreadable as exc:
+            self._fetch(sql)  # SQLite's own words for what is wrong, when it can't read it either
+            raise ValueError(f"write it more simply ({exc})") from None
+        checked = checks.before()
+        names, rows = self._fetch(checked.sql)
+        notes = checks.after()
+        return Result(plan, checked.sql, names, rows[:MAX_RESULT_ROWS], len(rows) > MAX_RESULT_ROWS, notes, checked), checks
+
+    def _fetch(self, sql: str) -> tuple[list[str], list[tuple]]:
         started = time.monotonic()
         self._deadline = started + QUERY_SECONDS
         self._db.set_progress_handler(lambda: int(time.monotonic() - started > QUERY_SECONDS), 10_000)
         try:
             cursor = self._db.execute(sql)
-            names = [item[0] for item in cursor.description or []]
-            rows = cursor.fetchmany(MAX_RESULT_ROWS + 1)
+            return [item[0] for item in cursor.description or []], cursor.fetchmany(MAX_RESULT_ROWS + 1)
         except MemoryError:
             raise sqlite3.OperationalError("the query needs too much memory: add up or filter the rows instead") from None
         finally:
             self._db.set_progress_handler(None, 0)
-        return names, rows[:MAX_RESULT_ROWS], len(rows) > MAX_RESULT_ROWS
 
     def render(self, found: Result) -> str:
         """The query and what it returned, figures written the way the sheet writes them."""
@@ -513,7 +522,7 @@ class Tables:
             lines.append(f"Plan: {found.plan}")
         lines.append(f"Query: {found.sql}")
         if not found.rows:
-            lines.append("It returned no rows.")
+            lines += ["It returned no rows."] + [f"Caution: {note}; say so." for note in found.notes]
             return "\n".join(lines)
         used = set(re.findall(r"\b(t\d+)(?:_cells)?\b", _LITERAL.sub("''", found.sql)))
         for sheet in self.sheets:
@@ -523,9 +532,10 @@ class Tables:
                 lines.append(f"Caution: {sheet.name} {_partial(sheet)}; say so if you use them.")
             if sheet.name in used and sheet.unseen and not sheet.of:
                 lines.append(f"Note: worked out {sheet.unseen}; say so.")
+        lines += [f"Caution: {note}; say so." for note in found.notes]
         lines.append(f"Result ({len(found.rows)} row{'s' if len(found.rows) != 1 else ''}{', more not shown' if found.more else ''}):")
         for row in found.rows:
-            cells = [f"{self._heading(name)}: {self._shown(name, value)}" for name, value in zip(found.names, row)]
+            cells = [f"{self._heading(name)}: {self._shown(name, value, found.checked)}" for name, value in zip(found.names, row)]
             lines.append(" | ".join(cells))
         return "\n".join(lines)
 
@@ -533,7 +543,19 @@ class Tables:
         column = self._labels.get(name.lower())
         return column.label if column else name
 
-    def _shown(self, name: str, value) -> str:
+    def _written_as(self, name: str, checked: Checked | None) -> Column | None:
+        """The sheet's column whose way of writing a result takes: the column it is, or one value or the average of.
+        A figure worked out from others can have a column's name ("SUM(profit)/SUM(revenue) AS margin"): it takes its
+        decimals and sign, never its "%", which would make 0.359 read as 0.359%."""
+        name = name.lower()
+        named = self._labels.get(name)
+        if checked is None or name not in checked.columns:
+            return named
+        if checked.columns[name] is not None:
+            return checked.columns[name]
+        return None if named is not None and is_percent(named) and name not in checked.percents else named
+
+    def _shown(self, name: str, value, checked: Checked | None = None) -> str:
         if value is None:
             return "blank"
         if isinstance(value, float):
@@ -543,7 +565,7 @@ class Tables:
                 number = Decimal(repr(value)).quantize(Decimal("0.0001")).normalize()
             except InvalidOperation:
                 return f"{value:g}"
-            column = self._labels.get(name.lower())
+            column = self._written_as(name, checked)
             if column and column.kind == "figure":
                 # A figure the query worked out under the column's name ("AVG(days) AS days"): its decimals
                 # too, when it has more than the column writes (45.67, not 46).
@@ -557,7 +579,7 @@ class Tables:
             if number != number.to_integral_value():
                 samples.append("0.0000" if abs(number) < 1 else "0.00")
             return table_lookup._format(number, samples)
-        column = self._labels.get(name.lower())
+        column = self._written_as(name, checked)
         if column and column.written:
             # Stored as 2026-10-08 to compare; shown as the sheet writes it ("Thu 10/08", "Apr-26").
             return column.written.get(str(value), str(value))
@@ -568,27 +590,6 @@ class Tables:
         currency sign that might not apply, and not a percent column's."""
         samples = [s for sheet in self.sheets for c in sheet.columns if c.kind == "figure" for s in c.samples[:5]]
         return [s.replace("$", "") for s in samples if "%" not in s]
-
-    def _added_up(self, sql: str, what: str) -> list[tuple[Sheet, Column]]:
-        """The columns that are ``what`` ("running" balances, or in several "currencies") that the query adds up (SUM,
-        TOTAL or AVG): by their table's name or alias, or unprefixed in a query that reads their table. A column of
-        the same name in another table is another column."""
-        read = {name.lower() for name in re.findall(r"(?i)\b(?:from|join)\s+(\w+)", sql)}
-        aliases: dict[str, str] = {}
-        for table, alias in re.findall(r"(?i)\b(?:from|join)\s+(\w+)\s+(?:as\s+)?(\w+)", sql):
-            if alias.lower() not in _SQL_WORDS:
-                aliases[alias.lower()] = table.lower()
-        found = []
-        for sheet in self.sheets:
-            for column in sheet.columns:
-                if not getattr(column, what):
-                    continue
-                for prefix in re.findall(rf'(?i)\b(?:sum|total|avg)\s*\(\s*(?:distinct\s+|all\s+)?(?:"?(\w+)"?\.)?"?{column.name}\b', sql):
-                    owner = aliases.get(prefix.lower(), prefix.lower()) if prefix else ""
-                    if owner == sheet.name.lower() or (not owner and sheet.name.lower() in read):
-                        found.append((sheet, column))
-                        break
-        return found
 
     def hints(self, sql: str, error: str = "") -> list[str]:
         """What a query that failed or found nothing got wrong, in words the model can act on: a column
@@ -654,20 +655,32 @@ def _candidate(settings, tables: Tables, question: str, complete, *, think: bool
         if not sql or _cannot(plan):
             # "Sum q3 actual (since Q2 is not in the table)" answers another question under this one's name.
             return None
-        error = ""
+        error, missing = "", []
         try:
-            names, rows, more = tables.run(sql)
+            found, checks = tables.worked_out(plan, sql)
         except (ValueError, sqlite3.Error) as exc:
-            error = str(exc)[:200]
+            error = str(exc)[:300]
             problem = f"That query failed: {error}."
         else:
-            if rows and any(value is not None for value in rows[0]):
-                return Result(plan, sql, names, rows, more)
+            missing = checks.missing()
+            # A name the question gives that no row has is said by name: "0" alone reads as nothing owed.
+            asked = [name for name in missing if in_question(name[0], question)]
+            found.notes += [f'no row of {sheet.name} ({sheet.title}) has "{text}" under "{column.label}"' for text, sheet, column in asked]
+            nothing = not found.rows or all(value is None for value in found.rows[0])
+            # A count is 0, and a SUM in COALESCE, when the filter kept no row.
+            zero = not nothing and len(found.rows) == 1 and not any(found.rows[0]) and checks.matched_nothing()
+            if not nothing and not zero:
+                return found
+            if zero and not missing:
+                found.notes.append("no row matched, so the 0 means none were found")
+                return found
+            if attempt == ATTEMPTS - 1 and asked and len(asked) == len(missing):
+                return found
             # Nothing found, after another try, is a filter the sheet doesn't have, not an answer.
             problem = "That query found nothing. Check each filter against the names the schema lists."
         if attempt == ATTEMPTS - 1:
             break
-        hints = " ".join(tables.hints(sql, error))
+        hints = " ".join([f"No row of {sheet.name} has '{text}' under {column.name}." for text, sheet, column in missing] + tables.hints(sql, error))
         messages += [
             {"role": "assistant", "content": reply},
             {"role": "user", "content": f"{problem} {hints} Write the Table, Rows, Value and SQL lines again.".replace("  ", " ")},
@@ -870,19 +883,20 @@ def _describe(column: Column, names: int = MAX_NAMES) -> str:
     if column.kind == "figure":
         note = f'"{column.label}" figure' + (f', under "{column.under}"' if column.under else "")
         if column.samples and all("%" in sample for sample in column.samples):
-            note += ", a percent (6.3 means 6.3%)"
+            note += ", a percent (6.3 means 6.3%: a share worked out for it needs * 100)"
         if column.currencies:
             note += f", in more than one currency (see {column.by}): add it up only for each currency on its own"
         if column.running and column.newest_first:
             return (f"{note}, a running balance listed newest first: each row's is the row below's {column.running}; the first "
-                    "row's is the latest balance, never add it up")
+                    "row's is the latest balance, never add it up (take it with ORDER BY rowid ASC LIMIT 1)")
         if column.running:
-            return f"{note}, a running balance: each row's is the row above's {column.running}; the last row's is the balance, never add it up"
+            return f"{note}, a running balance: each row's is the row above's {column.running}; the last row's is the balance, never add it up (take it with ORDER BY rowid DESC LIMIT 1)"
         below, of = column.below
         if 0 < below < of and not column.formula:
             # Debits and credits in one column (a bank export): the rows below zero are one side.
             note += f", below 0 on {below} of its {of} rows"
-        return f"{note} = {column.formula} on {'most rows' if column.most else 'every row'}" if column.formula else note
+        every = "every row" + (f" but the last{'' if column.footers == 1 else f' {column.footers}'}" if column.footers else "")
+        return f"{note} = {column.formula} on {'most rows' if column.most else every}" if column.formula else note
     if column.kind == "date":
         stored = next((_stored(s, "date", day_first=column.day_first) for s in column.samples if table_lookup.cell_date(s, day_first=column.day_first)), "")
         shape = "YYYY-MM-DD" if len(stored or "") == 10 else "MM-DD"
@@ -913,17 +927,19 @@ def _formulas(columns: list[Column], values: list[list]) -> None:
             if width >= 3 and position - 2 * width >= 0:
                 runs.append((figures[position - 2 * width : position : 2], True))
         # A formula that holds on every row comes first: "total = current + 1-30" holds on most rows of an aging
-        # (the later buckets are mostly empty) but only the one over every bucket holds on all of them.
-        for share in (1.0, 0.9):
+        # (the later buckets are mostly empty) but only the one over every bucket holds on all of them. So does one that
+        # every row with a total has a part of: "total = 61-90 + over 90" holds on every row with either.
+        for share, footers in ((1.0, False), (0.9, False), (1.0, True), (0.9, True)):
             for run, interleaved in runs:
                 # A first term taken away too ("variance = - budget + actual"), after those that add it, never every term.
                 signs = [(1,) * len(run)] if len(run) > 5 or interleaved else [
                     (1, *rest) for rest in itertools.product((1, -1), repeat=len(run) - 1)
                 ] + [(-1, *rest) for rest in itertools.product((1, -1), repeat=len(run) - 1) if 1 in rest]
-                terms = next((list(zip(run, pattern)) for pattern in signs if _holds(values, target, list(zip(run, pattern)), share)), None)
+                terms = next((list(zip(run, pattern)) for pattern in signs if _holds(values, target, list(zip(run, pattern)), share, footers)), None)
                 if terms:
                     found[target] = terms
                     columns[target].most = share < 1
+                    columns[target].footers = _rows_below(values, target, terms) if footers else 0
                     break
             if target in found:
                 break
@@ -979,18 +995,24 @@ def _runs(values: list[list], target: int, terms: list[tuple[int, int]]) -> bool
     return steps >= 3 and good >= 0.9 * steps and moved >= 0.5 * steps
 
 
-def _holds(values: list[list], target: int, terms: list[tuple[int, int]], share: float = 1.0) -> bool:
-    """Whether ``target`` is the signed sum of ``terms`` on at least ``share`` of the rows that have it."""
+def _rows_below(values: list[list], target: int, terms: list[tuple[int, int]]) -> int:
+    """How many rows at the table's end have the column and none of what it is worked out from."""
+    held = [any(row[index] is not None for index, _sign in terms) for row in values]
+    return sum(1 for row, some in zip(values, held) if not some and row[target] is not None)
+
+
+def _holds(values: list[list], target: int, terms: list[tuple[int, int]], share: float = 1.0, footers: bool = False) -> bool:
+    """Whether ``target`` is the signed sum of ``terms`` on at least ``share`` of the rows that have it. ``footers``: a
+    few rows at the table's end may have it and none of the terms ("Balance per trial balance, GL" under a rollforward)."""
     # More rows off than ``share`` allows of them all can't hold: a formula that doesn't stops early. Most tried
     # don't, so the sum is checked first and the rest only for one that adds up.
     allowed = (1 - share) * len(values)
     tolerance = 0.015 * len(terms)
     rows = []
-    bad = 0
+    bad = apart = 0
     for row in values:
         total = row[target]
-        # A row with none of the parts ("Balance per trial balance, GL" under a rollforward) isn't worked out
-        # from them at all; a blank part adds nothing, as in the sheet's SUM.
+        # A blank part adds nothing, as in the sheet's SUM; a row with none of the parts isn't worked out from them.
         if total is None:
             continue
         added = 0.0
@@ -1001,7 +1023,12 @@ def _holds(values: list[list], target: int, terms: list[tuple[int, int]], share:
                 some = True
                 added += sign * part
         if not some:
+            apart += abs(total) > 0.005
+            if apart > (0.25 * len(values) if footers else 0):
+                return False
             continue
+        if apart:
+            return False  # not a footer: rows worked out from the terms follow it
         rows.append(row)
         if abs(added - total) > tolerance:
             bad += 1
