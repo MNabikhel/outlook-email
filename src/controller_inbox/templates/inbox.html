@@ -6,14 +6,14 @@
 {% if blurb %}<p class="lede">{{ blurb }}</p>{% endif %}
 <section class="toolbar">
   <form class="filters" method="get" action="/inbox">
-    <input type="search" name="q" value="{{ query }}" placeholder="Search subject, sender, text, attachments…"/>
-    <select name="importance">
+    <input type="search" name="q" value="{{ query }}" placeholder="Search mail and files"/>
+    <select name="importance" aria-label="Importance">
       <option value="">All importance</option>
       {% for key in ['critical','high','medium','low'] %}
       <option value="{{ key }}" {{ 'selected' if filter_importance == key else '' }}>{{ key | label_imp }}</option>
       {% endfor %}
     </select>
-    <select name="category">
+    <select name="category" aria-label="Category">
       <option value="">All categories</option>
       {% for key, label in doc_labels.items() %}
       <option value="{{ key.value }}" {{ 'selected' if filter_category == key.value else '' }}>{{ label }}</option>
@@ -25,7 +25,6 @@
   {% if showing_done %}<a class="ghost" href="/folder/{{ folder_name }}">Back to open mail</a>
   {% elif done_count %}<a class="ghost" href="/folder/{{ folder_name }}?done=1">Show {{ done_count }} done</a>{% endif %}
   {% endif %}
-  <a class="ghost" href="/export/actions.csv" download>Export actions CSV</a>
 </section>
 
 {% if vendors_found %}<p class="lede">Vendor: {% for one in vendors_found %}<a href="/vendor/{{ one.key | key_in_path }}">{{ one.name }}</a>{% if one.name != one.where %} <span class="muted">{{ one.where }}</span>{% endif %}{% if not loop.last %} · {% endif %}{% endfor %}</p>{% endif %}
@@ -60,7 +59,7 @@
           <a data-full class="review-warning" href="/inbox/{{ email.id }}#fraud">Review warning</a>
           {% else %}
           <form method="post" action="/inbox/{{ email.id }}/done?next={{ back | urlencode }}">
-            <button class="tiny" type="submit" title="Mark as done and remove it from this list. A bill it brings goes off Bills to pay too.">Done</button>
+            <button class="tiny" type="submit" aria-label="Done — {{ email.titled }}" title="Mark as done and remove it from this list. A bill it brings goes off Bills to pay too.">Done</button>
           </form>
           {% endif %}
         </td>
@@ -73,11 +72,12 @@
         </td>
         <td class="words long">
           <a class="subj" href="/inbox/{{ email.id }}">{{ email.titled }}</a>
-          {% set flags = email.flags | reject('equalto', 'needs_model') | list %}
+          {# Who waits is in the line under the subject; the cautions are said in words. #}
+          {% set flags = email.flags | reject('in', ['needs_model', 'asks_you', 'act_by']) | list %}
           {% if flags %}
           <div class="flags">
             {% for flag in flags %}
-            <span class="flag {{ flag }}">{{ flag.replace('_', ' ') }}</span>
+            <span class="flag {{ flag }}">{{ {'call_first': 'Call first', 'payment_caution': 'Check before paying', 'pay_hold': 'Asked to hold payment'}.get(flag) or flag.replace('_', ' ') }}</span>
             {% endfor %}
           </div>
           {% endif %}
@@ -88,10 +88,11 @@
           {% endif %}
           {# On a line of its own with room above it, not against the summary's last line. A held email is no draft for
              the model to finish: it never reads it. #}
-          {% if email.model_status in ('bionic', 'corrected') or (email.model_status == 'script_draft' and email is not held) %}
+          {% set waiting = email.model_status == 'script_draft' and counts.read_by_bionic and email is not held %}
+          {% if email.model_status in ('bionic', 'corrected') or waiting %}
           <div class="flags model-flags">
-          {% if email.model_status == 'script_draft' %}
-          <span class="flag needs_model">Script draft</span>
+          {% if waiting %}
+          <span class="flag needs_model">Not read by the model yet</span>
           {% elif email.model_status == 'bionic' %}
           <span class="flag bionic">Read by local model</span>
           {% else %}

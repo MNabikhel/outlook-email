@@ -9,7 +9,7 @@ You can run that reading two ways.
 - **Overnight, unattended.** Leave LM Studio's local server on and run one command. The same model Bionic uses files the queue while you sleep.
 - **In Bionic Studio.** Install the skill in this repo. Bionic calls the same tools, one batch at a time, and you can watch it work.
 
-The dashboard is the morning view either way: Daily digest, Important, Action items, Informational, and Reference.
+The dashboard is the morning view either way: Daily digest, Important, Tasks, Informational, and Reference.
 
 ## What each part does
 
@@ -17,7 +17,7 @@ The dashboard is the morning view either way: Daily digest, Important, Action it
 | --- | --- |
 | Drop folder | Where you put `.msg` and `.eml` files, plus any loose attachments |
 | Scripts | Extract text, invoice numbers, amounts, due dates, and file types. Flag a payment-instruction change. Draft a folder so the board is never empty. |
-| Bionic / the local model | Decides category, folder, summary, and action items from that packet. It does not re-open the PDF. |
+| Bionic / the local model | Decides category, folder, summary, and tasks from that packet. It does not re-open the PDF. |
 | Dashboard | Morning board on `http://127.0.0.1:8765` |
 | Corrections | When a category is wrong, you say why. That sender is learned. The overnight run will not overwrite a message you corrected. |
 
@@ -97,7 +97,7 @@ That command:
 5. Writes today's focus digest (and keeps it in the digest history).
 6. Writes `data/overnight/YYYY-MM-DD.md` so you can see what happened.
 
-If the model is off, the command still files script drafts and says so in the log. The dashboard marks those rows **Script draft**. Run the command again after the server is up, or let Bionic finish the queue with the skill.
+If the model is off, the command still files mail by CloseDesk's own rules and says so in the log. Once a model has read any mail, the dashboard marks the rows still waiting **Not read by the model yet**. Run the command again after the server is up, or let Bionic finish the queue with the skill.
 
 A prompt you can paste into Bionic when you want the agent, not the unattended command, to do the reading:
 
@@ -121,7 +121,7 @@ Open [http://127.0.0.1:8765](http://127.0.0.1:8765).
 | Daily digest | The same as a saved page per day: focus, new mail with summaries, due this week, invoices, cash, close |
 | Past digests | Every earlier day's digest, with its headline |
 | Important | Mail that needs a decision, a payment check, or a close task |
-| Action items | The task list. Mark items done. Export CSV if you want it in a sheet. |
+| Tasks | The task list. Mark items done. **Download all tasks as a spreadsheet (CSV)** if you want them in a sheet. |
 | Informational | Newsletters and FYI. Nothing is waiting on you. |
 | Reference | Statements, purchase orders, contracts, and other files to keep. Not tonight's work. |
 | All mail | The full list, when you need to search |
@@ -131,7 +131,7 @@ Open [http://127.0.0.1:8765](http://127.0.0.1:8765).
 
 Click any email to open it in a side panel, with **Open in Outlook** and **Draft a reply**.
 
-Each row has a one-line summary. **Script draft** means the folder is still the script draft. **Read by local model** means the model filed it.
+Each row has a one-line summary. **Not read by the model yet** means the folder is still the one CloseDesk's own rules chose. **Read by local model** means the model filed it.
 
 ## 7. Teach it when it is wrong
 
@@ -188,7 +188,7 @@ That part is optional. The drop folder is enough. When you want Graph as well, r
 These are the pieces beyond "classify and summarize," because a long inbox fails when everything looks the same.
 
 - **Three folders plus the digest and the action list.** Important is the pile you work. Informational is the pile you can skip. Reference is the nearby folder for "keep this, don't do it tonight," so statements and purchase orders do not sit on top of invoices.
-- **A visible queue.** Rows say **Script draft** until the model has read them. You can see in the morning whether the night finished.
+- **A visible queue.** Rows say **Not read by the model yet** until the model has read them. You can see in the morning whether the night finished.
 - **One-line summaries** on the list, so you are not opening every message to find out what it is.
 - **An overnight log** at `data/overnight/YYYY-MM-DD.md`.
 - **A batch cap** so one huge night does not run until noon. Raise `CONTROLLER_INBOX_OVERNIGHT_BATCH` if the laptop and the model can take more.

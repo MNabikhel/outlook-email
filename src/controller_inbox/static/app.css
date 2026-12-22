@@ -4,6 +4,7 @@
   --paper: #f6f4ef;
   --card: #fffefa;
   --line: #e4dccb;
+  --field-edge: #7f8997; /* fields: 3:1, where card lines stay faint */
   --navy: #1b365d;
   --navy-2: #12243f;
   --gold: #c4a15a;
@@ -62,7 +63,7 @@ a:hover { text-decoration: underline; }
 code { font-size: 0.92em; background: var(--chip); padding: 0.05em 0.35em; }
 
 :focus-visible { outline: 2px solid var(--navy); outline-offset: 3px; }
-.rail :focus-visible, .panel.alert :focus-visible { outline-color: #fff; }
+.rail :focus-visible, .panel.alert :focus-visible, .toast :focus-visible, .chat-head :focus-visible { outline-color: #fff; }
 .ic { flex: none; }
 /* For the keys: past the menu to the page. In sight only while it has them. */
 .skip { position: absolute; left: -999em; z-index: 80; background: #fff; padding: 8px 12px; border: 1px solid var(--navy); border-radius: 8px; }
@@ -116,7 +117,7 @@ code { font-size: 0.92em; background: var(--chip); padding: 0.05em 0.35em; }
 .panel { background: var(--card); border: 1px solid var(--line); padding: 16px 18px; border-radius: 12px; box-shadow: 0 1px 0 rgba(27, 36, 22, 0.03); }
 table.mail tr:hover td { background: #fbf8f1; }
 .correct textarea, .correct select { width: 100%; margin-top: 6px; border-radius: 8px; }
-.correct textarea { font: inherit; padding: 8px 10px; border: 1px solid var(--line); min-height: 88px; resize: vertical; }
+.correct textarea { font: inherit; padding: 8px 10px; border: 1px solid var(--field-edge); min-height: 88px; resize: vertical; }
 .correct label { display: block; font-size: calc(13px * var(--size)); margin: 10px 0; }
 .note { background: #f3ecda; border-left: 3px solid var(--gold); padding: 8px 10px; margin: 8px 0 0; }
 .panel h2, .panel h3 { font-family: var(--serif); margin: 0 0 10px; font-size: calc(18px * var(--size)); font-weight: 600; }
@@ -135,12 +136,13 @@ table.mail tr:hover td { background: #fbf8f1; }
 .toolbar { display: flex; justify-content: space-between; gap: 12px; align-items: center; margin: 8px 0 14px; flex-wrap: wrap; }
 .filters { display: flex; gap: 8px; flex-wrap: wrap; }
 input, select, button { font: inherit; padding: 8px 10px; border: 1px solid var(--line); background: #fff; border-radius: 8px; }
+input, select, textarea { border: 1px solid var(--field-edge); }
 button { background: var(--navy); color: #fff; border-color: var(--navy); cursor: pointer; }
 button:hover { background: #152a49; }
 button.tiny { padding: 4px 8px; font-size: calc(12.5px * var(--size)); }
-button.ghost, .ghost { background: transparent; color: var(--navy); border: 1px solid var(--line); padding: 8px 10px; }
+button.ghost, .ghost { background: transparent; color: var(--navy); border: 1px solid var(--line); padding: 8px 10px; border-radius: 8px; }
 .tabs, .chips { display: flex; gap: 8px; flex-wrap: wrap; }
-.tabs a, .chips a { border: 1px solid var(--line); padding: 6px 10px; background: #fff; color: var(--ink); }
+.tabs a, .chips a { border: 1px solid var(--line); padding: 6px 10px; background: #fff; color: var(--ink); border-radius: 8px; }
 .tabs a.on, .chips a.on { background: var(--navy); color: #fff; border-color: var(--navy); text-decoration: none; }
 
 .table-wrap { overflow: auto; border: 1px solid var(--line); background: var(--card); border-radius: 12px; }
@@ -162,6 +164,7 @@ table.mail tr.high { box-shadow: inset 3px 0 0 var(--imp-high); }
 .subj { font-weight: 600; color: var(--ink); }
 .why { display: block; color: var(--muted); margin-top: 4px; }
 .muted { color: var(--muted); }
+.muted a:not(.button, .ghost) { text-decoration: underline; } /* not told apart by color alone */
 
 .pill { display: inline-block; font-size: calc(12px * var(--size)); letter-spacing: 0.04em; text-transform: uppercase; padding: 3px 7px; background: var(--chip); }
 .pill.critical { background: var(--imp-critical); color: #fff; }
@@ -197,6 +200,7 @@ table.mail tr.high { box-shadow: inset 3px 0 0 var(--imp-high); }
 .flag.month_end, .flag.audit, .flag.tax { background: var(--navy); color: #fff; }
 /* Waiting for the local model: a dashed outline, apart from the High pill's amber on the same row. */
 .flag.needs_model { background: var(--card); border: 1px dashed var(--muted); padding: 1px 5px; }
+.flag.needs_model, .flag.call_first, .flag.pay_hold, .flag.payment_caution { text-transform: none; }  /* said as a sentence */
 .flag.bionic { background: var(--green); color: #fff; }
 .flag.user_trained { background: var(--navy); color: #fff; }
 .summary { display: block; color: var(--muted); margin-top: 4px; }
@@ -211,6 +215,7 @@ table.mail tr.high { box-shadow: inset 3px 0 0 var(--imp-high); }
 .facts .also summary { cursor: pointer; }
 /* Columns as wide as their share whatever is in them: a long link or file name breaks onto the next line. */
 .split { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 12px 0; }
+.split.own-height { align-items: start; } /* the digest's: no tall empty box beside a long list */
 .detail-head > div, .file-parts, .trust-list li > span, .file-list li > span, .actions li > div, .stack li > div, .signals li > span { min-width: 0; }
 .detail-head, .crumb, .facts b, .panel li, .panel p, .preview, .file-parts, .file-nav, .trust-list, .search-stats, .models-table td { overflow-wrap: anywhere; }
 .panel button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
@@ -451,7 +456,7 @@ table.mail tr.is-open td { background: #f1ead9; }
 .draft-box.safety { border-color: var(--danger); background: var(--danger-soft); }
 .draft-head { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; margin-bottom: 6px; }
 .draft-note { font-size: calc(12.5px * var(--size)); }
-.draft-text { width: 100%; font: calc(14px * var(--size))/1.45 var(--sans); padding: 10px; border: 1px solid var(--line); border-radius: 8px; resize: vertical; }
+.draft-text { width: 100%; font: calc(14px * var(--size))/1.45 var(--sans); padding: 10px; border: 1px solid var(--field-edge); border-radius: 8px; resize: vertical; }
 .draft-row { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
 .draft-row .draft-ask { flex: 1; min-width: 200px; }
 
@@ -486,7 +491,7 @@ button.icon { display: inline-grid; place-items: center; width: 30px; height: 30
 .chat-history { position: absolute; inset: 0; z-index: 3; background: var(--card); display: flex; flex-direction: column; animation: chat-slide 0.16s ease-out; }
 @keyframes chat-slide { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 .chat-history-head { padding: 12px 14px 8px; border-bottom: 1px solid var(--line); }
-.chat-history-head input { width: 100%; font: calc(14px * var(--size)) var(--sans); padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
+.chat-history-head input { width: 100%; font: calc(14px * var(--size)) var(--sans); padding: 8px 10px; border: 1px solid var(--field-edge); border-radius: 10px; background: #fff; }
 .chat-history-list { list-style: none; margin: 0; padding: 6px 8px 12px; overflow: auto; flex: 1; }
 .chat-history-day { padding: 10px 8px 4px; font-size: calc(12px * var(--size)); font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
 .chat-history-item { display: flex; align-items: center; gap: 2px; border-radius: 10px; }
@@ -549,7 +554,7 @@ body.chat-window .msg { max-width: min(88%, 760px); }
 .chat.has-turns .chat-suggest { display: none; }
 .chat-suggest .ghost { border-radius: 999px; padding: 4px 10px; font-size: calc(12.5px * var(--size)); background: #fff; }
 .chat-form { display: flex; gap: 8px; padding: 10px 14px 14px; border-top: 1px solid var(--line); }
-.chat-form textarea { flex: 1; resize: none; font: calc(14px * var(--size))/1.4 var(--sans); padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; }
+.chat-form textarea { flex: 1; resize: none; font: calc(14px * var(--size))/1.4 var(--sans); padding: 8px 10px; border: 1px solid var(--field-edge); border-radius: 10px; }
 .chat-hint { flex: none; margin: 0; padding: 0 14px 8px; max-height: 84px; overflow-y: auto; font-size: calc(12.5px * var(--size)); color: var(--muted); }
 .chat-hint:empty { padding: 0; }
 .chat-hint.over { color: var(--danger); }
@@ -678,6 +683,7 @@ table.weights td.down { color: var(--green); font-weight: 600; }
 .msg-reading.fallback b { color: var(--warn); }
 @keyframes reading-pulse { 50% { opacity: 0.25; } }
 @media (prefers-reduced-motion: reduce) { .msg-reading.running b::after { animation: none; } .msg-reading .reading-bar i { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .drawer, .chat-history { animation: none; } .chat { transition: none; } }
 /* The answer's checks, as in the workspace: a correction made has the tick, and its box the green of done (blue-green
    with the colors for color blindness); a figure to check before relying on it has the warning sign, and makes the
    box amber. */
@@ -767,7 +773,8 @@ details.correct summary { cursor: pointer; font-family: var(--serif); font-size:
 .code-pick label.likely { background: #fbf6e9; }
 .code-pick label small { margin-left: auto; color: var(--muted); font-size: calc(12px * var(--size)); }
 .code-pick input { margin: 0; }
-.coding-top { margin-top: 0; }
+.coding-top { margin: 0 0 12px; }
+.coding-how summary { cursor: pointer; color: var(--navy); font-weight: 600; }
 .workbook-path code { overflow-wrap: anywhere; }
 .coding-buttons { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 10px; }
 .coding-buttons form { margin: 0; }
@@ -1004,6 +1011,8 @@ table.bills .uncounted td.num { text-decoration: line-through; color: var(--mute
 
 /* The invoice, amount and due day under the sender; the first lines of a long message; a file's other actions. */
 .detail > .panel + .panel { margin-top: 12px; }
+/* Settings: the same gap under Sync inbox, which comes first, as between all its cards. */
+#outlook ~ .panel { margin-top: 12px; }
 .in-short { font-weight: 600; font-variant-numeric: tabular-nums; }
 pre.body { max-height: none; }
 .preview pre.body:has(+ .show-all:not([open])), pre.body:has(+ .show-all:not([open])) { max-height: calc(14 * 1.45em); overflow: hidden; }

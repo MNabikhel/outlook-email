@@ -31,7 +31,7 @@
         </div>
         {% if action.status.value != 'done' %}
         <form method="post" action="/actions/{{ action.id }}/complete?next={{ back | urlencode }}">
-          <button class="tiny" type="submit">Done</button>
+          <button class="tiny" type="submit" aria-label="Done — {{ action.title }}">Done</button>
         </form>
         {% endif %}
       </li>

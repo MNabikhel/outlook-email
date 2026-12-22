@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% from "_copy.html" import copy_note %}
-{% block title %}Action items · CloseDesk{% endblock %}
-{% block heading %}Action items{% endblock %}
+{% block title %}Tasks · CloseDesk{% endblock %}
+{% block heading %}Tasks{% endblock %}
 {% block body %}
 {% set sender_page = senders_page() %}
 <section class="toolbar">
@@ -11,7 +11,7 @@
     <a class="{{ 'on' if status == 'all' else '' }}" href="/actions?status=all">All</a>
   </div>
   <p class="muted">{{ overdue_count }} overdue · open items stay here until you mark them done.</p>
-  <a class="ghost" href="/export/actions.csv" download>Download CSV</a>
+  <a class="ghost" href="/export/actions.csv" download>Download all tasks as a spreadsheet (CSV)</a>
 </section>
 <section class="table-wrap">
   <table class="mail">
@@ -20,7 +20,7 @@
         <th></th>
         <th>Priority</th>
         <th>Due</th>
-        <th>Action</th>
+        <th>Task</th>
         <th>From email</th>
         <th>Category</th>
       </tr>
@@ -34,7 +34,7 @@
         <td>
           {% if action.status.value != 'done' %}
           <form method="post" action="/actions/{{ action.id }}/complete?next={{ back | urlencode }}">
-            <button class="tiny" type="submit">Done</button>
+            <button class="tiny" type="submit" aria-label="Done — {{ action.title }}">Done</button>
           </form>
           {% else %}
           <form method="post" action="/actions/{{ action.id }}/reopen?next={{ back | urlencode }}">
@@ -54,7 +54,7 @@
         <td>{{ email.category.value | label_doc }}</td>
       </tr>
       {% else %}
-      <tr><td colspan="6" class="muted">No action items in this view.</td></tr>
+      <tr><td colspan="6" class="muted">No tasks here.</td></tr>
       {% endfor %}
     </tbody>
   </table>

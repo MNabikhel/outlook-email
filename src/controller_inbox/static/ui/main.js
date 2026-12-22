@@ -180,6 +180,15 @@ function buildRail() {
     )
   );
   replace($(".rail-toggle"), icon("sidebar", 17));
+  nameRailToggle();
+}
+
+/** What the side bar's button would do now, as its name. */
+function nameRailToggle() {
+  const button = $(".rail-toggle");
+  const said = root.dataset.rail === "collapsed" ? "Show the side bar labels" : "Collapse the side bar";
+  button.setAttribute("aria-label", said);
+  button.title = `${said} ( [ )`;
 }
 
 function updateRail(active) {
@@ -189,6 +198,8 @@ function updateRail(active) {
     const link = $(`.rail-item[data-id="${item.id}"]`);
     if (!link) continue;
     const on = item.id === active;
+    // A short window (or zoom) shows only part of the menu: the place just gone to is brought into it.
+    if (on && !link.classList.contains("on")) link.scrollIntoView({ block: "nearest" });
     link.classList.toggle("on", on);
     if (on) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
@@ -213,6 +224,7 @@ function toggleRail() {
   const collapsed = root.dataset.rail !== "collapsed";
   if (collapsed) root.dataset.rail = "collapsed";
   else delete root.dataset.rail;
+  nameRailToggle();
   try {
     localStorage.setItem("closedesk-rail", collapsed ? "collapsed" : "open");
   } catch (error) {
@@ -505,7 +517,7 @@ function listHeader(spec) {
   );
   let extra = null;
   if (spec.kind === "task") {
-    extra = h("div", { class: "segs small" }, ["open", "done", "all"].map((status) => h("a", { class: `seg${spec.status === status ? " on" : ""}`, href: listSpec(`tasks:${status}`).url, dataset: { nav: "" } }, status.charAt(0).toUpperCase() + status.slice(1))));
+    extra = h("div", { class: "segs small" }, ["open", "done", "all"].map((status) => h("a", { class: `seg${spec.status === status ? " on" : ""}`, href: listSpec(`tasks:${status}`).url, dataset: { nav: "" }, "aria-current": spec.status === status ? "true" : null }, status.charAt(0).toUpperCase() + status.slice(1))));
   } else if (spec.kind === "coding") {
     const counts = (data && data.counts) || (S.meta && S.meta.coding) || {};
     const labels = { review: "To review", suggested: "Suggested", unmatched: "No code", confirmed: "Confirmed", all: "All" };
@@ -846,6 +858,8 @@ async function ensureList(key, { force = false, quiet = false } = {}) {
     else {
       S.list.error = inSentence(error, (why) => `Couldn't load this list (${why}).`);
       renderItems();
+      // The list says so: no grey shapes go on beside it as if the page were still on its way.
+      if (S.route && !S.route.emailId && S.route.list) showOverview();
     }
   }
   return S.list;
@@ -1040,9 +1054,10 @@ function showOverview() {
   chat.setScope(null);
   const { spec, data } = S.list;
   document.title = `${spec.title(data)} · CloseDesk`;
-  const key = `overview:${spec.key}:${data ? "data" : "none"}:${S.meta ? S.meta.version : ""}`;
+  const failed = !data && S.list.error;
+  const key = `overview:${spec.key}:${data ? "data" : failed ? "failed" : "none"}:${S.meta ? S.meta.version : ""}`;
   if (S.shown === key) return;
-  if (!data) return setReader(skeletonReader(), key, { animate: false });
+  if (!data) return setReader(failed ? h("div") : skeletonReader(), key, { animate: false });
   // The same page after a change (mail filed beside it, an email marked done): where it was being read, and its keys.
   const again = { same: S.shown.startsWith(`overview:${spec.key}:data:`) };
   if (spec.kind === "focus") setReader(todayView(data, S.meta, todayActions), key, again);
@@ -1312,7 +1327,7 @@ function showDigest(date) {
       if (wanted()) setReader(digestView(data, { rebuild: rebuildDigest }), key);
     })
     .catch((error) => {
-      if (wanted()) setReader(errorView(error.message), "error");
+      if (wanted()) setReader(errorView(error.message, () => showDigest(date)), "error");
     });
 }
 
@@ -1415,7 +1430,7 @@ function showTrace(id) {
       setReader(traceView(data), key);
     })
     .catch((error) => {
-      if (wanted()) setReader(errorView(error.message), "error");
+      if (wanted()) setReader(errorView(error.message, () => showTrace(id)), "error");
     });
 }
 
@@ -1482,7 +1497,7 @@ function showCalendar(route) {
       if (route.meeting) calendarPage.focusMeeting();
     })
     .catch((error) => {
-      if (wanted()) setReader(errorView(error.message), "error");
+      if (wanted()) setReader(errorView(error.message, () => showCalendar(route)), "error");
     });
 }
 
@@ -1538,6 +1553,15 @@ function showSettings() {
 
 /* ---------- Rendering what the address says ---------- */
 
+/** The panes the address asks for. A page of its own (``true``) has no list beside it. */
+function shape(route) {
+  const doc = ["digest", "settings", "trace", "vendor", "calendar", "month-end"].includes(route.view);
+  ws.classList.toggle("doc", doc);
+  ws.classList.toggle("wide", Boolean(route.file));
+  ws.classList.toggle("reading", Boolean(route.emailId) || doc);
+  return doc;
+}
+
 async function sync() {
   if (S.updating) return; // the updating page stays (setReader), and nothing is fetched from a CloseDesk that is down
   const route = parse();
@@ -1547,10 +1571,7 @@ async function sync() {
   S.route = route;
   // No email in the address now: one still on its way (a slow email, or its file) is dropped when it lands.
   if (!route.emailId) S.emailToken += 1;
-  const doc = ["digest", "settings", "trace", "vendor", "calendar", "month-end"].includes(route.view);
-  ws.classList.toggle("doc", doc);
-  ws.classList.toggle("wide", Boolean(route.file));
-  ws.classList.toggle("reading", Boolean(route.emailId) || doc);
+  const doc = shape(route);
   $(".top-back").hidden = !(route.emailId || doc);
   fitTop(); // the way back takes room from the rest
   if (doc) {
@@ -2738,6 +2759,14 @@ document.addEventListener("keydown", (event) => {
     return;
   }
   if (event.key === "Escape") {
+    // A file's More menu is closed first, not the email under it.
+    const more = event.target.closest && event.target.closest("details.file-more[open]");
+    if (more) {
+      event.preventDefault();
+      more.open = false;
+      $("summary", more).focus();
+      return;
+    }
     if (chat.closeHistory()) return event.preventDefault();
     if (chatCovers() || (document.activeElement && document.activeElement.closest("#chat"))) {
       if (chat.busy()) return;
@@ -2853,6 +2882,7 @@ async function boot() {
   replace($(".top-back"), icon("back", 17));
   replace($(".chat-icon"), icon("chat", 16));
   replace($(".process-icon"), icon("refresh", 16));
+  shape(parse()); // before CloseDesk answers, so no column is drawn and then taken away
   try {
     S.meta = await getJSON("/api/state");
   } catch (error) {

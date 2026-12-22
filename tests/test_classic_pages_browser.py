@@ -66,7 +66,7 @@ def test_today_shows_the_new_mail_by_itself_when_nobody_is_using_it(desk, page):
     page.goto(f"{desk.url}/settings")
     with running(desk.job) as over:
         page.goto(f"{desk.url}/?notice=processing")
-        assert "Processing started" in page.inner_text(".notice")
+        assert page.locator(".job.running").is_visible() and page.locator(".notice").count() == 0  # said once, by the bar
         over()
         page.wait_for_selector(".job.done")
     assert "Read 2 new files" in page.inner_text(".job.done") and page.locator(".notice").count() == 0
@@ -353,7 +353,7 @@ def test_without_scripts_done_says_what_it_did_and_no_button_does_nothing(browse
     page.locator("#focus-rest > summary").click()
     page.locator("li[data-email=demo-inv-10482] form[action*='/complete'] button").click()
     page.wait_for_url("**/?last=*")
-    assert page.locator("noscript .notice").all_inner_texts() == ["Task done. The bill stays in Bills to pay until you mark it done there. It is under Action items, Done, if you want it back."]
+    assert page.locator("noscript .notice").all_inner_texts() == ["Task done. The bill stays in Bills to pay until you mark it done there. It is under Tasks, Done, if you want it back."]
     page.goto(f"{desk.url}/inbox/demo-missing-att")
     assert "off Bills to pay" in page.locator(".preview-done").first.inner_text()
     shown = [button.inner_text() for button in page.locator("button[type=button]").all() if button.is_visible()]
@@ -436,7 +436,7 @@ def test_a_reply_typed_in_the_preview_is_kept_and_is_what_the_mail_app_gets(desk
     page.wait_for_timeout(300)
     assert page.input_value(f"{box} .draft-text") == "My own words, Dana & co.", "back to it, not a new draft over it"
 
-    page.click(f"{box} button:has-text('Redo')")
+    page.click(f"{box} button:has-text('Write it again')")
     page.wait_for_function("box => document.querySelector(box + ' .draft-text').value === 'Second draft.'", arg=box)
     page.click(f"{box} button:has-text('Bring back what I had')")
     assert page.input_value(f"{box} .draft-text") == "My own words, Dana & co."
@@ -1280,3 +1280,88 @@ def test_after_a_correction_from_the_keys_they_are_on_what_is_said_at_the_top(de
     page.locator("#correct textarea").fill("It is from the bank.")
     at = press_and_wait(page, page.locator("#correct button[type=submit]"))
     assert at["tag"] == "P" and "Category corrected" in at["words"], at
+
+
+def test_the_focus_ring_shows_on_the_dark_strips(desk, page):
+    page.goto(f"{desk.url}/actions")
+    page.click("#chat-toggle")
+    close = page.locator("#chat [data-action='close-chat']")
+    close.focus()
+    page.keyboard.press("Shift+Tab")
+    page.keyboard.press("Tab")
+    assert close.evaluate("el => getComputedStyle(el).outlineColor") == "rgb(255, 255, 255)"
+    page.evaluate("""() => { const box = document.querySelector('#toast'); box.hidden = false;
+      box.innerHTML = '<span>Done.</span><button type="button">Undo</button>'; box.querySelector('button').focus(); }""")
+    assert page.locator("#toast button").evaluate("el => getComputedStyle(el).outlineColor") == "rgb(255, 255, 255)"
+
+
+def test_nothing_slides_for_those_who_ask_for_less_movement(desk, page):
+    page.emulate_media(reduced_motion="reduce")
+    page.goto(f"{desk.url}/actions")
+    page.click("#chat-toggle")
+    page.evaluate("""() => { for (const name of ['drawer', 'chat-history']) { const el = document.createElement('div');
+      el.className = name; el.id = `moves-${name}`; document.body.append(el); } }""")
+    for selector in ("#moves-drawer", "#moves-chat-history"):
+        assert page.locator(selector).evaluate("el => getComputedStyle(el).animationName") == "none"
+    assert page.locator("#chat").evaluate("el => getComputedStyle(el).transitionDuration") == "0s"
+
+
+@pytest.mark.parametrize("path", ["/settings", "/coding", "/bills", "/fraud"])
+def test_headings_are_in_order_for_a_screen_reader(desk, page, path):
+    page.goto(f"{desk.url}{path}")
+    levels = page.locator(".main :is(h1,h2,h3,h4,h5,h6)").evaluate_all(
+        "all => all.map(h => Number(h.getAttribute('aria-level') || h.tagName[1]))")
+    assert levels[0] == 1 and all(after <= before + 1 for before, after in zip(levels, levels[1:])), levels
+
+
+def test_a_link_within_grey_text_is_underlined(desk, page):
+    for address in ("/settings", "/app/settings", "/app/calendar"):
+        page.goto(f"{desk.url}{address}")
+        page.wait_for_selector("h1")
+        page.evaluate("""document.body.insertAdjacentHTML('beforeend', '<p class="muted">See <a id="grey-link" href="#x">this</a>.</p>')""")
+        line = page.locator("#grey-link").evaluate("el => getComputedStyle(el).textDecorationLine")
+        assert line == "underline", address
+
+
+# Settings ----------------------------------------------------------------------------------------------------------
+
+
+def test_settings_cards_are_stacked_with_sync_inbox_first_and_one_gap_between_all(desk, page):
+    page.set_viewport_size({"width": 1366, "height": 768})
+    page.goto(f"{desk.url}/settings")
+    boxes = page.eval_on_selector_all(".main .panel", "all => all.map(e => { const b = e.getBoundingClientRect(); return [e.id, b.left, b.top, b.bottom, e.parentElement.className]; })")
+    assert boxes[0][0] == "outlook" and boxes[0][1] == boxes[1][1], boxes[:2]
+    gaps = [round(later[2] - earlier[3]) for earlier, later in zip(boxes, boxes[1:]) if later[1] == earlier[1]]
+    assert gaps and min(gaps) == max(gaps) == 12, (gaps, boxes)
+
+
+# Loading the sample -------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("path, full", [("/", False), ("/settings", True)])
+def test_loading_the_sample_says_so_on_its_button(settings, store, request, page, path, full):
+    app = web.create_app(settings, request.getfixturevalue("loaded") if full else store)
+    with serving(app) as base:
+        page.goto(base + path)
+        page.route("**/demo/reload", lambda route: route.fulfill(status=204))  # no new page: this one, as it is while it loads
+        button = page.locator("form[action='/demo/reload'] button")
+        button.click()
+        page.wait_for_timeout(300)
+        assert button.inner_text() == "Loading the sample…" and button.is_disabled()
+
+
+def test_laters_menu_is_scrolled_into_sight_where_it_opens_below_the_window(desk, page):
+    page.set_viewport_size({"width": 1366, "height": 768})
+    page.goto(desk.url)
+    opener = page.locator(".focus-list details.later > summary").first
+    opener.evaluate("e => { const main = document.querySelector('.main'); main.scrollTop += e.getBoundingClientRect().bottom - (innerHeight - 20); }")
+    opener.click()
+    page.wait_for_timeout(200)
+    box = page.locator("details.later[open] .later-pop").bounding_box()
+    assert box["y"] + box["height"] <= 769, box  # a part of a pixel over is in sight
+
+
+def test_classic_link_buttons_and_tabs_have_the_round_corners_of_buttons(desk, page):
+    for path, selector in (("/actions", ".tabs a"), ("/actions", ".toolbar a.ghost"), ("/coding", ".chips a")):
+        page.goto(desk.url + path)
+        assert page.locator(selector).first.evaluate("e => getComputedStyle(e).borderTopLeftRadius") == "8px", (path, selector)

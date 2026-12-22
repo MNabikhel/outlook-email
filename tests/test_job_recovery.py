@@ -10,6 +10,22 @@ from controller_inbox import outlook_sync, web
 from test_outlook_sync import FakeOutlook, NOW, sync
 
 
+@pytest.mark.parametrize("about, next_step", [(None, True), ({"kind": "sort"}, False)])
+def test_a_run_that_fails_for_no_known_reason_says_what_to_do_next(about, next_step):
+    job = web.ProcessJob()
+
+    def fails(progress):
+        raise RuntimeError("something odd")
+
+    job.start(fails, about=about)
+    for _ in range(200):
+        if job.snapshot()["state"] != "running":
+            break
+        threading.Event().wait(0.02)
+    said = job.snapshot()["error"]
+    assert said.startswith("something odd") and ("Press Process new mail to try again." in said) is next_step, said
+
+
 def test_job_can_restart_after_thread_start_fails():
     job = web.ProcessJob()
     with patch.object(threading.Thread, "start", side_effect=RuntimeError("can't start new thread")):

@@ -4276,7 +4276,7 @@ def draft_reply(settings: Settings, email: EmailRecord, *, instructions: str = "
             if finished.get("reason") == "length":
                 note = "The draft was cut off at the end: finish it before you send it."
         except Exception as exc:  # any model failure falls back to the template
-            why = failure_note(exc, settings).replace("Ask again", "Press Redo").replace("ask again", "press Redo")
+            why = failure_note(exc, settings).replace("Ask again", "Press Write it again").replace("ask again", "press Write it again")
             note = f"This is a starter template. {why}"
         if text and ungrounded_amounts(text, email, also=instructions):
             text, mode = "", "template"
@@ -4319,7 +4319,7 @@ def _payment_reply(settings: Settings, store: Store, email: EmailRecord, box: di
     try:
         text = _write_draft(settings, store, [{"role": "system", "content": DRAFT_SYSTEM}, {"role": "user", "content": ask}], finished)
     except Exception as exc:  # any model failure leaves the plain reply
-        why = failure_note(exc, settings).replace("Ask again", "Press Redo").replace("ask again", "press Redo")
+        why = failure_note(exc, settings).replace("Ask again", "Press Write it again").replace("ask again", "press Write it again")
         return _reply(email, plain, "facts", f"{note} What you asked for isn't in it. {why}")
     if finished.get("reason") == "length":
         return _reply(email, plain, "facts", f"{note} What you asked for isn't in it: the model's reply was cut off.")

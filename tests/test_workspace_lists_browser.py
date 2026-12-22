@@ -260,6 +260,11 @@ def test_the_fraud_page_counts_cleared_mail_apart(site, page, loaded):
     chip = page.locator("#list .fchip", has_text="Cleared")
     chip.click()
     assert _rows(page).count() == counts["cleared"] + 1
+    loaded.save_fraud_check(held, level="high", score=90, signals=[], at="2026-09-22T12:00:00+00:00")
+    page.reload()
+    row = page.locator(f'#list .item[data-key="{held}"]')
+    row.wait_for()
+    assert row.locator(".tag").first.inner_text().strip().lower() == "cleared" and "Blocked" not in page.inner_text("body")
 
 
 @pytest.mark.parametrize("width", [390, 900, 1440])

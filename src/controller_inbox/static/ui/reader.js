@@ -1,7 +1,7 @@
 /* The reading pane: one email (header, why it was flagged, what was read from it, tasks, files, coding,
    fraud check), and an attachment's Page, Tables and Text views. */
 
-import { h, icon, replace, toast, plural, isTyping, keepTabIn, saveFrom, $ } from "./dom.js";
+import { h, icon, replace, toast, plural, isTyping, keepTabIn, reducedMotion, saveFrom, $ } from "./dom.js";
 import { getJSON, getBlob, postJSON, mailPath, filePath, inSentence } from "./api.js";
 import { previewPane, thumb } from "./preview.js";
 import { keep, kept } from "./kept.js";
@@ -151,7 +151,17 @@ function copyBox(d, ctx) {
     button.disabled = true;
     try {
       const result = await postJSON(`/api/mail/${enc(d.id)}/copy`, { answer });
-      toast(result.message, { tone: "ok", ms: 7000 });
+      // Closing this copy marks this email done, so it can be taken back. Closing the others can't be, from here.
+      const undo = async () => {
+        try {
+          const back = await postJSON(`/api/mail/${enc(d.id)}/done`, { done: false });
+          toast(back.message || "Back in its list.", { tone: "ok" });
+          ctx.reload(true);
+        } catch (error) {
+          toast(error.message, { tone: "error", ms: 8000 });
+        }
+      };
+      toast(result.message, answer === "same" || answer === "other" ? { tone: "ok", ms: 8000, action: "Undo", onAction: undo } : { tone: "ok", ms: 7000 });
       ctx.reload(true);
     } catch (error) {
       button.disabled = false;
@@ -271,7 +281,7 @@ function facts(d, ctx) {
   return h(
     "div",
     { class: "rd-grid2" },
-    section("Why it was flagged", {}, reasons, lesson, flags.length ? h("div", { class: "rd-flags" }, flags.map((flag) => h("span", { class: `flag flag-${flag}` }, flag.replace(/_/g, " ")))) : null),
+    section(d.locked || d.caution ? "Why it was flagged" : "Why it is here", {}, reasons, lesson, flags.length ? h("div", { class: "rd-flags" }, flags.map((flag) => h("span", { class: `flag flag-${flag}` }, flag === "payment_caution" ? "Check before paying" : flag.replace(/_/g, " ")))) : null),
     rows.length
       ? section(
           "What was read from it",
@@ -397,7 +407,7 @@ function statementCheck(d, ctx) {
 
 // The files whose pages can be pictures of text (agent.file_kind); any other without text is no scan.
 const PICTURED = /^(pdf|picture|heic|heif|webp)$/i;
-const SEARCH_STATE = { indexed: "Indexed for search", waiting: "Not indexed yet", changed: "Changed since indexed" };
+const SEARCH_STATE = { waiting: "Not in search by meaning yet", changed: "Changed since it was added" };
 
 /** What can be done with a file: to look at it and to download it in sight, the rest under More. */
 function fileActions(d, file, base, ctx) {
@@ -1010,7 +1020,7 @@ function newReply(id, name, left) {
   const text = h("textarea", { class: "draft-text", rows: "8", "aria-label": "Reply draft" });
   const askFor = h("input", { type: "text", maxlength: "300", placeholder: "Optional: what should it say? (e.g. yes, Friday)", "aria-label": "What the reply should say" });
   const note = h("span", { class: "draft-note muted small", "aria-live": "polite" });
-  const redo = btn("Redo", { class: "btn-sm", onclick: () => box.write() });
+  const redo = btn("Write it again", { class: "btn-sm", onclick: () => box.write() });
   // The address and subject for the mail app; the link always carries the words in the box, not the first draft's.
   let mail = left.mail || "";
   let locked = false;
@@ -1130,12 +1140,12 @@ export function draftReply(d, root) {
   const box = replyBox(d, { open: true });
   if (!box.isConnected) $(".rd-head", root).after(box);
   const text = $(".draft-text", box);
-  // A reply is there already: back to it, as it was left. Redo asks for another.
+  // A reply is there already: back to it, as it was left. Write it again asks for another.
   const there = text.value.trim();
   // The keys are in the box either way: left on the button, what is typed next would be the list's keys (e is Done).
   text.focus({ preventScroll: true });
   if (!there) box.write();
-  box.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  box.scrollIntoView({ block: "nearest", behavior: reducedMotion() ? "auto" : "smooth" });
 }
 
 /** The request for what the statement check didn't find, in the reply box; one being written comes back with Undo. */
@@ -2210,7 +2220,7 @@ export function fileView(data, tab, ctx) {
     { class: "tabs", role: "tablist" },
     file.show ? h("a", { class: `tab${tab === "preview" ? " on" : ""}`, role: "tab", "aria-selected": String(tab === "preview"), href: ctx.fileUrl(file.n, "preview"), dataset: { nav: "", replace: "" } }, icon("file", 14), "Preview") : null,
     file.preview ? h("a", { class: `tab${tab === "page" ? " on" : ""}`, role: "tab", "aria-selected": String(tab === "page"), href: ctx.fileUrl(file.n, "page"), dataset: { nav: "", replace: "" } }, icon("eye", 14), "Page") : null,
-    h("a", { class: `tab${tab === "tables" ? " on" : ""}`, role: "tab", "aria-selected": String(tab === "tables"), href: ctx.fileUrl(file.n, "tables"), dataset: { nav: "", replace: "" } }, icon("table", 14), `Tables (${data.tables.length})`),
+    data.tables.length ? h("a", { class: `tab${tab === "tables" ? " on" : ""}`, role: "tab", "aria-selected": String(tab === "tables"), href: ctx.fileUrl(file.n, "tables"), dataset: { nav: "", replace: "" } }, icon("table", 14), `Tables (${data.tables.length})`) : null,
     h("a", { class: `tab${tab === "text" ? " on" : ""}`, role: "tab", "aria-selected": String(tab === "text"), href: ctx.fileUrl(file.n, "text"), dataset: { nav: "", replace: "" } }, icon("text", 14), `Text (${data.parts.length})`)
   );
   let content;

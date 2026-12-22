@@ -94,7 +94,7 @@ function notRead(rows, actions) {
             "div",
             { class: "row-actions" },
             h("button", { type: "button", class: "btn btn-sm", onclick: () => actions.openFailed() }, "Open the folder"),
-            h("button", { type: "button", class: "btn btn-sm btn-primary", title: "Take this off Today. The files stay in their folder.", onclick: () => actions.okFailed(row.files_to) }, "OK")
+            h("button", { type: "button", class: "btn btn-sm btn-primary", title: "Take this off Today. The files stay in their folder.", onclick: () => actions.okFailed(row.files_to) }, "Take off Today")
           )
         : null
     )
@@ -157,7 +157,7 @@ export function todayView(data, meta, actions) {
         kpi("Open tasks", k.open_actions, "", "/app/tasks"),
         kpi(tasksSaid("Overdue", k.overdue_actions, data.focus.filter((row) => row.overdue).length), k.overdue_actions, k.overdue_actions ? "warn" : ""),
         kpi(tasksSaid("Due today", k.due_today, data.focus.filter((row) => row.due_today).length), k.due_today),
-        kpi("Fraud flags", meta.counts.fraud_alerts, meta.counts.fraud_alerts ? "danger" : "", "/app/fraud"),
+        kpi("Held for fraud", meta.counts.fraud_alerts, meta.counts.fraud_alerts ? "danger" : "", "/app/fraud"),
         meta.coding.review && !meta.coding.waiting ? kpi("AP to code", meta.coding.review, "", "/app/coding") : null
       ),
       ...todayBrief(data, meta, actions),
@@ -319,7 +319,7 @@ export function meetingsCard(meetings) {
 function flaggedSaid({ held, caution }) {
   if (!held && !caution) return "Nothing is flagged right now.";
   if (!held) return `${plural(caution, "email")} to double-check before paying.`;
-  return `${plural(held, "email")} blocked right now${caution ? `, ${caution} more to double-check` : ""}.`;
+  return `${plural(held, "email")} held right now${caution ? `, ${caution} more to double-check` : ""}.`;
 }
 
 export function fraudView(data) {
@@ -335,12 +335,12 @@ export function fraudView(data) {
       h(
         "p",
         { class: "lede" },
-        `An email is blocked as possible payment fraud when its sender asks, in their own words, to change bank details or to buy gift cards and you haven't said you trust them, when such a request in a file or a quoted email comes with other warning signs, or when you report it or have taught its sender's mail as a payment-instruction change. Nothing on it is processed and its files are locked. Other signs add up to a score: from ${data.caution_at}, and for any other word of changed bank details, an email gets a “double-check before paying” note that doesn't block work.`
+        `An email is held as possible payment fraud when its sender asks, in their own words, to change bank details or to buy gift cards and you haven't said you trust them, when such a request in a file or a quoted email comes with other warning signs, or when you report it or have taught its sender's mail as a payment-instruction change. Nothing on it is processed and its files are locked. Other signs add up to a score: from ${data.caution_at}, and for any other word of changed bank details, an email gets a “double-check before paying” note that doesn't block work.`
       ),
       h(
         "div",
         { class: "kpis" },
-        kpi("Blocked", data.counts.held, "danger"),
+        kpi("Held", data.counts.held, "danger"),
         kpi("Caution", data.counts.caution, "warn"),
         data.counts.cleared ? kpi("Cleared by you", data.counts.cleared) : null,
         kpi("Trusted domains", data.trusted_domains),
@@ -638,7 +638,7 @@ export function digestView(data, { rebuild } = {}) {
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(data.markdown || "");
-      toast("Markdown copied. Paste it into an email or notes.");
+      toast("Copied. Paste it into an email or notes.");
     } catch (error) {
       toast("Couldn't copy. Select the text instead.", { tone: "error" });
     }
@@ -688,10 +688,10 @@ export function digestView(data, { rebuild } = {}) {
         comingUp(p.coming_up || []),
         p.finance || (p.invoices_to_enter || []).length || (p.cash_to_apply || []).length
           ? card("Invoices to enter", list(p.invoices_to_enter, "No new vendor invoices."), h("h2", { class: "rd-h" }, "Cash to apply"), list(p.cash_to_apply, "No remittances."), ...(p.finance ? [h("h2", { class: "rd-h" }, "Close / reconcile"), list(p.close_items, "No close items.")] : []))
-          : card(`Open tasks with no due date${undated.length ? ` (${undated.length})` : ""}`, ...few(undated, 8, "Nothing undated is open."))
+          : card(`Open tasks with no due date${undated.length ? ` (${undated.length})` : ""}`, ...few(undated, 8, "None."))
       ),
       data.markdown
-        ? h("details", { class: "card" }, h("summary", { class: "rd-h" }, "Markdown copy"), h("div", { class: "row-actions" }, h("button", { type: "button", class: "btn btn-sm", onclick: copy }, icon("copy", 14), "Copy")), h("pre", { class: "md-copy" }, data.markdown))
+        ? h("details", { class: "card" }, h("summary", { class: "rd-h" }, "Text to paste into an email or notes"), h("div", { class: "row-actions" }, h("button", { type: "button", class: "btn btn-sm", onclick: copy }, icon("copy", 14), "Copy")), h("pre", { class: "md-copy" }, data.markdown))
         : null,
       past
     )

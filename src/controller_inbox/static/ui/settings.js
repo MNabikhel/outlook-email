@@ -518,7 +518,7 @@ export function createSettings(ctx) {
       "model",
       "Local model",
       "chat",
-      `An optional model${m.elsewhere ? "" : " on this computer"}, through LM Studio, reads the short packet the scripts pull from each email, writes summaries and tasks, and answers in Ask CloseDesk. ` +
+      `An optional model${m.elsewhere ? "" : " on this computer"}, through LM Studio, reads the text CloseDesk takes from each email, writes summaries and tasks, and answers in Ask CloseDesk. ` +
         (m.elsewhere ? `It is set to run at ${m.elsewhere}, which is not this computer: the text of your mail is sent there.` : "Nothing leaves this computer."),
       h("div", { class: "set-banner-row" }, banner, recheck),
       status("model"),
@@ -531,7 +531,7 @@ export function createSettings(ctx) {
         "details",
         { class: "set-more" },
         h("summary", null, "How CloseDesk uses the model"),
-        h("p", null, "The fast scripts pull text, amounts, dates, and file types, then file a draft. The model reads that short packet — never the raw files — and writes the category, folder, a one-line summary, and tasks. The most important mail is read first."),
+        h("p", null, "CloseDesk first reads the text, amounts and dates itself and files the email. The model is then given that text, never the files, and writes the category, folder, a one-line summary, and tasks. The most important mail is read first."),
         h("p", null, "In ", b("Ask CloseDesk"), ", the model reads the text pulled from attachments (PDF pages, workbook cells and formulas, Word drafts with tracked changes, slides) and can open other emails and their files to answer. It notes what it finds and checks its answer against those notes. Files on an email flagged as possible fraud are never given to it."),
         h("p", null, "Guard rails that hold even with a small model:"),
         h(

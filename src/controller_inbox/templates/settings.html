@@ -19,46 +19,44 @@
 {% block heading %}Settings{% endblock %}
 {% block body %}
 {# The mail first, then how the pages look, this copy, and the local model, which nobody needs, last: as in the workspace. #}
-<section class="split">
-  <article class="panel">
-    <h3>Getting mail in (no Outlook add-in or IT approval needed)</h3>
-    {% include "_export_help.html" %}
-    <form method="post" action="/process">
-      <button type="submit" {{ 'disabled' if job.state == 'running' else '' }}>Process new mail</button>
-    </form>
-    <p class="muted">
-      Files that are read move to <code>inbox/processed</code>. Attachments are unpacked into <code>inbox/extracted</code>.
-      Anything that cannot be read goes to <code>{{ inbox_failed }}</code> with a note saying why.
-      If attachments were saved separately, put them in <code>{{ inbox_attachments }}/&lt;same name as the message&gt;/</code>.
-    </p>
-    {% if ocr_engine %}
-    <p class="muted">Scanned PDFs and pictures are read with {{ ocr_engine }} on this computer.</p>
-    {% else %}
-    <p class="muted">{{ ocr_missing }}</p>
+<article class="panel" id="outlook">
+  <h3>Sync inbox</h3>
+  <p><b>Classic Outlook (Windows):</b> CloseDesk can copy your mail from it by itself, and your calendar if you like. It only reads: nothing in Outlook is changed. <a href="/app/settings#set-outlook">Connect it, or change how it syncs, in the workspace →</a></p>
+  <h4>Microsoft 365 sign-in (optional, needs IT)</h4>
+  {% if graph_configured %}
+  <p>Microsoft 365 sign-in is set up on this computer and only reads your mail. Last Outlook sync: {{ last_sync | shortdt if last_sync else 'never' }}</p>
+  <div id="graph-sign-in"{% if graph_sign_in.state == "waiting" %} data-signing-in{% endif %}>
+    {% if graph_note and graph_sign_in.state != "waiting" %}<p class="warn-box">{{ graph_note }}</p>{% endif %}
+    {% if graph_sign_in.can %}
+    {% if graph_sign_in.state == "waiting" %}
+    <p>Open <a href="{{ graph_sign_in.url }}" target="_blank" rel="noopener">{{ graph_sign_in.url }}</a>, type this code, and sign in with your work account:</p>
+    <p class="sign-in-code">{{ graph_sign_in.code }}</p>
+    <p class="muted">Only type a code you asked for here yourself. This page says when you are signed in.</p>
+    {% elif graph_sign_in.said %}<p class="{{ 'notice' if graph_sign_in.state == 'done' else 'warn-box' }}" role="status">{{ graph_sign_in.said }}</p>{% endif %}
+    <form method="post" action="/settings/graph-sign-in"><button type="submit"{% if not graph_note %} class="ghost"{% endif %}>{{ "Get a new code" if graph_sign_in.state == "waiting" else "Sign in to Microsoft 365" }}</button></form>
     {% endif %}
-  </article>
-  <article class="panel" id="outlook">
-    <h3>Sync inbox</h3>
-    <p><b>Classic Outlook (Windows):</b> CloseDesk can copy your mail from it by itself, and your calendar if you like. It only reads: nothing in Outlook is changed. <a href="/app/settings#set-outlook">Connect it, or change how it syncs, in the workspace →</a></p>
-    <h4>Microsoft 365 sign-in (optional, needs IT)</h4>
-    {% if graph_configured %}
-    <p>Microsoft 365 sign-in is set up on this computer and only reads your mail. Last Outlook sync: {{ last_sync | shortdt if last_sync else 'never' }}</p>
-    <div id="graph-sign-in"{% if graph_sign_in.state == "waiting" %} data-signing-in{% endif %}>
-      {% if graph_note and graph_sign_in.state != "waiting" %}<p class="warn-box">{{ graph_note }}</p>{% endif %}
-      {% if graph_sign_in.can %}
-      {% if graph_sign_in.state == "waiting" %}
-      <p>Open <a href="{{ graph_sign_in.url }}" target="_blank" rel="noopener">{{ graph_sign_in.url }}</a>, type this code, and sign in with your work account:</p>
-      <p class="sign-in-code">{{ graph_sign_in.code }}</p>
-      <p class="muted">Only type a code you asked for here yourself. This page says when you are signed in.</p>
-      {% elif graph_sign_in.said %}<p class="{{ 'notice' if graph_sign_in.state == 'done' else 'warn-box' }}" role="status">{{ graph_sign_in.said }}</p>{% endif %}
-      <form method="post" action="/settings/graph-sign-in"><button type="submit"{% if not graph_note %} class="ghost"{% endif %}>{{ "Get a new code" if graph_sign_in.state == "waiting" else "Sign in to Microsoft 365" }}</button></form>
-      {% endif %}
-    </div>
-    {% else %}
-    <p>Microsoft 365 sign-in (for new Outlook or Outlook on the web) isn't set up on this computer: it needs an app your IT team registers for CloseDesk, and it would only read your mail. Ask IT if you need it. The drop folder works without it.</p>
-    {% endif %}
-  </article>
-</section>
+  </div>
+  {% else %}
+  <p>Microsoft 365 sign-in (for new Outlook or Outlook on the web) isn't set up on this computer: it needs an app your IT team registers for CloseDesk, and it would only read your mail. Ask IT if you need it. The drop folder works without it.</p>
+  {% endif %}
+</article>
+<article class="panel">
+  <h3>Getting mail in (no Outlook add-in or IT approval needed)</h3>
+  {% include "_export_help.html" %}
+  <form method="post" action="/process">
+    <button type="submit" {{ 'disabled' if job.state == 'running' else '' }}>Process new mail</button>
+  </form>
+  <p class="muted">
+    Files that are read move to <code>inbox/processed</code>. Attachments are unpacked into <code>inbox/extracted</code>.
+    Anything that cannot be read goes to <code>{{ inbox_failed }}</code> with a note saying why.
+    If attachments were saved separately, put them in <code>{{ inbox_attachments }}/&lt;same name as the message&gt;/</code>.
+  </p>
+  {% if ocr_engine %}
+  <p class="muted">Scanned PDFs and pictures are read with {{ ocr_engine }} on this computer.</p>
+  {% else %}
+  <p class="muted">{{ ocr_missing }}</p>
+  {% endif %}
+</article>
 {% if sort_again.message %}
 <section class="panel" id="sort-again">
   <h3>Sort my mail again</h3>
@@ -104,7 +102,7 @@
   {% else %}
   <p>Load the built-in sample to see the dashboard before your own mail is in the folder. The first time you process your own mail, the sample is removed.</p>
   <form method="post" action="/demo/reload">
-    <button type="submit">Load sample mailbox</button>
+    <button type="submit" data-loading="Loading the sample…">Load sample mailbox</button>
   </form>
   {% endif %}
 </section>
@@ -290,9 +288,6 @@
         note.hidden = !warning;
       });
     });
-    document.querySelectorAll('[data-loading]').forEach(function (button) {
-      button.form.addEventListener('submit', function () { button.disabled = true; button.textContent = button.dataset.loading; });
-    });
   </script>
   {% endif %}
   {% if model_fit %}
@@ -467,7 +462,7 @@
     <span class="muted"><small>A model loaded in LM Studio with less is reloaded with this on the next question, and one CloseDesk loaded with more is reloaded with it now. A model too big for that is loaded with the most this computer fits. Other servers: set the context length there.</small></span>
   </form>
   <p><a href="/settings?recheck=1">Check again</a></p>
-  <p>The fast scripts pull text, amounts, dates, and file types, then file a draft. The model reads that short packet — never the raw files — and writes the category, folder, a one-line summary, and tasks. The most important mail is read first.</p>
+  <p>CloseDesk first reads the text, amounts and dates itself and files the email. The model is then given that text, never the files, and writes the category, folder, a one-line summary, and tasks. The most important mail is read first.</p>
   <p>In <b>Ask CloseDesk</b>, the model reads the text pulled from attachments (PDF pages, workbook cells and formulas, Word drafts with tracked changes, slides) and can open other emails and their files to answer. It notes what it finds and checks its answer against those notes. Files on an email flagged as possible fraud are never given to it.</p>
   <p>Guard rails that hold even with a small model:</p>
   <ul class="plain">

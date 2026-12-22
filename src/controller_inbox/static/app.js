@@ -128,6 +128,10 @@
     const row = form.closest("tr, li");
     const named = row ? $(".subj, .focus-top a, strong", row) : $("h2", form.closest(".preview, .detail") || main);
     const what = form.dataset.what || named?.textContent.trim();
+    // "Close this copy" and "keep the other" mark this email done: taken back as Done is. Not the answer that closes the
+    // other emails, which this Undo wouldn't open again.
+    const copy = action.pathname.match(/^(\/inbox\/[^/]+)\/copy$/);
+    if (copy && what) return ["same", "other"].includes(button?.value) ? { what, copy: true, undo: `${copy[1]}/done?undo=1` } : null;
     if (!item || !what) return null;
     if (how === "mark") {
       const mark = (button?.name === "mark" ? button : form.elements.mark)?.value || "";
@@ -242,7 +246,7 @@
     const tasks = closed ? `, with its ${closed === 1 ? "open task" : `${closed} open tasks`}` : "";
     const off = billsOff ? `Its ${billsOff === 1 ? "bill is" : `${billsOff} bills are`} off Bills to pay too` : "";
     // A task that ends in "?" or "!" needs no full stop before what follows (static/ui/main.js: stop).
-    const said = [`Marked done${tasks}: ${what}`, callLeft && "The call to make before paying stays in Action items", LAST, off].filter(Boolean).reduce((all, next) => `${all}${/[.?!…]$/.test(all) ? "" : "."} ${next}`);
+    const said = [`Marked done${tasks}: ${what}`, callLeft && "The call to make before paying stays in Tasks", LAST, off].filter(Boolean).reduce((all, next) => `${all}${/[.?!…]$/.test(all) ? "" : "."} ${next}`);
     toast(mark === "not_bill" ? `Taken off, not a bill: ${what}` : said, 8000, () =>
       sendUndo(`${undo}${undo.includes("?") ? "&" : "?"}next=${encodeURIComponent(here())}`, what, mark ? [["bill", bill], ["mark", ""]] : [])
     );
@@ -264,11 +268,13 @@
     // Put away, or back; not what an Undo made of it, nor a day that was refused.
     const putAway = Boolean(place.done?.later) && !place.done.undone && ["later-away", "later-past-due", "later-back"].includes(noticed);
     if (putAway && arrived.redirectCount) sayLater(place.done);
-    else if (place.done && !place.done.later && arrived.redirectCount && (!noticed || aBill)) sayDone(place.done);
-    if (aBill || putAway) forgetNotice(); // said once, with its name
+    else if (place.done && !place.done.later && !place.done.copy && arrived.redirectCount && (!noticed || aBill)) sayDone(place.done);
+    const closedCopy = Boolean(place.done?.copy) && noticed === "copy-closed" && arrived.redirectCount;
+    if (closedCopy) toast(document.body.dataset.said, 8000, () => sendUndo(`${place.done.undo}&next=${encodeURIComponent(here())}`, place.done.what));
+    if (aBill || putAway || closedCopy) forgetNotice(); // said once, with its name
     // An address that points at a part of this page goes there: what happened is said in it.
     if (place.at !== here() || document.getElementById(decodeURIComponent(location.hash.slice(1)))) return;
-    const said = noticed && !aBill && !putAway && document.body.dataset.said;
+    const said = noticed && !aBill && !putAway && !closedCopy && document.body.dataset.said;
     const notice = said && $$(".main > .notice").find((el) => el.textContent.trim() === said);
     // The notice at the top of the page pushes the rest down by its own height.
     goTo(place, notice ? notice.nextElementSibling.offsetTop - notice.offsetTop : 0);
@@ -396,7 +402,7 @@
 
   // A refused request says why in "detail" (for example, files open only on the computer running CloseDesk).
   const refusal = (response, data) =>
-    typeof data.detail === "string" && data.detail ? data.detail : `That didn't work (the server said ${response.status}).`;
+    typeof data.detail === "string" && data.detail ? data.detail : `That didn't work (CloseDesk had error ${response.status}).`;
 
   /* A download as a link with "download" is one: the page stays, and the CloseDesk window saves it (going to it
      instead, the macOS window would show a file it can show, with no way back). */
@@ -564,6 +570,20 @@
     else sayGone();
   });
 
+  /* A button whose work takes a while says so once it is pressed, and can't be pressed again. */
+  const loading = new Map(); // button: what it said before
+  window.addEventListener("submit", (event) => {
+    const button = event.submitter;
+    if (event.defaultPrevented || !button?.dataset.loading) return;
+    loading.set(button, button.textContent);
+    button.disabled = true;
+    button.textContent = button.dataset.loading;
+  });
+  window.addEventListener("pageshow", () => {
+    loading.forEach((said, button) => ((button.disabled = false), (button.textContent = said))); // Back to this page
+    loading.clear();
+  });
+
   let slow = 0;
   let sentAt = 0; // when a form was sent whose answer isn't here yet
   window.addEventListener("submit", (event) => {
@@ -700,7 +720,7 @@
     const note = $(".draft-note", box);
     const back = $("[data-action='undo-draft']", box);
     box.hidden = false;
-    // A reply is there already: back to it, as it was left. Redo asks for another.
+    // A reply is there already: back to it, as it was left. Write it again asks for another.
     // The request to a vendor (about a statement) is another text: what is there can be brought back.
     if (text.value.trim() && !box.contains(button) && !button.dataset.about) return text.focus({ preventScroll: true });
     if (button.dataset.about) box.scrollIntoView({ block: "center" });
@@ -723,7 +743,7 @@
         const why = await response.json().catch(() => null);
         const said = why && typeof why.detail === "string" ? why.detail : "";
         // A letter asked for (a statement's, say) says why in whole sentences of its own.
-        throw new Error(said && button.dataset.about ? said : `Couldn't write a draft: ${said || `the server said ${response.status}.`}`);
+        throw new Error(said && button.dataset.about ? said : `Couldn't write a draft: ${said || `CloseDesk had an error (${response.status}).`}`);
       }
       const data = await response.json();
       fillReply(box, {
@@ -1389,7 +1409,7 @@
         body: JSON.stringify({ model: form.dataset.model, minutes: $("input", form).value.trim() }),
       });
       const reply = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(reply.detail || `the server said ${response.status}`);
+      if (!response.ok) throw new Error(reply.detail || `CloseDesk had an error (${response.status})`);
       status.textContent = reply.message || "Saved.";
       // The same question about the same email, or about all mail (null) if it was: not whatever is open now.
       ask(form.dataset.question, form.dataset.email || null);
@@ -1446,7 +1466,7 @@
         body: JSON.stringify({ model: box.dataset.model, size: Number(box.dataset.size), chat_id: chatId }),
       });
       const reply = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(reply.detail || `the server said ${response.status}`);
+      if (!response.ok) throw new Error(reply.detail || `CloseDesk had an error (${response.status})`);
       status.textContent = reply.message || "Reloaded.";
       buttons.forEach((each) => each.remove());
       settled();
@@ -1484,7 +1504,7 @@
       const response = await fetch(button.dataset.href, { method: "POST", headers: { "X-CloseDesk": "1" } });
       const reply = await response.json().catch(() => ({}));
       if (!reply.started) {
-        say(reply.message || `It didn't start (the server said ${response.status}).`);
+        say(reply.message || `It didn't start (CloseDesk had error ${response.status}).`);
         button.disabled = false;
         return;
       }
@@ -1570,7 +1590,7 @@
     const query = historySearch.value.trim();
     const response = await fetch(`/chats?q=${encodeURIComponent(query)}&limit=${limit}`).catch(() => null);
     if (!response || !response.ok) {
-      const why = response ? `Past conversations couldn't be loaded (the server said ${response.status}).` : NOT_ANSWERING;
+      const why = response ? `Past conversations couldn't be loaded (CloseDesk had error ${response.status}).` : NOT_ANSWERING;
       historyList.innerHTML = `<li class="chat-history-empty" role="status">${escapeHtml(why)}</li>`;
       return;
     }
@@ -1668,7 +1688,7 @@
     if (making && making.round === round) return making.id;
     const made = (async () => {
       const response = await fetch("/chats", { method: "POST", headers: JSON_HEADERS });
-      if (!response.ok) throw new Error(`the server said ${response.status}`);
+      if (!response.ok) throw new Error(`CloseDesk had error ${response.status}`);
       const { id } = await response.json();
       for (const upload of adding) if (!upload.id && upload.round === round) upload.id = id;
       if (!chatId && round === chatRound) rememberChat(id);
@@ -1698,7 +1718,7 @@
       const form = new FormData();
       files.forEach((file) => form.append("files", file, file.name));
       const response = await fetch(`/chats/${encodeURIComponent(id)}/files`, { method: "POST", headers: { "X-CloseDesk": "1" }, body: form });
-      if (!response.ok) throw new Error(`the server said ${response.status}`);
+      if (!response.ok) throw new Error(`CloseDesk had error ${response.status}`);
       const result = await response.json();
       added = result.files || [];
       if (live && live.id === id) live.files = added;
@@ -2050,6 +2070,10 @@
     return open[0];
   };
   document.addEventListener("click", (event) => closeMenus(event.target instanceof Element ? event.target.closest("details.later") : null), true);
+  // One that opens below the window's edge is scrolled into sight.
+  document.addEventListener("toggle", (event) => {
+    if (event.target.matches?.("details.later[open]")) $(".later-pop", event.target).scrollIntoView({ block: "nearest" });
+  }, true);
 
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape") {
@@ -2181,5 +2205,15 @@
         ` · ${escapeHtml(name)} is ${escapeHtml(option.dataset.now)} right now${daylight}.`;
     };
     tzSelect.addEventListener("change", showZone);
+  }
+
+  /* Headings in order for a screen reader: a panel's title is an h3 for its look, one step under the page's h1. */
+  const above = [];
+  for (const heading of $$(".main :is(h1, h2, h3, h4, h5, h6)")) {
+    const tag = Number(heading.tagName[1]);
+    while (above.length && above[above.length - 1].tag >= tag) above.pop();
+    const level = above.length ? above[above.length - 1].level + 1 : 1;
+    above.push({ tag, level });
+    if (level !== tag) heading.setAttribute("aria-level", String(level));
   }
 })();

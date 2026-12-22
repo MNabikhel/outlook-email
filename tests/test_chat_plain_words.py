@@ -162,8 +162,8 @@ def test_settings_name_the_models_that_can_see_when_none_reads_pages(settings, l
 @pytest.mark.parametrize(
     ("failure", "said"),
     [
-        (httpx.ConnectError("[Errno 111] Connection refused"), "LM Studio isn't answering. Start its server, then press Redo."),
-        (httpx.ReadTimeout("timed out"), "Press Redo in a minute"),
+        (httpx.ConnectError("[Errno 111] Connection refused"), "LM Studio isn't answering. Start its server, then press Write it again."),
+        (httpx.ReadTimeout("timed out"), "Press Write it again in a minute"),
     ],
 )
 def test_a_reply_the_model_didnt_write_says_why_in_plain_words(settings, loaded, monkeypatch, failure, said):

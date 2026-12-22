@@ -108,7 +108,7 @@ export function listSpec(key) {
         { id: "all", label: "All" },
         { id: "late", label: "Overdue", test: (d) => d.overdue },
         { id: "high", label: "High+", test: (d) => d.priority === "critical" || d.priority === "high" },
-        { id: "dated", label: "Dated", test: (d) => Boolean(d.due) },
+        { id: "dated", label: "With a date", test: (d) => Boolean(d.due) },
       ],
       empty: status === "done" ? "No finished tasks yet." : "No open tasks. Everything is done.",
       items: (data) =>
@@ -139,7 +139,7 @@ export function listSpec(key) {
       kind: "fraud",
       filters: [
         { id: "all", label: "All" },
-        { id: "high", label: "Blocked", test: (d) => d.level === "high" && !d.cleared },
+        { id: "high", label: "Held", test: (d) => d.level === "high" && !d.cleared },
         { id: "caution", label: "Caution", test: (d) => d.level === "caution" && !d.cleared },
         { id: "cleared", label: "Cleared", test: (d) => d.cleared },
       ],
@@ -341,16 +341,16 @@ function taskRow(d) {
   ];
 }
 
-// A Caution row says its importance when asked, as the other lists do; a Blocked one held as possible fraud doesn't
-// say "Held for fraud" beside "Blocked".
+// A Caution row says its importance when asked, as the other lists do; a held one doesn't say "Held for fraud"
+// beside "Held".
 function fraudRow(d) {
   return [
     h(
       "div",
       { class: "item-row1" },
-      h("span", { class: `tag ${d.level === "high" ? "tag-fraud" : "tag-due_soon"}` }, d.level === "high" ? "Blocked" : "Caution"),
+      h("span", { class: `tag ${d.level === "high" && !d.cleared ? "tag-fraud" : "tag-due_soon"}` }, d.level !== "high" ? "Caution" : d.cleared ? "Cleared" : "Held"),
       d.level === "high" && d.locked ? null : levelTag(d),
-      d.cleared ? h("span", { class: "chip" }, "you cleared it") : null,
+      d.cleared && d.level !== "high" ? h("span", { class: "chip" }, "you cleared it") : null,
       h("span", { class: "item-when" }, `score ${d.score} · ${d.when}`)
     ),
     h("div", { class: "item-subj" }, d.subject),

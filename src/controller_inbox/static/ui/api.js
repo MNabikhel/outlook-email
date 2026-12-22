@@ -12,7 +12,7 @@ class ApiError extends Error {
 // What a request says when CloseDesk doesn't answer at all, instead of the browser's own words ("Failed to fetch").
 const NOT_ANSWERING = "CloseDesk isn't answering. If it has closed, double-click CloseDesk to start it again.";
 
-/** ``error`` said in a sentence of the caller's, ``sentence(why)``: "Couldn't load this list (the server said 500).".
+/** ``error`` said in a sentence of the caller's, ``sentence(why)``: "Couldn't load this list (CloseDesk had error 500).".
     When CloseDesk isn't answering, its own words alone: they already say what to do, and in brackets they read
     "Something went wrong (CloseDesk isn't answering. … start it again.). Try again." */
 export function inSentence(error, sentence) {
@@ -46,7 +46,7 @@ async function handle(response) {
   if (!response.ok) {
     // FastAPI's errors carry "detail"; CloseDesk's own refusals (a vision read while busy) carry "message".
     const said = data && (typeof data.detail === "string" ? data.detail : typeof data.message === "string" ? data.message : "");
-    const detail = said || `the server said ${response.status}`;
+    const detail = said || `CloseDesk had error ${response.status}`;
     throw new ApiError(detail, response.status);
   }
   return data;
@@ -103,7 +103,7 @@ export async function postStream(path, body, onEvent, { signal } = {}) {
     credentials: "same-origin",
   });
   if (!response.ok || !response.body) {
-    let detail = `the server said ${response.status}`;
+    let detail = `CloseDesk had error ${response.status}`;
     try {
       const data = await response.json();
       if (typeof data.detail === "string") detail = data.detail;

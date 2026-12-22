@@ -352,3 +352,181 @@ def test_a_second_enter_after_a_refused_correction_saves_nothing(site, page, loa
     page.wait_for_timeout(500)
     assert len(sent) == 1, sent
     assert "It is from the bank." in fold.locator("textarea").input_value()
+
+
+@pytest.mark.parametrize(
+    "path", ["/app/settings", "/app/digest", "/app/calendar", "/app/trace/demo-inv-10482", "/app/mail/demo-inv-10482/file/1"]
+)
+def test_a_page_without_a_list_opens_without_an_empty_list_column(site, page, path):
+    """Before CloseDesk has answered, too: a column drawn and then taken away made the page jump sideways."""
+    held = []
+    page.route("**/api/state", lambda route: held.append(route))
+    page.set_viewport_size(WIDE)
+    page.goto(f"{site}{path}")
+    page.wait_for_function("() => document.querySelector('.ws')")
+    for _ in range(50):
+        if held:
+            break
+        page.wait_for_timeout(100)
+    assert held and not page.locator("#list").is_visible()
+    held[0].continue_()
+
+
+@pytest.mark.parametrize(
+    "path, api, drawn",
+    [
+        ("/app/calendar?view=week&date=2026-09-22", "**/api/calendar?**", ".cal-title"),
+        ("/app/digest", "**/api/digest*", "#reader .page-title"),
+        ("/app/trace/demo-inv-10482", "**/api/trace/**", "#reader .trace-steps, #reader .rd-subject, #reader h1"),
+    ],
+)
+def test_a_page_that_didnt_load_offers_to_try_again(site, page, path, api, drawn):
+    page.set_viewport_size(WIDE)
+    page.route(api, lambda route: route.abort())
+    page.goto(f"{site}{path}")
+    again = page.locator("#reader button", has_text="Try again")
+    again.wait_for()
+    page.unroute(api)
+    again.click()
+    page.wait_for_selector(drawn)
+
+
+def test_a_list_that_didnt_load_leaves_no_grey_loading_shapes_beside_it(site, page):
+    page.set_viewport_size(WIDE)
+    page.route("**/api/bills*", lambda route: route.abort())
+    page.goto(f"{site}/app/bills")
+    again = page.locator("#list button", has_text="Try again")
+    again.wait_for()
+    assert page.locator("#reader .sk").count() == 0
+    page.unroute("**/api/bills*")
+    again.click()
+    page.wait_for_selector("#list .item")
+    page.wait_for_selector("#reader .bills-overview")
+
+
+def test_a_file_with_no_tables_has_no_tables_tab(site, page):
+    page.route("**/api/mail/demo-inv-10482/files/1", lambda route: _without_tables(route))
+    page.goto(f"{site}/app/mail/demo-inv-10482/file/1")
+    page.wait_for_selector("#reader .tab")
+    assert "Tables" not in page.locator("#reader .tabs").inner_text()
+
+
+def _without_tables(route):
+    reply = route.fetch()
+    route.fulfill(response=reply, json={**reply.json(), "tables": []})
+
+
+# A window at 200% zoom: a laptop screen's, halved.
+ZOOM = {"width": 683, "height": 384}
+
+
+def test_the_side_bar_shows_where_you_are_in_a_short_window(site, page):
+    page.set_viewport_size(ZOOM)
+    for path, item in (("/app/bills", "bills"), ("/app/fraud", "fraud"), ("/app/settings", "settings")):
+        page.goto(f"{site}{path}")
+        page.wait_for_selector(f".rail-item[data-id='{item}'][aria-current='page']")
+        menu = page.locator("#rail-nav").bounding_box()
+        chosen = page.locator(f".rail-item[data-id='{item}']").bounding_box()
+        assert chosen["y"] >= menu["y"] - 1 and chosen["y"] + chosen["height"] <= menu["y"] + menu["height"] + 1, path
+
+
+def test_a_narrow_one_line_meeting_shows_its_name_not_its_time(site, page):
+    """Its place in the grid says the time, and so does its tooltip and spoken name."""
+    page.set_viewport_size(ZOOM)
+    page.goto(f"{site}/app/calendar?view=week&date=2026-09-22")
+    block = page.locator(".cal-block.short[aria-label*='AP team standup']").first
+    block.wait_for()
+    assert not block.locator(".cal-time").is_visible()
+    assert block.locator(".cal-subj").bounding_box()["width"] >= 30
+    assert "9:30am" in block.get_attribute("title")
+    # With room for both, the time is there.
+    page.set_viewport_size({"width": 1900, "height": 900})
+    page.goto(f"{site}/app/calendar?view=day&date=2026-09-22")
+    page.locator(".cal-block.short .cal-time").first.wait_for()
+
+
+# How far each card of the digest reaches below the last thing in it.
+CARD_SLACK = """(cards) => [...document.querySelectorAll(cards)].map((card) => {
+  const last = [...card.children].filter((el) => el.getBoundingClientRect().height).pop();
+  return Math.round(card.getBoundingClientRect().bottom - last.getBoundingClientRect().bottom);
+})"""
+
+
+@pytest.mark.parametrize("path, cards", [("/app/digest", ".cards3 > .card, .cards3 ~ .cards2 > .card"), ("/digest", ".split > .panel")])
+def test_each_digest_card_is_as_tall_as_what_is_in_it(site, page, path, cards):
+    """No tall empty box beside a long list."""
+    page.set_viewport_size(WIDE)
+    assert page.request.post(f"{site}/api/digest/rebuild", headers={"X-CloseDesk": "1"}).ok
+    page.goto(f"{site}{path}")
+    page.locator(cards).first.wait_for()
+    slack = page.evaluate(CARD_SLACK, cards)
+    assert slack and max(slack) <= 40, slack
+
+
+def test_only_held_or_cautioned_mail_is_said_to_be_flagged(site, page, loaded):
+    email = loaded.get_email("demo-fyi")
+    email.flags.append("payment_caution")
+    loaded.upsert_email(email)
+    for id, heading in (("demo-inv-10482", "Why it is here"), ("demo-bec-wire", "Why it was flagged"), ("demo-fyi", "Why it was flagged")):
+        page.goto(f"{site}/app/mail/{id}")
+        why = page.locator("#reader .rd-grid2 .rd-h", has_text="Why it")
+        why.wait_for()
+        assert why.text_content() == heading, id
+
+
+def test_esc_in_a_file_s_more_menu_closes_the_menu_and_not_the_email(site, page):
+    page.goto(f"{site}/app/mail/demo-inv-10482")
+    menu = page.locator("details.file-more").first
+    menu.locator("summary").focus()
+    page.keyboard.press("Enter")
+    page.wait_for_selector("details.file-more[open]")
+    page.keyboard.press("Tab")  # into the menu
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(300)
+    assert page.locator("details.file-more[open]").count() == 0
+    assert _path(page).startswith("/app/mail/demo-inv-10482")
+    assert page.evaluate("document.activeElement.matches('details.file-more > summary')")
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_the_focus_ring_shows_on_the_dark_message(site, page, theme):
+    import palette_math as pm
+
+    page.goto(f"{site}/app/all")
+    page.wait_for_selector("#list .item")
+    page.evaluate(f"document.documentElement.dataset.theme = '{theme}'")
+    page.locator("#list .items").focus()
+    page.keyboard.press("ArrowDown")
+    page.keyboard.press("e")
+    page.locator(".toast-action").focus()
+    for button in (".toast-action", ".toast-close"):
+        page.locator(button).focus()
+        page.wait_for_timeout(300)
+        ring, ground = page.locator(button).evaluate(
+            "el => [getComputedStyle(el).outlineColor, getComputedStyle(el.closest('.toast')).backgroundColor]"
+        )
+        hex_of = lambda rgb: "#" + "".join(f"{int(float(n)):02x}" for n in rgb[rgb.index("(") + 1:-1].split(",")[:3])
+        assert pm.contrast(hex_of(ring), hex_of(ground)) >= 3, (button, ring, ground)
+
+
+def test_those_who_ask_for_less_movement_get_no_smooth_scroll_to_a_draft(site, page):
+    page.emulate_media(reduced_motion="reduce")
+    page.add_init_script("""window.__scrolls = []; const real = Element.prototype.scrollIntoView;
+      Element.prototype.scrollIntoView = function (how) { window.__scrolls.push(how && how.behavior); return real.call(this, how); };""")
+    page.goto(f"{site}/app/mail/demo-inv-10482")
+    page.get_by_role("button", name="Draft reply").click()
+    page.wait_for_selector(".draft-text")
+    assert "smooth" not in page.evaluate("window.__scrolls")
+
+
+def test_the_side_bar_button_and_the_task_tabs_say_how_they_stand(site, page):
+    page.goto(f"{site}/app/tasks")
+    page.wait_for_selector("#list .seg")
+    assert page.locator("#list .seg[aria-current='true']").inner_text() == "Open"
+    toggle = page.locator(".rail-toggle")
+    assert toggle.get_attribute("aria-label") == "Collapse the side bar"
+    toggle.click()
+    assert toggle.get_attribute("aria-label") == "Show the side bar labels"
+    page.reload()
+    page.wait_for_selector("body.ready")
+    assert toggle.get_attribute("aria-label") == "Show the side bar labels"
