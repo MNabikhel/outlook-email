@@ -25,7 +25,8 @@ import re
 import statistics
 from typing import Iterable
 
-from controller_inbox import table_lookup, tables, teach, vision
+from controller_inbox import payapp, table_lookup, tables, teach, vision
+from controller_inbox.money import fmt_money, symbol_for
 from controller_inbox.page_view import _plain
 
 # Room around a table's cells when it is outlined, as a fraction of the page.
@@ -734,6 +735,34 @@ def key_details(found: list[dict], source: str, model_text: str | None, extracte
         if region is not None and value:
             out.append({"label": name, "value": value, "region": region})
     return out
+
+
+def pay_app_rows(found: list[dict], app: dict, currency: str = "") -> list[dict]:
+    """The lines of the pay application on this page (payapp.py), each with the box that prints its figure: the box
+    with the same digits on the line of its label, or just under it. None where there is no such box, or several."""
+
+    def digits(text: str) -> str:
+        return re.sub(r"\D", "", text)
+
+    lines = _lines(found)
+    rows = []
+    for key, _number, label, words in payapp.WORDS:
+        amount = app["lines"].get(key)
+        if amount is None:
+            continue
+        cents = f"{abs(amount):.2f}".replace(".", "")
+        wanted = {cents, cents[:-2]} if cents.endswith("00") else {cents}
+        having = [index for index, box in enumerate(found) if digits(box["text"]) in wanted or any(digits(part) in wanted for part in box["text"].split() if amount)]
+        labels = [_middle(found[line[0]]) for line in lines if words.search(re.sub(r"[\s|]+", "", "".join(found[index]["text"] for index in line).lower()))]
+
+        def under(index: int) -> float:
+            """How far below its label a box is; far when it is under none."""
+            return min((gap for place in labels if -0.006 <= (gap := _middle(found[index]) - place) <= 0.035), default=9.0)
+
+        near = sorted((under(index), index) for index in having)
+        region = near[0][1] if near and (near[0][0] < 9 or len(near) == 1) else None
+        rows.append({"key": key, "label": label, "value": fmt_money(amount, symbol=symbol_for(currency)), "region": region})
+    return rows
 
 
 # Which of the key details a field taught on the page (teach.py) is.

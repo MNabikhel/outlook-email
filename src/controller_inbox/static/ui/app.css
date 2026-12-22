@@ -259,7 +259,7 @@ code { font: calc(13px * var(--size)) var(--mono); }
   border-radius: 7px;
   background: var(--brand);
   color: var(--on-brand);
-  font: 700 12px/1 var(--font);
+  font: 700 calc(12.5px * var(--size))/1 var(--font);
   letter-spacing: 0.02em;
 }
 .brand-name { font-weight: 650; font-size: calc(15px * var(--size)); white-space: nowrap; }
@@ -503,14 +503,14 @@ a.rail-chip:hover { background: var(--surface-3); text-decoration: none; }
 .list-search-wrap:focus-within { border-color: var(--accent); background: var(--surface); box-shadow: 0 0 0 3px var(--accent-soft); }
 .list-search { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; font-size: calc(13px * var(--size)); color: var(--text); }
 .list-search::-webkit-search-cancel-button { cursor: pointer; }
-.filters { display: flex; gap: 5px; margin-top: 8px; flex-wrap: wrap; }
-@media (min-height: 521px) {
-  .filters:has(> :nth-child(6)) { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
-}
-/* Keep room for mail when the window is short, including a phone on its side. */
-@media (max-height: 520px) {
-  .filters { flex-wrap: nowrap; overflow-x: auto; }
-}
+/* One line, at the filters' own widths, that scrolls sideways when they don't all fit: the mail starts right under it. */
+.filters { display: flex; gap: 5px; overflow-x: auto; scrollbar-width: thin; padding: 4px; margin: 4px -4px -4px; }
+.filters:not(:has(> :not([hidden]))) { display: none; }
+.fchip[hidden] { display: none; }
+/* What each week's bills add up to is shown (beside the list, or above it on a phone), each a button that narrows the
+   list to that week: not offered again here. */
+.ws:not(.reading) .fchip.in-tiles:not(.on) { display: none; }
+.ws:not(.reading) .filters:has(.in-tiles):not(:has(.fchip:is(.on, :not([hidden], .in-tiles)):not([data-filter="all"]))) { display: none; }
 .fchip {
   flex: none;
   padding: 2px 8px;
@@ -680,11 +680,28 @@ a.fchip:hover { text-decoration: none; }
 .known-warn .ic { flex: none; margin-top: 3px; }
 .rd-known .known-note { margin: 4px 0 2px; padding-left: 10px; border-left: 2px solid var(--line); font-size: calc(13px * var(--size)); color: var(--text-2); }
 .rd-why { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 3px; }
+.rd-lesson { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; margin-top: 8px; }
 .rd-flags { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 10px; }
 .rd-facts { display: grid; grid-template-columns: max-content 1fr; gap: 5px 14px; margin: 0; }
 .rd-facts dt { color: var(--muted); font-size: calc(13px * var(--size)); }
 .rd-facts dd { margin: 0; font-weight: 550; min-width: 0; overflow-wrap: anywhere; }
 .rd-facts dd.num { font-variant-numeric: tabular-nums; }
+/* A pay application: its lines as on the form, and what checking them says. */
+.pay-app > p { margin: 0 0 8px; }
+.pay-app > p:last-child { margin-bottom: 0; }
+.pay-said { font-weight: 600; }
+.pay-lines { border-collapse: collapse; width: 100%; max-width: 480px; }
+.pay-lines th, .pay-lines td { padding: 3px 0; text-align: left; vertical-align: baseline; font-weight: 500; }
+.pay-lines .pay-no { width: 24px; color: var(--muted); }
+.pay-lines td.num { padding-left: 12px; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pay-lines .is-due > * { border-top: 1px solid var(--border); padding-top: 5px; font-weight: 700; }
+.pay-checks { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 6px; }
+.pay-checks li { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px; align-items: start; }
+.pay-checks small { display: block; color: var(--muted); }
+.pay-checks .is-wrong > span:last-child { font-weight: 600; }
+.pay-checks .is-wrong small { font-weight: 400; }
+.pay-checks .is-none { color: var(--muted); }
+.pay-app > .pay-checks + p { margin-top: 8px; }
 .rd-tasks { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
 .rd-tasks li { display: flex; gap: 10px; align-items: flex-start; padding: 7px 0; border-top: 1px solid var(--border); }
 .rd-tasks li:first-child { border-top: 0; padding-top: 0; }
@@ -1524,6 +1541,7 @@ a.kpi:hover { border-color: var(--border-strong); text-decoration: none; }
 .pal-item.on .ic { color: var(--accent); }
 .pal-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pal-hint { font-size: calc(12.5px * var(--size)); color: var(--faint); white-space: nowrap; max-width: 40%; overflow: hidden; text-overflow: ellipsis; }
+.pal-keys { flex: none; }
 .pal-empty { padding: 14px 10px; color: var(--muted); }
 .pal-foot { display: flex; gap: 14px; padding: 8px 14px; border-top: 1px solid var(--border); font-size: calc(12px * var(--size)); color: var(--faint); flex: none; }
 .pal-foot kbd { margin-right: 2px; }
@@ -1877,15 +1895,41 @@ dialog.update-ask progress { width: 100%; }
 .bill-week span, .bill-week small { font-size: calc(12px * var(--size)); color: var(--muted); font-weight: 550; }
 .bill-week b { font-size: calc(17px * var(--size)); font-weight: 650; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .bill-week.late b { color: var(--danger); }
+.bill-week.hold b { color: var(--warn); }
+.bills-hold { margin: 2px 0 0; font-weight: 550; color: var(--warn); }
+.ask-which + .ask-which { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border); }
+.ask-which p { margin: 6px 0; overflow-wrap: anywhere; }
+.ask-which .btn { max-width: 100%; }
+.ask-which .ask-pick { width: auto; max-width: 340px; min-width: 0; }
+.ask-which .btn { white-space: normal; height: auto; text-align: left; }
+/* What colleagues wrote about paying a bill: on its row in at most two lines, whole on its page. */
+.bill-said { display: flex; gap: 5px; margin-top: 3px; font-size: calc(13px * var(--size)); line-height: 1.4; color: var(--muted); overflow-wrap: anywhere; }
+.bill-said svg { flex: none; margin-top: 2px; }
+.bill-said.hold { color: var(--warn); }
+.bill-said.ok { color: var(--ok); }
+.item .bill-said span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.item .bill-said[data-said]:hover span { text-decoration: underline; }
+.pay-said { list-style: none; margin: 0 0 10px; padding: 0; }
+.pay-said .bill-said { font-size: calc(13.5px * var(--size)); margin-top: 5px; }
+.pay-said.earlier .bill-said { color: var(--muted); }
+.pay-earlier { margin: 10px 0 0; font-size: calc(12.5px * var(--size)); font-weight: 600; color: var(--muted); }
+.pay-form { display: grid; gap: 8px; margin: 10px 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius); }
+.pay-form[hidden] { display: none; }
+.pay-field { display: grid; gap: 3px; font-size: calc(13px * var(--size)); }
+.pay-field input { max-width: 420px; width: 100%; height: 32px; padding: 0 9px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); }
+.pay-bill { padding: 8px 0; border-bottom: 1px solid var(--border); }
+.pay-bill summary { cursor: pointer; }
+.rd-body mark { background: var(--warn-soft); color: inherit; border-radius: 3px; padding: 1px 2px; scroll-margin: 80px; }
 /* Above the list, in a window too narrow for the overview beside it. */
 .list-brief .bill-weeks { grid-template-columns: repeat(auto-fit, minmax(138px, 1fr)); margin: 0; }
 .list-brief .bill-week { padding: 8px 10px; }
 .bills-total { margin: 0; font-size: calc(16px * var(--size)); font-weight: 650; }
 .list-brief > p.small { margin: 0; }
-.taken-off summary { cursor: pointer; font-weight: 600; }
-.taken-off .plain-list { margin-top: 8px; }
+.taken-off summary, .retainage summary { cursor: pointer; font-weight: 600; }
+.taken-off .plain-list, .retainage .plain-list { margin-top: 8px; }
 .taken-off .plain-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 1px 10px; }
-.taken-off li small { overflow-wrap: anywhere; }
+.taken-off li small, .retainage li small { overflow-wrap: anywhere; }
+.retainage li small { display: block; color: var(--muted); }
 .taken-off li .btn { grid-column: 2; grid-row: 1 / span 2; }
 
 /* ---------- On paper ----------

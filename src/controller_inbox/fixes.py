@@ -157,10 +157,12 @@ def _anchored(found: list[dict], fix: dict) -> dict | None:
     return None
 
 
-def tables(found: list[dict], on_page: list[dict], own: list[dict], learnt: list[dict]) -> list[dict]:
+def tables(found: list[dict], on_page: list[dict], own: list[dict], learnt: list[dict], *, hidden: list[dict] | None = None) -> list[dict]:
     """The page's tables with the fixes made: outlines said not to be tables gone, tables drawn added (``fixed``:
     {id, by}). A table from the sender's other files is added where its first line is printed and no table was
-    found."""
+    found. ``hidden`` is filled with the outlines left out because of a fix on another file ({box, label}), so the page can
+    say so; one you marked as a table here is shown."""
+    mine = [_box(fix) for fix in own if fix["kind"] == "table"]
     gone = [_box(fix) for fix in own if fix["kind"] == "not_table"]
     taught_gone = [fix for fix in learnt if fix["kind"] == "not_table"]
     kept = []
@@ -169,6 +171,10 @@ def tables(found: list[dict], on_page: list[dict], own: list[dict], learnt: list
         if box and any(overlap(box, other) >= SAME for other in gone):
             continue
         if box and any((spot := _anchored(found, fix)) and overlap(box, spot) >= SAME for fix in taught_gone):
+            if any(overlap(box, other) >= SAME for other in mine):
+                kept.append(table)
+            elif hidden is not None:
+                hidden.append({"box": box, "label": table.get("label") or "Table"})
             continue
         kept.append(table)
     out = [dict(table, id=f"t{number}") for number, table in enumerate(kept, start=1)]

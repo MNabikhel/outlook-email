@@ -494,6 +494,19 @@ def correct_category(store: Store, settings: Settings, email_id: str, category: 
     return "corrected"
 
 
+def forget_lesson(store: Store, settings: Settings, correction_id: str) -> str:
+    """Take back what a correction teaches: what to say about it."""
+    from controller_inbox.learn import forget
+
+    try:
+        count = forget(store, settings, correction_id)
+    except KeyError:
+        raise Missing(correction_id) from None
+    refresh_digest(store, settings)
+    said = "Forgotten. The email you corrected stays as you filed it, and new mail no longer follows it."
+    return f"{said} {count} email{'' if count == 1 else 's'} it had filed {'was' if count == 1 else 'were'} filed again." if count else said
+
+
 def code_invoice(store: Store, settings: Settings, email_id: str, codes: list[str] | None = None, *, shown: list[str] | None = None) -> str:
     """Confirm the suggested cost code (``codes`` None; ``shown``: the codes the page suggested), or change it to
     ``codes`` and confirm that."""
@@ -574,11 +587,13 @@ def sort_offer(store: Store, job) -> dict | None:
 def stop_processing(job) -> str:
     """Ask the running job to stop: "stopping" (reading scans stops after its page), "stopping-model" (the model was
     hung up on: a file's summary or a related-mail question), "stopping-sort" (sorting the mail again stops after its
-    email), or "" when nothing is running."""
+    email), "stopping-files" (reading files again for a new version stops after its file), or "" when nothing is running."""
     now = job.snapshot() or {}
     model = bool(now.get("can_stop"))
     if not job.request_stop():
         return ""
     if (now.get("about") or {}).get("kind") == "sort":
         return "stopping-sort"
+    if model and now.get("stage") == "rereading":
+        return "stopping-files"
     return "stopping-model" if model else "stopping"

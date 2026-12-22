@@ -109,9 +109,10 @@ export function calendarView(data, route, ctx) {
   page = h("article", { class: "rd cal" }, bar, sourceNote(data.source), h("div", { class: "cal-main" }, h("div", { class: "cal-body" }, body), panel));
   page.keys = (event) => {
     const keys = { t: () => go(view, data.today), d: () => go("day", date), w: () => go("week", date), m: () => go("month", date), ArrowLeft: () => go(view, step(view, date, -1)), ArrowRight: () => go(view, step(view, date, 1)) };
-    if (!keys[event.key]) return false;
+    const key = event.key.length === 1 && !event.shiftKey ? event.key.toLowerCase() : event.key; // Caps Lock on
+    if (!keys[key]) return false;
     event.preventDefault();
-    keys[event.key]();
+    keys[key]();
     return true;
   };
   // Arriving with a meeting in the address (from Today, an answer, or back from its mail): it opens, and keys go to

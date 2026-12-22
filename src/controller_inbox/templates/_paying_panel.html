@@ -1,0 +1,53 @@
+{# What colleagues wrote about paying each bill of this email, and a hold or an OK set here. Needs: email, paying, today. #}
+{% macro said_line(one) %}<li class="bill-said {{ one.kind }}">{{ one.line }}{% if one.email_id %} <a href="/inbox/{{ one.email_id }}#said">Open the email</a>{% endif %}</li>{% endmacro %}
+{% macro pay_form(bill, state) %}<form method="post" action="/bills/pay"><input type="hidden" name="id" value="{{ email.id }}"/><input type="hidden" name="bill" value="{{ bill.key }}"/><input type="hidden" name="state" value="{{ state }}"/><input type="hidden" name="next" value="/inbox/{{ email.id }}"/>{{ caller() }}</form>{% endmacro %}
+{% if paying %}
+<section class="panel paying" id="paying">
+  <h3>Paying this bill</h3>
+  {% if notice and notice_key in paying_said %}<p class="notice">{{ notice }}</p>{% endif %}
+  {% for bill in paying %}
+  {% set now = [bill.hold, bill.ok, bill.wrote] | select | list %}
+  {% set standing = now | map(attribute="line") | list %}
+  {% set earlier = bill.said | rejectattr("line", "in", standing) | list %}
+  <div class="pay-bill">
+    {% if paying | length > 1 %}<h4>{{ bill.invoice or bill.file or "Bill" }}{% if bill.amount_label %} · {{ bill.amount_label }}{% endif %}</h4>{% endif %}
+    {% if now or bill.credit %}
+    <ul class="plain pay-said">
+      {% for one in now %}{{ said_line(one) }}{% endfor %}
+      {% if bill.credit %}<li class="bill-said">{{ bill.credit.line }} <a href="/inbox/{{ bill.credit.email_id }}">Open the email</a></li>{% endif %}
+    </ul>
+    {% endif %}
+    {% if not bill.said %}<p class="muted">No one has written about paying this bill in the mail CloseDesk has read.</p>{% endif %}
+    {% if earlier %}
+    <p class="muted small">Also written</p>
+    <ul class="plain pay-said earlier">{% for one in earlier | reverse %}{{ said_line(one) }}{% endfor %}</ul>
+    {% endif %}
+    <div class="pay-actions">
+      {% if bill.hold %}
+      <details><summary>Lift the hold</summary>
+        {% call pay_form(bill, "lifted") %}<label>Why? (a few words, if you like) <input type="text" name="reason" maxlength="200"/></label><button type="submit">Lift the hold</button>{% endcall %}
+      </details>
+      {% else %}
+      <details><summary>Put on hold</summary>
+        {% call pay_form(bill, "hold") %}<label>Why? (a few words) <input type="text" name="reason" maxlength="200"/></label><button type="submit">Put on hold</button>{% endcall %}
+      </details>
+      {% endif %}
+      <details><summary>Note an OK</summary>
+        {% call pay_form(bill, "ok") %}
+        <label>Who said OK? <input type="text" name="who" maxlength="80" required/></label>
+        <label>When <input type="date" name="day" value="{{ today }}" max="{{ today }}" required/></label>
+        <label>How, or anything to remember <input type="text" name="reason" maxlength="200" placeholder="e.g. by phone"/></label>
+        {% if bill.hold %}<p class="small">This also takes it off hold.</p>{% endif %}
+        <button type="submit">Save</button>
+        {% endcall %}
+      </details>
+      <a href="{{ bill.ask }}" title="Opens a draft in your mail app. You choose whom it goes to.">Ask for an OK</a>
+      {% if bill.undo %}
+      <form method="post" action="/bills/pay"><input type="hidden" name="id" value="{{ bill.undo.id }}"/><input type="hidden" name="bill" value="{{ bill.undo.bill }}"/><input type="hidden" name="next" value="/inbox/{{ email.id }}"/><button type="submit" name="state" value="undo" class="tiny ghost" title="Take back what you set last">Undo</button></form>
+      {% endif %}
+    </div>
+  </div>
+  {% endfor %}
+  <p class="muted small">Read from emails sent by your own company. CloseDesk doesn't approve or pay anything.</p>
+</section>
+{% endif %}
