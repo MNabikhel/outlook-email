@@ -31,9 +31,27 @@ class Check:
     gone: bool = False  # it isn't damaged but empty or not there
 
 
+def _nobody_there(host: str, port: int) -> bool:
+    """Whether this program can have the port for itself alone, on every address and on ``host``: then nobody answers
+    there. Windows says so at once this way; asked for a connection, it tries again for a second or two before it says
+    nobody answers. False: not Windows, or it isn't certain."""
+    if (alone := getattr(socket, "SO_EXCLUSIVEADDRUSE", None)) is None:
+        return False
+    try:
+        for address in dict.fromkeys(("0.0.0.0", host)):
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+                sock.setsockopt(socket.SOL_SOCKET, alone, 1)
+                sock.bind((address, port))
+    except (OSError, OverflowError, UnicodeError):
+        return False
+    return True
+
+
 def listening(host: str, port: int) -> bool:
     """Whether something answers on the port."""
     target = "127.0.0.1" if host in ("0.0.0.0", "", "::") else host
+    if _nobody_there(target, port):
+        return False
     try:
         with socket.create_connection((target, port), timeout=0.5):
             return True
@@ -146,6 +164,28 @@ def next_port(host: str, port: int, *, span: int = 20) -> tuple[int, bool]:
 KEPT_BACK = "Port {port} can't be opened (another program, or Windows itself, keeps it)"
 # What answers on CloseDesk's port, as it is said ("Another program is using port 8765").
 ANOTHER = {"other": "Another CloseDesk (another folder's, or another person's on this computer)", "": "Another program"}
+
+
+def port_to_use(host: str, port: int) -> tuple[int, bool]:
+    """(the port the dashboard opens on, whether a CloseDesk already answers there). When another program has the
+    port (LM Studio's server set to it, say), the next free one is used and said; 0 when none is free."""
+    answers = listening(host, port)
+    if not answers and can_open(host, port):
+        return port, False
+    found = closedesk_on(host, port) if answers else ""
+    if found == "mine":
+        return port, True
+    # Only this folder's CloseDesk, run by this person, is shown: another's (another folder's, or another person's on
+    # a shared computer, who has the same 127.0.0.1) is another program here.
+    other, running = next_port(host, port)
+    if running:
+        return other, True
+    if not other:
+        print(f"\nPort {port} and the twenty after it are all in use. Set CONTROLLER_INBOX_PORT in .env to a free port.")
+        return 0, False
+    why = f"{ANOTHER[found]} is using port {port}" if answers else KEPT_BACK.format(port=port)
+    print(f"\n{why}, so CloseDesk uses {other} this time.")
+    return other, False
 
 
 def _settings() -> tuple[object | None, Check]:

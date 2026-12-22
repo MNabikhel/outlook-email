@@ -25,7 +25,10 @@ if __name__ == "__main__":
     atexit.register(_end)  # before any other, so it comes last: what else is put away as CloseDesk ends still is
     app_log.write_at_end()
     try:
-        from controller_inbox.cli import main
+        if sys.argv[1:2] == ["app"]:
+            from controller_inbox.app_window import start as main
+        else:
+            from controller_inbox.cli import main
     except Exception:
         if sys.argv[1:2] != ["app"]:
             raise

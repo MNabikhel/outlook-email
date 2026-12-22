@@ -21,7 +21,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import quote, urlencode, urlsplit
 
-from jinja2 import pass_context
+from jinja2 import FileSystemBytecodeCache, pass_context
 from markupsafe import Markup
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.exception_handlers import http_exception_handler, request_validation_exception_handler
@@ -71,6 +71,7 @@ from controller_inbox.local_llm import check_model, set_min_context, use_chat_mo
 from controller_inbox.models import DOCUMENT_LABELS, FOLDER_LABELS, IMPORTANCE_LABELS, ActionStatus, DocumentType, Importance
 from controller_inbox.overnight import GRAPH_NOTE_KEY
 from controller_inbox.profile import active_profile, set_profile
+from controller_inbox.quick_routes import QuickRoute
 from controller_inbox.services import Invalid, Missing
 from controller_inbox.store import Store
 from controller_inbox.web_api import register_workspace, ui_import_map, written_at
@@ -93,7 +94,28 @@ from controller_inbox.web_common import (
 )
 
 PACKAGE_DIR = Path(__file__).parent
+
+
+class PagesKept(FileSystemBytecodeCache):
+    """The pages' templates as Jinja made them ready, kept beside them for the next start, as Python keeps its modules
+    (and in a folder of the same name). One that changed since is made ready again (Jinja looks)."""
+
+    def load_bytecode(self, bucket) -> None:
+        try:
+            super().load_bytecode(bucket)
+        except Exception:  # cut short (the power went as it was written): made ready again
+            bucket.reset()
+
+    def dump_bytecode(self, bucket) -> None:
+        try:
+            Path(self.directory).mkdir(exist_ok=True)
+            super().dump_bytecode(bucket)
+        except OSError:  # CloseDesk's folder can't be written: made ready at each start
+            pass
+
+
 templates = Jinja2Templates(directory=str(PACKAGE_DIR / "templates"))
+templates.env.bytecode_cache = PagesKept(str(PACKAGE_DIR / "templates" / "__pycache__"))
 # Changes whenever the stylesheet does, so browsers never keep an old copy after an update.
 templates.env.globals["static_version"] = hashlib.sha256(
     b"".join((PACKAGE_DIR / "static" / name).read_bytes() for name in ("app.css", "app.js"))
@@ -201,16 +223,45 @@ class LocalHostOnly:
 class DatabaseKept:
     """One request asks the database dozens of questions: it stays open from the first to the last."""
 
-    def __init__(self, app, store: Store) -> None:
+    def __init__(self, app, store: Store, first: FirstPage) -> None:
         self.app = app
         self.store = store
+        self.first = first
 
     async def __call__(self, scope, receive, send) -> None:
         if scope["type"] != "http" or scope["path"].startswith("/static/"):
             await self.app(scope, receive, send)
             return
+
+        async def seen(message) -> None:
+            await send(message)
+            self.first.seen(message)
+
         with self.store.kept_open():
-            await self.app(scope, receive, send)
+            await self.app(scope, receive, seen)
+
+
+class FirstPage:
+    """Whether the first page asked for since CloseDesk opened was sent (``wait``). What CloseDesk does by itself as it
+    opens waits for it: done at the same time, the two take turns, and the page took half as long again to appear."""
+
+    LONGEST = 10.0  # seconds: no page may be asked for (a browser slow to open, a start with none)
+    ITS_OWN = 1.0  # seconds for what the page itself asks for once it is there
+
+    def __init__(self) -> None:
+        self._sent = threading.Event()
+
+    def seen(self, message: dict) -> None:
+        if message["type"] == "http.response.start" and any(
+            name.lower() == b"content-type" and value.startswith(b"text/html") for name, value in message.get("headers") or []
+        ):
+            self._sent.set()
+
+    def wait(self, stopping: Callable[[], bool] = lambda: False) -> None:
+        for sent, longest in ((self._sent, self.LONGEST), (threading.Event(), self.ITS_OWN)):
+            until = time.monotonic() + longest
+            while not stopping() and time.monotonic() < until and not sent.wait(0.1):
+                pass
 
 
 def _no_framing(send):
@@ -437,7 +488,9 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     if saved_context and saved_context.isdigit():
         set_min_context(settings, int(saved_context), starting=True)
     app = FastAPI(title="CloseDesk", docs_url=None, redoc_url=None)
-    app.add_middleware(DatabaseKept, store=store)
+    app.router.route_class = QuickRoute
+    first = app.state.first_page = FirstPage()
+    app.add_middleware(DatabaseKept, store=store, first=first)
     app.add_middleware(LocalHostOnly, allowed=allowed_hosts(settings.host, settings.allowed_hosts))
     app.mount("/static", StaticFiles(directory=str(PACKAGE_DIR / "static")), name="static")
 

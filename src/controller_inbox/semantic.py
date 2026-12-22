@@ -17,15 +17,11 @@ import time
 from array import array
 from collections.abc import Callable
 from datetime import datetime
+from functools import lru_cache
 from itertools import islice
 from typing import Any
 
 import httpx
-
-try:
-    import numpy as np
-except ImportError:
-    np = None
 
 from controller_inbox import documents, memo, pay_accounts
 from controller_inbox.config import Settings
@@ -546,9 +542,20 @@ def _has_all(email: EmailRecord, terms: list[str]) -> bool:
     return all(term in text for term in terms)
 
 
+@lru_cache
+def _numpy() -> Any:
+    """numpy when it is installed (the OCR add-on brings it), else None. Loaded by the first search by meaning: it is
+    a good part of what CloseDesk waits for to open, and most of what is done needs none."""
+    try:
+        import numpy
+    except ImportError:
+        return None
+    return numpy
+
+
 def _vectors(store: Store, model: str, size: int) -> tuple[list[str], Any]:
     """Email ids and their vectors of ``size`` numbers (the question's: vectors another model made under the same
-    name can't be compared): a numpy matrix when numpy is installed (the OCR add-on brings it), else arrays."""
+    name can't be compared): a numpy matrix when numpy is installed, else arrays."""
     version = f"{store.embedding_version(model)}:{size}"
     cache_key = (str(store.path), model)
     cached = _vector_cache.get(cache_key)
@@ -563,7 +570,7 @@ def _vectors(store: Store, model: str, size: int) -> tuple[list[str], Any]:
         ids.append(email_id)
         vectors.append(vector)
     matrix: Any = vectors
-    if np is not None and vectors:
+    if vectors and (np := _numpy()) is not None:
         matrix = np.array(vectors, dtype=np.float32)
     _vector_cache[cache_key] = (version, ids, matrix)
     return ids, matrix
@@ -579,6 +586,7 @@ def _score(asked: array, vectors: Any) -> list[float | None]:
     """How close each vector is to the question: their dot product, as both are unit length. ``vectors`` are
     stored blobs, arrays, or ``_vectors``' numpy matrix. None for a vector of another size (another model made it
     under the same name), which can't be compared. numpy works it out when it is installed."""
+    np = _numpy() if len(vectors) else None
     if np is not None and not isinstance(vectors, list):
         if vectors.shape[1] != len(asked):
             return [None] * vectors.shape[0]

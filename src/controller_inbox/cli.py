@@ -17,9 +17,10 @@ from pathlib import Path
 from controller_inbox.actions import local_today
 from controller_inbox.clock import apply_saved_timezone, parse_stamp
 from controller_inbox.vision import apply_saved_mode
-from controller_inbox import local_llm, long_scans, trouble
+from controller_inbox import app_log, app_window, local_llm, long_scans, trouble
 from controller_inbox.config import Settings, load_settings
 from controller_inbox.digest import build_digest, write_digest_files
+from controller_inbox.doctor import port_to_use as _port_to_use
 from controller_inbox.fraud import CHECK_FIRST, HELD_NOTE, _cell, attachments_locked, doubted
 from controller_inbox.models import DOCUMENT_LABELS, IMPORTANCE_LABELS
 from controller_inbox.pipeline import ingest_demo, ingest_mailbox
@@ -33,20 +34,8 @@ DEMO_NOW = datetime(2026, 9, 22, 12, 0, tzinfo=timezone.utc)
 log = logging.getLogger("controller_inbox")
 
 
-def _replace_what_cant_be_written() -> None:
-    """Output a Windows console or log file can't show in its code page (a file named in Chinese, an emoji, in a log
-    the scheduled run writes in cp1252) is written with "?" in its place, not stopped with an error."""
-    for stream in (sys.stdout, sys.stderr):
-        reconfigure = getattr(stream, "reconfigure", None)
-        if reconfigure is not None:
-            try:
-                reconfigure(errors="replace")
-            except (ValueError, OSError):
-                pass
-
-
 def main(argv: list[str] | None = None) -> int:
-    _replace_what_cant_be_written()
+    app_log.replace_what_cant_be_written()
     parser = argparse.ArgumentParser(
         prog="controller-inbox",
         description="CloseDesk: read exported Outlook mail, let a local model file it, and get a daily focus digest.",
@@ -86,10 +75,7 @@ def main(argv: list[str] | None = None) -> int:
     digest.add_argument("--history", action="store_true", help="List saved digests instead of building one.")
     digest.add_argument("--json", action="store_true", help="Print JSON instead of markdown.")
 
-    window = sub.add_parser("app", help="Open CloseDesk in a window of its own (what the CloseDesk shortcut runs).")
-    window.add_argument("--host", default=None)
-    window.add_argument("--port", type=int, default=None)
-    window.add_argument("--no-browser", action="store_true", help="No window and no browser: only serve (for checks).")
+    app_window.arguments(sub.add_parser("app", help="Open CloseDesk in a window of its own (what the CloseDesk shortcut runs)."))
 
     serve = sub.add_parser("serve", help="Open the local CloseDesk dashboard.")
     serve.add_argument("--host", default=None)
@@ -156,8 +142,6 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if said.ok else 1
     if args.cmd == "app":
         # Before the settings are read: the window has no console, so it says itself when they stop CloseDesk.
-        from controller_inbox import app_window
-
         return app_window.main(args)
     opens = args.cmd in ("run", "serve")
     try:
@@ -663,30 +647,6 @@ def _read_behind(read_new_mail, say, show, stopping=lambda: False) -> dict:
     return result
 
 
-def _port_to_use(host: str, port: int) -> tuple[int, bool]:
-    """(the port the dashboard opens on, whether a CloseDesk already answers there). When another program has the
-    port (LM Studio's server set to it, say), the next free one is used and said; 0 when none is free."""
-    from controller_inbox import doctor
-
-    answers = doctor.listening(host, port)
-    if not answers and doctor.can_open(host, port):
-        return port, False
-    found = doctor.closedesk_on(host, port) if answers else ""
-    if found == "mine":
-        return port, True
-    # Only this folder's CloseDesk, run by this person, is shown: another's (another folder's, or another person's on
-    # a shared computer, who has the same 127.0.0.1) is another program here.
-    other, running = doctor.next_port(host, port)
-    if running:
-        return other, True
-    if not other:
-        print(f"\nPort {port} and the twenty after it are all in use. Set CONTROLLER_INBOX_PORT in .env to a free port.")
-        return 0, False
-    why = f"{doctor.ANOTHER[found]} is using port {port}" if answers else doctor.KEPT_BACK.format(port=port)
-    print(f"\n{why}, so CloseDesk uses {other} this time.")
-    return other, False
-
-
 def new_files_said(count: int) -> str:
     """How many new files a run read, as its message starts: "No new files", "Read 1 new file", "Read 3 new files"."""
     if not count:
@@ -878,19 +838,30 @@ def _serve(settings: Settings, store: Store, host: str | None, port: int | None,
     app = create_app(settings, store)
     if _opened_meanwhile(settings.host, port):
         return 0  # before this one starts reading the new mail beside it
+    first = app.state.first_page
     if startup is not None:
         # Before the automatic sync's first check, so the two don't both start: it waits while this runs.
         job = app.state.job
-        job.start(lambda progress: startup(progress, lambda: job.stopping), about={"kind": "startup", "auto": True})
+
+        def read(progress) -> dict:
+            first.wait(lambda: job.stopping)
+            return startup(progress, lambda: job.stopping)
+
+        job.start(read, about={"kind": "startup", "auto": True})
     # Automatic Outlook sync while the dashboard is open (Settings → Sync inbox).
     app.state.start_outlook_sync()
+
+    def after_first_page(work, *given) -> None:
+        first.wait()
+        work(*given)
+
     # Mail stored by an older version is linked to its conversations, and its invitations put on the calendar, in the
     # background, once.
-    threading.Thread(target=_link_stored_mail, args=(settings, store), name="link-mail", daemon=True).start()
+    threading.Thread(target=after_first_page, args=(_link_stored_mail, settings, store), name="link-mail", daemon=True).start()
     # Today's copy of the database (Settings → Backups), beside the start.
     from controller_inbox import backups
 
-    threading.Thread(target=backups.daily, args=(store, settings), name="daily-copy", daemon=True).start()
+    threading.Thread(target=after_first_page, args=(backups.daily, store, settings), name="daily-copy", daemon=True).start()
     if not is_loopback(settings.host):
         names = ", ".join(sorted(allowed_hosts(settings.host, settings.allowed_hosts)))
         print(

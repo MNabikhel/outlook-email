@@ -307,7 +307,7 @@ def test_score_is_one_dot_product_for_blobs_arrays_and_the_matrix(monkeypatch, w
     from array import array
 
     if not with_numpy:
-        monkeypatch.setattr(semantic, "np", None)
+        monkeypatch.setattr(semantic, "_numpy", lambda: None)
     asked = array("f", [0.6, 0.8, 0.0])
     same, other, short = array("f", [0.6, 0.8, 0.0]), array("f", [0.0, 0.0, 1.0]), array("f", [1.0, 0.0])
     want = [1.0, 0.0, None]
@@ -315,8 +315,8 @@ def test_score_is_one_dot_product_for_blobs_arrays_and_the_matrix(monkeypatch, w
         got = semantic._score(asked, vectors)
         assert [None if g is None else round(g, 6) for g in got] == want
     assert semantic._score(asked, []) == []
-    if with_numpy and semantic.np is not None:
-        matrix = semantic.np.array([same, other], dtype=semantic.np.float32)
+    if (np := semantic._numpy()) is not None:
+        matrix = np.array([same, other], dtype=np.float32)
         assert [round(g, 6) for g in semantic._score(asked, matrix)] == [1.0, 0.0]
         assert semantic._score(short, matrix) == [None, None]
 

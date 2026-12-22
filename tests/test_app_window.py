@@ -20,7 +20,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from controller_inbox import app_window, cli, under_way, updates, version
+from controller_inbox import app_window, cli, doctor, under_way, updates, version
 
 ROOT = Path(__file__).resolve().parent.parent
 URL = "http://127.0.0.1:8765/"
@@ -924,18 +924,18 @@ def test_a_closedesk_already_open_is_shown_and_closing_the_window_leaves_it_open
 
 
 def test_the_shortcut_shows_a_closedesk_already_open_instead_of_starting_a_second(monkeypatch, settings):
-    monkeypatch.setattr(cli, "_port_to_use", lambda host, port: (port, True))
+    monkeypatch.setattr(doctor, "port_to_use", lambda host, port: (port, True))
     monkeypatch.setattr(app_window, "load_settings", lambda: settings)
     app = app_window.prepare(SimpleNamespace(host=None, port=None), FakeWebview())
     assert app.owned is False and app.url == f"http://127.0.0.1:{settings.port}/"
-    monkeypatch.setattr(cli, "_port_to_use", lambda host, port: (port + 1, False))
+    monkeypatch.setattr(doctor, "port_to_use", lambda host, port: (port + 1, False))
     app = app_window.prepare(SimpleNamespace(host=None, port=None), FakeWebview())
     assert app.owned is True and app.port == settings.port + 1
 
 
 def test_closedesk_listening_on_every_address_is_shown_on_this_computers_own(monkeypatch, settings):
     settings.host = "0.0.0.0"
-    monkeypatch.setattr(cli, "_port_to_use", lambda host, port: (port, False))
+    monkeypatch.setattr(doctor, "port_to_use", lambda host, port: (port, False))
     monkeypatch.setattr(app_window, "load_settings", lambda: settings)
     app = app_window.prepare(SimpleNamespace(host=None, port=8800), FakeWebview())
     assert app.url == "http://127.0.0.1:8800/"
@@ -1829,7 +1829,7 @@ def test_what_stops_the_window_opening_is_said_once_and_the_launcher_says_nothin
     monkeypatch.setattr(app_window, "why_no_window", lambda **_: None)
     monkeypatch.setitem(sys.modules, "webview", FakeWebview())
     monkeypatch.setattr(app_window, "load_settings", lambda: settings)
-    monkeypatch.setattr(cli, "_port_to_use", lambda host, port: (0, False))
+    monkeypatch.setattr(doctor, "port_to_use", lambda host, port: (0, False))
     assert app_window.main(SimpleNamespace(no_browser=False, host=None, port=None)) == app_window.SAID
     assert len(told) == 1 and "port" in told[0]
 

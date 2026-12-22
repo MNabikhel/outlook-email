@@ -27,6 +27,7 @@ button, so closing on purpose says so first.
 
 from __future__ import annotations
 
+import argparse
 import io
 import json
 import os
@@ -841,6 +842,7 @@ class App:
         self.url, self.port, self.owned, self.log, self.host = url, port, owned, log, host
         self.window = None
         self.server = None  # the CloseDesk this window started, while it runs
+        self.begun = None  # the first of them, until the window's own thread takes it over (``_begin``)
         self.update = None  # the update under way, or the last one
         self.update_for = None  # the CloseDesk that update was for (it stopped for it)
         self.updating = False
@@ -908,6 +910,7 @@ class App:
             self.when_quitting(self.quitting)
             for missed in self.mac_prepare():
                 print(f"The window couldn't put back {missed}: it works without it.", flush=True)
+        self._begin()
         try:
             # Not private: the pages keep their own settings (theme, drafts, what was said) from one start to the next.
             webview.start(self.supervise, private_mode=False, storage_path=self._storage(), icon=self._icon())
@@ -917,6 +920,15 @@ class App:
                 self.fallback = ("broken", NO_PART.format(detail=_said(exc)))
         self.stop()
         return self.code
+
+    def _begin(self) -> None:
+        """Start CloseDesk while the window's engine starts, which takes about as long: one after the other, both were
+        waited for. A window that then can't open stops it (``stop``), before the browser's CloseDesk is opened."""
+        if self.owned:
+            try:
+                self.begun = self._start_server(reopen=False)
+            except OSError:  # tried again, and said, once the window can say it (``_supervise``)
+                pass
 
     def _icon(self) -> str | None:
         """The icon pywebview gives the window's app. None on a Mac where this runs as CloseDesk.app, whose own icon
@@ -1149,7 +1161,7 @@ class App:
                 if not self._choose_port():
                     return
                 continue
-            server = self._start_server(reopen=reopen)
+            server, self.begun = self.begun or self._start_server(reopen=reopen), None
             if server is None:
                 return
             if not self._wait_up(server):
@@ -1294,9 +1306,9 @@ class App:
         return False
 
     def _pick_port(self, port: int) -> tuple[int, bool]:
-        from controller_inbox import cli
+        from controller_inbox import doctor
 
-        return cli._port_to_use(urlsplit(self.url).hostname or "127.0.0.1", port)
+        return doctor.port_to_use(urlsplit(self.url).hostname or "127.0.0.1", port)
 
     def _choose_port(self) -> bool:
         """Before the window starts CloseDesk itself in place of one it showed (or once more): the port chosen again,
@@ -1565,11 +1577,11 @@ def prepare(args, webview) -> App | None:
     except Exception as exc:  # a line in .env that isn't valid, a folder that can't be made
         tell(_cant_start(exc))
         return None
-    from controller_inbox import cli
+    from controller_inbox import doctor
 
     host = args.host or settings.host
     wanted = args.port or settings.port
-    port, running = cli._port_to_use(host, wanted)
+    port, running = doctor.port_to_use(host, wanted)
     if not port:
         tell(NO_PORT.format(port=wanted))
         return None
@@ -1624,6 +1636,22 @@ def _leave(code: int) -> None:
         except (AttributeError, OSError, ValueError):
             pass
     os._exit(code)
+
+
+def arguments(parser) -> None:
+    """What ``controller_inbox app`` can be told."""
+    parser.add_argument("--host", default=None)
+    parser.add_argument("--port", type=int, default=None)
+    parser.add_argument("--no-browser", action="store_true", help="No window and no browser: only serve (for checks).")
+
+
+def start(argv: list[str] | None = None) -> int:
+    """``controller_inbox app``, as the shortcut runs it (__main__.py), with nothing loaded that only the CloseDesk the
+    window starts uses: the window is there sooner, and takes less memory for as long as it is open."""
+    app_log.replace_what_cant_be_written()
+    parser = argparse.ArgumentParser(prog="controller-inbox app")
+    arguments(parser)
+    return main(parser.parse_args(sys.argv[2:] if argv is None else argv))
 
 
 def main(args) -> int:
