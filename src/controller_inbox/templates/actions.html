@@ -48,7 +48,7 @@
           {% if email is doubted %}<span class="tag caution">Check before paying</span>{% endif %}
           <small class="why">{{ action.detail }}</small>
         </td>
-        <td class="words"><a href="/inbox/{{ email.id }}">{{ email.titled }}</a><br/>{% set key = sender_page(email.id) %}<small>{% if key %}<a href="/vendor/{{ key | urlencode }}">{{ email.sender_name }}</a>{% else %}{{ email.sender_name }}{% endif %}</small></td>
+        <td class="words"><a href="/inbox/{{ email.id }}">{{ email.titled }}</a><br/>{% set key = sender_page(email.id) %}<small>{% if key %}<a href="/vendor/{{ key | key_in_path }}">{{ email.sender_name }}</a>{% else %}{{ email.sender_name }}{% endif %}</small></td>
         <td>{{ email.category.value | label_doc }}</td>
       </tr>
       {% else %}

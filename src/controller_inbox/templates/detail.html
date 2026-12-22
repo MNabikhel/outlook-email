@@ -17,7 +17,7 @@
     <div>
       <span class="pill {{ email.importance.value }}">{{ email.importance.value | label_imp }} · {{ email.importance_score }}</span>
       <h2>{{ email.titled }}</h2>
-      <p>{% if vendor_links.sender %}<a href="/vendor/{{ vendor_links.sender | urlencode }}" title="All that is known of this vendor">{{ email.sender_name or email.sender_email }}</a>{% else %}{{ email.sender_name or email.sender_email }}{% endif %}{% if email.sender_name and email.sender_email %} &lt;{{ email.sender_email }}&gt;{% endif %} · {{ email.received_at | shortdt }}{% if sent_to %} · <span title="{{ sent_to | join(', ') }}">to {{ sent_to[0] }}{% if sent_to | length > 1 %}, +{{ sent_to | length - 1 }}{% endif %}</span>{% endif %}</p>
+      <p>{% if vendor_links.sender %}<a href="/vendor/{{ vendor_links.sender | key_in_path }}" title="All that is known of this vendor">{{ email.sender_name or email.sender_email }}</a>{% else %}{{ email.sender_name or email.sender_email }}{% endif %}{% if email.sender_name and email.sender_email %} &lt;{{ email.sender_email }}&gt;{% endif %} · {{ email.received_at | shortdt }}{% if sent_to %} · <span title="{{ sent_to | join(', ') }}">to {{ sent_to[0] }}{% if sent_to | length > 1 %}, +{{ sent_to | length - 1 }}{% endif %}</span>{% endif %}</p>
       {% if in_short %}<p class="in-short">{{ in_short }}</p>{% endif %}
       {% if summary %}<p class="summary">{{ summary }}</p>{% endif %}
     </div>
@@ -160,7 +160,7 @@
         {% if email.extracted.po_numbers %}<div><span>PO</span><b>{{ email.extracted.po_numbers | join(', ') }}</b></div>{% endif %}
         <div><span>{{ 'To pay' if read.to_pay else 'Amount' }}</span><b>{{ read.amount or '—' }}</b>{% if read.also %}<details class="also"><summary>{{ read.also | length }} more on it</summary>{{ read.also | join(', ') }}</details>{% endif %}</div>
         <div><span>Due</span><b>{{ email.due_day | shortday or '—' }}</b>{% if read.due_note %} <small>{{ read.due_note }}</small>{% endif %}</div>
-        {% if read.vendors %}<div><span>Vendor</span><b>{% if vendor_links.vendor %}<a href="/vendor/{{ vendor_links.vendor | urlencode }}">{{ read.vendors | join(', ') }}</a>{% else %}{{ read.vendors | join(', ') }}{% endif %}</b></div>{% endif %}
+        {% if read.vendors %}<div><span>Vendor</span><b>{% if vendor_links.vendor %}<a href="/vendor/{{ vendor_links.vendor | key_in_path }}">{{ read.vendors | join(', ') }}</a>{% else %}{{ read.vendors | join(', ') }}{% endif %}</b></div>{% endif %}
         {% if coding %}
         <div><span>Cost code</span><b>{{ coding.codes | map(attribute='code') | join(', ') or '—' }}</b> <a class="tiny-link" href="#coding">{{ 'Confirmed' if coding.status == 'confirmed' else 'Review' }}</a></div>
         {% endif %}

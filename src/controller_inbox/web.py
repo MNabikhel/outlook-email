@@ -110,6 +110,8 @@ def _shortdt(context, value) -> str:
 
 templates.env.filters["shortdt"] = _shortdt
 templates.env.filters["opening"] = documents.opening
+# A vendor's key in a link: a "/" of its own is encoded too, or a browser drops "/./" and opens another vendor.
+templates.env.filters["key_in_path"] = lambda key: quote(key, safe="~@")
 
 
 @pass_context
@@ -2093,7 +2095,8 @@ def _done_said(params) -> str:
 
 def _in_workspace(request: Request) -> str:
     """The workspace's page of what this classic page shows; its Today for what only the classic view has."""
-    path, asked = request.url.path.rstrip("/"), request.query_params
+    # The path as it was asked, read once: request.url would cut it at a "?" or "#" that is part of a vendor's key.
+    path, asked = request.scope["path"].rstrip("/"), request.query_params
     if found := re.fullmatch(r"/inbox/([^/]+)(?:/files/(\d+))?", path):
         return f"/app/mail/{found[1]}" + (f"/file/{found[2]}" if found[2] else "")
     if path == "/inbox":

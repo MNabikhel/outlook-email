@@ -139,20 +139,26 @@ def of_mail(email: EmailRecord, ours: Collection[str], sent: Collection[str] = (
     return of_sender(email, sent)
 
 
+def _joined(key: str) -> bool:
+    """Whether a key is a paper's or a billing service's: an address may have a "~" of its own."""
+    first, mark, _ = key.partition("~")
+    return bool(mark) and (first == PAPER or bool(billing_service(first)))
+
+
 def settled(key: str, sent: Collection[str]) -> str:
     """The key as it is now: a link kept from before a subdomain's company wrote itself, or typed another way."""
-    key = (key or "").strip().lower()
-    if "~" in key:
+    key = (key or "").strip().lower().rstrip("/")  # a stroke typed after it
+    if _joined(key):
         return key
     return of_address(key if "@" in key else f"x@{key}", sent=sent)
 
 
 def where(key: str) -> str:
     """Where a vendor's mail is from, to tell two apart that use one name."""
+    if not _joined(key):
+        return key
     first, _, rest = key.partition("~")
     if first == PAPER:
         return "passed on, its sender isn't known"
-    if not rest:
-        return first
     answers = rest.partition("~")[2]
     return f"sent through {first}" + (f", answers go to {answers}" if answers else "")

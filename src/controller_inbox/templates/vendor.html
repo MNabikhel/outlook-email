@@ -23,7 +23,7 @@
   {% if v.two_names %}<p>{{ v.two_names }}</p>{% endif %}
   {% if v.apart %}
   <p class="vendor-h">Kept apart, and not in this sum</p>
-  <ul>{% for one in v.apart %}<li><a href="/vendor/{{ one.key | urlencode }}">{{ one.text }}</a></li>{% endfor %}{% if v.apart_more %}<li class="muted">and {{ v.apart_more }} more</li>{% endif %}</ul>
+  <ul>{% for one in v.apart %}<li><a href="/vendor/{{ one.key | key_in_path }}">{{ one.text }}</a></li>{% endfor %}{% if v.apart_more %}<li class="muted">and {{ v.apart_more }} more</li>{% endif %}</ul>
   {% endif %}
   {% if v.bills %}
   <div class="table-wrap"><table class="mail vendor-bills">

@@ -908,6 +908,8 @@ function closeEmail() {
   if (S.route.emailId) {
     // Opened from the daily digest: back to it, where it was being read.
     if (openedFrom().startsWith("/app/digest")) return history.back();
+    // Opened from a vendor's page: back to it.
+    if (openedFrom().startsWith("/app/vendor/")) return history.back();
     // Opened from a meeting: back to the calendar, with the meeting open.
     if (openedFrom().startsWith("/app/calendar")) return navigate(openedFrom());
     navigate(S.list ? S.list.spec.url : "/app");

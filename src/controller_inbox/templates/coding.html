@@ -59,7 +59,7 @@
       {% for row in rows %}
       <tr data-email="{{ row.email_id }}">
         <td class="nowrap">{{ row.received_at | shortdt }}</td>
-        <td class="words">{% set key = sender_page(row.email_id) %}{% if key %}<a href="/vendor/{{ key | urlencode }}">{{ row.sender_name or row.sender_email }}</a>{% else %}{{ row.sender_name or row.sender_email }}{% endif %}<br/><small class="muted">{{ row.sender_email if row.sender_name else '' }}</small></td>
+        <td class="words">{% set key = sender_page(row.email_id) %}{% if key %}<a href="/vendor/{{ key | key_in_path }}">{{ row.sender_name or row.sender_email }}</a>{% else %}{{ row.sender_name or row.sender_email }}{% endif %}<br/><small class="muted">{{ row.sender_email if row.sender_name else '' }}</small></td>
         <td class="words"><a href="/inbox/{{ row.email_id }}">{{ row.subject or '(no subject)' }}</a>{% if row.extracted.invoice_label %}<br/><small class="muted">{{ row.extracted.invoice_label }}</small>{% endif %}</td>
         <td class="nowrap">{{ row.extracted.primary_amount_text or '—' }}</td>
         <td class="words">
