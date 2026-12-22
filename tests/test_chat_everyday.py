@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import io
 import re
+import time
 from datetime import date, datetime, timedelta, timezone
 
 import pytest
@@ -12,7 +13,7 @@ from fastapi.testclient import TestClient
 from openpyxl import Workbook
 
 from conftest import _test_settings
-from controller_inbox import assistant, bills, services, web
+from controller_inbox import asked, assistant, bills, services, web
 from controller_inbox.demo import make_pdf
 from controller_inbox.models import RawAttachment, RawMessage
 from controller_inbox.pipeline import process_message
@@ -393,3 +394,88 @@ def test_a_question_of_its_own_is_answered_as_it_is(new_talk, first, then):
     went_on, alone = new_talk(), new_talk()
     went_on(first)
     assert went_on(then) == alone(then)
+
+
+# What came in on a day ---------------------------------------------------------------------------------------------
+
+LAST_WEEK, YESTERDAY = ["APP4", "AGING", "HELD", "W9", "PR", "GR", "LT", "VISIT"], ["ACCR", "NEWS", "ASK", "OK", "HOLD"]
+
+
+@pytest.mark.parametrize("question, says, listed", [
+    ("emails from last week", "8 emails arrived last week:", LAST_WEEK),
+    ("what did I get last week?", "8 emails arrived last week:", LAST_WEEK),
+    ("what bills came in last week?", "4 emails with a bill arrived last week:", ["APP4", "PR", "GR", "LT"]),
+    ("what came in yesterday?", "5 emails arrived yesterday:", YESTERDAY),
+    ("yesterday's emails", "5 emails arrived yesterday:", YESTERDAY),
+    ("emails that came in on Monday", "5 emails arrived on Monday December 21:", YESTERDAY),
+    ("what came in today?", "1 email arrived today:", ["PO"]),
+    ("what invoices arrived in November?", "2 emails with a bill arrived in November:", ["APP3", "TC"]),
+    ("what did Lakeside send last week?", "1 email from Lakeside arrived last week:", ["LT"]),
+    ("any emails from Mike this week?", "2 emails from Mike arrived this week:", ["OK", "HOLD"]),
+    ("mail received in the last 2 days", "arrived in the last 2 days:", ["PO", *YESTERDAY, "APP4", "AGING"]),
+    ("invoices over $20,000 that came in this month", "are over $20,000 and arrived this month:", ["APP4", "PR"]),
+])
+def test_what_came_in_is_the_mail_of_those_days(talk, question, says, listed):
+    said = talk(question)
+    assert says in said and talk.ids == listed, said
+
+
+def test_nothing_from_someone_then_says_so_and_how_much_else_came(talk):
+    said = talk("did anything come in from Harbor Steel last week?")
+    assert "No email from Harbor Steel arrived last week." in said and "8 other emails did" in said and talk.ids == []
+
+
+def test_the_held_email_of_those_days_is_named_and_not_read(talk):
+    said = talk("what came in last week?")
+    line = next(line for line in said.splitlines() if "Updated bank details" in line)
+    assert "held as possible payment fraud" in line and "$" not in line
+
+
+def test_more_than_a_page_says_how_many_there_are(talk):
+    said = talk("mail since November 1")
+    assert "18 emails arrived since Sunday November 1:" in said and "The newest 12 are listed." in said
+
+
+def test_what_came_in_goes_on(talk):
+    talk("what came in yesterday?")
+    assert "1 email arrived on Friday December 18" in talk("and on Friday?") and talk.ids == ["PR"]
+    talk("bills over $5,000")
+    assert "Of the 5 emails in the last answer, 2 arrived last week:" in talk("which of those came in last week?")
+
+
+@pytest.mark.parametrize("question", [
+    "what did we pay last week?", "how much did we receive last week?", "what is due by Friday?", "what do I need to do today?", "which bills are due this month?",
+    "what meetings do I have this week?", "bank statement for November", "what's urgent this morning?", "who is out next week?", "emails I sent yesterday", "what will come in tomorrow?",
+    "the email about Friday's visit",
+])
+def test_a_day_that_is_not_when_mail_came(question):
+    assert asked.came(question, TODAY) is None
+
+
+def test_the_days_are_read_quickly():
+    begun = time.perf_counter()
+    for text in ("emails from last week and from " * 300, "what did a send " * 600, "the past " * 1000):
+        asked.came(text, TODAY)
+        asked.goes_on("bills over $5,000", text)
+    assert time.perf_counter() - begun < 3
+
+
+def test_the_model_is_given_the_mail_that_came_in_and_nothing_a_held_email_says(filled, monkeypatch):
+    settings, store = filled
+    seen = {}
+
+    class Told(Exception):
+        pass
+
+    def workspace(_store, _settings, emails, **kwargs):
+        seen.update(kwargs, emails=emails)
+        raise Told
+
+    monkeypatch.setattr(assistant, "llm_active", lambda _settings: True)
+    monkeypatch.setattr(assistant.agent, "Workspace", workspace)
+    with pytest.raises(Told):
+        list(assistant.answer_stream(store, settings, "what came in last week?", today=TODAY.isoformat()))
+    assert [email.id for email in seen["emails"]] == LAST_WEEK
+    assert "8 emails arrived last week:" in seen["past"] and "held as possible payment fraud" in seen["past"]
+    sent = str(assistant.build_messages("what came in last week?", seen["emails"], notes=seen["past"], budget=60_000))
+    assert "Updated bank details" in sent and "****0021" not in sent and "keep this confidential" not in sent

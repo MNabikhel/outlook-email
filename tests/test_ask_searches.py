@@ -193,6 +193,8 @@ def test_a_question_about_the_invoices_lists_them(loaded, settings, question):
     assert "remittance" not in said.lower() and "offer letter" not in said and "Close calendar" not in said and "ER-2291" not in said, said
     if "paid" in question:
         assert said.splitlines()[-1].startswith("CloseDesk can't see from the mail what has been paid: **Bills to pay**"), said
+    elif "this month" in question:  # looked at: the mail of those days
+        assert "emails with a bill arrived this month:" in said, said
     else:
         assert "looked at without the local model." in said.splitlines()[-1], said
 
