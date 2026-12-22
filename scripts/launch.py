@@ -172,7 +172,7 @@ UNFINISHED = ".closedesk-unfinished"
 # The file that says which version this is: replaced last, once all the rest is that version.
 VERSION_FILE = ".git_archival.txt"
 # Windows: a file an antivirus or OneDrive looks at is let go within moments, so it is tried again after these.
-HELD_WAITS = (0.2, 0.5, 1.0, 2.0) if WINDOWS else ()
+HELD_WAITS = (0.2, 0.5, 1.0, 2.0, 4.0) if WINDOWS else ()
 # An update says it is under way (its program, since when, its download folder) in this file in CloseDesk's folder, from
 # its start to the end of the check after it: the CloseDesk app doesn't open meanwhile. One older than this is stale.
 UPDATING_MARK = ".closedesk-updating"
@@ -1028,9 +1028,12 @@ def _put_file(new: Path, target: Path, kept: Path) -> None:
     kept.parent.mkdir(parents=True, exist_ok=True)
     if target.exists():
         part = kept.with_name(kept.name + ".part")
-        shutil.copy2(target, part)
+        shutil.copyfile(target, part)
         with part.open("rb+") as handle:
             os.fsync(handle.fileno())
+        if not WINDOWS:  # still opened by a double-click, should this stop here. (Windows' "read-only" isn't passed on.)
+            shutil.copymode(target, part)
+            shutil.copymode(target, new)
         os.replace(part, kept)
     _over(new, target)
 
