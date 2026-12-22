@@ -1776,7 +1776,17 @@ def on_show(text: str) -> str:
     return _HIDDEN_SHEET.sub("", text) if " hidden]\n" in text else text
 
 
+# A line padded out with blanks, or a page of empty lines: each label's pattern would go over them again from every place.
+_LONG_BLANK = re.compile(r"([^\S\n]{40})[^\S\n]+|(\n{8})\n+")
+
+
+def without_long_blanks(text: str) -> str:
+    """The text with at most 40 spaces, or 8 line ends, one after another."""
+    return _LONG_BLANK.sub(r"\1\2", text)
+
+
 def extract_fields(text: str, *, as_of: date, extra_vendor: str | None = None) -> ExtractedFields:
+    text = without_long_blanks(text)
     hidden = ""
     if " hidden]\n" in text:
         hidden = _one_row_tables("\n".join(_HIDDEN_SHEET.findall(text)))  # only its bank numbers count

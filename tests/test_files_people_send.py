@@ -4,6 +4,7 @@ boxes of headings over their values. The number, amount and day come out right, 
 from __future__ import annotations
 
 import io
+import re
 from datetime import date, datetime, timezone
 
 import pytest
@@ -216,3 +217,22 @@ def test_a_fax_cut_short_keeps_the_pages_before_the_damage(monkeypatch):
     monkeypatch.setattr(ocr, "_page_text", lambda data: "Total due 4,575.50")
     text = ocr.image_text(_cut_fax())
     assert text == "[page 1]\nTotal due 4,575.50\n\n[page 2]\n(this page couldn't be read: the file is damaged or cut short)"
+
+
+@pytest.mark.parametrize("where", ["body", "file"])
+def test_a_line_padded_with_thousands_of_blanks_is_read_in_no_time(store, settings, monkeypatch, where):
+    """Reading "Due" and then 9,000 spaces took minutes, and all the mail behind it waited."""
+    from controller_inbox import extract, pipeline
+    from controller_inbox.models import RawAttachment, RawMessage
+
+    seen = []
+    read = extract._due_dates
+    monkeypatch.setattr(extract, "_due_dates", lambda text, **said: seen.append(text) or read(re.sub(r" {41,}", " ", text), **said))
+    text = "Invoice No: 55120\nDue date:" + " " * 9000 + "10/08/2026\nTotal due $50.00"
+    data = text.encode()
+    files = [RawAttachment(id="a", filename="bill.txt", content_type="text/plain", size_bytes=len(data), content=data)] if where == "file" else []
+    now = datetime(2026, 9, 15, 15, tzinfo=timezone.utc)
+    email = pipeline.process_message(RawMessage(id="m", subject="Invoice", sender_name="Prairie Concrete", sender_email="ar@prairie.example", received_at=now, body_text="Attached." if files else text,
+                                                body_preview="", has_attachments=bool(files), attachments=files, internet_message_id="<m@x>"), store, settings, now=now)
+    assert (email.extracted.primary_invoice, email.extracted.primary_amount, email.extracted.primary_due) == ("55120", 50.0, "2026-10-08")
+    assert not [one for one in seen if " " * 41 in one] and " " * 41 not in email.body_text + "".join(att.extracted_text for att in email.attachments)
