@@ -335,3 +335,13 @@ def test_today_opens_when_the_day_cannot_be_written_down(stand, loaded, monkeypa
 
     monkeypatch.setattr(loaded, "set_state", full)
     assert stand()["line"].startswith("13 left today.")
+
+
+def test_a_held_email_whose_task_is_ticked_is_named_and_not_counted_as_dealt_with(stand, loaded, settings, tick):
+    stand()
+    for action in _open(loaded, "demo-bec-wire"):
+        tick(action.id)
+    found = stand()
+    assert found["line"] == "12 left today. 1 more is held as possible payment fraud." and found["dealt_with"] == 0
+    clear(loaded, settings)
+    assert stand()["line"] == "That's today done, but 1 email is still held as possible payment fraud. 12 dealt with."

@@ -110,6 +110,8 @@ table.mail tr:hover td { background: #fbf8f1; }
 .correct label { display: block; font-size: 13px; margin: 10px 0; }
 .note { background: #f3ecda; border-left: 3px solid var(--gold); padding: 8px 10px; margin: 8px 0 0; }
 .panel h2, .panel h3 { font-family: var(--serif); margin: 0 0 10px; font-size: 18px; font-weight: 600; }
+.panel .day-h { margin: 14px 0 2px; font-size: 14px; font-weight: 650; }
+.panel h3 + .day-h { margin-top: 0; }
 .panel.not-read { margin: 16px 0; }
 .panel.alert { background: var(--danger); color: #fff; border-color: var(--danger-deep); }
 .panel.alert a { color: #fff; }
@@ -281,7 +283,7 @@ table.mail tr[id] { scroll-margin-top: 120px; }
 .focus-action strong { font-variant-numeric: tabular-nums; font-size: 16px; }
 .focus-action button.tiny, .review-warning { padding: 6px 10px; font-size: 13px; border-radius: 6px; }
 .focus-action button:hover { border-color: var(--navy); }
-.review-warning { color: var(--danger); font-weight: 600; border: 1px solid var(--danger-line); background: var(--danger-soft); }
+.review-warning { display: inline-block; color: var(--danger); font-weight: 600; border: 1px solid var(--danger-line); background: var(--danger-soft); }
 .focus-top .tag { border-radius: 4px; font-size: 12px; font-weight: 600; letter-spacing: normal; }
 @media (max-width: 760px) {
   .top { gap: 14px; margin-bottom: 16px; }
@@ -878,6 +880,7 @@ body[data-updating] :is(.rail, .top, .chat-fab) { opacity: 0.55; }
 .bill-totals a:hover { text-decoration: none; background: var(--card); }
 .bill-totals b { font-size: 19px; font-weight: 650; color: var(--ink); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .bill-totals .late b { color: var(--danger); }
+.bill-totals .hold b, .bills-hold { color: var(--warn); }
 .bill-group { margin-top: 22px; }
 .bill-group h3 { font-family: var(--serif); font-size: 18px; font-weight: 600; margin: 0 0 8px; }
 .bill-group h3 small { font-family: var(--sans); font-size: 14px; font-weight: 600; color: var(--muted); margin-left: 6px; font-variant-numeric: tabular-nums; }
@@ -899,12 +902,46 @@ table.bills td.num { font-weight: 600; }
 table.bills td small { display: block; overflow-wrap: anywhere; }
 table.bills .bill-note { color: var(--warn); font-weight: 600; }
 table.bills .bill-note.bad { color: var(--danger); }
+/* What colleagues wrote about paying a bill. */
+.bill-said { color: var(--muted); overflow-wrap: anywhere; }
+.bill-said.hold { color: var(--warn); font-weight: 600; }
+.bill-said.ok { color: var(--green); font-weight: 600; }
+table.bills .bill-said a { color: inherit; }
+.pay-said li { margin: 4px 0; }
+.pay-said.earlier .bill-said { color: var(--muted); font-weight: 400; }
+.bill-asks { margin-bottom: 14px; }
+.pay-bill + .pay-bill { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
+.pay-bill h4 { margin: 0 0 6px; }
+.pay-actions { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px 16px; margin-top: 10px; }
+.pay-actions summary { cursor: pointer; color: var(--navy); font-weight: 600; }
+.pay-actions details[open] { flex: 1 1 100%; }
+.pay-actions details form { display: grid; justify-items: start; gap: 8px; margin: 8px 0; }
+.pay-actions label { display: grid; gap: 3px; width: 100%; max-width: 420px; font-size: 13px; }
+.ask-which { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.ask-which p { flex: 1 1 100%; margin: 0; overflow-wrap: anywhere; }
+.ask-which form { display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; max-width: 100%; }
+.ask-which select { min-width: 0; max-width: 100%; }
+pre.body mark { background: var(--warn-soft); color: inherit; scroll-margin: 90px; }
 table.bills .uncounted td.num { text-decoration: line-through; color: var(--muted); font-weight: normal; }
 @media (max-width: 1100px) {
   table.bills th:nth-child(1), table.bills th:nth-child(4) { width: 108px; }
   table.bills th:nth-child(6) { width: 116px; }
   table.bills .review-warning { white-space: normal; }
 }
+#bills-retainage table.bills { table-layout: auto; }
+#bills-retainage table.bills th { width: auto; }
+/* A pay application: its lines as on the form, and what checking them says. */
+.pay-lines { border-collapse: collapse; width: 100%; max-width: 480px; margin: 8px 0; }
+.pay-lines th, .pay-lines td { padding: 4px 0; text-align: left; font-weight: 500; }
+.pay-lines .pay-no { width: 24px; color: var(--muted); }
+.pay-lines td.num { padding-left: 12px; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pay-lines .is-due > * { border-top: 1px solid var(--line); font-weight: 700; }
+.pay-checks { margin: 10px 0 0; padding-left: 18px; }
+.pay-checks li { margin: 4px 0; }
+.pay-checks small { display: block; font-weight: normal; color: var(--muted); }
+.pay-checks .is-wrong { color: var(--warn); font-weight: 600; }
+.pay-checks .is-ok { color: var(--green); }
+.pay-checks .is-none { color: var(--muted); }
 @media screen and (max-width: 760px) {
   .bill-totals a { flex-basis: 45%; padding-inline: 10px; }
   .bill-totals a + a { border-left: 0; }
