@@ -1133,6 +1133,8 @@ function askVendor(d, root) {
   if (!box.isConnected) $(".rd-head", root).after(box);
   $(".draft-text", box).focus({ preventScroll: true });
   box.write({ about: "statement" });
+  // The button is left far below the draft: the keyboard goes with what it asked for.
+  $(".draft-text", box).focus({ preventScroll: true });
   box.scrollIntoView({ block: "center" });
 }
 

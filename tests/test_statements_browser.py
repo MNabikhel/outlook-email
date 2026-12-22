@@ -65,3 +65,14 @@ def test_the_classic_card(mailbox, page, width):
     page.wait_for_function("() => [...document.querySelectorAll('.draft-text')].some((box) => box.value.includes('RC-2212'))")
     page.keyboard.type("Hello ")
     assert page.evaluate("() => [...document.querySelectorAll('.draft-text')].some((box) => box.value.includes('Hello '))")
+
+
+@pytest.mark.browser
+def test_asking_for_the_missing_invoices_takes_the_keyboard_to_the_draft(mailbox, page):
+    """A small laptop at 200%: the draft opens far above the button, and focus stayed on the button, off the screen."""
+    page.set_viewport_size({"width": 683, "height": 384})
+    page.goto(f"{mailbox}/app/mail/stmt")
+    page.focus("#rd-statement button:has-text('Ask for the 2 missing invoices')")
+    page.keyboard.press("Enter")
+    page.wait_for_function(f"() => document.querySelector('{DRAFT}')?.value.includes('RC-2212')")
+    assert page.evaluate(f"document.activeElement === document.querySelector('{DRAFT}')")
