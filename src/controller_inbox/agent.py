@@ -32,7 +32,7 @@ from pathlib import Path
 
 from controller_inbox import answer_check, documents, memo, money, semantic, table_lookup, table_query
 from controller_inbox.config import Settings
-from controller_inbox.fraud import HELD_FILE, as_model_reads, attachments_locked, carries_held_mail, caution_for_model, drew_on_held, left_out_held
+from controller_inbox.fraud import HELD_FILE, as_model_reads, attachments_locked, caution_for_model, drew_on_held, left_out_held, says_held_words
 from controller_inbox.models import AttachmentRecord, DocumentType, EmailRecord
 from controller_inbox.store import Store
 
@@ -1055,7 +1055,7 @@ def earlier_findings(ws: Workspace, email: EmailRecord, limit: int = 5) -> str:
     None for an email now flagged as possible payment fraud: notes made before it was flagged may quote
     its files, which the model must not be given. Nor for one that quotes it or passes its files on, nor a note
     written after reading such an email."""
-    if attachments_locked(email) or carries_held_mail(ws.store, ws.store.get_email(email.id) or email):
+    if says_held_words(ws.store, ws.store.get_email(email.id) or email):
         return ""
     asked = set(documents.terms(ws.question, stop=_STOP))
     rows = [row for row in ws.store.findings(email.id, limit=20) if asked & set(documents.terms(row["text"], stop=_STOP))]
