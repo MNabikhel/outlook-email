@@ -142,6 +142,18 @@ def next_port(host: str, port: int, *, span: int = 20) -> tuple[int, bool]:
     return 0, False
 
 
+def open_here() -> bool:
+    """Whether this folder's CloseDesk is running now, on its port or one it moved to (the launchers ask before they
+    replace the environment it runs from: exit 3 is a yes)."""
+    from controller_inbox.config import Settings
+
+    settings = Settings()
+    host, port = settings.host, settings.port
+    if not listening(host, port) and can_open(host, port):
+        return False
+    return closedesk_on(host, port) == "mine" or next_port(host, port)[1]
+
+
 # Nothing answers on CloseDesk's port, and it can't be opened (``can_open``), as it is said.
 KEPT_BACK = "Port {port} can't be opened (another program, or Windows itself, keeps it)"
 # What answers on CloseDesk's port, as it is said ("Another program is using port 8765").

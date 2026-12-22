@@ -116,6 +116,11 @@ managed_environment() {
 
 make_managed() {
   local tmp made
+  # The environment there is isn't replaced under a CloseDesk that runs from it.
+  if [ -x .venv/bin/python ]; then
+    .venv/bin/python -c 'import sys; from controller_inbox import doctor; sys.exit(3 if doctor.open_here() else 0)' >/dev/null 2>&1
+    if [ $? -eq 3 ]; then return 3; fi
+  fi
   get_uv || return 1
   echo "Downloading a Python for CloseDesk into your user folder (no admin rights needed). This takes a minute..."
   # One elsewhere first: it fetches all that is needed, so a download that fails leaves the environment there is.
@@ -175,7 +180,15 @@ while [ "$tries" -lt 3 ]; do
   tries=$((tries + 1))
   if [ -n "$get_python" ]; then
     # Asked for: the environment is made again, with the downloaded Python.
-    if ! make_managed; then
+    make_managed
+    made_it=$?
+    if [ "$made_it" -eq 3 ]; then
+      echo
+      echo "Close CloseDesk first: it is open, and its set-up can't be replaced meanwhile."
+      echo "Nothing was changed."
+      finish 1
+    fi
+    if [ "$made_it" -ne 0 ]; then
       echo
       echo "The download didn't work. Check the internet connection, and that the disk isn't full, then try again."
       echo "Nothing was changed."

@@ -135,9 +135,14 @@ STORE_PYTHON = (
     "install Python from python.org (Install for me only needs no admin rights), then delete the .venv folder in "
     "CloseDesk's folder and double-click CloseDesk.bat again."
 )
-SETUP_FAILED = (
-    "CloseDesk couldn't install what it needs. Most often the internet connection (or a company proxy) stopped a "
-    "download: try again when it is back. What went wrong is written in {log}."
+SETUP_FAILED = "CloseDesk couldn't install what it needs. {why} What went wrong is written in {log}."
+NO_DOWNLOAD = "Most often the internet connection (or a company proxy) stopped a download: try again when it is back."
+# Windows makes no file whose whole name passes about 260 characters, and what is installed goes some 150 deeper.
+DEEPEST_FOLDER = 110
+PATH_TOO_LONG = (
+    "The folder's path is very long ({length} characters), and Windows can't make files that deep inside it. Move the "
+    "CloseDesk folder to a shorter place, such as C:\\Users\\you\\CloseDesk, and open it there. If it still stops there, "
+    "check the internet connection."
 )
 
 # The disk is full: closing windows or waiting for the internet doesn't help (it said so before).
@@ -625,6 +630,12 @@ def _installing_met_a_full_disk() -> bool:
         return False
 
 
+def _why_install_failed() -> str:
+    if WINDOWS and len(str(ROOT)) > DEEPEST_FOLDER:
+        return PATH_TOO_LONG.format(length=len(str(ROOT)))
+    return NO_DOWNLOAD
+
+
 def _log_tail(lines: int = 15) -> str:
     try:
         return "\n".join(LOG.read_text(encoding="utf-8", errors="replace").splitlines()[-lines:])
@@ -777,8 +788,9 @@ def ensure_packages() -> int:
             if full:
                 say(NO_ROOM)
                 return 1
-            say("Most often the internet connection (or a company proxy) stopped a download: try again when it is back.")
-            if sys.version_info[:2] > (3, 12):
+            why = _why_install_failed()
+            say(why)
+            if why == NO_DOWNLOAD and sys.version_info[:2] > (3, 12):
                 say(f"If this Python ({sys.version_info[0]}.{sys.version_info[1]}) is very new, a package may not be built for it yet: Python 3.12 is the safe choice.")
             return 1
     extras = project["project"].get("optional-dependencies", {})
@@ -957,6 +969,8 @@ def create_environment(args: list[str]) -> int:
         say(f"Python {version[0]}.{version[1]} couldn't make CloseDesk's environment. The lines above say why.")
         if FULL_IN_WORDS.search(made.stdout + made.stderr):
             say(NO_ROOM)
+        elif _why_install_failed() != NO_DOWNLOAD:
+            say(_why_install_failed())
         elif sys.platform.startswith("linux"):
             say("(On Debian and Ubuntu, Python comes without that part: install the python3-venv package.)")
         return 1
@@ -1606,7 +1620,7 @@ def app(args: list[str]) -> int:
     if code == CANT_WRITE_HERE:  # said already
         return 1
     if code:
-        tell(f"CloseDesk couldn't install what it needs. {NO_ROOM}" if _installing_met_a_full_disk() else SETUP_FAILED.format(log=LOG))
+        tell(f"CloseDesk couldn't install what it needs. {NO_ROOM}" if _installing_met_a_full_disk() else SETUP_FAILED.format(why=_why_install_failed(), log=LOG))
         return code
     # The window acts on CloseDesk's UPDATE exit code itself, so CloseDesk offers its Update button.
     os.environ["CLOSEDESK_LAUNCHER"] = "1"
