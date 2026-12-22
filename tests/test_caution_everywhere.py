@@ -14,6 +14,7 @@ from controller_inbox import actions, agent, assistant, cli, fraud, services
 from controller_inbox.models import RawAttachment, RawMessage
 from controller_inbox.pipeline import process_message
 from controller_inbox.reading import overlay_reading
+from test_chat_warning import _model
 from test_fraud import NOW
 
 SAID = "Check before paying"
@@ -303,3 +304,19 @@ def test_the_workspaces_rows_have_the_mark(site, page, loaded, settings, as_of_n
     for where in ("/app", "/app/tasks"):
         page.goto(site + where)
         page.locator(".item", has_text="Robert Lang").first.locator(".chip", has_text=SAID).wait_for()
+
+
+@pytest.mark.parametrize("question", ["Anything from Robert Lang?", "What needs me today?"])
+def test_a_question_that_finds_a_cautioned_email_says_it_too(store, settings, wire, question):
+    focus = services.digest_now(store, settings, NOW.date())["focus"]
+    events = list(assistant.answer_stream(store, settings, question, focus=focus, today=NOW.date().isoformat()))
+    text = "".join(event.get("text", "") for event in events if event["type"] == "delta")
+    cards = next(event for event in events if event["type"] == "sources")["sources"]
+    assert any(card["caution"] and f"[{card['n']}]" in text for card in cards), text
+    assert assistant.CAUTION_WARNING in [event.get("warning") or (event["type"] == "warning" and event["text"]) for event in events]
+
+
+def test_so_does_an_answer_the_model_writes(store, settings, wire, monkeypatch):
+    _model(monkeypatch, settings, ["Robert wants a wire ", "[1]."])
+    events = list(assistant.answer_stream(store, settings, "Anything from Robert Lang?", today=NOW.date().isoformat()))
+    assert events[0]["warning"] == assistant.CAUTION_WARNING, events
