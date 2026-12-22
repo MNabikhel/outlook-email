@@ -785,13 +785,13 @@ def email_read_again(email: EmailRecord, anchor: date) -> ExtractedFields:
     merged.account_last4 = list(dict.fromkeys([*before.account_last4, *merged.account_last4]))
     merged.mentions_routing_or_account = before.mentions_routing_or_account or merged.mentions_routing_or_account
     merged.mentions_attachment = before.mentions_attachment or merged.mentions_attachment
-    if merged.payable is None and before.payable is not None and not before.payable_in_file and not merged.several and not before.taught.get("total"):
+    if merged.payable is None and before.payable is not None and not before.payable_in_file and not merged.several and not before.several and not before.taught.get("total"):
         # What a bill in plain words says is owed, and by when (plain_bills.py): in its own text, which hasn't changed.
         merged.payable, merged.amount_unsure = before.payable, False
         merged.amounts = list(dict.fromkeys([before.payable, *merged.amounts]))[:8]
         merged.due_dates = merged.due_dates or list(before.due_dates)
     elif email.category == DocumentType.AP_INVOICE and not any(att.document_type == DocumentType.AP_INVOICE for att in email.attachments):
-        merged = invoices.of_words(merged, email.subject, email.body_text)
+        merged = invoices.of_words(merged, email.subject, email.body_text, anchor)
     # The email's taught fields are its files' (what you showed beats what was learnt), put first in its lists.
     for field, entry in dict(merged.taught).items():
         if entry.get("value"):
@@ -800,7 +800,7 @@ def email_read_again(email: EmailRecord, anchor: date) -> ExtractedFields:
 
 
 # Changed whenever a bill's number, total or day due is read differently, so stored bills are read again.
-FIGURES_VERSION = "5"
+FIGURES_VERSION = "6"
 
 
 def bills_read_again(store: Store, settings, *, batch: int = 50) -> int:

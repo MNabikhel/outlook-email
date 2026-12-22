@@ -1452,13 +1452,18 @@ def _reads_the_same(before: str | None, filename: str, text: str) -> bool:
     """Whether a file read by version ``before`` of the reader reads the same now, so it isn't read again: reading every
     file can take an hour. Version 20 only cuts a very long file elsewhere (sheet by sheet); version 21 only reads the
     euro sign that was lost from some PDFs, whose figures then had no sign at all; version 22 only reads Word files, web
-    pages saved as .xls and the kinds in ``_NEW_IN_22`` differently. A later version that reads files differently must
-    leave this out."""
+    pages saved as .xls and the kinds in ``_NEW_IN_22`` differently; version 23 only parts the cells of a .tsv elsewhere
+    (and reads turned pages, which a file's old text can't tell). A later version that reads files differently must leave
+    this out."""
     from controller_inbox.documents import MAX_TEXT, READER_VERSION, STOPPED
 
-    if READER_VERSION != "22" or before not in ("19", "20", "21"):
+    if READER_VERSION != "23" or before not in ("19", "20", "21", "22"):
         return False
     suffix = Path(filename).suffix.lower()
+    if suffix == ".tsv":
+        return False
+    if before == "22":
+        return True
     if suffix in _NEW_IN_22 or (suffix == ".xls" and not text.startswith("Workbook with")):
         return False
     if before == "21":

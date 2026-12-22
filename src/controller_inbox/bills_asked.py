@@ -27,7 +27,7 @@ _OF_ALL = re.compile(r"\b(?:we|we['’]re|us|our|all|total|every|each|subs?|subc
 _HOLD = re.compile(
     rf"\bon[- ]hold\b|\b(?:any|which|what|open|all|the|our|payment)\s+holds\b|\b{_A_BILL}\b[^?.!\n]{{0,60}}\bheld\b(?!\s+back)|"
     rf"\bheld\s+{_A_BILL}\b|\bwho\b[^?.!\n]{{0,40}}\b(?:hold|held)\b|\bholding\s+(?:up\s+)?(?:any\s+|the\s+|which\s+)?{_A_BILL}\b|"
-    r"\bwhy\b[^?.!\n]{0,60}\bheld\b(?!\s+back)",
+    r"\bwhy\b[^?.!\n]{0,60}\bheld\b(?!\s+back)|\b(?:anything|what(?:['’]?s)?|e-?mails?|mail)\s+(?:(?:is|are|being)\s+)?held\b(?!\s+back)|\bheld\s+(?:e-?mails?|mail)\b",
     _I,
 )
 # "Which bills are not on hold?", "bills without a hold", "all but those on hold". Not "I'm not sure which are on hold".
@@ -319,6 +319,8 @@ def answer(note: str, stands: Stands, numbers: dict[str, int], *, for_model: boo
             lines.append(f"{'A colleague' if asks == 1 else f'{asks} emails from colleagues'} also asked to hold a payment, and it isn't clear which bill is meant: choose it on Bills to pay.")
         if held := len(stands.board["held"]):
             lines.append(f"{held} email{' held as possible payment fraud is' if held == 1 else 's held as possible payment fraud are'} not among these: verify by phone before paying anything.")
+    for vendor in dict.fromkeys(row["vendor"] for row in rows if row["warned"] and stands.kind != "retainage"):
+        lines.append(f"An email that names {vendor}'s bill is held as possible payment fraud. Call {vendor} on a number you already have before paying.")
     if stands.kind in ("ok", "no_ok") and any(row["ok"] for row in rows):
         lines.append("An OK in an email isn't proof of who sent it: for a large payment, open the email and check.")
     if not for_model:
@@ -356,6 +358,12 @@ _OWED_SAYS = set("""owe owed owing pay paid payable payment money cash dollar am
 _PAID = re.compile(r"\bdid\b[^?.!\n]{0,60}\bpay\b|\b(?:ha(?:ve|s|d)|is|was|were|are|got|get|when)\b(?![^?.!\n]{0,60}\b(?:to\s+)?be\s+paid\b)[^?.!\n]{0,60}\bpaid\b", _I)
 
 
+# What goes out: "pay run for Friday", "cash needed next 2 weeks".
+_CASH_OUT = r"\b(?:(?:pay(?:ment)?|check|cheque|AP)\s+run|cash\s+(?:is\s+|do\s+(?:we|i)\s+|will\s+(?:we|i)\s+)?(?:need(?:ed)?|required?|out|requirements?)|need\s+cash|(?:how\s+much|money|cash)\s+(?:is\s+)?go(?:es|ing)\s+out)\b"
+_PAY_NOW = re.compile(rf"\W*(?:what|which\s+(?:bills|invoices)|who|wht)\s+(?:should|do|must|can)\s+(?:i|we)\s+(?:(?:have|need)\s+to\s+)?pay\s+(?P<when>(?:by\s+)?(?:today|tomorrow|this\s+week|{asked.WEEKDAY}))\W*", _I)
+_FIRST = re.compile(r"\W*(?:what|which\s+(?:bills?|invoices?|vendors?)|who|wht)\s+(?:should|do|must|can)\s+(?:i|we)\s+(?:(?:have|need)\s+to\s+)?pay\s+(?:first|next|now)\W*", _I)
+
+
 # "How much do we owe?", "what's our total AP?", "the total of all open bills": what is owed in all.
 _BILLS = r"(?:bills|invoices)"
 _IN_ALL = re.compile(
@@ -364,6 +372,73 @@ _IN_ALL = re.compile(
     rf"\bhow\s+much\s+(?:is|do\s+(?:we|i)\s+have)\s+(?:there\s+)?(?:(?:in|on)\s+(?:the\s+)?)?bills\s+to\s+pay\W*$|\b(?:total|open|outstanding)\s+(?:AP|A/P|ap)\b|\b(?:AP|A/P)\s+(?:total|balance)\b|\b(?:total\s+)?(?:accounts\s+)?payables?\s+(?:total|balance)\b",
     _I,
 )
+
+
+# Questions typed short: "summit balance", "pay run for Friday", "top 3 vendors", "how much do we owe over 10000". Beside a vendor of
+# Bills to pay, a day or an amount, one of these says it is about what is owed; ``_OWED_ALONE`` says so with nobody named.
+_OWED_SHORT = re.compile(rf"{_CASH_OUT}|\b(?:owe[ds]?|owing|payables?|AP|balances?|outstanding|unpaid|totals?|amt|amounts?|how\s+much)\b", _I)
+_OWED_ALONE = re.compile(
+    r"\b(?:we|i)\s+owe\b|\bpayables?\b|\b(?:AP|A/P)\b|\bunpaid\b|\bopen\s+(?:bills|invoices)\b|\bleft\s+to\s+pay\b|\boutstanding\s+(?:balance|amount|total)\b|\b(?:balance|amount|total|how\s+much\s+is)\s+(?:outstanding|owed|due)\b", _I)
+_ASKS_VENDORS = re.compile(rf"\bwho\b|\b{_VENDORS}\b", _I)
+_SHORT_SAYS = _OWED_SAYS | set("amt amount left goes going out run check cheque cash need needed top size date day coming upcoming wait can flow require required disbursement".split())
+_SAYS_MORE = re.compile(r"\b(?:(?:to|amounts?)\s+(?:finish|date|paid)|completed|not|no|except|excluding|besides|but|without|other|another|new|if|average|last|latest|recent|them|they|their|those|these|him|her|first\s+(?:bill|invoice)|was|were|did|had|when\s+(?:did|will|can|do))\b|n['’]t\b", _I)
+
+
+def in_full(store: Store, settings: Settings, question: str, today: date) -> str:
+    """A question typed short, put as the whole one that Bills to pay answers: "summit balance" as "how much do we owe
+    summit?", "pay run for Friday" as "how much are the bills due by Friday?". Only when every word of it is a vendor
+    there, a day, an amount or about owing; one that says anything more is given back as it is."""
+    from controller_inbox.assistant import _as_typed, asks_about_meetings, keywords
+
+    a_bill = bool(re.search(rf"\b{_BILLS}\b|\bbill\b", question, _I))
+    if len(question) > 120 or (a_bill and asked.names_due(question) == "due") or asks_who_is_owed(question) or kind_of(question) or _NOT_THEIRS.search(question) or _PAID.search(question) or asked.on_a_document(question) or asks_about_meetings(question) or asked.names_came(question):
+        return question
+    if _FIRST.fullmatch(question):
+        return "which bills are overdue or due this week?"
+    if pay_now := _PAY_NOW.fullmatch(question):
+        return f"which bills are overdue or due {pay_now['when'] or 'today'}?"
+    limit = asked.amount(question)
+    when, rest = asked.deadline(asked.without_amount(question))
+    order, few = asked.order(rest)
+    app = _PAY_APP_NAMED.search(rest)
+    rest = _IN_ALL_WORDS.sub(" ", _PAY_APP_NAMED.sub(" ", asked.without_order(rest)))
+    if _SAYS_MORE.search(rest) or _POINTS.search(rest) or not (when or limit or order) and asks_what_is_owed(question):
+        return question
+    named = [term for term in keywords(rest) if term not in _SHORT_SAYS]
+    vendors = bool(_ASKS_VENDORS.search(rest)) and not named
+    a_vendor = vendors and bool(re.search(rf"\b{_VENDORS}\b", rest, _I))
+    owed = bool(_OWED_SHORT.search(question) or _OWED_ALONE.search(question) or named and re.search(r"\bdue\b", question, _I))
+    if not (owed or a_vendor and order or a_vendor and (when or limit) or (a_bill or named and re.match(r"(?:by|before|until)\b", when, _I)) and when):
+        return question
+    who = ""
+    if named:
+        names = [(" ".join(_as_typed(term, rest) for term in terms if term in named), [term for term in terms if term in named]) for _name, terms in each_named(rest)]
+        names = [one for one in names if one[1]]
+        rows = _every_bill(store, settings, today)
+        if sorted(term for _name, terms in names for term in terms) != sorted(named) or not all(of_vendor(rows, terms) for _name, terms in names):
+            return question
+        who = " and ".join(name for name, _terms in names)
+    over, size = asked.limits_typed(question), f", the {f'{few} ' if few else ''}{order or 'largest'} first" if order or vendors else ""
+    if vendors and not (when or limit):
+        return f"which vendors do we owe{size}?"
+    if when or limit:
+        if app or vendors and not a_vendor:
+            return question
+        single = re.search(_CASH_OUT, question, _I) and re.fullmatch(rf"(?:{asked.WEEKDAY}|tomorrow|.*\d(?:st|nd|rd|th)?)", when, _I)
+        due = "" if not when else when if when.lower().endswith(("overdue", "past due", "past-due", "late")) else f"due {'by ' if single else ''}{when}"
+        window = asked.due(f"which bills are {due}?", today) if due else None
+        if due and (window is None or not window.spans or window.spans[-1][1] < today and due != when):
+            return question
+        if vendors:
+            return f"which vendors do we owe{f' {over}' if over else ''}{f' on bills {due}' if due else ''}{size}?"
+        said = " and ".join(part for part in (due, over) if part)
+        bills_of = f"{who} bills" if who else "bills"
+        return f"how much are the {bills_of} {said}{size}?" if owed else f"which {bills_of} are {said}{size}?"
+    if order or not (who or app or _OWED_ALONE.search(question)):
+        return question
+    if owes_one(question) and not app:
+        return question
+    return f"how much do we owe{f' {who}' if who else ''}{f' on {app[0]}' if app else ''}?"
 
 
 def asks_what_is_owed(question: str) -> bool:
@@ -437,7 +512,7 @@ def who_is_owed(store: Store, settings: Settings, question: str, today: date) ->
     if whole and (window is not None or limit is not None):
         return None  # "how much do we owe by Friday?": the bills due then, one by one
     order, few = asked.order(question)
-    if not re.search(r"\bthe\s+(?:largest|smallest)\s+first\W*$", question, _I):  # "and the most?", after "the least"
+    if not re.search(r"\bthe\s+(?:\d+\s+)?(?:largest|smallest)\s+first\W*$", question, _I):  # "and the most?", after "the least"
         order = "smallest" if _LEAST.search(question) else order or "largest"
     listed = _bills_listed(store, settings, window, None, [], today.isoformat(), order=(order, 0))
     rows = [bill for bill in listed.bills or [] if bills.is_owed(bill)]
@@ -463,7 +538,7 @@ def who_is_owed(store: Store, settings: Settings, question: str, today: date) ->
     vendors.sort(key=place)
     held = len(bills.board(store, settings, today)["held"])
     return Owed(vendors[: few or None], len(vendors), unread, [bill for bill in listed.bills or [] if not bills.is_owed(bill)], order,
-                said=listed.late or listed.said, limit=limit, not_compared=not_compared, held=held, whole=whole, known=known)
+                said=listed.late or listed.said, limit=limit, not_compared=not_compared, held=held, whole=whole and not few, known=known)
 
 
 def owed_answer(note: str, owed: Owed, numbers: dict[str, int], *, for_model: bool = False) -> str:
@@ -474,7 +549,7 @@ def owed_answer(note: str, owed: Owed, numbers: dict[str, int], *, for_model: bo
     over = f" {owed.limit.said}" if owed.limit is not None else ""
     every = [bill for theirs in [*owed.vendors, owed.unread] for bill in theirs]
     if owed.whole and (sums := bills.totals(every)):
-        lines = [f"{note} You owe {' and '.join(sums)} in all, on {_many(every)}, as Bills to pay has it." + (" By vendor, the largest first:" if owed.vendors else "")]
+        lines = [f"{note} You owe {' and '.join(sums)} in all, on {_many(every)}, as Bills to pay has it." + (f" By vendor, the {owed.order} first:" if owed.vendors else "")]
     elif owed.vendors:
         head = f"The vendors you owe{over}{then}" if over else f"What you owe each vendor{then}"
         if len(owed.vendors) < owed.every:
@@ -492,7 +567,7 @@ def owed_answer(note: str, owed: Owed, numbers: dict[str, int], *, for_model: bo
         refs = "".join(f" [{number}]" for number in dict.fromkeys(numbers[bill["id"]] for bill in theirs if bill["id"] in numbers))
         lines.append(f"- **{bills.vendor_said(theirs, owed.known)}** · {what} · {len(theirs)} bill{'' if len(theirs) == 1 else 's'}{some}{warned}{refs}")
     if len(owed.vendors) > MOST:
-        lines.append(f"The first {MOST} are listed: Bills to pay, in the left menu, has every bill.")
+        lines.append(f"The first {MOST} of {len(owed.vendors)} are listed: Bills to pay, in the left menu, has every bill.")
     if len({theirs[0]["currency"] for theirs in owed.vendors if _sum(theirs) is not None}) > 1:
         lines.append("Amounts in different currencies aren't compared: each currency has its own order.")
     if owed.whole and (unread := sum(1 for bill in every if bill["amount"] is None)):
@@ -525,7 +600,7 @@ _OWES_THEM = re.compile(
     _I,
 )
 _WE_OWE = re.compile(r"\b(?:we|i)\s+(?:(?:still|currently|now)\s+)?owe\b|\bow(?:ed|ing)\s+to\b|\bbalances?\s+with\b", _I)
-_NOT_THEIRS = re.compile(rf"{_A_MESSAGE.pattern}|\b(?:owe[sd]?|due)\s+(?:to\s+)?us\b|\bhow\s+many\b|\b(?:receivables?|customers?|aging|expenses?|remittances?)\b", _I)
+_NOT_THEIRS = re.compile(rf"{_A_MESSAGE.pattern}|\b(?:owe[sd]?|due)\s+(?:to\s+)?us\b|\bhow\s+many\b|\ba/?r\b|\b(?:receivables?|customers?|aging|expenses?|remittances?|to\s+finish)\b", _I)
 _AND_THEM = re.compile(r"\W*(?:(?:and|or|so|ok|okay|now)\W+)*(?:(?:what|how)\s+about\s+|and\s+)?(?:(?:for|with|to|from)\s+)?(?P<who>[^?!.,;]{2,60}?)\W*", _I)
 
 
@@ -544,11 +619,11 @@ def _asked_terms(question: str) -> list[str]:
     """The words that say whose bills a question about what is owed means."""
     from controller_inbox.assistant import _names_mail
 
-    terms = [term for term in _names_mail(_IN_ALL_WORDS.sub(" ", _NOT.sub(" ", question))) if term not in _OWED_SAYS and term not in _SAID]
+    terms = [term for term in _names_mail(_IN_ALL_WORDS.sub(" ", _NOT.sub(" ", _PAY_APP_NAMED.sub(" ", question)))) if term not in _OWED_SAYS and term not in _SAID]
     return [term for term in terms if term not in _FIRM] or terms  # "Summit Electrical LLC" is Summit Electrical
 
 
-def _each_named(question: str) -> list[tuple[str, list[str]]]:
+def each_named(question: str) -> list[tuple[str, list[str]]]:
     """The names a question lists, each as typed and with its words: "Lakeside and Metro Waste"."""
     from controller_inbox.assistant import _as_typed
 
@@ -565,15 +640,17 @@ _IN_ALL_WORDS = re.compile(r"\b(?:altogether|overall|in\s+(?:all|total)|(?:right
 
 def owes_one(question: str) -> bool:
     """Whether a question asks what one vendor is owed: it says so, and names someone."""
-    return bool(_OWES_THEM.search(question)) and not _NOT_THEIRS.search(question) and not _PAID.search(question) and not asked.on_a_document(question) and bool(_asked_terms(question))
+    return bool(_OWES_THEM.search(question)) and not _NOT_THEIRS.search(question) and not _PAID.search(question) and not asked.on_a_document(question) and bool(_asked_terms(question) or _PAY_APP_NAMED.search(question))
 
 
 def and_them(last: str, question: str, store: Store, settings: Settings, today: date) -> str:
     """"And Harbor?" after "how much do we owe Summit?": the same of Harbor, when it has a bill in Bills to pay. "" otherwise."""
-    if not (owes_one(last) or asks_what_is_owed(last)) or len(question) > 80:
+    without = re.match(r"\W*(?:and\W+|but\W+)?(?:except|excluding|besides|other\s+than|apart\s+from|not\s+counting|not\s+including|leaving\s+out|without)\b(?!\s+(?:an?|the|due)\b)", question, _I)
+    owes = owes_one(last) or asks_what_is_owed(last)
+    if len(question) > 80 or not (owes or without and asked.names_due(last) and re.search(rf"\b{_BILLS}\b", last, _I)):
         return ""
-    if re.match(r"\W*(?:and\W+|but\W+)?(?:except|excluding|besides|other\s+than|apart\s+from|not\s+counting|not\s+including|leaving\s+out)\b", question, _I):
-        return f"{last.rstrip(' ?.!')} {re.sub(r'^(?:and|but)[^a-z]+', '', question.strip(), flags=_I)}"  # "except Summit"
+    if without:
+        return f"{last.rstrip(' ?.!')} except {question[without.end():].strip()}"  # "except Summit", "without Harbor?"
     if not re.match(r"\W*(?:(?:ok|okay|so)\W+)?(?:and|or|what\s+about|how\s+about)\b", question, _I):
         return ""
     who = (_AND_THEM.fullmatch(question) or {"who": ""})["who"]
@@ -618,6 +695,18 @@ def in_open_table(opened: EmailRecord | None, question: str) -> bool:
     return any(all(_has_term(table, term) for term in terms) for table in tables)
 
 
+_DAYS_OLD = re.compile(r"\b(?:over|past|beyond|more\s+than|older\s+than)\s+(?:30|60|90|120)\b(?:\s+days?\b)?", _I)
+
+
+def of_open_aging(opened: EmailRecord, question: str) -> bool:
+    """"Over 60 days?" with an aging open: its own column, not the bills due in the next 60 days."""
+    from controller_inbox.classify import DATA_FILE_EXTENSIONS
+    from controller_inbox.fraud import attachments_locked
+
+    return (bool(_DAYS_OLD.search(question)) and not asked.on_a_document(question) and not re.search(rf"\b(?:{_BILLS}|we\s+owe)\b", question, _I) and not attachments_locked(opened)
+            and any(att.filename.lower().endswith(DATA_FILE_EXTENSIONS) and re.search(r"\bage?ing\b", f"{opened.subject} {att.filename}", _I) for att in opened.attachments))
+
+
 def owed_to(store: Store, settings: Settings, question: str, today: date):
     """What the vendor (or on the invoice) a question names is owed, as Bills to pay has it, as an answer's list
     (``assistant.Listed``); None when it asks something else, or Bills to pay has no bill of theirs."""
@@ -629,8 +718,11 @@ def owed_to(store: Store, settings: Settings, question: str, today: date):
     terms, rows = _asked_terms(question), _every_bill(store, settings, today)
     numbers = {invoice_key(term) for term in terms if any(ch.isdigit() for ch in term)}
     by_number = [row for row in rows if row["invoice"] and invoice_key(row["invoice"]) in numbers]
-    found, none = by_number or of_vendor(rows, terms), []
-    names = [] if found else _each_named(question)
+    found, none = by_number or (of_vendor(rows, terms) if terms else rows), []
+    names = [] if found else each_named(question)
+    if app := _PAY_APP_NAMED.search(question):  # "what do we owe Summit on pay app 3?"
+        found = [row for row in found if re.findall(r"\d+", row["pay_app"] or "") == re.findall(r"\d+", app[0])]
+        names = []
     if len(names) > 1:  # "Lakeside and Metro Waste": the bills of each
         of_each = [(name, of_vendor(rows, words)) for name, words in names]
         ids = {(row["id"], row["key"]) for _name, theirs in of_each for row in theirs}
@@ -653,8 +745,79 @@ def owed_to(store: Store, settings: Settings, question: str, today: date):
     return out
 
 
+_SPENT = re.compile(r"\b(?:spen[dt]|spending)\b|\b(?:last|latest|previous|most\s+recent)\s+payment\s+(?:to|we)\b", _I)
+
+
 def asks_if_paid(question: str) -> bool:
-    return bool(_PAID.search(question)) and not asked.on_a_document(question)
+    return bool(_PAID.search(question) or _SPENT.search(question)) and not asked.on_a_document(question)
+
+
+_NOT_SENT = re.compile(
+    rf"\b(?:who|anyone|anybody|everyone|{_VENDORS})\b[^?.!\n]{{0,30}}\b(?:(?:has|have|had|did)(?:n['’]?t|\s+not)\s+(?:yet\s+)?(?:sen[dt]|billed|invoiced|bill|invoice|submit(?:ted)?)|still\s+(?:needs?|has|have)\s+to\s+(?:send|bill|invoice|submit))\b", _I)
+NOT_COME = ("CloseDesk can't tell what hasn't come: it only sees the mail that did. Ask *what bills came in this month?* and compare it with your vendor list, "
+            "or look at **Bills to pay**, in the left menu, for the bills it has.")
+
+
+def asks_what_did_not_come(question: str) -> bool:
+    """"Who hasn't sent a bill this month?". Not a W-9 or a lien waiver: what mail there is of those is shown (``said_beside``)."""
+    return bool(_NOT_SENT.search(question)) and not _A_MESSAGE.search(question) and bool(re.search(rf"\b(?:{_BILLS}|bill|invoice|billed|invoiced|statements?)\b", question, _I))
+
+
+# What an accounting system knows and mail doesn't, unless a file in it says so.
+_IN_THE_BOOKS = re.compile(r"\b(?:revenue|net\s+income|profits?|(?:gross\s+)?margins?|budget(?:ed)?|cash\s+flow|payroll\s+cost)\b", _I)
+_AP_AGING = re.compile(r"\b(?:AP|A/P|payables?)\s+age?ing\b", _I)
+
+
+def said_beside(store: Store, settings: Settings, question: str, found: list[EmailRecord], today: date) -> str:
+    """What to say above the mail found for a question the mail may not answer: one line, with the page that can help; ""
+    for any other."""
+    from controller_inbox.assistant import _found_in, _names_mail
+    from controller_inbox.fraud import attachments_locked
+
+    if none := none_of_theirs(store, settings, question, today):
+        return none
+    if _NOT_SENT.search(question) and not _A_MESSAGE.search(question):
+        return "CloseDesk can't tell what hasn't come: it only sees the mail that did."
+    if asks_if_paid(question) and (_names_mail(question) or _SPENT.search(question)):
+        return "CloseDesk can't see from the mail what has been paid: **Bills to pay**, in the left menu, has the bills not marked done."
+    if _BANK_ASKED.search(question):
+        return NO_BANK_DETAILS
+    if _AP_AGING.search(question) and (due := [f"{group['label']} {' and '.join(group['totals'])}" for group in bills.board(store, settings, today)["groups"] if group["totals"]]):
+        return f"**Bills to pay**, in the left menu, has the bills in your mail by when they are due: {' · '.join(due)}."
+    if (word := _IN_THE_BOOKS.search(question)) and not any(_found_in(email, [word[0].lower()]) for email in found if not attachments_locked(email)):
+        return f"CloseDesk reads your mail, not your books, and found no file that gives the {word[0].lower()}: your accounting system has it."
+    return ""
+
+
+# "What is Harbor's routing number?", "where do I send the wire?": never answered from mail alone.
+_BANK_ASKED = re.compile(
+    r"\b(?:routing|bank(?:ing)?|ach|wire|wiring|remit(?:tance)?)\s+(?:numbers?|no\.?|details?|info(?:rmation)?|instructions?|accounts?|address)\b|\bnew\s+(?:bank\s+)?(?:account|acct)\b|"
+    r"\b(?:account|acct|routing)\s*(?:#|(?:numbers?|no\.?|num)(?!\w))|\biban\b|\bswift\s+(?:code|number|bic)\b|"
+    r"\b(?:what|which|whats|where)\b[^?.!\n]{0,40}\b(?:accounts?\b[^?.!\n]{0,40}\b(?:pay|wire|send)|(?:send|wire)\b[^?.!\n]{0,30}\b(?:wire|payments?|money|ach))\b", _I)
+_ITS_ACCOUNT = re.compile(r"\b(?:accounts?|acct)\b(?!\s+codes?\b)", _I)
+_IS_IT_REAL = re.compile(
+    r"\b(?:trust|real|genuine|legit(?:imate)?|authentic|fake|scam|spam|phish\w*|fraud(?:ulent)?|held|hacked|phone|routing|ach)\b|"
+    r"\b(?:number|who)\b[^?.!\n]{0,30}\bcall\b|\bbank\s+(?:change|update)|\bchang\w+\s+(?:(?:their|its|his|her|the)\s+)?banks?\b", _I)
+_AROUND_IT = set("new change changed changing account acct number phone details detail information info instruction send sent wire wiring bank banking routing ach remit remittance pay payment trust real "
+                 "genuine legit legitimate authentic fake scam fraud fraudulent held hacked call email address contact update updated switch actually really still vendor latest give iban swift code num banks spam phishing true say says said got get use using".split())
+NO_BANK_DETAILS = "Take bank details from your own records, not from an email or its files: call the vendor on a number you already have before you use a new or changed account."
+
+
+def held_from(store: Store, question: str, about: list[EmailRecord]) -> EmailRecord | None:
+    """The email held as possible payment fraud from whom a question names, or about the invoice it names, when it asks for
+    their bank details or phone number, or whether it is real: the answer is that it is held. ``about``: the emails it
+    goes on about or is asked of ("what is their account number?" with a bill of theirs open), when it names nobody."""
+    from controller_inbox.assistant import _is_about, asks_about_meetings, keywords
+
+    if not (_BANK_ASKED.search(question) or _ITS_ACCOUNT.search(question) or _IS_IT_REAL.search(question)) or asked.on_a_document(question) or asks_about_meetings(question):
+        return None
+    terms = [term for term in keywords(question) if term not in _AROUND_IT and term not in _OWED_SAYS]
+    if not terms and len({email.sender_name.casefold() for email in about}) != 1:
+        return None
+    numbers = {invoice_key(term) for term in terms if any(ch.isdigit() for ch in term)} if terms else {invoice_key(email.extracted.primary_invoice) for email in about if email.extracted.primary_invoice}
+    theirs = {(about[0].sender_name or about[0].sender_email).casefold()} if not terms else set()
+    return next((email for email in store.list_emails(held=True, done=False, limit=200, brief=True)
+                 if (terms and _is_about(email, terms)) or (email.sender_name or email.sender_email).casefold() in theirs or (numbers and invoice_key(email.extracted.primary_invoice or "") in numbers)), None)
 
 
 _A_TIME = re.compile(r"day|week|month|quarter|year|20\d\d|january|february|march|april|may|june|july|august|september|october|november|december|yesterday", _I)
@@ -667,10 +830,10 @@ def none_of_theirs(store: Store, settings: Settings, question: str, today: date)
     terms = _asked_terms(question)
     if not owes_one(question) or not _WE_OWE.search(question) or any(ch.isdigit() for term in terms for ch in term):
         return ""
-    if any(_A_TIME.fullmatch(term) for term in terms):
+    if any(_A_TIME.fullmatch(term) for term in terms) or re.search(r"\b(?:percent\w*|share|average|difference)\b", question, _I):
         return ""  # "last month": Bills to pay has what is owed now
     rows = _every_bill(store, settings, today)
-    if of_vendor(rows, terms) or any(of_vendor(rows, words) for _name, words in _each_named(question)) or any(_is_about(email, terms) for email in store.get_emails(list({row["id"] for row in rows})).values()):
+    if of_vendor(rows, terms) or any(of_vendor(rows, words) for _name, words in each_named(question)) or any(_is_about(email, terms) for email in store.get_emails(list({row["id"] for row in rows})).values()):
         return ""  # "for the Riverside job?": no vendor, but bills name it
     # "Harbour" for Harbor Steel: said, not taken for it.
     first = {word: row["vendor"] for row in rows if not row["vendor"].startswith("Vendor not read") for word in _spaced_words(row["vendor"])}
@@ -736,6 +899,25 @@ def beside(store: Store, settings: Settings, emails: list[EmailRecord], today: d
             if row["id"] in ids and (row["hold"] or row["ok"] or row["check"] or row["warned"]):
                 out.setdefault(row["id"], []).append(row)
     return out
+
+
+_MAY_PAY = re.compile(r"\b(?:safe|ok|okay|can|could|should|may|clear(?:ed)?|good|ready)\b[^?.!\n]{0,40}\b(?:pay|paid|paying|release)\b", _I)
+
+
+def against_paying(question: str, answer: str, stands: Stands | None, beside: dict[str, list[dict[str, Any]]]) -> str:
+    """What to add below a model's answer to "is it safe to pay Pinnacle?" that doesn't say a bill it is about is on hold,
+    or is named by a held email; "" when it says so, or nothing stands against it."""
+    if not _MAY_PAY.search(question) or re.search(r"\b(?:holds?|held|fraud|verify)\b", answer, _I):
+        return ""
+    rows = [row for row in stands.rows if stands.named] if stands is not None else [row for theirs in beside.values() for row in theirs]
+    lines = []
+    for row in rows:
+        name = " ".join(part for part in (row["vendor"], row["invoice"] or row["pay_app"]) if part)
+        if row.get("warned"):
+            lines.append(f"- {name}: an email that names it is held as possible payment fraud. Call {row['vendor']} on a number you already have before paying.")
+        if row.get("hold"):
+            lines.append(f"- {name}: {row['hold']['line']}")
+    return "\n\nBefore you pay, Bills to pay says:\n" + "\n".join(lines[:5]) if lines else ""
 
 
 def said_of(rows: list[dict[str, Any]]) -> str:

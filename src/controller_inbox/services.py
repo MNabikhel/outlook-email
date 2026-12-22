@@ -8,6 +8,7 @@ into its own reply.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -256,6 +257,12 @@ def _say_which_to_check(store: Store, payload: dict) -> None:
     for email_id, item in rows:
         if email_id in emails:
             item["caution"] = fraud.doubted(emails[email_id])
+
+
+def mail_mark(store: Store, settings: Settings) -> str:
+    """Changes with the mail, what was done with it and its cost codes: a classic list left open asks whether it is still
+    as it was written (static/app.js: followDay)."""
+    return hashlib.sha256(repr([store.marker(), coding_counts(store, settings)]).encode()).hexdigest()[:12]
 
 
 def coding_counts(store: Store, settings: Settings) -> dict:

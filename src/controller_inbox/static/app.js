@@ -487,12 +487,17 @@
   });
 
   let slow = 0;
+  let sentAt = 0; // when a form was sent whose answer isn't here yet
   window.addEventListener("submit", (event) => {
     if (event.defaultPrevented || !event.target.hasAttribute("action") || event.target.target) return;
     clearTimeout(slow);
+    sentAt = Date.now();
     slow = setTimeout(() => toast("CloseDesk is still working on that. No need to press it again.", 60000), SLOW);
   });
-  window.addEventListener("pagehide", () => clearTimeout(slow));
+  window.addEventListener("pagehide", () => {
+    clearTimeout(slow);
+    sentAt = 0;
+  });
 
   document.addEventListener("submit", keepPlace);
 
@@ -2037,17 +2042,29 @@
   window.addEventListener("focus", followColors);
 
   /* A page is written for the day it was opened on: left open overnight (or on a laptop that slept), "Due today" is
-     yesterday's. When the day has changed the page is loaded again, or, while it is being used, says so. */
+     yesterday's. When the day has changed the page is loaded again, or, while it is being used, says so. A list is
+     loaded again too when the mail changed meanwhile (new mail, one marked done in another tab): as it is come back to
+     (``shown``), or once nobody has touched it for a minute, never under the pointer. */
   const writtenOn = document.body.dataset.day;
+  const mailThen = document.body.dataset.mail; // the mail's mark as the page was written, on a list only
   let askedDay = 0;
-  async function followDay() {
-    if (!writtenOn || document.hidden || Date.now() - askedDay < 5000) return;
+  let touched = Date.now();
+  for (const name of ["pointermove", "pointerdown", "keydown", "wheel", "scroll"]) window.addEventListener(name, () => (touched = Date.now()), { capture: true, passive: true });
+  async function followDay(shown = false) {
+    if (!writtenOn || document.hidden || (!shown && Date.now() - askedDay < 5000)) return;
     askedDay = Date.now();
     try {
       const response = await fetch("/api/day", { headers: { "X-CloseDesk": "1" }, cache: "no-store" });
       if (!response.ok) return;
       const now = await response.json();
-      if (now.today === writtenOn) return;
+      if (now.today === writtenOn) {
+        const changed = mailThen && now.mail !== mailThen;
+        const quiet = shown || Date.now() - touched > 60000;
+        // A form on its way, words picked out to copy, an Undo still on the screen, or a run whose end loads the page
+        // (_job.html): not now.
+        if (changed && quiet && Date.now() - sentAt > 60000 && !inUse() && getSelection().isCollapsed && !$("#toast:not([hidden]) button, .job.running")) location.reload();
+        return;
+      }
       if (!inUse()) return location.reload();
       if ($("#new-day")) return;
       const said = document.createElement("p");
@@ -2065,9 +2082,9 @@
     }
   }
   if (writtenOn) {
-    window.addEventListener("focus", followDay);
-    window.addEventListener("pageshow", (event) => event.persisted && followDay());
-    document.addEventListener("visibilitychange", followDay);
+    window.addEventListener("focus", () => followDay());
+    window.addEventListener("pageshow", (event) => event.persisted && followDay(true));
+    document.addEventListener("visibilitychange", () => followDay(true));
     setInterval(followDay, 60000);
   }
 

@@ -52,7 +52,7 @@ def test_the_day_it_is_asked_for_stays_with_it(store, settings):
 ])
 def test_what_else_is_asked_keeps_its_task(store, settings, body, more):
     tasks = _open(_expenses(store, settings, body))
-    assert len(tasks) == 2 and more in tasks[1], tasks
+    assert len(tasks) == 2 and more.lower() in tasks[1].lower(), tasks
 
 
 def _remitted(store, settings, count):

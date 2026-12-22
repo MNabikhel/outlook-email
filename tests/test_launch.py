@@ -3,6 +3,7 @@ self-check (``doctor``), a dashboard port that is taken, and the one-step update
 
 from __future__ import annotations
 
+import errno
 import importlib.util
 import json
 import os
@@ -52,6 +53,7 @@ def launch(tmp_path, monkeypatch):
         module.installs.append(what)
         return module.install_works
 
+    module.really_install = module.install
     monkeypatch.setattr(module, "install", install)
     return module
 
@@ -426,6 +428,81 @@ def test_an_update_that_meets_an_open_file_changes_nothing_and_names_it(launch, 
     assert "scripts/gone.py" not in after and after[".previous/scripts/gone.py"] == "# old\n"
     assert after[".previous/scripts/launch.py"] == "# old\n" and after["scripts/launch.py"] == "# the new launcher\n"
     assert after["data/closedesk.db"] == "my mail" and not any("unfinished" in name for name in after)
+
+
+@pytest.mark.parametrize("where", ["download", "unpacking", "in place"])
+def test_an_update_on_a_full_disk_says_to_free_some_space(launch, monkeypatch, tmp_path, capsys, where):
+    """It said to try again "when the internet is back", that the download "isn't a CloseDesk update", or to close other
+    windows: none of them frees the disk."""
+    before = _whole_folder(launch)
+    monkeypatch.setenv("CLOSEDESK_UPDATE_URL", _download(tmp_path, extra=FULL).as_uri())
+
+    def full(*_args, **_options):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    if where == "download":
+        monkeypatch.setattr(launch.shutil, "which", lambda name: None)
+        monkeypatch.setattr("urllib.request.urlopen", full)
+    elif where == "unpacking":
+        monkeypatch.setattr(launch.zipfile.ZipFile, "extractall", full)
+    else:
+        monkeypatch.setattr(launch.shutil, "copyfile", full)
+    assert launch.main(["--update"]) == 1
+    out = capsys.readouterr().out
+    assert "disk is full. Free some space" in out and ("nothing was changed" in out or "CloseDesk is as it was." in out), out
+    assert not any(wrong in out for wrong in ("internet", "isn't a CloseDesk", "Close any other", "Traceback")), out
+    assert {name: text for name, text in _files(launch).items() if not name.startswith(".closedesk")} == before
+
+
+FULL_DISK = "error: [Errno 28] No space left on device"
+LOG_FULL = OSError(errno.ENOSPC, "No space left on device")
+
+
+@pytest.mark.parametrize("uv", ["uv", ""], ids=["with uv", "pip alone"])
+@pytest.mark.parametrize("full", [FULL_DISK, LOG_FULL], ids=["said in the log", "the log can't be written either"])
+def test_an_install_on_a_full_disk_says_to_free_some_space(launch, monkeypatch, capsys, uv, full):
+    """It blamed the internet, also where the disk was so full that the set-up log couldn't say why; and yesterday's
+    full disk, further up in the log, was taken for today's."""
+    monkeypatch.setattr(launch, "install", launch.really_install)
+    monkeypatch.setattr(launch, "runs_this_folder", lambda: False)
+    monkeypatch.setattr(launch, "find_uv", lambda: uv)
+    monkeypatch.setattr(launch.importlib.util, "find_spec", lambda name: name)
+    monkeypatch.setattr(launch.shutil, "disk_usage", lambda path: shutil._ntuple_diskusage(10**12, 0, 10**12))
+    says = [full]
+
+    def run(cmd, stdout=None, **_options):
+        if isinstance(says[0], OSError):
+            raise says[0]
+        stdout.write(says[0] + "\n")
+        return subprocess.CompletedProcess(cmd, 1)
+
+    monkeypatch.setattr(launch.subprocess, "run", run)
+    assert launch.ensure_packages() == 1
+    out = capsys.readouterr().out
+    assert "disk is full. Free some space" in out and "Most often the internet" not in out, out
+    says[0] = "Could not connect"  # freed; now it is the internet
+    assert launch.ensure_packages() == 1
+    out = capsys.readouterr().out
+    assert "Most often the internet" in out and "disk is full" not in out, out
+    # So full that nothing at all is left: whatever the installers said, or couldn't.
+    monkeypatch.setattr(launch.shutil, "disk_usage", lambda path: shutil._ntuple_diskusage(10**12, 10**12, 4096))
+    assert launch.ensure_packages() == 1 and "disk is full. Free some space" in capsys.readouterr().out
+
+
+def test_a_full_disk_never_has_the_environment_made_again(launch, monkeypatch, capsys):
+    """An update needs a new package and the disk is full: the environment there was removed to be made again, every
+    package with it, on a disk without room for one."""
+    (launch.ROOT / "pyproject.toml").write_text('[project]\nname = "controller-inbox"\ndependencies = ["surely-not-installed>=1"]\n', encoding="utf-8")
+    launch.install_works = False
+    monkeypatch.setattr(launch.shutil, "disk_usage", lambda path: shutil._ntuple_diskusage(10**12, 10**12, 4096))
+    assert launch.ensure_packages() == 1 and "disk is full. Free some space" in capsys.readouterr().out
+
+
+def test_a_first_set_up_on_a_full_disk_says_to_free_some_space(launch, monkeypatch, capsys):
+    monkeypatch.setattr(launch.subprocess, "run", lambda cmd, **_: subprocess.CompletedProcess(cmd, 1, "", "Error: [Errno 28] No space left on device"))
+    assert launch.create_environment([]) == 1
+    out = capsys.readouterr().out
+    assert "disk is full. Free some space" in out and "python3-venv" not in out, out
 
 
 class _SwitchedOff(BaseException):

@@ -22,6 +22,7 @@ from controller_inbox.extract import (
     extract_text_from_bytes,
     redact_financial_secrets,
     sha256_bytes,
+    without_long_blanks,
 )
 from controller_inbox.models import AttachmentRecord, Changed, DocumentType, EmailRecord, ExtractedFields, Importance, RawMessage
 from controller_inbox.calendar_events import all_over, invitation_method
@@ -103,6 +104,7 @@ def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Ma
         said, files = unsealed(raw.body_text, files)
         if said != raw.body_text:
             raw = replace(raw, body_text=said, body_preview=said[:240])
+    raw = replace(raw, body_text=without_long_blanks(raw.body_text))
     # The raw text is kept for field extraction (it needs the account digits to see that a bank
     # change is asked for); everything stored or shown is built from the masked text.
     clean = replace(
@@ -229,7 +231,7 @@ def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Ma
     )
     _say_what_for(classified_email, check, verdicts)
     if classified_email.document_type == DocumentType.AP_INVOICE and not _brings_a_bill(att_classifications):
-        fields = merged_fields = invoices.of_words(fields, clean.subject, said)
+        fields = merged_fields = invoices.of_words(fields, clean.subject, said, anchor)
 
     # If Graph said there were attachments but we still have none after fetch.
     has_files = bool(att_records)
@@ -451,7 +453,7 @@ def _vendor_hint(raw: RawMessage) -> str:
 def _file_record(raw: RawMessage, raw_att, anchor, ours: Collection[str]) -> tuple[AttachmentRecord, Classification]:
     """One attachment read, classified and its fields pulled, as stored."""
     long_scans.next_file()
-    unmasked = extract_text_from_bytes(raw_att.filename, raw_att.content_type, raw_att.content)
+    unmasked = without_long_blanks(extract_text_from_bytes(raw_att.filename, raw_att.content_type, raw_att.content))
     text = cap(redact_financial_secrets(unmasked))
     fields = extract_fields(f"{raw_att.filename}\n{text}", as_of=anchor, extra_vendor=_vendor_hint(raw))
     # The masked text holds no bank number to read, so a bank letter's account is read before masking. Only its
@@ -1171,7 +1173,7 @@ def _say_what_for(classified: Classification, check, verdicts: list[str]) -> Non
         classified.importance_reasons = [item for item in classified.importance_reasons if item != worth_a_look.REASON]
     classified.flags = list(dict.fromkeys([*classified.flags, *verdicts, *(flag for flag in getattr(check, "flags", []) if flag not in said)]))
     if "fraud_risk" not in classified.flags:
-        another = next((signal.detail for signal in getattr(check, "signals", []) if signal.key == "account_changed"), "")
+        another = next((signal.detail for signal in getattr(check, "signals", []) if signal.key in ("account_changed", "account_unseen")), "")
         if another:
             classified.importance_reasons = [another, *classified.importance_reasons]
     reason = held_words(classified.flags).reason if "fraud_risk" in classified.flags else ""
@@ -1282,7 +1284,7 @@ def score_again(
     kept = [flag for flag in email.flags if flag in VERDICT_FLAGS | {"model_said_bank_change"}]
     _say_what_for(classified, check, kept)
     if classified.document_type == DocumentType.AP_INVOICE and not any(att.document_type == DocumentType.AP_INVOICE for att in email.attachments):
-        email.extracted = invoices.of_words(email.extracted, email.subject, said or "")  # its files' figures stay with its own
+        email.extracted = invoices.of_words(email.extracted, email.subject, said or "", anchor)  # its files' figures stay with its own
         fields = fields if check.passes_on else email.extracted
     email.category = classified.document_type
     email.category_confidence = classified.confidence
