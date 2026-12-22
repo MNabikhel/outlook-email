@@ -692,6 +692,8 @@ function renderItems() {
           ? "Nothing left on the list."
           : also
           ? "Nothing new needs you."
+          : spec.kind === "task" && spec.status !== "done" && !S.meta?.counts?.emails
+          ? "No tasks yet. They show here once your mail is in."
           : spec.empty
         : S.query.trim()
           ? `Nothing ${more ? `in the first ${items.length}` : "here"} matches. Press Enter in the box to search all mail.`
@@ -2446,7 +2448,8 @@ function finished(job) {
   // Files still in the drop folder (waiting for their message, or open in another program): why, or "No new files."
   // would leave the person who just put them there guessing.
   const left = result.files_left ? ` ${result.files_left}` : "";
-  const processed = `${read ? `Processed. ${read}` : "Processed."}${left}`;
+  const gone = result.sample_note ? ` ${result.sample_note}` : "";
+  const processed = `${read ? `Processed. ${read}` : "Processed."}${gone}${left}`;
   const synced = result.outlook_message ? ` ${result.outlook_message}` : "";
   // Microsoft 365 couldn't be read (it needs a sign-in, say): why, or the rest would read as all done.
   const cloud = result.graph_note ? ` ${result.graph_note}` : "";
