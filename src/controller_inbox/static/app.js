@@ -150,7 +150,8 @@
     $$(kind === "later" ? "details.later > summary" : "form button", main).filter((button) => {
       const form = kind === "later" ? $("form", button.parentElement) : button.closest("form");
       const [, , how] = actionOf(form).match(ROW_ACTION) || [];
-      if (!how || !button.checkVisibility() || Boolean(button.closest("tr, li")) !== inRow) return false;
+      const shut = button.closest("[hidden], details:not([open]) > :not(summary)"); // out of sight
+      if (!how || shut || Boolean(button.closest("tr, li")) !== inRow) return false;
       return (how === "complete" ? "done" : how) === kind && (kind !== "mark" || button.value === mark);
     });
 
@@ -170,7 +171,7 @@
 
   function giveKeys({ say, item, row, kind, mark, inRow, at }) {
     let to = null;
-    if (say) to = $("#fraud .notice", main) || $("#fraud h3", main) || $(".main > .notice");
+    if (say) to = $("#fraud .notice", main) || $(".main > .notice") || $("#fraud h3", main);
     else if (item) {
       const form = $$("form", main).find((one) => !one.hidden && actionOf(one).includes(`/${item}/`));
       const later = form?.closest("details.later");

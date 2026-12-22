@@ -1219,3 +1219,10 @@ def test_after_trusting_a_domain_on_fraud_check_the_keys_are_on_no_button(desk, 
     page.locator("input[aria-label='Domain to trust']").fill("example.org")
     at = press_and_wait(page, page.locator(".trust-form button", has_text="Trust domain"))
     assert at["tag"] in ("P", "H1", "H3"), at
+
+
+def test_after_a_correction_from_the_keys_they_are_on_what_is_said_at_the_top(desk, page):
+    page.goto(f"{desk.url}/inbox/demo-newsletter")
+    page.locator("#correct textarea").fill("It is from the bank.")
+    at = press_and_wait(page, page.locator("#correct button[type=submit]"))
+    assert at["tag"] == "P" and "Category corrected" in at["words"], at
