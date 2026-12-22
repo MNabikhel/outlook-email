@@ -1,5 +1,5 @@
 """What is wrong with the computer, not with an email or a file: its disk is full, another program holds the database,
-or the database is damaged. Said in plain words wherever it shows, and never taken for a file that can't be read."""
+the database can't be written to, or it is damaged. Said in plain words wherever it shows, and never taken for a file that can't be read."""
 
 from __future__ import annotations
 
@@ -10,6 +10,10 @@ from pathlib import Path
 
 FULL = "This computer's disk is full. Free some space and try again. The mail already in CloseDesk is safe."
 BUSY = "Another program is using CloseDesk's database. Try again in a moment."
+READ_ONLY = (
+    "CloseDesk can't write to its database: the file or its folder is read-only, so nothing new can be saved. Check "
+    "that the CloseDesk data folder isn't set to read-only, then try again."
+)
 NOT_ANSWERING = (
     "CloseDesk couldn't reach its database on the disk just now. Try again in a moment; if it stays, restart the "
     "computer and check that its disk isn't full."
@@ -41,12 +45,16 @@ def said(exc: BaseException, folder: Path | None = None) -> str:
             return FULL
         if "is locked" in text:
             return BUSY
+        if "readonly database" in text:
+            return READ_ONLY
         # On a full disk SQLite can't make the files it keeps beside the database, and says one of these instead.
         if "disk i/o error" in text or "unable to open database file" in text:
             return FULL if _no_room(folder) else NOT_ANSWERING
         return ""
     if isinstance(exc, OSError) and (exc.errno in _NO_ROOM or getattr(exc, "winerror", None) in _NO_ROOM_WINDOWS):
         return FULL
+    if isinstance(exc, OSError) and exc.errno == errno.EROFS:
+        return READ_ONLY
     return ""
 
 
