@@ -65,6 +65,9 @@ def test_the_words_alone():
     assert not invoices.reads_as_credit_total("Total 1,234.50 - thank you", 1234.5)
     assert not invoices.reads_as_credit_total("Total $1,234.50\nTotal credit $1,234.50", 1234.5)
     assert not invoices.reads_as_credit_total("", 10.0)
+    assert invoices.reads_as_credit_total("Total $450.00-", 450.0)
+    assert not invoices.reads_as_credit_total("Amount due $450.00 -----", 450.0)
+    assert not invoices.reads_as_credit_total("Total due $450.00 - (net of tax)", 450.0)
 
 
 def test_a_credit_has_a_task_to_check_it_and_no_day_to_pay_by(listed, store):
