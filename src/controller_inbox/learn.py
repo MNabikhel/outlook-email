@@ -80,6 +80,9 @@ def trusted_since(store: Store, correction: dict, *, sender_email: str) -> bool:
 
 def apply_learned(classification: Classification, correction: dict) -> Classification:
     corrected = DocumentType(correction["corrected_category"])
+    if corrected != classification.document_type:
+        # "Nothing to do" and "a W-9 to file" were said of the kind it was taken for.
+        classification.flags = [flag for flag in classification.flags if flag not in {"for_information", "vendor_form"}]
     reason = (correction.get("reason") or "").strip()
     if (
         "fraud_risk" in classification.flags

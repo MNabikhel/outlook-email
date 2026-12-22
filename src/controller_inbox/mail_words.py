@@ -656,3 +656,256 @@ _JUST_REVIEW = re.compile(
 def only_says_review(sentence: str) -> bool:
     """ "Please review the invoice below.": beside the task to enter the invoice, it asks for nothing more. """
     return bool(_JUST_REVIEW.fullmatch(_straight(sentence)))
+
+
+# Who writes, and who has to act -----------------------------------------------------------------------------------------
+
+# An address that no person writes from: "no.reply.alerts@", "TrackingUpdates@", and those at a mailing subdomain
+# ("capitalone@notification.capitalone.com").
+_MACHINE_NAME = re.compile(
+    r"no\W?reply|do\W?not\W?reply|notif(?:y|ication)|\balerts?\b|auto[\W_]?confirm|mailer|\bmessages\b|e[\W_]?statements?\b|\btracking|\breminders?\b|\breceipts?\b|\be[\W_]?bill", re.IGNORECASE
+)
+_MACHINE_HOSTS = frozenset(
+    "e em eml email emails ecrm ecrmemail mailer info inform news notify notification notifications notice notices alerts ealerts "
+    "reply welcome order orders marketing mktg service billing-mail t go".split()
+)
+
+
+def from_a_machine(sender: str) -> bool:
+    """Whether an address is one that only sends notices: no one reads an answer to it."""
+    name, _at, host = (sender or "").strip().strip("<>").rpartition("@")
+    labels = host.split(".")
+    return bool(_MACHINE_NAME.search(name)) or (len(labels) > 2 and labels[0].lower() in _MACHINE_HOSTS)
+
+
+_NOTHING_WANTED = re.compile(
+    r"\bno\s+(?:further\s+|other\s+)?(?:action|reply|response)\s+(?:is\s+|are\s+)?(?:needed|required|necessary)\b|\b(?:don't|do\s+not)\s+(?:need|have)\s+to\s+do\s+(?:anything|a\s+thing)\b|"
+    r"\bnothing\s+(?:else\s+|more\s+|further\s+)*(?:for\s+you\s+to\s+do|(?:is\s+)?(?:needed|required)|(?:that\s+)?you\s+(?:need|have)\s+to\s+do|(?:i|we)\s+need)\b|"
+    r"\bno\s+need\s+to\s+(?:reply|respond|do\s+anything)\b|\bfor\s+your\s+(?:own\s+)?(?:records?|files?|information|reference)\b|\bkeep\s+(?:this|it|a\s+copy)\b" + _REST + r"{0,40}\brecords\b|"
+    r"\byou're\s+all\s+set\b|\b(?:we're|you're)\s+(?:all\s+)?(?:caught\s+up|square)\b|\bthis\s+is\s+(?:just\s+)?(?:an?\s+)?(?:fyi|courtesy\s+copy)\b",
+    re.IGNORECASE,
+)
+_THING = (
+    r"(?:payroll|payments?|pay\s?ment|wires?|ach|transfers?|deposits?|(?:tax\s+)?returns?|reports?|filings?|claims?|orders?|reimbursements?|refunds?|documents?|registrations?|"
+    r"renewals?|applications?|expenses?|forms?|941s?|1099s?|w-2s?)"
+)
+_WENT_THROUGH = (
+    r"(?:processed|completed?|accepted|filed|e-?filed|sent|posted|submitted|reimbursed|closed|delivered|received|deposited|paid|issued|approved|renewed|cleared|recorded|finali[sz]ed|signed)"
+)
+# "Your payroll has been processed", "Payroll complete", "your return was e-filed and accepted": it is behind them.
+_BEHIND = re.compile(
+    r"\b" + _THING + r"\b" + _REST + r"{0,80}?\b(?:has|have|was|were|is|are|been)\s+(?:(?:been|now|successfully|already|all)\s+){0,3}" + _WENT_THROUGH + r"\b|"
+    r"\b" + _THING + r"\s+(?:(?:successfully|now)\s+)?(?:processed|completed?|confirmation|accepted|submitted|filed)\b(?!\s+(?:by|before|the|your|and\s+return)\b)|"
+    r"^\W*(?:completed|confirmed|accepted|delivered|processed)\s*:",
+    re.IGNORECASE | re.MULTILINE,
+)
+_NOT_BEHIND = re.compile(r"\b(?:not|never|until|unless|once|when|before|if|must|should|to\s+be|will|cannot|can't|n't|re-?submit\w*|rejected|incomplete)\b", re.IGNORECASE)
+# "Your statement is ready to view", "Payroll reports are now available": it can be read, and nobody waits.
+_TO_LOOK_AT = re.compile(
+    r"\b(?:e-?statements?|statements?|reports?|registers?|documents?|pay\s?stubs?|payslips?|tax\s+forms?|summary)\b" + _REST + r"{0,80}?\b(?:is|are|has\s+been|have\s+been)\s+(?:now\s+)?(?:ready|available|posted)\b", re.IGNORECASE
+)
+
+
+def tells_only(subject: str, own: str) -> bool:
+    """Whether an email says that something is done, or lies ready to be read, or that nothing is wanted of the reader.
+    Whether it also asks for something is for the caller to look at."""
+    parts = sentences(f"{_straight(subject)}\n{_straight(unwrap(own))}")
+    return any(
+        (_NOTHING_WANTED.search(part) and not re.search(r"\b(?:if|unless|until|once|when)\b", part, re.IGNORECASE))
+        or ((_BEHIND.search(part) or _TO_LOOK_AT.search(part)) and not _NOT_BEHIND.search(part) and not _ASKS.search(part))
+        for part in parts
+    )
+
+
+# What waits for the reader, said without a "please": a filing that is due, a licence that runs out, a charge that failed.
+_OWED_THING = (
+    r"(?:returns?|reports?|tax(?:es)?|filings?|payroll|timecards?|time\s?sheets?|premiums?|renewals?|registrations?|licen[cs]es?|permits?|fees?|forms?|responses?|certificates?|coverage|polic(?:y|ies)|"
+    r"contracts?|agreements?|domains?|\w[\w-]*\.(?:com|net|org|co|io|biz|us)|subscriptions?|insurance|bonds?|deposits?|payments?|w-2s?|1099s?|941s?|decisions?|dues|inspections?)"
+)
+_DAY_SAID = (
+    r"(?:(?:mon|tues?|wed(?:nes)?|thu(?:rs)?|fri|sat(?:ur)?|sun)(?:day)?\b|today|tomorrow|tonight|noon|(?:jan|feb|mar|apr|may|june?|july?|aug|sept?|oct|nov|dec)[a-z]*\.?\s+\d|\d{1,2}/\d{1,2}|\d{4}-\d\d-\d\d|"
+    r"\d{1,2}(?::\d\d)?\s*(?:[ap]\.?m\b)|(?:the\s+)?end\s+of|(?:in\s+)?\d{1,2}\s+days?\b|\d{1,2}(?:st|nd|rd|th)\b)"
+)
+_BY_THEN = r"(?:\s+(?:by|before|on|in|on\s+or\s+before|no\s+later\s+than|is|date|:|for)){0,3}\s*:?\s*(?:the\s+)?"
+_MUST_DO = re.compile(
+    r"\baction\s+(?:is\s+)?(?:required|needed)\b|\b(?:response|reply|decision|signature|approval)\s+(?:is\s+)?(?:required|needed|requested)\b|"
+    r"\b(?:awaiting|waiting\s+(?:for|on)|needs?|need|pending|requires?)\s+your\s+(?:\w+\s+)?(?:approval|review|signature|response|decision|action|attention)\b|"
+    r"\b(?:to\s+review\s+and\s+sign|ready\s+for\s+(?:your\s+)?signature)\b|\byou\s+(?:must|are\s+required\s+to|have\s+to)\s+(?:begin|file|respond|submit|pay|renew|complete|report|provide|withhold|return|sign|register|post|act)\w*\b|"
+    r"\b(?:couldn't|could\s+not|unable\s+to|can't|cannot|weren't\s+able\s+to|were\s+not\s+able\s+to)\s+(?:be\s+)?(?:charged?|process(?:ed)?|collect(?:ed)?|complete[d]?|file[d]?|submit(?:ted)?|renew(?:ed)?)\b|"
+    r"\b(?:payment|charge|card|payroll|direct\s+deposit|autopay|return)\b" + _REST + r"{0,30}?\b(?:failed|(?:was|were|been)\s+(?:declined|rejected)|didn't\s+go\s+through|did\s+not\s+go\s+through)\b|"
+    r"\bauto(?:matic)?[\s-]?renew(?:al)?\s+is\s+(?:turned\s+)?off\b|\b(?:is|are)\s+(?:now\s+)?(?:delinquent|past\s+due|overdue)\b",
+    re.IGNORECASE,
+)
+_DUE_THEN = re.compile(
+    r"\b" + _OWED_THING + r"\b" + _REST + r"{0,120}?\b(?:(?:is|are|now)\s+)?(?:due|expir(?:es?|ing|ation)|lapses?|runs?\s+out)" + _BY_THEN + _DAY_SAID + r"|"
+    r"\b" + _OWED_THING + r"\b" + _REST + r"{0,80}?\bdue\s*$|"
+    r"\b(?:run|file|pay|renew|submit|approve|respond|complete|sign|add|upload|register|return|provide|post|finish|make\s+(?:a|your)\s+(?:\w+\s+){0,3}?decision)\b" + _REST
+    + r"{0,100}?\b(?:by|before|no\s+later\s+than)\s+(?:the\s+)?(?:on\s+)?" + _DAY_SAID,
+    re.IGNORECASE,
+)
+# What runs out without a loss: a password, an offer, a link.
+_NO_DUTY = re.compile(
+    r"\b(?:password|passcode|offers?|sale|savings?|deals?|coupons?|points|rewards?|promo\w*|(?:this|the|your)\s+(?:link|code|session|trial)|early[\s-]bird|webinar|register\s+(?:now|today|by)|discount|\d+\s*%\s+off)\b|"
+    r"\b(?:was|were)\s+due\b|\bnext\s+billing\b",
+    re.IGNORECASE,
+)
+
+
+def duty(subject: str, own: str) -> str:
+    """The first sentence that says something waits for the reader, or "": a return is due December 20, payroll must be run
+    by 4pm, the card couldn't be charged. For notices, which ask without saying "please"; not for an advert's "ends soon",
+    nor for a password that runs out."""
+    if sells(own) or pays_itself(own) or paid_already(subject, own) or any(_NOTHING_WANTED.search(part) and not _A_CONDITION.search(part) for part in sentences(_straight(own))):
+        return ""
+    for part in sentences(f"{_straight(subject)}\n{_straight(unwrap(own))}"):
+        if len(part) <= 400 and (_MUST_DO.search(part) or _DUE_THEN.search(part)) and not _NO_DUTY.search(part) and not _ONLY_IF.search(part) and not _ASKS.search(part):
+            return part
+    return ""
+
+
+def must_be_done(sentence: str) -> bool:
+    """Whether a ``duty`` holds whatever its day is: "action required", a charge that failed. The other kind is only a date."""
+    return bool(_MUST_DO.search(sentence))
+
+
+_LEADS = re.compile(r"^\s*(?:(?:re|fwd?|reminder|(?:friendly|final|second|last|courtesy)\s+reminder|action\s+(?:required|needed)|important|urgent|notice|alert|\[[^\]\n]{1,30}\])\s*[:!-]+\s*)+", re.IGNORECASE)
+
+
+def without_lead(subject: str) -> str:
+    """A subject without "Reminder:" or "Action required:" in front of it."""
+    rest = _LEADS.sub("", subject or "").strip()
+    return rest[:1].upper() + rest[1:] if len(rest) > 5 else (subject or "").strip()
+
+
+# Money on its way to the reader ---------------------------------------------------------------------------------------
+
+_SUM_OR_SO = r"(?:\s+(?:of|for)\s+" + _MONEY + r"\s*[\d.,]+)?"
+_PAYS_YOU = re.compile(
+    r"\b(?:we|i)(?:'ll|'ve|'re|\s+will|\s+have|\s+are|\s+just)*\s+(?:(?:be|just|also|now|already|going\s+to)\s+)*(?:mail|send|sent|cut|put|drop|overnight|issu|releas|wir|initiat)\w*\s+(?:out\s+|you\s+){0,2}"
+    r"(?:(?:a|the|your|an)\s+)(?:ach\s+|wire\s+)?(?:checks?|cheques?|payments?|ach|wire|transfer)\b(?!\s+(?:request|link|form|reminder|instructions|details|confirmation))|"
+    r"\bsent\s+you\s+(?:a|the|another)\s+payment\b|\bsent\s+you\s+[$€£]\s?\d|\bpaid\s+you\b|\bpayment\s+(?:is\s+)?on\s+(?:the|its)\s+way\s+(?:to\s+you|from)\b|"
+    r"\b(?:payout|payment)\b" + _REST + r"{0,60}?\bon\s+(?:the|its)\s+way\s+to\s+your\b|\b(?:our|the)\s+(?:next\s+|weekly\s+)?(?:check|payment|pay)\s+run\b" + _REST + r"{0,60}?\byour\b",
+    re.IGNORECASE,
+)
+_YOUR_MONEY = re.compile(r"\byour\s+(?:payment|check|cheque|ach|remittance)\b" + _SUM_OR_SO + _REST + r"{0,80}?\b(?:is|was|has\s+been|will\s+be)\s+(?:(?:now|being)\s+)?(?:scheduled|sent|issued|mailed|released|initiated|remitted)\b", re.IGNORECASE)
+_COMES_TO_YOU = re.compile(r"\binvoices?\b|\b(?:will|should)\s+(?:arrive|be\s+deposited|receive)\b|\bdeposit(?:ed)?\s+(?:to|in(?:to)?)\b", re.IGNORECASE)
+_NOT_HERE_YET = re.compile(r"\bscheduled\b|\bwill\b|'ll\b|\bon\s+(?:the|its)\s+way\b|\b(?:estimated|expected)\b|\bshould\s+(?:arrive|be)\b|\bgoing\s+to\b", re.IGNORECASE)
+
+
+def pays_you(subject: str, own: str) -> bool:
+    """Whether the sender pays the reader: "your payment of $12,400.00 for invoice 1201 is scheduled", "we will mail a
+    check on Friday", "Ridgeline sent you a payment". Not a vendor's "we received your payment", nor a request for one."""
+    text = _straight(unwrap(own))
+    parts = [part for part in sentences(f"{_straight(subject)}\n{text}") if not re.search(r"\b(?:if|unless|once|until|when)\b|\?", part, re.IGNORECASE)]
+    if any(_PAYS_YOU.search(part) for part in parts):
+        return True
+    return any(_YOUR_MONEY.search(part) for part in parts) and bool(_COMES_TO_YOU.search(text))
+
+
+def not_here_yet(subject: str, own: str) -> bool:
+    """Whether the money is only announced: there is no cash to apply yet."""
+    return any(_NOT_HERE_YET.search(part) for part in sentences(f"{subject}\n{own}") if re.search(r"\b(?:payment|payout|check|ach|wire|deposit|arriv\w+)\b", part, re.IGNORECASE))
+
+
+# Bills in other words ---------------------------------------------------------------------------------------------------
+
+# A card's or a store's statement: what is owed stands beside the day it is due.
+_OWED_FIGURE = re.compile(
+    r"\b(?:(?:statement|new|current|total|outstanding)\s+balance|(?:total\s+)?amount\s+(?:now\s+)?due|balance\s+due|total\s+due|(?:your\s+)?(?:new\s+)?bill(?:\s+total|\s+amount)?|total\s+amount\s+due)\b[\s:|]*(?:is\s+|of\s+)?" + _MONEY + r"\s*" + _NOT_ZERO,
+    re.IGNORECASE,
+)
+_PAY_THEN = re.compile(
+    r"\b(?:payment\s+due(?:\s+(?:date|by|on))?|due\s+(?:date|by|on)|pay\s+by|payment\s+must\s+be\s+received\s+by|due)\b[\s:|]*(?:is\s+)?(?:on\s+|by\s+)?" + _DAY_SAID, re.IGNORECASE
+)
+_OPENS_AND_CLOSES = re.compile(r"\b(?:beginning|opening)\s+balance\b|\bdeposits\s+and\s+(?:credits|withdrawals)\b|\bstatement\s+period\b", re.IGNORECASE)
+
+
+def owes_by_a_day(text: str) -> bool:
+    """Whether a notice or a statement names what is owed and the day to pay it by: "Statement balance: $14,208.66.
+    Payment due date: January 8", "Total amount due $21,880.14, due by January 31". Not a bank account's statement."""
+    text = _straight(text)
+    return bool(_OWED_FIGURE.search(text) and _PAY_THEN.search(text)) and not _OPENS_AND_CLOSES.search(text)
+
+
+_MY_BILL = re.compile(r"\b(?:here(?:'?s|\s+is|\s+are)|attached\s+is|this\s+is|sending(?:\s+you)?|below\s+is)\s+(?:my|our)\s+(?:[\w-]+\s+)?(?:bill|invoice)\b", re.IGNORECASE)
+_A_TOTAL = re.compile(r"\b(?:total|comes\s+to|altogether)\b[\s:=]*" + _MONEY + r"\s*" + _NOT_ZERO, re.IGNORECASE)
+
+
+def writes_out_a_bill(own: str) -> bool:
+    """Whether someone writes their bill in the email itself: "heres my bill for the sidewalk ... total 2,850.00"."""
+    text = _straight(own)
+    return bool(_MY_BILL.search(text) and (_A_TOTAL.search(text) or _A_SUM.search(text)))
+
+
+# Papers -----------------------------------------------------------------------------------------------------------------
+
+_WAIVER = re.compile(
+    r"\bwaiver\s+(?:and|&)\s+release\b|\blien\s+(?:waiver|release)s?\b|\b(?:waiver|release)\s+of\s+(?:\w+\s+){0,2}?liens?\b|\b(?:un)?conditional\s+(?:\w+\s+){0,2}?(?:waiver|release)\b|\bfinal\s+waiver\b", re.IGNORECASE
+)
+_W9_FORM = re.compile(r"\brequest\s+for\s+taxpayer\s+identification\b|\bform\s+w-?9\b|(?<![a-z])w[-_ ]?9(?!\d)", re.IGNORECASE)
+
+
+def is_a_lien_waiver(name: str, text: str) -> bool:
+    """Whether a file is a lien waiver, which names the invoice and the check it is given for: its name or its first
+    lines say so."""
+    return bool(_WAIVER.search(f"{re.sub(r'[_.-]+', ' ', name or '')}\n{(text or '')[:300]}"))
+
+
+def is_a_w9(name: str, text: str) -> bool:
+    """Whether a file is a W-9: a vendor's to be set up with, or a blank one to fill in."""
+    return bool(_W9_FORM.search(f"{name}\n{(text or '')[:300]}"))
+
+
+# A meeting said in words --------------------------------------------------------------------------------------------------
+
+_GATHERS = re.compile(r"\b(?:meeting|call|zoom|teams|sync|catch[\s-]?up|walk[\s-]?through|lunch|interview|conference|review|kick[\s-]?off|webinar|appointment|site\s+visit|training|stand[\s-]?up|1:1)\b", re.IGNORECASE)
+_WHEN_IT_IS = re.compile(
+    r"\b(?:mon|tues?|wed(?:nes)?|thu(?:rs)?|fri|sat(?:ur)?|sun)(?:day)?\b|\btomorrow\b|\btoday\b|\b(?:jan|feb|mar|apr|may|june?|july?|aug|sept?|oct|nov|dec)[a-z]*\.?\s+\d{1,2}\b|\b\d{1,2}/\d{1,2}\b", re.IGNORECASE
+)
+_CLOCK = re.compile(r"\b\d{1,2}(?::\d\d)?\s*[ap]\.?m\b|\bat\s+(?:noon|\d{1,2}(?::\d\d)?)\b(?!\s*(?:%|percent|per\b|each\b|[$€£]))|\b\d{1,2}:\d\d\b", re.IGNORECASE)
+
+
+def sets_a_time(subject: str, own: str) -> bool:
+    """Whether a short email is about when people meet: "Budget review Tuesday 10am", "moving the close meeting to
+    Friday at 9"."""
+    if len((own or "").split()) > 90:
+        return False
+    parts = [subject or "", *sentences(unwrap(own))]
+    text = "\n".join(parts)
+    return any(_GATHERS.search(part) and _WHEN_IT_IS.search(part) for part in parts) and bool(_CLOCK.search(text))
+
+
+# One ask, one task ------------------------------------------------------------------------------------------------------
+
+_BILL_VERB = re.compile(r"\b(?:pay|remit|process|review|enter|code|post|see|find|view|open|check|schedule|submit|send|make|mail|wire|transfer|release)\b", re.IGNORECASE)
+_OTHER_ASK = re.compile(
+    r"\b(?:approve|approval|sign|confirm|correct|revise|fix|hold|wait|not|don't|copy|copies|call|advise|let|answer|reply|respond|po|purchase\s+order|w-?9|waiver|certificate|update|change|which|who|why|receipts?|address|"
+    r"complete|return|verify|provide|forward|split|void|cancel|credit|tell|ask|explain|account|statement)\b",
+    re.IGNORECASE,
+)
+
+
+# "code it to 6100", "review the hours on it with Tomas": more than to enter it.
+_MORE_THAN_PAYING = re.compile(r"\bto\s+(?:gl\s+|account\s+|job\s+)?\d{3,}|\b(?:with|against)\s+[A-Z]|\b(?:hours|quantit\w+|coding|job|jobs)\b")
+
+
+def only_about_the_bill(sentence: str) -> bool:
+    """Whether a sentence beside a bill asks no more than to enter or pay it: "Please remit payment today to avoid a hold",
+    "pay app 4 attached for your review". The task to enter the bill says as much."""
+    text = _straight(sentence)
+    if _MORE_THAN_PAYING.search(text):
+        return False
+    return bool((_BILL_VERB.search(text) or re.search(r"\bfor\s+your\s+(?:review|payment|processing)\b", text, re.IGNORECASE)) and not _OTHER_ASK.search(text) and not _ASKS.search(text))
+
+
+# "send it by Wednesday", "need these before", "look it over": what the ask is about stands in another sentence.
+_ASKS_FOR_IT = re.compile(
+    r"\b(?:send|resend|get|have|need|review|approve|confirm|sign|pay|check|look|finish|complete|return|fix|change|correct|post|enter|process|submit|forward|do|update|handle|void|take\s+care\s+of|look\s+at)\s+"
+    r"(?:(?:me|us|over|at|into)\s+)?(?:it|this|them|these|those|that|both|one)\b(?=\s*(?:$|[.,;:!?)]|(?:by|before|when|so|if|or|and|to|for|back|over|in|on|at|as|asap|today|tomorrow|please|first|soon|until|with)\b))",
+    re.IGNORECASE,
+)
+
+
+def says_nothing_alone(sentence: str) -> bool:
+    """ "Can you send it by Wednesday?" names nothing: as a task it needs the subject beside it. """
+    return len(sentence.split()) <= 12 and bool(_ASKS_FOR_IT.search(_straight(sentence)))

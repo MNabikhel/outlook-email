@@ -85,6 +85,12 @@ class ReadingRefused(ValueError):
 def script_folder(category: DocumentType, importance: Importance, flags: list[str]) -> str:
     if "fraud_risk" in flags or category == DocumentType.PAYMENT_INSTRUCTION_CHANGE:
         return "important"
+    if category != DocumentType.NEWSLETTER and {"asks_you", "act_by"} & set(flags):
+        return "important"  # whatever it is about, someone waits for the reader
+    if "for_information" in flags and category in ACTION_CATEGORIES:
+        return "informational"
+    if "vendor_form" in flags and category == DocumentType.TAX_DOCUMENT:
+        return "informational"
     if category == DocumentType.MEETING and importance in {Importance.CRITICAL, Importance.HIGH}:
         return "important"
     if category in INFO_CATEGORIES:
@@ -114,7 +120,8 @@ def script_summary(email: EmailRecord, said: str | None = None) -> str:
         return "Bank details may have changed. Confirm by phone with a number you already have before any payment."
     label = DOCUMENT_LABELS.get(email.category, email.category.value)
     lead = lead_sentence(email.body_text)
-    has_facts = bool(email.extracted.primary_invoice or email.extracted.primary_amount is not None)
+    # A certificate's figures are limits of cover, not an amount to show.
+    has_facts = bool(email.extracted.primary_invoice or email.extracted.primary_amount is not None) and email.category != DocumentType.INSURANCE
     if email.category in {DocumentType.NEWSLETTER, DocumentType.NOTIFICATION}:
         who = email.sender_name or email.sender_email or "an automated sender"
         return f"{label} from {who}: {email.subject}".strip()

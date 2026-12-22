@@ -450,6 +450,7 @@ def _classify_file(raw: RawMessage, filename: str, content_type: str, text: str,
         has_text=bool(text.strip()),
         empty=not size,
         payment_rule=False,
+        own_domains=_own_domains(raw),
     )
 
 
@@ -747,6 +748,16 @@ def _replying(record) -> bool:
     """A reply or forward: it answers another email, or says so in its subject."""
     info = getattr(record, "threading", None) or {}
     return bool(info.get("in_reply_to") or info.get("references")) or bool(_REPLY_SUBJECT.match(getattr(record, "subject", "") or ""))
+
+
+def _own_domains(record) -> set[str]:
+    """The domain of the company an email was sent to: the sender's own when it is a colleague's, else the only other
+    one it went to. None when it went to several (a vendor in copy), or to addresses at a free mail service."""
+    sender = domain_of(getattr(record, "sender_email", "") or "")
+    went_to = {domain_of(address) for address in (getattr(record, "threading", None) or {}).get("to") or []} - {"", *FREEMAIL}
+    if sender in went_to:
+        return {sender}
+    return went_to if len(went_to) == 1 else set()
 
 
 def _colleague(record) -> bool:
@@ -1088,6 +1099,7 @@ def stored_kind(email: EmailRecord, att: AttachmentRecord) -> Classification:
         has_text=bool((att.extracted_text or "").strip()),
         empty=not att.size_bytes,
         payment_rule=False,
+        own_domains=_own_domains(email),
     )
 
 
