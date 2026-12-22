@@ -76,11 +76,12 @@
 
   /* What an action did ("Category corrected…") is said once: the notice's name goes from the address, so a reload, Back
      or the next action doesn't say it again. */
-  const SAID = ["notice", "closed", "bills", "last"];
+  const SAID = ["notice", "closed", "bills", "call", "last"];
   const address = new URLSearchParams(location.search);
   const noticed = address.get("notice");
   const closed = Number(address.get("closed")) || 0; // tasks done with their email
   const billsOff = Number(address.get("bills")) || 0; // and its bills, off Bills to pay
+  const callLeft = address.get("call") === "1"; // the call to make before paying is still open
   // What ticking a task did when it was its email's last (static/ui/main.js says the same).
   const LAST = {
     email: "It was the last task, so the email is done too",
@@ -157,7 +158,7 @@
     const tasks = closed ? `, with its ${closed === 1 ? "open task" : `${closed} open tasks`}` : "";
     const off = billsOff ? `Its ${billsOff === 1 ? "bill is" : `${billsOff} bills are`} off Bills to pay too` : "";
     // A task that ends in "?" or "!" needs no full stop before what follows (static/ui/main.js: stop).
-    const said = [`Marked done${tasks}: ${what}`, LAST, off].filter(Boolean).reduce((all, next) => `${all}${/[.?!…]$/.test(all) ? "" : "."} ${next}`);
+    const said = [`Marked done${tasks}: ${what}`, callLeft && "The call to make before paying stays in Action items", LAST, off].filter(Boolean).reduce((all, next) => `${all}${/[.?!…]$/.test(all) ? "" : "."} ${next}`);
     toast(mark === "not_bill" ? `Taken off, not a bill: ${what}` : said, 8000, () => {
       const form = document.createElement("form");
       form.method = "post";

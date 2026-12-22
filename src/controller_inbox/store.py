@@ -3080,6 +3080,13 @@ class Store:
             )
             return len(tasks)
 
+    def call_left(self, email_id: str) -> bool:
+        """Whether an email marked done still has the call to make before a payment open (``set_done`` leaves it so)."""
+        with self.connect() as conn:
+            return conn.execute(
+                f"SELECT 1 FROM action_items WHERE email_id = ? AND status = 'open' AND NOT {_GOES_WITH_DONE} LIMIT 1", (email_id,)
+            ).fetchone() is not None
+
     @staticmethod
     def _put_by(conn: sqlite3.Connection, email_id: str) -> dict[str, Any]:
         """Whether an email is done or put away, and what each would be undone to: when it was marked done, the tasks

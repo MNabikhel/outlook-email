@@ -1645,7 +1645,9 @@ function doneSaid(result, name, bills = 0) {
   const along = [tasks, bills > 1 ? `${bills} bills` : ""].filter(Boolean).join(" and ");
   // Marked done elsewhere, its bill goes from a list that isn't in sight.
   const off = !bills && result && result.bills ? ` Its ${result.bills === 1 ? "bill is" : `${result.bills} bills are`} off Bills to pay too.` : "";
-  return stop(`Marked done${along ? `, with its ${along}` : ""}: ${called(name)}`) + off;
+  // Marking an email done verifies nothing: that task stays open, and isn't among those said to be done with it.
+  const call = result && result.call ? " The call to make before paying stays in Tasks." : "";
+  return stop(`Marked done${along ? `, with its ${along}` : ""}: ${called(name)}`) + call + off;
 }
 
 function setEmailDone(id, done, item = null) {

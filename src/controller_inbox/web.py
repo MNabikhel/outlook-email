@@ -664,8 +664,9 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             bills_off = 0 if undo else services.bills_leaving(store, settings, email_id, board_date())
             tasks = services.mark_done(store, email_id, not undo)
         # How many of its tasks were closed with it, and of its bills are off Bills to pay, goes along for the page to say
-        # (app.js, and ``_done_said`` without scripts).
-        back = _local_path(next, "/") if undo else _with_notice(next, "/", f"{tasks}&bills={bills_off}" if bills_off else str(tasks), said="closed")
+        # (app.js, and ``_done_said`` without scripts), and whether the call to make before paying is still open.
+        along = f"{tasks}{f'&bills={bills_off}' if bills_off else ''}{'&call=1' if not undo and store.call_left(email_id) else ''}"
+        back = _local_path(next, "/") if undo else _with_notice(next, "/", along, said="closed")
         if undo and later.shown(store, email_id, board_date()):  # as it was before it was done
             back = _with_notice(next, "/", "later-again")
         return RedirectResponse(back, status_code=303)
@@ -1996,8 +1997,8 @@ def _from_header(name: str, sender: str) -> str:
 
 
 # What an address says of the action just done: a notice's name, how many tasks were closed with an email and how many
-# bills went off Bills to pay with it, and what ticking a task did.
-_SAID = ("notice", "closed", "bills", "last")
+# bills went off Bills to pay with it, whether a call is still to make, and what ticking a task did.
+_SAID = ("notice", "closed", "bills", "call", "last")
 _TICKED = {
     "task": "",
     "email": " It was the last task, so the email is done too.",
@@ -2017,7 +2018,8 @@ def _done_said(params) -> str:
     tasks, bills = int(params["closed"]), params.get("bills", "")
     along = f", with its {'open task' if tasks == 1 else f'{tasks} open tasks'}" if tasks else ""
     off = " Its bill is off Bills to pay too." if bills == "1" else f" Its {int(bills)} bills are off Bills to pay too." if bills.isdigit() and int(bills) else ""
-    return f"Marked done{along}.{off} It is in All mail, where Undo done puts it back."
+    call = " The call to make before paying stays in Action items." if params.get("call") == "1" else ""
+    return f"Marked done{along}.{call}{off} It is in All mail, where Undo done puts it back."
 
 
 def _in_workspace(request: Request) -> str:
