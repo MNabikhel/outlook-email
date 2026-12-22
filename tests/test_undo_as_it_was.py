@@ -231,3 +231,23 @@ def test_a_bill_put_back_on_an_email_put_away_is_quiet_with_it(store, settings):
         services.mark_bill(store, settings, "a", key, mark, TODAY)
         services.mark_bill(store, settings, "a", key, "", TODAY)
         assert _as_is(store, "a") == before, mark
+
+
+def test_a_database_from_the_version_before_works_on(store, settings):
+    """An email put away or marked done by it has no note yet of how it was: Undo does what it did then."""
+    _mail(store, settings, "a")
+    _mail(store, settings, "b", "PO change 2")
+    later.put_away(store, "a", "2026-10-20", TODAY)
+    services.mark_done(store, "b", True)
+    with store.connect() as conn:
+        for column in ("done_later", "later_was"):
+            conn.execute(f"ALTER TABLE emails DROP COLUMN {column}")
+    store = Store(settings.db_path)
+    services.mark_done(store, "b", False)
+    assert not store.is_done("b") and len(_open(store, "b")) == len(store.get_email("b").actions)
+    before = _as_is(store, "a")
+    services.mark_done(store, "a", True)
+    services.mark_done(store, "a", False)
+    assert _as_is(store, "a") == before
+    later.put_away(store, "a", "", TODAY, undo=True)
+    assert not store.later_day("a") and len(_open(store, "a")) == len(store.get_email("a").actions)

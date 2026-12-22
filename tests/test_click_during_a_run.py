@@ -201,3 +201,13 @@ def test_a_save_that_would_undo_a_click_is_refused_and_changes_nothing(store, se
     now.flags.append("y")
     store.upsert_email(now, unless_changed=True)  # saved by its own hand since: not a change by another
     assert store.get_email("a").flags[-2:] == ["x", "y"]
+
+
+def test_confirming_a_code_no_longer_in_the_workbook_says_so(client, loaded, settings):
+    """The workbook was changed since the page was drawn: the code shown is neither confirmed nor swapped for another."""
+    _codes(settings)
+    _bill(loaded, settings, 1)
+    before = loaded.cost_coding("m1")
+    said = client.post("/api/mail/m1/coding", json={"shown": ["7777.700"]}, headers=PAGE)
+    assert said.status_code == 422 and "7777.700" in said.json()["error"]
+    assert loaded.cost_coding("m1") == before and before["status"] != "confirmed"
