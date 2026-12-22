@@ -238,3 +238,9 @@ def test_the_next_part_has_its_own_day():
     text = "Invoice 9001\nDue date: February 5, 2027\nFirst payment $444.00 due January 5\nFinal payment $1,036.00 due February 5\nTotal $1,480.00"
     fields = extract_fields(text, as_of=date(2026, 12, 22))
     assert (fields.payable, fields.primary_due) == (444.0, "2027-01-05")
+
+
+@pytest.mark.parametrize("label", ["Rechnungsdatum", "Datum", "Fecha", "Fecha de factura", "Data fattura", "Date de facture"])
+def test_foreign_days_to_pay_count_from_the_invoices_own_date(label):
+    text = f"Facture 9001\n{label}: 20.11.2026\nRèglement à 30 jours\nTotal TTC 100,00 €"
+    assert invoices.terms_due(text, TODAY, "9001")[0] == date(2026, 12, 20)
