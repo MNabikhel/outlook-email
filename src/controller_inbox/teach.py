@@ -666,7 +666,7 @@ def email_read_again(email: EmailRecord, anchor: date) -> ExtractedFields:
 
 
 # Changed whenever a bill's number, total or day due is read differently, so stored bills are read again.
-FIGURES_VERSION = "3"
+FIGURES_VERSION = "4"
 
 
 def bills_read_again(store: Store, settings, *, batch: int = 50) -> int:
