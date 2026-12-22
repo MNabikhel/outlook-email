@@ -29,7 +29,7 @@ from typing import TYPE_CHECKING
 from controller_inbox.actions import tasks_before
 from controller_inbox.extract import parse_due_date
 from controller_inbox.money import fmt_money, parse_amount
-from controller_inbox.models import TAUGHT_LISTS, ActionItem, ActionStatus, ExtractedFields
+from controller_inbox.models import TAUGHT_LISTS, ActionItem, ActionStatus, DocumentType, ExtractedFields
 
 if TYPE_CHECKING:
     from controller_inbox.models import AttachmentRecord, EmailRecord
@@ -774,6 +774,7 @@ def scans_read_again(store: Store, settings, *, batch: int = 20) -> int:
 
 def email_read_again(email: EmailRecord, anchor: date) -> ExtractedFields:
     """The email's fields: its own text's, read again, with its files'."""
+    from controller_inbox import invoices
     from controller_inbox.extract import extract_fields
     from controller_inbox.pipeline import merged_files
 
@@ -789,6 +790,8 @@ def email_read_again(email: EmailRecord, anchor: date) -> ExtractedFields:
         merged.payable, merged.amount_unsure = before.payable, False
         merged.amounts = list(dict.fromkeys([before.payable, *merged.amounts]))[:8]
         merged.due_dates = merged.due_dates or list(before.due_dates)
+    elif email.category == DocumentType.AP_INVOICE and not any(att.document_type == DocumentType.AP_INVOICE for att in email.attachments):
+        merged = invoices.of_words(merged, email.subject, email.body_text)
     # The email's taught fields are its files' (what you showed beats what was learnt), put first in its lists.
     for field, entry in dict(merged.taught).items():
         if entry.get("value"):
@@ -797,7 +800,7 @@ def email_read_again(email: EmailRecord, anchor: date) -> ExtractedFields:
 
 
 # Changed whenever a bill's number, total or day due is read differently, so stored bills are read again.
-FIGURES_VERSION = "4"
+FIGURES_VERSION = "5"
 
 
 def bills_read_again(store: Store, settings, *, batch: int = 50) -> int:

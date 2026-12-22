@@ -102,6 +102,21 @@ def own_amount(fields: ExtractedFields, text: str, *, plain: bool = False) -> fl
     return plain_bills.amount_owed(text) if plain else plain_bills.column_total(text) if fields.invoice_numbers else None
 
 
+def of_words(fields: ExtractedFields, subject: str, said: str) -> ExtractedFields:
+    """The fields of an invoice that is only an email's words, with several sums in them: the one it calls owed, or its total.
+    When it can't be told which one it is, none is given, and not the largest."""
+    from controller_inbox import mail_asks
+    from controller_inbox.classify import own_words
+
+    if fields.payable is not None or fields.several or fields.taught.get("total") or len({amount for amount in fields.amounts if amount not in fields.not_owed}) < 2:
+        return fields
+    text = said if mail_asks.handed_on(subject, said) else own_words(said)
+    amount, how = plain_bills.amount_said(text)
+    if how != "owed" or amount is None:
+        amount = own_amount(fields, text, plain=True)
+    return replace(fields, payable=amount, payable_in_file=False, amount_unsure=amount is None)
+
+
 # --- Terms -------------------------------------------------------------------------------------------------------
 
 # Only the terms businesses use: "net 118" is a weight or a figure, not terms.

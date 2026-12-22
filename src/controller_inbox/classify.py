@@ -420,6 +420,15 @@ _PAYROLL = (
     r"my\s+(?:old|previous|current)\s+bank\s+account\b[^\n]{0,100}?\bpayroll\b"
 )
 
+# "Please send it to our new account: routing 0914..., account 5566...", "use the account below for this one": the numbers of a
+# bank account beside it tell it from a customer's account or one in the ledger.
+_ITS_NUMBERS = r"(?=[^\n]{0,120}(?:\d{7}|\*{4}\d{4}))"  # or hidden already: "account ****6640"
+_THIS_ONE_INSTEAD = (
+    r"(?:send|mail|direct|put|get|drop)\b[^.\n]{0,30}?\b(?:to|into)\s+(?:our|my|a|the)\s+(?:new|different|other)\s+account\b" + _ITS_NUMBERS + r"|"
+    r"(?:pay|send|remit|wire|transfer|deposit)\b[^.\n]{0,60}?\b(?:to|into)\s+(?:this|the\s+following|the)\s+(?:bank\s+)?account\s+instead\b" + _ITS_NUMBERS + r"|"
+    r"use\s+(?:this|the)\s+(?:following\s+)?(?:bank\s+)?account\s+(?:(?:below|here)\s+)?(?:for\s+this\s+(?:one|time)|this\s+time|instead)\b" + _ITS_NUMBERS
+)
+
 # Every phrasing starts a word, so the leading "\b(?=[a-z])" lets the many alternatives be tried only there:
 # three times quicker on a long email than trying each of them at every character. None repeats that "\b", and the
 # pattern is for text in lower case (``_BankChangePattern``): so one glance at the next letter rules most of them out,
@@ -518,7 +527,7 @@ PAYMENT_CHANGE_RE = re.compile(
     r"(?:dados|conta|informacoes)\s+bancari[oa]s?\s+(?:(?:foram|foi)\s+)?"
     r"(?:alterad[oa]s?|atualizad[oa]s?|modificad[oa]s?|mudaram|mudou)\b|"
     r"nov[oa]s?\s+(?:dados|conta|informacoes)\s+bancari[oa]s?\b|"
-    r"(?:alteracao|mudanca|troca)\s+(?:de|dos|nos|da)\s+(?:dados|conta)\s+bancari|" + _REDIRECT + r"|" + _ELSEWHERE + r"|" + _PAYROLL + r")"
+    r"(?:alteracao|mudanca|troca)\s+(?:de|dos|nos|da)\s+(?:dados|conta)\s+bancari|" + _THIS_ONE_INSTEAD + r"|" + _REDIRECT + r"|" + _ELSEWHERE + r"|" + _PAYROLL + r")"
 )
 
 # A change the sentence says is not happening: "there is no change to our bank details", "we have not made any

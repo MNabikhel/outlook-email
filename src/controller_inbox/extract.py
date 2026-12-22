@@ -158,7 +158,7 @@ _OTHER_MARK = (
     r"(?:CA?|MX|AU?|NZ|(?:CAD|CDN|MXN|AUD|NZD)\s?)\$|"
     r"(?:CAD|CDN|MXN|AUD|NZD|CHF)(?=\s*(?:[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]{2})?|[0-9]+\.[0-9]{2})(?![\w]|[.,]\d))"
 )
-_CODE = r"(?:USD|EUR|GBP|CAD|CDN|MXN|AUD|NZD|CHF)"
+_CODE = r"(?:USD|EUR(?:OS?)?|GBP|CAD|CDN|MXN|AUD|NZD|CHF)"
 # "3 480,00": thousands apart by a space, read only with its cents.
 _SPACED_FIGURE = r"[0-9]{1,3}(?:[ \u00a0\u202f][0-9]{3})+,[0-9]{2}"
 _MARK = r"(?:USD\s?\$|USD|US\$|\$|EUR|€|GBP|£|" + _OTHER_MARK + ")"
@@ -937,7 +937,7 @@ _MARK_AFTER = re.compile(r"(?i)\s*(" + _CODE + r"\b|[€£])")
 # The currency each mark says. A "$" alone is some dollar: the code after it, or what the document says of all its
 # amounts, tells which.
 _CURRENCY_OF = {
-    "€": "EUR", "EUR": "EUR", "£": "GBP", "GBP": "GBP", "$": "$", "USD": "USD", "US": "USD", "CAD": "CAD", "CDN": "CAD", "CA": "CAD", "C": "CAD",
+    "€": "EUR", "EUR": "EUR", "EURO": "EUR", "EUROS": "EUR", "£": "GBP", "GBP": "GBP", "$": "$", "USD": "USD", "US": "USD", "CAD": "CAD", "CDN": "CAD", "CA": "CAD", "C": "CAD",
     "MXN": "MXN", "MX": "MXN", "AUD": "AUD", "AU": "AUD", "A": "AUD", "NZD": "NZD", "NZ": "NZD", "CHF": "CHF",
 }
 # Those written with a "$": said of a whole document, a "$" alone in it is one of these.

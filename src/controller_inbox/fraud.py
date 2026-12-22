@@ -335,7 +335,8 @@ ACCOUNT_RE = re.compile(
 # Up to an amount's figures too ("release the $96,200.00 ACH batch"): a point between digits ends no sentence.
 PAYMENT_ASK_RE = re.compile(
     r"\b(?:process|send|release|make|initiate|pay|wire|transfer|remit|expedite)\b(?:[^.\n]|\.(?=\d)){0,60}"
-    r"(?:\b(?:wire|payment|invoice|funds|transfer|ach|balance)|[$£€]\s?\d)",
+    r"(?:\b(?:wire|payment|invoice|funds|transfer|ach|balance)|[$£€]\s?\d)|"
+    r"\b(?:wire|transfer)\s+(?:it|this|that)\b[^.\n]{0,40}?(?:(?<!\d)\d{7}|\*{4}\d{4})",  # "wire it today to 5566778812"
     re.I,
 )
 # A wire, an ACH or a sum to send is itself what is asked for: "process a wire of $61,200.00", "release the ACH

@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 from decimal import Decimal, InvalidOperation
 
-_CURRENCY = r"(?:(?:US|CA?|MX|AU?|NZ)\$|[$€£]|USD|EUR|GBP|CAD|CDN|MXN|AUD|NZD|CHF)"
+_CURRENCY = r"(?:(?:US|CA?|MX|AU?|NZ)\$|[$€£]|USD|EUR(?:OS?)?|GBP|CAD|CDN|MXN|AUD|NZD|CHF)"
 # A minus: the hyphen, or the minus sign a spreadsheet or a PDF prints (U+2212).
 _MINUS = "-\N{MINUS SIGN}"
 _SIGNS = r"\-\u2212"

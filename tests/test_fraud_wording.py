@@ -78,6 +78,13 @@ ELSEWHERE = {
         "Kindly mail all checks to our new PO Box: 991, Reno NV 89501.",
         "We have a new address for payments: PO Box 991, Reno NV 89501.",
     ],
+    "another account, with its numbers": [
+        "Payment is due October 1. Please send it to our new account: routing 091409571, account 5566778812.",
+        "Could you mail that to my new account, routing 091409571, account 5566778812?",
+        "From now on please pay to this account instead: 5566778812, routing 091409571.",
+        "Our account is under audit so use the account below for this one. Acct 5566778812, ABA 091409571.",
+        "Please use this account instead: 5566778812, routing 091409571.",
+    ],
     "someone else to pay": [
         "Please note our factoring company has changed. Payments should go to Apex Factors from now on.",
         "We have a new factoring company. Please pay Apex Factors for all open invoices.",
@@ -100,6 +107,11 @@ def test_the_same_from_someone_trusted_still_gets_a_phone_call(wording):
     for body in ELSEWHERE[wording]:
         check = _check(body, trusted=("taz.com", "olsenfreight.com"))
         assert check.level in {"caution", "high"} and "bank_change_caution" in check.flags or check.level == "high", body
+
+
+def test_a_bill_to_wire_to_a_bare_number_in_secret_gets_a_phone_call():
+    check = _check("The stumps are out, $640 total. I'm in a meeting, can you wire it today to 5566778812 / 091409571 and keep this between us.", history=0)
+    assert check.level in {"caution", "high"}, _keys(check)
 
 
 PAYROLL = [
@@ -152,6 +164,9 @@ ORDINARY = {
         "The account you have with us is being closed for inactivity. Reply to keep it open.",
         "Your check for invoice 5488 came back. Could you confirm your mailing address for checks?",
         "We accept checks, ACH and wire. Our details are at the foot of the invoice.",
+        "Please use the account below to pay this invoice: routing 091000019, account 4400128817.",
+        "We sent the statement to your new account manager, his extension is 5550142.",
+        "Please book the credit to this account instead: 6150.",
         "Please send this and all future invoices to ap@olsenfreight.com.",
         "Our new bank holiday schedule is attached.",
         "Your January statement is attached. The balance on the account is $12,300.10.",

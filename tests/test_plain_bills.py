@@ -360,14 +360,189 @@ def test_an_unpaid_invoice_with_a_reply_word_is_a_bill(store, settings):
     assert [bill["amount"] for bill in rows(store, settings)] == [288.4]
 
 
+# --- More ways to ask for it, and to name a sum that isn't owed --------------------------------------------------------------
+
+ASKED_FOR = [
+    ("Cleaning Sept", "hi pat september office cleaning 4 visits x 110 = 440\nthanks so much for paying so fast last time!\nrosa", 440),
+    ("Crane mats", "Mats came back Friday. Three weeks, 3 at $210.00 = $630.00. Pay when you get your next draw, no problem.", 630),
+    ("Rebar", "Rebar and tie wire dropped at Quarry Rd yesterday comes to $2,318.40. We'd like to be paid by the 15th.", 2318.4),
+    ("Septic", "Pat, tank is pumped at the farmhouse, $385.00. Can you mail that to me?\nWes", 385),
+    ("What's outstanding", "Pat, just the one open: $2,480.00 for the August insulation. Outstanding since 8/12.", 2480),
+    ("Shop drawings", "Shop drawings went in Monday. That's 14 hours at $95, so $1,330.00. Usual terms.\nIrene", 1330),
+    ("Dirt", "6 loads of topsoil to Sable Ridge. 6 x 240 = $1,440.00. I'll swing by for the check on Friday.", 1440),
+    ("Balance", "Remaining balance on the cabinets is $3,600.00 now that they're in. Thanks!", 3600),
+    ("Painter", "Pat, we wrapped up the exterior at Birch. Per our deal it's $6,200. Let me know when I can pick up a check.\nAntonio", 6200),
+    ("Garage door", "Opener replaced at 12 Birch. Parts 212.00, labor 95.00. You're at $307.00. Card or check works.", 307),
+    ("Balance on the trusses", "We delivered the trusses on the 18th, so the other half, $4,875.00, is now payable.", 4875),
+    ("Flagging 9/15", "Two flaggers, 10 hours each at $38: $760.00. Would you send that over when you do checks this week?", 760),
+    ("Porch rail", "Rail is up at Birch and painted. Materials 210, labor 480, total 690. Zelle to this email or a check by mail.\nJoe", 690),
+    ("Second notice - membership dues", "We have not received your 2026 dues of $650.00. Kindly remit to keep your listing.", 650),
+    ("Trucking 9/12 to 9/18", "22 hours at 115 is 2,530.00. Fuel 210.00. 2,740.00 total due me. Thanks, Hector", 2740),
+    ("Late rent", "The September rent of $3,800.00 has not reached us. Please bring it by the office.", 3800),
+    ("Sept bookkeeping help", "Hi Pat, I put in 11 hours in September at $55 so that's $605. Could you add me to this week's check run?\nCarol", 605),
+    ("Fuel delivery", "310 gal off-road diesel @ 3.42 = 1,060.20\nDelivery 25.00\nDue: 1,085.20 net 10", 1085.2),
+    ("Welding at Depot Lofts", "Two days welding stair stringers, $1,440. Consumables $85. $1,525 total please.\nVic", 1525),
+    ("Design fee", "The second half of my design fee, $2,250.00, came due when you signed off on the drawings. I'd appreciate a check this week.", 2250),
+    ("Safety trainer", "It was good meeting the crew. My day rate is $800.00 as discussed. Please make the check to Hal Moore.", 800),
+    ("Your account", "Pat, looks like the $1,180.00 for truck 7's brakes is still open on our end. Can you get it over to us?", 1180),
+]
+
+
+@pytest.mark.parametrize("subject, body, amount", ASKED_FOR, ids=[one[0] for one in ASKED_FOR])
+def test_money_is_asked_for_in_many_words(subject, body, amount):
+    assert plain_bills.in_mail(subject, body, colleague=False).amount == amount
+
+
+# Owed by somebody else, or to the reader; for whoever takes the offer; once something has happened; only asked about.
+NOT_THE_READERS = [
+    ("Hollis - next step", "Pat, the Hollis balance of $9,600.00 is still unpaid after two letters. Do you want me to file the lien? The deadline is October 12.\n\nBeatrice"),
+    ("Hollis account", "Hollis Homes has not paid. $9,600.00 is 45 days past due. I called twice and left messages. I'll try again Friday.\nCollections desk"),
+    ("Unit 4 rent", "Pat, the tenant in unit 4 still hasn't paid September rent, $1,450.00. I posted a late notice on the door.\nCityside Property Management"),
+    ("Table saw", "Still have the saw if you're interested. $1,900, cash or check. First come first served."),
+    ("Conference registration open", "Early registration is $395.00 until October 10. Pay by card or check when you register."),
+    ("Your seat at the leadership breakfast", "Tickets are $40.00. Please pay at the door."),
+    ("Membership invitation", "Join the Marlow Builders Association. Annual dues are $650.00, payable by check or card when you join."),
+    ("Office space on Depot St", "The suite is 1,200 sq ft. Rent is $2,900.00 a month, due on the first. Happy to show you Thursday."),
+    ("Truck for sale", "2022 F-250, asking $41,500.00. Check payable to Marlow Motors. Come see it."),
+    ("Loan offer terms", "Loan amount $80,000.00. Monthly payment of $2,212.00 is due on the 5th once funded. Sign to accept."),
+    ("Your loan is approved", "Congratulations. The amount is $250,000.00. The first payment is due December 1 after closing on October 20."),
+    ("Water shutoff on Alder Ct", "The water will be off on Thursday from 9 to 2. A reconnection fee of $75.00 is due only from accounts that were disconnected."),
+    ("Lien law change", "Preliminary notices are now due within 20 days. Filing costs $25.00."),
+    ("Change on level 2", "Moving the wall adds $3,150.00 and two days. Payment terms per the contract. OK to go?"),
+    ("Scholarship dinner", "Tables are $1,000.00. RSVP by October 3 and mail a check to PO Box 5."),
+    ("Quick question", "Is the $640.00 Highline billed for September already past due? I can't see it on my side."),
+    ("Class sizes", "OSHA 10 is $89.00 a head. Payment is due when you sign up."),
+    ("Retainage", "Pat, your retainage balance is $38,750.00. It becomes due 30 days after final completion.\nMei, Tannery Partners"),
+    ("Invoice approval", "Tom approved $58,900.00. Checks go out on the 30th. The balance of $3,500.00 is due when the skylight is fixed."),
+    ("Judgment entered", "The court entered judgment for you: $27,800.00 is now due from Oakdale. I'll start collection."),
+    ("Kitchen final bill", "Hi Pat, I got the final for $14,250.00. The faucet still leaks. I will not be sending a check until it's fixed.\nHarriet"),
+    ("Payment plan for what we owe", "Pat, could we send you a check for $4,800.00 now and the rest by October 15?\nLou Hollis"),
+    ("Your lumber package", "Prices are locked: $22,310.00 total for the package. Payment is due at pickup. Just reply yes and we'll load it."),
+    ("Fuel tax credit", "You can claim $1,310.00 on Form 4136. It is due with your return."),
+    ("Fence change", "If we go with cedar instead of pine, the total comes to $9,800.00. Payment terms stay the same."),
+    ("Class action notice", "You may be owed $75.00. Claims are due by November 30."),
+    ("Collections update - Hollis", "Balance placed $9,600.00. Debtor promised to pay by October 3. Our fee is 20% of what we recover."),
+    ("Gutters on the Birch house", "I looked at the gutters Tuesday. New ones come to $1,890.00, total. I need a check for half before I start."),
+    ("Lien release payment", "Upon receipt of $4,000.00 the undersigned releases its lien."),
+    ("Mileage rate", "The new rate is 70 cents. For 412 miles you're due $288.40, on Friday's check."),
+    ("Subpoena fee", "Records custodian fee of $15.00 is payable to you upon delivery of the documents."),
+    ("Interest check", "Pat, are you still wanting the 40 ft container? I have one for $3,200.00 delivered. Cash or check."),
+    ("Your quote request", "Thanks for asking. Hydroseeding the lot runs $2,450.00 with straw. Payment due when the work's complete. I have an opening the first week of October."),
+    ("AR: Mercer", "Mercer's $62,400.00 is now 10 days past due. Should we send a notice?"),
+    ("Closing on Lot 7", "The buyers signed. Earnest money of $5,000.00 is in escrow. The rest is due at closing."),
+]
+
+
+@pytest.mark.parametrize("subject, body", NOT_THE_READERS, ids=[one[0] for one in NOT_THE_READERS])
+def test_a_sum_that_the_reader_does_not_owe_is_no_bill(subject, body):
+    assert plain_bills.in_mail(subject, body, colleague=False) is None
+
+
+def test_what_the_reader_does_not_owe_is_not_on_the_page(store, settings):
+    drop(store, settings, *(eml(subject, body, n=n, sender=f"Lou Varga <lou@varga{n}.example>") for n, (subject, body) in enumerate(NOT_THE_READERS)))
+    assert [bill["subject"] for bill in rows(store, settings)] == []
+
+
+def test_a_forward_with_please_pay_needs_no_other_ask(store, settings):
+    under = "\n\n---------- Forwarded message ---------\nFrom: Lou Varga <lou@vargatrades.example>\nDate: Mon, Sep 21, 2026 at 4:10 PM\nSubject: spoils\nTo: Sam Pell\n\nSam, 11 loads of spoils at $185 a load is $2,035. Let me know where to send it.\n\nLou"
+    drop(store, settings, eml("Fwd: spoils", f"Pat can you pay this one please, the work is good.\n\nSam{under}", sender=SAM))
+    assert [(bill["vendor"], bill["amount"]) for bill in rows(store, settings)] == [("Lou Varga", 2035)]
+
+
+# --- The sum shown is the one owed, or none ------------------------------------------------------------------------------------
+
+
+def test_of_two_sums_none_is_taken_for_the_total(store, settings):
+    (email,) = drop(store, settings, eml("Two jobs", "Hedge was $400.00 and stumps were $640.00. Please mail a check for both.\n\nLou"))
+    assert [bill["amount"] for bill in rows(store, settings)] == [None]
+    assert not any("$" in item.title for item in email.actions)
+
+    from controller_inbox import teach
+    from controller_inbox.pipeline import refile_checked
+
+    refile_checked(store, settings, store.get_email(email.id))
+    assert not any("$" in item.title for item in store.get_email(email.id).actions)  # nor when it is sorted again
+
+    assert teach.bill_read_again(store, settings, store.get_email(email.id)).extracted.primary_amount is None
+
+
+def test_one_worked_out_line_beside_another_is_no_total():
+    assert plain_bills.amount_owed("6 hrs at $290.00 = $1,740.00. Rigging $225.00.") is None
+    assert plain_bills.amount_owed("2 days x 100 = 200\n3 days x 150 = 450") is None
+
+
+def test_the_rest_of_a_part_paid_invoice_is_what_is_owed(store, settings):
+    drop(store, settings, eml("Invoice 902", "We got your check for $540.00 but invoice 902 was $840.00 (12 cylinders at $45.00, and the call out at $300.00). Can you send the other $300.00?\n\nLou"))
+    assert [bill["amount"] for bill in rows(store, settings)] == [300]
+
+
+def test_the_replacement_and_the_voided_one_are_not_told_apart_by_size(store, settings):
+    drop(store, settings, eml("Corrected billing", "Invoice LG-20816 (voided)   $5,425.00\nReplacement invoice LG-20816-C   $1,895.00\n\nPlease pay the replacement only. Due date: October 5, 2026."))
+    assert 5425 not in [bill["amount"] for bill in rows(store, settings)]
+
+
+@pytest.mark.parametrize("said, currency", [("€1,200.00", "EUR"), ("1,200 euros", "EUR"), ("£1,200.00", "GBP"), ("CAD 1,200.00", "CAD"), ("$1,200.00", "")])
+def test_the_currency_is_the_one_printed(store, settings, said, currency):
+    drop(store, settings, eml("Tiles", f"The tiles were delivered on Friday.\nAmount due: {said}\nPlease remit.\n\nLou"))
+    assert [(bill["amount"], bill["currency"]) for bill in rows(store, settings)] == [(1200, currency)]
+
+
+# --- A new account to pay, in a bill ---------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "Please send it to our new account: routing 021000021, account 5580216640.",
+        "From now on please pay to this account instead: 5580216640, routing 021000021.",
+        "Our account is under audit so use the account below for this one. Acct 5580216640 ABA 021000021",
+        "We changed banks, our new bank details are attached.",
+    ],
+)
+@pytest.mark.parametrize("bill", ["Ground out the four stumps, $640 total. Payment is due October 1.", "Invoice 5519 for the four stumps, total due $640.00 by October 1."])
+def test_a_bill_to_pay_to_another_account_is_held_and_never_counted(store, settings, bill, said):
+    (email,) = drop(store, settings, eml("Stumps", f"{bill} {said}\n\nLou"))
+    found = board(store, settings, today=date(2026, 9, 22))
+    assert "fraud_risk" in email.flags and not found["totals"] and rows(store, settings) == []
+    assert not any(item.source == "invoice" for item in email.actions)
+
+
+def test_a_cautioned_bill_in_plain_words_keeps_its_handling(store, settings):
+    (email,) = drop(store, settings, eml("Stumps", "Ground out the stumps, $640 total. I'm in a meeting, can you wire it today to 5580216640 / 021000021 and keep this between us.\n\nLou"))
+    assert "payment_caution" in email.flags and rows(store, settings) == []
+
+
+def test_undo_puts_it_back_and_sorting_again_does_not(store, settings):
+    from controller_inbox.pipeline import refile_checked
+
+    today = date(2026, 9, 22)
+    (email,) = drop(store, settings, eml("Stumps", STUMPS))
+    (bill,) = rows(store, settings)
+    for mark in ("done", "not_bill"):
+        services.mark_bill(store, settings, email.id, bill["key"], mark, today)
+        refile_checked(store, settings, store.get_email(email.id))
+        assert rows(store, settings) == []
+        services.mark_bill(store, settings, email.id, bill["key"], "", today)
+        assert [(one["amount"], one["counted"]) for one in rows(store, settings)] == [(640, True)]
+
+
+def test_the_chat_and_the_spreadsheet_have_it(store, settings):
+    from controller_inbox import assistant, bills
+
+    drop(store, settings, eml("Stumps", f"{STUMPS}\nPlease pay by October 1."))
+    said = "".join(str(part) for part in assistant.answer_stream(store, settings, "what bills are due next week?", today="2026-09-22"))
+    assert "Lou Varga" in said and "$640.00" in said
+    assert "2026-10-01,Next week,Lou Varga,lou@vargatrades.example,,,640.00,USD,yes" in bills.as_csv(board(store, settings, today=date(2026, 9, 22)))
+
+
 # --- Long mail ------------------------------------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("piece", ["total ", "$1 ", "balance due by ", "1,000 ", "a b, ", "please send the ", " ", "not enrolled ", "due (", "price "])
+@pytest.mark.parametrize("piece", ["total ", "$1 ", "balance due by ", "1,000 ", "a b, ", "please send the ", " ", "not enrolled ", "due (", "price ", "9/9 5.00\n", "\n", "the tenant of a b ", "Finished "])
 def test_a_long_email_is_read_quickly(piece):
     text = piece * (200_000 // len(piece))
     start = time.perf_counter()
     plain_bills.in_mail("x", text, colleague=False)
     plain_bills.of_paper("x", "bill attached", "a.pdf", text)
     plain_bills.day_to_pay(text, as_of=date(2026, 9, 22))
-    assert time.perf_counter() - start < 6
+    assert time.perf_counter() - start < 3  # under a second when nothing else runs

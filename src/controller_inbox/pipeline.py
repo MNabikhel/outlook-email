@@ -228,6 +228,8 @@ def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Ma
         ),
     )
     _say_what_for(classified_email, check, verdicts)
+    if classified_email.document_type == DocumentType.AP_INVOICE and not _brings_a_bill(att_classifications):
+        fields = merged_fields = invoices.of_words(fields, clean.subject, said)
 
     # If Graph said there were attachments but we still have none after fetch.
     has_files = bool(att_records)
@@ -375,10 +377,14 @@ def _beside_an_invoice(files: list[AttachmentRecord], kinds: list[Classification
     return out
 
 
+def _brings_a_bill(kinds: list[Classification]) -> bool:
+    return any(kind.document_type == DocumentType.AP_INVOICE for kind in kinds)
+
+
 def _said_owed(email, subject: str, said: str, fields: ExtractedFields, check, kinds: list[Classification], ours: Collection[str]) -> plain_bills.PlainBill | None:
     """The bill an email is in plain words (plain_bills.py), when no file of it is one. None for mail the fraud check holds or
     doubts, or that passes such mail on: that is handled as it is."""
-    if check.level in {"high", "caution"} or check.passes_on or any(kind.document_type == DocumentType.AP_INVOICE for kind in kinds):
+    if check.level in {"high", "caution"} or check.passes_on or _brings_a_bill(kinds):
         return None
     if fields.invoice_numbers and (mail_words.asks_when_paid(subject, own_words(said)) or re.search(r"\bstatement\b", f"{subject}\n{said}", re.IGNORECASE)):
         return None  # it names an invoice that has, or will have, its own email: a question about that one, or a statement of it
@@ -1275,6 +1281,9 @@ def score_again(
     )
     kept = [flag for flag in email.flags if flag in VERDICT_FLAGS | {"model_said_bank_change"}]
     _say_what_for(classified, check, kept)
+    if classified.document_type == DocumentType.AP_INVOICE and not any(att.document_type == DocumentType.AP_INVOICE for att in email.attachments):
+        email.extracted = invoices.of_words(email.extracted, email.subject, said or "")  # its files' figures stay with its own
+        fields = fields if check.passes_on else email.extracted
     email.category = classified.document_type
     email.category_confidence = classified.confidence
     email.importance = classified.importance
