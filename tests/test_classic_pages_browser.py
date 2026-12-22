@@ -3,6 +3,7 @@ is in a mail, say what a button did in sight and once, and come back to the same
 
 from __future__ import annotations
 
+import io
 import sqlite3
 import unicodedata
 import threading
@@ -12,10 +13,13 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
+from PIL import Image
 
 from controller_inbox import documents, fraud, web
 from controller_inbox.digest import build_digest
-from controller_inbox.models import AttachmentRecord, DocumentType
+from controller_inbox.folder_mail import write_extracted
+from controller_inbox.models import AttachmentRecord, DocumentType, RawAttachment, RawMessage
+from controller_inbox.pipeline import process_message
 from liveserver import serving
 from test_classic_pages import FINDS, LINES
 
@@ -1057,6 +1061,32 @@ def test_a_workbook_is_drawn_as_it_looks_with_its_text_folded_away(desk, page):
     page.goto(at)
     page.wait_for_selector(".file-look:has-text(\"couldn't be shown\")")
     assert page.locator(".file-part").first.is_visible()
+
+
+@pytest.mark.parametrize("path", ["/inbox/{}/files/1", "/app/mail/{}/file/1"])
+def test_a_fax_cut_short_shows_the_pages_before_the_damage_in_both_views(desk, page, path):
+    fax, png = io.BytesIO(), io.BytesIO()
+    Image.new("RGB", (30, 20), "white").save(png, "PNG")
+    Image.new("RGB", (300, 200), "white").save(fax, "TIFF", save_all=True, append_images=[Image.new("RGB", (300, 200), "white")])
+    now = datetime.now(timezone.utc)
+    whole = fax.getvalue()
+    for name, data in (("whole", whole), ("cut", whole[: len(whole) * 7 // 10])):
+        file = RawAttachment(id="a", filename="fax.tif", content_type="image/tiff", size_bytes=len(data), content=data)
+        raw = RawMessage(id=f"fax-{name}", subject="Fax", sender_name="Harbor Steel", sender_email="ar@harbor.example", received_at=now, body_text="Our fax is attached.", body_preview="",
+                         has_attachments=True, attachments=[file], internet_message_id=f"<fax-{name}@x>")
+        write_extracted(desk.settings, raw)
+        process_message(raw, desk.store, desk.settings, now=now)
+    page.goto(desk.url + path.format("fax-whole"))
+    page.wait_for_function("() => [...document.querySelectorAll('.pvw-page')].filter((img) => img.naturalWidth).length === 2")
+    page.goto(desk.url + path.format("fax-cut"))
+    page.wait_for_selector(".pvw-pages:has-text(\"Couldn't draw the pages after page 1\")")
+    assert page.locator(".pvw-page").count() == 1
+    # Only the first thirty pages are drawn; what is said of the rest fits the view.
+    page.route("**/api/mail/fax-whole/files/1", lambda route: route.fulfill(json={**(got := route.fetch().json()), "file": {**got["file"], "pages": 31}}))
+    page.route("**/pages/*.png", lambda route: route.fulfill(body=png.getvalue(), content_type="image/png"))
+    page.goto(desk.url + path.format("fax-whole"))
+    page.wait_for_selector(".pvw-pages:has-text('1 more page not drawn here')")
+    assert ("see the Page tab" in page.inner_text(".pvw-pages")) == path.startswith("/app"), "the classic page has no such tab"
 
 
 def test_a_printed_workbook_names_its_sheet_and_the_others_and_has_every_column(desk, page):

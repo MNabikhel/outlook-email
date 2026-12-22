@@ -35,6 +35,7 @@ from typing import Any
 from controller_inbox import company, fraud, invoices, links, memo, pay_sentences, pay_word, payapp, plain_bills
 from controller_inbox.classify import own_words
 from controller_inbox.config import Settings
+from controller_inbox.extract import on_show
 from controller_inbox.later import day_label
 from controller_inbox.models import DocumentType, EmailRecord
 from controller_inbox.money import fmt_money, symbol_for
@@ -459,7 +460,7 @@ def _place(address: str) -> str:
 
 def _printed_name(email: EmailRecord, invoice: invoices.Invoice, settings: Settings) -> str:
     """The company an outside sender's invoice prints as the vendor, when that isn't the sender's own name; else ""."""
-    paper = invoice.text if "#" in invoice.key else invoice.file.extracted_text or "" if invoice.file is not None else ""
+    paper = invoice.text if "#" in invoice.key else on_show(invoice.file.extracted_text or "") if invoice.file is not None else ""
     if not paper:
         return ""
     domains = [settings.mailbox, *((email.threading or {}).get("to") or [])]
@@ -510,7 +511,7 @@ def _vendor(email: EmailRecord, invoice: invoices.Invoice, ours: Collection[str]
     own = company.own_names(email, ours)
     sent_by, address = invoices.forwarded_from(email.body_text or "", own | {fraud.domain_of(email.sender_email)})
     # Its own pages, of a file that holds several.
-    paper = invoice.text if "#" in invoice.key else invoice.file.extracted_text or "" if invoice.file is not None else ""
+    paper = invoice.text if "#" in invoice.key else on_show(invoice.file.extracted_text or "") if invoice.file is not None else ""
     printed = invoice.pay_app.get("by") or invoices.vendor_name(paper, own, hint=address)
     who = "dropped file" if dropped else f"from {email.sender_name or email.sender_email}"
     if name := printed or sent_by:

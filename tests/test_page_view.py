@@ -773,5 +773,7 @@ def test_a_tiffs_page_count_comes_with_the_file(store, settings, monkeypatch):
     write_msg(settings.inbox_incoming / "fax.msg", "Faxed invoice", "Fax attached.", sender_name="Harbor Steel", sender_email="ar@taz.com",
               attachments=[("fax.tif", _tiff("Invoice 5521 page one", "Total due 9,876.54"), "image/tiff")])
     [email] = ingest_folder(store, settings)
-    got = TestClient(web.create_app(settings, store)).get(f"/api/mail/{email.id}/files/1", headers=PAGE).json()
+    client = TestClient(web.create_app(settings, store))
+    got = client.get(f"/api/mail/{email.id}/files/1", headers=PAGE).json()
     assert got["file"]["show"] == "pages" and got["file"]["pages"] == 2, got["file"]
+    assert 'data-look="pages"' in client.get(f"/inbox/{email.id}/files/1").text, "the classic page draws them too"

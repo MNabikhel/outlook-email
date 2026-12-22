@@ -25,7 +25,7 @@
   {# Without scripts, a button that only a script answers would do nothing. #}
   <noscript><style>[data-action], #chat-toggle { display: none !important; }</style></noscript>
 </head>
-<body{% if email is defined and email %} data-email-id="{{ email.id }}"{% endif %}{% if request.method == 'GET' and today %} data-day="{{ today }}"{% endif %}{% if display_tz %} data-tz="{{ display_tz.key }}"{% endif %}{% if notice %} data-said="{{ notice }}"{% endif %}>
+<body{% if email is defined and email %} data-email-id="{{ email.id }}"{% endif %}{% if request.method == 'GET' and today %} data-day="{{ today }}"{% if page in ('home', 'important', 'informational', 'reference', 'inbox', 'actions', 'later', 'bills', 'coding', 'fraud', 'attachments') and not email %} data-mail="{{ mail_mark() }}"{% endif %}{% endif %}{% if display_tz %} data-tz="{{ display_tz.key }}"{% endif %}{% if notice %} data-said="{{ notice }}"{% endif %}>
   <div class="shell">
     <aside class="rail">
       <a class="brand" href="/">
