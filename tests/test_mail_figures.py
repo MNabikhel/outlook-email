@@ -744,7 +744,7 @@ def test_the_task_and_the_page_have_the_day_the_terms_come_to(store, settings):
 def test_stored_bills_are_read_again_once(store, settings):
     import json
 
-    from controller_inbox import links
+    from controller_inbox import links, teach
 
     texts = [_file(f"{number}.txt", _invoice(number, f"Total due: ${amount}", f"Due date: {day}")) for number, amount, day in THREE]
     email = _mail(store, settings, "December invoices", "Three invoices attached.", *texts)
@@ -762,4 +762,4 @@ def test_stored_bills_are_read_again_once(store, settings):
     assert sorted((task.title, task.status.value) for task in again.actions if task.source == "invoice") == [
         ("Code and enter invoice LS-7701 ($612.00)", "done"), ("Code and enter invoice LS-7702 ($1,044.50)", "open"), ("Code and enter invoice LS-7703 ($238.75)", "open"),
     ]
-    assert store.get_state("figures_read") == "2:all" and store.get_email(other.id).summary == other.summary
+    assert store.get_state("figures_read") == f"{teach.FIGURES_VERSION}:all" and store.get_email(other.id).summary == other.summary

@@ -763,7 +763,8 @@ def test_the_held_emails_files_passed_on_by_a_colleague_arent_read_either(store,
     email = store.get_email(passed)
     assert _leaks([att.extracted_text for att in email.attachments]), "it is there for the user"
     read = as_model_reads(store, email)
-    assert not _leaks(vars(read)) and [att.filename for att in read.attachments] == [att.filename for att in email.attachments]
+    assert not _leaks(vars(read)) and [att.filename for att in read.attachments][-1] == "ours.txt"
+    assert all(att.filename.startswith("held file ") for att in read.attachments[:-1]), "not even what the held files are called"
     assert "INV-4410" in read.attachments[-1].extracted_text, "the colleague's own file is read"
     assert not _leaks(build_prompt(build_packet(read)))
     for question in ("What do the attached files say?", "How much is in letter.txt?"):

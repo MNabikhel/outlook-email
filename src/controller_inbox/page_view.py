@@ -32,7 +32,7 @@ if TYPE_CHECKING:
 # About 150 DPI, the long side at most 1,600 pixels: sharp on a laptop screen, quick to send.
 VIEW = vision.Reader("the page view", dpi=150, max_side=1600)
 # Raise when regions are worked out differently, so ones kept by an older version are read again.
-VERSION = 1
+VERSION = 2
 # A page of tiny print can have thousands of runs of text; past this many boxes the page is unreadable anyway.
 MAX_REGIONS = 1500
 # Pages and readings kept; past this, the oldest are dropped.
@@ -141,7 +141,7 @@ def _text_layer(data: bytes, page: int) -> list[dict] | None:
                 turn = sheet.get_rotation() % 360
                 textpage = sheet.get_textpage()
                 try:
-                    if len(textpage.get_text_range().split()) < 5:
+                    if vision.is_scan(sheet, textpage.get_text_range()):
                         return None
                     runs = []
                     for index in range(min(textpage.count_rects(), MAX_REGIONS * 2)):

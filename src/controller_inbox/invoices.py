@@ -305,6 +305,11 @@ def _in_files(files: Files, received: date) -> tuple[list[Invoice], tuple[str, .
     return found, tuple(dict.fromkeys(unread))
 
 
+def in_file(att: AttachmentRecord, received: date) -> list[Invoice]:
+    """The invoices in one file filed as an invoice, whatever else its email brings."""
+    return _parts(att, received)
+
+
 def _one_pay_app(one: Invoice, other: Invoice) -> bool:
     """Whether two files are the same pay application, as far as each could be read."""
     mine, theirs = one.pay_app, other.pay_app

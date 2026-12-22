@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import urlparse
 
-from controller_inbox.local_llm import ModelStatus, check_model, token_context
+from controller_inbox.local_llm import THIS_COMPUTER, ModelStatus, check_model, token_context
 
 if TYPE_CHECKING:
     from controller_inbox.config import Settings
@@ -146,7 +146,6 @@ _BUILT_IN_VEGA = re.compile(r"\bVega\s*\d+\s+Graphics", re.IGNORECASE)
 _A_CARD = re.compile(r"\bRX\b|\bPRO\b|\bArc(\(TM\))?\s+[AB]\d|NVIDIA|GeForce|Quadro", re.IGNORECASE)
 DRM_CARDS = Path("/sys/class/drm")
 PROBE_SECONDS = 2
-_THIS_COMPUTER = {"127.0.0.1", "localhost", "::1", "0.0.0.0"}
 
 
 def computer_memory() -> int:
@@ -353,7 +352,7 @@ def room_for(size_bytes: int, smallest: int, budget: Budget) -> int:
 
 def on_this_computer(settings: Settings, status: ModelStatus) -> bool:
     """LM Studio runs on this computer, so this computer's memory is the one a model loads into."""
-    return (urlparse(status.base_url or settings.llm_base_url).hostname or "") in _THIS_COMPUTER
+    return (urlparse(status.base_url or settings.llm_base_url).hostname or "") in THIS_COMPUTER
 
 
 def context_for(settings: Settings, status: ModelStatus, key: str) -> int:

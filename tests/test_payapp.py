@@ -428,7 +428,7 @@ def test_a_bill_stored_before_is_put_right(store, settings):
     for fields in (email.extracted, email.attachments[0].extracted_fields):
         fields.pay_app, fields.payable, fields.amounts = {}, None, [430450.0]
     store.upsert_email(email)
-    store.set_state("figures_read", "1:all")
+    store.set_state("figures_read", "2:all")
     while teach.bills_read_again(store, settings):
         pass
     email = store.get_email("p4")

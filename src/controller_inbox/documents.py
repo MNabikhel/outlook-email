@@ -22,7 +22,7 @@ import logging
 import math
 import re
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
@@ -168,6 +168,8 @@ def _cut_sheet(sheet: str, room: int) -> str:
 def pdf_text(data: bytes) -> str:
     from pypdf import PdfReader
 
+    from controller_inbox import vision  # here: it imports this module
+
     failure: Exception | None = None
     try:
         reader = PdfReader(io.BytesIO(data))
@@ -207,6 +209,7 @@ def pdf_text(data: bytes) -> str:
     tried = 0
     previous: list[pdf_layout.Table] = []
     laid_pages: dict[int, str] = {}  # the pages read from their own text, by number
+    scans: set[int] | None = None  # the pages that are scans with a few words typed on them, once asked for
     for number, (page, mined) in enumerate(pairs, start=1):
         layout = miner.layout(mined) if miner is not None and mined is not None else None
         text = ""
@@ -217,11 +220,20 @@ def pdf_text(data: bytes) -> str:
                 laid_pages[number] = text.strip()
         if not text.strip() and page is not None:
             text = _pdf_page(page)
-        if not text.strip() and page is not None and tried < MAX_OCR_PAGES and _has_images(page):
-            tried += 1
-            text = _ocr_page_images(page)
-            if text.strip() or ocr.engine_name():
-                scanned.append(number)
+        typed = text.strip()
+        if page is not None and tried < MAX_OCR_PAGES and len(typed.split()) < vision.TYPED_WORDS and _has_images(page):
+            if typed and scans is None:
+                scans = set(vision.scanned_pages(data))
+            if not typed or number in scans:
+                tried += 1
+                read = _ocr_page(data, number, page)
+                if read.strip() or (ocr.engine_name() and not typed):
+                    scanned.append(number)
+                if read.strip():
+                    # The words typed on the scan (a scanning app's name, an envelope's ID) stay, once.
+                    seen = _letters(read)
+                    text = "\n".join([read.strip(), *(line for line in typed.splitlines() if _letters(line) not in seen)])
+                    laid_pages.pop(number, None)
         if page is not None and (filled := _pdf_form_values(page)):
             # A filled form's values are its fields', not text on the page: read them too.
             text = (text.strip() + "\n\n" if text.strip() else "") + "Filled-in form fields:\n" + "\n".join(filled)
@@ -450,6 +462,55 @@ def _has_images(page) -> bool:
         return False
 
 
+def _letters(text: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", text.lower())
+
+
+def _ocr_page(data: bytes, number: int, page) -> str:
+    """OCR a scanned page as a viewer shows it. A page that is one picture is read from that picture, turned upright
+    when the page is: its own pixels read better than a drawing of them. Any other (a scan saved in strips) is drawn
+    whole. Only when the page can't be drawn are its pictures read as they are stored."""
+    from controller_inbox import vision
+
+    if not ocr.engine_name():
+        return ""
+    turn = vision.picture_turn(data, number) if vision.can_render() else 0
+    if turn != 0 and _pictures_fit(page):
+        try:
+            text = ocr.image_text(vision.render(data, "scan.pdf", number, reader=vision.OCR_VIEW) if turn is None else _turned(page.images[0].data, turn))
+        except Exception:
+            text = ""
+        if text.strip():
+            return text
+    return _ocr_page_images(page)
+
+
+def _turned(picture: bytes, turn: int) -> bytes:
+    """The picture turned ``turn`` degrees counter-clockwise (90, 180 or 270)."""
+    from PIL import Image
+
+    with Image.open(io.BytesIO(picture)) as image:
+        turned = image.transpose({90: Image.Transpose.ROTATE_90, 180: Image.Transpose.ROTATE_180, 270: Image.Transpose.ROTATE_270}[turn])
+    out = io.BytesIO()
+    turned.save(out, "PNG")
+    return out.getvalue()
+
+
+def _pictures_fit(page) -> bool:
+    """Whether each of the page's pictures is one OCR would read (``ocr.MAX_PIXELS``), by the size it declares: a
+    small file can declare a huge blank one, which would take gigabytes of memory to draw."""
+    try:
+        resources = page.get("/Resources")
+        xobjects = resources.get_object().get("/XObject") if resources is not None else None
+        for item in xobjects.get_object().values() if xobjects is not None else []:
+            item = item.get_object()
+            if int(item.get("/Width", 0)) * int(item.get("/Height", 0)) > ocr.MAX_PIXELS:
+                return False
+    except Exception:
+        return False
+    return True
+
+
 def _ocr_page_images(page) -> str:
     """OCR a scanned page's pictures when an OCR engine is installed; otherwise nothing."""
     texts = []
@@ -503,8 +564,24 @@ def docx_text(data: bytes) -> str:
     if refused := _office_refusal(data):
         return refused
     document = Document(io.BytesIO(data))
+    top, bottom = docx_margins(document)
+    lines = _docx_lines(top)
+    lines += [""] if lines else []
+    lines += _docx_lines(_docx_blocks(document.element.body))
+    foot = _docx_lines(bottom)
+    lines += ["", *foot] if foot else []
+    comments = _docx_comments(document)
+    if comments:
+        lines += ["", "Comments in the document:"] + [f"- {item}" for item in comments]
+    if any("[deleted:" in line for line in lines):
+        lines.insert(0, "[This draft has tracked changes: inserted text is shown, deletions are marked [deleted: …].]")
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+
+
+def _docx_lines(blocks) -> list[str]:
+    """Paragraphs and tables of the body, or of a page header or footer, in order."""
     lines: list[str] = []
-    for block in _docx_blocks(document.element.body):
+    for block in blocks:
         if block.tag == f"{_W}p":
             line = _docx_paragraph(block)
             if line:
@@ -512,12 +589,37 @@ def docx_text(data: bytes) -> str:
         elif block.tag == f"{_W}tbl":
             lines.extend(_docx_table(block))
             lines.append("")
-    comments = _docx_comments(document)
-    if comments:
-        lines += ["", "Comments in the document:"] + [f"- {item}" for item in comments]
-    if any("[deleted:" in line for line in lines):
-        lines.insert(0, "[This draft has tracked changes: inserted text is shown, deletions are marked [deleted: …].]")
-    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+    return lines
+
+
+# A line of a page header or footer that is only the page's number: "Page 1 of 3", "- 2 -".
+_PAGE_NUMBER = re.compile(r"(?i)\W*(?:page\b\s*)?\d{0,4}\s*(?:(?:of|/)\s*\d{0,4})?\W*")
+
+
+def docx_margins(document) -> tuple[list, list]:
+    """The paragraphs and tables of the document's page headers, and of its footers, each once however many sections
+    print it: an invoice's number, its due date and where to send the money are often only there. The page's number
+    is left out."""
+    kept: tuple[list, list] = ([], [])
+    said: set[str] = set()
+    try:
+        other_even = document.settings.odd_and_even_pages_header_footer
+    except Exception:  # noqa: BLE001 - a file without its settings part
+        other_even = False
+    for section in document.sections:
+        kinds = ["first_page_{}"] if section.different_first_page_header_footer else []
+        kinds += ["{}"] + (["even_page_{}"] if other_even else [])
+        for kind in kinds:
+            for place, name in enumerate(("header", "footer")):
+                part = getattr(section, kind.format(name))
+                if part.is_linked_to_previous:
+                    continue
+                for block in _docx_blocks(part._element):
+                    text = " ".join("".join(t.text or "" for t in block.iter(f"{_W}t")).split())
+                    if text and text not in said and not _PAGE_NUMBER.fullmatch(text):
+                        said.add(text)
+                        kept[place].append(block)
+    return kept
 
 
 _DELETED = re.compile(r"\[deleted: [^\]\n]*\]")
@@ -611,7 +713,23 @@ def _docx_table(element) -> list[str]:
             runs = [r for r in row.iter(f"{_W}r") if "".join(t.text or "" for t in r.iter(f"{_W}t")).strip()]
             bold.append(bool(runs) and all(_docx_bold(r) for r in runs))
     header = tables.has_header(grid, marked=marked, bold_first=bool(bold and bold[0]))
-    return tables.table_lines(grid, header=header)
+    return tables.table_lines(_one_heading_row(grid) if header else grid, header=header)
+
+
+def _one_heading_row(grid: list[list[str | None]]) -> list[list[str | None]]:
+    """A Word or slide table whose headings take two rows ("Actual" and "Budget" over "Aug | Sep | Aug | Sep"), with
+    the two joined into one ("Actual Aug", "Actual Sep"), as a workbook's are. Any other table is as it was."""
+    if len(grid) < 3:
+        return grid
+    width = max(len(row) for row in grid[:2])
+    # A heading merged down both rows ("Department") is repeated in the second: there it is no heading of its own.
+    top, under = ([*row, *[None] * (width - len(row))] for row in grid[:2])
+    rows = [SheetRow(number, {c: v for c, v in enumerate(row, start=1) if v}) for number, row in enumerate(grid[:8], start=1)]
+    rows[1].cells = {c: v for c, v in enumerate(under, start=1) if v and v != top[c - 1]}
+    if not rows[0].cells or _second_heading_row(rows, 0) is None:
+        return grid
+    labels = _two_row_labels(rows[0].cells, rows[1].cells)
+    return [[labels.get(column, "") for column in range(1, width + 1)], *grid[2:]]
 
 
 def _docx_count(element, default: int) -> int:
@@ -682,9 +800,12 @@ def xlsx_text(data: bytes) -> str:
         lines.append(f"Workbook with {len(sheets)} sheet{'s' if len(sheets) != 1 else ''}: {summary}")
         if names:
             lines.append("Named ranges: " + "; ".join(f"{k} = {v}" for k, v in names[:30]))
-        for ws in sheets[:MAX_SHEETS]:
+        read = [_read_sheet(ws, values[ws.title]) for ws in sheets[:MAX_SHEETS]]
+        # One formula with a result of its own, on any sheet, says the results in the file are Excel's.
+        worked_out = any(sheet.worked_out for sheet in read)
+        for sheet in read:
             lines.append("")
-            lines.extend(_sheet_lines(ws, values[ws.title]))
+            lines.extend(_sheet_lines(sheet, worked_out=worked_out))
     finally:
         values.close()
         formulas.close()
@@ -698,7 +819,10 @@ def _defined_names(book) -> list[tuple[str, str]]:
         return []
 
 
-_HEADER_SEARCH = 10
+# How many of a sheet's first rows are looked at for its headings: a report can have many lines of notes over them.
+_HEADER_SEARCH = 50
+# How far under a two-cell title the wider heading row it stands over is looked for.
+_TITLE_SEARCH = 10
 # Headings of a column of numbers that name something rather than count it: an invoice or account number, a year.
 _ID_COLUMN = re.compile(
     r"(?i)(?:\b(?:no|nos|nbr|num|number|id|code|ref|reference|acct|account|gl|year|fy|period|dept|department|store|"
@@ -718,16 +842,43 @@ class SheetRow:
     number: int
     cells: dict[int, str]
     bold: bool = False
+    # Hidden in the sheet, by a filter or by hand.
+    hidden: bool = False
+    # The cells that would read otherwise as headings (``_as_heading``): "2025" for a year written "2,025".
+    periods: dict[int, str] = field(default_factory=dict)
 
 
-def sheet_row_lines(rows: list[SheetRow], *, first_names_columns: bool = False) -> list[str]:
+# What ends a row that is hidden in the sheet.
+HIDDEN_ROW = "(hidden row)"
+
+
+def _headed(row: SheetRow) -> dict[int, str]:
+    """The row's cells read as headings: a year typed as a number is the year ("2025", not the amount "2,025"), and
+    a month or year a formula works out is itself, without the formula. Figures that only look like years, far apart
+    ("2,000 | 2,050"), stay figures."""
+    if not row.periods:
+        return row.cells
+    years = sorted({int(year) for year in row.periods.values() if year.isdigit()})
+    if any(later - year > 5 for year, later in zip(years, years[1:])):
+        return row.cells
+    return {**row.cells, **row.periods}
+
+
+def sheet_row_lines(rows: list[SheetRow], *, first_names_columns: bool = False, headed: bool = False) -> list[str]:
     """``A5: value | C5: value`` for each row. Under a header row each cell also names its column,
     ``C5 (Department): Finance``, and a blank between filled cells is written ``C5 (Department): not listed``,
     so a row about one person or account reads on its own. ``first_names_columns``: a CSV, whose first row
-    is its header whenever it holds distinct labels, even over columns of names only."""
+    is its header whenever it holds distinct labels, even over columns of names only. ``headed``: one of the lists
+    side by side, whose first row is known to be its header."""
     from openpyxl.utils import get_column_letter
 
-    header = _sheet_header(rows, first_names_columns=first_names_columns)
+    if not headed and (beside := _lists_beside(rows)) is not None:
+        top, lists = beside
+        out = sheet_row_lines(rows[:top])
+        for title, list_rows in lists:
+            out += ["[heading]", *([title] if title else []), "", *sheet_row_lines(list_rows, headed=True)]
+        return out
+    header = 0 if headed else _sheet_header(rows, first_names_columns=first_names_columns)
     # Each table's heading rows, by the index of its first: (the index of its last, its labels). Tables stacked on one
     # sheet (an aging per entity, open invoices over credits) each have their own.
     heads: dict[int, tuple[int, dict[int, str]]] = {}
@@ -770,30 +921,111 @@ def sheet_row_lines(rows: list[SheetRow], *, first_names_columns: bool = False) 
         if named and len(columns) >= 2:
             columns = sorted(set(columns) | {c for c in labels if columns[0] < c < columns[-1]})
         cells = []
+        written = row.cells
+        if index in heading_rows and (as_labels := _headed(row)) is not row.cells:
+            written = {c: as_labels[c] if as_labels[c] == v else as_labels[c] + _formula_of(v) for c, v in row.cells.items()}
         for column in columns:
             ref = f"{get_column_letter(column)}{row.number}"
             label = f" ({labels[column]})" if named and column in labels else ""
-            value = (row.cells.get(column) or tables.BLANK).replace(" | ", " / ")
+            value = (written.get(column) or tables.BLANK).replace(" | ", " / ")
             if label and _ID_COLUMN.search(labels[column]) and _GROUPED_WHOLE.fullmatch(value):
                 # A number typed into an invoice-number, account or year column reads as Excel shows it (100235,
                 # 2026), not as an amount (100,235), so it matches the number on the invoice.
                 value = value.replace(",", "")
             cells.append(f"{ref}{label}: {value}")
-        line = " | ".join(cells)
+        line = " | ".join(cells + [HIDDEN_ROW] if row.hidden else cells)
         # Each stacked table's title is a heading over its rows, so its rows are a table of their own, told apart
         # by the title ("Canada entity (CAD)"), not added to the table above.
         out.extend(["[heading]", line, ""] if stacked and index in titles else [line])
     return out
 
 
+def _formula_of(cell: str) -> str:
+    """The formula written after a cell's value (" (=B1+1)"), or ""."""
+    at = cell.find(" (=")
+    return cell[at:] if at >= 0 else ""
+
+
+def _lists_beside(rows: list[SheetRow]) -> tuple[int, list[tuple[str, list[SheetRow]]]] | None:
+    """Two or more lists side by side with an empty column between them ("Deposits in transit" beside "Outstanding
+    checks"): the index of the row they start at, and each one's title and rows. They are lists of their own when
+    each starts with a name, a date or a number that names its row, and they have a heading in common ("Amount")
+    or a title each; the two halves of one table ("Account | Actual | Budget", a gap, "Actual | Budget") are not."""
+    from openpyxl.utils import get_column_letter
+
+    for index, row in enumerate(rows[:_HEADER_SEARCH]):
+        columns = sorted(row.cells)
+        if len(columns) < 4:
+            continue
+        starts = [0] + [at for at in range(1, len(columns)) if columns[at] > columns[at - 1] + 1]
+        spans = [(columns[first], columns[after - 1]) for first, after in zip(starts, [*starts[1:], len(columns)])]
+        if len(spans) < 2 or any(first == last for first, last in spans) or index + 1 >= len(rows):
+            continue
+        between = [column for (_first, last), (following, _last) in zip(spans, spans[1:]) for column in range(last + 1, following)]
+        if any(column in later.cells for later in rows[index + 1 :] for column in between):
+            continue
+        # Cells past a list's last heading (a note) go with it.
+        widest = max(max(later.cells) for later in rows[index:])
+        ends = [following - 1 for (following, _last) in spans[1:]] + [widest]
+        lists = [_columns_of(rows[index:], first, end) for (first, _last), end in zip(spans, ends)]
+        if not all(_heads_a_list(part) and _names_rows(part) for part in lists):
+            continue
+        titles = _titles_over(rows[index - 1], spans) if index else []
+        labels = [set(part[0].cells.values()) for part in lists]
+        if not titles and not any(one & other for at, one in enumerate(labels) for other in labels[at + 1 :]):
+            continue
+        written = [f"{get_column_letter(column)}{rows[index - 1].number}: {title}" for column, title in titles]
+        return index - bool(titles), list(zip(written or [""] * len(lists), lists))
+    return None
+
+
+def _columns_of(rows: list[SheetRow], first: int, last: int) -> list[SheetRow]:
+    """The rows' cells from column ``first`` to ``last``, without the rows that have none there."""
+    part = [
+        replace(row, cells={c: v for c, v in row.cells.items() if first <= c <= last}, periods={c: v for c, v in row.periods.items() if first <= c <= last})
+        for row in rows
+    ]
+    return [row for row in part if row.cells]
+
+
+def _heads_a_list(rows: list[SheetRow]) -> bool:
+    """Whether the first row is headings ("Check #", "Amount") over a list that has a column of figures or dates."""
+    labels = list(rows[0].cells.values())
+    if len(rows) < 2 or len(set(labels)) < len(labels) or any(tables.is_value(label) or label.endswith(":") or " (=" in label for label in labels):
+        return False
+    for column in rows[0].cells:
+        below = [tables.without_formula(row.cells[column]) for row in rows[1:] if column in row.cells]
+        if below and sum(map(tables.is_value, below)) >= 0.6 * len(below):
+            return True
+    return False
+
+
+def _names_rows(rows: list[SheetRow]) -> bool:
+    """Whether the first column under the headings names its rows (a vendor, a date, a check number) rather than
+    counting something."""
+    column = min(rows[0].cells)
+    if _ID_COLUMN.search(rows[0].cells[column]):
+        return True
+    below = [row.cells[column] for row in rows[1:] if column in row.cells]
+    return bool(below) and sum(tables.is_amount(cell) for cell in below) < 0.5 * len(below)
+
+
+def _titles_over(row: SheetRow, spans: list[tuple[int, int]]) -> list[tuple[int, str]]:
+    """The title over each of the lists side by side, when the row above their headings has one for each."""
+    titles = sorted(row.cells.items())
+    if len(titles) == len(spans) and all(first <= column <= last for (column, _title), (first, last) in zip(titles, spans)):
+        return titles
+    return []
+
+
 def _headings(rows: list[SheetRow], header: int) -> tuple[int, dict[int, str]]:
     """The heading rows starting at ``header``: the index of the last (a second row under "Actual" merged over Jul,
     Aug, Sep), and each column's label."""
-    labels = {c: _label(v) for c, v in rows[header].cells.items()}
+    labels = {c: _label(v) for c, v in _headed(rows[header]).items()}
     second = _second_heading_row(rows, header)
     if second is None:
         return header, labels
-    return second, _two_row_labels(labels, rows[second].cells)
+    return second, _two_row_labels(labels, _headed(rows[second]))
 
 
 def _title_row(row: SheetRow) -> bool:
@@ -808,12 +1040,17 @@ def _second_heading_row(rows: list[SheetRow], header: int | None) -> int | None:
     a label's right (the columns the label is merged over)."""
     if header is None or header + 1 >= len(rows):
         return None
-    top, under = rows[header].cells, rows[header + 1]
+    top, under = _headed(rows[header]), rows[header + 1]
     if under.number != rows[header].number + 1 or len(under.cells) < 2 or not top:
         return None
-    values = [str(value) for value in under.cells.values()]
-    if any(tables.is_value(value) and not _MONTH_HEADING.fullmatch(value) for value in values) or len(set(values)) != len(values):
+    values = {column: str(value) for column, value in _headed(under).items()}
+    if any(tables.is_value(value) and not _MONTH_HEADING.fullmatch(value) for value in values.values()):
         return None
+    if len(set(values.values())) != len(values):
+        # "Aug | Sep | Aug | Sep" under "Actual" and "Budget": the headings over them tell them apart.
+        named = _two_row_labels({c: _label(v) for c, v in top.items()}, values)
+        if len({named[column] for column in values}) != len(values):
+            return None
     # Its own columns sit under a heading merged across them ("Actual" over Jul, Aug, Sep). Told from a list's first
     # row with a note past the last heading ("Called twice"): a heading row leaves a heading merged down empty under
     # it ("Department", "Q3"), or has its own cells between two headings; that row fills every heading's column.
@@ -876,11 +1113,14 @@ def _sheet_header(rows: list[SheetRow], *, first_names_columns: bool = False) ->
             continue
         if len(row.cells) == 2:
             wider = next(
-                (later for later in range(index + 1, min(len(rows), _HEADER_SEARCH)) if len(rows[later].cells) >= 3 and heads(later)),
+                (later for later in range(index + 1, min(len(rows), index + _TITLE_SEARCH)) if len(rows[later].cells) >= 3 and heads(later)),
                 None,
             )
             if wider is not None:
-                return wider
+                # "September" and "Year to date" over "Actual | Budget | Actual | Budget" tell them apart: they are
+                # headings too, not a title.
+                labels = list(rows[wider].cells.values())
+                return index if len(set(labels)) < len(labels) and _second_heading_row(rows, index) == wider else wider
         return index
     return None
 
@@ -890,12 +1130,30 @@ def _heads_at(rows: list[SheetRow], index: int, *, marked: bool = False) -> bool
     row = rows[index]
     below = rows[index + 1 : index + 31]
     columns = range(min(row.cells), max(max(r.cells) for r in [row, *below]) + 1)
-    grid = [[r.cells.get(c, "") for c in columns] for r in [row, *below]]
+    grid = [[cells.get(c, "") for c in columns] for cells in [_headed(row), *(r.cells for r in below)]]
     bold = row.bold and not all(r.bold for r in below)
     return tables.has_header(grid, bold_first=bold, marked=marked)
 
 
-def _sheet_lines(formula_sheet, value_sheet) -> list[str]:
+@dataclass
+class _SheetRead:
+    """A sheet's rows as read, and what is said of them when they are written out."""
+
+    title: str
+    extent: str
+    hidden: bool
+    rows: list[SheetRow]
+    more: int
+    widest: int
+    formulas: int
+    # Whether the sheet has figures typed into it, and a formula with a result other than 0 or none.
+    figures: bool
+    worked_out: bool
+    # The formulas whose saved result is a 0 that nothing bears out: their row's cells, the column and the formula.
+    zeros: list[tuple[dict[int, str], int, str]]
+
+
+def _read_sheet(formula_sheet, value_sheet) -> _SheetRead:
     from openpyxl.utils import get_column_letter, range_boundaries
 
     try:
@@ -906,85 +1164,118 @@ def _sheet_lines(formula_sheet, value_sheet) -> list[str]:
     # stops there; forget it, so every row in the file is read.
     formula_sheet.reset_dimensions()
     value_sheet.reset_dimensions()
+    merged, hidden_rows = _sheet_marks(formula_sheet)
     rows: list[SheetRow] = []
     more = 0
     formula_count = 0
-    # Formulas with no result saved or 0 as their result, the cells of those with 0 (and their formula), and whether
-    # the sheet has figures of its own.
-    unworked: list[tuple[dict[int, str], int, str]] = []
-    no_result = 0
-    figures = False
+    zeros: list[tuple[dict[int, str], int, str]] = []
+    figures = worked_out = False
     first_col = first_row = last_col = last_row = 0
-    for index, (frow, vrow) in enumerate(
-        zip(
-            formula_sheet.iter_rows(max_col=MAX_COLUMNS),
-            value_sheet.iter_rows(max_col=MAX_COLUMNS, values_only=True),
-        )
-    ):
+    for index, (frow, vrow) in enumerate(zip(formula_sheet.iter_rows(max_col=MAX_COLUMNS), value_sheet.iter_rows(max_col=MAX_COLUMNS))):
         cells: dict[int, str] = {}
+        periods: dict[int, str] = {}
         bold = len(rows) < _HEADER_SEARCH
         for column, cell in enumerate(frow):
             raw = getattr(cell, "value", None)
-            value = vrow[column] if column < len(vrow) else None
+            result = vrow[column] if column < len(vrow) else None
+            value = getattr(result, "value", None)
             if raw is None and value is None:
                 continue
             first_col, last_col = min(first_col or column + 1, column + 1), max(last_col, column + 1)
             first_row, last_row = (first_row or index + 1), index + 1
-            if formula := _formula(raw):
+            number_format = getattr(cell, "number_format", None)
+            formula = _formula(raw)
+            if formula:
                 formula_count += 1
-                shown = f"{_formatted(value, cell)} ({formula})" if value is not None else formula
-                if value is None or (isinstance(value, (int, float)) and not isinstance(value, bool) and value == 0):
-                    no_result += 1
-                    if value is not None:
-                        unworked.append((cells, column + 1, formula))
+                # A formula that gave an empty text (=IF(B9="","",B9*C9)) shows an empty cell; one with no result
+                # saved shows as itself.
+                empty = value is None and getattr(result, "data_type", "") == "str"
+                shown = "" if empty else f"{_formatted(value, number_format)} ({formula})" if value is not None else formula
+                if empty or (value is not None and not _is_zero(value)):
+                    worked_out = True
+                elif value is not None and not _borne_out(formula, index + 1, vrow):
+                    zeros.append((cells, column + 1, formula))
             else:
-                shown = _formatted(value if value is not None else raw, cell)
-                figures = figures or (isinstance(value, (int, float)) and not isinstance(value, bool) and value != 0)
+                value = value if value is not None else raw
+                shown = _formatted(value, number_format)
+                figures = figures or (_is_figure(value) and value != 0)
             if shown:
                 cells[column + 1] = shown
                 bold = bold and bool(getattr(getattr(cell, "font", None), "b", False))
+                if period := _as_heading(value, shown, number_format):
+                    periods[column + 1] = period
         if not cells:
             continue
         if len(rows) >= MAX_ROWS:
             more += 1
             continue
         number = next((cell.row for cell in frow if getattr(cell, "row", None)), index + 1)
-        rows.append(SheetRow(number, cells, bold))
-    # A file saved by a reporting tool (or XlsxWriter) holds its formulas without their results, which Excel works out
-    # when it opens the file: their 0s are not figures. Each such cell is written as its formula alone.
-    # Said in the text only where a 0 was taken away: a formula shown alone already reads as no figure.
-    saved_without = formula_count >= 2 and no_result >= 0.8 * formula_count and figures and bool(unworked)
-    if saved_without:
-        for cells_of_row, column, formula in unworked:
-            if column in cells_of_row:
-                cells_of_row[column] = formula
-    _fill_merged_down(rows, _merged_ranges(formula_sheet))
-    rows_text = sheet_row_lines(rows)
+        rows.append(SheetRow(number, cells, bold, number in hidden_rows, periods))
+    _fill_merged_down(rows, merged)
     try:
         min_col, min_row, max_col, max_row = range_boundaries(declared)
         fits = min_col <= first_col and min_row <= first_row and last_col <= max_col and last_row <= max_row
+        widest = max_col or 0
     except (ValueError, TypeError):
-        fits = False
+        fits, widest = False, 0
     extent = declared or "A1:A1"
     if last_row and not fits:
         extent = f"{get_column_letter(first_col)}{first_row}:{get_column_letter(last_col)}{last_row}"
-    hidden = " hidden" if formula_sheet.sheet_state != "visible" else ""
-    head = f'[sheet "{formula_sheet.title}" {extent}{hidden}]'
-    note = f"({len(rows) + more} row{'s' if len(rows) + more != 1 else ''} with data" + (
-        f", {formula_count} formula{'s' if formula_count != 1 else ''}" if formula_count else ""
-    ) + ")"
-    out = [head, note]
+    return _SheetRead(
+        formula_sheet.title, extent, formula_sheet.sheet_state != "visible", rows, more, widest, formula_count, figures, worked_out, zeros
+    )
+
+
+def _is_figure(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _is_zero(value) -> bool:
+    return _is_figure(value) and value == 0
+
+
+_DIFFERENCE = re.compile(r"=\+?\$?([A-Z]{1,3})\$?(\d+)-\$?([A-Z]{1,3})\$?(\d+)")
+
+
+def _borne_out(formula: str, row: int, values) -> bool:
+    """Whether a 0 is what its formula gives: the difference of two cells of its row (=B5-C5) that hold the same
+    figure, as on every line of a reconciliation that ties out."""
+    from openpyxl.utils import column_index_from_string
+
+    match = _DIFFERENCE.fullmatch(formula)
+    if not match or int(match.group(2)) != row or int(match.group(4)) != row:
+        return False
+    one, other = (
+        getattr(values[at - 1], "value", None) if (at := column_index_from_string(match.group(part))) <= len(values) else None for part in (1, 3)
+    )
+    return _is_figure(one) and one != 0 and one == other
+
+
+def _sheet_lines(sheet: _SheetRead, *, worked_out: bool) -> list[str]:
+    # A file saved by a reporting tool (or XlsxWriter) holds its formulas without their results, which Excel works out
+    # when it opens the file: their 0s are not figures. Each such cell is written as its formula alone. With any
+    # formula in the workbook worked out, its 0s are what Excel worked out too (a reconciliation that ties out).
+    # Said in the text only where a 0 was taken away: a formula shown alone already reads as no figure.
+    saved_without = sheet.formulas >= 2 and not worked_out and sheet.figures and bool(sheet.zeros)
+    if saved_without:
+        for cells_of_row, column, formula in sheet.zeros:
+            if column in cells_of_row:
+                cells_of_row[column] = formula
+    count = len(sheet.rows) + sheet.more
+    unseen = sum(row.hidden for row in sheet.rows)
+    note = ", ".join([
+        f"{count} row{'s' if count != 1 else ''} with data",
+        *([f"{unseen} of them hidden"] if unseen else []),
+        *([f"{sheet.formulas} formula{'s' if sheet.formulas != 1 else ''}"] if sheet.formulas else []),
+    ])
+    out = [f'[sheet "{sheet.title}" {sheet.extent}{" hidden" if sheet.hidden else ""}]', f"({note})"]
     if saved_without:
         out.append(f"[{_SAVED_WITHOUT_RESULTS}]")
-    out += rows_text
-    if more:
-        out.append(f"[{more} more rows not shown; ask for a range such as rows {MAX_ROWS + 1}–{MAX_ROWS + 200}.]")
-    try:
-        widest = range_boundaries(declared)[2] or 0
-    except (ValueError, TypeError):
-        widest = 0
-    if widest > MAX_COLUMNS:
-        out.append(_columns_left_out(MAX_COLUMNS + 1, widest))
+    out += sheet_row_lines(sheet.rows)
+    if sheet.more:
+        out.append(f"[{sheet.more} more rows not shown; ask for a range such as rows {MAX_ROWS + 1}–{MAX_ROWS + 200}.]")
+    if sheet.widest > MAX_COLUMNS:
+        out.append(_columns_left_out(MAX_COLUMNS + 1, sheet.widest))
     return out
 
 
@@ -1005,17 +1296,27 @@ def _columns_left_out(first: int, last: int, *, workbook: bool = True) -> str:
 _MERGE_CELL = re.compile(rb'<(?:\w+:)?mergeCell\b[^>]*?\bref="([A-Z]{1,3})(\d+):([A-Z]{1,3})(\d+)"')
 
 
-def _merged_ranges(sheet) -> list[tuple[int, int, int, int]]:
-    """The sheet's merged ranges as (first column, first row, last column, last row). Read-only mode doesn't
-    load them; they are listed after the cells, so the sheet's file is scanned for them, not parsed again."""
+_ROW_TAG = re.compile(rb'<(?:\w+:)?row\b[^>]*>')
+_ROW_NUMBER = re.compile(rb'\br="(\d+)"')
+_HIDDEN = re.compile(rb'\bhidden="(?:1|true)"')
+
+
+def _sheet_marks(sheet) -> tuple[list[tuple[int, int, int, int]], set[int]]:
+    """The sheet's merged ranges as (first column, first row, last column, last row), and the numbers of its hidden
+    rows. Read-only mode doesn't load them, so the sheet's file is scanned for them, not parsed again."""
     from openpyxl.utils import column_index_from_string
 
     found: list[tuple[int, int, int, int]] = []
+    hidden: set[int] = set()
     try:
         with sheet._get_source() as source:
             tail = b""
             while chunk := source.read(1 << 20):
                 text = tail + chunk
+                if b' hidden="' in text:
+                    for tag in _ROW_TAG.findall(text):
+                        if _HIDDEN.search(tag) and (number := _ROW_NUMBER.search(tag)):
+                            hidden.add(int(number.group(1)))
                 if b"mergeCell" in text:
                     ends = 0
                     for match in _MERGE_CELL.finditer(text):
@@ -1026,8 +1327,8 @@ def _merged_ranges(sheet) -> list[tuple[int, int, int, int]]:
                 else:
                     tail = text[-200:]
     except Exception:
-        return []
-    return found
+        return [], set()
+    return found, hidden
 
 
 def _fill_merged_down(rows: list[SheetRow], merged: list[tuple[int, int, int, int]]) -> None:
@@ -1070,38 +1371,66 @@ def _formula(raw) -> str:
 
 
 def xls_text(data: bytes) -> str:
+    """An Excel 97-2003 workbook, read as ``xlsx_text`` reads a new one: number formats, merged cells, bold headings,
+    hidden sheets and rows."""
     import xlrd
     from openpyxl.utils import get_column_letter
 
-    book = xlrd.open_workbook(file_contents=data)
-    lines = [f"Workbook with {book.nsheets} sheet{'s' if book.nsheets != 1 else ''}: " + ", ".join(f'"{s.name}"' for s in book.sheets())]
-    for sheet in book.sheets()[:MAX_SHEETS]:
+    from controller_inbox.sheet_preview import _xls_format
+
+    try:
+        book = xlrd.open_workbook(file_contents=data, formatting_info=True)
+    except Exception:  # noqa: BLE001 - read again without formats, as the preview does (an Excel 2.x workbook)
+        book = xlrd.open_workbook(file_contents=data)
+    sheets = book.sheets()
+    unseen = [bool(getattr(sheet, "visibility", 0)) for sheet in sheets]
+    lines = [
+        f"Workbook with {book.nsheets} sheet{'s' if book.nsheets != 1 else ''}: "
+        + ", ".join(f'"{sheet.name}"' + (" (hidden)" if hidden else "") for sheet, hidden in zip(sheets, unseen))
+    ]
+    for sheet, hidden in list(zip(sheets, unseen))[:MAX_SHEETS]:
         lines.append("")
         last = get_column_letter(max(1, min(sheet.ncols, MAX_COLUMNS)))
-        lines.append(f'[sheet "{sheet.name}" A1:{last}{max(sheet.nrows, 1)}]')
+        lines.append(f'[sheet "{sheet.name}" A1:{last}{max(sheet.nrows, 1)}{" hidden" if hidden else ""}]')
         rows: list[SheetRow] = []
+        rows_left = 0
+        row_marks = getattr(sheet, "rowinfo_map", None) or {}
         for r in range(sheet.nrows):
             cells: dict[int, str] = {}
+            periods: dict[int, str] = {}
+            bold = len(rows) < _HEADER_SEARCH
             for c in range(min(sheet.ncols, MAX_COLUMNS)):
                 cell = sheet.cell(r, c)
                 if cell.value in ("", None):
                     continue
-                shown = _fmt(_xls_value(cell, book.datemode))
+                value, number_format = _xls_value(cell, book.datemode), _xls_format(book, cell)
+                shown = _formatted(value, number_format)
                 if shown:
                     cells[c + 1] = shown
+                    bold = bold and _xls_bold(book, cell)
+                    if period := _as_heading(value, shown, number_format):
+                        periods[c + 1] = period
             if cells:
                 if len(rows) >= MAX_ROWS:
                     rows_left = sheet.nrows - r
                     break
-                rows.append(SheetRow(r + 1, cells))
-        else:
-            rows_left = 0
+                rows.append(SheetRow(r + 1, cells, bold, bool(getattr(row_marks.get(r), "hidden", 0)), periods))
+        # xlrd gives a merged range as its first row, the row after its last, and the same for its columns.
+        merged = getattr(sheet, "merged_cells", None) or []
+        _fill_merged_down(rows, [(first + 1, top + 1, after, below) for top, below, first, after in merged])
         lines.extend(sheet_row_lines(rows))
         if rows_left:
             lines.append(f"[{rows_left} more rows not shown.]")
         if sheet.ncols > MAX_COLUMNS:
             lines.append(_columns_left_out(MAX_COLUMNS + 1, sheet.ncols))
     return "\n".join(lines).strip()
+
+
+def _xls_bold(book, cell) -> bool:
+    try:
+        return bool(book.font_list[book.xf_list[cell.xf_index].font_index].bold)
+    except (AttributeError, IndexError, TypeError):
+        return False
 
 
 def _xls_value(cell, datemode: int):
@@ -1366,18 +1695,49 @@ _MONTHS = ("January", "February", "March", "April", "May", "June", "July", "Augu
 _DATE_PART = re.compile(r'(?i)"([^"]*)"|\\(.)|mmmm|mmm|mm|m|yyyy|yy|[^a-z]')
 
 
-def _formatted(value, cell) -> str:
+# The signs a currency format can show, as they are written here: the four a figure is read with anywhere, else the
+# currency's code, so an amount in Canadian dollars isn't added to one in rupees.
+_CURRENCY_SIGNS = {
+    "$": "$", "US$": "$", "€": "€", "£": "£", "¥": "¥", "￥": "¥", "CA$": "CAD ", "C$": "CAD ", "A$": "AUD ", "AU$": "AUD ", "NZ$": "NZD ",
+    "HK$": "HKD ", "S$": "SGD ", "MX$": "MXN ", "R$": "BRL ", "CN¥": "CNY ", "₹": "INR ", "₩": "KRW ", "₪": "ILS ", "₺": "TRY ", "₽": "RUB ",
+    "฿": "THB ", "₱": "PHP ", "₫": "VND ", "zł": "PLN ", "Kč": "CZK ", "Ft": "HUF ",
+}
+_KRONER = {"41d": "SEK ", "414": "NOK ", "406": "DKK "}
+_BRACKET_CURRENCY = re.compile(r"\[\$([^\]\-]*)(?:-([0-9A-Fa-f]*)[^\]]*)?\]")
+_LITERAL = re.compile(r'"([^"]*)"|\\(.)|([$€£¥])')
+_SCALED = re.compile(r"[0#?](,+)(?![0#?,])")
+
+
+def _currency(section: str) -> tuple[str, str]:
+    """The currency a number format shows ("$", "€", "CHF "), or "", and the format without it."""
+    for match in _BRACKET_CURRENCY.finditer(section):
+        sign, region = match.group(1).strip(), (match.group(2) or "").lower()
+        if found := _sign_of(sign) or (_KRONER.get(region, "") if sign.lower() == "kr" else ""):
+            return found, section[: match.start()] + section[match.end() :]
+    for match in _LITERAL.finditer(section):
+        if found := _sign_of((match.group(1) or match.group(2) or match.group(3) or "").strip()):
+            return found, section[: match.start()] + section[match.end() :]
+    return "", section
+
+
+def _sign_of(text: str) -> str:
+    return _CURRENCY_SIGNS.get(text, "") or (f"{text} " if re.fullmatch(tables.CURRENCY_CODES, text) else "")
+
+
+def _formatted(value, number_format) -> str:
     """A workbook value as the sheet shows it where that reads differently from the value itself: a
     percentage (0.15 formatted 0.0% is 15.0%) and a month (a date formatted mmm-yy is Mar-26, not the
-    first of the month), and a number whose format has no thousands separator ("0": invoice 100235, year 2026,
-    not 100,235). Other numbers, and dates with a day, keep the plain form ``_fmt`` gives them."""
-    number_format = getattr(cell, "number_format", None)
+    first of the month), a number whose format has no thousands separator ("0": invoice 100235, year 2026,
+    not 100,235), an amount's currency (€1,234.50), and a figure shown in thousands or millions (1,235 under
+    "$000" for 1,234,567). Other numbers, and dates with a day, keep the plain form ``_fmt`` gives them."""
     if not isinstance(number_format, str) or number_format == "General":
         return _fmt(value)
     # The format for positive values, without its colour or locale, padding and fill; then without its literal text.
-    section = re.sub(r"\[[^\]]*\]|[_*].", "", number_format.split(";")[0])
+    first = number_format.split(";")[0]
+    section = re.sub(r"\[[^\]]*\]|[_*].", "", first)
     bare = re.sub(r'"[^"]*"|\\.', "", section)
-    if isinstance(value, (int, float)) and not isinstance(value, bool) and "%" in bare and math.isfinite(value):
+    numeric = _is_figure(value) and math.isfinite(value)
+    if numeric and "%" in bare:
         decimals = re.search(r"\.([0#?]+)", bare)
         # Rounded half up, as Excel shows it (0.125 as 0% is 13%), from the value as written, not its binary form.
         places = len(decimals.group(1)) if decimals else 0
@@ -1393,22 +1753,48 @@ def _formatted(value, cell) -> str:
                 literal = part.group(1) if part.group(1) is not None else part.group(2)
                 shown.append(literal if literal is not None else words.get(part.group(0).lower(), part.group(0)))
             return "".join(shown).strip()
-    numeric = isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
     padded = re.fullmatch(r"(0+)(?:\.(0+))?", bare)
     if numeric and padded and len(padded.group(1)) > 1 and value >= 0:
         # A zero-padded format ("00000"): vendor 417 is 00417, a ZIP code 02134, as Excel shows them.
         places = len(padded.group(2) or "")
         whole, _point, fraction = f"{value:.{places}f}".partition(".")
         return whole.zfill(len(padded.group(1))) + (f".{fraction}" if fraction else "")
-    decimals = re.search(r"\.(0+)", bare)
-    if numeric and isinstance(value, float) and decimals and len(decimals.group(1)) > 4:
-        # More decimals than the four a figure is written with (an exchange rate formatted 0.000000).
-        places = len(decimals.group(1))
-        shown = Decimal(repr(value)).quantize(Decimal(1).scaleb(-places), rounding=ROUND_HALF_UP)
-        return f"{shown:,.{places}f}" if "," in bare else f"{shown:.{places}f}"
+    if numeric and re.search(r"[0#?]", bare):
+        sign, rest = _currency(first)
+        decimals = re.search(r"\.(0+)", bare)
+        places = len(decimals.group(1)) if decimals else 0
+        scaled = _SCALED.search(bare)
+        # A format that says its unit itself (1,235K), or picks one by the size of the figure, is written in full.
+        said = re.search(r"(?i)[kmbt]", re.sub(r"\[[^\]]*\]", "", rest)) or re.search(r"\[[<>=]", first)
+        if scaled and not said:
+            value = Decimal(repr(value)).scaleb(-3 * len(scaled.group(1))).quantize(Decimal(1).scaleb(-places), rounding=ROUND_HALF_UP)
+            figure = f"{abs(value):,.{places}f}"
+        elif isinstance(value, float) and places > 4:
+            # More decimals than the four a figure is written with (an exchange rate formatted 0.000000).
+            rounded = abs(Decimal(repr(value)).quantize(Decimal(1).scaleb(-places), rounding=ROUND_HALF_UP))
+            figure = f"{rounded:,.{places}f}" if "," in bare else f"{rounded:.{places}f}"
+        else:
+            figure = _fmt(abs(value), grouped="," in bare)
+            if sign and places:
+                # An amount of money has its cents: $1,234.50, not $1,234.5.
+                whole, _point, cents = figure.partition(".")
+                figure = f"{whole}.{cents.ljust(places, '0')}"
+        return f"{'-' if value < 0 else ''}{sign}{figure}"
     if numeric and "," not in bare:
         return _fmt(value, grouped=False)
     return _fmt(value)
+
+
+_YEAR_NUMBERS = range(1900, 2101)
+
+
+def _as_heading(value, shown: str, number_format) -> str:
+    """How a cell would read as a heading, when that isn't how it is written: a year Excel shows without a comma
+    (2025, written "2,025" as an amount is), and a year or a month its formula works out, without the formula."""
+    plain = tables.without_formula(shown)
+    if _is_figure(value) and value in _YEAR_NUMBERS and (not isinstance(number_format, str) or "," not in number_format):
+        plain = str(int(value))
+    return plain if plain != shown and (tables.is_period(plain) or isinstance(value, (datetime, date))) else ""
 
 
 def _fmt(value, *, grouped: bool = True) -> str:
@@ -1498,7 +1884,8 @@ def _pptx_table(table) -> list[str]:
                 cells.append(cell.text.strip())
         grid.append(cells)
     marked = bool(getattr(table, "first_row", False))
-    return tables.table_lines(grid, header=tables.has_header(grid, marked=marked))
+    header = tables.has_header(grid, marked=marked)
+    return tables.table_lines(_one_heading_row(grid) if header else grid, header=header)
 
 
 # Navigating the text -------------------------------------------------------------------------
@@ -1623,8 +2010,8 @@ def terms(text: str, *, stop: set[str] | frozenset[str] = frozenset(), fold_plur
     return list(dict.fromkeys(words))
 
 
-def search_parts(text: str, query: str, *, limit: int = 3, stop: set[str] | frozenset[str] = frozenset()) -> list[Part]:
-    """The sections that best match ``query`` (rarer words count more)."""
+def search_parts(text: str, query: str, *, limit: int | None = 3, stop: set[str] | frozenset[str] = frozenset()) -> list[Part]:
+    """The sections that best match ``query`` (rarer words count more), or with no ``limit`` all that match."""
     parts = split_parts(text)
     words = terms(query, stop=stop)
     if not words:
@@ -1961,6 +2348,9 @@ def _held(ws, min_col: int, min_row: int, max_col: int, max_row: int) -> dict:
     }
 
 
+MAX_TRACED = 80  # lines
+
+
 def trace_cell(data: bytes, sheet: str, cell: str, *, depth: int = 2, books: Books | None = None) -> str:
     """A cell's formula and the cells it depends on, ``depth`` levels down. ``books``: as for ``read_cells``."""
     if refused := _office_refusal(data, workbook=True):
@@ -1974,8 +2364,16 @@ def trace_cell(data: bytes, sheet: str, cell: str, *, depth: int = 2, books: Boo
         ref = (cell or "").replace("$", "").upper().strip()
         if not re.fullmatch(r"[A-Z]{1,3}\d+", ref):
             return f"{cell!r} isn't a single cell. Use something like C12."
-        lines: list[str] = []
-        _trace(formulas, values, ws.title, ref, depth, 0, lines, set())
+        for levels in range(max(1, depth), 0, -1):
+            lines: list[str] = []
+            _trace(formulas, values, ws.title, ref, levels, 0, lines, set())
+            if len(lines) <= MAX_TRACED:
+                break
+        # Every input of one level, rather than all that feeds the first ones and nothing of the last.
+        if len(lines) > MAX_TRACED:
+            lines = [*lines[:MAX_TRACED], f"[Stopped here: {ws.title}!{ref} uses more cells than these. Read its formula for the rest.]"]
+        elif levels < depth:
+            lines.append("[Only the cells it uses itself are listed: with what feeds each of them it is too long. Trace one of them to see its own.]")
         return "\n".join(lines)
     finally:
         held_books.used()
@@ -1983,13 +2381,16 @@ def trace_cell(data: bytes, sheet: str, cell: str, *, depth: int = 2, books: Boo
 
 def compare_columns(data: bytes, sheet: str, first: str, second: str, *, limit: int = 40, books: Books | None = None) -> str:
     """How each row changes from column ``first`` to ``second`` (letters or header text), biggest increase first.
+    A new or dropped line, blank in one of them, counts from or to 0; a row that can't be compared is named.
     ``books``: as for ``read_cells``."""
-    from openpyxl import load_workbook
     from openpyxl.utils import get_column_letter
+
+    from controller_inbox import table_lookup  # which reads this module's text
 
     if refused := _office_refusal(data, workbook=True):
         return refused
-    book = books.book(values=True) if books is not None else load_workbook(io.BytesIO(data), data_only=True)
+    held_books = books if books is not None else Books(data)
+    book = held_books.book(values=True)
     try:
         ws = _find_sheet(book, sheet)
         if ws is None:
@@ -1998,40 +2399,68 @@ def compare_columns(data: bytes, sheet: str, first: str, second: str, *, limit: 
         if isinstance(found, str):
             return found
         header, a, b = found
-        rows, totals = [], []
+        both: list[tuple[int, list[str], Any, Any]] = []
+        left_out: list[str] = []
         for r in range(header + 1, ws.max_row + 1):
             old, new = ws.cell(r, a).value, ws.cell(r, b).value
-            if not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (old, new)):
+            if not (_is_number(old) or _is_number(new)):
                 continue
             words = [str(ws.cell(r, c).value).strip() for c in range(1, min(a, b)) if isinstance(ws.cell(r, c).value, str)]
-            label = " · ".join(word for word in words if word) or f"row {r}"
-            (totals if re.search(r"\btotal\b", label, re.I) else rows).append((new - old, r, label, old, new))
-        if not rows and not totals:
+            words = [word for word in words if word]
+            unread = next((c for c, value in ((a, old), (b, new)) if not _is_number(value) and not _is_blank(value)), None)
+            unsaved = next((c for c, value in ((a, old), (b, new)) if value is None and _formula_at(held_books, ws.title, r, c)), None)
+            if unread or unsaved:
+                why = f"{_fmt(ws.cell(r, unread).value)[:40]!r} in {get_column_letter(unread)}" if unread else f"a formula saved without its value in {get_column_letter(unsaved)}"
+                left_out.append(f"{' · '.join(words) or f'row {r}'} (row {r}): {why}")
+                continue
+            both.append((r, words, None if _is_blank(old) else old, None if _is_blank(new) else new))
+        if not both:
             return (
                 f"No rows on \"{ws.title}\" have numbers in both {get_column_letter(a)} and {get_column_letter(b)}. "
                 "If they are formulas, the file may have been saved without values: open and save it in Excel."
             )
+        are_totals = table_lookup.total_rows([(words, [old, new]) for _r, words, old, new in both])
+        rows, totals = [], []
+        for (r, words, old, new), total in zip(both, are_totals):
+            (totals if total else rows).append(((new or 0) - (old or 0), r, " · ".join(words) or f"row {r}", old, new))
+
         def name(col: int) -> str:
             head = ws.cell(header, col).value if header else None
             return f"{get_column_letter(col)} “{_fmt(head)}”" if head is not None else get_column_letter(col)
 
         rows.sort(key=lambda row: row[0], reverse=True)
-        lines = [f'Sheet "{ws.title}": {name(a)} → {name(b)}, {len(rows)} rows, biggest increase first']
-        lines += [_change_line(*row) for row in rows[:limit]]
-        if len(rows) > limit:
-            lines.append(f"… {len(rows) - limit} more rows")
+        lines = [f'Sheet "{ws.title}": {name(a)} → {name(b)}, {len(rows)} {"row" if len(rows) == 1 else "rows"}, biggest increase first']
         if rows:
             up = f"Biggest increase: {rows[0][2]}." if rows[0][0] > 0 else "Nothing went up."
             down = f"Biggest decrease: {rows[-1][2]}." if rows[-1][0] < 0 else "Nothing went down."
             lines.append(f"{up} {down}")
+        if one_sided := sum(old is None or new is None for _diff, _r, _label, old, new in rows):
+            lines.append(f"{one_sided} {'row is' if one_sided == 1 else 'rows are'} blank in one of the two columns; the blank counts as 0.")
+        if left_out:
+            shown = "; ".join(left_out[:5]) + (f"; and {len(left_out) - 5} more" if len(left_out) > 5 else "")
+            lines.append(f"Not compared, for want of a number in both: {shown}.")
+        lines += [_change_line(*row) for row in rows[:limit]]
+        if len(rows) > limit:
+            lines.append(f"… {len(rows) - limit} more rows")
         if totals:
             lines += ["Total rows:"] + [_change_line(*row) for row in totals]
         return "\n".join(lines)
     finally:
-        if books is not None:
-            books.used()
-        else:
-            book.close()
+        held_books.used()
+
+
+def _is_number(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _is_blank(value) -> bool:
+    """An empty cell, or the dash typed in for "none"."""
+    return value is None or (isinstance(value, str) and value.strip() in {"", "-", "–", "—"})
+
+
+def _formula_at(books: Books, sheet: str, row: int, col: int) -> bool:
+    raw = books.book(values=False)[sheet].cell(row, col).value
+    return bool(_formula(raw)) or (isinstance(raw, str) and raw.startswith("="))
 
 
 def _columns(ws, first: str, second: str):
@@ -2039,23 +2468,34 @@ def _columns(ws, first: str, second: str):
     from openpyxl.utils import column_index_from_string
 
     headers: dict[str, tuple[int, int]] = {}
+    in_row: dict[int, dict[str, tuple[int, int]]] = {}
     for r in range(1, min(ws.max_row, 10) + 1):
         for c in range(1, min(ws.max_column, 60) + 1):
             value = ws.cell(r, c).value
             if isinstance(value, str) and value.strip():
                 headers.setdefault(value.strip().lower(), (r, c))
+                in_row.setdefault(r, {}).setdefault(value.strip().lower(), (r, c))
+    # The row that has both names in two columns is the header, not a title above it ("FY26 Budget vs Actual").
+    asked = [(wanted or "").strip().strip("'\"").lower() for wanted in (first, second)]
+
+    def letters(text: str) -> bool:
+        """Whether ``text`` names one of the sheet's columns by its letters: "C", not "Jan" on a sheet of ten."""
+        return bool(re.fullmatch(r"[a-z]{1,3}", text)) and column_index_from_string(text.upper()) <= max(ws.max_column, 26)
+
+    for exact in (True, False):
+        for heads in in_row.values():
+            hits = [heads.get(text) if exact or letters(text) else _header_like(heads, text) for text in asked]
+            if all(hits) and hits[0] != hits[1]:
+                return hits[0][0], hits[0][1], hits[1][1]
     picked = []
     for wanted in (first, second):
         text = (wanted or "").strip().strip("'\"")
         # A header that is exactly this text wins over reading it as column letters ("Jan", "Qty", "Net").
         hit = headers.get(text.lower())
-        if hit is None and re.fullmatch(r"[A-Za-z]{1,3}", text):
-            try:
-                picked.append((None, column_index_from_string(text.upper())))
-                continue
-            except ValueError:
-                pass
-        hit = hit or next((spot for head, spot in headers.items() if text and text.lower() in head), None)
+        if hit is None and letters(text.lower()):
+            picked.append((None, column_index_from_string(text.upper())))
+            continue
+        hit = hit or _header_like(headers, text.lower())
         if hit is None:
             shown = ", ".join(f'"{head}"' for head in list(headers)[:20])
             return f"No column called {wanted!r}. Give column letters like C and D, or one of these headers: {shown}"
@@ -2068,17 +2508,22 @@ def _columns(ws, first: str, second: str):
     return header, picked[0][1], picked[1][1]
 
 
+def _header_like(heads: dict[str, tuple[int, int]], text: str) -> tuple[int, int] | None:
+    return heads.get(text) or next((spot for head, spot in heads.items() if text and text in head), None)
+
+
 def _change_line(diff, row: int, label: str, old, new) -> str:
     sign = "+" if diff >= 0 else "−"
     pct = f" ({sign}{abs(diff / old * 100):.1f}%)" if old else ""
-    return f"{label} (row {row}): {_fmt(old)} → {_fmt(new)}, {sign}{_fmt(abs(diff))}{pct}"
+    was, now = ("blank" if value is None else _fmt(value) for value in (old, new))
+    return f"{label} (row {row}): {was} → {now}, {sign}{_fmt(abs(diff))}{pct}"
 
 
 def _trace(formulas, values, sheet: str, ref: str, depth: int, level: int, lines: list[str], seen: set) -> None:
     from openpyxl.utils import range_boundaries, get_column_letter
 
     key = (sheet, ref)
-    if key in seen or len(lines) > 80:
+    if key in seen or len(lines) > MAX_TRACED:
         return
     seen.add(key)
     raw = _formula(formulas[sheet][ref].value) or formulas[sheet][ref].value
