@@ -6,12 +6,14 @@ from __future__ import annotations
 
 import logging
 import threading
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from controller_inbox import graph
 from controller_inbox.config import Settings
 from controller_inbox.pipeline import SYNC_CURSOR
 from controller_inbox.store import Store
+
+if TYPE_CHECKING:  # loaded where it is used: what signs in to Microsoft is slow to load, and most never do
+    from controller_inbox import graph
 
 log = logging.getLogger(__name__)
 
@@ -25,6 +27,8 @@ NOTHING = {"state": "", "code": "", "url": "", "said": ""}
 
 
 def _why(exc: Exception) -> str:
+    from controller_inbox import graph
+
     return OFFLINE if graph.said(exc) == graph.NOT_REACHED else REFUSED
 
 
@@ -53,6 +57,7 @@ class SignIn:
 
     def start(self, store: Store, settings: Settings) -> dict[str, Any]:
         """Asks Microsoft for a code, and waits in the background until it is typed there or runs out."""
+        from controller_inbox import graph
         from controller_inbox.cli import _graph_mailbox
 
         try:
@@ -73,6 +78,7 @@ class SignIn:
             return dict(self._shown)
 
     def _finish(self, client: graph.GraphClient, flow: dict[str, Any], store: Store) -> None:
+        from controller_inbox import graph
         from controller_inbox.overnight import GRAPH_NOTE_KEY
 
         try:

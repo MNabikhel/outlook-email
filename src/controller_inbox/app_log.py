@@ -77,6 +77,18 @@ def path() -> Path:
     return user_dir() / "CloseDesk-app.log"
 
 
+def replace_what_cant_be_written() -> None:
+    """Output a Windows console or log file can't show in its code page (a file named in Chinese, an emoji, in a log
+    the scheduled run writes in cp1252) is written with "?" in its place, not stopped with an error."""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            try:
+                reconfigure(errors="replace")
+            except (ValueError, OSError):
+                pass
+
+
 def write_at_end(*, platform: str | None = None) -> None:
     """In the app (``CLOSEDESK_APP=1``, with its log named): what this program says is added at the end of the log,
     opened again here. On Windows the log this program was given as its output is passed on as an open file whose

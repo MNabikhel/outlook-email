@@ -16,6 +16,8 @@ Every suggestion waits for Confirm or Revise.
 from __future__ import annotations
 
 import hashlib
+import json
+import os
 import re
 import threading
 from dataclasses import asdict, dataclass, field
@@ -213,6 +215,10 @@ def _write_template(path: Path) -> None:
 
 _cache_lock = threading.Lock()
 _cache: dict[tuple, Codebook] = {}
+# The codes as last read, in the data folder: what reads a workbook takes longer to load than the rest of the first page
+# does to make, and the workbook seldom changes from one start to the next.
+KEPT = "cost-codes-read.json"
+READ_AS = 1  # raised when ``_read_workbook`` reads the same file otherwise
 
 
 def load(settings) -> Codebook:
@@ -225,12 +231,20 @@ def load(settings) -> Codebook:
     with _cache_lock:
         if stamp in _cache:
             return _cache[stamp]
+    kept = _kept(settings, stamp) if stamp else None
+    if kept is not None:
+        with _cache_lock:
+            _cache.clear()
+            _cache[stamp] = kept
+        return kept
     book = Codebook(files=[path.name for path in files])
     seen: set[str] = set()
+    all_read = True
     for path in files:
         try:
             _read_workbook(path, book, seen)
         except Exception as exc:  # a workbook open in Excel or damaged: say so, keep the rest
+            all_read = False
             book.unread = book.unread or isinstance(exc, OSError)
             book.warnings.append(f"{path.name} couldn't be read ({exc.__class__.__name__}). Close it in Excel and check again.")
     # One that Excel had open can be read once it is closed, with nothing in the file changed: never kept.
@@ -238,7 +252,31 @@ def load(settings) -> Codebook:
         with _cache_lock:
             _cache.clear()
             _cache[stamp] = book
+    if stamp and all_read:
+        _keep(settings, stamp, book)
     return book
+
+
+def _kept(settings, stamp: tuple) -> Codebook | None:
+    """The codes of these very files, as an earlier start read them."""
+    try:
+        kept = json.loads((settings.data_dir / KEPT).read_text(encoding="utf-8"))
+        if kept["stamp"] != [READ_AS, *map(list, stamp)]:
+            return None
+        return Codebook([CostCode(code, text, loose) for code, text, loose in kept["codes"]], kept["files"], kept["warnings"])
+    except (OSError, ValueError, KeyError, TypeError):  # none yet, or not whole
+        return None
+
+
+def _keep(settings, stamp: tuple, book: Codebook) -> None:
+    path = settings.data_dir / KEPT
+    new = path.with_name(f"{KEPT}.new")
+    codes = [(code.code, code.description, code.loose) for code in book.codes]
+    try:
+        new.write_text(json.dumps({"stamp": [READ_AS, *stamp], "files": book.files, "warnings": book.warnings, "codes": codes}), encoding="utf-8")
+        os.replace(new, path)
+    except OSError:  # the workbook is read again next time
+        pass
 
 
 def _read_workbook(path: Path, book: Codebook, seen: set[str]) -> None:

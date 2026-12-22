@@ -515,7 +515,7 @@ def window(monkeypatch, desk):
     monkeypatch.setattr(app_window, "tell", said.told.append)
     monkeypatch.setattr(app_window, "open_launcher", lambda: setattr(said, "launched", said.launched + 1))
     monkeypatch.setattr(app_window, "load_settings", lambda: desk)
-    monkeypatch.setattr(cli, "_port_to_use", lambda host, port: (port, False))
+    monkeypatch.setattr(doctor, "port_to_use", lambda host, port: (port, False))
     said.open = lambda: app_window.prepare(SimpleNamespace(host=None, port=None), SimpleNamespace())
     return said
 

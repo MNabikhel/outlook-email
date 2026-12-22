@@ -38,6 +38,7 @@ from controller_inbox.local_llm import check_model
 from controller_inbox.models import DOCUMENT_LABELS, FOLDER_LABELS, IMPORTANCE_LABELS, ActionItem, ActionStatus, EmailRecord
 from controller_inbox.overnight import GRAPH_NOTE_KEY
 from controller_inbox.profile import active_profile, set_profile
+from controller_inbox.quick_routes import QuickRoute
 from controller_inbox.clock import clock_time, day_words, effective_timezone, format_when, now_words, offset_label, on_daylight_time, set_timezone, zone_name
 from controller_inbox.config import PROFILES
 from controller_inbox.services import Invalid, Missing
@@ -294,7 +295,7 @@ def register_workspace(
     Setup page's buttons do (web.py), so the workspace's Settings page changes the same things the same way.
     ``board_now`` is the sample's moment while only the sample is loaded (None: now), which a verdict refiles by.
     ``templates`` are the classic pages' (web.py), which also render the page hosting the workspace."""
-    api = APIRouter(prefix="/api", dependencies=[Depends(page_only)])
+    api = APIRouter(prefix="/api", dependencies=[Depends(page_only)], route_class=QuickRoute)
 
     def known(email_id: str) -> EmailRecord:
         email = store.get_email(email_id)
@@ -1827,7 +1828,7 @@ def register_workspace(
             raise refused(notice)
         return {"ok": True, "message": "The sample mailbox is loaded.", "counts": store.counts()}
 
-    app.include_router(api)
+    app.router.routes.extend(api.routes)  # as they are: include_router would make each ready, and once more for the app
 
     def workspace(request: Request) -> HTMLResponse:
         return templates.TemplateResponse(
