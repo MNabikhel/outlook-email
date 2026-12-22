@@ -366,7 +366,7 @@ _GOES_ELSEWHERE = when_used(
 # These say by themselves that the account on file is no longer the one: with replacement details spoken of.
 _NO_LONGER = when_used(
     r"\b(?:put|added|shown)\s+(?:our|the)\s+new\s+bank(?:\s+details)?\s+on\s+(?:it|the\s+invoice|there)\b"
-    r"|\baccount\s+(?:you\s+(?:hold|have)\s+(?:for\s+[\w&' -]{2,40}?\s+)?|ending\s+(?:in\s+)?\d{3,6}\s+)(?:was|is|has\s+been)\s+(?:now\s+)?(?:closed|frozen|shut)\b(?!\s+(?:out\s+)?in\s+the\s+(?:ledger|books|system))"
+    r"|(?<!\byour )\baccount\s+(?:you\s+(?:hold|have)\s+(?:for\s+[\w&' -]{2,40}?\s+)?|ending\s+(?:in\s+)?\d{3,6}\s+)(?:was|is|has\s+been)\s+(?:now\s+)?(?:closed|frozen|shut)\b(?!\s+(?:out\s+)?in\s+the\s+(?:ledger|books|system))"
     r"|\baccount\s+on\s+(?:the|our|that)\s+invoice\s+is\s+(?:out\s+of\s+date|wrong|old|no\s+longer\s+(?:right|valid|in\s+use))\b"
     r"|\bpayment\s+(?:now\s+)?goes\s+to\s+[\w&' -]{2,40}?,?\s+whose\s+(?:bank\s+)?details\b", re.I)
 # The account on file is not to be used, or somebody else now collects: said outright, no account need be named.
@@ -384,7 +384,7 @@ _USE_INSTEAD = when_used(
     r"\b(?:rather\s+than|instead\s+of)\s+(?:what|any|the\s+ones?|those)\s+(?:that\s+)?(?:you|we)(?:'ve|\s+have)?\s+(?:hold|have|got)\b"
     r"|\b(?:send|pay|remit|wire|transfer)\s+(?:(?:the|this|your|that)\s+)?(?:deposit|payment|balance|funds|money|amount|invoice)\b[^.\n]{0,40}?\bto\s+(?:our|a|the)\s+(?:[\w-]+\s+){0,3}(?:partner|affiliate|subsidiary|collection\s+agent)\b"
     r"|\bmoved\s+(?:our\s+)?banking\b", re.I)
-_DETAILS_COME = when_used(r"\bdetails\b|\bnew\s+bank\b|\bgoing\s+forward\b|\biban\b|\brouting\b|\bsort\s+code\b|\d\d-\d\d-\d\d\b|\battached\b", re.I)
+_DETAILS_COME = when_used(r"\bdetails\b|\bnew\s+bank\b|\bgoing\s+forward\b|\biban\b|\brouting\b|\bsort\s+code\b|\d\d-\d\d-\d\d\b", re.I)
 
 
 def another_account(own: str) -> re.Match[str] | None:
