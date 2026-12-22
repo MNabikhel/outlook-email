@@ -323,6 +323,12 @@ def extract_actions(
             what = "Pay application ready for AP" if app else f"It came with {bill.came_with}: its backup, or a bill of its own" if bill and bill.came_with else "Vendor invoice ready for AP"
             check = bill.reading_note if bill else fields.reading_note
             add(title, f"{what}. {said}{f' {check}.' if check else ''}", day or None, _due_priority(day, as_of, importance), "invoice", key)
+        for number, applies_to, figure in (one for bill in bills or [] for one in bill.credits):
+            add(
+                _named("Enter", "credit memo", number or (f"for invoice {applies_to}" if applies_to else None), subject) + (f" ({figure})" if figure else ""),
+                f"It came with the invoice{f', and is for invoice {applies_to}' if number and applies_to else ''}. Apply the credit against the vendor account.",
+                None, Importance.MEDIUM, "credit_memo",
+            )
     elif category == DocumentType.CREDIT_MEMO:
         add(
             _named("Enter", "credit memo", fields.credit_number or (f"for invoice {invoice}" if invoice else None), subject),

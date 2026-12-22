@@ -510,6 +510,43 @@ def test_a_credit_is_shown_and_not_taken_off(store, settings):
     assert "Credits CM-0418 and CM-0431, $1,300.00 together" in _page(store, settings)[1]["RC-2207"]["credit"]["line"]
 
 
+# A number written like "DS-CM9" isn't read, and isn't made up.
+@pytest.mark.parametrize("number, line, task, card", [
+    ("CM-0901", "Credit CM-0901", "Enter credit memo CM-0901 ($450.00)", "Credit memo CM-0901"),
+    ("DS-CM9", "Credit", "Enter credit memo for invoice DS-300 ($450.00)", "Credit for invoice DS-300"),
+])
+def test_a_credit_memo_beside_its_invoice_is_shown_and_has_a_task(store, settings, number, line, task, card):
+    from fastapi.testclient import TestClient
+
+    from controller_inbox.web import create_app
+
+    def file(name, text):
+        return RawAttachment(id=name, filename=name, content_type="text/plain", size_bytes=len(text), content=text.encode())
+
+    delta = ("Delta Supply", "ar@delta-supply.example")
+    files = [
+        file("Invoice DS-300.txt", "Delta Supply\nINVOICE\nInvoice number: DS-300\nAmount due: $6,000.00\nDue date: December 24, 2026\n"),
+        file("Credit.txt", f"Delta Supply\nCREDIT MEMO\nCredit memo number: {number}\nApplies to Invoice: DS-300\nCredit amount: $450.00\n"),
+    ]
+    email = _mail(store, settings, "both", "Invoice DS-300 and credit", "Hi,\n\nOur invoice and a credit memo are attached.\n\nDelta", sender=delta, files=files)
+    assert email.category == DocumentType.AP_INVOICE and {att.document_type for att in email.attachments} == {DocumentType.AP_INVOICE, DocumentType.CREDIT_MEMO}
+    bill = _page(store, settings)[1]["DS-300"]
+    assert bill["credit"]["line"] == f"{line}, $450.00, arrived Dec 20: $5,550.00 would be left"
+    assert _page(store, settings)[0]["totals"] == ["$6,000.00"]
+    assert [task.title for task in email.actions] == ["Code and enter invoice DS-300 ($6,000.00)", task]
+    client = TestClient(create_app(settings, store), headers=PAGE)
+    assert {card["invoice"] for card in client.get("/api/mail/both").json()["attachments"]} == {"DS-300", card}
+    page = client.get("/inbox/both").text
+    assert f"{card}</span>" in page and "Invoice Credit" not in page
+
+
+def test_a_credit_beside_an_invoice_it_does_not_name_is_not_its_credit(store, settings):
+    text = "Delta Supply\nCREDIT MEMO\nCredit memo number: DS-CM9\nApplies to Invoice: DS-211\nCredit amount: $450.00\n"
+    credit = RawAttachment(id="c", filename="Credit DS-CM9.txt", content_type="text/plain", size_bytes=90, content=text.encode())
+    _mail(store, settings, "both", "Invoice DS-300", "Invoice attached.", sender=("Delta", "ar@delta.example"), files=[_file("DS-300", "6,000.00"), credit])
+    assert _page(store, settings)[1]["DS-300"]["credit"] is None
+
+
 @pytest.mark.parametrize("more", [{"amount": "99,000.00"}, {"mark": "\u20ac"}])
 def test_a_credit_that_cannot_be_worked_out_has_no_sum(store, settings, more):
     _bill(store, settings, "RC-2207", "22,750.00", sender=("Ridgeline Concrete AR", "ar@rconcrete.example"))

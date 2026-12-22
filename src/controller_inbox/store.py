@@ -2146,9 +2146,12 @@ class Store:
         return [{**{key: row[key] or "" for key in texts}, "id": row["id"], "flags": _loads(row["flags"], []) or [], "done": bool(row["done"])} for row in rows]
 
     def credit_memo_ids(self, since: str) -> list[str]:
-        """The credit memos received since then, not held as possible payment fraud."""
+        """The emails that bring a credit memo, alone or beside an invoice, received since then and not held as possible
+        payment fraud."""
         with self.connect() as conn:
-            rows = conn.execute(f"SELECT id FROM emails WHERE category = 'credit_memo' AND received_at >= ? AND NOT {_HELD_SQL} ORDER BY received_at DESC LIMIT 300", (since,)).fetchall()
+            rows = conn.execute(
+                "SELECT id FROM emails WHERE (category = 'credit_memo' OR (category = 'ap_invoice' AND id IN (SELECT email_id FROM attachments WHERE document_type = 'credit_memo')))"
+                f" AND received_at >= ? AND NOT {_HELD_SQL} ORDER BY received_at DESC LIMIT 300", (since,)).fetchall()
         return [row["id"] for row in rows]
 
     def done_invoice_numbers(self) -> set[str]:

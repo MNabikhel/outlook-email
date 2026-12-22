@@ -303,6 +303,14 @@ class AttachmentRecord:
     # Its text as it was shown when it was loaded: handed back like that, it is no new reading of the file.
     as_loaded: str | None = field(default=None, compare=False, repr=False)
 
+    @property
+    def number_label(self) -> str:
+        """The number on its card: its invoice's, and a credit memo's own (or the invoice it is for, said as such)."""
+        fields = self.extracted_fields
+        if self.document_type == DocumentType.CREDIT_MEMO:
+            return f"Credit memo {fields.credit_number}" if fields.credit_number else f"Credit for invoice {fields.primary_invoice}" if fields.primary_invoice else ""
+        return "" if self.document_type == DocumentType.VENDOR_STATEMENT else fields.invoice_label
+
 
 @dataclass
 class ActionItem:

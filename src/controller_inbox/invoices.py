@@ -53,6 +53,8 @@ class Invoice:
     # An invoice that came with a pay application of another amount: which one ("pay app 4"). Most likely a supplier's
     # bill sent to back it up, so it is listed and not added up.
     came_with: str = ""
+    # The credit memos that came in the same email: (its number, the invoice it is for, its amount as printed).
+    credits: tuple[tuple[str, str, str], ...] = ()
 
     @property
     def pay_app(self) -> dict:
@@ -247,6 +249,19 @@ def of_email(email: EmailRecord, received: date) -> list[Invoice]:
 
 
 def of(files: Files, fields: ExtractedFields, body: str, received: date) -> list[Invoice]:
+    """The invoices an email brings (``_of``), the first with the credit memos that came beside them."""
+    first, *rest = _of(files, fields, body, received)
+    credits = {}
+    for att, kind in files:
+        if kind == DocumentType.CREDIT_MEMO:
+            own = att.extracted_fields
+            number = own.credit_number or ""
+            key = invoice_key(number) or att.sha256 or att.filename
+            credits.setdefault(key, (number, next((one for one in own.invoice_numbers if invoice_key(one) != invoice_key(number)), ""), own.primary_amount_text))
+    return [replace(first, credits=tuple(credits.values())), *rest] if credits else [first, *rest]
+
+
+def _of(files: Files, fields: ExtractedFields, body: str, received: date) -> list[Invoice]:
     """The invoices an email brings: one for each of its invoice files with a number of its own, one for each without
     a number that comes to another amount, and one for each invoice inside a file that holds several. ``fields`` are the
     email's. An email whose files are no invoices, or that has none, is one invoice itself."""

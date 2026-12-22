@@ -37,6 +37,7 @@ from controller_inbox.classify import normalize_text
 from controller_inbox.config import Settings
 from controller_inbox.extract import extract_fields
 from controller_inbox.invoices import WHOLE_EMAIL
+from controller_inbox.models import DocumentType
 from controller_inbox.money import fmt_money, symbol_for
 from controller_inbox.pay_sentences import HOLD, MOST_FOR_OK, MOST_TEXT, PLAIN, Said, clauses, read, sentences, typed, without_footers
 from controller_inbox.store import Store
@@ -750,18 +751,21 @@ def _credits(store: Store, settings: Settings, pool: list[dict[str, Any]], today
     for email in store.get_emails(ids).values():
         if fraud.attachments_locked(email) or {"payment_caution", "bank_change_caution", "carries_held_mail"} & set(email.flags):
             continue
-        fields = email.extracted
-        own = links.number_key(fields.credit_number)
-        text = "\n".join([email.subject, typed(email.body_text or ""), *(att.extracted_text or "" for att in email.attachments)])[:60_000]
-        written = links._numbers_written(_unlabelled(text))
-        named = ({links.number_key(number) for number in fields.invoice_numbers} | (wanted & written)) - {own, ""}
-        if not named:
-            continue
-        found.append({
-            "email_id": email.id, "number": fields.credit_number or "", "amount": abs(fields.primary_amount) if fields.primary_amount else None, "currency": fields.currency_of(fields.primary_amount), "at": _stamp(email.received_at),
-            "day": received_day(email.received_at, settings.tz, fallback=today), "from": _place(email.sender_email), "ours": fraud.domain_of(email.sender_email) in domains,
-            "named": named, "text": text,
-        })
+        if email.category == DocumentType.CREDIT_MEMO:
+            brought = [(email.extracted, "\n".join([email.subject, typed(email.body_text or ""), *(att.extracted_text or "" for att in email.attachments)])[:60_000])]
+        else:  # an invoice with its credit memo beside it: each such file is a credit
+            brought = [(att.extracted_fields, (att.extracted_text or "")[:60_000]) for att in email.attachments if att.document_type == DocumentType.CREDIT_MEMO]
+        for fields, text in brought:
+            own = links.number_key(fields.credit_number)
+            written = links._numbers_written(_unlabelled(text))
+            named = ({links.number_key(number) for number in fields.invoice_numbers} | (wanted & written)) - {own, ""}
+            if not named:
+                continue
+            found.append({
+                "email_id": email.id, "number": fields.credit_number or "", "amount": abs(fields.primary_amount) if fields.primary_amount else None, "currency": fields.currency_of(fields.primary_amount), "at": _stamp(email.received_at),
+                "day": received_day(email.received_at, settings.tz, fallback=today), "from": _place(email.sender_email), "ours": fraud.domain_of(email.sender_email) in domains,
+                "named": named, "text": text,
+            })
     return sorted(found, key=lambda credit: credit["at"])
 
 
@@ -772,7 +776,7 @@ def _credit(bill: dict[str, Any], credits: list[dict[str, Any]], hold: dict[str,
         return None
     mine: dict[str, list[dict[str, Any]]] = {}
     for credit in credits:
-        if bill["_number"] in credit["named"] and credit["email_id"] != bill["id"] and (
+        if bill["_number"] in credit["named"] and (
             credit["from"] == bill["_from"] or (credit["ours"] and (not links.one_senders(bill["invoice"]) or _vendor_named(bill, credit["text"])))
         ):
             mine.setdefault(links.number_key(credit["number"]) or credit["email_id"], []).append(credit)
