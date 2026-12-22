@@ -94,7 +94,7 @@ def script_folder(category: DocumentType, importance: Importance, flags: list[st
         return "important"  # what it asks isn't known: only Outlook opens it
     if {"bank_change_caution", "gift_card_request", "call_first", "follows_held_mail"} & set(flags):
         return "important"  # there is a call to make before any money goes
-    if category != DocumentType.NEWSLETTER and {"asks_you", "act_by", "answers_you"} & set(flags):
+    if category != DocumentType.NEWSLETTER and {"asks_you", "act_by", "answers_you", "pay_list"} & set(flags):
         return "important"  # whatever it is about, someone waits for the reader
     if "worth_a_look" in flags:
         return "important"  # the rules saw nothing to do, and its words read otherwise (worth_a_look.py)

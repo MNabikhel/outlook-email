@@ -1659,6 +1659,25 @@ _SLIP_TO_SEND_BACK = when_used(
 )
 
 
+# The heading of a credit application or a budget: what is printed on one (a bank balance, a year's sales, what may be
+# spent) is no amount that anyone owes.
+_APPLICATION_HEAD = when_used(
+    r"(?:\bcredit\s+(?:account\s+)?application\b|\bapplication\s+for\s+(?:a\s+)?(?:(?:business|commercial|trade)\s+)?credit\b)(?!\s+(?:fee|charge))", re.IGNORECASE)
+# With a year or a word for what it is the budget of: "Budget" alone is also in companies' names.
+_BUDGET_HEAD = when_used(
+    r"^(?!.*\bbudget\s+(?:billing|plan|payment))(?=.*(?:\b(?:FY\s?\d{2,4}|20\d\d)\b|\b(?:operating|annual|departmental?|capital|project|marketing|proposed|draft)\b|\bbudget\s+(?:summary|proposal|request)\b))"
+    r"[\w &'/.-]{0,40}\bbudget\b(?:[\s:-]*(?:FY\s?\d{2,4}|20\d\d|summary|proposal|request|draft|for\s+[\w &-]{1,30}))*\s*$", re.IGNORECASE)
+# What a bill says of itself, whatever its heading.
+_SAYS_BILL = when_used(r"\b(?:amount|balance|total|premium|payment)\s+due\b|\binvoice\s*(?:no\b|number|#|date)|^\W*(?:tax\s+)?invoice\W*$|\bplease\s+(?:remit|pay)\b|\bchecks?\s+payable\b", re.IGNORECASE | re.MULTILINE)
+
+
+def asks_no_sum(text: str) -> bool:
+    """Whether a file is a credit application or a budget, by its heading, and says nothing a bill says."""
+    text = normalize_text(text[:4000])
+    head = [line.strip() for line in text.splitlines() if line.strip() and not re.fullmatch(r"\[[\w ]+\]", line.strip())][:3]  # not "[page 1]"
+    return any(len(line) <= 70 and (_APPLICATION_HEAD.search(line) or _BUDGET_HEAD.search(line)) for line in head) and not _SAYS_BILL.search(text)
+
+
 def classify_document(
     *,
     subject: str = "",
@@ -1702,6 +1721,9 @@ def classify_document(
             scores.pop(DocumentType.AP_INVOICE)
     # What the email asks is not what its file is.
     scores.pop(DocumentType.REPLY_NEEDED, None)
+    no_sum = asks_no_sum(extracted_text)
+    if no_sum:
+        scores.pop(DocumentType.AP_INVOICE, None)  # "Terms: Net 30" on a credit application
     if scores.keys() >= {DocumentType.AP_INVOICE, DocumentType.REMITTANCE_ADVICE} and _SLIP_TO_SEND_BACK.search(extracted_text) and not PAID_TO_US_RE.search(extracted_text):
         scores.pop(DocumentType.REMITTANCE_ADVICE)  # a bill with a slip at its foot to send back with the payment
     if scores.keys() >= {DocumentType.AP_INVOICE, DocumentType.TAX_DOCUMENT} and (headed := _HEADED_INVOICE.search(extracted_text[:600])) and not mail_words.is_a_w9("", extracted_text[: headed.end()]) and re.search(r"\bw-?9\b", extracted_text, re.IGNORECASE):
@@ -1709,7 +1731,7 @@ def classify_document(
     if (not scores.keys() & _NO_PLAIN_PAPER or scores.keys() in ({DocumentType.AP_INVOICE, DocumentType.VENDOR_STATEMENT}, {DocumentType.AP_INVOICE, DocumentType.BANK_STATEMENT})) and not is_data_file(filename, content_type) and not _is_our_invoice(extracted_text, own_domains) and not _sent_out(sender, body, own_domains):
         if plain_bills.of_paper(normalize_text(subject), own_words(normalize_text(body)), filename, extracted_text):
             return Classification(DocumentType.AP_INVOICE, 0.8, [plain_bills.REASON])
-    if _asks_a_sum(scores, subject=subject, body=body, sender=sender, filename=filename, text=extracted_text, content_type=content_type, own_domains=own_domains, as_of=_day_of(received_at)):
+    if not no_sum and _asks_a_sum(scores, subject=subject, body=body, sender=sender, filename=filename, text=extracted_text, content_type=content_type, own_domains=own_domains, as_of=_day_of(received_at)):
         return Classification(DocumentType.AP_INVOICE, 0.8, [plain_bills.REASON])
     if DocumentType.PAYMENT_INSTRUCTION_CHANGE not in scores:
         if mail_words.is_a_lien_waiver(filename, extracted_text) and not (DocumentType.AP_INVOICE in scores and _waiver_behind(extracted_text)):
