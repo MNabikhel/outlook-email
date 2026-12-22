@@ -232,3 +232,19 @@ def test_200_kb_of_one_thing_is_read_quickly(piece):
     who_owes.answers_your_invoice("ann@vendor.example", "to: ann@vendor.example\n" + text, "")
     _names_no_bill("x", text)
     assert time.perf_counter() - start < 6
+
+
+@pytest.mark.parametrize("body", [
+    "Sam, the slab is poured. Bill is 6400, half now and half net 30. I'll drop the paper by Friday.",
+    "Morning. Gate is hung and latched, total came to 1,850. Net 15 is fine.",
+])
+def test_a_sum_said_without_its_mark_keeps_the_email_a_bill(body):
+    from controller_inbox.classify import _names_no_bill
+
+    assert not _names_no_bill("gate", body)
+
+
+def test_payment_terms_alone_name_no_bill():
+    from controller_inbox.classify import _names_no_bill
+
+    assert _names_no_bill("Terms", "Our invoice terms are 30/70 and the bill is in two parts.")

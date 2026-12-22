@@ -1418,6 +1418,8 @@ _BILL_WORD = re.compile(r"\b(?:invoices?|inv|bills?|billed|billing\s+statement|f
 _A_RATE = re.compile(r"\$\s?\d[\d,]*(?:\.\d\d)?\s*(?:/|\b(?:an?|per|each)\b)", re.IGNORECASE)
 
 
+# "Bill is 7800", "total came to 1,250": a sum said without its mark is still a sum.
+_BILL_IS = re.compile(r"\b(?:bill|invoice|total)\s+(?:is|was|comes?\s+to|came\s+(?:out\s+)?to)\s+(?:\d{1,3}(?:,\d{3})+|\d{2,7})\b(?![/%-])", re.IGNORECASE)
 _NEEDS_INVOICES = re.compile(r"\b(?:need|want|missing|looking\s+for|(?:send|get|find)\s+(?:me|us)|waiting\s+(?:on|for)|copies\s+of)\b[^.\n]{0,40}\binvoices?\b", re.IGNORECASE)
 _PAYING = re.compile(r"\b(?:pay|payable|payment|remit|due\s+(?:date|by|on|upon)|checks?\s+(?:to|payable)|net\s+\d\d)\b", re.IGNORECASE)
 
@@ -1428,7 +1430,7 @@ def _names_no_bill(subject: str, own: str) -> bool:
     from controller_inbox.extract import AMOUNT_AFTER_RE, AMOUNT_RE, INVOICE_BARE_RE, INVOICE_RE
 
     said = _A_RATE.sub(" ", f"{subject}\n{own}")
-    if INVOICE_RE.search(said) or INVOICE_BARE_RE.search(said) or _NAMED_INVOICE_RE.search(said) or _OWED_WORDS.search(said):
+    if INVOICE_RE.search(said) or INVOICE_BARE_RE.search(said) or _NAMED_INVOICE_RE.search(said) or _OWED_WORDS.search(said) or _BILL_IS.search(said):
         return False
     naming = [part for part in mail_words.sentences(said)[:400] if _BILL_WORD.search(part)]
     if AMOUNT_RE.search(said) or AMOUNT_AFTER_RE.search(said):
