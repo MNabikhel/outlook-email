@@ -755,6 +755,8 @@ def discounts_open(store: Store, settings: Settings, question: str, today: date)
     named = [term for term in _asked_terms(question) if len(term) > 3 and of_vendor(every, [term])]
     if named:
         rows = [row for row in rows if any(of_vendor([row], [term]) for term in named)]
+    elif re.search(r"\bdiscounts?\s+(?:from|with)\s+(?!(?:an?|the|any|our|early|paying)\b)\w", question, _I):
+        return []  # "from Bayview", who has no bill: not everyone else's
     return sorted(rows, key=lambda row: row["discount"]["day"] or "9999")
 
 

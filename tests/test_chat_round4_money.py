@@ -89,3 +89,7 @@ def test_what_is_overdue_says_what_the_bills_come_to(talk, question):
 def test_a_discount_asked_by_invoice_number_is_that_ones(talk):
     said = talk("discount on NL-550?")
     assert "$160.00 off" in said and talk.ids == ["N1"], said
+
+
+def test_a_discount_from_someone_with_no_bill_is_not_everyone_elses(talk):
+    assert "off if paid by" not in talk("any discounts from Bayview?")
