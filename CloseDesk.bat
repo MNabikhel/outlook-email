@@ -127,16 +127,19 @@ rem first: it lends itself a drive letter of its own where it needs one).
 if exist ".venv\Scripts\python.exe" set PY=".venv\Scripts\python.exe"
 set "CLOSEDESK_REOPEN=1"
 echo.
+rem This file's own name, for call: call reads its line a second time, and a name written out there lost a % or ^ in the
+rem folder's. From a variable (%%...%%) it is kept.
+set "CLOSEDESK_BAT=%~f0"
 if defined GETPY (
   call %PY% scripts\launch.py --update
   popd
-  call "%~f0" %2 %3 %4 %5 %6 %7 %8 %9
+  call "%%CLOSEDESK_BAT%%" %2 %3 %4 %5 %6 %7 %8 %9
   exit /b
 )
 (
   call %PY% scripts\launch.py --update
   popd
-  call "%~f0" %*
+  call "%%CLOSEDESK_BAT%%" %*
   exit /b
 )
 

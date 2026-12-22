@@ -595,7 +595,7 @@ def test_the_windows_launcher_updates_and_starts_again_from_one_block_read_whole
         # The update replaces this file: the start of the new one, and the end, are in the block cmd has read already.
         # (The drive letter a network folder was lent goes back first: the new file lends itself its own.)
         assert lines[0] == r"call %PY% scripts\launch.py --update" and lines[1] == "popd"
-        assert lines[2].startswith('call "%~f0"') and lines[3] == "exit /b"
+        assert lines[2].startswith('call "%%CLOSEDESK_BAT%%"') and lines[3] == "exit /b"
 
 
 # Subroutines, reached with call: their exit /b goes back to the line that called them, not out of the file.
@@ -623,7 +623,7 @@ def test_the_windows_launcher_works_from_a_folder_on_a_network_share():
     assert len(ways_out) >= 9, ways_out
     # CloseDesk-Update.bat doesn't go into the folder itself: it runs CloseDesk.bat by its whole path, which does.
     update = (ROOT / "CloseDesk-Update.bat").read_bytes().decode("ascii")
-    assert "cd /d" not in update and 'call "%~dp0CloseDesk.bat" --update' in update
+    assert "cd /d" not in update and 'set "CLOSEDESK_BAT=%~dp0CloseDesk.bat"' in update and 'call "%%CLOSEDESK_BAT%%" --update' in update
 
 
 @pytest.mark.browser
