@@ -29,6 +29,10 @@ _FIRST = when_used(r"\b(deposit|(?:first|1st)\s+(?:instal?lment|payment|half))\b
 _LATER = when_used(r"\b(balance|remainder|remaining|the rest|(?:second|2nd|final)\s+(?:instal?lment|payment|half))\b", re.I)
 _NOW = when_used(r"\b(?:now|up\s?front|with (?:the )?order)\b", re.I)
 _AFTERWARDS = when_used(r"\b(?:on|before|after|upon) (?:delivery|completion|installation|collection)\b", re.I)
+# A third part and on, or money kept back for later: more than the two named here, so which is owed when can't be told.
+_MORE = when_used(r"\b(?:third|3rd|fourth|4th|fifth|5th|sixth|6th)\s+(?:instal?lment|payment)\b|\b(?:another|further)\s+[$\u20ac\u00a3]|\bretention\b|\bretainage\b", re.I)
+_PAY_WORD = when_used(r"\b(?:due|payable|pay)\b", re.I)
+_THEN = when_used(r"\bthen\b", re.I)
 _DATE = r"(?:\d{1,2}(?:st|nd|rd|th)?\s+" + _MONTH + r"\.?(?:\s+\d{4})?|" + _MONTH + r"\.?\s+\d{1,2}(?:st|nd|rd|th)?(?:,?\s+\d{4})?|\d{1,2}/\d{1,2}(?:/\d{2,4})?)"
 _WEEKDAY = r"(?:mon|tues|wednes|thurs|fri|satur|sun)day"
 _DAY = when_used(r"\b(?:by|on|due|before|no later than)\s+(?:the\s+)?(?:" + _WEEKDAY + r",?\s+(?=\d))?(" + _DATE + r"|(?:(?:this|next)\s+)?" + _WEEKDAY + r"|tomorrow|today)\b", re.I)
@@ -46,7 +50,7 @@ def _named(label: str) -> str:
 def read(text: str, received: date) -> list[tuple[str, float, str]]:
     """The parts a bill is payable in, as (what it is called, its sum, the day it is due or ""); [] unless there are two
     or more that are told apart for certain."""
-    if _NOT_TWO_BILLS.search(text):
+    if _NOT_TWO_BILLS.search(text) or _MORE.search(text) or len({found[0][0] for found in _SUM.finditer(text)}) > 1:
         return []
     day_first = reads_day_first(text, received)
     totals = {_cents((None, found[1], found[2])) for found in _TOTAL.finditer(text)}
@@ -62,6 +66,9 @@ def read(text: str, received: date) -> list[tuple[str, float, str]]:
             label = _named((first or later)[1]) if bool(first) != bool(later) else ""
         if not label or not (sums or percents):
             if first and later and (sums or percents):
+                return []
+            # A sum with a day of its own is more money to pay, whatever it comes to.
+            if sums and ((_DAY.search(clause) and _PAY_WORD.search(clause)) or _AFTERWARDS.search(clause) or _THEN.search(clause)):
                 return []
             others += sums
             continue
