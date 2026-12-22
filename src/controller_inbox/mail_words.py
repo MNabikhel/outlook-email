@@ -535,7 +535,50 @@ _WHEN_PAID = re.compile(
     r"\b(?:has|have|was|did)\b" + _REST + r"{0,40}?\b(?:invoices?|payment)\b" + _REST + r"{0,40}?\b(?:been\s+)?(?:paid|sent|gone?\s+out|issued|processed|approved)\b" + _REST + r"{0,30}?\?",
     re.IGNORECASE,
 )
-_ABOUT_PAYING = re.compile(r"\b(?:invoices?|payment|paid|bill|balance|past\s+due|overdue|outstanding)\b", re.IGNORECASE)
+_ABOUT_PAYING = re.compile(r"\b(?:invoices?|payments?|paid|pay|money|bills?|balance|past\s+due|overdue|outstanding)\b", re.IGNORECASE)
+# "Where is our payment?", "wondering where our money is". Not where one is to be sent.
+_WHERE_IS_IT = re.compile(
+    r"\bwhere(?:'s|\s+is|\s+are|\s+was)?\s+(?:the|our|my|this|that)\s+(?:[\w-]+\s+)?(?:payments?|money|checks?|cheque|remittance|funds)\b(?!\s+(?:supposed|address|portal|link|details|form|stub|page|to\b|should|goes|sent\s+to))",
+    re.IGNORECASE,
+)
+# The same question in other words, some of which are one only when asked ("?") or asked for ("please").
+_WHEN_WE = re.compile(
+    r"\bwhen\s+(?:we|i)\s+(?:can|could|should|might|may|will)\s+(?:expect|get|see|receive|be)\b" + _REST + r"{0,60}?\b(?:payments?|paid|funds|remit\w*|check|money)\b|"
+    r"(?<!will\s)\b(?:advise|confirm|provide|share|know|give|need|tell)\b[^.?!\n]{0,40}?\b(?:payment|pay|remittance)\s+(?:dates?|day|schedule|eta|timing)\b|"
+    r"\bwhy\b" + _REST + r"{0,60}?\b(?:not|hasn't|haven't|isn't|wasn't|weren't|aren't)\b" + _REST + r"{0,20}?\bpaid\b",
+    re.IGNORECASE,
+)
+_WHEN_IF_ASKED = re.compile(
+    r"\bwhen\s+(?:this|it|that|they|these|those|(?:invoice\s+)?[\w-]*\d[\w-]*)\s+(?:one\s+|ones\s+)?(?:will|is|are|can|might|may|gets?)\b" + _REST + r"{0,30}?\b(?:paid|settled)\b|"
+    r"\bwhen\s+(?:the\s+|our\s+|these\s+|your\s+)?invoices?\b" + _REST + r"{0,200}?\b(?:will|is|are|can|might|may)\s+(?:finally\s+|all\s+)?(?:be\s+)?(?:paid|settled)\b|"
+    r"\b(?:did|have)\s+(?:we|you)\s+(?:ever\s+|already\s+)?(?:pay|paid)\s+(?:for\s+)?(?:this|it|that|them|these|us|(?:the\s+|our\s+)?(?:invoices?|bill)|[\w-]*\d)|"
+    r"^\W*(?:the\s+)?(?:payment\s+)?status\s+(?:of|on|for)\s+(?:the\s+|this\s+|our\s+|my\s+)?(?:payments?|invoices?|bill)\b",
+    re.IGNORECASE,
+)
+_ASKING = re.compile(r"\?|\b(?:please|kindly|(?:let\s+(?:me|us)|to|don't|do\s+not)\s+know|tell\s+(?:me|us)|advise|confirm|wondering|idea|any\s+word)\b", re.IGNORECASE)
+_NOT_COME = re.compile(
+    r"\b(?:we|i)\s+(?:still\s+)?(?:have\s+not|haven't|have\s+yet\s+to|never|did\s+not|didn't)\s+(?:yet\s+|still\s+)?(?:receiv\w*|got(?:ten)?|get|seen?)\s+(?:the\s+|your\s+|any\s+|a\s+)?(?:payment|remittance|check)\b",
+    re.IGNORECASE,
+)
+_ASKS_IN_SUBJECT = re.compile(r"\s*(?:(?:re|fwd?)\s*:\s*)*payment\s+(?:status|inquiry|enquiry|query|date)\b(?!\s*:?\s*(?:paid|sent|complete|processed|scheduled|approved|received)\b)", re.IGNORECASE)
+# A customer asking whether theirs came, and an approval that says when one goes out.
+_THEIRS_CAME = re.compile(
+    r"\b(?:payments?|checks?|wire|ach|remittance)\b" + _REST + r"{0,60}?\b(?:been|was|were)\s+(?:received|credited|applied|posted)\b|"
+    r"\b(?:did|have|has|if|whether|that)\s+you(?:'ve|\s+have)?\s+(?:\w+\s+)?(?:receiv\w*|got|gotten|get)\s+(?:our|the|my|a)\s+(?:payment|check|wire|ach|remittance)\b",
+    re.IGNORECASE,
+)
+_APPROVES = re.compile(r"^\W*(?:approved|ok(?:ay)?\s+to\s+pay|go\s+ahead)\b", re.IGNORECASE)
+
+
+def _asks_when(part: str) -> bool:
+    """Whether a sentence asks when something is paid."""
+    if _APPROVES.search(part) or _THEIRS_CAME.search(part):
+        return False
+    if not _ASKING.search(part) and re.match(r"\W*(?:when|if|once)\s+(?:this|the|your|our|these|those|it|payment|invoice)\b", part, re.IGNORECASE):
+        return False  # "When this invoice is paid we will release the lien."
+    if re.search(r"\bplease\s+(?:contact|call|visit)\b|\bif\s+(?:payment|you)\s+(?:has|have)\b", part, re.IGNORECASE):
+        return False
+    return bool(_WHEN_PAID.search(part) or _WHERE_IS_IT.search(part) or _WHEN_WE.search(part) or (_WHEN_IF_ASKED.search(part) and _ASKING.search(part)))
 
 
 def asks_when_paid(subject: str, own: str) -> bool:
@@ -546,7 +589,11 @@ def asks_when_paid(subject: str, own: str) -> bool:
         return False
     if states_a_bill(text) and not _LATE.search(text):
         return False  # "Invoice 5550 for $900.00 is due January 9. Let us know when the payment is sent."
-    return any(_WHEN_PAID.search(part) and not re.search(r"\bplease\s+(?:contact|call|visit)\b|\bif\s+(?:payment|you)\s+(?:has|have)\b", part, re.IGNORECASE) for part in sentences(text))
+    parts = sentences(text)
+    if any(_asks_when(part) for part in parts) or _WHERE_IS_IT.search(_straight(subject)):
+        return True
+    asks = any(_ASKS.search(part) for part in parts)
+    return bool(asks and _NOT_COME.search(text)) or bool(_ASKS_IN_SUBJECT.match(_straight(subject)) and (asks or requests(own)))
 
 
 # Parcels, taxes, renewals -----------------------------------------------------------------------------------------------

@@ -30,13 +30,14 @@ from urllib.parse import quote
 
 import httpx
 
-from controller_inbox import agent, answer_check, asked, chats, documents, memo, model_fit, semantic, table_lookup, vision
+from controller_inbox import agent, answer_check, asked, chats, documents, memo, model_fit, payment_questions, semantic, table_lookup, vision
 from controller_inbox.asked import MONTH as _MONTH
 from controller_inbox.asked import WEEKDAY as _WEEKDAY
 from controller_inbox.asked import named_day as _named_day
+from controller_inbox.classify import own_words
 from controller_inbox.clock import day_words
 from controller_inbox.config import Settings
-from controller_inbox.fraud import as_model_reads, attachments_locked, left_out_held, rows_as_model_reads
+from controller_inbox.fraud import as_model_reads, attachments_locked, held_among, left_out_held, rows_as_model_reads
 from controller_inbox.local_llm import (
     AskedAgain,
     ContextOverflow,
@@ -358,6 +359,7 @@ class CalendarSource(EmailRecord):
     """The calendar as a source, with its meetings (id, day, subject) so a citation opens the one it names."""
 
     meetings: list[dict] = field(default_factory=list)
+    brought_by: list[str] = field(default_factory=list)  # the emails whose invitations they are
     # The first and last day CloseDesk has of the Outlook calendar, when it reads it.
     read: tuple[date | None, date | None] = (None, None)
 
@@ -445,6 +447,7 @@ def _calendar_record(body: str, meetings: list[dict]) -> CalendarSource:
     them) the ones a citation can open."""
     return CalendarSource(
         meetings=[{"id": m["id"], "day": m["start"][:10], "subject": m["subject"]} for m in meetings],
+        brought_by=[str(m["email_id"]) for m in meetings if m.get("email_id")],
         id="calendar",
         subject="Your calendar",
         sender_name="Calendar",
@@ -1932,6 +1935,7 @@ def answer_stream(
     uploads: EmailRecord | None = None,
     past: str = "",
     before: list[str] | None = None,
+    drew_on: list[str] | None = None,
     more: str = "",
 ) -> Iterator[dict[str, Any]]:
     """Events for the chat box: ``sources``, then ``delta`` pieces, then ``done``.
@@ -1941,6 +1945,7 @@ def answer_stream(
     found, as background for the model. ``before``: the ids of the emails the conversation's last answer was about, in
     its order (``chats.last_cited``): with no email open, a follow-up ("when is it due?") is about those alone. ``more``:
     what still needs the reader and isn't on the focus list, in words (``digest.more_said``).
+    ``drew_on``: the emails ``history`` and ``past`` were written from, kept with this answer too.
     """
     question = (question or "").strip()[:MAX_QUESTION]
     focus = focus or []
@@ -2019,6 +2024,20 @@ def answer_stream(
     asked_for = found | {email_id} | ({row.get("email_id") for row in focus} if about_today and use_model else set())
     if searched.get("held") or any(is_fraud(email) for email in sources if email.id in asked_for):
         event["warning"] = FRAUD_WARNING
+    if use_model:
+        # Emails the prompt says something of that are no numbered source: one of them held later, the answer is not
+        # given back to the model (``chats._turn_cites_locked_mail``). Not one held now: nothing it says is in the prompt.
+        listed = searched.get("listed")
+        beside = [
+            *(drew_on or []),
+            *(str(row.get("email_id") or "") for row in (focus if about_today else [])),
+            *(str(row.get("id") or "") for row in ((listed.bills or []) + listed.not_compared if listed is not None else [])),
+            *(email.id for email in (listed.emails if listed is not None else [])),
+            *(calendar.brought_by if isinstance(calendar, CalendarSource) else []),
+        ]
+        beside = [one for one in dict.fromkeys(beside) if one and one not in {email.id for email in sources}]
+        held = held_among(store, beside)
+        event["drew_on"] = [one for one in beside if one not in held]
     current = next((email for email in sources if email.id == email_id), None)
     if current is not None and asks_about_locked_files(current, question):
         event["mode"] = "lookup"
@@ -2061,7 +2080,7 @@ def answer_stream(
         past = "\n\n".join(part for part in (f"Not on the focus list: {more}", past) if part)
     if lookup["calendar_empty"]:
         past = "\n\n".join(part for part in (lookup["calendar_empty"], past) if part)
-    ws = agent.Workspace(store, settings, list(shown), question=question, current_id=email_id, past=past)
+    ws = agent.Workspace(store, settings, list(shown), question=question, current_id=email_id, past=past, drew_on=set(event["drew_on"]))
     focus = rows_as_model_reads(store, focus)
     # How long the model answering may take, worked out for it or set by the user (model_fit): every call waits that.
     wait = model_fit.chat_wait(store, settings)
@@ -3116,13 +3135,17 @@ def _tool_loop(ws: agent.Workspace, messages: list[dict], budget: int, finished:
 DRAFT_TOKENS = 640  # room for a longer reply than most, so it is rarely cut off
 
 
-def draft_reply(settings: Settings, email: EmailRecord, *, instructions: str = "", store: Store | None = None) -> dict[str, Any]:
+def draft_reply(settings: Settings, email: EmailRecord, *, instructions: str = "", store: Store | None = None, today: date | None = None) -> dict[str, Any]:
     """A reply to copy or open in the mail app. Payment-change emails get safety advice instead. With ``store``, a
-    reply quoting held mail is read without the quote (``fraud.as_model_reads``), as the chat reads it."""
+    reply quoting held mail is read without the quote (``fraud.as_model_reads``), as the chat reads it, and one that asks
+    when it is paid gets a reply that starts from what is known (payment_questions.py)."""
     if is_fraud(email):
         return {"mode": "safety", "text": FRAUD_REPLY, "mailto": "", "note": "This looks like a payment-change request."}
     if store is not None:
+        box = payment_questions.known(store, settings, email, today or datetime.now(settings.tz).date())
         email = as_model_reads(store, email)
+        if box is not None:
+            return _payment_reply(settings, store, email, box, instructions.strip()[:300])
     note = ""
     text = ""
     mode = "template"
@@ -3134,17 +3157,9 @@ def draft_reply(settings: Settings, email: EmailRecord, *, instructions: str = "
             ask += f"The reply should: {instructions.strip()[:300]}\n"
         ask += "Write the reply."
         messages = [{"role": "system", "content": DRAFT_SYSTEM}, {"role": "user", "content": ask}]
-        status = check_model(settings)
         finished: dict = {}
-
-        def wait_for(room: int) -> float:
-            # Nothing comes back until the whole draft is written: as long as this model needs, or the user's own wait.
-            return model_fit.background_wait(
-                store, settings, status.model, status, tokens=prompt_chars(messages) // agent.CHARS_PER_TOKEN, written=room
-            ).seconds
-
         try:
-            text = complete_text(settings, messages, max_tokens=DRAFT_TOKENS, limit=wait_for, finished=finished)
+            text = _write_draft(settings, store, messages, finished)
             mode = "model"
             if finished.get("reason") == "length":
                 note = "The draft was cut off at the end: finish it before you send it."
@@ -3158,6 +3173,50 @@ def draft_reply(settings: Settings, email: EmailRecord, *, instructions: str = "
         text = template_reply(email)
         mode = "template"
         note = note or "Starter template. Start a local model for a written draft."
+    return _reply(email, text, mode, note)
+
+
+def _write_draft(settings: Settings, store: Store | None, messages: list[dict[str, Any]], finished: dict) -> str:
+    """The model's draft. ``finished`` says how it ended ("length": cut off)."""
+    status = check_model(settings)
+
+    def wait_for(room: int) -> float:
+        # Nothing comes back until the whole draft is written: as long as this model needs, or the user's own wait.
+        return model_fit.background_wait(
+            store, settings, status.model, status, tokens=prompt_chars(messages) // agent.CHARS_PER_TOKEN, written=room
+        ).seconds
+
+    return complete_text(settings, messages, max_tokens=DRAFT_TOKENS, limit=wait_for, finished=finished)
+
+
+def _payment_reply(settings: Settings, store: Store, email: EmailRecord, box: dict[str, Any], instructions: str) -> dict[str, Any]:
+    """The reply to "where is our payment?", from what is known (payment_questions.py). A model is asked only to work in
+    what you typed, and is given that, the email and the plain reply: never the box, which has what stays inside."""
+    plain, note = payment_questions.draft(box, _first_name(email.sender_name, email.sender_email))
+    if not instructions:
+        return _reply(email, plain, "facts", note)
+    ask_again_if_silent(settings)
+    if not llm_active(settings):
+        return _reply(email, plain, "facts", f"{note} With no model running, what you asked for isn't in it: add it yourself.")
+    theirs = f"Subject: {email.subject}\n\n{own_words(email.body_text or '')[:2500]}"
+    ask = (
+        f"Email from {email.sender_name or email.sender_email}\n{theirs}\n\nThe reply so far:\n\n{plain}\n\n"
+        f"Change it so that it also says: {instructions}\nKeep every other sentence, number, date and [blank]. Write the whole reply."
+    )
+    finished: dict = {}
+    try:
+        text = _write_draft(settings, store, [{"role": "system", "content": DRAFT_SYSTEM}, {"role": "user", "content": ask}], finished)
+    except Exception as exc:  # any model failure leaves the plain reply
+        why = failure_note(exc, settings).replace("Ask again", "Press Redo").replace("ask again", "press Redo")
+        return _reply(email, plain, "facts", f"{note} What you asked for isn't in it. {why}")
+    if finished.get("reason") == "length":
+        return _reply(email, plain, "facts", f"{note} What you asked for isn't in it: the model's reply was cut off.")
+    if not text or not payment_questions.keeps_the_facts(text, plain, instructions):
+        return _reply(email, plain, "facts", f"{note} The model changed a fact, so this is the reply without what you asked for.")
+    return _reply(email, text, "facts", f"Written by your local model. {note}")
+
+
+def _reply(email: EmailRecord, text: str, mode: str, note: str) -> dict[str, Any]:
     if _automated(email):
         note = "This came from an automated sender; replies usually go nowhere. " + note
     subject = email.subject if email.subject.lower().startswith("re:") else f"Re: {email.subject}"

@@ -12,6 +12,7 @@
   {% endif %}
   {% include "_done.html" %}
   {% if email.summary %}<p class="preview-summary">{{ email.summary }}</p>{% endif %}
+  {% with known_class="preview-part" %}{% include "_known.html" %}{% endwith %}
   {% include "_mail_tools.html" %}
   {% with coding_class="preview-part" %}{% include "_coding_panel.html" %}{% endwith %}
 

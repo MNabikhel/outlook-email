@@ -133,6 +133,10 @@ def process_message(
 
     body_text = clean.body_text
     verdicts = [flag for flag in (existing.flags if existing else []) if flag in VERDICT_FLAGS]
+    # Deleted or reported as junk in Outlook while it was held, and back: what the user said of it still stands.
+    was_gone = store.held_gone([raw.id]).get(raw.id)
+    if was_gone and was_gone["marked"]:
+        verdicts = ["fraud_confirmed"]
     check = assess_email(
         store,
         trust_context(store, settings),
@@ -294,7 +298,7 @@ def process_message(
         cost_codes.refresh(store, settings, email_ids=[record.id])
         _settle_conversation(store, settings, record, conversation, now=now)
         stored = store.get_email(record.id) or record
-        if attachments_locked(stored) != (existing is not None and attachments_locked(existing)):
+        if was_gone or attachments_locked(stored) != (existing is not None and attachments_locked(existing)):
             recheck_passed_on(store, settings, [record.id], now=now)  # who passed it on, read before it
     except Exception:
         # The email is stored and on the board: a fraud check or cost code that couldn't be saved is logged, and the
@@ -707,6 +711,11 @@ def _classify(
     own_file = any(c.document_type == DocumentType.AP_INVOICE for c in attachments)
     me = me or SimpleNamespace(id=email_id, subject=subject, sender_email=sender_email, threading={}, received_at="", flags=[], invoice_file=own_file)
     holders = _holders(store, fields.primary_invoice) if holders is None else holders
+    known = any(_brings_it(head) for head in store.email_heads([other for other in holders if other != email_id]))
+    if not known and not own_file and mail_words.asks_when_paid(subject, own_words(body)):
+        from controller_inbox.payment_questions import names_one_we_have
+
+        known = names_one_we_have(store, me, own_words(body))
     duplicate = bool(fields.primary_invoice and _repeats(store, me, holders if copies is None else copies, conversation or set(), own_file=own_file, fraud=fraud))
     classified = classify_email(
         subject=subject,
@@ -725,7 +734,7 @@ def _classify(
         invitation=invitation,
         colleague=_colleague(me),
         only_invitation=only_invitation,
-        invoice_known=any(_brings_it(head) for head in store.email_heads([other for other in holders if other != email_id])),
+        invoice_known=known,
     )
     learned = match_correction(store, sender_email=sender_email, subject=subject, email_id=email_id, read_at=read_at)
     taught_change = bool(learned) and learned.get("corrected_category") == DocumentType.PAYMENT_INSTRUCTION_CHANGE.value

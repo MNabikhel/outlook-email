@@ -112,7 +112,7 @@ def test_a_reading_that_ends_as_you_click_doesnt_undo_the_click(store, settings,
 
     class Reader:
         model, stopped = "m", False
-        stats = SimpleNamespace(typical_seconds=1.0, read=0, stopped_reason="", last_error="", too_slow=False, none_read=lambda settings: "")
+        stats = SimpleNamespace(typical_seconds=1.0, read=0, failed=0, stopped_reason="", last_error="", too_slow=False, none_read=lambda settings: "")
 
         def read(self, packet):
             return READING
@@ -209,5 +209,5 @@ def test_confirming_a_code_no_longer_in_the_workbook_says_so(client, loaded, set
     _bill(loaded, settings, 1)
     before = loaded.cost_coding("m1")
     said = client.post("/api/mail/m1/coding", json={"shown": ["7777.700"]}, headers=PAGE)
-    assert said.status_code == 422 and "7777.700" in said.json()["error"]
+    assert said.status_code == 400 and "7777.700" in said.text
     assert loaded.cost_coding("m1") == before and before["status"] != "confirmed"

@@ -29,6 +29,7 @@ Drag emails out of Outlook into a folder and open **CloseDesk**. You get a ranke
 - **Bills to pay:** the invoices vendors sent you, by the week they are due, with what each week adds up to. Another copy of a bill is counted once, currencies are added up separately, and mail held as possible payment fraud is never counted. CloseDesk can't see what has been paid, so mark a bill done once it is. Every invoice of an email has its own row. **Not a bill** takes a receipt, a quote or your own invoice off the list; it can be put back. **Download as a spreadsheet** gives the list as a CSV file.
 - **Search:** press `/` to search everything.
 - **Draft a reply:** open an email and click **Draft a reply**.
+- **"Where is our payment?":** an email that asks opens with **What you know**: each invoice it names, when it came in, when it is due, and whether it is on your bills or marked done, or that it never came. The reply starts from that, with a blank for the pay day. It never has an amount or a colleague's words, and somebody the invoices aren't from is told nothing.
 - **Choose your inbox type:** **Setup** → *General* or *Finance*.
 
 The full guide and troubleshooting are in [docs/SETUP.md](docs/SETUP.md). Prefer slides? The [quick setup deck](docs/CloseDesk-quick-setup.pptx) walks through the same steps with screenshots.
@@ -42,7 +43,7 @@ The full guide and troubleshooting are in [docs/SETUP.md](docs/SETUP.md). Prefer
 | One-line summaries | The email's key sentence | Written by the model |
 | Tasks, due dates, fraud warnings, digest | Yes | Yes |
 | **Ask CloseDesk** | Finds the emails, today's focus list, and the matching lines in them and their files; on an open email, its conversation step by step; for a meeting, the mail about it | Reads the email and its files (and other emails if needed), notes what it finds, checks its answer, and cites the emails |
-| **Draft a reply** | A starter template | A written draft; payment-change emails get safety advice instead |
+| **Draft a reply** | A starter template; for "where is our payment?" a reply with what is known | A written draft; payment-change emails get safety advice instead |
 
 </details>
 
@@ -274,7 +275,7 @@ A bank-detail change or a request to buy gift cards **in the sender's own words*
 
 It also remembers the account a sender is paid to, by its last four digits (the full number is never kept). When an invoice or email gives another account than the last two or more from that sender did, it gets the *double-check before paying* note and a phone-call task, however ordinary it looks: "Asks for payment to an account ending 7788. The last 3 from this sender gave 4417." Only a number beside bank words (routing, ACH, wire, IBAN) counts, not a customer number or a card, and mail that was held or cautioned teaches it nothing until you mark it **Not fraud**.
 
-An email that passes on a held one (a forward, a reply that quotes it, or its file sent on) waits with it: its one task is to check the held email by phone, and its own tasks are back when you mark the held email **Not fraud**.
+An email that passes on a held one (a forward, a reply that quotes it, or its file sent on) waits with it: its one task is to check the held email by phone, and its own tasks are back when you mark the held email **Not fraud**. Deleting the held email in Outlook, or reporting it there as junk, doesn't open its copies: mark the email that passes it on **Not fraud** once you have checked.
 
 Tell it when it is wrong: **Not fraud**, **Trust sender**, **Trust everyone at @domain**, **This is fraud**, **Report this sender**. Each answer is logged and changes how much each signal counts (one email counts once, by your last answer on it); no number of **Not fraud** answers weakens the bank-change or gift-card block. The **Fraud check** page lists trusted and reported domains, what it has learned, the flagged mail, and the full log (CSV export). From a terminal: `python -m controller_inbox trust taz.com` and `python -m controller_inbox fraud-log`.
 
@@ -458,6 +459,7 @@ src/controller_inbox/
   cost_codes.py     AP invoice cost coding against your own workbook of JDE codes
   invoices.py       The invoices an email brings: each one's number, amount, day due by its terms, and vendor
   bills.py          Bills to pay: the invoices not marked done, by when they are due, added up a week at a time
+  payment_questions.py  "Where is our payment?": what is known about the invoices it names, and the reply that starts from it
   statements.py     A vendor's statement checked against the mail: which of its invoices are here, with the request for the rest
   statement_lines.py  The lines of a vendor's statement, read only when they add up to the total it prints
   later.py          Emails put away until a day, and brought back on it
@@ -585,6 +587,8 @@ The suite classifies the demo mailbox end-to-end (including the fraud wire and d
 
 - Mail is processed on the machine that runs CloseDesk and stored in local SQLite.
 - The daily copies of that database stay on the same computer, in `data/backups`, and hold what it held: mail held as possible payment fraud stays held in them, and an email or conversation deleted since stays in the copies made before, for as long as they are kept (the newest 7). Deleting the data folder deletes them too. Settings → Backups → **Back up now** makes a zip of the database, `.env` (with any keys in it) and the AP cost codes, and hands it to the browser as a download; nothing is sent anywhere.
+- An email deleted in Outlook is removed from CloseDesk too. Of one held as possible payment fraud, its text, who sent it, and the fingerprints of its files are kept in the database, only to know a copy of it that someone passes on: that copy stays locked. Nothing shows them, and the model never gets them.
+- Mail text goes only to the model's own address, never through a proxy set on the computer. If you point `CONTROLLER_INBOX_LLM_BASE_URL` at another computer, the text of your mail is sent there: Settings, the set-up check and Ask CloseDesk then say so.
 - Routing / account / IBAN values are redacted in stored bodies; only last-4 is kept for matching.
 - Outlook and Microsoft 365 are only read: CloseDesk asks Microsoft only to sign in and read mail, and never changes, files, flags or sends anything in the mailbox.
 - When CloseDesk opens, and once a day while it is open, a downloaded copy asks `api.github.com` for the newest version's number (one request; nothing about your mail is in it), so its first page can ask whether to update and Settings can say when an update is out. `CONTROLLER_INBOX_UPDATE_CHECK=false` in `.env` turns it off.

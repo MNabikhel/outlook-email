@@ -39,6 +39,7 @@
       {% endif %}
     </div>
   </header>
+  {% with known_class="panel" %}{% include "_known.html" %}{% endwith %}
   {% include "_mail_tools.html" %}
   {% with back="/inbox/" ~ email.id %}{% include "_done.html" %}{% endwith %}
 
@@ -122,7 +123,7 @@
           {% if att.extracted_fields.primary_amount %}<span class="tag">{{ att.extracted_fields.primary_amount_text }}</span>{% endif %}
         </p>
         {% if card.locked %}
-        <p class="muted small">{{ 'Text not shown while the email is held.' if locked else 'From an email held as possible payment fraud: not shown, downloaded or read by Ask CloseDesk until that email is marked safe.' }}</p>
+        <p class="muted small">{{ 'Text not shown while the email is held.' if locked else 'From an email held as possible payment fraud: not shown, downloaded or read by Ask CloseDesk until you mark that email safe (or this one Not fraud, once that email is no longer in your mail).' }}</p>
         {% else %}
         <pre class="clip">{{ (att.extracted_text | opening(320)) if card.chars else card.no_text }}</pre>
         {% endif %}
