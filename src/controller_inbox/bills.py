@@ -577,6 +577,11 @@ def _mark_copies(store: Store, bills: list[dict[str, Any]], dealt: list[dict[str
             if first := next((other for other in theirs if (other["amount"], other["currency"]) == what), None):
                 bill["counted"], bill["note"], bill["_copy_of"] = False, "Another copy, counted once", (first["id"], first["key"])
                 continue
+            # Their own mail that names the number again, with no file and no amount ("did you get it?"), is that bill:
+            # as a second one, an OK or the end of a hold had two to choose from, and was for neither.
+            if bill["amount"] is None and not bill["_sha256"] and (first := next((other for other in others if other["amount"] is not None and _same_source(bill, other)), None)):
+                bill["counted"], bill["note"], bill["_copy_of"] = False, "Only names this invoice again, counted once", (first["id"], first["key"])
+                continue
             if theirs and None in (bill["amount"], *(other["amount"] for other in theirs)):
                 bill["note"] = "Same invoice number as another bill: check it isn't the same one"
             elif theirs:
@@ -720,7 +725,7 @@ def _mark_done_copies(store: Store, bills: list[dict[str, Any]], done: list[dict
     """A copy of a bill marked done, the same amount from the same sender, isn't to pay when it was here already then,
     and neither is the one that a corrected invoice you marked done replaced.
     One that came later is counted, and says that you marked one done: it may ask for the money again."""
-    counted = {invoice_key(bill["invoice"]) for bill in bills if bill["counted"] and bill["invoice"] and bill["amount"] is not None}
+    counted = {invoice_key(bill["invoice"]) for bill in bills if bill["counted"] and bill["invoice"]}
     done = [bill for bill in done if bill["mark"] == "done" and invoice_key(bill["invoice"]) in counted]
     if not done:
         return
@@ -734,8 +739,12 @@ def _mark_done_copies(store: Store, bills: list[dict[str, Any]], done: list[dict
             continue
         apart = store.different_bills(bill["id"])
         for other, at in others:
-            if _same_source(bill, other) and (bill["amount"], bill["currency"]) == (other["amount"], other["currency"]) and other["id"] not in apart and pay_word._stamp(bill["received_at"]) <= pay_word._stamp(at):
+            # The same amount again, or their mail that only names it (no file, no amount).
+            again = (bill["amount"], bill["currency"]) == (other["amount"], other["currency"]) or (bill["amount"] is None and not bill["_sha256"])
+            if _same_source(bill, other) and again and other["id"] not in apart and pay_word._stamp(bill["received_at"]) <= pay_word._stamp(at):
                 bill["counted"], bill["note"] = False, "Another copy of one you marked done: not added up"
+                if bill["amount"] is None:
+                    bill["_copy_of"] = (other["id"], other["key"])  # what was written about paying it is about this
                 break
             if _takes_the_place(other, bill, apart):
                 _mark_replaced(bill, other, ", which you marked done")
