@@ -35,7 +35,7 @@ logging.getLogger("pypdf").setLevel(logging.ERROR)
 logging.getLogger("pdfminer").setLevel(logging.ERROR)
 
 # Raise when attachments read differently, so text stored by an older reader is read again.
-READER_VERSION = "20"
+READER_VERSION = "21"
 MAX_TEXT = 400_000
 MAX_PDF_PAGES = 300
 MAX_SHEETS = 40
@@ -328,6 +328,7 @@ class _Miner:
         from pdfminer.converter import PDFPageAggregator
         from pdfminer.pdfinterp import PDFPageInterpreter, PDFResourceManager
 
+        pdf_layout.know_euro_width()
         self.document = document
         self.pages = pages
         self.by_id = {page.pageid: page for page in pages}

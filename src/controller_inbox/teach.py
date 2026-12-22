@@ -578,15 +578,15 @@ def read_fixed(store: Store, settings, email: EmailRecord, n: int, *, as_of: dat
 
     att = email.attachments[n - 1]
     anchor = sent_date(email.received_at, settings, fallback=as_of)
-    fresh = _file_read_again(store, email, att, anchor)
+    fresh = file_read_again(store, email, att, anchor)
     if fresh.to_dict() == att.extracted_fields.to_dict():
         return email, False
     att.extracted_fields = fresh
-    email.extracted = _email_read_again(email, anchor)
+    email.extracted = email_read_again(email, anchor)
     return refile(store, settings, email), True
 
 
-def _file_read_again(store: Store, email: EmailRecord, att: AttachmentRecord, anchor: date) -> ExtractedFields:
+def file_read_again(store: Store, email: EmailRecord, att: AttachmentRecord, anchor: date) -> ExtractedFields:
     """One of the email's files' fields, read from its text again (``read_fixed``)."""
     from controller_inbox import fixes, invoices
     from controller_inbox.extract import extract_fields
@@ -607,7 +607,7 @@ def _file_read_again(store: Store, email: EmailRecord, att: AttachmentRecord, an
     return invoices.of_file(replace(att, extracted_text=text, extracted_fields=fresh), anchor)
 
 
-def _email_read_again(email: EmailRecord, anchor: date) -> ExtractedFields:
+def email_read_again(email: EmailRecord, anchor: date) -> ExtractedFields:
     """The email's fields: its own text's, read again, with its files'."""
     from controller_inbox.extract import extract_fields
     from controller_inbox.pipeline import merged_files
@@ -651,7 +651,7 @@ def bills_read_again(store: Store, settings, *, batch: int = 50) -> int:
             stored = store.get_email(email_id)
             if stored is None or fraud.attachments_locked(stored):
                 break
-            email = _bill_read_again(store, settings, copy.deepcopy(stored))
+            email = bill_read_again(store, settings, copy.deepcopy(stored))
             if email == stored:
                 break
             with store.transaction() as conn:
@@ -662,7 +662,7 @@ def bills_read_again(store: Store, settings, *, batch: int = 50) -> int:
     return len(rows)
 
 
-def _bill_read_again(store: Store, settings, email: EmailRecord) -> EmailRecord:
+def bill_read_again(store: Store, settings, email: EmailRecord) -> EmailRecord:
     from controller_inbox import invoices
     from controller_inbox.actions import extract_actions, keep_task_status, local_today
     from controller_inbox.pipeline import sent_date
@@ -672,8 +672,8 @@ def _bill_read_again(store: Store, settings, email: EmailRecord) -> EmailRecord:
     anchor = sent_date(email.received_at, settings, fallback=today)
     before = email.extracted.to_dict()
     for att in email.attachments:
-        att.extracted_fields = _file_read_again(store, email, att, anchor)
-    email.extracted = _email_read_again(email, anchor)
+        att.extracted_fields = file_read_again(store, email, att, anchor)
+    email.extracted = email_read_again(email, anchor)
     old = [item for item in email.actions if item.source == "invoice"]
     if old:
         fresh = extract_actions(
