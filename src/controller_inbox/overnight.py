@@ -254,7 +254,7 @@ def run_overnight(
     for it when it isn't running (CloseDesk starting); the scheduled morning run passes False, as nobody is there.
     ``before_reading``: called once the new mail is in and before the model reads it (CloseDesk starting has LM Studio
     load a model then, so the mail isn't held back while it loads)."""
-    with run_lock(settings) as locked:
+    with run_lock(settings) as locked, store.kept_open():
         if not locked:
             raise RunBusy()
         checked_again(store, settings, now, on_progress)
@@ -276,7 +276,7 @@ def outlook_run(
     ``run_overnight``. The automatic sync doesn't start Outlook, and says why it couldn't sync only when that
     changed since the last time, so a closed Outlook isn't announced every few minutes."""
     now = now or datetime.now(timezone.utc)
-    with run_lock(settings) as locked:
+    with run_lock(settings) as locked, store.kept_open():
         if not locked:
             raise RunBusy()
         from controller_inbox import outlook_sync
