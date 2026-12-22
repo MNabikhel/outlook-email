@@ -498,7 +498,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             "profile": profile,
             "profiles": PROFILES,
             "finance": profile == "finance",
-            "graph_sign_in": app.state.graph_sign_in.view(settings),
+            "graph_sign_in": app.state.graph_sign_in.view(store, settings),
             "coding_counts": services.coding_counts(store, settings),
             "closedesk": updates.status(store, settings),
             "appearance": appearance.current(store),
@@ -1038,8 +1038,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         require_page(request)
         if request.client and request.client.host not in LOCAL_CLIENTS:
             raise HTTPException(status_code=403, detail="Folders open on the computer running CloseDesk only.")
-        folder.mkdir(parents=True, exist_ok=True)
         try:
+            folder.mkdir(parents=True, exist_ok=True)
             open_file(folder)
         except OSError:
             return JSONResponse({"ok": False, "message": f"The folder didn't open. It is {folder}."})

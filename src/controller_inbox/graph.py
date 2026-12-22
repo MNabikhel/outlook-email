@@ -8,6 +8,7 @@ this file for any other request.
 from __future__ import annotations
 
 import base64
+import time
 import zlib
 from datetime import datetime, timezone
 from email import policy
@@ -127,6 +128,7 @@ class GraphClient:
                 flow = self.begin_sign_in()
                 (device_code_printer or print)(flow["message"])
                 result = self.app.acquire_token_by_device_flow(flow)
+                self._keep_only(result)
         if not result or "access_token" not in result:
             raise GraphError(result.get("error_description") if result else "No token returned")
         self._persist_cache()
@@ -142,17 +144,30 @@ class GraphClient:
     def finish_sign_in(self, flow: dict[str, Any]) -> tuple[str, str]:
         """Waits until the code is typed at Microsoft, and keeps the sign-in: who signed in, and
         Microsoft's name for why it wasn't finished ("" when it was)."""
-        before = {account.get("home_account_id") for account in self.app.get_accounts()}
-        result = self.app.acquire_token_by_device_flow(flow) or {}
+        while True:
+            try:
+                result = self.app.acquire_token_by_device_flow(flow) or {}
+                break
+            except (requests.ConnectionError, requests.Timeout):
+                # Offline for a moment while the code is typed (often on another device): asked again while it lasts.
+                if flow.get("expires_at", 0) < time.time():
+                    raise
+                time.sleep(flow.get("interval", 5))
         if "access_token" not in result:
             return "", str(result.get("error") or "no token")
-        # Signed in as someone else: theirs is the mail read from now on, not the first account's still kept here.
-        now = [account for account in self.app.get_accounts() if account.get("home_account_id") not in before]
-        for account in self.app.get_accounts() if now else []:
-            if account not in now:
-                self.app.remove_account(account)
+        self._keep_only(result)
         self._persist_cache()
         return str((result.get("id_token_claims") or {}).get("preferred_username") or ""), ""
+
+    def _keep_only(self, result: dict[str, Any] | None) -> None:
+        """Whoever just signed in is whose mail is read from now on: the first sign-in kept is the one used, so those of
+        anyone else are let go."""
+        who = ((result or {}).get("id_token_claims") or {}).get("oid")
+        accounts = self.app.get_accounts() if who else []
+        if any(account.get("local_account_id") == who for account in accounts):
+            for account in accounts:
+                if account.get("local_account_id") != who:
+                    self.app.remove_account(account)
 
     def _user_root(self) -> str:
         if self.mailbox:
@@ -170,7 +185,9 @@ class GraphClient:
         if response.status_code == 429:
             raise GraphError("Microsoft Graph throttled the request (HTTP 429). Wait and retry.", 429)
         if response.status_code >= 400:
-            raise GraphError(f"Graph {response.status_code}: {response.text[:800]}", response.status_code)
+            # With an app's own secret nobody signs in here: refused is refused, and for IT.
+            status = 403 if response.status_code == 401 and self.client_secret else response.status_code
+            raise GraphError(f"Graph {response.status_code}: {response.text[:800]}", status)
         return response
 
     def get_json(self, path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
