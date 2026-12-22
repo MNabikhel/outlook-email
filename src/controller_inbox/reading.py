@@ -17,7 +17,7 @@ from datetime import date, datetime, timedelta, timezone, tzinfo
 from functools import cached_property
 
 from controller_inbox import answer_check, documents, table_lookup
-from controller_inbox.actions import BANK_CHANGE_HELD, CARRIED_SUMMARY, HANDING_ON_RE, HELD_FOR, VERIFY_TITLE, held_words, received_day, tasks_before
+from controller_inbox.actions import BANK_CHANGE_HELD, CARRIED_SUMMARY, FOLLOWS_SUMMARY, HANDING_ON_RE, HELD_FOR, VERIFY_TITLE, held_words, received_day, tasks_before
 from controller_inbox.classify import QUOTE_START_RE
 from controller_inbox.clock import day_words
 from controller_inbox.fraud import attachments_locked
@@ -88,7 +88,7 @@ def script_folder(category: DocumentType, importance: Importance, flags: list[st
         return "important"
     if "not_read" in flags:
         return "important"  # what it asks isn't known: only Outlook opens it
-    if {"bank_change_caution", "gift_card_request", "call_first"} & set(flags):
+    if {"bank_change_caution", "gift_card_request", "call_first", "follows_held_mail"} & set(flags):
         return "important"  # there is a call to make before any money goes
     if category != DocumentType.NEWSLETTER and {"asks_you", "act_by", "answers_you"} & set(flags):
         return "important"  # whatever it is about, someone waits for the reader
@@ -121,6 +121,8 @@ def script_summary(email: EmailRecord, said: str | None = None) -> str:
             return CARRIED_SUMMARY
         lead = lead_sentence(email.body_text if said is None else said)
         return f"{lead} (Passes on an email held as possible payment fraud.)".strip()
+    if "follows_held_mail" in email.flags:
+        return FOLLOWS_SUMMARY
     if "bank_change_caution" in email.flags:
         return "Bank details may have changed. Confirm by phone with a number you already have before any payment."
     if "not_read" in email.flags:
@@ -417,6 +419,10 @@ def overlay_reading(
             email.actions = [item for item in email.actions if item not in waiting]
         if script_line and any(item.source in SAFEGUARD_SOURCES and item.status == ActionStatus.OPEN for item in email.actions):
             email.summary = script_line
+    elif "follows_held_mail" in email.flags:
+        # What its sender asks waits for the held email's check, however the model puts it.
+        email.actions = [item for item in email.actions if item.source != "bionic" or item.status != ActionStatus.OPEN]
+        email.folder = "important"
     elif "not_read" in email.flags:
         # The model was given only the sentence that says so.
         email.folder, email.category = "important", unread_kind
@@ -434,6 +440,10 @@ def overlay_reading(
                 email.importance = Importance.MEDIUM
                 email.importance_score = _score(Importance.MEDIUM, False)
             guard_notes.append(f"Kept in Important: “{pressing[0].title}” is due {day_words(pressing[0].due_date)}.")
+    if not fraud and {"bank_change_caution", "gift_card_request", "follows_held_mail"} & set(email.flags) and "carries_held_mail" not in email.flags and any(
+        item.source == "caution_rule" and item.status != ActionStatus.DONE for item in email.actions
+    ):
+        email.summary = script_summary(email)  # the call to make, until it is made: not the model's line instead
     if fraud and not _warns(email.summary):
         words = held_words(email.flags)
         email.summary = FRAUD_SUMMARY if words is BANK_CHANGE_HELD else words.summary

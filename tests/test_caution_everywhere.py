@@ -13,6 +13,7 @@ import pytest
 from controller_inbox import actions, cli, fraud, services
 from controller_inbox.models import RawAttachment, RawMessage
 from controller_inbox.pipeline import process_message
+from controller_inbox.reading import overlay_reading
 from test_fraud import NOW
 
 SAID = "Check before paying"
@@ -111,3 +112,115 @@ def test_a_borrowed_name_that_asks_for_nothing_stays_where_it_was(store, setting
     put(store, settings, "p1", subject="Lunch", sender="priya.shah@ridgelinebuild.example", name="Priya Shah", body="Are you in on Thursday?")
     email = put(store, settings, "p2", subject="Class times", sender="priya@harborlaneyoga.example", name="Priya Shah", body="Our winter class times are out.")
     assert email.folder == "informational" and not email.actions, (email.folder, email.flags, email.actions)
+
+
+# ---- What comes after a held email ------------------------------------------------------------------------------
+
+HARBOR = ("Dana,\n\nPlease note our bank details have changed. Pay invoice HS-7721 to our new account: routing 061000104, account 9930027788.\n\nAR, Harbor Steel")
+
+
+@pytest.fixture
+def held(store, settings):
+    fraud.set_domain_trust(store, settings, "ridgelinebuild.example")
+    put(store, settings, "h0", subject="Your account", sender="ar@harborsteel.example", name="Harbor Steel", body="Nothing is open this month.", when=NOW - timedelta(days=20))
+    email = put(store, settings, "h1", subject="HS-7721", sender="ar@harborsteel.example", name="Harbor Steel", body=HARBOR, when=NOW - timedelta(hours=5))
+    assert fraud.attachments_locked(email)
+    return email
+
+
+def _open(email):
+    return [task.title for task in email.actions if task.status.value == "open"]
+
+
+def _signals(store, email_id):
+    return {item["key"] for item in store.fraud_check(email_id)["signals"]}
+
+
+def test_the_senders_follow_up_in_a_held_conversation_waits_for_the_same_call(store, settings, held):
+    said = "Can you confirm the update is done and that HS-7721 goes out in Friday's run?"
+    email = put(store, settings, "h2", subject="HS-7721", sender="ar@harborsteel.example", name="Harbor Steel", body=said, answers="h1", when=NOW - timedelta(hours=1))
+    assert not fraud.attachments_locked(email) and email.folder == "important" and _open(email) == [actions.FOLLOWS_TITLE], (email.flags, email.actions)
+    assert email.summary == actions.FOLLOWS_SUMMARY and fraud.doubted(email)
+    # The model's own reading of it adds no task to go along with it, and no line that leaves the warning out.
+    read = overlay_reading(email, {"category": "reply_needed", "folder": "informational", "importance": "low", "summary": "Wants to know about Friday.",
+                                   "actions": [{"title": "Confirm the update to Harbor Steel"}]}, now=NOW)
+    assert _open(read) == [actions.FOLLOWS_TITLE] and read.summary == actions.FOLLOWS_SUMMARY and read.folder == "important"
+    # Marking the held one Not fraud gives the follow-up back its own task.
+    fraud.record_fraud_verdict(store, settings, "h1", verdict="safe", now=NOW)
+    email = store.get_email("h2")
+    assert "payment_caution" not in email.flags and actions.FOLLOWS_TITLE not in _open(email) and _open(email), (email.flags, email.actions)
+
+
+@pytest.mark.parametrize(("sender", "answers", "hours"), [
+    ("ar@harborsteel.example", "", 1),  # another matter of theirs
+    ("ops@taylorcrane.example", "h1", 1),  # someone else, in the conversation
+    ("ar@harborsteel.example", "h1", 9),  # written before the held one
+])
+def test_other_mail_beside_a_held_email_is_as_it_was(store, settings, held, sender, answers, hours):
+    email = put(store, settings, "h3", subject="Delivery Thursday", sender=sender, name="Sam", body="The truck comes Thursday at 9. Is the gate open?", answers=answers,
+                when=NOW - timedelta(hours=hours))
+    assert "payment_caution" not in email.flags and _signals(store, "h3").isdisjoint({"follows_held", "held_account"}), email.flags
+
+
+@pytest.mark.parametrize("body", [
+    "Harbor's AR called me, they have a new account: routing 061000104, acct 9930027788. Pls update them in the system.",
+    "Harbor say they have a new remit-to, I told them you'd switch it to 9930027788.",
+    "He wants the money to go to Corinth, 9930027788. Please get it out by noon.",
+])
+def test_a_colleague_retyping_a_held_emails_account_gets_a_call_first(store, settings, held, body):
+    email = put(store, settings, "t1", subject="New account for Harbor", sender="tom.alvarez@ridgelinebuild.example", name="Tom Alvarez", body=body, when=NOW - timedelta(hours=1))
+    assert "bank_change_caution" in email.flags and email.actions[0].source == "caution_rule", (email.flags, email.actions)
+    assert "held_account" in _signals(store, "t1") and not fraud.attachments_locked(email)
+    fraud.record_fraud_verdict(store, settings, "h1", verdict="safe", now=NOW)
+    assert "held_account" not in _signals(store, "t1")
+
+
+def test_the_account_is_known_from_a_held_emails_file_too(store, settings):
+    fraud.set_domain_trust(store, settings, "ridgelinebuild.example")
+    put(store, settings, "h1", subject="Statement and new remit-to", sender="billing@lakesidetooling.example", name="Lakeside", when=NOW - timedelta(hours=5),
+        body="Our bank details have changed. See the letter.", files=[("letter.txt", "Lakeside Tooling\nNew bank account\nRouting: 071000013\nAccount number: 1212009944")])
+    email = put(store, settings, "t1", subject="Lakeside", sender="tom.alvarez@ridgelinebuild.example", name="Tom Alvarez", when=NOW - timedelta(hours=1),
+                body="Lakeside say they have a new remit-to, I told them you'd switch it to 1212009944")
+    assert "bank_change_caution" in email.flags
+
+
+@pytest.mark.parametrize(("sender", "body"), [
+    ("tom.alvarez@ridgelinebuild.example", "Call me on 5559927788 about the bank run on Friday."),
+    ("tom.alvarez@ridgelinebuild.example", "Payment for invoice 88127788 went out by wire."),
+    ("ap@taylorcrane.example", "Please pay by ACH: routing 021000021, account 4400127788."),
+])
+def test_a_number_that_only_ends_the_same_is_left_alone(store, settings, held, sender, body):
+    put(store, settings, "n1", subject="For Friday", sender=sender, name="Sam", body=body, when=NOW - timedelta(hours=1))
+    assert "held_account" not in _signals(store, "n1")
+
+
+def test_the_vendors_old_account_named_in_a_held_email_is_still_theirs(store, settings):
+    fraud.set_domain_trust(store, settings, "ridgelinebuild.example")
+    put(store, settings, "o1", subject="Invoice HS-7700", sender="ar@harborsteel.example", name="Harbor Steel", when=NOW - timedelta(days=30),
+        body="Pay invoice HS-7700 by ACH: routing 021000021, account 5510024417.")
+    put(store, settings, "h1", subject="HS-7721", sender="ar@harborsteeI.example", name="Harbor Steel", when=NOW - timedelta(hours=5),
+        body="Our bank details have changed. Do not use account 5510024417 any more, pay account 9930027788, routing 061000104.")
+    put(store, settings, "t1", subject="Harbor", sender="tom.alvarez@ridgelinebuild.example", name="Tom Alvarez", when=NOW - timedelta(hours=1),
+        body="Harbor is paid by ACH to account 5510024417, as always.")
+    assert "held_account" not in _signals(store, "t1")
+
+
+def test_a_follow_up_is_checked_when_the_email_before_it_is_marked_as_fraud(store, settings):
+    put(store, settings, "h1", subject="Riverside closing", sender="closings@haldenpryce.example", name="Halden Pryce", body="The closing papers are with the escrow agent.", when=NOW - timedelta(hours=5))
+    put(store, settings, "h2", subject="Riverside closing", sender="closings@haldenpryce.example", name="Halden Pryce", answers="h1", when=NOW - timedelta(hours=1),
+        body="Did the wire for $182,400.00 go out? We need the confirmation today or the seller walks.")
+    fraud.record_fraud_verdict(store, settings, "h1", verdict="fraud", now=NOW)
+    email = store.get_email("h2")
+    assert fraud.attachments_locked(email) or _open(email) == [actions.FOLLOWS_TITLE]
+
+
+def test_the_models_summary_keeps_the_call_to_make(store, settings):
+    fraud.set_domain_trust(store, settings, "ridgelinebuild.example")
+    email = put(store, settings, "b1", subject="FW: Invoice BP-55", sender="tom@ridgelinebuild.example", name="Tom Alvarez", 
+                body="They told me their bank account has changed, please use the new account on the invoice.",
+                files=[("BP-55.txt", "Birch Plumbing\nINVOICE BP-55\nDue date: October 1, 2026\nTotal amount due: $7,700.00")])
+    warned = email.summary
+    assert warned.startswith("Bank details may have changed")
+    for _again in range(2):  # and when it is read again after that
+        email = overlay_reading(email, {"category": "ap_invoice", "folder": "important", "importance": "high", "summary": "Check the figures."}, now=NOW)
+        assert email.summary == warned

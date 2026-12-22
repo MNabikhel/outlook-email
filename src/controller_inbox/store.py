@@ -3542,10 +3542,24 @@ class Store:
             ).fetchall()
         return [row["id"] for row in rows]
 
-    def passing_on_held(self) -> list[str]:
-        """The emails filed as passing on, or quoting, one held as possible payment fraud."""
+    def account_was_known(self, last4: str, before: str, *, exclude: str = "") -> bool:
+        """Whether an email from before then, neither held nor cautioned, names an account with these last digits: the
+        vendor's old account, which a held email may name too."""
         with self.connect() as conn:
-            rows = conn.execute("SELECT id FROM emails WHERE flags LIKE '%\"carries_held_mail\"%' OR flags LIKE '%\"quotes_held_mail\"%' ORDER BY id")
+            return conn.execute(
+                f"""SELECT 1 FROM emails e WHERE e.received_at < ? AND e.id != ? AND NOT {_held_sql("e")} AND e.flags NOT LIKE '%"payment_caution"%'
+                      AND (e.body_text LIKE ? OR EXISTS (SELECT 1 FROM attachments a WHERE a.email_id = e.id AND a.extracted_text LIKE ?)) LIMIT 1""",
+                (before, exclude, f"%*{last4}%", f"%*{last4}%"),
+            ).fetchone() is not None
+
+    def passing_on_held(self) -> list[str]:
+        """The emails filed as passing on, or quoting, one held as possible payment fraud, as following it, or as giving
+        its bank account."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT id FROM emails WHERE flags LIKE '%\"carries_held_mail\"%' OR flags LIKE '%\"quotes_held_mail\"%' "
+                "OR flags LIKE '%\"follows_held_mail\"%' OR id IN (SELECT email_id FROM fraud_checks WHERE signals LIKE '%\"held_account\"%') ORDER BY id"
+            )
             return [row["id"] for row in rows]
 
     def held_file_hashes(self) -> set[str]:
