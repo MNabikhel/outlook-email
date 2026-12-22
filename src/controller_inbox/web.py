@@ -571,6 +571,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     async def own_fault(request: Request, exc: Exception):
         """A fault of CloseDesk's own, or CloseDesk-Update put another version's files under this one: said in words, not
         as "Internal Server Error" alone on a page. (The error itself is raised again after this, and logged.)"""
+        if trouble.said(exc, settings.data_dir):  # met while a page saying what was refused was made
+            return await computer_trouble(request, exc)
         return cant_show(request, trouble.UPDATED_UNDER if version.replaced() else trouble.OWN_FAULT, 500)
 
     def cant_show(request: Request, said: str, status: int):

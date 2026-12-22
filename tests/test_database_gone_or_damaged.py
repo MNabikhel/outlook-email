@@ -79,6 +79,9 @@ def test_a_damaged_database_is_said_on_the_pages_and_the_next_start_offers_the_c
     page = client.get("/inbox", headers={"accept": "text/html"})
     assert page.status_code == 503 and "is damaged" in page.text and "Internal Server Error" not in page.text
     assert noted(desk)
+    # An address that isn't there has a page of its own, with the menu, whose counts are in the database too.
+    page = client.get("/email/gone", headers={"accept": "text/html"})
+    assert page.status_code == 503 and "is damaged" in page.text and "mail is safe" not in page.text
     # Else a start beside it took it for another program, and put the copy back under it.
     assert client.get("/health").json()["app"] == "closedesk"
     with pytest.raises(sqlite3.DatabaseError):
