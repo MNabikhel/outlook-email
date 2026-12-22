@@ -4,6 +4,7 @@ import calendar
 import hashlib
 import io
 import re
+import zipfile
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from html import unescape
@@ -14,9 +15,9 @@ from dateutil import parser as date_parser
 from controller_inbox import money
 from controller_inbox.classify import reads_as_credit, strip_html_comments
 from controller_inbox import bill_lines, file_kinds, long_scans, ocr, tables
-from controller_inbox.documents import TRACKED, cap, decode_text, extract_document, markup_table_text, without_deletions
+from controller_inbox.documents import TRACKED, cap, decode_text, extract_document, markup_table_text, pdf_text, without_deletions
 from controller_inbox.models import ExtractedFields
-from controller_inbox.ocr import image_text
+from controller_inbox.ocr import MAX_PIXELS, image_text
 from controller_inbox.patterns import when_used
 from controller_inbox.totals import is_total_label, is_total_word
 
@@ -189,6 +190,14 @@ AMOUNT_CELL_RE = when_used(
     r"(" + _BARE_FIGURE + r")(?![\w]|[.,]\d)",
     re.IGNORECASE,
 )
+# A workbook's own row for what is owed, "A10: Total Due | B10: not listed | D10: 510". Excel writes 510 and 4500.5
+# without the cents, so here a whole figure counts: after one of these labels, and as the last thing on its row.
+_SHEET_OWED_RE = when_used(
+    r"\b[A-Z]{1,3}\d{1,7}(?: \([^)\n]{0,60}\))?:[ \t]*((?:total|amount|balance)[ \t]+due|invoice[ \t]+total|grand[ \t]+total)[ \t]*:?[ \t]*"
+    r"(?:\|[^|:\n]*:[ \t]*not listed[ \t]*)*\|[^|:\n]*:[ \t]*" + _MARK + r"?[ \t]*"
+    r"([0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9])?|[0-9]{1,9}(?:\.[0-9])?)(?=(?:[ \t]*\|[^|:\n]*:[ \t]*not listed)*[ \t]*$)",
+    re.IGNORECASE | re.MULTILINE,
+)
 # "October 15" with no year: read against the date the mail was sent (see parse_due_date).
 _MONTH_DAY = _MONTH + r"\.?\s+\d{1,2}(?:st|nd|rd|th)?(?!\d)"
 # The year after "Oct 15,": four digits, or two not followed by a time or a word, so "Oct 15, 12pm",
@@ -273,7 +282,7 @@ _LABEL_END = (
 OWED_RE = when_used(
     r"(?<![\w-])(?P<not>(?:previous|prior|past|last|old|opening|original|minimum|min\.?)\s+(?:statement\s+)?)?"
     r"(?P<label>(?:(?:total|net|current|invoice|outstanding|remaining|new|account)\s+){0,3}"
-    r"(?:(?:amount|balance|total|payment)\s+(?:now\s+)?(?:due|payable|owing|owed|outstanding)|(?:amount|total)\s+to\s+(?:pay|be\s+paid)|net\s+(?:due|payable))"
+    r"(?:(?:amount|balance|total|payment|premium)\s+(?:now\s+)?(?:due|payable|owing|owed|outstanding)|(?:amount|total)\s+to\s+(?:pay|be\s+paid)|net\s+(?:due|payable))"
     r"|(?:please\s+)?pay\s+this\s+amount)" + _LABEL_END + r"(?P<figure>" + _FIGURE + r")(?![\w]|[.,]\d)",
     re.IGNORECASE,
 )
@@ -303,6 +312,18 @@ _LIMIT_RE = when_used(
     r"\b(?:over|above|under|below|exceed(?:s|ing)?|(?:more|less|greater|fewer)\s+than|at\s+least|up\s+to|in\s+excess\s+of|threshold(?:\s+of)?|limit\s+of)\s+(?=" + _MARK + r"?\s*\d)",
     re.IGNORECASE,
 )
+# Insurance cover, a deductible or a credit limit ("Each occurrence | $1,000,000"): how far someone is covered or may
+# borrow, never a sum to pay. Left out of the amounts unless the same figure is also printed as something else.
+_COVER_RE = when_used(
+    r"\b(?:each\s+(?:occurrence|accident|claim)|per\s+occurrence|general\s+aggregate|comp/op\s+agg|policy\s+limit|(?:coverage|liability)\s+limit|limits?\s+of\s+(?:liability|insurance)|"
+    r"combined\s+single\s+limit|med(?:ical)?\s+exp(?:ense)?|damage\s+to\s+rented\s+premises|personal\s*(?:&|and)\s*adv(?:ertising)?\s+injury|sum\s+insured|credit\s+(?:limit|line))"
+    r"\b(?:\s*\([^)\n]{0,30}\))?(?:\s*(?:limit|amount|of|is|[:|=\u2013-]))*\s*(?=" + _MARK + r"?\s*\d)|(?<!tax )(?<!tax-)\bdeductible\s*[:|]\s*(?=" + _MARK + r"?\s*\d)",
+    re.IGNORECASE,
+)
+_COVER_AFTER_RE = when_used(r"(?P<figure>" + _FIGURE + r")\s*(?:each|per)\s+(?:occurrence|accident)\b", re.IGNORECASE)
+# A certificate of insurance shows a contractor's cover and asks for nothing.
+_CERTIFICATE_RE = when_used(r"^\W{0,9}(?:acord\W{1,4})?certificate\s+of\s+(?:(?:liability|property)\s+)?insurance\W*(?:\||$|date\b)", re.IGNORECASE | re.MULTILINE)
+_BILLS_RE = when_used(r"\b(?:invoice|premium\s+due|amount\s+due|balance\s+due|total\s+due)\b", re.IGNORECASE)
 # Figures that are not what is owed, however large, by what they are called.
 _NOT_OWED_RE = when_used(
     r"\b(?:credit\s+(?:limit|line)|limit\s+of\s+liability|available\s+credit|(?:previous|prior|opening|last|policy)\s+(?:statement\s+)?balance|"
@@ -638,6 +659,9 @@ def extract_text_from_bytes(filename: str, content_type: str, data: bytes) -> st
     if not data:
         return ""
     try:
+        # A PDF under another kind's name is read as the PDF it is.
+        if re.match(rb"%PDF-\d\.\d\s", data) and b" obj" in data[:4096] and not name.endswith(".pdf"):
+            return cap(pdf_text(data))
         structured = extract_document(filename, content_type, data)
         if structured:
             return structured
@@ -659,8 +683,12 @@ def extract_text_from_bytes(filename: str, content_type: str, data: bytes) -> st
             if ocr.engine_name() and not file_kinds.is_heif(data) and long_scans.over(0):  # an email of many: read later
                 return long_scans.all_waiting(ocr.picture_pages(data))
             # An iPhone photo can't be opened here, whatever its name.
-            return image_text(data) or (file_kinds.cant_read(".heic") if file_kinds.is_heif(data) else "")
+            if file_kinds.is_heif(data):
+                return image_text(data) or file_kinds.cant_read(".heic")
+            return image_text(data) or _no_picture_text(name, data)
         if name.endswith(".zip") or "zip" in ctype:
+            if name.endswith(".zip") and not zipfile.is_zipfile(io.BytesIO(data)):
+                raise ValueError("not a whole zip file")
             return zip_text(data)
         if note := file_kinds.cant_read(file_kinds.ending(name)):
             return note
@@ -680,6 +708,27 @@ def extract_text_from_bytes(filename: str, content_type: str, data: bytes) -> st
                 return cap(decode_text(data))
         except UnicodeDecodeError:
             return ""
+    return ""
+
+
+_PICTURES = (".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp", ".jfif", ".gif")
+TOO_LARGE = "[CloseDesk didn't open this file: the picture is too large to read. Open it to see what it says.]"
+
+
+def _no_picture_text(name: str, data: bytes) -> str:
+    """For a picture that gave no text: "" when it is sound and has none, a note when it is too large to open. A damaged
+    one raises."""
+    if not name.endswith(_PICTURES):
+        return ""
+    from PIL import Image
+
+    try:
+        with Image.open(io.BytesIO(data)) as image:
+            if image.width * image.height > MAX_PIXELS:
+                return TOO_LARGE
+            image.load()
+    except Image.DecompressionBombError:
+        return TOO_LARGE
     return ""
 
 
@@ -1600,6 +1649,38 @@ def _next_part(text: str, printed: set[float], as_of: date) -> tuple[str, float]
     return bill_lines.next_part(text, printed, day, as_of.isoformat())
 
 
+# A total on a line of its own, and whether it is printed as a credit ("Total due 757.00 CR").
+_TOTAL_LINE = when_used(
+    r"(?im)(?:^|\|)[ \t]*(?:(?:invoice|grand)[ \t]+total|total(?:[ \t]+(?:amount[ \t]+)?due)?|balance(?:[ \t]+due)?|amount[ \t]+due)\b[ \t:|]*[$€£]?[ \t]?[\d,]+\.\d\d([ \t]?CR\b)?"
+)
+
+
+def ends_in_credit(text: str) -> bool:
+    """Whether the last total printed is a credit: there is nothing to pay."""
+    last = None
+    for last in _TOTAL_LINE.finditer(text):
+        pass
+    return last is not None and last.group(1) is not None
+
+
+# A line that says money was already paid, and the plain "Balance" under it: what is left to pay.
+_PAID_PART = when_used(r"(?i)\b(?:deposit|down[ \t-]?payment|amount[ \t]+paid|paid[ \t]+to[ \t]+date|payments?[ \t]+received)\b[^\n]*?\d\.\d\d")
+_BALANCE_LINE = when_used(r"(?im)^[ \t]*balance[ \t]*[:|]?[ \t]*[$€£]?[ \t]?([\d,]+\.\d\d)[ \t]*$")
+
+
+# A later page headed as a statement of the account, sent along in the same PDF.
+_STATEMENT_PAGE = when_used(r"(?m)^\[page (?:[2-9]|\d\d+)\]\n(?:.*\n){0,3}?[ \t]*(?i:(?:account[ \t]+statement|statement(?:[ \t]+of[ \t]+account)?))[ \t]*$")
+
+
+def _before_statement(text: str) -> str:
+    """An invoice's own pages, when a statement follows them that would give its balance as this invoice's total."""
+    page = _STATEMENT_PAGE.search(text)
+    if page is None:
+        return text
+    own = text[: page.start()]
+    return own if re.search(r"(?i)\binvoice\b", own) and (OWED_RE.search(own) or _TOTAL_RE.search(own)) else text
+
+
 def _owed(text: str, figures: list[tuple[int, float]], as_of: date) -> tuple[float | None, list[float]]:
     """What the text says is to be paid, and the figures it names as something else. ``figures`` is every amount read,
     with where it starts.
@@ -1608,6 +1689,7 @@ def _owed(text: str, figures: list[tuple[int, float]], as_of: date) -> tuple[flo
     a balance is struck after the deposit is taken off. A column headed "Amount due" with a figure on each row says
     what each row's is, so it isn't one. With no such label, it is the total printed under a subtotal, or the one figure
     named as the invoice's ("Invoice Total"), or as "Total"."""
+    text = _before_statement(text)
     named = {m.end() for pattern in (_NOT_OWED_RE, _LIMIT_RE) for m in pattern.finditer(text)}
     other = {amount for at, amount in figures if at in named}
     not_owed = [amount for amount in _unique(amount for _at, amount in figures) if amount in other and all(at in named for at, value in figures if value == amount)]
@@ -1634,10 +1716,16 @@ def _owed(text: str, figures: list[tuple[int, float]], as_of: date) -> tuple[flo
             found.append((match.group(1).lower(), parse_amount(match.group(2)) or 0.0))
     if not found and least and not _WHOLE_BALANCE_RE.search(text):
         found = least
+    if ends_in_credit(text):
+        return None, not_owed  # what is owed is owed to you
     if found:
         last = found[-1][0]
         owed = max(amount for label, amount in found if label == last)
         return (owed if owed >= 0.01 else None), not_owed
+    if (paid := _PAID_PART.search(text)) is not None:
+        left = [parse_amount(m.group(1)) for m in _BALANCE_LINE.finditer(text, paid.end())]
+        if left and left[-1]:
+            return left[-1], not_owed
     if (part := _next_part(text, {amount for _at, amount in figures}, as_of)) is not None:
         return part[1], not_owed
     under = [m.end() for m in _SUBTOTAL_RE.finditer(text)]
@@ -1883,7 +1971,7 @@ def extract_fields(text: str, *, as_of: date, extra_vendor: str | None = None) -
     pos = _po_numbers(text)
     invoices = invoices or _number_of_file(text, pos) or _number_beside_no(text)
     marked: list[tuple[float, str]] = []  # every figure read, with the currency it is marked with
-    in_cells = list(AMOUNT_CELL_RE.finditer(text))
+    in_cells = [*AMOUNT_CELL_RE.finditer(text), *_SHEET_OWED_RE.finditer(text)]
     cells = [(m.group(1), _marked(m, 2)) for m in in_cells]
     figures = [(m, 1) for pattern in (AMOUNT_RE, AMOUNT_WORDS_RE, AMOUNT_AFTER_RE) for m in pattern.finditer(text)] + [(m, 2) for m in in_cells]
     placed: list[tuple[int, float]] = []
@@ -1893,7 +1981,8 @@ def extract_fields(text: str, *, as_of: date, extra_vendor: str | None = None) -
             marked.append((amount, _currency(match, group)))
             placed.append((_figure_start(match, group), amount))
     # "Legal invoices over $10,000": a limit, and no amount of the email's when that is all it is.
-    limits = {m.end() for m in _LIMIT_RE.finditer(text)}
+    limits = {m.end() for pattern in (_LIMIT_RE, _COVER_RE) for m in pattern.finditer(text)}
+    limits |= {m.start("figure") for m in _COVER_AFTER_RE.finditer(text)}
     held = {amount for at, amount in placed if at not in limits}
     amounts = _unique(amount for amount, _mark in marked if amount in held)
     # A long schedule (an aging, a statement) prints its grand total after the first eight amounts kept: the
@@ -1913,6 +2002,8 @@ def extract_fields(text: str, *, as_of: date, extra_vendor: str | None = None) -
         amounts = [payable, *[amount for amount in amounts if amount != payable]]
     if payable is None:
         amounts = _without_periods(text, amounts, placed)
+    if payable is None and _CERTIFICATE_RE.search(text) and not _BILLS_RE.search(text):
+        amounts = []
     due_dates = _due_dates(text, as_of=as_of, billed=bool(invoices or amounts))
     part = _next_part(text, {amount for _at, amount in placed}, as_of)
     if part and part[1] == payable:

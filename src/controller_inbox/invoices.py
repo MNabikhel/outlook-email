@@ -26,7 +26,7 @@ from itertools import islice
 
 from controller_inbox import bill_lines, memo, part_payments, plain_bills, who_owes
 from controller_inbox.clock import day_words
-from controller_inbox.extract import _ANY_DATE, _MONTH, _one_row_tables, due_days_listed, extract_fields, in_english, on_show, parse_due_date, reads_day_first
+from controller_inbox.extract import _ANY_DATE, _MONTH, _one_row_tables, due_days_listed, ends_in_credit, extract_fields, in_english, on_show, parse_due_date, reads_day_first
 from controller_inbox.models import AttachmentRecord, DocumentType, EmailRecord, ExtractedFields
 from controller_inbox.patterns import when_used
 from controller_inbox.store import invoice_key
@@ -93,6 +93,8 @@ def own_amount(fields: ExtractedFields, text: str, *, plain: bool = False) -> fl
     and its tax) add up to; or the last figure its lines come to. None when it can't be told, as for several invoices that
     couldn't be told apart (``_mixed``)."""
     if not fields.taught.get("total") and not fields.pay_app and len(set(fields.invoice_numbers)) > 1 and _mixed(text):
+        return None
+    if not fields.taught.get("total") and not fields.pay_app and ends_in_credit(text):
         return None
     if fields.taught.get("total") or fields.payable is not None or fields.pay_app:
         # A pay application whose payment due couldn't be read has none: its largest figure is the contract.
