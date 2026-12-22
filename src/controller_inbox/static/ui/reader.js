@@ -122,6 +122,39 @@ function alertBox(d) {
 // Which row of "What was read from it" a taught field (teach.py) belongs to.
 const TAUGHT_ROW = { invoice_number: "Invoice", po_number: "PO", total: "Total", due_date: "Due", invoice_date: "Invoice date", vendor: "Vendor" };
 
+/** What is known about the invoices an email asks to be paid for: the server's words, as the classic page has them. */
+function knownBox(d) {
+  const box = d.known;
+  if (!box) return null;
+  const mail = (id, words) => (id && id !== d.id ? h("a", { href: `/app/mail/${encodeURIComponent(id)}` }, words) : words);
+  return section(
+    "What you know",
+    { class: "rd-known" },
+    box.careful ? h("p", { class: "known-warn" }, icon("alert", 14), h("span", null, box.careful)) : null,
+    box.head ? h("p", null, box.head) : null,
+    box.lines.length
+      ? h(
+          "ul",
+          null,
+          box.lines.map((line) =>
+            h(
+              "li",
+              { class: `known-${line.state}` },
+              h("b", null, mail(line.id, line.number)),
+              `${line.amount ? `, ${line.amount}` : ""}: `,
+              h("span", null, `${line.text}.`),
+              line.notes.map((note) =>
+                h("p", { class: "known-note" }, note.who ? [`${note.who} wrote ${note.when}: “`, mail(note.id, note.words), "”"] : mail(note.id, note.words))
+              )
+            )
+          )
+        )
+      : null,
+    box.more ? h("p", null, box.more) : null,
+    h("p", { class: "muted small" }, box.foot)
+  );
+}
+
 function facts(d) {
   const f = d.fields;
   const coding = d.coding;
@@ -419,7 +452,7 @@ function coding(d, ctx) {
     h(
       "div",
       { class: "row-actions" },
-      c.status !== "confirmed" && c.codes.length ? btn(c.codes.length > 1 ? "Confirm codes" : "Confirm code", { class: "btn-primary btn-sm", onclick: () => save({}) }, "check") : null,
+      c.status !== "confirmed" && c.codes.length ? btn(c.codes.length > 1 ? "Confirm codes" : "Confirm code", { class: "btn-primary btn-sm", onclick: () => save({ shown: c.codes.map((item) => item.code) }) }, "check") : null,
       picker
     )
   );
@@ -450,7 +483,8 @@ function fraudPanel(d, ctx) {
   if (f.can_trust_domain) choices.push(btn(`Trust @${f.sender_domain}`, { class: "btn-sm btn-quiet", onclick: () => verdict("safe:domain") }));
   if (f.verdict !== "fraud") choices.push(btn("This is fraud", { class: "btn-sm btn-danger", onclick: () => verdict("fraud:email") }));
   if (d.sender_email) choices.push(btn("Report this sender", { class: "btn-sm btn-danger-quiet", onclick: () => verdict("fraud:sender") }));
-  const label = level === "high" ? "Possible payment fraud" : f.held ? "Held as possible payment fraud" : level === "caution" ? "Double-check before paying" : f.verdict === "safe" ? "Marked not fraud" : "Nothing suspicious";
+  const unread = (d.flags || []).includes("not_read"); // encrypted: only its subject and sender could be looked at
+  const label = level === "high" ? "Possible payment fraud" : f.held ? "Held as possible payment fraud" : level === "caution" ? "Double-check before paying" : f.verdict === "safe" ? "Marked not fraud" : unread ? "Not checked: it couldn't be read" : "Nothing suspicious";
   const tone = level === "high" || f.held ? "high" : level;
   const body = [
     f.held_reason ? h("p", { class: "note" }, `${f.held_reason} Its files are locked and the model doesn't read it until you mark it Not fraud. To stop holding this sender's mail, trust the sender or correct the category.`) : null,
@@ -465,7 +499,7 @@ function fraudPanel(d, ctx) {
     h("div", { class: "verdict" }, note, h("div", { class: "row-actions" }, choices)),
     h("p", { class: "muted small" }, "Every answer goes to the fraud log and changes how much these signals count next time. A request to change bank details always gets at least a caution, even from someone you trust."),
   ];
-  const head = h("span", { class: `tag ${tone === "high" ? "tag-fraud" : tone === "caution" ? "tag-due_soon" : "tag-ok"}` }, `${label} · score ${f.score}`);
+  const head = h("span", { class: `tag ${tone === "high" ? "tag-fraud" : tone === "caution" || unread ? "tag-due_soon" : "tag-ok"}` }, `${label} · score ${f.score}`);
   const panel =
     tone === "none"
       ? h("details", { class: "rd-sec rd-fold", id: "rd-fraud", open: left.open ? true : null }, h("summary", { class: "rd-h" }, "Fraud check", h("span", { class: "rd-h-aside" }, head)), ...body)
@@ -820,6 +854,7 @@ export function emailView(d, ctx) {
         replyBox(d),
         alertBox(d),
         d.summary ? h("p", { class: "rd-summary" }, d.summary) : null,
+        knownBox(d),
         facts(d),
         tasks(d, ctx),
         statementCheck(d, ctx),

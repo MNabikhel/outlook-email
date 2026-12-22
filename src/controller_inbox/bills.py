@@ -50,6 +50,8 @@ GROUPS = (
 APART = ("hold", "old")  # not in the total owed: each has its own sum
 
 WARNED = "A held email names this invoice: don't use bank details from it"
+# A vendor's "when is this paid?" about an invoice that isn't here: what they say is owed is not lost.
+ONLY_ASKED = "They ask when it is paid, and this email doesn't bring the invoice"
 MARKS = ("done", "not_bill")
 MOST_SET_ASIDE = 50  # how many of those taken off are listed
 
@@ -57,14 +59,15 @@ MOST_SET_ASIDE = 50  # how many of those taken off are listed
 _NOTHING_DUE = re.compile(r"\b(?:amount|balance|total)\s+(?:now\s+)?due\s*[:|\-]?\s*(?:US\$|CA\$|[$€£]|USD|CAD|EUR|GBP)?\s*0[.,]00\b(?!\d)", re.I)
 
 
-def board(store: Store, settings: Settings, today: date, *, also: EmailRecord | None = None) -> dict[str, Any]:
+def board(store: Store, settings: Settings, today: date, *, also: EmailRecord | None = None, only: set[str] | None = None) -> dict[str, Any]:
     """The page: its groups (each with its bills, first due first, and what they add up to), the bills held as
     possible fraud, the total owed (what is long past due isn't in it), and what was taken off. ``also``: an
-    email whose bills are wanted as well when it is done (``paying``), listed apart."""
+    email whose bills are wanted as well when it is done (``paying``), listed apart. ``only``: from these emails
+    alone."""
     from controller_inbox.actions import received_day
-    from controller_inbox.pipeline import entered_elsewhere
+    from controller_inbox.pipeline import entered_elsewhere, only_asks_when_paid
 
-    emails = store.get_emails(store.unpaid_invoice_ids())
+    emails = store.get_emails([email_id for email_id in store.unpaid_invoice_ids() if only is None or email_id in only])
     # Held mail that names an invoice is shown too, whatever it is filed as: "our bank details changed" about a bill
     # here is the reason not to pay it as that email says.
     warnings = [email for email in store.list_emails(held=True, done=False, limit=200) if email.extracted.primary_invoice and email.id not in emails]
@@ -99,6 +102,8 @@ def board(store: Store, settings: Settings, today: date, *, also: EmailRecord | 
             bill = _bill(own, invoice, received, today, settings)
             if len(found) == 1:
                 bill["file"] = ""  # its email's subject says it; of several, the file does
+            if email.id in heads and only_asks_when_paid(email):
+                bill["note"] = ". ".join(part for part in (bill["note"], ONLY_ASKED) if part)
             bill["later"] = day_label(date.fromisoformat(away[email.id]), today) if email.id in away else ""
             bill["codes"] = [item.get("code", "") for item in coded.get(email.id, {}).get("codes", [])]
             bill["codes_status"] = coded[email.id].get("status", "") if bill["codes"] else ""
@@ -135,6 +140,8 @@ def board(store: Store, settings: Settings, today: date, *, also: EmailRecord | 
         "totals": totals(owed),
         "count": len(owed),
         "old": sum(1 for bill in bills if bill["group"] == "old"),
+        # Those "Mark all done" takes: not one you put away until later (services.clear_old_bills).
+        "old_to_clear": sum(1 for bill in bills if bill["group"] == "old" and not bill["later"]),
         "uncounted": sum(1 for bill in owed if not bill["counted"]),
         "no_amount": sum(1 for bill in owed if bill["counted"] and bill["amount"] is None),
     }
@@ -152,6 +159,22 @@ def of_email(store: Store, settings: Settings, email: EmailRecord, today: date) 
     from controller_inbox.actions import received_day
 
     return _brought(store, email, received_day(email.received_at, settings.tz, fallback=today))[1]
+
+
+def of_one(store: Store, settings: Settings, email: EmailRecord, today: date, *, near=None) -> list[dict[str, Any]]:
+    """The bills of one email as the page has them, each with its mark: all are "done" when the email is."""
+    from controller_inbox.actions import received_day
+
+    received = received_day(email.received_at, settings.tz, fallback=today)
+    own, found = _brought(store, email, received, near=near)
+    marked, done = store.bill_marks([email.id]).get(email.id, {}), store.done_day(email.id)
+    rows = []
+    for invoice in found:
+        bill = _bill(own, invoice, received, today, settings)
+        mark = marked.get(invoice.key) or marked.get(invoices.WHOLE_EMAIL) or ({"mark": "done", "at": done} if done else {})
+        bill["mark"], bill["marked_at"] = mark.get("mark", ""), mark.get("at", "")
+        rows.append(bill)
+    return rows
 
 
 def _held_bill(email: EmailRecord, received: date, today: date, settings: Settings) -> dict[str, Any]:

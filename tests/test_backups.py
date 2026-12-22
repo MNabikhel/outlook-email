@@ -100,6 +100,20 @@ def test_only_copies_closedesk_made_are_ever_removed(mail, store, settings, day)
         "closedesk-2026-09-22.db", *(f"closedesk-2020-01-0{n}.db" for n in range(3, 9))}
 
 
+def test_copies_from_when_the_clock_was_ahead_go_first_and_arent_the_newest(mail, store, settings, day):
+    now = day.on
+    for n in range(8):
+        day.on = now + timedelta(days=365 + n)
+        assert backups.daily(store, settings)
+    for n in range(4):
+        day.on = now + timedelta(days=n)
+        assert backups.daily(store, settings)
+    right = [f"closedesk-2026-09-{n}.db" for n in (25, 24, 23, 22)]
+    assert [path.name for path in backups.copies(settings)][:4] == right
+    assert backups.newest_good(settings).name == right[0]
+    assert len(names(settings)) == 7
+
+
 def test_copies_from_when_the_clock_was_wrong_dont_push_out_todays(mail, store, settings, day):
     backups.folder(settings).mkdir()
     for n in range(1, 9):

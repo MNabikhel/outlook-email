@@ -1,13 +1,13 @@
 {% extends "base.html" %}
 {# A change made in one of these parts goes back to that part (/inbox/...#coding): what happened is said there, in sight. #}
 {% set coding_said = ["coding-confirmed", "coding-revised", "coding-none", "coding-unlisted", "coding-nothing"] if coding else [] %}
-{% set fraud_said = ["fraud-safe", "fraud-reported", "fraud-freemail", "fraud-invalid"] %}
+{% set fraud_said = ["fraud-safe", "fraud-reported", "fraud-safe-going", "fraud-reported-going", "fraud-freemail", "fraud-invalid"] %}
 {% set files_said = ["indexed", "index-failed", "index-off"] %}
 {% set correct_said = ["correct-why"] %}
 {% set statement_said = ["statement-have", "statement-have-not", "statement-refused"] if statement else [] %}
 {% set notices_in_place = coding_said + fraud_said + files_said + correct_said + statement_said %}
 {% macro say(keys) %}{% if notice and notice_key in keys %}<p class="notice">{{ notice }}</p>{% endif %}{% endmacro %}
-{% block title %}{{ email.subject }} · CloseDesk{% endblock %}
+{% block title %}{{ email.titled }} · CloseDesk{% endblock %}
 {% block heading %}Message{% endblock %}
 {% block body %}
 <p class="crumb"><a href="/">Today</a> / <a href="/folder/{{ email.folder or 'important' }}">{{ (email.folder or '')|capitalize }}</a> / {{ email.category.value | label_doc }}</p>
@@ -15,7 +15,7 @@
   <header class="detail-head">
     <div>
       <span class="pill {{ email.importance.value }}">{{ email.importance.value | label_imp }} · {{ email.importance_score }}</span>
-      <h2>{{ email.subject }}</h2>
+      <h2>{{ email.titled }}</h2>
       <p>{{ email.sender_name or email.sender_email }}{% if email.sender_name and email.sender_email %} &lt;{{ email.sender_email }}&gt;{% endif %} · {{ email.received_at | shortdt }}</p>
       {% if email.summary %}<p class="summary">{{ email.summary }}</p>{% endif %}
       {% if email.model_status == 'script_draft' and locked %}
@@ -39,6 +39,7 @@
       {% endif %}
     </div>
   </header>
+  {% with known_class="panel" %}{% include "_known.html" %}{% endwith %}
   {% include "_mail_tools.html" %}
   {% with back="/inbox/" ~ email.id %}{% include "_done.html" %}{% endwith %}
 

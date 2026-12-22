@@ -11,13 +11,14 @@ from __future__ import annotations
 import json
 import logging
 import re
+import threading
 from datetime import date, datetime
 
 from controller_inbox import cost_codes, fraud, sort_again, vision
 from controller_inbox.actions import held_words, local_today
 from controller_inbox.classify import month_end
 from controller_inbox.config import Settings
-from controller_inbox.digest import build_digest
+from controller_inbox.digest import build_digest, markdown_to_show
 from controller_inbox.invoices import WHOLE_EMAIL
 from controller_inbox.models import IMPORTANCE_LABELS, ActionStatus, DocumentType, EmailRecord
 from controller_inbox.profile import is_finance
@@ -67,6 +68,24 @@ def today_fields(as_of: date, *, sample: bool) -> dict:
     }
 
 
+def meetings_on(store: Store, settings: Settings, first: date, last: date) -> list[dict]:
+    """The meetings between two days, as the calendar shows them."""
+    from controller_inbox import calendar_events, outlook_sync
+
+    start, end = calendar_events.utc_range(first, last, settings.tz)
+    # Outlook's meetings only while it is connected with the calendar on: a sync still running at Disconnect may
+    # have written some after they were cleared.
+    meetings = calendar_events.with_cautions(store, store.meetings_between(start, end, outlook=outlook_sync.calendar_on(store)))
+    return [calendar_events.shown(meeting, settings.tz) for meeting in meetings if _meeting_overlaps(meeting, first, last)]
+
+
+def _meeting_overlaps(meeting: dict, first: date, last: date) -> bool:
+    """All-day meetings are kept by date: they overlap the days, whatever the time zone."""
+    if not meeting["all_day"]:
+        return True
+    return meeting["start"][:10] <= last.isoformat() and meeting["end"][:10] > first.isoformat()
+
+
 def not_read(store: Store, settings: Settings) -> list[dict]:
     """Mail CloseDesk knows it couldn't read, for Today in both views: the messages in Outlook that couldn't be copied,
     each named so it can be opened there, and why Microsoft 365 couldn't be read. Each goes once it is read."""
@@ -95,8 +114,9 @@ def not_read(store: Store, settings: Settings) -> list[dict]:
 MOST_NOT_READ = 10
 
 
-def digest_now(store: Store, settings: Settings, as_of: date) -> dict:
-    """Today's digest as of ``as_of``, built fresh and not saved: the Today page, the focus list and the chat's."""
+def digest_now(store: Store, settings: Settings, as_of: date, *, whole: bool = False) -> dict:
+    """Today's digest as of ``as_of``, built fresh and not saved: the chat's focus list, and (``whole``: all of it, with
+    where the mail that came in went) the Today pages'."""
     from controller_inbox import statements
 
     statements.refresh(store, settings)
@@ -108,6 +128,7 @@ def digest_now(store: Store, settings: Settings, as_of: date) -> dict:
         lookback_days=settings.digest_lookback_days,
         save=False,
         finance=is_finance(settings, store),
+        whole=whole,
     )
 
 
@@ -124,6 +145,7 @@ def digest_view(store: Store, as_of: date, wanted: str = "", *, history: int = 3
         if isinstance(payload, dict):
             _give_focus_rows_their_importance(store, payload)
             _say_which_are_held(store, payload)
+            row = {**row, "markdown": markdown_to_show(row, payload)}
     saved = store.list_digests(limit=history)
     current = row["period_date"] if row else ""
     older, newer = store.digests_beside(current) if current else ("", "")
@@ -228,7 +250,8 @@ def coding_rows(store: Store, settings: Settings, status: str, q: str = "", *, l
 
 
 def mark_done(store: Store, email_id: str, done: bool) -> int:
-    """Mark an email done, or not done after all. How many of its tasks that closed or opened with it."""
+    """Mark an email done, or not done after all: one that was put away until later is again (``later.shown`` says until
+    when). How many of its tasks that closed or opened with it."""
     if not store.has_email(email_id):
         raise Missing(email_id)
     return store.set_done(email_id, done)
@@ -356,10 +379,11 @@ def _tasks_to_enter(email: EmailRecord, invoice, *, alone: bool) -> list[str]:
 
 def clear_old_bills(store: Store, settings: Settings, today: date) -> list[dict[str, str]]:
     """Mark done the bills due too long ago to be still owed (``bills.OLD_DAYS``), as the Bills page offers. Which
-    they were, so Undo can put them back; another bill of the same email that isn't old stays."""
+    they were, so Undo can put them back; another bill of the same email that isn't old stays, and so does one you put
+    away until later: you want to see that one again."""
     from controller_inbox import bills
 
-    old = next(group["bills"] for group in bills.board(store, settings, today)["groups"] if group["key"] == "old")
+    old = [bill for group in bills.board(store, settings, today)["groups"] if group["key"] == "old" for bill in group["bills"] if not bill["later"]]
     for bill in old:
         mark_bill(store, settings, bill["id"], bill["key"], "done", today)
     return [{"id": bill["id"], "bill": bill["key"]} for bill in old]
@@ -375,33 +399,91 @@ def restore_bills(store: Store, settings: Settings, marked: list, today: date) -
             continue
 
 
-def set_task_status(store: Store, action_id: str, status: str) -> None:
-    """Tick a task off ("done") or put it back ("open")."""
+def set_task_status(store: Store, settings: Settings, action_id: str, status: str, today: date) -> dict:
+    """Tick a task off ("done") or put it back ("open"). The email is marked done with its last task, unless it is held
+    as possible payment fraud or brings a bill that is still to pay; putting the task back puts the email back. What
+    ticking it did: how many of the email's tasks are ``left``, whether the email was ``closed``, and why not when it was
+    the last (``held``, or ``bill``: it stays in Bills to pay). ``waits``: the day a task put back is open again (a date)
+    when its email is put away until later; until then it waits with it, in neither list."""
     if status not in TASK_STATUSES:
         raise Invalid("A task is either open or done.")
-    if not store.set_action_status(action_id, status):
+    if status == "open":
+        if not store.reopen_task(action_id):
+            raise Missing(action_id)
+        return {"waits": store.later_day_of_task(action_id)}
+    did = store.finish_task(action_id)
+    if did is None:
         raise Missing(action_id)
+    if did["bill"] and (did["left"] or did["held"] or not _on_bills(store, settings, did["email_id"], today)):
+        did["bill"] = False
+        did["closed"] = store.close_ticked(did["email_id"], action_id)  # a reply about an invoice, say: no bill itself
+    return did
 
 
-def fraud_verdict(store: Store, settings: Settings, email_id: str, choice: str, note: str = "", *, now=None) -> str:
+def _on_bills(store: Store, settings: Settings, email_id: str, today: date) -> bool:
+    from controller_inbox import bills
+
+    return any(bill["id"] == email_id for group in bills.board(store, settings, today)["groups"] for bill in group["bills"])
+
+
+def _recheck_behind(store: Store, settings: Settings, job, now) -> str:
+    """Finish checking a sender's or domain's mail again (``fraud.finish_rechecks``) in the background: a domain with
+    thousands of emails takes minutes. On the pages' own job, so its progress shows; beside it while a run is going, as
+    what the user said shouldn't wait for that. "-going", the end of the notice that says so."""
+    def work(progress) -> dict:
+        fraud.finish_rechecks(store, settings, now=now, on_progress=lambda i, n, whose: progress("rechecking", i, n, whose))
+        refresh_digest(store, settings)
+        return {"kind": "recheck", "message": "The mail was checked for fraud again."}
+
+    def alone() -> None:
+        try:
+            work(lambda *_: None)
+        except Exception:  # kept in the database: the next run finishes it
+            log.warning("Checking mail for fraud again stopped; the next run carries on", exc_info=True)
+
+    if not job.start(work, about={"kind": "recheck"}):
+        threading.Thread(target=alone, daemon=True).start()
+    return "-going"
+
+
+def trust_domain(store: Store, settings: Settings, domain: str, verdict: str, *, note: str = "", now=None, job=None) -> str:
+    """Trust ("safe") or report ("fraud") a domain, or take it off the list (""). "-going" when its mail is still being
+    checked again in the background, which needs the pages' ``job``; "" when that is done."""
+    fraud.set_domain_trust(store, settings, domain, verdict=verdict or "safe", note=note, remove=not verdict, now=now, wait=job is None)
+    return _rechecked(store, settings, job, now)
+
+
+def forget_sender(store: Store, settings: Settings, sender: str, *, now=None, job=None) -> str:
+    """Take a sender off the list; answers as ``trust_domain`` does."""
+    fraud.remove_sender_trust(store, settings, sender, now=now, wait=job is None)
+    return _rechecked(store, settings, job, now)
+
+
+def _rechecked(store: Store, settings: Settings, job, now) -> str:
+    refresh_digest(store, settings)
+    return _recheck_behind(store, settings, job, now) if job is not None and fraud.rechecks_waiting(store) else ""
+
+
+def fraud_verdict(store: Store, settings: Settings, email_id: str, choice: str, note: str = "", *, now=None, job=None) -> str:
     """Record the user's fraud verdict. ``choice`` is the button's value: "safe" or "fraud", with a scope after a
-    colon ("safe:domain"); the email alone without one."""
+    colon ("safe:domain"); the email alone without one. ``job``: the pages' background job, where much mail to check
+    again is gone through (``_recheck_behind``); without it, that is done before this returns."""
     verdict, _, scope = choice.partition(":")
     try:
-        fraud.record_fraud_verdict(store, settings, email_id, verdict=verdict, scope=scope or "email", note=note, now=now)
+        fraud.record_fraud_verdict(store, settings, email_id, verdict=verdict, scope=scope or "email", note=note, now=now, wait=job is None)
     except KeyError:
         raise Missing(email_id) from None
     except ValueError as exc:
         raise Invalid(notice="fraud-freemail" if "free email" in str(exc) else "fraud-invalid") from None
-    refresh_digest(store, settings)
-    return "fraud-safe" if verdict == "safe" else "fraud-reported"
+    going = _rechecked(store, settings, job, now)
+    return ("fraud-safe" if verdict == "safe" else "fraud-reported") + going
 
 
-def correct_category(store: Store, settings: Settings, email_id: str, category: str, reason: str) -> str:
+def correct_category(store: Store, settings: Settings, email_id: str, category: str, reason: str, *, now=None) -> str:
     from controller_inbox.learn import record_correction
 
     try:
-        record_correction(store, settings, email_id=email_id, corrected_category=category, reason=reason)
+        record_correction(store, settings, email_id=email_id, corrected_category=category, reason=reason, now=now)
     except KeyError:
         raise Missing(email_id) from None
     except ValueError as exc:
@@ -411,20 +493,29 @@ def correct_category(store: Store, settings: Settings, email_id: str, category: 
     return "corrected"
 
 
-def code_invoice(store: Store, settings: Settings, email_id: str, codes: list[str] | None = None) -> str:
-    """Confirm the suggested cost code (``codes`` None), or change it to ``codes`` and confirm that."""
+def code_invoice(store: Store, settings: Settings, email_id: str, codes: list[str] | None = None, *, shown: list[str] | None = None) -> str:
+    """Confirm the suggested cost code (``codes`` None; ``shown``: the codes the page suggested), or change it to
+    ``codes`` and confirm that."""
     if not store.has_email(email_id):
         raise Missing(email_id)
     try:
         if codes is None:
-            cost_codes.confirm(store, settings, email_id)
+            cost_codes.confirm(store, settings, email_id, shown)
         else:
             cost_codes.revise(store, settings, email_id, codes)
     except ValueError as exc:
-        ticked = any(code.strip() for code in codes or [])
-        why = "coding-nothing" if codes is None else "coding-unlisted" if ticked else "coding-none"
+        ticked = any(code.strip() for code in codes or shown or [])
+        why = "coding-nothing" if codes is None and not shown else "coding-unlisted" if ticked else "coding-none"
         raise Invalid(str(exc), notice=why) from None
     return "coding-confirmed" if codes is None else "coding-revised"
+
+
+def findings(store: Store, email: EmailRecord, limit: int = 20) -> list[dict]:
+    """What Ask CloseDesk noted while reading an email's files, for its page. None while it is held as possible payment
+    fraud, or passes on one that is: the notes say what those files say (the account to pay, say)."""
+    if fraud.attachments_locked(email) or fraud.carries_held_mail(store, email):
+        return []
+    return store.findings(email.id, limit=limit)
 
 
 def clear_findings(store: Store, email_id: str) -> str:

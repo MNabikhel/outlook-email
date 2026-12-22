@@ -41,9 +41,13 @@ def test_retry_repairs_an_outlook_copy_after_filing_failed(store, settings, fail
         outlook.messages["e1"]["attachments"] = [("later.txt", b"Added later", "text/plain")]
     store.set_read(email.id, True)
     report = sync(store, settings, outlook)
-    assert not report["failed"] and report["already"] == 1 and report["new"] == 0
+    # The retry adds the file the first copy didn't have.
+    assert not report["failed"] and report["updated" if failure == "set_source_path" else "already"] == 1 and report["new"] == 0
+    if failure == "set_source_path":
+        assert [att.filename for att in store.get_email(email.id).attachments] == ["later.txt"]
     repaired, = store.list_emails(limit=10)
-    assert repaired.id == email.id and repaired.is_read
+    assert repaired.id == email.id
+    assert repaired.is_read == (failure == "move"), "read stays, but a file that wasn't there makes it new to you"
     assert repaired.source_path == str(archive) and archive.is_file()
     if failure == "set_source_path":
         assert archive.read_bytes() == original

@@ -1,0 +1,45 @@
+"""What is wrong with the computer, not with an email or a file: its disk is full, or another program holds the
+database. Said in plain words wherever it shows, and never taken for a file that can't be read."""
+
+from __future__ import annotations
+
+import errno
+import shutil
+import sqlite3
+from pathlib import Path
+
+FULL = "This computer's disk is full. Free some space and try again. The mail already in CloseDesk is safe."
+BUSY = "Another program is using CloseDesk's database. Try again in a moment."
+NOT_ANSWERING = (
+    "CloseDesk couldn't reach its database on the disk just now. Try again in a moment; if it stays, restart the "
+    "computer and check that its disk isn't full."
+)
+
+_NO_ROOM = {errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)}
+_NO_ROOM_WINDOWS = {39, 112}  # ERROR_HANDLE_DISK_FULL, ERROR_DISK_FULL
+_LITTLE = 1024 * 1024  # with less than this free, a database that can't be opened or written is out of room
+
+
+def said(exc: BaseException, folder: Path | None = None) -> str:
+    """What to tell the user when ``exc`` is the computer's trouble, or "" when it is something else. ``folder``: the
+    data folder, to tell a full disk from one that doesn't answer."""
+    if isinstance(exc, sqlite3.OperationalError):
+        text = str(exc).lower()
+        if "disk is full" in text:
+            return FULL
+        if "is locked" in text:
+            return BUSY
+        # On a full disk SQLite can't make the files it keeps beside the database, and says one of these instead.
+        if "disk i/o error" in text or "unable to open database file" in text:
+            return FULL if _no_room(folder) else NOT_ANSWERING
+        return ""
+    if isinstance(exc, OSError) and (exc.errno in _NO_ROOM or getattr(exc, "winerror", None) in _NO_ROOM_WINDOWS):
+        return FULL
+    return ""
+
+
+def _no_room(folder: Path | None) -> bool:
+    try:
+        return folder is not None and shutil.disk_usage(folder).free < _LITTLE
+    except OSError:
+        return False

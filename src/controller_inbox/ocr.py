@@ -38,7 +38,7 @@ def missing_note(version: tuple[int, int] | None = None, *, why_only: bool = Fal
     version = version or sys.version_info[:2]
     if version >= (3, 13):
         why = ("The OCR reader isn't built for this version of Python yet. It works with Python 3.11 and 3.12: install "
-               "Python 3.12, delete the .venv folder in the CloseDesk folder and open CloseDesk again.")
+               "Python 3.12.10 (the last 3.12 with an installer on python.org), delete the .venv folder in the CloseDesk folder and open CloseDesk again.")
     else:
         why = ("The OCR reader couldn't be added on this computer. To try again, delete the .venv folder in the "
                "CloseDesk folder and open CloseDesk again.")
