@@ -24,7 +24,7 @@ from functools import lru_cache
 
 from controller_inbox import memo, plain_bills, who_owes
 from controller_inbox.clock import day_words
-from controller_inbox.extract import _ANY_DATE, _one_row_tables, extract_fields, parse_due_date, reads_day_first
+from controller_inbox.extract import _ANY_DATE, _MONTH, _one_row_tables, extract_fields, parse_due_date, reads_day_first
 from controller_inbox.models import AttachmentRecord, DocumentType, EmailRecord, ExtractedFields
 from controller_inbox.store import invoice_key
 
@@ -161,10 +161,18 @@ _ON_RECEIPT = re.compile(
     re.I,
 )
 _LABELLED_DATE = re.compile(
-    r"(?<![^\W_])(?:(?:invoice|bill(?:ing)?|issue|document)\s+date|date\s+of\s+(?:(?:the\s+)?invoice|issue)|date\s+issued|issued(?:\s+on)?|"
+    r"(?<![^\W_])(?:(?:invoice|inv\.?|bill(?:ing)?|issue|document)\s+date|date\s+of\s+(?:(?:the\s+)?invoice|issue)|date\s+issued|issued(?:\s+on)?|"
     r"invoiced\s+on|tax\s+point|dated)\s{0,20}[:|\-]?\s{0,20}(" + _ANY_DATE + ")",
     re.I,
 )
+# "Invoice BM-7716, $185.00 ... Dated August 20, net 30", "invoice 4 was sent on August 10": said in a sentence, mostly with
+# no year. The contract, the check or the letter it goes with has a date of its own.
+_A_DAY_SAID = r"(?:" + _ANY_DATE + r"|" + _MONTH + r"\.?\s+\d{1,2}(?:st|nd|rd|th)?(?![\d,]*\d)|\d{1,2}/\d{1,2}(?![\d/]))"
+_SAID_DATED = re.compile(r"\b(?:dated|(?P<sent>(?:sent|issued|mailed|e-?mailed|billed|invoiced)(?:\s+(?:it|this|out|over|(?:to\s+)?you)){0,2}\s+on))\s+(?P<day>" + _A_DAY_SAID + ")", re.I)
+_ITS_OWN = re.compile(r"\b(?:invoices?|inv|bill|billing)\b", re.I)
+_ANOTHER_PAPERS = re.compile(
+    r"\b(?:(?:prior|previous|earlier|last|other)\s+(?:invoice|bill)|(?:sub)?contract|agreement|letter|statement|order|p\.?o\.?|estimate|quote|quotation|proposal|bid|waiver|lien|check|cheque|e-?mail|report|notice|lease|permit|policy|certificate|ticket|amendment|addendum|"
+    r"drawings?|plans?|request|application|reminder|payment|copy|w-?9|prior|previous|earlier|last)\b", re.I)
 _PLAIN_DATE = re.compile(r"(?:^[ \t]*|[|\t] {0,20})date[ \t]{0,20}[:|]?[ \t]{0,20}(" + _ANY_DATE + ")", re.I | re.M)
 _NUMBER_CELL = re.compile(r"\b(?:invoice|inv|bill)\b", re.I)
 _DATE_LINE = re.compile(r"[ \t]*(" + _ANY_DATE + r")[ \t]*", re.I)
@@ -174,6 +182,9 @@ _LONGEST_AGO, _LONGEST_AHEAD = 366, 62
 
 
 _FROM_THE_WORK = re.compile(r"\s*(?:from|of|after)\s+(?:the\s+)?(?:date\s+of\s+)?(?:delivery|service|completion|pickup|shipment|installation)\b", re.I)
+# The day those terms count from: "Delivered 08/18/26", "completed on September 21"; or said beside them ("net 10, we finished yesterday").
+_WORK_DONE = re.compile(r"\b(?:delivered|delivery\s+date|date\s+of\s+(?:delivery|service|completion)|service\s+date|completed|completion\s+date|finished|installed|picked\s+up|shipped|ship(?:ped|ment)?\s+date)\b[\s:|]*(?:on\s+)?(?P<day>" + _A_DAY_SAID + r"|yesterday\b)", re.I)
+_FINISHED_THEN = re.compile(r"\b(?:we|i|work|job|it|they|crew)\b[^.;\n]{0,30}?\b(?:finished|completed|wrapped)\b(?:\s+(?:up|it|the\s+(?:job|work)|everything|here|there)){0,2}\s+(?:on\s+)?(?P<day>yesterday|(?:last\s+)?(?:mon|tues|wednes|thurs|fri|satur|sun)day|" + _A_DAY_SAID + r")\b", re.I)
 _ONLY_TERMS = re.compile(r"^[ \t]*" + _DAYS + r"[ \t]+days[ \t]*\.?[ \t]*$", re.I | re.M)
 
 
@@ -185,7 +196,10 @@ def terms_due(text: str, received: date, number: str = "") -> tuple[date | None,
     late = _days_late(text) if dated is None else None
     if late is not None:
         return received - timedelta(days=late), f"They say {late} day{'' if late == 1 else 's'} past due"
+    worked = None if dated else _finished_on(text, received)
     start, since = dated or received, f"from {dated:%b} {dated.day}" if dated else FROM_ARRIVAL
+    if worked:
+        start, since = worked, f"from {worked:%b} {worked.day}, when the work was done"
     days: dict[int, bool] = {}  # the terms it prints, and whether they count from the end of the month
     for match in _NET.finditer(text):
         days.setdefault(int(match.group(1) or match.group(2) or match.group(3)), _MONTH_END.match(text, match.end()) is not None)
@@ -193,8 +207,14 @@ def terms_due(text: str, received: date, number: str = "") -> tuple[date | None,
         before = text[max(0, match.start() - 160) : match.start()]
         clause = re.split(r"[;\n]|\.\s", before)[-1]
         after = re.split(r"[;,\n]|\.\s", text[match.end() : match.end() + 40])[0]
-        if _FROM_THE_WORK.match(after) and dated is None:
-            continue  # "15 days from delivery": from a day it may not say
+        if _FROM_THE_WORK.match(after):
+            begun = _work_day(text, received)
+            if begun is None:
+                if dated is None:
+                    continue  # "15 days from delivery": from a day it doesn't say
+            elif _PAYING.search(f"{clause}{match.group(0)}") and not _OTHER_DAYS.search(clause):
+                return begun + timedelta(days=int(match.group(1))), f"{match.group(1)} days from {begun:%b} {begun.day}"
+        clause = re.split(r"\band\s+(?=(?:our|the|your|my|its?|is)\b)", clause)[-1]  # "it was sent on August 10 and our terms are 30 days"
         said = f"{clause}{match.group(0)}"
         if _PAYING.search(said) and not _OTHER_DAYS.search(said.rpartition("|")[2]) and not re.search(r"(?i)\bdiscount\b|\d\s*%", after):
             days.setdefault(int(match.group(1)), _MONTH_END.match(text, match.end()) is not None)
@@ -222,6 +242,34 @@ def terms_due(text: str, received: date, number: str = "") -> tuple[date | None,
 FROM_ARRIVAL = "from the day it came"
 
 
+def _gone_day(raw: str, received: date, day_first: bool = False) -> date | None:
+    """A day that has been, within the year before an email came; None for any other."""
+    words = " ".join(raw.lower().split())
+    if words == "yesterday":
+        return received - timedelta(days=1)
+    found = parse_due_date(words.removeprefix("last ") if words.endswith("day") else raw, as_of=received, day_first=day_first, past=True)
+    day = date.fromisoformat(found) if found else None
+    return day if day and 0 <= (received - day).days <= _LONGEST_AGO else None
+
+
+def _work_day(text: str, received: date) -> date | None:
+    """The one day a bill says its goods or its work were delivered, for terms that count from it."""
+    days = {_gone_day(match.group("day"), received, reads_day_first(text)) for match in _WORK_DONE.finditer(text)}
+    return days.pop() if len(days) == 1 else None
+
+
+def _finished_on(text: str, received: date) -> date | None:
+    """The day the work was finished, when the sentence that gives the terms says it: "Net 10 if you can, we finished up
+    yesterday". Said anywhere else, the bill's own day counts."""
+    for match in list(_NET.finditer(text))[:20]:
+        before = re.split(r"[;\n]|[.!?]\s", text[max(0, match.start() - 160) : match.start()])[-1]
+        after = re.split(r"[;\n]|[.!?](?:\s|$)", text[match.end() : match.end() + 160])[0]
+        said = _FINISHED_THEN.search(f"{before} {match.group(0)} {after}")
+        if said:
+            return _gone_day(said.group("day"), received)
+    return None
+
+
 def _ordinal(day: int) -> str:
     return "th" if 10 < day < 14 else {1: "st", 2: "nd", 3: "rd"}.get(day % 10, "th")
 
@@ -230,6 +278,19 @@ def _days_late(text: str) -> int | None:
     """How many days past due a text says its invoice is, when it says one number of days."""
     said = {int(match.group(1)) for match in _PAST_DUE.finditer(text) if not _IF_PAST_DUE.search(text[max(0, match.start() - 60) : match.start()])}
     return said.pop() if len(said) == 1 and 0 not in said else None
+
+
+_DATE_AT_END = re.compile(r"[ \t]*([A-Z][^\n|]{2,60}?)(?:[ ]{3}|\t)[ \t]*(" + _ANY_DATE + r")[ \t]*", re.I)
+_OTHER_DAY = re.compile(
+    r"\b(?:due|through|thru|period|deliver\w*|ship\w*|service|order\w*|start\w*|end\w*|until|valid|expir\w*|paid|pay\w*|dates?|from|to|by|on|week|work\w*|rent\w*|pick\w*|return\w*|received|complet\w*|install\w*|visit|as\s+of|po|contract|ticket|permit)\b|\d", re.I)
+
+
+def _its_own_date(text: str, at: int, *, sent: bool = False) -> bool:
+    """Whether "dated" or "sent on" at ``at`` is said of the invoice, not of the contract or the letter named last before it."""
+    before = re.split(r"\n[ \t]*\n", text[max(0, at - 200) : at])[-1]
+    own = max((match.end() for match in _ITS_OWN.finditer(before)), default=-1)
+    other = max((match.end() for match in _ANOTHER_PAPERS.finditer(before)), default=-1)
+    return own > other if sent else own > other or other < 0
 
 
 def invoice_date(text: str, received: date, number: str = "") -> date | None:
@@ -243,6 +304,12 @@ def invoice_date(text: str, received: date, number: str = "") -> date | None:
         found = date.fromisoformat(day) if day else None
         return found if found and -_LONGEST_AGO <= (found - received).days <= _LONGEST_AHEAD else None
 
+    def labelled() -> Iterable[str]:
+        for match in _LABELLED_DATE.finditer(text):
+            if match.group(0).lower().startswith("dated") and not _its_own_date(text, match.start()):
+                continue
+            yield match.group(1)
+
     def plain() -> Iterable[str]:
         for match in _PLAIN_DATE.finditer(text):
             line = text[text.rfind("\n", 0, match.start() + 1) + 1 : text.find("\n", match.end()) % (len(text) + 1)]
@@ -255,21 +322,39 @@ def invoice_date(text: str, received: date, number: str = "") -> date | None:
         return [match.group(1) for line in lines[:16] if (match := _DATE_LINE.fullmatch(line))]
 
     beside = re.compile(rf"(?<![\w-]){re.escape(number)}\s*(?:/|,?\s*(?:date[d:]?|of)(?![a-z]))\s*({_ANY_DATE})", re.I) if number else None
+    first = re.compile(rf"^[ \t|]*({_ANY_DATE})[ \t|]+(?:(?:invoice|inv|bill)\b\.?[ \t|]*#?[ \t]*)?{re.escape(number)}(?![\w-])", re.I | re.M) if number else None
     # "Invoice TF-0912      12 Sept 2026": nothing else on the line, and no heading over it that calls it the due date.
-    ends = re.compile(rf"^[^\n]{{0,40}}(?<![\w-]){re.escape(number)}[ \t]*[,|\u2013-]?[ \t]*({_ANY_DATE})[ \t]*$", re.I | re.M) if number else None
+    ends = re.compile(rf"^[^\n]{{0,40}}(?<![\w-]){re.escape(number)}[ \t]*[,|\u2013-]?[ \t]*({_ANY_DATE})[ \t]*(?:(?:[ ]{{2}}|[|\t])[ |\t]*(?:terms:?[ \t]*)?net[ \t]*\d+(?:[ \t]+days)?[ \t]*)?$", re.I | re.M) if number else None
+
+    def at_the_end() -> Iterable[str]:
+        # "Ridgeline Build                         9/21/26": beside who it is billed to, with nothing to say it is another day.
+        for line in [line for line in text[:4000].split("\n") if line.strip()][:12]:
+            if len(line) < 200 and (match := _DATE_AT_END.fullmatch(line)) and not _OTHER_DAY.search(match.group(1)):
+                yield match.group(2)
+
+    def said() -> Iterable[str]:
+        for match in _SAID_DATED.finditer(text):
+            if (day := _gone_day(match.group("day"), received, day_first)) and _its_own_date(text, match.start(), sent=bool(match.group("sent"))):
+                yield day.isoformat()
 
     def with_number() -> Iterable[str]:
         for match in ends.finditer(text[:4000]) if ends else ():
             above = text[: match.start()].rstrip().rpartition("\n")[2]
             if not re.search(r"(?i)\bdue\b", f"{above}\n{match.group(0)}"):
                 yield match.group(1)
+        for match in first.finditer(text) if first else ():  # "08/05/26  Inv 55102       246.80   terms net 30"
+            above = text[: match.start()].rstrip().rpartition("\n")[2]
+            if not re.search(r"(?i)\bdue\b", above):
+                yield match.group(1)
 
     for given in (
-        [match.group(1) for match in _LABELLED_DATE.finditer(text)],
+        labelled(),
         [match.group(1) for match in beside.finditer(text)] if beside else [],
         with_number(),
         plain(),
         alone(),
+        at_the_end(),
+        said(),
     ):
         days = {day for raw in given if (day := read(raw))}
         if len(days) == 1:

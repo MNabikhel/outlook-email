@@ -243,7 +243,9 @@ DUE_RE = re.compile(r"\b(?:(?P<owed>" + _OWED_BY + ")|" + _ASKED_BY + r"|before)
 _ASKING = re.compile(r"(?i)\b(?:please|kindly|needs?|must|has\s+to|have\s+to|can\s+you|could\s+you|would\s+you|will\s+you|requires?|required|remember|make\s+sure|let\s+(?:me|us)\s+know|if|unless|deadline)\b")
 _TO_DO = re.compile(r"(?i)\b(?:due|pay|payable|return|send|submit|approve|respond|reply|sign|complete|get|remit)\b")
 _NOT_YET = re.compile(r"(?i)\b(?:not|never|nothing|don['\u2019]t|didn['\u2019]t|won['\u2019]t)\b")  # "do not pay before Friday" says when, not by when
-_WAS_DUE = re.compile(r"(?i)\b(?:was|were)\s+(?:due|payable)\b|\bdue(?:\s+date)?\s+was\b")
+_WAS_DUE = re.compile(r"(?i)\b(?:was|were)\s+(?:due|payable)\b|\b(?:came|fell)\s+due\b|\bdue(?:\s+date)?\s+was\b")
+# "It came due yesterday", "was due last Friday".
+_FELL_DUE = re.compile(r"(?i)\b(?:(?:was|were)\s+(?:due|payable)|(?:came|fell)\s+due)\s+(?:on\s+)?(yesterday|last\s+(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day)\b")
 _PROMISED = re.compile(
     r"(?i)\b(?:(?:we|i|they|he|she|it)(?:'ll|\u2019ll|\s+will|\s+(?:expect|plan|hope|aim)\s+to|\s+should)|(?:will|should|(?:is|are)\s+(?:expected|scheduled|estimated|due)\s+to|(?:expected|scheduled|estimated)\s+to)\s+"
     r"(?:be\s+)?(?:arriv\w*|ship\w*|deliver\w*|land|reach|there|ready|done|complete\w*|released|posted|sent|paid))\b"
@@ -254,6 +256,10 @@ _ASKED_RE = re.compile(r"\b(?:" + _OWED_BY + "|" + _ASKED_BY + r"|before)\s*[:\-
 # "needed by", which ask.
 _WAS_DONE = re.compile(r"(?i)\b(?:was|were|been)\s+(?:\w+ly\s+)?\w+\s*$")
 _DONE = re.compile(r"(?i)\b(?!need|require|request|expect|want|due)\w+(?:ed|en|wn|ilt)\s*$")
+# "Pay within 10 days (Oct 1)": the day the terms come to, worked out by the sender.
+_DAYS_WORKED_OUT = re.compile(r"(?i)\b(?:within|in|net)\s+\d{1,3}(?:\s+(?:calendar\s+)?days?)?\s*\(\s*(?:(?:by|on|i\.?e\.?,?)\s+)?(" + _DUE_DAY[1:] + r"\s*\)")
+_FOR_THE_BILL = re.compile(r"(?i)\b(?:pay\w*|paid|due|net|terms|remit\w*)\b")
+_NOT_FOR_THE_BILL = re.compile(r"(?i)\b(?:disput\w*|return\w*|claims?|report\w*|notify|cancel\w*|deliver\w*|if|unless|discount|save)\b|%")
 _DISCOUNT = re.compile(r"(?i)\bdiscount\b|\d\s*%\s*off\b|\bto\s+save\b")
 
 # What a figure on an invoice is called when it is what is to be paid. "Previous balance due" isn't.
@@ -1077,6 +1083,8 @@ def parse_due_date(raw: str, *, as_of: date, day_first: bool = False, past: bool
     }
     day = next((n for name, n in weekdays.items() if len(low) >= 3 and name.startswith(low)), None)
     if day is not None:
+        if past:  # "it was due Friday", written on a Tuesday: the Friday gone by
+            return (as_of - timedelta(days=(as_of.weekday() - day) % 7 or 7)).isoformat()
         delta = (day - as_of.weekday()) % 7
         if delta == 0:
             delta = 7
@@ -1100,7 +1108,9 @@ def parse_due_date(raw: str, *, as_of: date, day_first: bool = False, past: bool
             while not calendar.isleap(year):
                 year += 1
     shift = 0
-    if not has_year and (as_of - parsed).days > 90:
+    if not has_year and past:
+        shift = -1 if (parsed - as_of).days > 31 else 0  # "was due August 10", in December: this August
+    elif not has_year and (as_of - parsed).days > 90:
         # "January 5" written in late December is next January, not eleven months ago.
         shift = 1
     elif not has_year and (parsed - as_of).days > 270:
@@ -1209,7 +1219,54 @@ def _due_dates(text: str, *, as_of: date, billed: bool) -> list[str]:
                 continue
         (owed if match.group("owed") else asked).append(day)
         every.append(day)
+    for match in _FELL_DUE.finditer(text):
+        words = match.group(1).lower().split()
+        gone = (as_of - timedelta(days=1)).isoformat() if words == ["yesterday"] else parse_due_date(words[-1], as_of=as_of, past=True)
+        owed.append(gone)
+        every.append(gone)
+    for match in _DAYS_WORKED_OUT.finditer(text):
+        clause = re.split(r"[;\n]|\.\s", text[max(0, match.start() - 80) : match.end()])[-1] + re.split(r"[;\n]|\.(?:\s|$)", text[match.end() : match.end() + 80])[0]
+        if _FOR_THE_BILL.search(clause) and not _NOT_FOR_THE_BILL.search(clause) and (day := parse_due_date(match.group(1), as_of=as_of, day_first=day_first)):
+            owed.append(day)
+            every.append(day)
+    if day := _due_in_its_column(text, as_of=as_of, day_first=day_first):
+        owed.append(day)
+        every.append(day)
     return _unique(owed + asked if billed else every)
+
+
+_DUE_HEADING = re.compile(r"(?:payment[ \t]+|net[ \t]+)?due(?:[ \t]+(?:date|on|by))?|date[ \t]+due|pay(?:able)?[ \t]+by", re.IGNORECASE)
+_A_DUE_CELL = re.compile(_ANY_DATE + "|" + _MONTH_DAY + r"|\d{1,2}/\d{1,2}", re.IGNORECASE)
+
+
+def _in_columns(line: str) -> list[str]:
+    """A line's cells, set apart by bars, tabs or gaps of spaces."""
+    line = line.strip()
+    return [cell.strip() for cell in (line.strip("|").split("|") if "|" in line else re.split(r"\t+|[ \t]{2,}", line))] if len(line) < 400 else []
+
+
+def _due_in_its_column(text: str, *, as_of: date, day_first: bool) -> str | None:
+    """The day under a "Due" heading of a small table typed in an email ("Invoice | Ship date | Due | Open"), whatever its
+    other headings are. None when its rows name several days: that is a list."""
+    lines = text.split("\n")
+    for n, line in enumerate(lines[:400]):
+        if "due" not in line.lower() and "pay" not in line.lower():
+            continue
+        heads = _in_columns(line)
+        at = [place for place, head in enumerate(heads) if _DUE_HEADING.fullmatch(head.rstrip(" :"))]
+        if len(heads) < 3 or len(at) != 1 or any(re.search(r"\d", head) for head in heads):
+            continue
+        found = []
+        for row in lines[n + 1 : n + 40]:
+            if re.fullmatch(r"[\s|=+:_-]*", row):
+                continue
+            cells = _in_columns(row)
+            if len(cells) != len(heads):
+                break
+            found.append(parse_due_date(cells[at[0]], as_of=as_of, day_first=day_first, past=True) if _A_DUE_CELL.fullmatch(cells[at[0]]) else None)
+        if found and len(set(found)) == 1:
+            return found[0]
+    return None
 
 
 def _cells(line: str) -> list[tuple[str, str]]:
