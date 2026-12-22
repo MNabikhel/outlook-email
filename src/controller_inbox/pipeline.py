@@ -24,6 +24,7 @@ from controller_inbox.extract import (
 )
 from controller_inbox.models import AttachmentRecord, DocumentType, EmailRecord, ExtractedFields, RawMessage
 from controller_inbox.calendar_events import all_over, invitation_method
+from controller_inbox.file_kinds import has_text
 from controller_inbox.fraud import (
     FREEMAIL,
     assess_email,
@@ -447,7 +448,7 @@ def _classify_file(raw: RawMessage, filename: str, content_type: str, text: str,
         sender=raw.sender_email,
         extracted_text=text,
         content_type=content_type,
-        has_text=bool(text.strip()),
+        has_text=has_text(text),
         empty=not size,
         payment_rule=False,
     )
@@ -1090,7 +1091,7 @@ def stored_kind(email: EmailRecord, att: AttachmentRecord) -> Classification:
         sender=email.sender_email,
         extracted_text=att.extracted_text,
         content_type=att.content_type,
-        has_text=bool((att.extracted_text or "").strip()),
+        has_text=has_text(att.extracted_text),
         empty=not att.size_bytes,
         payment_rule=False,
     )

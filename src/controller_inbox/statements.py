@@ -26,6 +26,7 @@ from controller_inbox import bills, fraud, invoices, links, statement_lines
 from controller_inbox.actions import received_day, statement_task
 from controller_inbox.config import Settings
 from controller_inbox.extract import currencies_in, extraction_failed
+from controller_inbox.file_kinds import not_read
 from controller_inbox.later import day_label
 from controller_inbox.models import AttachmentRecord, DocumentType, EmailRecord
 from controller_inbox.money import fmt_money, symbol_for
@@ -246,7 +247,7 @@ class _Finder:
         files = other.attachments
         if theirs:
             self.unread += sum(1 for att in files if _READABLE.search(att.filename or "") and att.document_type != _STATEMENT
-                               and (extraction_failed(att.extracted_text) or not (att.extracted_text or "").strip()))
+                               and (extraction_failed(att.extracted_text) or not_read(att.extracted_text) or not (att.extracted_text or "").strip()))
         # The digits of the numbers it has first: most mail has none of them, and that is quick to tell.
         texts = [other.subject or "", other.body_text or "", *other.extracted.invoice_numbers]
         for att in files:

@@ -134,7 +134,7 @@
           {% elif card.downloadable %}
           <a class="ghost" href="/inbox/{{ email.id }}/files/{{ card.n }}/download" download>Download</a>
           {% elif card.blocked_type %}
-          <span class="muted small" title="Programs, scripts, and macro files only open from Outlook">Open from Outlook</span>
+          <span class="muted small" title="{{ card.why_blocked }}">Open from Outlook</span>
           {% endif %}
           {% if card.chars and not card.locked %}
           <button type="button" class="tiny" data-action="ask-file" data-mode="summary" data-id="{{ email.id }}" data-file="{{ att.filename }}">Summarize</button>

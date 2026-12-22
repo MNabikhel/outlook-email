@@ -75,6 +75,8 @@ from controller_inbox.web_common import (
     json_body,
     nearest_step,
     no_text_said,
+    why_blocked,
+    why_unreadable,
     original_downloads,
     require_page,
     same_origin,
@@ -666,7 +668,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         states = semantic.file_states(store, settings, email)
         locked = {att.id for att in email.attachments} if fraud.attachments_locked(email) else fraud.held_files(store, email)
         for index, att in enumerate(email.attachments, start=1):
-            text = att.extracted_text or ""
+            text = "" if why_unreadable(att) else att.extracted_text or ""  # a damaged file's is only the error
             suffix = Path(att.filename).suffix.lower()
             cards.append(
                 {
@@ -677,6 +679,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
                     "chars": len(text),
                     "downloadable": suffix in DOWNLOADABLE and agent.has_original(settings, email, att),
                     "blocked_type": suffix not in DOWNLOADABLE,
+                    "why_blocked": why_blocked(att.filename),
                     "search": states.get(att.id, "no_text"),
                     "no_text": no_text_said(att),
                     # A held email's file, on it or passed on by this one: named, not shown, opened or downloaded.
@@ -694,7 +697,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         email, att = email_file(email_id, n)
         locked = fraud.why_file_locked(store, email, att)
         # A held email's files are not shown, not even their text, as in the workspace.
-        text = "" if locked else att.extracted_text or ""
+        text = "" if locked or why_unreadable(att) else att.extracted_text or ""
         parts = documents.split_parts(text) if text.strip() else []
         query = q.strip()[:120]
         target, marked = documents.locate(parts, at) or (None, "")

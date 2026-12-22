@@ -549,6 +549,7 @@ def register_workspace(
                 "sections": 0 if broken else card["sections"],
                 "search": card["search"],
                 "blocked_type": card["blocked_type"],
+                "why_blocked": card["why_blocked"],
             }
             if not card["locked"]:
                 text = att.extracted_text or ""
