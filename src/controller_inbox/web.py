@@ -61,6 +61,7 @@ from controller_inbox.config import PROFILES, Settings
 from controller_inbox.digest import page_to_show
 from controller_inbox.local_llm import check_model, set_min_context, use_chat_model
 from controller_inbox.models import DOCUMENT_LABELS, FOLDER_LABELS, IMPORTANCE_LABELS, DocumentType, Importance
+from controller_inbox.overnight import GRAPH_NOTE_KEY
 from controller_inbox.profile import active_profile, set_profile
 from controller_inbox.services import Invalid, Missing
 from controller_inbox.store import Store
@@ -418,6 +419,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             "counts": counts,
             **services.today_fields(board_date(sample), sample=sample),
             "graph_configured": settings.graph_configured,
+            "graph_note": (store.get_state(GRAPH_NOTE_KEY) or "") if settings.graph_configured else "",
             "outlook_connected": bool(outlook_sync.routes(store, settings)),
             "model": check_model(settings),
             "job": base_job,
@@ -488,7 +490,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     @app.get("/", response_class=HTMLResponse)
     def home(request: Request):
         if not store.list_emails(limit=1):
-            return render(request, "empty.html", page="home")
+            return render(request, "empty.html", page="home", not_read=services.not_read(store, settings))
         payload = services.digest_now(store, settings, board_date())
         return render(
             request,
@@ -497,6 +499,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             heading="Today",
             payload=payload,
             model_tip=model_choice.recommendation(settings, store),
+            not_read=services.not_read(store, settings),
         )
 
     def more_link(request: Request, emails: list, total: int, limit: int) -> dict:

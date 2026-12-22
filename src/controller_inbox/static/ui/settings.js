@@ -888,7 +888,7 @@ export function createSettings(ctx) {
       "p",
       { class: "set-help" },
       data.graph_configured
-        ? `Microsoft 365 sign-in is set up on this computer and only reads your mail. Last read ${data.runs.last_sync || "never"}.`
+        ? `Microsoft 365 sign-in is set up on this computer and only reads your mail. Last read ${data.runs.last_sync || "never"}.${data.graph_note ? ` ${data.graph_note}` : ""}`
         : "Microsoft 365 sign-in (for new Outlook or Outlook on the web) isn't set up on this computer: it needs an app your IT team registers for CloseDesk, and it would only read your mail. Ask IT if you need it. The drop folder works without it."
     );
     const dropFolder = h(

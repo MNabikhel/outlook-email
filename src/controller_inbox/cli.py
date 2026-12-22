@@ -211,16 +211,19 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "auth":
-        mailbox = _graph_mailbox(settings)
+        mailbox = _graph_mailbox(settings, interactive=True)
         user = mailbox.client.signed_in_user()
+        from controller_inbox.overnight import GRAPH_NOTE_KEY
+
+        store.set_state(GRAPH_NOTE_KEY, "")
         print(f"Signed in as {user.get('displayName')} <{user.get('mail') or user.get('userPrincipalName')}>")
         return 0
 
     if args.cmd == "sync":
-        mailbox = _graph_mailbox(settings)
+        mailbox = _graph_mailbox(settings, interactive=sys.stdin is not None and sys.stdin.isatty())
         hours = args.hours if args.hours is not None else settings.lookback_hours
         after = datetime.now(timezone.utc) - timedelta(hours=hours)
-        from controller_inbox.overnight import RunBusy, run_lock
+        from controller_inbox.overnight import GRAPH_NOTE_KEY, RunBusy, run_lock
 
         # The scheduled run and the dashboard read the same mailbox and move the same cursor.
         with run_lock(settings) as locked:
@@ -228,6 +231,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(RunBusy())
                 return 0
             records = ingest_mailbox(mailbox, store, settings, received_after=after)
+            store.set_state(GRAPH_NOTE_KEY, "")
         print(f"Classified {len(records)} message(s).")
         _print_run_summary(records, None)
         return 0
@@ -742,7 +746,8 @@ def _print_run_summary(records, payload) -> None:
         print(f"\nDigest {payload['date']}: {payload['headline']}")
 
 
-def _graph_mailbox(settings: Settings):
+def _graph_mailbox(settings: Settings, *, interactive: bool = False):
+    """``interactive``: someone is at the terminal, so a sign-in that has run out can be asked for there."""
     if not settings.graph_configured:
         raise SystemExit(
             "Azure is not configured. Set AZURE_CLIENT_ID (and optionally AZURE_TENANT_ID) "
@@ -756,6 +761,7 @@ def _graph_mailbox(settings: Settings):
         client_secret=settings.azure_client_secret,
         mailbox=settings.mailbox,
         cache_path=settings.token_cache_path,
+        interactive=interactive,
     )
     return GraphMailbox(client)
 
@@ -937,7 +943,7 @@ def watch_tick(settings: Settings, store: Store, *, force_digest: bool = False, 
     """
     from controller_inbox import backups, outlook_sync
     from controller_inbox.folder_mail import ingest_folder
-    from controller_inbox.overnight import _sync_outlook, read_queue, run_lock
+    from controller_inbox.overnight import GRAPH_NOTE_KEY, _sync_outlook, read_queue, run_lock
 
     records = []
     outlook: dict = {}
@@ -957,6 +963,7 @@ def watch_tick(settings: Settings, store: Store, *, force_digest: bool = False, 
                 except Exception as exc:  # Outlook being down must not stop the drop folder or the digest
                     log.warning("Outlook sync failed", exc_info=True)
                     graph_note = str(exc)[:300]
+                store.set_state(GRAPH_NOTE_KEY, graph_note)
             records.extend(ingest_folder(store, settings))
             backups.daily(store, settings)
             if records or store.counts()["waiting_on_bionic"]:
