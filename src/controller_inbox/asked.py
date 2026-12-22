@@ -292,6 +292,7 @@ def _due_found(text: str) -> tuple[re.Match | None, re.Match | None]:
 
 # "Which are not overdue?", "the ones that aren't due this week"; not "not due by Friday" nor "not due until May", which mean days after.
 _NOT_THEN = re.compile(r"(?:\bnot|n['\u2019]t)\s+(?:(?:yet|already|currently)\s+)?$", re.I)
+_IS_ONE = re.compile(r"\W*is\s+(?!any|there\b)", re.I)  # "is TC-20418 not overdue?": whether that one is
 
 
 def due(question: str, today: date) -> Due | None:
@@ -319,7 +320,7 @@ def due(question: str, today: date) -> Due | None:
         words = f"{how} or {words}" if words else how
     if spans and (match is None or late is None):
         begins = late.start("late") if late is not None else match.start("anchor")
-        if _NOT_THEN.search(text[max(0, begins - 30): begins]) and (late is not None or not re.search(rf"\b(?:{_UP_TO}|after|since)\b", match.group("when"), re.I)):
+        if _NOT_THEN.search(text[max(0, begins - 30): begins]) and not _IS_ONE.match(text) and (late is not None or not re.search(rf"\b(?:{_UP_TO}|after|since)\b", match.group("when"), re.I)):
             return Due(tuple(spans), f"not {words}", other=True)
     return Due(tuple(spans), words, up_to=late is None and any(up_to or first == today < last for first, last, _said, up_to in parts)) if spans else None
 
@@ -803,12 +804,14 @@ class Came:
     rest: str
 
 
-# "What did I miss yesterday?": what came in then. Not "did we miss a payment?" nor "did I miss any deadlines?".
+# "What did I miss yesterday?": what came in then. Not "did we miss a payment?", "did I miss any deadlines?" nor "which bills did we miss paying?".
 _MISSED = (
-    r"\b(?:i|we)(?:['\u2019]ve)?\s+(?:(?:might\s+|may\s+)?have\s+)?miss(?:ed)?\b"
+    r"\b(?:i|we)(?:['\u2019]ve)?\s+(?:(?:might\s+|may\s+)?have\s+)?miss(?:ed)?\b(?!\s+(?!(?:any|some|every)thing\b|during\b|morning\b|evening\b)\w+ing\b)"
     r"(?!\s+(?:(?:an?|the|any|my|our|some|this|that)\s+)+(?!(?:(?:new|important)\s+)?(?:e-?mails?|mail|messages?|invoices?|bills)\b|(?:week|month|morning|afternoon|evening|weekend)\b|(?:last|past)\b))"
 )
-_WHILE_OUT = r"(?:while|when)\s+(?:i|we)\s+(?:was|were)\s+(?:out\s+(?:sick|of\s+(?:the\s+)?office)|(?:out\s+)?on\s+(?:vacation|holiday|leave|pto)|out|away|off|gone|sick)\b"
+_MISSED_THINGS = re.compile(r"\b(?:deadlines?|due\s+dates?|tasks?|to-?dos?|calls?|discounts?|appointments?|visits?|events?)\s+(?:that\s+)?(?:(?:did|have)\s+)?(?:i|we)(?:['\u2019]ve)?\s+(?:have\s+)?miss", re.I)
+_MISSED_WHAT = re.compile(r"\b(miss(?:ed)?\s+(?:any|some)thing)\s+(?:important|urgent)\b", re.I)
+_WHILE_OUT = r"(?:while|when)\s+(?:(?:i|we)\s+(?:was|were)\s+)?(?:out\s+(?:sick|of\s+(?:the\s+)?office)|(?:(?:out|away|off|gone)\s+)?on\s+(?:vacation|holiday|leave|pto)|out|away|off|gone|sick)\b"
 _WHAT_I_MISSED = re.compile(
     r"\W*(?:(?:hi|hello|hey|so|and|ok|okay|please|show\s+me|tell\s+me|catch\s+me\s+up\s+on)\W+)*"
     r"(?:(?:(?:what|which)(?:\s+(?:all|e-?mails?|mail|messages?))?|(?:is\s+there\s+)?anything|everything)\s+(?:that\s+)?(?:(?:did|have)\s+)?(?:i|we)(?:['\u2019]ve)?(?:\s+have)?\s+miss(?:ed)?|"
@@ -871,8 +874,10 @@ def _names_a_paper(text: str, start: int, end: int, *, of_day: bool) -> bool:
 
 
 def missed(question: str) -> str:
-    """"What did I miss?", with no day named, as "what did I miss yesterday?"; any other question as it is."""
-    text = " ".join((question or "")[:200].split())
+    """"What did I miss?", with no day named, as "what did I miss yesterday?"; any other question as it is. Which mail is
+    important isn't known of what came in, so "did I miss anything important?" is answered with all of it."""
+    question = _MISSED_WHAT.sub(r"\1", question or "")
+    text = " ".join(question[:200].split())
     return f"{text.rstrip('?.! ')} yesterday?" if _WHAT_I_MISSED.fullmatch(text) else question
 
 
@@ -881,7 +886,7 @@ def came(question: str, today: date) -> Came | None:
     "anything new since Friday?", "what did Lakeside send this week?". Always days gone by, or today. None when it asks
     for something else, or for days to come."""
     text = " ".join((question or "")[:600].split())
-    if on_a_document(text) or names_due(text) or (_NOT_MAIL.search(text) and not re.search(rf"\b{_THE_MAIL}\b", text, re.I)):
+    if on_a_document(text) or names_due(text) or _MISSED_THINGS.search(text) or (_NOT_MAIL.search(text) and not re.search(rf"\b{_THE_MAIL}\b", text, re.I)):
         return None
     text = _OF_THE_DAY.sub(lambda match: f"{text_of(match)} ", text) if (of_day := _OF_THE_DAY.search(text)) else text
     text = _LAST_NIGHT.sub("since yesterday", _THIS_DAY.sub("today", text))

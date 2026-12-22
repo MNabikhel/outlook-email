@@ -358,7 +358,20 @@ def test_who_we_owe_the_least_a_few_a_limit_and_a_time(talk):
     assert _vendors(talk("and next month?")) == ["Summit Electrical", "Pinnacle Roofing"]
 
 
-@pytest.mark.parametrize("question", ["who owes us the most?", "who do I owe a reply?", "who do I owe an email?", "who do we owe for the excavator?", "how much do we owe Summit?", "who do we owe this to?"])
+@pytest.mark.parametrize("question", ["who do we owe money to by Friday?", "which vendors do we owe the most money to by Friday?", "do we owe anyone money by Friday?"])
+def test_who_we_owe_by_a_day_is_not_everyone(talk, question):
+    said = talk(question)
+    assert "on bills due by Friday December 25 or already overdue" in said
+    assert _vendors(said) == ["Summit Electrical", "Tri-County Concrete", "Glacier Equipment Rental", "Metro Waste"]
+
+
+def test_and_the_least_goes_on_from_the_most(talk):
+    talk("who do we owe the most?")
+    assert _vendors(talk("and the least?"))[:2] == ["Metro Waste", "Lakeside Tooling"]
+    assert _vendors(talk("and the most?"))[:2] == ["Summit Electrical", "Pinnacle Roofing"]
+
+
+@pytest.mark.parametrize("question", ["who do we owe thanks to?", "who owes us the most?", "who do I owe a reply?", "who do I owe an email?", "who do we owe for the excavator?", "how much do we owe Summit?", "who do we owe this to?"])
 def test_who_we_owe_is_not_read_into_another_question(talk, question):
     assert "What you owe" not in talk(question)
 
@@ -494,6 +507,9 @@ def test_what_came_in_is_the_mail_of_those_days(talk, question, says, listed):
     ("what did we miss last week?", "8 emails arrived last week:", LAST_WEEK),
     ("what did I miss while I was on vacation last week?", "8 emails arrived last week:", LAST_WEEK),
     ("which bills did I miss last week?", "4 emails with a bill arrived last week:", ["APP4", "PR", "GR", "LT"]),
+    ("what did I miss while on vacation last week?", "8 emails arrived last week:", LAST_WEEK),
+    ("what did we miss during last week?", "8 emails arrived last week:", LAST_WEEK),
+    ("did I miss anything important yesterday?", "5 emails arrived yesterday:", YESTERDAY),
     ("did I miss any emails from Lakeside last week?", "1 email from Lakeside arrived last week:", ["LT"]),
 ])
 def test_what_did_i_miss_is_what_came_in(talk, question, says, listed):
@@ -501,14 +517,16 @@ def test_what_did_i_miss_is_what_came_in(talk, question, says, listed):
     assert says in said and talk.ids == listed and "For other days" not in said, said
 
 
-@pytest.mark.parametrize("question", ["what did I miss?", "What have I missed", "did I miss anything?", "what emails did I miss?", "anything I missed?", "what did I miss while I was out?"])
+@pytest.mark.parametrize("question", ["what did I miss?", "What have I missed", "did I miss anything?", "what emails did I miss?", "anything I missed?", "what did I miss while I was out?",
+                                      "did I miss anything important?", "what did I miss while I was away on vacation?"])
 def test_what_did_i_miss_with_no_day_is_yesterday_and_says_how_to_ask_for_more(talk, question):
     said = talk(question, "HS")
     assert "5 emails arrived yesterday:" in said and talk.ids == YESTERDAY and "For other days, name them: *what did I miss since Monday?*" in said
     assert "1 email arrived on Friday December 18" in talk("and on Friday?")
 
 
-@pytest.mark.parametrize("question", ["did we miss a payment last week?", "did I miss any deadlines this week?", "did we miss the discount last month?"])
+@pytest.mark.parametrize("question", ["did we miss a payment last week?", "did I miss any deadlines this week?", "did we miss the discount last month?",
+                                      "which deadlines did I miss last week?", "which bills did we miss paying last month?", "what discounts did we miss last month?"])
 def test_a_thing_missed_is_not_mail_missed(question):
     assert asked.came(question, TODAY) is None and asked.missed(question) == question
 
@@ -644,6 +662,32 @@ def test_when_all_or_none_of_them_are_not_it_says_so(talk):
     talk("what bills came in last week?")
     said = talk("which of those have I not answered?")
     assert "The emails of the last answer:" in said and len(talk.ids) == 4
+
+
+@pytest.mark.parametrize("question, listed", [
+    ("which are not from Summit?", {"PR", "TC", "HS"}),
+    ("just the ones not from Summit", {"PR", "TC", "HS"}),
+    ("which of those are neither from Summit nor Harbor?", {"PR", "TC"}),
+    ("which of those are not overdue and not from Summit?", {"PR", "HS"}),
+    ("which of those are from Summit and not overdue?", {"APP4"}),
+    ("which of those are overdue and from Summit?", {"APP3"}),
+    ("which of those is the biggest and not from Summit?", {"PR", "TC", "HS"}),
+])
+def test_which_of_those_reads_the_day_and_whose_together(talk, question, listed):
+    talk("bills over $10,000")
+    said = talk(question)
+    assert set(talk.ids) == listed and "fit" in said, said
+
+
+@pytest.mark.parametrize("question", ["which ones do not have an attachment?", "which of those are not duplicates?", "which of those are not in English?"])
+def test_what_cannot_be_told_of_them_is_not_said_to_fit(talk, question):
+    talk("what came in last week?")
+    said = talk(question)
+    assert "The emails of the last answer:" in said and "fit" not in said, said
+
+
+def test_whether_one_bill_is_not_overdue_is_told_of_that_bill(talk):
+    assert "This is overdue:" in talk("is TC-20418 not overdue?") and talk.ids == ["TC"]
 
 
 def test_the_order_asked_for_last_is_the_one_read(talk):

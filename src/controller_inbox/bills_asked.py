@@ -274,11 +274,14 @@ def _retainage(note: str, stands: Stands, numbers: dict[str, int]) -> str:
 _VENDORS = r"(?:vendors?|suppliers?|subs?|subcontractors?|creditors?|compan(?:y|ies)|businesses|people)"
 _WHO_IS_OWED = re.compile(
     rf"\b(?:who(?:m|se|['’]s)?|{_VENDORS})\b[^?.!\n]{{0,60}}?\b(?:(?:we|i)(?:['’]re)?\s+(?:(?:still|currently|now)\s+)?(?:owe|owing|(?:have|need)\s+to\s+pay)|(?:are|am)\s+(?:we|i)\s+(?:still\s+)?owing|(?:(?:is|are|gets?)\s+(?:still\s+)?)?owed)\b|"
-    rf"\b(?:we|i)\s+(?:still\s+)?owe\b[^?.!\n]{{0,40}}?\b(?:each|every|per|by|which|what|all\s+(?:of\s+)?(?:the|our))\s+{_VENDORS}\b", _I)
-_A_MESSAGE = re.compile(r"\b(?:e-?mails?|mail|messages?|orders?|statements?|reports?)\b", _I)  # "who do I owe an email?"
+    rf"\b(?:we|i)\s+(?:still\s+)?owe\b[^?.!\n]{{0,40}}?\b(?:each|every|per|by|which|what|all\s+(?:of\s+)?(?:the|our))\s+{_VENDORS}\b|"
+    r"\b(?:we|i)\s+(?:still\s+)?owe\s+(?:(?:any\s+)?money\s+to\s+)?any(?:one|body)\b", _I)
+_MONEY_TO = re.compile(r"\b(owe)(?:\s+the\s+(?:most|least))?(?:\s+any(?:one|body)\b)?(?:\s+(?:any\s+)?money)?(?:\s+to\b(?:\s+any(?:one|body)\b)?)?", _I)  # "who do we owe the most money to by Friday?": the day belongs to "owe"
+_A_MESSAGE = re.compile(r"\b(?:thanks|e-?mails?|mail|messages?|orders?|statements?|reports?)\b", _I)  # "who do I owe an email?"
 _LEAST = re.compile(r"\bthe\s+least\b", _I)
 _OWED_SAYS = set("""owe owed owing pay paid payable payment money cash dollar amount total balance bill invoice vendor supplier sub subcontractor creditor company business people
-    each every per least still currently open unpaid outstanding due breakdown break list show rank have""".split())
+    each every per least still currently open unpaid outstanding due breakdown break list show rank have
+    first most anyone anybody anything""".split())
 
 
 def asks_who_is_owed(question: str) -> bool:
@@ -287,6 +290,7 @@ def asks_who_is_owed(question: str) -> bool:
         return False
     from controller_inbox.assistant import _RIGHT_NOW, keywords
 
+    question = _MONEY_TO.sub(r"\1", question)
     rest = _RIGHT_NOW.sub(" ", asked.without_order(asked.without_amount(asked.without_due(question))))
     return not _POINTS.search(rest) and not any(term not in _OWED_SAYS for term in keywords(rest))
 
@@ -335,9 +339,10 @@ def who_is_owed(store: Store, settings: Settings, question: str, today: date) ->
         return None
     from controller_inbox.assistant import _bills_listed, due_window
 
-    window, limit = due_window(question, today.isoformat()), asked.amount(question)
+    window, limit = due_window(_MONEY_TO.sub(r"\1", question), today.isoformat()), asked.amount(question)
     order, few = asked.order(question)
-    order = "smallest" if _LEAST.search(question) else order or "largest"
+    if not re.search(r"\bthe\s+(?:largest|smallest)\s+first\W*$", question, _I):  # "and the most?", after "the least"
+        order = "smallest" if _LEAST.search(question) else order or "largest"
     listed = _bills_listed(store, settings, window, None, [], today.isoformat(), order=(order, 0))
     rows = [bill for bill in listed.bills or [] if bills.is_owed(bill)]
     vendors = []
