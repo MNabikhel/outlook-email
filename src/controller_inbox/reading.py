@@ -17,7 +17,7 @@ from datetime import date, datetime, timedelta, timezone, tzinfo
 from functools import cached_property
 
 from controller_inbox import answer_check, documents, table_lookup
-from controller_inbox.actions import BANK_CHANGE_HELD, CARRIED_SUMMARY, HANDING_ON_RE, HELD_FOR, VERIFY_TITLE, held_words, received_day
+from controller_inbox.actions import BANK_CHANGE_HELD, CARRIED_SUMMARY, HANDING_ON_RE, HELD_FOR, VERIFY_TITLE, held_words, received_day, tasks_before
 from controller_inbox.classify import QUOTE_START_RE
 from controller_inbox.clock import day_words
 from controller_inbox.fraud import attachments_locked
@@ -68,9 +68,9 @@ ACTION_CATEGORIES = {
 
 INFO_CATEGORIES = {DocumentType.NEWSLETTER, DocumentType.INTERNAL_FYI, DocumentType.MEETING}
 
-# Script tasks that guard a payment ("call before paying", "check this isn't a double entry"): the model's
-# reading adds its own tasks but never takes these away.
-SAFEGUARD_SOURCES = {"caution_rule", "duplicate_rule"}
+# Script tasks that guard a payment ("call before paying", "check this isn't a double entry"), or say that an email
+# couldn't be read: the model's reading adds its own tasks but never takes these away.
+SAFEGUARD_SOURCES = {"caution_rule", "duplicate_rule", "not_read_rule"}
 
 FRAUD_SUMMARY = (
     "Possible payment-instruction fraud — verify by phone before anything else. "
@@ -85,6 +85,16 @@ class ReadingRefused(ValueError):
 def script_folder(category: DocumentType, importance: Importance, flags: list[str]) -> str:
     if "fraud_risk" in flags or category == DocumentType.PAYMENT_INSTRUCTION_CHANGE:
         return "important"
+    if "not_read" in flags:
+        return "important"  # what it asks isn't known: only Outlook opens it
+    if {"bank_change_caution", "gift_card_request"} & set(flags):
+        return "important"  # there is a call to make before any money goes
+    if category != DocumentType.NEWSLETTER and {"asks_you", "act_by"} & set(flags):
+        return "important"  # whatever it is about, someone waits for the reader
+    if "for_information" in flags and category in ACTION_CATEGORIES:
+        return "informational"
+    if "vendor_form" in flags and category == DocumentType.TAX_DOCUMENT:
+        return "informational"
     if category == DocumentType.MEETING and importance in {Importance.CRITICAL, Importance.HIGH}:
         return "important"
     if category in INFO_CATEGORIES:
@@ -112,9 +122,14 @@ def script_summary(email: EmailRecord, said: str | None = None) -> str:
         return f"{lead} (Passes on an email held as possible payment fraud.)".strip()
     if "bank_change_caution" in email.flags:
         return "Bank details may have changed. Confirm by phone with a number you already have before any payment."
+    if "not_read" in email.flags:
+        return lead_sentence(email.body_text)
+    if "gift_card_request" in email.flags:
+        return "Asks for gift cards. Call the person on a number you already have before you buy any or send codes."
     label = DOCUMENT_LABELS.get(email.category, email.category.value)
     lead = lead_sentence(email.body_text)
-    has_facts = bool(email.extracted.primary_invoice or email.extracted.primary_amount is not None)
+    # A certificate's figures are limits of cover, not an amount to show.
+    has_facts = bool(email.extracted.primary_invoice or email.extracted.primary_amount is not None) and email.category != DocumentType.INSURANCE
     if email.category in {DocumentType.NEWSLETTER, DocumentType.NOTIFICATION}:
         who = email.sender_name or email.sender_email or "an automated sender"
         return f"{label} from {who}: {email.subject}".strip()
@@ -196,8 +211,13 @@ def assign_script_draft(email: EmailRecord, said: str | None = None) -> EmailRec
 def build_packet(email: EmailRecord, corrections: list[dict] | None = None) -> dict:
     sender = (email.sender_email or "").lower()
     matched = []
+    from controller_inbox.learn import subjects_alike
+    from controller_inbox.senders import many_senders
+
+    # From an address that passes on many companies' mail, only what was said of mail with this subject.
+    any_subject = not (corrections and many_senders(email))
     for row in corrections or []:
-        if (row.get("sender_email") or "").lower() == sender and sender:
+        if (row.get("sender_email") or "").lower() == sender and sender and (any_subject or subjects_alike(row.get("subject") or "", email.subject)):
             matched.append(
                 {
                     "category": row.get("corrected_category"),
@@ -263,7 +283,7 @@ def overlay_reading(
     now = now or datetime.now(timezone.utc)
     # Today where the user is: what due dates and "within a week" are measured against.
     today = received_day(now, tz)
-    script_line = email.summary
+    script_line, unread_kind = email.summary, email.category
     category = _category(parsed.get("category"), email.category)
     importance = _importance(parsed.get("importance"), email.importance)
     folder = parsed.get("folder") if parsed.get("folder") in FOLDERS else email.folder or "informational"
@@ -316,7 +336,7 @@ def overlay_reading(
     email.flags = [flag for flag in email.flags if flag != "needs_model"]
     # The day the message arrived where the user is: evening mail west of UTC is already tomorrow in UTC.
     as_of = received_day(email.received_at, tz)
-    previous_actions = list(email.actions)
+    previous_actions = tasks_before(email)
     provided = parsed.get("actions")
     if isinstance(provided, list) and provided:
         made_up = []
@@ -360,6 +380,10 @@ def overlay_reading(
             email.actions = [item for item in email.actions if item not in waiting]
         if script_line and any(item.source in SAFEGUARD_SOURCES and item.status == ActionStatus.OPEN for item in email.actions):
             email.summary = script_line
+    elif "not_read" in email.flags:
+        # The model was given only the sentence that says so.
+        email.folder, email.category = "important", unread_kind
+        email.summary = script_line
     elif email.folder != "important":
         soon = (today + timedelta(days=7)).isoformat()
         pressing = [
@@ -386,14 +410,14 @@ def overlay_reading(
 
 def apply_bionic_reading(store, email_id: str, parsed: dict, tz: tzinfo | None = None) -> EmailRecord:
     """Save a model reading. A message the user corrected is never overwritten (``ReadingRefused``)."""
-    email = store.get_email(email_id)
-    if email is None:
+    def read(email: EmailRecord) -> None:
+        if is_corrected(email):
+            raise ReadingRefused(f"Message {email_id} was corrected by you; the model reading was not saved.")
+        overlay_reading(email, parsed, tz=tz)
+
+    if (email := store.change_email(email_id, read)) is None:
         raise KeyError(email_id)
-    if is_corrected(email):
-        raise ReadingRefused(f"Message {email_id} was corrected by you; the model reading was not saved.")
-    overlay_reading(email, parsed, tz=tz)
-    store.upsert_email(email)
-    return store.get_email(email_id) or email
+    return email
 
 
 def is_corrected(email: EmailRecord) -> bool:
@@ -489,9 +513,7 @@ class _Message:
 
     @cached_property
     def figures(self) -> answer_check.Grounding:
-        found = answer_check.Grounding([])
-        found.values = sorted({number.value for part in self.parts for number in answer_check.numbers_in(part)})
-        return found
+        return answer_check.Grounding(self.parts)
 
     @cached_property
     def days(self) -> set[str]:
@@ -532,7 +554,7 @@ class _Message:
                 exact = number.percent or "," in number.shown or "." in number.shown
                 if not exact or not answer_check._is_claim(text, number):
                     continue
-            if self.figures.has(number):
+            if self.figures.has(replace(number, money=True) if before or after else number):
                 continue
             rounded = number.tolerance >= 50  # "$48k", "$1.2M"
             if any(abs(number.value - item) <= (max(0.06 * item, 1) if rounded else number.tolerance + 1e-9) for item in self.amounts):
@@ -607,7 +629,9 @@ def _with_user_tasks(previous: list[ActionItem], model: list[ActionItem], *, kee
         claimed[old.id] = old
         # The day the scripts read beside "due" counts over a later one the model took from elsewhere in the message.
         due = min(day for day in (item.due_date, old.due_date) if day) if item.due_date or old.due_date else None
-        return replace(item, id=old.id, status=old.status, created_at=old.created_at, bill=old.bill, due_date=due, source=old.source)
+        # The task to enter a bill stays known as one: the day its terms come to is read from it (``due_day``).
+        source = old.source if old.source == "invoice" else item.source
+        return replace(item, id=old.id, status=old.status, created_at=old.created_at, bill=old.bill, due_date=due, source=source)
 
     for item in model:
         old = next((b for b in previous if b.id not in claimed and _same_purpose(item, b)), None)

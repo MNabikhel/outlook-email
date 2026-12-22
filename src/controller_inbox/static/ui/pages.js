@@ -134,12 +134,13 @@ export function todayView(data, meta, actions) {
     h(
       "div",
       { class: "page-inner today-overview" },
-      h("h1", { class: "page-title" }, data.headline),
+      h("h1", { class: "page-title" }, data.today.lead),
+      data.today.rest ? h("p", { class: "lede" }, data.today.rest) : null,
+      fraudCheckLink(data),
       meta.finance ? h("p", { class: "lede" }, `${plural(meta.days_to_close, "day")} to month-end`) : null,
       h(
         "div",
         { class: "kpis" },
-        kpi("Need you", k.need_you, "", "/app/folder/important"),
         kpi("Open tasks", k.open_actions, "", "/app/tasks"),
         kpi("Overdue", k.overdue_actions, k.overdue_actions ? "warn" : ""),
         kpi("Due today", k.due_today),
@@ -150,24 +151,10 @@ export function todayView(data, meta, actions) {
       h(
         "div",
         { class: "cards2" },
-        card(
-          "Coming up in the next 7 days",
-          itemList(data.due_this_week, "Nothing else is dated this week.", (item) => [mailLink(item.email_id, item.title, "today"), h("small", null, `Due ${item.due_label} · ${item.subject}`)])
-        ),
+        data.coming_up.length ? comingUp(data.coming_up, "today") : null,
         card(
           `What came in since ${data.since_label}`,
-          h(
-            "ul",
-            { class: "plain-list folders" },
-            meta.folders.map((folder) =>
-              h(
-                "li",
-                null,
-                h("a", { href: `/app/folder/${folder.key}`, dataset: { nav: "" } }, folder.label),
-                h("b", { class: "num" }, String(data.new_mail[folder.key] || 0))
-              )
-            )
-          ),
+          cameIn(data, actions),
           h("p", { class: "muted small" }, `${plural(meta.counts.emails, "email")} in all · `, h("a", { href: "/app/digest", dataset: { nav: "" } }, "the daily digest"), " is this page as a file to print or forward.")
         )
       ),
@@ -175,6 +162,67 @@ export function todayView(data, meta, actions) {
     )
   );
 }
+
+/** What is due in the next 7 days, under each day: one row for each email, and none the list beside it says already. */
+function comingUp(days, listKey) {
+  return card(
+    "Coming up in the next 7 days",
+    days.length
+      ? days.map((day) => [
+          h("h3", { class: "day-h" }, day.label),
+          itemList(day.items, "", (item) => [mailLink(item.email_id, item.title, listKey), h("small", null, `${item.subject}${item.more ? ` · +${item.more} more` : ""}`)]),
+        ])
+      : h("p", { class: "muted" }, "Nothing else is dated in the next 7 days.")
+  );
+}
+
+/** Finished, with an email still held as possible payment fraud: where to look at it. */
+export const fraudCheckLink = (data) =>
+  data.today.held_off ? h("p", { class: "small" }, h("a", { class: "link-arrow", href: "/app/fraud", dataset: { nav: "" } }, "Open the fraud check", icon("right", 12))) : null;
+
+/** One closed line on every email that came in. Opened, it lists the filed ones: "Needs me" puts one on Today, and those
+    with nothing left to do are marked done together. */
+export function cameIn(data, actions) {
+  const came = data.today.came_in;
+  if (!came.filed.length) return h("p", { class: "came-in" }, came.line);
+  const n = came.closable.length;
+  return h(
+    "details",
+    { class: "came-in", open: actions.cameOpen(), ontoggle: (event) => actions.cameOpen(event.currentTarget.open) },
+    h("summary", null, came.line, " ", h("span", { class: "look" }, "Look them over")),
+    h(
+      "ul",
+      { class: "plain-list" },
+      came.filed.map((item) =>
+        h(
+          "li",
+          { class: edgeClass(item) || null },
+          h(
+            "div",
+            { class: "came-words" },
+            h(
+              "p",
+              null,
+              levelTag(item),
+              h("b", null, item.sender),
+              [item.amount_label, item.due_label ? `Due ${item.due_label}` : "", item.tasks ? plural(item.tasks, "task") : "", item.caution ? "Check before paying" : ""]
+                .filter(Boolean)
+                .map((said) => h("span", { class: "came-fact" }, said))
+            ),
+            mailLink(item.id, item.summary || item.subject, "today")
+          ),
+          h("button", { type: "button", class: "btn btn-sm", title: "Put it on Today until you mark it done", "aria-label": `Needs me: ${item.subject}`, onclick: (event) => actions.needsMe(item.id, event.currentTarget) }, "Needs me")
+        )
+      )
+    ),
+    came.filed_count > came.filed.length ? h("p", { class: "muted small" }, `The first ${came.filed.length} of ${came.filed_count} filed emails. The others are in Informational and Reference.`) : null,
+    n ? h("button", { type: "button", class: "btn btn-sm came-done", onclick: (event) => actions.filedDone(came.closable, event.currentTarget) }, came.kept ? `Mark the other ${n} done` : n === 1 ? "Mark it done" : `Mark all ${n} done`) : null,
+    came.kept ? h("p", { class: "muted small" }, came.kept_said) : null
+  );
+}
+
+/** The day is done: what comes next, as far as the calendar and the bills say. */
+const nextCard = (data) => (data.today.next.length ? card("Next", ...data.today.next.map((said) => h("p", { class: "day-next" }, said))) : null);
 
 /** The top of Today: whether to sort the mail again after an update, a model that would fit better, the payment warnings and today's meetings. A phone, which
     shows the list on its own, shows these above it (main.js). */
@@ -192,6 +240,7 @@ export function todayBrief(data, meta, actions) {
         )
       : null,
     ...notRead(meta && meta.not_read),
+    nextCard(data),
     meetingsCard(data.meetings_today || []),
   ].filter(Boolean);
 }
@@ -249,7 +298,7 @@ export function fraudView(data) {
       h(
         "p",
         { class: "lede" },
-        `An email is blocked as possible payment fraud when its sender asks, in their own words, to change bank details or to buy gift cards and you haven't said you trust them, when such a request in a file or a quoted email comes with other warning signs, or when you report it. Nothing on it is processed and its files are locked. Other signs add up to a score: from ${data.caution_at}, and for any other word of changed bank details, an email gets a “double-check before paying” note that doesn't block work.`
+        `An email is blocked as possible payment fraud when its sender asks, in their own words, to change bank details or to buy gift cards and you haven't said you trust them, when such a request in a file or a quoted email comes with other warning signs, or when you report it or have taught its sender's mail as a payment-instruction change. Nothing on it is processed and its files are locked. Other signs add up to a score: from ${data.caution_at}, and for any other word of changed bank details, an email gets a “double-check before paying” note that doesn't block work.`
       ),
       h(
         "div",
@@ -385,8 +434,11 @@ export function billsView(data, { clearOld, show, putBack }) {
               "div",
               { class: "row-actions" },
               h("button", { type: "button", class: "btn btn-sm", onclick: () => show("old") }, "Show them"),
-              h("button", { type: "button", class: "btn btn-sm", onclick: (event) => clearOld(event.currentTarget) }, icon("check", 14), old.count === 1 ? "Mark it done" : `Mark all ${old.count} done`)
-            )
+              data.old_to_clear
+                ? h("button", { type: "button", class: "btn btn-sm", onclick: (event) => clearOld(event.currentTarget) }, icon("check", 14), old.count === 1 ? "Mark it done" : data.old_to_clear === old.count ? `Mark all ${old.count} done` : `Mark the other ${data.old_to_clear} done`)
+                : null
+            ),
+            data.old_to_clear < old.count ? h("p", { class: "muted small" }, `${old.count - data.old_to_clear} put away until later ${old.count - data.old_to_clear === 1 ? "stays" : "stay"} here.`) : null
           )
         : null,
       takenOff(data, putBack),
@@ -481,7 +533,7 @@ export function digestView(data, { rebuild } = {}) {
         { class: "cards2" },
         card("Overdue", list(p.overdue_actions, "Nothing overdue.")),
         card("Due today", list(p.due_today, "Nothing due today.")),
-        card("Coming up in the next 7 days", list(p.due_this_week, "Nothing else dated this week.")),
+        comingUp(p.coming_up || []),
         p.finance || (p.invoices_to_enter || []).length || (p.cash_to_apply || []).length
           ? card("Invoices to enter", list(p.invoices_to_enter, "No new vendor invoices."), h("h2", { class: "rd-h" }, "Cash to apply"), list(p.cash_to_apply, "No remittances."))
           : card("Open tasks with no due date", list((p.undated_actions || []).slice(0, 8), "Nothing undated is open."))

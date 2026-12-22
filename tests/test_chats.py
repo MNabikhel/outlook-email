@@ -74,7 +74,7 @@ def test_the_model_reads_added_files_and_what_earlier_conversations_found(settin
     earlier = chats.new_id()
     loaded.create_chat(earlier, "Jonathan's department")
     loaded.add_chat_turn(earlier, "user", "Which department is Jonathan Reyes in?")
-    loaded.add_chat_turn(earlier, "assistant", "The staff list leaves Jonathan Reyes's department blank [1].", {"mode": "model"})
+    loaded.add_chat_turn(earlier, "assistant", "The staff list leaves Jonathan Reyes's department blank [1].", {"mode": "model", "drew_on": ["demo-question"]})
     failed = chats.new_id()
     loaded.create_chat(failed)
     loaded.add_chat_turn(failed, "user", "Who manages Jonathan Reyes now?")

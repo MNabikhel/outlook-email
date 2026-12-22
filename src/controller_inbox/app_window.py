@@ -133,6 +133,10 @@ DAMAGED = (
     "CloseDesk's database is damaged, and there is a copy of it from {day} that is in order.\n\nCloseDesk opens in its "
     "other window now, which asks whether to put that copy back. The damaged database is kept too."
 )
+GONE = (
+    "There is no mail in CloseDesk's database any more, and there is a copy of it from {day} that has some.\n\nCloseDesk opens "
+    "in its other window now, which asks whether to put that copy back or start with an empty board."
+)
 NO_LAUNCHER = "CloseDesk couldn't open {launcher}. Double-click it in the CloseDesk folder ({folder})."
 
 # How long the window waits: for its first page to show (WebView2 that fails to start leaves it empty), for CloseDesk
@@ -1507,8 +1511,9 @@ def _database_damaged(settings) -> bool:
             return False  # in use, say: CloseDesk's own start waits for it, or says so
         copy = backups.newest_good(settings)
         if copy is not None:
-            print(f"The database is damaged ({exc}): the double-click launcher asks whether to put {copy} back.", flush=True)
-            tell(DAMAGED.format(day=backups.said_day(copy)))
+            gone = isinstance(exc, backups.Gone)
+            print(f"The database is {'gone' if gone else 'damaged'} ({exc}): the double-click launcher asks whether to put {copy} back.", flush=True)
+            tell((GONE if gone else DAMAGED).format(day=backups.said_day(copy)))
             open_launcher()
             return True
         if isinstance(exc, backups.Damaged):
