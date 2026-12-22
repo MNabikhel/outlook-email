@@ -37,8 +37,9 @@ def test_a_customers_payment_is_no_bill(drop, bills, sender, subject, body):  # 
     assert email.id not in bills() and tasks(email) == [] and email.folder != "important", (email.category, email.flags)
 
 
-def test_a_payment_that_is_there_is_applied(drop, bills):  # noqa: F811
-    email = drop("Payment Advice 55021", "A payment has been issued to: HARBOR POINT GROUP\nSettlement date: 12/15/2026\nAmount: USD 9,120.00\nInvoice HP-3310 9,120.00", sender=CUSTOMER)
+@pytest.mark.parametrize("day", ["Settlement date: 12/15/2026", "Payment date: 12/21/2026"])
+def test_a_payment_that_is_there_is_applied(drop, bills, day):  # noqa: F811
+    email = drop("Payment Advice 55021", f"A payment has been issued to: HARBOR POINT GROUP\n{day}\nAmount: USD 9,120.00\nInvoice HP-3310 9,120.00", sender=CUSTOMER)
     assert email.category == DocumentType.REMITTANCE_ADVICE and email.id not in bills()
     assert len(tasks(email)) == 1 and tasks(email)[0].startswith("Apply cash from")
 

@@ -164,7 +164,8 @@ def sends_you_money(subject: str, own: str) -> bool:
     return bool(parts and _ITS_ADVICE.search(subject or "") and _SUM.search(own) and not re.search(r"\bplease\b|\?", own, re.IGNORECASE))
 
 
-_ARRIVES = re.compile(r"\b(?:settlement|value|deposit|effective|expected|arrival|payment|pay)\s+date\b[\s:|]*(?P<day>[^\n]{6,20})", re.IGNORECASE)
+# Not "payment date", which is the day they paid.
+_ARRIVES = re.compile(r"\b(?:settlement|value|deposit|effective|expected|arrival)\s+date\b[\s:|]*(?P<day>[^\n]{6,20})", re.IGNORECASE)
 
 
 def arrives_later(own: str, *, as_of: date) -> bool:
