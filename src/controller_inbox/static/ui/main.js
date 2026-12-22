@@ -531,6 +531,9 @@ function dayLine({ today }) {
 function renderList() {
   const spec = S.list.spec;
   if (S.headerKey !== spec.key || !$(".list-head", listPane)) {
+    // Enter in the box can take to another list, whose box this isn't: the keyboard goes to its rows once they are in.
+    const at = document.activeElement;
+    if (at && at.classList.contains("list-search") && listPane.contains(at)) S.keysToRows = true;
     S.headerKey = spec.key;
     replace(listPane, listHeader(spec), h("div", { class: "list-body" }));
   }
@@ -692,7 +695,8 @@ function renderItems() {
   // A list gone back to is where it was left, once its rows are here.
   body.scrollTop = S.top || scrolled;
   S.top = 0;
-  if (hadFocus) ul.focus({ preventScroll: true });
+  if (hadFocus || (S.keysToRows && document.activeElement === document.body)) ul.focus({ preventScroll: true });
+  S.keysToRows = false;
   updateSelection(false);
   drawPosition();
 }

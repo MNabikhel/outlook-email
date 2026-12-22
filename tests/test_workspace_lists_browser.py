@@ -395,3 +395,14 @@ def test_a_due_date_is_written_as_a_day_in_the_list_and_the_email(site, page):
     page.wait_for_selector(".rd-subject")
     facts = page.locator("#reader").inner_text()
     assert "Thu Oct 1" in facts and "2026-10-01" not in facts
+
+
+def test_enter_that_searches_all_mail_leaves_the_keyboard_on_the_results(site, page):
+    """The results have their own filter box: focus was lost with the one Enter was pressed in."""
+    _ready(page, f"{site}/app/all")
+    page.fill(".list-search", "invoice")
+    page.keyboard.press("Enter")
+    page.wait_for_url("**/app/all?q=invoice")
+    page.wait_for_function("() => document.activeElement?.matches('.list-pane .items')")
+    page.keyboard.press("Enter")
+    page.wait_for_url("**/app/mail/**")
