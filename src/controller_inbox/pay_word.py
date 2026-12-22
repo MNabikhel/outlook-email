@@ -841,10 +841,15 @@ def _not_a_bills(said: Said) -> bool:
 _HELD_ALREADY = re.compile(r"\b(?:i|we)(?:'ve|\s+have|\s+already)?\b[^.?!\n]{0,80}?\b(?:put|placed|got|have)\b[^.?!\n]{0,40}\bon\s+hold\b", _I)
 
 
+# "GS-102" in an email about paying: an invoice's, short as it is.
+_SHORT_NUMBER = re.compile(r"[A-Z]{2,8}-\d{3}")
+
+
 def holds_asked(subject: str, body: str, numbers: list[str] = ()) -> list[tuple[str, str]]:
     """What an email asks to hold: each invoice's number ("" when it gives none) and the sentence. ``numbers`` are the
     invoice numbers read in it."""
     found: dict[str, tuple[str, str]] = {}
+    paying = bool(_ABOUT_PAYING.search(f"{subject}\n{typed(body or '')[:MOST_TEXT]}"))
     for said in read(subject, body or ""):
         if said.kind != "hold" or _not_a_bills(said):
             continue
@@ -852,7 +857,8 @@ def holds_asked(subject: str, body: str, numbers: list[str] = ()) -> list[tuple[
             continue
         written = links._numbers_written(_unlabelled(said.words))
         named = [number for number in numbers if links.number_key(number) in written] or [
-            token for token in _numbers_beside(said.words, []) if len(re.sub(r"\D", "", token)) >= 4 and not re.fullmatch(r"20[2-4]\d", token)
+            token for token in _numbers_beside(said.words, [])
+            if (len(re.sub(r"\D", "", token)) >= 4 and not re.fullmatch(r"20[2-4]\d", token)) or (paying and _SHORT_NUMBER.fullmatch(token))
         ]
         if not named and not _ABOUT_PAYING.search(f"{subject}\n{said.words}"):
             continue  # "Please hold this Thursday for the close meeting."
