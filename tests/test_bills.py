@@ -6,10 +6,11 @@ from __future__ import annotations
 import csv
 import io
 from datetime import date, datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 
-from controller_inbox import bills, fraud, services
+from controller_inbox import bills, cancelled, fraud, invoices, services
 from controller_inbox.extract import currencies_in, extract_fields
 from controller_inbox.models import DocumentType, ExtractedFields, RawAttachment, RawMessage
 from controller_inbox.pipeline import process_message
@@ -763,3 +764,60 @@ def test_a_day_in_another_year_stays_in_its_column_on_the_classic_page(site, pag
         assert [text for over, text in cells if over > 0] == [], f"runs into the next column at {width}px"
     done, off = row.locator("button:has-text('Done')").bounding_box(), row.locator("button:has-text('Not a bill')").bounding_box()
     assert done["y"] == off["y"], "side by side where there is room"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Total (450.00 hours)",
+        "Net total (450.00 incl. tax)",
+        "Total ($450.00) is due January 3.",
+        "INVOICE\nCredit memo CM-3\nAmount 500.00\nTotal 450.00",
+        "Subtotal $900.00\nTotal credit $450.00\nPlease pay $450.00",
+        "Invoice total $900.00\nTotal credit $450.00\nBalance $450.00",
+    ],
+)
+def test_an_invoice_that_only_looks_like_a_credit_is_still_added_up(text):
+    assert not invoices.reads_as_credit_total(text, 450.0)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Total ($450.00)",
+        "|Total|(450.00)|",
+        "Total (450.00) USD",
+        "Amount due ($450.00).",
+        "CREDIT MEMO\nInvoice no. 88\nTotal 450.00",
+        "Credit memo CM-3\nTotal 450.00",
+        "Total credit $450.00\nBalance forward $12.00",
+    ],
+)
+def test_a_total_written_as_a_credit_still_reads_as_one(text):
+    assert invoices.reads_as_credit_total(text, 450.0)
+
+
+def _from_them(body):
+    return SimpleNamespace(subject="A note", body_text=body, flags=[])
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "Please ignore invoice BC-2611, it was sent twice.",
+        "Ignore BC-2611 - it's a duplicate, the first one stands.",
+        "Please disregard invoice BC-2611 sent this morning; the attached copy replaces it.",
+        "Invoice BC-2611 was cancelled. That was a mistake - it stands.",
+        "Please ignore invoice BC-2611 - already settled.",
+    ],
+)
+def test_a_second_copy_taken_back_is_not_a_cancelled_bill(body):
+    assert not cancelled.says(cancelled.pattern("BC-2611"), _from_them(body))
+
+
+@pytest.mark.parametrize(
+    "body",
+    ["Please disregard invoice BC-2611, it was issued in error.", "Invoice BC-2611 was voided and reissued as BC-2612.", "Please disregard invoice BC-2611, which duplicates BC-2610."],
+)
+def test_a_bill_taken_back_is_still_cancelled(body):
+    assert cancelled.says(cancelled.pattern("BC-2611"), _from_them(body))
