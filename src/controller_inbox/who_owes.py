@@ -121,6 +121,11 @@ def settled(subject: str, own: str) -> bool:
     return not any(_DEMANDS.search(_NOTHING_OWED.sub(" ", part)) and part not in said and not _IF.search(part.replace("please pay", "").replace("please remit", "")) for part in parts)
 
 
+def asks_for_money(own: str) -> bool:
+    """Whether the words still ask for payment or name a sum as due."""
+    return bool(_DEMANDS.search(_NOTHING_OWED.sub(" ", own)))
+
+
 _BILLED_BY_US = when_used(
     r"\byour\s+(?:pay(?:ment)?\s+app\w*|application\s+for\s+payment|draw(?:\s+request)?|requisition)\b|"
     r"\b(?:we|i|my\s+(?:wife|husband|office|boss))(?:'ve|\s+have)?\s+(?:just\s+|only\s+)?(?:got|received|have|opened)\s+(?:(?:the|your|a|this|an?)\s+)(?:[\w#.-]+\s+){0,2}?(?:bill|invoice)\b" + _REST + r"{0,80}|"

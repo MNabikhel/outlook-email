@@ -944,3 +944,51 @@ def test_the_original_says_it_was_cancelled(store, settings):
     found, _ = _groups(store, settings)
     original = next(bill for group in found["groups"] for bill in group["bills"] if bill["amount"] == 450.0 and bill["counted"])
     assert "that it was cancelled" in original["note"]
+
+
+def _note(store, settings, body, *, sender="Priya Shah <priya@ourco.example>", subject="RE: Invoice HP-100", to="dana@ourco.example", files=()):
+    name, address = sender.rstrip(">").split(" <")
+    raw = RawMessage(
+        id="note", subject=subject, sender_name=name, sender_email=address, received_at=NOW, body_text=body, body_preview="",
+        has_attachments=bool(files), attachments=list(files), internet_message_id="<note@x>", threading={"to": [to]},
+    )
+    return process_message(raw, store, settings, now=NOW)
+
+
+def _original(store, settings):
+    raw = RawMessage(
+        id="b-HP-100-3-0", subject="Invoice HP-100", sender_name="Ann Lee", sender_email="ann@harbor.example", received_at=NOW - timedelta(days=3),
+        body_text="Invoice number: HP-100\nAmount due: $450.00", body_preview="", has_attachments=False, internet_message_id="<o@x>",
+        threading={"to": ["dana@ourco.example"]},
+    )
+    process_message(raw, store, settings, now=NOW)
+
+
+def _listed(store, settings):
+    return [bill["id"] for group in _groups(store, settings)[0]["groups"] for bill in group["bills"]]
+
+
+@pytest.mark.parametrize("mailbox, to", [("dana@ourco.example", "dana@ourco.example"), ("", "dana@ourco.example"), ("", "")])
+@pytest.mark.parametrize("body", ["HP-100 has been paid.", "Hi Dana, invoice HP-100 was paid on Friday.", "FYI HP-100 is paid.", "We paid HP-100 last week."])
+def test_a_colleagues_word_that_it_is_paid_is_no_bill(store, settings, mailbox, to, body):
+    _note(store, settings, body, to=to)  # read first, when nothing told whose company it is
+    settings.mailbox = mailbox
+    _original(store, settings)
+    assert _listed(store, settings) == ["b-HP-100-3-0"]
+
+
+@pytest.mark.parametrize(
+    "body, more",
+    [
+        ("HP-100 has not been paid.", {}),
+        ("HP-100 has been paid in part, please pay the balance of $50.00.", {}),
+        ("HP-100 has been paid.\nAmount due: $50.00", {}),
+        ("HP-100 has been paid.", {"sender": "Ann Lee <ann@harbor.example>"}),
+        ("HP-100 has been paid.", {"sender": "Priya Shah <priya@0urco.example>"}),
+        ("HP-100 has been paid.", {"files": (_pdf("INVOICE\nInvoice number: HP-101\nAmount due: $75.00"),)}),
+    ],
+)
+def test_a_reply_that_asks_for_money_or_is_not_a_colleagues_stays(store, settings, body, more):
+    _note(store, settings, body, to="", **more)
+    _original(store, settings)
+    assert "note" in _listed(store, settings)

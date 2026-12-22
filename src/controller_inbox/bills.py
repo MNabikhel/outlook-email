@@ -32,7 +32,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
 
-from controller_inbox import cancelled, company, discounts, fraud, invoices, links, memo, pay_sentences, pay_word, payapp, plain_bills, vendors
+from controller_inbox import cancelled, company, discounts, fraud, invoices, links, memo, pay_sentences, pay_word, payapp, plain_bills, vendors, who_owes
 from controller_inbox.classify import own_words
 from controller_inbox.config import Settings
 from controller_inbox.extract import on_show
@@ -270,6 +270,8 @@ def _bring(store: Store, settings: Settings, ids: list[str], today: date, near: 
         rows = out.setdefault(email.id, (None, []))[1]
         if email.id in heads and entered_elsewhere(store, email, head=heads[email.id]):
             continue
+        if email.id in heads and _says_paid(store, email, ours):
+            continue
         received = received_day(email.received_at, settings.tz, fallback=today)
         own, found = _brought(store, email, received, near=near)
         for invoice in found:
@@ -281,6 +283,37 @@ def _bring(store: Store, settings: Settings, ids: list[str], today: date, near: 
                 bill["_asks"] = True
             rows.append(bill)
     return out
+
+
+# A part of it paid, or more still asked for.
+_ONLY_PART = when_used(r"\b(?:part(?:ly|ial|ially)?|half|deposit|balance|remain\w*|except)\b|\?", re.I)
+
+
+# "HP-100 has been paid", "we paid it last week".
+_SAID_PAID = when_used(r"\b(?:(?:is|was|has\s+been|have\s+been|been)\s+(?:already\s+|now\s+)?paid|(?:we|i)(?:\s+have|'ve)?\s+(?:already\s+)?paid)\b", re.I)
+_NOT_PAID = when_used(r"\b(?:not|never|if|once|when|until|unless|yet|should|will)\b|n't\b", re.I)
+
+
+def _says_paid(store: Store, email: EmailRecord, ours: Collection[str]) -> bool:
+    """Whether a colleague's reply with no invoice file only says it is paid: that is no bill. A colleague is someone at
+    the user's company; with that unknown, at a domain another email with this invoice number was sent to."""
+    subject, own = email.subject or "", own_words(email.body_text or "")
+    if not re.match(r"(?i)\s*(?:re|fw|fwd):", subject) or _ONLY_PART.search(own) or who_owes.asks_for_money(own):
+        return False
+    if not (who_owes.settled(subject, own) or _SAID_PAID.search(own) and not _NOT_PAID.search(own)):
+        return False
+    theirs = company.colleague(email, ours)
+    if ours or theirs:
+        return bool(theirs)
+    domain = fraud.domain_of(email.sender_email)
+    if not domain or domain in fraud.FREEMAIL:
+        return False
+    number = email.extracted.primary_invoice
+    others = store.email_heads([one for one in (store.find_duplicate_invoices(number, email.id) if number else [])])
+    return any(
+        fraud.domain_of(head.sender_email) != domain and domain in {fraud.domain_of(address) for address in (head.threading or {}).get("to") or []}
+        for head in others
+    )
 
 
 def _mark_asked_of_held(bills: list[dict[str, Any]], held: list[EmailRecord]) -> None:
