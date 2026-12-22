@@ -45,7 +45,7 @@ _A_SUFFIX = r"-(?:RET|REV\d?|CORR|(?-i:[A-Z]))(?![\w-])"
 _ID_ENDING = (
     r"(?:" + _A_SUFFIX + r"|(?:RET|R)(?![\w-])|(?!(?:LBS?|KGS?|HRS?|PCS|EA|DUE|NET|DAY|USD|CAD|EUR|GBP|AM|PM|X|K|M)(?![A-Z0-9]))(?-i:[A-Z]{1,3})(?![\w-]))?"
 )
-_INVOICE_ID = r"(?:" + _SLASHED + "|" + _MIXED + "|" + _GROUPS + r"|(?:[A-Z]{1,6}[-_]?\d{2,12}|[A-Z]{1,6}-[A-Z]{1,3}-\d{3,12}|(?!(?:19|20)\d{2}/\d)\d{3,12})" + _ID_TAIL + _ID_ENDING + ")"
+_INVOICE_ID = r"(?:" + _SLASHED + "|" + _MIXED + "|" + _GROUPS + r"|(?:[A-Z]{1,6}[-_]?\d{2,12}|(?-i:[A-Z]{1,6}-[A-Z]{1,3}-)\d{3,12}|(?!(?:19|20)\d{2}/\d)\d{3,12})" + _ID_TAIL + _ID_ENDING + ")"
 # The word before a number, also in a file's name ("Invoice_0000214.pdf", "Cedar_Inv 55120.pdf"): "inv" is not the start
 # of "invoice", nor of a number of its own ("INV-20551").
 _INVOICE_WORD = r"(?<![^\W_])(?:invoice|inv(?!oice|[-_/]?\d)\.?|bill)"
@@ -276,9 +276,10 @@ OWED_RE = re.compile(
     r"|(?:please\s+)?pay\s+this\s+amount)" + _LABEL_END + r"(?P<figure>" + _FIGURE + r")(?![\w]|[.,]\d)",
     re.IGNORECASE,
 )
-# "PLEASE PAY   $787.92", "Please remit by 15 December 2026   $1,515.00": the sum at the end of its line.
-_PLEASE_RE = re.compile(r"(?<![\w-])(?P<label>please\s+(?:pay|remit))\b" + _LABEL_END + r"(?P<figure>" + _FIGURE + r")(?=[ \t|]*(?:\n|$))", re.IGNORECASE)
-_ON_A_CONDITION = re.compile(r"(?i)\b(?:if|or|unless|when|once|after|late)\b[^.;\n]{0,60}$")
+# "PLEASE PAY   $787.92", "Please remit by 15 December 2026   $1,515.00": a sentence of its own, the sum at the end of its line.
+# Not "For rush delivery please remit $40.00".
+_PLEASE_RE = re.compile(r"(?:^|(?<=[.!|:]))[ \t]{0,20}(?P<label>please\s+(?:pay|remit))\b" + _LABEL_END + r"(?P<figure>" + _FIGURE + r")(?=[ \t|]*$)", re.IGNORECASE | re.MULTILINE)
+_DAY_AND_MONTH = re.compile(r"\d{1,2}(?:st|nd|rd|th)?\s+" + _MONTH + r"|" + _MONTH + r"\.?\s+\d{1,2}(?:st|nd|rd|th)?", re.IGNORECASE)
 # The total printed under a subtotal: what the lines, the discount and the tax come to.
 _SUBTOTAL_RE = re.compile(r"(?i)\bsub-?\s?total\b")
 _TOTAL_RE = re.compile(
@@ -1625,7 +1626,7 @@ def _owed(text: str, figures: list[tuple[int, float]], as_of: date) -> tuple[flo
         last = found[-1][0]
         owed = max(amount for label, amount in found if label == last)
         return (owed if owed >= 0.01 else None), not_owed
-    if (part := bill_lines.next_part(text, {amount for _at, amount in figures}, lambda raw: parse_due_date(raw, as_of=as_of) if _DAY_CELL.fullmatch(raw.strip()) else None, as_of.isoformat())) is not None:
+    if (part := bill_lines.next_part(text, {amount for _at, amount in figures}, lambda raw: parse_due_date(raw, as_of=as_of) if _DAY_CELL.fullmatch(raw.strip()) or _DAY_AND_MONTH.fullmatch(raw.strip()) else None, as_of.isoformat())) is not None:
         return part, not_owed
     under = [m.end() for m in _SUBTOTAL_RE.finditer(text)]
     if under:
@@ -1637,7 +1638,7 @@ def _owed(text: str, figures: list[tuple[int, float]], as_of: date) -> tuple[flo
     finals = {_figure(m) for m in _FINAL_RE.finditer(text)} - {None, 0.0}
     if len(finals) == 1:
         return finals.pop(), not_owed
-    please = {_figure(m) for m in _PLEASE_RE.finditer(text) if not _ON_A_CONDITION.search(text[max(0, m.start() - 80) : m.start()])} - {None, 0.0}
+    please = {_figure(m) for m in _PLEASE_RE.finditer(text) if not text[max(0, m.start() - 9) : m.start()].rstrip().endswith(",")} - {None, 0.0}
     if len(please) == 1:
         return please.pop(), not_owed
     # The word "Total" alone: the last, when no other comes to more. Not "Total 40.00 $1,200.00" (hours, then money).
@@ -1704,7 +1705,7 @@ def _number_of_file(text: str, pos: list[str]) -> list[str]:
 
 # "No.   QT-5521" on a line of its own, where the paper's heading only says "Revised invoice".
 _JUST_NO = re.compile(r"^[ \t]{0,20}(?:no|nr|number)\b\.?[ \t]{0,20}[:|#]?[ \t]{0,20}(" + _LABELLED_ID + r")[ \t]{0,20}(?:\||$)", re.IGNORECASE | re.MULTILINE)
-_HEADED_INVOICE = re.compile(r"^[^\n]{0,80}\binvoice[ \t]*(?:\||$)", re.IGNORECASE | re.MULTILINE)
+_HEADED_INVOICE = re.compile(r"^(?:[^\n]{0,80}(?:\||[ \t]{3}))?[ \t]{0,20}(?:(?:tax|sales|commercial|service|freight|final|revised|corrected|pro ?forma)[ \t]{1,3}){0,2}invoice[ \t]*(?:\||$)", re.IGNORECASE | re.MULTILINE)
 # A fee or a toll is known by the number of its notice, which goes on the check: "Notice no. 2026-3381", "Notice No. 7740 2281 953".
 _NOTICE_RE = re.compile(r"\bnotice[ \t]{1,9}(?:(?:number|no|nr)(?![^\W_])|\#)[.:# \t|]{1,20}(\d{3,4}(?:[ ]\d{3,4}){1,3}(?![\w-]|[.,/]\d)|" + _LABELLED_ID + ")", re.IGNORECASE)
 
