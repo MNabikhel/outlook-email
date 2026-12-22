@@ -68,4 +68,7 @@
 .text-file { margin: 0; max-height: calc(100vh - 260px); overflow: auto; padding: 14px 16px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); color: var(--text); font: 12.5px/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 .zip-list .chip { margin-left: 6px; }
 
-@media print { .xl-scroll, .text-file { height: auto; max-height: none; overflow: visible; } }
+@media print {
+  .xl-scroll, .text-file { height: auto; max-height: none; overflow: visible; }
+  .xl-fx, .xl-tabs { display: none; }
+}

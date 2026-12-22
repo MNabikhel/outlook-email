@@ -828,6 +828,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         query = q.strip()[:120]
         target, marked = documents.locate(parts, at) or (None, "")
         kept = agent.has_original(settings, email, att)
+        empty = why_unreadable(att) == EMPTY  # nothing to open, nor for a model to look at
         return render(
             request,
             "file.html",
@@ -848,10 +849,10 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             locked=locked,
             locked_copy=locked and not fraud.attachments_locked(email),
             downloadable=Path(att.filename).suffix.lower() in DOWNLOADABLE and kept,
-            viewable=Path(att.filename).suffix.lower() in agent.VIEWABLE and kept,
+            viewable=Path(att.filename).suffix.lower() in agent.VIEWABLE and kept and not empty,
             search="" if email.source == "chat" else semantic.file_states(store, settings, email).get(att.id, "no_text"),
             readings=[] if locked else vision.side_by_side(store.page_readings(att.id, att.sha256)),
-            vision_offer=vision.offer(store, settings, email, att) if vision.readable_file(att.filename) and not locked else None,
+            vision_offer=vision.offer(store, settings, email, att) if vision.readable_file(att.filename) and not locked and not empty else None,
             status_code=403 if locked else 200,
         )
 

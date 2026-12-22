@@ -975,7 +975,7 @@ def test_a_workbook_is_drawn_as_it_looks_with_its_text_folded_away(desk, page):
     page.goto(at)
     page.wait_for_selector(".file-look .xl-grid")
     row = page.locator(".xl-grid tbody tr", has_text="A. Chen").inner_text().split()
-    assert "4,200.00" in row or "4,200" in row
+    assert row[1:4] == ["A.", "Chen", "4200"], "a cell each, as Excel shows it"
     assert not page.locator(".file-part").first.is_visible()
     page.click(".file-text > summary")
     assert page.locator(".file-part").first.is_visible()

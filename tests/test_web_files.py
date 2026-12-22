@@ -376,6 +376,8 @@ def test_the_attachments_page_opens_each_file_and_speaks_plainly(client, store, 
     assert "Excel workbook" in page and "openxmlformats" not in page
     assert "extraction error" not in page and "damaged or cut short" in page
     assert "This file is empty" in page and "Empty file" in page
+    empty = client.get(f"/inbox/{budget.id}/files/3").text
+    assert "Ask the sender to send it again." in empty and "Open the original" not in empty and "vision model" not in empty
     scam = next(email for email in mail.values() if "fraud_risk" in email.flags)
     assert f"/inbox/{scam.id}/files/" not in page
 
