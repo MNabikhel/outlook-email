@@ -324,6 +324,35 @@ def test_what_the_model_wrote_stays_with_mail_filed_the_same_way(store, settings
     assert tasks(again) == ["Ask Kim for the packing slip", "Code and enter invoice 7710 ($425.00)"]
 
 
+def test_the_models_words_for_a_task_the_scripts_found_too_stay_and_a_deadline_beside_them_is_read_again(store, settings, drop):
+    """The scripts' dated tasks stay beside the model's: read again, they are as this version reads them."""
+    from controller_inbox.reading import apply_bionic_reading
+
+    email = drop("PBC list", "Hi Dana,\n\nPlease send the bank reconciliations by January 8, 2027.\n\nPlease sign the engagement letter by January 15, 2027.\n\nKim")
+    due = {item.due_date: item.title for item in email.actions}
+    assert set(due) == {"2027-01-08", "2027-01-15"}
+    words = due["2027-01-08"].rstrip(".") + " today"
+    apply_bionic_reading(store, email.id, {
+        "category": email.category.value, "folder": "important", "importance": "high", "summary": "Kim needs two things.",
+        "why": "Asks for files.", "actions": [{"title": words, "due": None}],
+    })
+    read = store.get_email(email.id)
+    assert {item.due_date: item.title for item in read.actions} == {"2027-01-08": words, "2027-01-15": due["2027-01-15"]}
+    # An older version had made a deadline of something this one doesn't.
+    stale = task(read, "Please note our office is closed.", Importance.MEDIUM, "body")
+    stale.due_date = "2027-01-20"
+    ticked = task(read, "Please confirm you got this.", Importance.MEDIUM, "body")
+    ticked.status = ActionStatus.DONE
+    read.actions += [stale, ticked]
+    store.upsert_email(read)
+    aged(store)
+    sort(store, settings)
+    again = store.get_email(email.id)
+    assert again.model_status == "bionic" and again.summary == "Kim needs two things."
+    assert {item.due_date: item.title for item in again.actions if item.status == ActionStatus.OPEN} == {"2027-01-08": words, "2027-01-15": due["2027-01-15"]}
+    assert tasks(again, ActionStatus.DONE) == [ticked.title]
+
+
 def test_mail_the_model_read_as_something_else_waits_for_it_again(store, settings, drop):
     email = as_a_bill(store, drop("Payment received", RECEIPT), by_model=True)
     sort(store, settings)

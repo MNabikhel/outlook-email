@@ -448,7 +448,7 @@ a.rail-chip:hover { background: var(--surface-3); text-decoration: none; }
 .cost-code { font: 600 12px var(--mono); padding: 1px 5px; border-radius: 4px; background: var(--surface-3); color: var(--text); }
 .flag { display: inline-block; padding: 1px 6px; border-radius: 4px; font-size: 11.5px; background: var(--surface-3); color: var(--text-2); text-transform: capitalize; }
 .flag-fraud_risk, .flag-do_not_process, .flag-reported_sender, .flag-gift_card_request { background: var(--danger-soft); color: var(--danger); }
-.flag-payment_caution, .flag-bank_change_caution, .flag-carries_held_mail, .flag-duplicate_invoice, .flag-missing_attachment { background: var(--warn-soft); color: var(--warn); }
+.flag-payment_caution, .flag-bank_change_caution, .flag-carries_held_mail, .flag-duplicate_invoice, .flag-missing_attachment, .flag-not_read { background: var(--warn-soft); color: var(--warn); }
 .note { padding: 8px 10px; border-radius: var(--radius-sm); background: var(--warn-soft); border: 1px solid var(--warn-line); color: var(--text); font-size: 13px; }
 .warn-text { color: var(--warn); }
 .ok-text { color: var(--ok); }
@@ -1472,6 +1472,7 @@ a.kpi:hover { border-color: var(--border-strong); text-decoration: none; }
 .chat-send:hover { background: var(--accent-hover); }
 .chat-send.stop { background: var(--text); color: var(--surface); }
 .chat-hint { margin: 0; font-size: 11px; color: var(--faint); }
+.chat-hint.over { font-size: 12px; color: var(--danger); }
 
 /* ---------- Toasts and overlays ---------- */
 
@@ -1527,6 +1528,7 @@ a.kpi:hover { border-color: var(--border-strong); text-decoration: none; }
 .help-head { display: flex; align-items: center; justify-content: space-between; padding: 12px 14px 12px 18px; border-bottom: 1px solid var(--border); }
 .help-head h2 { margin: 0; font-size: 15px; }
 .help-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 6px 22px; padding: 14px 18px 18px; overflow-y: auto; }
+.help-cols:focus-visible { outline-offset: -2px; }
 .help h3 { margin: 6px 0; font-size: 11.5px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--faint); }
 /* The keys take one width in every column, so the descriptions line up (one under the other on a phone). */
 .help dl { display: grid; grid-template-columns: 6.5em minmax(0, 1fr); gap: 5px 12px; margin: 0; font-size: 13px; align-items: center; }
@@ -1590,8 +1592,10 @@ a.kpi:hover { border-color: var(--border-strong); text-decoration: none; }
   #process-btn { width: 32px; padding: 0; justify-content: center; flex: none; }
 }
 
+/* No transition at all, not a short one: a duration alone makes every property of everything change a moment late, and
+   what is measured meanwhile (the top bar, main.js fitTop) is the old size. */
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
+  *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition: none !important; scroll-behavior: auto !important; }
   .sk { animation: none; }
 }
 
@@ -1699,7 +1703,7 @@ a.kpi:hover { border-color: var(--border-strong); text-decoration: none; }
 /* CloseDesk is updating: what can't be used until it is back is dimmed (and inert). */
 .ws[data-updating] > :is(.rail, .list-pane, .top, .chat) { opacity: 0.55; }
 /* Later: the days an email can be put away until. */
-.later-panel { width: min(420px, 100%); }
+.later-panel { width: min(420px, 100%); overflow-y: auto; }
 .later-panel .help-head { align-items: flex-start; }
 .later-subject { margin: 2px 0 0; font-size: 13px; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 .later-choices { padding: 6px 10px; display: grid; gap: 2px; }

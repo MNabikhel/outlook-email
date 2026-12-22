@@ -93,6 +93,10 @@ const fileUrl = (id, n, tab, key = currentKey()) => `/app/mail/${enc(id)}/file/$
 
 function navigate(url, { replace: swap = false } = {}) {
   const here = location.pathname + location.search;
+  // A section of Settings ("/app/settings#set-about"), with Settings open: shown there, and what is typed there stays.
+  const [page, section = ""] = url.split("#");
+  if (section && page === here && S.route && S.route.view === "settings" && settings.goTo(section)) return;
+  if (!section && page === here && location.hash) history.replaceState(history.state, "", url);
   // Each address keeps the one it was opened from: closing an email opened from the calendar goes back there.
   if (url !== here) history[swap ? "replaceState" : "pushState"](swap ? history.state || {} : { from: here }, "", url);
   sync();
@@ -1100,6 +1104,9 @@ async function rebuildDigest(button) {
   }
 }
 
+// What a run started in Settings is called until the next look at it.
+const STARTED = { index: "Indexing for search", outlook: "Copying mail from Outlook", sort: "Sorting your mail again" };
+
 const settings = createSettings({
   appearance: () => ({
     theme: theme(),
@@ -1126,7 +1133,7 @@ const settings = createSettings({
     if (reply.tz) document.body.dataset.tz = reply.tz;
     if (reply.job && S.meta) {
       S.jobSeq += 1;
-      S.meta.job = { ...reply.job, stage_label: reply.job.state !== "running" ? "" : reply.job.about && reply.job.about.kind === "sort" ? "Sorting your mail again" : "Indexing for search" };
+      S.meta.job = { ...reply.job, stage_label: reply.job.state === "running" ? STARTED[(reply.job.about || {}).kind] || "Starting" : "" };
       renderTop();
     }
     S.cache.clear();
@@ -1344,15 +1351,17 @@ async function optimistic({ apply, revert, request, undo, message, item, changed
     if (item) item.busy = false;
   }
   afterChange(result && result.counts);
-  if (changed) changed();
+  if (changed) changed(result);
   toast(typeof message === "function" ? message(result) : message, {
     action: "Undo",
     ms: 6500,
     onAction: async () => {
       revert();
       try {
-        afterChange((await undo()).counts);
-        if (changed) changed();
+        const back = await undo();
+        afterChange(back.counts);
+        if (changed) changed(back);
+        if (back.message) toast(back.message); // back as it was, which isn't in this list (put away until later)
       } catch (error) {
         apply();
         toast(error.message, { tone: "error" });
@@ -1397,7 +1406,7 @@ function setEmailDone(id, done, item = null) {
     },
     request: () => postJSON(`/api/mail/${enc(id)}/done`, { done }),
     undo: () => postJSON(`/api/mail/${enc(id)}/done`, { done: !done }),
-    message: (result) => (done ? doneSaid(result) : "Back in its list."),
+    message: (result) => (done ? doneSaid(result) : result.message || "Back in its list."),
     // Its open tasks were done with it, or are open again: the open email shows them.
     changed: () => S.email && S.email.id === id && refreshEmail(),
   });
@@ -1443,7 +1452,9 @@ function setTask(actionId, status, item = null) {
     },
     request: () => postJSON(`/api/tasks/${enc(actionId)}`, { status }),
     undo: () => postJSON(`/api/tasks/${enc(actionId)}`, { status: back }),
-    message: status === "done" ? "Task done." : "Task reopened.",
+    message: (result) => result.message || (status === "done" ? "Task done." : "Task reopened."),
+    // Its email is put away until later: the task waits with it, as the open email says.
+    changed: (result) => result.message && S.email && S.email.tasks.some((t) => t.id === actionId) && refreshEmail(),
   });
 }
 
@@ -1798,12 +1809,13 @@ function finished(job) {
   if (job.state === "error" && job.about && job.about.kind === "vision") {
     return visionDone({ ...job.about, pages: 0, message: `The read stopped: ${job.error}` });
   }
-  if (job.state === "error") return toast(`${{ index: "Indexing", sort: "Sorting" }[job.about && job.about.kind] || "Processing"} stopped: ${job.error}`, { tone: "error", ms: 9000 });
+  if (job.state === "error") return toast(`${{ index: "Indexing", sort: "Sorting", recheck: "Checking for fraud again" }[job.about && job.about.kind] || "Processing"} stopped: ${job.error}`, { tone: "error", ms: 9000 });
   const result = job.result || {};
   // Sorted again after an update: what changed, and where to look at what is held now.
   if (result.kind === "sort") {
     return toast(result.message, { tone: "ok", ms: 20000, ...(result.held ? { action: "Fraud check", onAction: () => navigate("/app/fraud") } : {}) });
   }
+  if (result.kind === "recheck") return toast(result.message, { tone: "ok" });
   if (result.kind === "index") return toast(result.indexed ? `Indexed for search: ${plural(result.indexed, "email or file section", "emails and file sections")}.` : "Nothing new to index.", { tone: "ok" });
   if (result.kind === "vision") return visionDone(result);
   if (result.kind === "outlook") {
@@ -2055,7 +2067,7 @@ document.addEventListener("click", (event) => {
     const id = decodeURIComponent(mail[1]);
     S.focus = { emailId: id, at: anchor.dataset.focus || (S.route && S.route.view === "trace" && S.route.traceId === id ? "matter" : "heading") };
   }
-  navigate(url.pathname + url.search, { replace: "replace" in anchor.dataset });
+  navigate(url.pathname + url.search + url.hash, { replace: "replace" in anchor.dataset });
 });
 
 let goPending = 0;

@@ -65,15 +65,38 @@ def _kept_name(filename: str) -> str:
     return safe_filename(stem[: max(1, len(name) - len(suffix))] + suffix)
 
 
-def add_file(store: Store, settings: Settings, chat_id: str, filename: str, content_type: str, data: bytes) -> dict[str, Any]:
-    """Reads a file into the conversation. Raises ValueError with a message for the person when it can't."""
+def _numbered(name: str, taken: set[str]) -> str:
+    """"invoice (2).pdf" for a second "invoice.pdf"."""
+    suffix = Path(name).suffix
+    stem = name[: len(name) - len(suffix)]
+    for n in range(2, len(taken) + 3):
+        mark = f" ({n})"
+        numbered = stem[: max(1, len(name) - len(suffix) - (len(mark) if len(name) > 100 else 0))] + mark + suffix
+        if numbered.casefold() not in taken:
+            return numbered
+    return name
+
+
+def add_file(
+    store: Store, settings: Settings, chat_id: str, filename: str, content_type: str, data: bytes, *, together: set[str] = frozenset()
+) -> dict[str, Any]:
+    """Reads a file into the conversation. Raises ValueError with a message for the person when it can't.
+
+    A file with a name the conversation has takes that one's place, as a corrected version does; the row's "replaced"
+    says so, for the page to tell. Not one of ``together``, the names added with it at once: two vendors' "invoice.pdf"
+    are two files, and the second is kept as "invoice (2).pdf"."""
     name = _kept_name(filename)
     suffix = Path(name).suffix.lower()
     if suffix not in ACCEPTED:
         raise ValueError(f"{name}: this kind of file can't be added (PDF, Word, Excel, CSV, PowerPoint, text or pictures).")
     if len(data) > MAX_UPLOAD_BYTES:
         raise ValueError(f"{name} is over {MAX_UPLOAD_BYTES // 1_000_000} MB.")
-    names = {row["filename"] for row in store.chat_files(chat_id)}
+    sha256 = hashlib.sha256(data).hexdigest()
+    names = {row["filename"]: row["sha256"] for row in store.chat_files(chat_id)}
+    # One file on Windows and the Mac, whatever its capitals.
+    name = next((kept for kept in names if kept.casefold() == name.casefold()), name)
+    if name in together and names.get(name, sha256) != sha256:
+        name = _numbered(name, {kept.casefold() for kept in names})
     if name not in names and len(names) >= MAX_FILES:
         raise ValueError(f"A conversation holds up to {MAX_FILES} files. Remove one or start a new chat.")
     text = attachment_text(name, content_type, data)
@@ -84,11 +107,14 @@ def add_file(store: Store, settings: Settings, chat_id: str, filename: str, cont
         "filename": name,
         "content_type": content_type,
         "size_bytes": len(data),
-        "sha256": hashlib.sha256(data).hexdigest(),
+        "sha256": sha256,
         "text": text,
     }
-    store.add_chat_file(chat_id, row)
-    return row
+    if not store.add_chat_file(chat_id, row):
+        # Deleted while the file was being read: nothing of it stays.
+        delete(store, settings, chat_id)
+        raise ValueError(f"This conversation was deleted, so {name} wasn't added.")
+    return {**row, "replaced": names.get(name, sha256) != sha256}
 
 
 def remove_file(store: Store, settings: Settings, chat_id: str, filename: str) -> None:

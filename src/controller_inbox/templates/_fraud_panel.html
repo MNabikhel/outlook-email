@@ -4,7 +4,7 @@
 <section class="panel fraud-panel {{ 'high' if check.held else doubt }}">
   <h3>Fraud check
     <small>
-      {% if doubt == 'high' %}possible payment fraud{% elif check.held %}held as possible payment fraud{% elif doubt == 'caution' %}double-check before paying{% elif check.verdict == 'safe' %}marked not fraud{% else %}nothing suspicious{% endif %}
+      {% if doubt == 'high' %}possible payment fraud{% elif check.held %}held as possible payment fraud{% elif doubt == 'caution' %}double-check before paying{% elif check.verdict == 'safe' %}marked not fraud{% elif 'not_read' in email.flags %}not checked: it couldn't be read{% else %}nothing suspicious{% endif %}
       · score {{ check.score }}
     </small>
   </h3>
