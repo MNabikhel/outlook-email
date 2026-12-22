@@ -1,0 +1,99 @@
+"""Common payment scams that change no bank details: money asked for in a way that can't be taken back, a card's number
+with its security code, a new site to pay on, a file that opens with the password of your email.
+
+Each is worth a phone call and never holds an email: a small vendor may take Zelle. A sentence that only lists ways to pay
+("you can pay by check, card or Zelle") asks for none of this, and nor does one that warns of it."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterator
+
+from controller_inbox.classify import _negated
+
+# A sentence, over line ends but not over an empty line. Its length has a limit, so a long email is still read quickly.
+_SENTENCE = re.compile(r"(?:[^.!?\n]|\.(?=\S)|\n(?![ \t]*\n)){1,500}")
+_WORTH_READING = re.compile(
+    r"zelle|venmo|cash\s?app|bitcoin|\bbtc\b|crypto|ethereum|usd[tc]\b|tether|\bbc1|\b0x|prepaid|cvv|cvc|security\s+code|portal|website|page|link|password",
+    re.I,
+)
+_WARNS = re.compile(r"\b(?:never|nobody|no\s+one|beware|scam\w*|phishing)\b", re.I)
+_DENIES = re.compile(r"\b(?:not|no\s+longer|cannot|won't|don't|doesn't|didn't|can't|fraud\w*)\b", re.I)
+
+_COIN = r"(?:bitcoins?|btc|crypto(?:\s?currency)?|ethereum|usd[tc]|tether)"
+_APP = r"(?:zelle|venmo|cash\s?app)"
+_PREPAID = r"(?:prepaid|pre-paid)\s+(?:(?:debit|visa|money)\s+)?cards?"
+_WAYS = r"(?:" + _COIN + r"|" + _APP + r"|" + _PREPAID + r")\b"
+# "Send the funds by Zelle", "pay $7,912.44 in USDT", "Zelle the balance to 555-0177".
+_PAID_SO = re.compile(
+    r"\b(?:pay|send|remit|transfer|wire|make|settle|submit|deposit)\b.{0,120}?\b(?:by|via|through|in|with|using|over|on|to\s+(?:our|my|this|the))\s+(?:(?:a|our|my)\s+)?"
+    + _WAYS + r"|\b(?:zelle|venmo)\s+(?:(?:the|this|your)\s+(?:\w+\s+)?(?:payment|funds|money|balance|deposit|amount)|\$\s?\d)",
+    re.I | re.S,
+)
+_MONEY = re.compile(r"\b(?:payments?|funds|money|balance|invoices?|deposit|amount|bill|fees?|tax(?:es)?|penalty|total|pay|remit|settle)\b|\$\s?\d", re.I)
+# Ways to pay to choose from. Bitcoin beside a prepaid card is no such list.
+_OTHER_WAYS = re.compile(
+    r"\b(?:checks?|cheques?|credit\s+cards?|debit\s+cards?|cards?|cash(?!\s?app)|ach|online|paypal|bank\s+transfer)\b", re.I
+)
+_CHOICE = re.compile(r"\b(?:you|customers|clients|guests)\s+(?:can|may|could)\b|\b(?:we|i)\s+(?:also\s+)?(?:accept|take)\b|\bif\s+you\b|\b(?:payment\s+)?(?:options|methods)\b", re.I)
+_DONE = re.compile(r"\b(?:i|we|they|he|she|you)\s+(?:already\s+)?(?:paid|sent)\b", re.I)
+_WALLET = re.compile(r"\b(?:bc1[a-z0-9]{8,80}|0x[a-f0-9]{4,40})\b", re.I)
+
+_CARD_CODE = re.compile(
+    r"\b(?:e-?mail|send|reply|text|fax|forward|give|provide)\b.{0,160}?\bcard\b.{0,120}?\b(?:cvv2?|cvc2?|security\s+code|3[- ]digit\s+code)\b", re.I | re.S
+)
+_BY_PHONE = re.compile(r"\b(?:by|over\s+the)\s+(?:tele)?phone\b|\bwhen\s+you\s+call\b|\bcall\s+us\b", re.I)
+
+_NEW_PORTAL = re.compile(
+    r"\bnew\s+(?:(?:online|secure|vendor|customer|supplier)\s+)?(?:payments?|billing|remittance)\s+(?:portal|website|site|page|link|platform)\b", re.I
+)
+_USE_LINK = re.compile(
+    r"\b(?:use|click|follow|pay\s+(?:at|on|through|via|using|with))\s+(?:on\s+)?(?:this|the)\s+(?:(?:new|secure|following|payment)\s+)?(?:link|portal|website|site|page)\b", re.I
+)
+_FROM_NOW = re.compile(r"\b(?:from\s+now\s+on|going\s+forward|from\s+today|in\s+(?:the\s+)?future|all\s+(?:future\s+)?(?:payments|invoices)|future\s+(?:payments|invoices)|instead\s+of)\b", re.I)
+
+_MAIL_PASSWORD = re.compile(
+    r"\b(?:sign|log)(?:ging|ing)?[\s-]*(?:in|on)\b.{0,60}?\b(?:e-?mail|outlook|office\s?365|microsoft\s?365)\b.{0,30}?\bpassword\b"
+    r"|\b(?:enter|confirm|use|verify)\s+your\s+.{0,40}?\be-?mail\b.{0,30}?\bpassword\b",
+    re.I | re.S,
+)
+_TO_SEE = re.compile(r"\b(?:view|open|see|access|review|sign|download|release)\b.{0,60}?\b(?:documents?|files?|invoices?|payments?|remittances?|authori[sz]ation|statements?|voicemail)\b", re.I | re.S)
+
+
+def found_in(text: str, *, ours: bool = False) -> Iterator[tuple[str, re.Match[str]]]:
+    """Each scam the sender's words show, with the sentence it is in. ``ours``: from a domain the user trusts, where a
+    sign-in with the work password is how the company's own programs open."""
+    if not _WORTH_READING.search(text):
+        return
+    said: set[str] = set()
+    before = ""
+    for match in _SENTENCE.finditer(text):
+        sentence, earlier = match.group(0), before
+        before = sentence
+        if not sentence.strip() or not _WORTH_READING.search(sentence) or _WARNS.search(sentence):
+            continue
+        denied = _DENIES.search(sentence)
+        for key, found in (
+            ("odd_payment", _odd_payment(sentence)),
+            ("card_details", not denied and _CARD_CODE.search(sentence) and not _BY_PHONE.search(sentence)),
+            ("new_portal", _new_portal(sentence, earlier)),
+            ("mail_password", not ours and not denied and _MAIL_PASSWORD.search(sentence) and _TO_SEE.search(f"{earlier} {sentence}")),
+        ):
+            if found and key not in said:
+                said.add(key)
+                yield key, match
+
+
+def _odd_payment(sentence: str) -> bool:
+    if _WALLET.search(sentence) and _MONEY.search(sentence):
+        return True
+    asked = _PAID_SO.search(sentence)
+    if not asked or not _MONEY.search(sentence) or _DONE.search(sentence) or _CHOICE.search(sentence) or _negated(sentence, asked.start()):
+        return False
+    # From the asking on: "our ACH is being updated, please send it by Zelle" gives no choice.
+    return not _OTHER_WAYS.search(re.sub(_PREPAID, " ", sentence[asked.start() :], flags=re.I))
+
+
+def _new_portal(sentence: str, earlier: str) -> bool:
+    both = f"{earlier} {sentence}"
+    return bool(_USE_LINK.search(sentence) and _NEW_PORTAL.search(both) and _FROM_NOW.search(both))

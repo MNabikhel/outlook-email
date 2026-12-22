@@ -25,7 +25,7 @@ from functools import lru_cache
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
-from controller_inbox import company, pay_accounts
+from controller_inbox import company, pay_accounts, pay_scams
 from controller_inbox.held_text import HeldText, begins, carried, held_texts, text_key
 from controller_inbox.classify import (
     AUTOMATED_SENDERS,
@@ -55,6 +55,10 @@ POINTS = {
     "bank_change_attachment": 20,
     "bank_change_told": 10,
     "payment_route": 15,
+    "odd_payment": 15,
+    "card_details": 15,
+    "new_portal": 15,
+    "mail_password": 15,
     "gift_cards": 35,
     "account_numbers": 12,
     "payment_request": 5,
@@ -81,6 +85,10 @@ LABELS = {
     "bank_change_attachment": "Attachment mentions changed bank details",
     "bank_change_told": "Says someone else's changed bank details were checked",
     "payment_route": "Asks to be paid another way than before",
+    "odd_payment": "Asks to be paid in a way that can't be taken back",
+    "card_details": "Asks for a card number with its security code",
+    "new_portal": "Says to pay on a new site from now on",
+    "mail_password": "Asks you to sign in with the password of your email",
     "gift_cards": "Asks for gift cards",
     "account_numbers": "Gives account or routing numbers",
     "payment_request": "Asks for a payment or wire",
@@ -107,9 +115,11 @@ SOFT_BANK = {"bank_change_quoted", "bank_change_attachment", "model_said_bank_ch
 # Without one of these there is nothing to steal, so other oddities stay quiet.
 # Worth a phone call before paying, from anyone and whatever the score: never enough to hold an email.
 CALL_FIRST = {"bank_change_told", "payment_route"}
-CONTEXT = CORE | SOFT_BANK | CALL_FIRST | {"account_numbers", "payment_request", "lookalike_domain", "display_name_spoof", "reported"}
+# And so is one that shows a common scam, though it is about no bank details (pay_scams).
+SCAMS = {"odd_payment", "card_details", "new_portal", "mail_password"}
+CONTEXT = CORE | SOFT_BANK | CALL_FIRST | SCAMS | {"account_numbers", "payment_request", "lookalike_domain", "display_name_spoof", "reported"}
 # What a caution about something else than bank details or gift cards is worth a phone call for.
-ASKS = {"account_numbers", "payment_request", "lookalike_domain"}
+ASKS = SCAMS | {"account_numbers", "payment_request", "lookalike_domain"}
 # What a report teaches to weigh more: what sets the email apart. Not that it asks for a payment, gives an account or is due
 # today, as every vendor's ordinary invoice does.
 LEARNABLE = {
@@ -851,6 +861,8 @@ def assess(
     gift = _gift_ask(own) or _gift_ask(own_full)
     if gift:
         add("gift_cards", evidence.quote(gift.string, gift))
+    for key, said in pay_scams.found_in(own_full, ours=bool(trusted_domain)):
+        add(key, evidence.quote(own_full, said))
     account = ACCOUNT_RE.search(own)
     if account:
         add("account_numbers", evidence.quote(own, account))
@@ -952,7 +964,7 @@ def assess(
         # Only someone you trust saying it was fake ("it was not them") keeps it quiet: anyone
         # can write "this is not phishing" above a forged thread.
         level = "caution"
-    elif keys & CALL_FIRST:
+    elif keys & (CALL_FIRST | SCAMS):
         level = "caution"
     elif "model_said_bank_change" in keys:
         # The local model read a bank-detail change (reading.overlay_reading raised a caution for it). Its points

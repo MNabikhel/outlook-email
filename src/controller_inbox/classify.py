@@ -367,7 +367,7 @@ _ELSEWHERE = (
     r"(?:disregard|ignore|discard|void|do\s+not\s+use|don't\s+use)\s+(?:the|our|any|all)\s+(?:(?:earlier|previous|old|prior|other)\s+)?"
     r"(?:" + _BANK_DETAILS + r"|banking)\s+(?:(?:(?:that|which)\s+)?(?:is|are|was|were)\s+)?(?:(?:printed|shown|listed|given|stated)\s+)?"
     r"(?:(?:on|in|at)\s+(?:the|our|that|this|your|any|last)\s+(?:\w+\s+){0,2}?(?:invoices?|bills?|statements?|pdf|sheet|letter|footer|foot|"
-    r"bottom|form|contract|quote)\b|(?:that\s+)?(?:we|i)\s+(?:sent|gave)\b|you\s+have\b)|"
+    r"bottom|form|contract|quote)\b|(?:on|in|at)\s+(?:invoice\s+)?(?=[\w-]{0,20}\d)[\w-]{3,40}|(?:that\s+)?(?:we|i)\s+(?:sent|gave)\b|you\s+have\b)|"
     r"(?:use|follow)\b[^.\n]{0,20}?\b" + _BANK_DETAILS + r"\b[^.\n]{0,60}?\b(?:instead\s+of|rather\s+than|and\s+not)\s+(?:the\s+)?"
     r"(?:ones?|those|account)\b|"
     r"(?:wire|wiring|ach|bank(?:ing)?|remittance|payment)\s+(?:details|instructions|information|info|form|sheet)\b[\s\S]{0,200}?"
