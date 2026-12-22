@@ -163,10 +163,6 @@ def worked_out(text: str) -> float | None:
     return last
 
 
-# "185 same as last month": a price with no mark, known by what it is like.
-_AS_BEFORE = re.compile(r"(?<![\w.,/#:$-])(?P<sum>" + _A_NUMBER + r"),?\s+(?:(?:the\s+)?same\s+as\s+(?:last|usual|before|always)|as\s+(?:usual|always)|like\s+last\s+(?:time|month|year))\b", re.IGNORECASE)
-
-
 def amount_owed(text: str) -> float | None:
     """What a text says is owed: the sum it calls so, else its total, else the only sum in it. None when two could be meant."""
     return amount_said(text)[0]
@@ -194,8 +190,6 @@ def amount_said(text: str) -> tuple[float | None, str]:
         top, others = max(totals), sorted({*totals, *_found(_EVERY_SUM, whole)} - {max(totals)})[:30]
         if any(round(top - one, 2) in others and round(top - one, 2) != one for one in others):
             return top, "total"  # "the regular 5,850 plus your part, 412 even, so 6,262 all together"
-    if not totals and len(as_before := {_value(match.group("sum")) for match in _AS_BEFORE.finditer(whole)} - {0.0}) == 1:
-        return as_before.pop(), "total"
     if not totals and not _EVERY_SUM.search(whole):
         totals = some(_BARE_TOTAL_AFTER)
     if totals:

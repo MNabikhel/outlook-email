@@ -145,6 +145,7 @@ _YOU_PAID = re.compile(
     r"\bdeposit\s+(?:was|has\s+been|of\s+\S+\s+(?:was|has\s+been))\s+(?:paid|received|posted|returned|applied|credited)\b|\b(?:received|got|thank\s+you\s+for|thanks\s+for|return(?:ing)?|refund(?:ing)?|less)\s+(?:the\s+|your\s+)?(?:\$[\d,.]{1,14}\s+)?(?:\w+\s+)?(?:deposit|down\s+payment|advance)\b|"
     # Money on its way to the reader: a customer's deposit, their own given back, an advance on their pay.
     r"\b(?:i|we)(?:'ll|'ve|\s+will|\s+have)?\s+(?:send|sent|pay|paid|mail(?:ed)?|drop|wired?)\s+(?:you\s+)?(?:the|a|our)\s+(?:\$[\d,.]{1,14}\s+)?(?:deposit|down\s+payment|advance|retainer)\b|\bback\s+to\s+you\b|\b(?:paid|sent)\s+to\s+you\b|"
+    r"\byou(?:'re|\u2019re|\s+are)\s+(?:due|owed)\s+\$|"
     r"\b(?:direct|mobile|bank|cash)\s+deposits?\b|\bdeposited\b|\b(?:our|my)\s+(?:deposit|down\s+payment|payment|check)\b|\byour\s+(?:invoice|customer)\b|\b(?:cash|salary|payroll|pay)\s+advance\b",
     re.IGNORECASE,
 )

@@ -28,8 +28,8 @@ class Said:
 # Each is a signal of the fraud check and the flag the email gets for it, in the order that decides which one is told.
 TRICKS = {
     "look_alike_sender": Said(
-        "Call the sender on a number you already have: the address is not quite theirs",
-        "This came from an address almost the same as the one you know. Compare the two letter by letter, and don't use a number or an address from this email.",
+        "Call the sender on a number you already have before paying or sending anything",
+        "The address is not quite theirs: it is almost the same as the one you know. Compare the two letter by letter, and don't use a number or an address from this email.",
         "Comes from an address almost, but not quite, like the real one. Call them on a number you already have before you answer or pay.",
     ),
     "favour_asked": Said(
