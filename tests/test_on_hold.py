@@ -180,3 +180,9 @@ def test_what_is_owed_by_a_day_says_which_bills_have_no_due_date(store, settings
     events = list(assistant.answer_stream(store, settings, "What do we owe by December 31?", today=TODAY.isoformat()))
     said = "".join(event["text"] for event in events if event["type"] == "delta")
     assert "1 bill has no due date and isn't counted: ask *which bills have no due date?* to see it. It comes to $40,500.00." in said, said
+
+
+def test_next_months_rent_is_still_a_bill_when_its_reminder_names_last_months(store, settings):
+    _mail(store, settings, "may", "Invoice RC-4471", "Invoice number: RC-4471\nAmount due: $8,450.00\nDue date: December 1, 2026", sender=CONCRETE, days=30.0)
+    _mail(store, settings, "june", "Rent reminder", "Hi, a reminder that January rent of $8,450.00 is due January 1, 2027. We have not yet received payment for RC-4471 either.", sender=CONCRETE, days=1.0)
+    assert not [title for title in _tasks(store, settings) if title.startswith("Another copy")]

@@ -673,9 +673,10 @@ ALIKE = "Same sender and amount as another bill: check it isn't the same one"
 def _asks_again(bill: dict[str, Any], first: dict[str, Any]) -> bool:
     """Whether a later bill, one of the two without a number, is the earlier one again: the same email or file, or a reminder.
     Never with another day due (next month's rent is a bill of its own), but for a reminder that names the earlier one's
-    number: "we have not received rent KP-4471" asks for that one, by whatever day it now gives."""
+    number: "we have not received rent KP-4471" asks for that one, by a day near its own. A month on, it is next month's bill."""
     number = first["invoice"]
-    if bill["_reminds"] and len(number) > 3 and re.search(r"\d", number) and re.search(rf"(?<![\w-]){re.escape(number)}(?![\w-])", bill["_words"], re.IGNORECASE):
+    soon = not (bill["due"] and first["due"]) or abs((date.fromisoformat(bill["due"]) - date.fromisoformat(first["due"])).days) <= 20
+    if soon and bill["_reminds"] and len(number) > 3 and re.search(r"\d", number) and re.search(rf"(?<![\w-]){re.escape(number)}(?![\w-])", bill["_words"], re.IGNORECASE):
         return True
     if bill["due"] and first["due"] and bill["due"] != first["due"]:
         return False
