@@ -142,9 +142,12 @@ def of_words(fields: ExtractedFields, subject: str, said: str, received: date | 
 # The line that gives what a paper comes to ("Total", "Amount due"), and one that gives what it takes off ("Total credit").
 _TOTAL_LINE = when_used(
     r"(?:^|\||(?<=[.!?] ))[ \t]{0,20}(?:(?P<credit>(?:total[ \t]+(?:amount[ \t]+)?credit(?:ed)?|credit[ \t]+total|amount[ \t]+credited|total[ \t]+to[ \t]+be[ \t]+credited)"
-    r"(?![ \t]*(?:limit|available|terms|card)))|(?:please[ \t]+(?:pay|remit)(?:[ \t]+(?:this|the)[ \t]+amount)?|balance(?:[ \t]+(?:outstanding|owing))?|(?:(?:invoice|grand|net|document)[ \t]+)?(?:total(?:[ \t]+(?:amount|balance))?(?:[ \t]+(?:now[ \t]+)?due)?|(?:amount|balance)(?:[ \t]+now)?[ \t]+due)))"
+    r"(?![ \t]*(?:limit|available|terms|card)))|(?:please[ \t]+(?:pay|remit)(?:[ \t]+(?:this|the)[ \t]+amount)?"
+    # Other ways of saying what is to pay.
+    r"|(?:total|amount|balance|net)(?:[ \t]+amount)?[ \t]+(?:now[ \t]+)?payable|amount[ \t]+to[ \t]+pay|due[ \t]+now"
+    r"|(?:grand[ \t]+)?total[ \t]*(?:\((?:USD|CAD|EUR|GBP)\)|(?:incl?\.?|including)[ \t]+(?:sales[ \t]+)?(?:tax|GST|HST|VAT))|balance(?:[ \t]+(?:outstanding|owing))?|(?:(?:invoice|grand|net|document)[ \t]+)?(?:total(?:[ \t]+(?:amount|balance))?(?:[ \t]+(?:now[ \t]+)?due)?|(?:amount|balance)(?:[ \t]+now)?[ \t]+due)))"
     r"[ \t:=|]{0,20}(?P<sign>[-\u2212(](?=[$\u20ac\u00a3\d]|US\$|CA\$))?(?:(?:US\$|CA\$|[$\u20ac\u00a3]|USD|CAD|EUR|GBP)[ \t]{0,3})?(?P<sign2>[-\u2212(](?=[$\d]))?"
-    r"(?P<figure>\d[\d,]{0,15}\.\d{2})(?!\d)(?P<tail>[ \t]{0,3}\)?[ \t]{0,3}CR\b|\)?-(?=[ \t]{0,20}(?:\||$)))?",
+    r"(?P<figure>\d[\d,]{0,15}\.\d{2})(?!\d)(?P<tail>[ \t]{0,3}\)?[ \t]{0,3}CR\b(?!\.?[ \t]{0,3}cards?\b)|\)?-(?=[ \t]{0,20}(?:\||$)))?",
     re.I | re.M,
 )
 

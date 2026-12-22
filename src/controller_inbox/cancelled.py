@@ -37,6 +37,16 @@ _STILL_OWED = when_used(
     r"|(?:attached|new|corrected)\s+copy\s+(?:below\s+)?replaces|still\s+(?:due|owed|payable|valid))\b")
 
 
+# "PO number: 4410", "Quote - 4410": another paper's number, which only has the same digits as the invoice's.
+_ANOTHER_PAPERS = when_used(r"(?i)\b(?:order|p\.?o\.?|quote|quotation|estimate)(?:\s*(?:number\b|no\b\.?))?[\s:#.,\u2013\u2014-]{0,5}§(?!§)")
+
+
+def _marked(number: re.Pattern[str], text: str) -> str:
+    """The text with "§" for the number where it can be the invoice's: not where it is said to be an order's or a quote's."""
+    marked = number.sub(lambda found: "§§" if found[0].lower().startswith("inv") else "§", text)
+    return _ANOTHER_PAPERS.sub(" ", marked).replace("§§", "§")
+
+
 def core(number: str) -> str:
     """The number without "INV" before it, Sage's "-IN" after it, or zeros in front."""
     plain = re.sub(r"(?i)^inv(?:oice)?[\s#.:-]*(?=\d)", "", number.strip())
@@ -62,7 +72,7 @@ def says(number: re.Pattern[str], email: EmailRecord) -> bool | None:
     if re.match(r"(?i)\s*(?:re|fw|fwd):", subject):
         subject = ""  # an earlier email's words
     typed = pay_sentences.without_footers(pay_sentences.typed(email.body_text or "")[:4000])
-    named = [number.sub("§", one) for one in [subject, *pay_sentences.sentences(typed)] if number.search(one)]
+    named = [marked for one in [subject, *pay_sentences.sentences(typed)] if "§" in (marked := _marked(number, one))]
     if not named:
         return None
     if _DOUBTED & set(email.flags) or _FOR_THE_PAID.search(typed) or _STILL_OWED.search(typed):
