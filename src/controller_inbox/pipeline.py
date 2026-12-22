@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -22,7 +23,7 @@ from controller_inbox.extract import (
     redact_financial_secrets,
     sha256_bytes,
 )
-from controller_inbox.models import AttachmentRecord, DocumentType, EmailRecord, ExtractedFields, RawMessage
+from controller_inbox.models import AttachmentRecord, Changed, DocumentType, EmailRecord, ExtractedFields, RawMessage
 from controller_inbox.calendar_events import all_over, invitation_method
 from controller_inbox.fraud import (
     FREEMAIL,
@@ -68,7 +69,15 @@ def process_message(
     as_of=None,
     now: datetime | None = None,
 ) -> EmailRecord:
-    now = now or datetime.now(timezone.utc)
+    """Read a message and store it, or what another copy of it adds."""
+    while True:
+        try:
+            return _read_message(raw, store, settings, mailbox, as_of=as_of, now=now or datetime.now(timezone.utc))
+        except Changed:  # you showed a value on one of its files while another copy was read: read with that
+            continue
+
+
+def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Mailbox | None, *, as_of, now: datetime) -> EmailRecord:
     existing = store.get_email(raw.id)
     if existing is not None and existing.model_status in KEEP_READINGS and not raw.attachments:
         return existing
@@ -141,9 +150,10 @@ def process_message(
     was_gone = store.held_gone([raw.id]).get(raw.id)
     if was_gone and was_gone["marked"]:
         verdicts = ["fraud_confirmed"]
+    ctx = trust_context(store, settings)
     check = assess_email(
         store,
-        trust_context(store, settings),
+        ctx,
         SimpleNamespace(
             id=raw.id, subject=clean.subject, body_text=body_text, sender_name=raw.sender_name, sender_email=raw.sender_email,
             reply_to=raw.reply_to, attachments=att_records, flags=verdicts, threading=dict(raw.threading),
@@ -277,9 +287,15 @@ def process_message(
     # which meeting it named, so Outlook's own copy of that meeting isn't shown either.
     with store.transaction() as conn:
         latest = store.get_email(raw.id, conn=conn)
+        if latest is not None and existing is not None and _shown_by_you(latest) != _shown_by_you(existing):
+            raise Changed(raw.id)
         verdict_changed = latest is not None and _keep_user_state(record, latest)
+        # You reported or trusted someone while it was read: the check that follows that looks at stored mail only.
+        verdict_changed |= store.said_by_user(conn=conn) != ctx.mark
         corrected = latest is not None and existing is not None and latest.model_status == "corrected" != existing.model_status
         store.upsert_email(record, conn=conn)
+        if not corrected and not verdict_changed:
+            save_check(store, record, check, now=now, conn=conn)
         store.save_invites(record.id, found, sender=raw.sender_email, received=record.received_at, held=attachments_locked(record),
                            sender_name=raw.sender_name,
                            expanded=now.astimezone(timezone.utc).isoformat(timespec="seconds"), conn=conn)
@@ -297,10 +313,8 @@ def process_message(
         elif verdict_changed:
             # Checked again under the verdict given meanwhile, as it would have been from the start.
             reassess_email(store, settings, store.get_email(record.id) or record, now=now)
-        else:
-            save_check(store, record, check, now=now)
         cost_codes.refresh(store, settings, email_ids=[record.id])
-        _settle_conversation(store, settings, record, conversation, now=now)
+        _settle_conversation(store, settings, store.get_email(record.id) or record, conversation, now=now)
         stored = store.get_email(record.id) or record
         if was_gone or attachments_locked(stored) != (existing is not None and attachments_locked(existing)):
             recheck_passed_on(store, settings, [record.id], now=now)  # who passed it on, read before it
@@ -329,6 +343,12 @@ def _only_talks(check, said: str) -> bool:
     """Whether an email that quotes a held one only writes about it: it brings no file to enter, and isn't a bare
     forward."""
     return check.passes_on and not check.carried.files and not check.carried.own_invoice and bool(said.strip())
+
+
+def _shown_by_you(email: EmailRecord) -> list[tuple]:
+    """The values you showed on the email's files."""
+    return sorted((att.id, field, str(entry.get("value"))) for att in email.attachments
+                  for field, entry in att.extracted_fields.taught.items() if entry.get("by") == "you")
 
 
 def _keep_user_state(record: EmailRecord, latest: EmailRecord) -> bool:
@@ -487,7 +507,7 @@ def _add_files(
         _read_as_taught(store, raw.sender_email, record, anchor)
     # Keep dashboard edits from landing between this last read and the attachment merge.
     with store.transaction() as conn:
-        email = store.get_email(email.id, conn=conn) or email
+        email = store.get_email(email.id, conn=conn) or replace(email, read_as=b"")  # stored again when it was deleted meanwhile
         held = {att.id for att in email.attachments}
         added = [record for record in records if record.id not in held]
         earlier = list(email.attachments)
@@ -968,7 +988,8 @@ def _say_what_for(classified: Classification, check, verdicts: list[str]) -> Non
 
 
 def rescore_stored(
-    store: Store, settings: Settings, email: EmailRecord, check, *, now: datetime | None = None, settle: bool = True
+    store: Store, settings: Settings, email: EmailRecord, check, *, now: datetime | None = None, settle: bool = True,
+    save: Callable[[EmailRecord], None] | None = None,
 ) -> EmailRecord:
     """Refile a stored email after its fraud level changed (a verdict, a trusted domain, a report).
 
@@ -982,13 +1003,13 @@ def rescore_stored(
     duplicate flags change), and an invoice that is clean now settles its conversation (``_settle_conversation``).
 
     Raises ``Changed``, with nothing saved, when the user gave a verdict on it or corrected it since ``email`` was
-    loaded: ``fraud.reassess_email`` and ``fraud.refile_checked`` file it again from what it is now.
+    loaded: ``fraud._check_and_file``, which gives it its ``save``, files it again from what it is now.
     """
     # How it was filed until now. Not ``attachments_locked``: "Not fraud" puts its flag on the email first.
     was_held = "fraud_risk" in email.flags or email.category == DocumentType.PAYMENT_INSTRUCTION_CHANGE
     passed_on = "carries_held_mail" in email.flags
     holders, conversation = score_again(store, settings, email, check, now=now)
-    store.upsert_email(email, unless_changed=True)
+    (save or store.upsert_email)(email)
     if attachments_locked(email) != was_held or ("carries_held_mail" in email.flags) != passed_on:
         from controller_inbox import cost_codes
 

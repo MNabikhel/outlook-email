@@ -194,12 +194,12 @@ def test_a_save_that_would_undo_a_click_is_refused_and_changes_nothing(store, se
     services.fraud_verdict(store, settings, "a", "fraud", now=NOW)
     now = store.get_email("a")
     with pytest.raises(Changed):
-        store.upsert_email(email, unless_changed=True)
+        store.upsert_email(email)
     assert store.get_email("a") == now
     now.flags.append("x")
-    store.upsert_email(now, unless_changed=True)
+    store.upsert_email(now)
     now.flags.append("y")
-    store.upsert_email(now, unless_changed=True)  # saved by its own hand since: not a change by another
+    store.upsert_email(now)  # saved by its own hand since: not a change by another
     assert store.get_email("a").flags[-2:] == ["x", "y"]
 
 

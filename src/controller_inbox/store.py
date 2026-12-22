@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Iterable, Iterator
+from typing import Any, Callable, Iterable, Iterator
 
 from controller_inbox.models import (
     READING_VERSION,
@@ -550,16 +550,18 @@ def _text(value: str | None) -> str:
 
 def _filed_as(row: sqlite3.Row, files: Iterable[sqlite3.Row]) -> bytes:
     """A mark of how an email is filed, from its row and its files': another one after a verdict, a correction, a field
-    taught, a reading by the model or a file added. A digest, so a copy of the email made without what is held in it
-    doesn't carry it here."""
-    held = [row["category"], row["flags"], _col(row, "model_status", ""), row["extracted"], *sorted(f"{file['id']} {len(file['extracted_text'] or '')}" for file in files)]
+    taught, a reading by the model, a file added or one read again. A digest, so a copy of the email made without what
+    is held in it doesn't carry it here."""
+    held = [row["category"], row["flags"], _col(row, "model_status", ""), row["extracted"]]
+    for file in sorted(files, key=lambda file: file["id"]):
+        held += [file["id"], file["extracted_fields"], file["extracted_text"]]
     return hashlib.blake2b("\0".join(item or "" for item in held).encode(errors="replace"), digest_size=16).digest()
 
 
 def _filed_now(conn: sqlite3.Connection, email_id: str) -> bytes | None:
     """The mark of an email as it is filed at this moment; None when it is gone."""
     row = conn.execute("SELECT category, flags, model_status, extracted FROM emails WHERE id = ?", (email_id,)).fetchone()
-    return _filed_as(row, conn.execute("SELECT id, extracted_text FROM attachments WHERE email_id = ?", (email_id,)).fetchall()) if row else None
+    return _filed_as(row, conn.execute("SELECT id, extracted_fields, extracted_text FROM attachments WHERE email_id = ?", (email_id,)).fetchall()) if row else None
 
 
 class Store:
@@ -635,20 +637,35 @@ class Store:
             conn.execute(f"DELETE FROM sync_state WHERE key NOT IN ({keep})", sorted(SETTING_KEYS))
         return removed
 
-    def upsert_email(self, email: EmailRecord, *, conn: sqlite3.Connection | None = None, unless_changed: bool = False) -> None:
+    def change_email(self, email_id: str, change: Callable[[EmailRecord], object]) -> EmailRecord | None:
+        """Change a stored email: ``change`` is given it as it is now, and it is saved, unless ``change`` returns False.
+        That can take a while (a file read again) without anything else having to wait. When the user gave a verdict on the
+        email, corrected it or showed a value on it meanwhile, ``change`` is given it again as it is then. Returns the email
+        as it is stored; None when it is gone."""
+        while (email := self.get_email(email_id)) is not None:
+            if change(email) is False:
+                return email
+            try:
+                self.upsert_email(email)
+            except Changed:
+                continue
+            return self.get_email(email_id)
+        return None
+
+    def upsert_email(self, email: EmailRecord, *, conn: sqlite3.Connection | None = None) -> None:
         """Save an email as it was read or filed. What the user did with its tasks stays as it is here, whatever the
         copy handed in says (``_put_tasks``): a click while the email was being read or filed again isn't undone.
-        ``unless_changed``: for a stored email filed again. Raises ``Changed``, with nothing saved, when it isn't filed
-        as it was when ``email`` was loaded, so what the user said about it meanwhile isn't written over."""
+        One that was loaded from here and changed is saved only on what it was: raises ``Changed``, with nothing saved,
+        when it isn't filed any more as it was when ``email`` was loaded, or is gone. So what the user said about it
+        meanwhile is never written over; ``change_email`` and ``fraud.refile_checked`` work it out again from what it is."""
         if conn is None:
             with self.transaction() as conn:
-                return self.upsert_email(email, conn=conn, unless_changed=unless_changed)
+                return self.upsert_email(email, conn=conn)
         filed = conn.execute(
             "SELECT category, flags, COALESCE(done_at, '') AS done_at, COALESCE(later_until, '') AS later_until FROM emails WHERE id = ?",
             (email.id,),
         ).fetchone()
-        if unless_changed and email.read_as and _filed_now(conn, email.id) != email.read_as:
-            raise Changed(email.id)
+        self.still_as_read(email, conn)
         conn.execute("DELETE FROM held_gone WHERE email_id = ?", (email.id,))  # it is back: it is held or not itself
         conn.execute(
             """
@@ -747,6 +764,11 @@ class Store:
         self._file_keys(conn, email)
         if email.read_as:
             email.read_as = _filed_now(conn, email.id) or b""
+
+    def still_as_read(self, email: EmailRecord, conn: sqlite3.Connection) -> None:
+        """Raises ``Changed`` when a loaded email isn't filed any more as it was then, or is gone."""
+        if email.read_as and _filed_now(conn, email.id) != email.read_as:
+            raise Changed(email.id)
 
     def _put_tasks(self, conn: sqlite3.Connection, email: EmailRecord, filed: sqlite3.Row | None) -> None:
         """Save an email's tasks as it is filed now. A task it had keeps the status it has here: ticked, reopened, put
@@ -1708,7 +1730,8 @@ class Store:
         a page: what every email is judged by."""
         with self._use(conn) as conn:
             return repr([tuple(conn.execute(sql).fetchone()) for sql in (
-                "SELECT COUNT(*), MAX(created_at) FROM fraud_trust", "SELECT COUNT(*), MAX(created_at) FROM corrections",
+                "SELECT group_concat(kind || ' ' || value || ' ' || verdict || ' ' || created_at) FROM (SELECT * FROM fraud_trust ORDER BY kind, value)",
+                "SELECT COUNT(*), MAX(created_at) FROM corrections",
                 "SELECT COUNT(*) FROM fraud_log WHERE event IN ('marked_safe', 'marked_fraud', 'trusted', 'reported', 'untrusted')",
                 "SELECT COUNT(*), MAX(created_at) FROM page_fixes",
             )])
@@ -3099,8 +3122,8 @@ class Store:
         with self.connect() as conn:
             return conn.execute("DELETE FROM fraud_trust WHERE kind = ? AND value = ?", (kind, value.lower())).rowcount > 0
 
-    def save_fraud_check(self, email_id: str, score: int, level: str, signals: list[dict], at: str) -> None:
-        with self.connect() as conn:
+    def save_fraud_check(self, email_id: str, score: int, level: str, signals: list[dict], at: str, *, conn: sqlite3.Connection | None = None) -> None:
+        with self._use(conn) as conn:
             conn.execute(
                 """
                 INSERT INTO fraud_checks(email_id, score, level, signals, checked_at) VALUES (?, ?, ?, ?, ?)
@@ -3110,8 +3133,8 @@ class Store:
                 (email_id, score, level, _dumps(signals), at),
             )
 
-    def fraud_check(self, email_id: str) -> dict[str, Any] | None:
-        with self.connect() as conn:
+    def fraud_check(self, email_id: str, *, conn: sqlite3.Connection | None = None) -> dict[str, Any] | None:
+        with self._use(conn) as conn:
             row = conn.execute("SELECT * FROM fraud_checks WHERE email_id = ?", (email_id,)).fetchone()
         if not row:
             return None
@@ -3149,8 +3172,8 @@ class Store:
             ).fetchall()
         return [{**dict(row), "signals": _loads(row["signals"], []), "flags": _loads(row["flags"], [])} for row in rows]
 
-    def log_fraud(self, row: dict[str, Any]) -> None:
-        with self.connect() as conn:
+    def log_fraud(self, row: dict[str, Any], *, conn: sqlite3.Connection | None = None) -> None:
+        with self._use(conn) as conn:
             conn.execute(
                 """
                 INSERT INTO fraud_log(at, email_id, event, level, score, sender_email, subject, signals, note)
@@ -3803,9 +3826,10 @@ def _first_readings(conn: sqlite3.Connection, email_id: str) -> dict[str, tuple[
 def _kept_text(att: AttachmentRecord, stored: tuple[str, str, str] | None) -> str:
     """The text to store for the file: its first reading, when the text handed back is only that reading as it was
     shown (the vision model's pages and the user's fixes laid over it). Saving the shown text would make a fix
-    permanent: Undo couldn't take it back, and a vision reading read again would be laid over itself."""
+    permanent: Undo couldn't take it back, and a vision reading read again would be laid over itself. As it was shown
+    when the email was loaded, too: a fix may be made or taken back, or the file read better, before it is saved."""
     text = att.extracted_text or ""
-    if stored is not None and stored[0] == (att.sha256 or "") and text == stored[2]:
+    if stored is not None and stored[0] == (att.sha256 or "") and text in (stored[2], att.as_loaded):
         return stored[1]
     return text
 
@@ -3882,6 +3906,8 @@ def _email_from_rows(
         )
         for item in attachment_rows
     ]
+    for att in attachments:
+        att.as_loaded = att.extracted_text
     return EmailRecord(
         id=row["id"],
         subject=row["subject"],

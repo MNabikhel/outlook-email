@@ -144,7 +144,10 @@ def record_correction(
     }
     store.add_correction(row)
     export_training(store, settings)
+    from controller_inbox import calendar_events, cost_codes, fraud, pipeline
+
     logged: set[str] = set()
+    held = fraud.attachments_locked(email)
     while True:
         try:
             email, recheck, was_held = _file_corrected(store, settings, email, row, now=now, logged=logged)
@@ -152,16 +155,15 @@ def record_correction(
             email = store.get_email(email_id)
             if email is None:
                 raise KeyError(email_id) from None
+            if corrected != DocumentType.PAYMENT_INSTRUCTION_CHANGE and fraud.attachments_locked(email) and not held:
+                return row  # held since you said so: only what you say about that lets it go, and then it is filed as this
             continue
         break
 
-    from controller_inbox import calendar_events, cost_codes, fraud, pipeline
-
-    if recheck is not None:
-        fraud.save_check(store, email, recheck, now=now)
-        if fraud.attachments_locked(email) != was_held:
-            pipeline.follow_hold_change(store, settings, email, now=now)
-            fraud.recheck_passed_on(store, settings, [email.id], now=now)
+    email = store.get_email(email_id) or email
+    if recheck is not None and fraud.attachments_locked(email) != was_held:
+        pipeline.follow_hold_change(store, settings, email, now=now)
+        fraud.recheck_passed_on(store, settings, [email.id], now=now)
     calendar_events.follow_hold(store, settings, email, now=now)  # held or cleared by the correction: its meetings follow
 
     cost_codes.refresh(store, settings, email_ids=[email.id])
@@ -285,7 +287,10 @@ def _file_corrected(store: Store, settings: Settings, email: EmailRecord, row: d
 
     assign_script_draft(email, said)
     email.model_status = "corrected"
-    store.upsert_email(email, unless_changed=True)
+    with store.transaction() as conn:
+        store.upsert_email(email, conn=conn)
+        if recheck is not None:
+            fraud.save_check(store, email, recheck, now=now, conn=conn)
     return email, recheck, was_held
 
 

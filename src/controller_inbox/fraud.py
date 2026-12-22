@@ -36,7 +36,8 @@ from controller_inbox.classify import (
 from controller_inbox.models import Changed
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    import sqlite3
+    from collections.abc import Callable, Iterable
 
     from controller_inbox.config import Settings
     from controller_inbox.models import EmailRecord
@@ -386,9 +387,16 @@ class TrustContext:
     known: dict[str, int] = field(default_factory=dict)
     names: dict[str, str] = field(default_factory=dict)
     weights: dict[str, float] = field(default_factory=dict)
+    mark: str = ""  # what the user had said when this was read (``Store.said_by_user``)
 
     def __post_init__(self) -> None:
         self.names = name_index(self.names)
+
+    def renew(self, store: "Store", settings: "Settings") -> None:
+        """Read it again when the user trusted or reported someone, or gave a verdict, since: whoever files many emails
+        with it goes on with what is so now."""
+        if self.mark != store.said_by_user():
+            vars(self).update(vars(trust_context(store, settings)))
 
 
 def name_key(name: str) -> str:
@@ -442,7 +450,7 @@ def domain_matches(domain: str, trusted: set[str] | list[str]) -> str:
 
 def trust_context(store: "Store", settings: "Settings") -> TrustContext:
     # Not a free-mail domain, though: a mailbox at gmail.com does not make every gmail.com sender a colleague.
-    ctx = TrustContext(domains={domain for domain in settings.trusted_domain_list if domain not in FREEMAIL})
+    ctx = TrustContext(domains={domain for domain in settings.trusted_domain_list if domain not in FREEMAIL}, mark=store.said_by_user())
     for row in store.trust_entries():
         if row["kind"] == "domain":
             (ctx.domains if row["verdict"] == "safe" else ctx.fraud_domains).add(row["value"])
@@ -1225,13 +1233,17 @@ def held_email_gone(store: "Store", settings: "Settings", email_id: str, *, now:
     held = [text for text in held_texts(store) if text.id == email_id]
     near = HeldNear(conversation_of_keys(store, held[0].keys), held)
     for other_id in store.cleared_ids():
-        email = store.get_email(other_id)
-        if email is None:
-            continue
-        email.flags = [flag for flag in email.flags if flag != "fraud_cleared"]
-        carries = _carried(store, email, near)
-        if carries.passes_on or carries.files:
-            store.upsert_email(email)
+        waits = False
+
+        def take_back(email: "EmailRecord") -> bool:
+            nonlocal waits
+            cleared, email.flags = "fraud_cleared" in email.flags, [flag for flag in email.flags if flag != "fraud_cleared"]
+            carries = _carried(store, email, near)
+            waits = cleared and bool(carries.passes_on or carries.files)
+            return waits
+
+        email = store.change_email(other_id, take_back)
+        if email is not None and waits:
             reassess_email(store, settings, email, now=now)
 
 
@@ -1497,11 +1509,13 @@ def flagged(store: "Store", *, limit: int = 100, offset: int = 0) -> list[dict]:
     return rows
 
 
-def save_check(store: "Store", email: "EmailRecord", check: FraudCheck, *, now: datetime | None = None, event: str = "") -> None:
-    """Remember the check; log it when it flags something new or changes level."""
+def save_check(store: "Store", email: "EmailRecord", check: FraudCheck, *, conn: "sqlite3.Connection", now: datetime | None = None,
+               event: str = "") -> None:
+    """Remember the check; log it when it flags something new or changes level. In the same transaction (``conn``) as the
+    email it was made on is saved, so an older check never takes the place of a newer one."""
     at = _stamp(now)
-    previous = store.fraud_check(email.id)
-    store.save_fraud_check(email.id, check.score, check.level, check.signal_dicts(), at)
+    previous = store.fraud_check(email.id, conn=conn)
+    store.save_fraud_check(email.id, check.score, check.level, check.signal_dicts(), at, conn=conn)
     changed = (previous is None and check.level != "none") or (previous is not None and previous["level"] != check.level)
     if event or changed:
         store.log_fraud(
@@ -1515,7 +1529,8 @@ def save_check(store: "Store", email: "EmailRecord", check: FraudCheck, *, now: 
                 "subject": email.subject,
                 "signals": check.signal_dicts(),
                 "note": f"was {previous['level']}" if previous and previous["level"] != check.level else "",
-            }
+            },
+            conn=conn,
         )
 
 
@@ -1524,63 +1539,82 @@ def reassess_email(store: "Store", settings: "Settings", email: "EmailRecord", *
     """Run the check again on a stored email and refile it when it is held now or no longer, or when what the check
     says about it changed: its summary and tasks say why it is held, or what to call about."""
     from controller_inbox.actions import held_words
+
+    def said_otherwise(email: "EmailRecord", check: FraudCheck) -> bool:
+        said = CAUTION_FLAGS - {"payment_caution"}
+        held = check.level == "high"
+        kept = [flag for flag in email.flags if flag not in CAUTION_FLAGS]
+        return bool(
+            held != ("fraud_risk" in email.flags)
+            or said & set(email.flags) != said & set(check.flags)
+            # Marked as fraud when it was held already: it says so now.
+            or (held and email.model_status == "script_draft" and email.summary != held_words([*kept, *check.flags]).summary)
+        )
+
+    return _check_and_file(store, settings, email, ctx=ctx, now=now, event=event, when=said_otherwise)
+
+
+def refile_checked(store: "Store", settings: "Settings", email: "EmailRecord", *, ctx: TrustContext | None = None,
+                   now: datetime | None = None, settle: bool = True, change: "Callable[[EmailRecord], object] | None" = None,
+                   keep: "Callable[[EmailRecord], None] | None" = None) -> "EmailRecord":
+    """File a stored email again under a fresh fraud check, and keep that check: saved (logged when its level
+    changed) and its meetings following a hold, as ``reassess_email`` does. An email held by a refile then says
+    why it is held: the panel, the log and Ask CloseDesk give the signals that hold it. ``change`` and ``keep``: see
+    ``_check_and_file``."""
+    return _check_and_file(store, settings, email, ctx=ctx, now=now, settle=settle, change=change, keep=keep)[0]
+
+
+def _check_and_file(
+    store: "Store", settings: "Settings", email: "EmailRecord", *, ctx: TrustContext | None, now: datetime | None, event: str = "",
+    settle: bool = True, when: "Callable[[EmailRecord, FraudCheck], bool] | None" = None,
+    change: "Callable[[EmailRecord], object] | None" = None, keep: "Callable[[EmailRecord], None] | None" = None,
+) -> tuple["EmailRecord", FraudCheck | None]:
+    """The one way a stored email is checked and filed again. It and its check are saved together, and only on what they
+    were worked out from: when the user gave a verdict on it, corrected it, showed a value on it, or trusted or reported
+    someone meanwhile, it is all done again from what is so now. A hold is never let go by work that began before it.
+
+    ``when``: whether it needs filing again under this check; otherwise only its caution follows. ``change``: something
+    to change on it first, given the email as it is now each time; nothing is done when it returns False. ``keep``: what
+    is put back on it once it is filed, before it is saved."""
+    from controller_inbox import calendar_events
     from controller_inbox.pipeline import rescore_stored
 
     ctx = ctx or trust_context(store, settings)
     while True:
+        ctx.renew(store, settings)
+        if change is not None and change(email) is False:
+            return email, None
         check = assess_email(store, ctx, email)
-        held = check.level == "high"
-        was_caution = "payment_caution" in email.flags
-        said = CAUTION_FLAGS - {"payment_caution"}
-        kept = [flag for flag in email.flags if flag not in CAUTION_FLAGS]
+
+        def save(filed: "EmailRecord", changed: bool = True, check: FraudCheck = check) -> None:
+            if keep is not None and changed:
+                keep(filed)
+            with store.transaction() as conn:
+                if store.said_by_user(conn=conn) != ctx.mark:
+                    raise Changed(filed.id)
+                if changed:
+                    store.upsert_email(filed, conn=conn)
+                else:
+                    store.still_as_read(filed, conn)
+                save_check(store, filed, check, conn=conn, now=now, event=event)
+
         try:
-            if (
-                held != ("fraud_risk" in email.flags)
-                or said & set(email.flags) != said & set(check.flags)
-                # Marked as fraud when it was held already: it says so now.
-                or (held and email.model_status == "script_draft" and email.summary != held_words([*kept, *check.flags]).summary)
-            ):
-                email = rescore_stored(store, settings, email, check, now=now)
-            elif (check.level == "caution") != was_caution:
-                email.flags = kept + check.flags
-                store.upsert_email(email, unless_changed=True)
-        except Changed:  # given a verdict or corrected while it was checked: checked again as it is now
+            if when is None or when(email, check):
+                email = rescore_stored(store, settings, email, check, now=now, settle=settle, save=save)
+            else:
+                caution = (check.level == "caution") != ("payment_caution" in email.flags)
+                if caution:
+                    email.flags = [flag for flag in email.flags if flag not in CAUTION_FLAGS] + check.flags
+                save(email, caution)
+        except Changed:
             if (latest := store.get_email(email.id)) is None:
                 return email, check  # deleted in Outlook meanwhile
             email = latest
             continue
         break
-    save_check(store, email, check, now=now, event=event)
-    from controller_inbox import calendar_events
-
     # Held now, its invitation's meetings go (only which it named stays); cleared, they are read again.
     calendar_events.follow_hold(store, settings, store.get_email(email.id) or email, now=now)
     return email, check
-
-
-def refile_checked(store: "Store", settings: "Settings", email: "EmailRecord", *, ctx: TrustContext | None = None,
-                   now: datetime | None = None, settle: bool = True) -> "EmailRecord":
-    """File a stored email again under a fresh fraud check, and keep that check: saved (logged when its level
-    changed) and its meetings following a hold, as ``reassess_email`` does. An email held by a refile then says
-    why it is held: the panel, the log and Ask CloseDesk give the signals that hold it."""
-    from controller_inbox.pipeline import rescore_stored
-
-    ctx = ctx or trust_context(store, settings)
-    while True:
-        check = assess_email(store, ctx, email)
-        try:
-            email = rescore_stored(store, settings, email, check, now=now, settle=settle)
-        except Changed:  # given a verdict or corrected while it was checked: filed again from what it is now
-            if (latest := store.get_email(email.id)) is None:
-                return email  # deleted in Outlook meanwhile
-            email = latest
-            continue
-        break
-    save_check(store, email, check, now=now)
-    from controller_inbox import calendar_events
-
-    calendar_events.follow_hold(store, settings, email, now=now)
-    return email
 
 
 def _take_back_cleared(store: "Store", email_ids: list[str]) -> None:
