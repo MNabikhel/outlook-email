@@ -15,15 +15,15 @@ from openpyxl import Workbook
 from controller_inbox import ocr, web
 from controller_inbox.folder_mail import ingest_folder
 from controller_inbox.models import RawMessage
-from controller_inbox.pipeline import ingest_demo, process_message
+from controller_inbox.pipeline import process_message
 from helpers import PAGE
 from msgfactory import XLSX, write_msg
 
 
 @pytest.fixture
-def demo(store, settings, as_of_now):
-    ingest_demo(store, settings, now=as_of_now)
-    return store
+def demo(loaded):
+    """The sample mailbox, copied from the one reading of it (see `loaded`)."""
+    return loaded
 
 
 @pytest.fixture

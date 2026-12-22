@@ -598,7 +598,7 @@ def code_invoice(store: Store, settings: Settings, email_id: str, codes: list[st
 def findings(store: Store, email: EmailRecord, limit: int = 20) -> list[dict]:
     """What Ask CloseDesk noted while reading an email's files, for its page. None while it is held as possible payment
     fraud, or passes on one that is: the notes say what those files say (the account to pay, say)."""
-    if fraud.attachments_locked(email) or fraud.carries_held_mail(store, email):
+    if fraud.says_held_words(store, email):
         return []
     return store.findings(email.id, limit=limit)
 

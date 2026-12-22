@@ -348,7 +348,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "export":
-        text = export_actions_csv(store)
+        text = export_actions_csv(store, board_day(store, settings).isoformat())
         if args.output:
             try:
                 # As the page's download: with the mark that says it is UTF-8, for Excel, and each row's own line end kept.
@@ -1176,7 +1176,7 @@ def _print_csv(text: str) -> None:
     sys.stdout.write(text)
 
 
-def export_actions_csv(store: Store) -> str:
+def export_actions_csv(store: Store, today: str = "") -> str:
     buf = io.StringIO()
     writer = csv.writer(buf)
     writer.writerow(
@@ -1187,7 +1187,7 @@ def export_actions_csv(store: Store) -> str:
         writer.writerow(
             [
                 action.priority.value,
-                action.due_date or "",
+                (action.shown_day(today) if today else action.due_date) or "",
                 action.status.value,
                 _cell(action.title),
                 _cell(email.subject),

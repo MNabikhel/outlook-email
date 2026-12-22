@@ -10,7 +10,6 @@ import pytest
 from fastapi.testclient import TestClient
 
 from controller_inbox import appearance, web
-from controller_inbox.pipeline import ingest_demo
 from helpers import PAGE
 
 PAGES = ("/app", "/app/settings", "/", "/settings", "/inbox", "/chat/window")
@@ -18,9 +17,9 @@ SAME = {"origin": "http://testserver"}
 
 
 @pytest.fixture
-def demo(store, settings, as_of_now):
-    ingest_demo(store, settings, now=as_of_now)
-    return store
+def demo(loaded):
+    """The sample mailbox, copied from the one reading of it (see `loaded`)."""
+    return loaded
 
 
 @pytest.fixture
