@@ -1,0 +1,100 @@
+"""The other email with the same invoice number: which it is, what differs, and what the user said about the two.
+
+Two emails with one invoice number are one bill sent twice, a corrected bill, or two vendors' own numbers. Nobody can
+tell for sure but the user: this says what is known, and remembers the answer (``copy_answers``)."""
+
+from __future__ import annotations
+
+from datetime import date
+
+from controller_inbox import bills, fraud
+from controller_inbox.actions import received_day
+from controller_inbox.clock import day_words, format_when
+from controller_inbox.models import EmailRecord
+from controller_inbox.money import fmt_money, symbol_for
+from controller_inbox.pipeline import repeats
+from controller_inbox.services import Invalid, Missing
+from controller_inbox.store import Store, invoice_key
+
+# Others with the number, past which the rest are only counted.
+MOST = 3
+
+
+def _bill(store: Store, settings, email: EmailRecord, key: str, today: date) -> tuple[dict, int]:
+    """The bill of ``email`` with this invoice number ({} when it isn't read as one), and how many bills it brings."""
+    found = bills.of_one(store, settings, email, today)
+    return next((bill for bill in found if invoice_key(bill["invoice"]) == key), found[0] if len(found) == 1 else {}), len(found)
+
+
+def _differs(email: EmailRecord, mine: dict, other: EmailRecord, theirs: dict) -> tuple[list[str], bool]:
+    """What isn't the same on the two, and whether the invoice came as the same file."""
+    said = []
+    a, b = mine.get("amount"), theirs.get("amount")
+    if a is None or b is None:
+        said.append("CloseDesk couldn't read the amount on " + ("either" if a is None and b is None else "this one" if a is None else "that one"))
+    elif mine["currency"] != theirs["currency"]:
+        said.append(f"{mine['amount_label']} here, {theirs['amount_label']} on that one")
+    elif round(a - b, 2):
+        said.append(f"{fmt_money(abs(round(a - b, 2)), symbol=symbol_for(mine['currency']))} {'more' if a > b else 'less'} on this one")
+    if mine.get("due") and theirs.get("due") and mine["due"] != theirs["due"]:
+        said.append(f"due {day_words(mine['due'])} here, {day_words(theirs['due'])} on that one")
+    here, there = (email.sender_email or "").lower(), (other.sender_email or "").lower()
+    if here != there:
+        said.append(f"sent from {here or 'no address'}, that one from {there or 'no address'}")
+    same_file = bool({att.sha256 for att in email.attachments if att.sha256} & {att.sha256 for att in other.attachments if att.sha256})
+    return said, same_file
+
+
+def view(store: Store, settings, email: EmailRecord, today: date) -> dict | None:
+    """The box over an email flagged as a possible duplicate, for both views; None for any other. Nothing on held
+    mail: it isn't to be paid or closed as a copy, it is to be checked by phone."""
+    if "duplicate_invoice" not in email.flags or fraud.attachments_locked(email):
+        return None
+    number = email.extracted.primary_invoice or ""
+    others = store.get_emails(repeats(store, email))
+    others = sorted((other for other in others.values() if not fraud.attachments_locked(other)), key=lambda one: one.received_at or "")
+    if not others:
+        return None
+    mine, count = _bill(store, settings, email, invoice_key(number), today)
+    rows = []
+    for other in others[:MOST]:
+        differs, same_file = _differs(email, mine, other, _bill(store, settings, other, invoice_key(number), today)[0])
+        rows.append({
+            "id": other.id, "sender": other.sender_name or other.sender_email or "an unknown sender", "subject": other.titled,
+            "when": format_when(other.received_at or "", settings.tz, today), "same_file": same_file, "done": store.is_done(other.id),
+            "differs": "; ".join(differs)[:1].upper() + "; ".join(differs)[1:],
+        })
+    return {
+        "invoice": number,
+        "others": rows,
+        "more": max(0, len(others) - MOST),
+        "closed": email.id in store.closed_copies(),
+        # An email that brings other bills too isn't closed for one of them.
+        "bills": count,
+    }
+
+
+def answer(store: Store, settings, email_id: str, said: str, *, now=None) -> str:
+    """"same": this email is another copy of a bill that is in the mail already, so it is done, without the bill being
+    called done. "different": they are two bills, so this one isn't flagged because of the others any more. The key of
+    the notice that says what was done."""
+    email = store.get_email(email_id)
+    if email is None:
+        raise Missing(email_id)
+    if said not in ("same", "different"):
+        raise Invalid("Say whether it is the same bill or a different one.")
+    if fraud.attachments_locked(email):
+        raise Invalid(notice="copy-held")
+    others = [other.id for other in store.get_emails(repeats(store, email)).values() if not fraud.attachments_locked(other)]
+    if "duplicate_invoice" not in email.flags or not others:
+        raise Invalid(notice="copy-none")
+    if said == "same":
+        today = received_day(None, settings.tz)
+        if len(bills.of_one(store, settings, email, today)) > 1:
+            raise Invalid(notice="copy-several")
+        store.answer_copy(email_id, others, "same")
+        store.set_done(email_id, True)
+        return "copy-closed"
+    store.answer_copy(email_id, others, "different")
+    fraud.refile_checked(store, settings, email, now=now, settle=False)
+    return "copy-different"

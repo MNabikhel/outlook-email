@@ -1968,3 +1968,9 @@ dialog.update-ask progress { width: 100%; }
   .item-subj, .item-snip, .item-from { white-space: normal; overflow: visible; display: block; -webkit-line-clamp: none; }
   .enter, .item.leaving { animation: none; }
 }
+
+/* The other email with the same invoice number, and what differs. */
+.rd-alert.plain { background: var(--surface); border-color: var(--border-strong, var(--border)); }
+.same-bill p { margin: 0 0 6px; color: var(--text); }
+.same-bill .row-actions { margin-top: 8px; }
+.differs { background: var(--warn-soft); color: var(--warn); font-weight: 600; padding: 1px 5px; border-radius: 4px; }

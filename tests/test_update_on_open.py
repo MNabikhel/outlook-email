@@ -461,7 +461,7 @@ def test_while_mail_is_processed_the_question_says_so(download, settings, store,
     question = asked_at_start(store, settings)
     busy = question.view(store, settings, "running")
     assert busy["ask"] is True and busy["busy"] is True and busy["busy_message"] == updates.BUSY
-    assert busy["done_message"] == "The mail is done: CloseDesk can update now."
+    assert busy["done_message"] == "That is done: CloseDesk can update now."
     assert question.view(store, settings, "done")["busy"] is False
 
 
@@ -600,7 +600,7 @@ def test_settings_update_button_waits_only_for_mail_the_person_asked_for(downloa
         release = threading.Event()
         assert app.state.job.start(lambda progress, release=release: release.wait(10), about=about)
         try:
-            assert client.get("/api/settings", headers=PAGE).json()["update"]["waits"] is waits
+            assert client.get("/api/settings", headers=PAGE).json()["update"]["waits"] == (updates.BUSY if waits else "")
             page = client.get("/settings").text
             button = page.split('action="/settings/update"', 1)[1].split("</form>", 1)[0]
             assert ("disabled" in button) is waits and ("It can update once" in page) is waits
@@ -621,7 +621,9 @@ def test_update_now_still_waits_for_mail_the_person_asked_to_be_processed(downlo
         assert app.state.job.start(lambda progress, release=release: release.wait(10), about=about)
         try:
             refused = TestClient(app).post("/api/update", headers=PAGE)
-            assert refused.status_code == 409 and refused.json()["detail"] == updates.BUSY, about
+            said = refused.json()["detail"]
+            assert refused.status_code == 409 and said.endswith("It can update once that is done."), about
+            assert ("reading scanned pages" if (about or {}).get("kind") == "vision" else "processing mail") in said
             assert app.state.job.snapshot()["stopping"] is False
         finally:
             release.set()
