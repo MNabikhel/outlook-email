@@ -28,9 +28,9 @@
 
 <section class="toolbar">
   <div class="tabs">
-    {% if older %}<a href="/digest?date={{ older }}">← {{ older }}</a>{% endif %}
-    {% if payload %}<a class="on" href="/digest?date={{ payload.date }}">{{ payload.date }}</a>{% endif %}
-    {% if newer %}<a href="/digest?date={{ newer }}">{{ newer }} →</a>{% endif %}
+    {% if older %}<a href="/digest?date={{ older }}">← {{ older | shortday }}</a>{% endif %}
+    {% if payload %}<a class="on" href="/digest?date={{ payload.date }}">{{ payload.date | shortday }}</a>{% endif %}
+    {% if newer %}<a href="/digest?date={{ newer }}">{{ newer | shortday }} →</a>{% endif %}
     <a href="/digests">All past digests</a>
   </div>
   <div class="tabs">
@@ -103,7 +103,7 @@
     <h3>Due today</h3>
     {{ item_list(payload.due_today, 'Nothing due today.', False) }}
     <h3>Coming up in the next 7 days</h3>
-    {{ item_list(payload.due_this_week, 'Nothing else dated this week.', False) }}
+    {% include "_coming_up.html" %}
   </article>
   {% if payload.finance or payload.invoices_to_enter or payload.cash_to_apply %}
   <article class="panel">

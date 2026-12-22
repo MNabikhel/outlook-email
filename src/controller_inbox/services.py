@@ -17,8 +17,9 @@ from datetime import date, datetime
 from controller_inbox import cost_codes, fraud, sort_again, vision
 from controller_inbox.actions import held_words, local_today
 from controller_inbox.classify import month_end
+from controller_inbox.clock import day_words
 from controller_inbox.config import Settings
-from controller_inbox.digest import build_digest, markdown_to_show
+from controller_inbox.digest import build_digest, coming_up, markdown_to_show
 from controller_inbox.invoices import WHOLE_EMAIL
 from controller_inbox.models import IMPORTANCE_LABELS, ActionStatus, DocumentType, EmailRecord
 from controller_inbox.profile import is_finance
@@ -64,6 +65,7 @@ def today_fields(as_of: date, *, sample: bool) -> dict:
         "today_long": f"{as_of.strftime('%A')}, {as_of.strftime('%B')} {as_of.day}, {as_of.year}",
         "days_to_close": (close - as_of).days,
         "close_date": close.isoformat(),
+        "close_label": day_words(close.isoformat(), as_of),
         "is_sample": sample,
     }
 
@@ -145,6 +147,7 @@ def digest_view(store: Store, as_of: date, wanted: str = "", *, history: int = 3
         if isinstance(payload, dict):
             _give_focus_rows_their_importance(store, payload)
             _say_which_are_held(store, payload)
+            payload["coming_up"] = coming_up(payload)
             row = {**row, "markdown": markdown_to_show(row, payload)}
     saved = store.list_digests(limit=history)
     current = row["period_date"] if row else ""
@@ -493,6 +496,19 @@ def correct_category(store: Store, settings: Settings, email_id: str, category: 
     return "corrected"
 
 
+def forget_lesson(store: Store, settings: Settings, correction_id: str) -> str:
+    """Take back what a correction teaches: what to say about it."""
+    from controller_inbox.learn import forget
+
+    try:
+        count = forget(store, settings, correction_id)
+    except KeyError:
+        raise Missing(correction_id) from None
+    refresh_digest(store, settings)
+    said = "Forgotten. The email you corrected stays as you filed it, and new mail no longer follows it."
+    return f"{said} {count} email{'' if count == 1 else 's'} it had filed {'was' if count == 1 else 'were'} filed again." if count else said
+
+
 def code_invoice(store: Store, settings: Settings, email_id: str, codes: list[str] | None = None, *, shown: list[str] | None = None) -> str:
     """Confirm the suggested cost code (``codes`` None; ``shown``: the codes the page suggested), or change it to
     ``codes`` and confirm that."""
@@ -573,11 +589,13 @@ def sort_offer(store: Store, job) -> dict | None:
 def stop_processing(job) -> str:
     """Ask the running job to stop: "stopping" (reading scans stops after its page), "stopping-model" (the model was
     hung up on: a file's summary or a related-mail question), "stopping-sort" (sorting the mail again stops after its
-    email), or "" when nothing is running."""
+    email), "stopping-files" (reading files again for a new version stops after its file), or "" when nothing is running."""
     now = job.snapshot() or {}
     model = bool(now.get("can_stop"))
     if not job.request_stop():
         return ""
     if (now.get("about") or {}).get("kind") == "sort":
         return "stopping-sort"
+    if model and now.get("stage") == "rereading":
+        return "stopping-files"
     return "stopping-model" if model else "stopping"

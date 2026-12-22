@@ -167,7 +167,7 @@ def test_done_redirect_stays_inside_the_dashboard(loaded, settings):
     client = TestClient(create_app(settings, loaded))
     action = loaded.get_email("demo-bec-wire").actions[0]
     response = client.post(f"/actions/{action.id}/complete?next=https://evil.example/", follow_redirects=False)
-    assert response.headers["location"] == "/actions"
+    assert response.headers["location"].split("?")[0] == "/actions" and "evil" not in response.headers["location"]
 
 
 

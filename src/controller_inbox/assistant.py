@@ -1651,8 +1651,8 @@ def _copies_once(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _bill_line(bill: dict[str, Any], numbers: dict, why: str = "") -> str:
-    what = " ".join(part for part in (bill["invoice"], bill["amount_label"]) if part)
-    why = "; ".join(part for part in (bill["due_note"], bill["note"], bills_warned(bill), why) if part)
+    what = " ".join(part for part in (bill["pay_app"], bill["invoice"], bill["amount_label"]) if part)
+    why = "; ".join(part for part in (bill["due_note"], bill["note"], bill["check"], bills_warned(bill), *(said["line"].rstrip(".") for said in (bill["hold"], bill["ok"], bill["credit"]) if said), why) if part)
     ref = f" [{numbers[bill['id']]}]" if bill["id"] in numbers else ""
     day = f"{day_words(bill['due'], date.fromisoformat(bill['due']))} · " if bill["due"] else "No due date · "
     return f"- {day}**{bill['vendor']}**" + (f" · {what}" if what else "") + (f" ({why})" if why else "") + ref
@@ -3135,7 +3135,7 @@ _ECHO_RE = re.compile(
         r"\s+".join(re.escape(word) for word in text.split()[:6])
         for text in (
             VERIFY, ANSWER_FROM_READING, TOOLS_GUIDE, SYSTEM,
-            "What you read with tools:", "Your draft answer:", "Your notes:", "Notes from earlier reading",
+            "What you read with tools:", "Your draft answer:", "Notes from earlier reading",
         )
     )
     + r"|(?:^|\n)[^\n]*· \d+ sections? · [\d,]+ characters"
@@ -3144,7 +3144,11 @@ _ECHO_RE = re.compile(
     # copied after the answer. Not an answer that says what day it is ("Today is 2026-10-06, so ...", or
     # "\nToday is 2026-10-08. It is 7 days overdue.").
     + r"|(?:^|\n)Today is \d{4}-\d\d-\d\d\.[ \t]*\n\s*(?:Focus list|Emails:|\[\d+\] \d{4}-\d\d-\d\d · )"
-    + r"|(?:(?<=[.!?]\s)|(?<=\n)|^)(?:[^.!?\n]|[.!?](?!\s))*\bnot asked about\b",
+    # The prompt's own words only: "Your notes:" with the list under it, its line for a file it didn't show, and that
+    # said as a sentence. "Grant has not asked about the lease" is an answer.
+    + r"|\bYour notes:[ \t]*\n\s*- "
+    + r"|(?:^|\n)[^\n]*; not asked about, read it with\b"
+    + r"|(?:(?<=[.!?]\s)|(?<=\n)|^)(?:[^.!?\n]|[.!?](?!\s))*\bis also attached, but (?:it )?is not asked about\b",
     re.IGNORECASE,
 )
 # The header line left on its own at the end of the answer, or just before an echo that was cut off.

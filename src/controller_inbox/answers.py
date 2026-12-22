@@ -82,6 +82,7 @@ class Answer:
         self.log = AnswerLog()
         self.finished = False  # it was written to its end
         self.ended = False  # nothing more is taken: finished, failed or stopped, and saved
+        self.asked = False  # its question is saved, and it is being written
         self.keep = True  # False: its conversation is being deleted, so nothing is saved
         self._lock = threading.RLock()
         self._lines: list[str] = []
@@ -221,6 +222,7 @@ class Answers:
                     finally:
                         self._end(answer)
 
+        answer.asked = True
         threading.Thread(target=work, name=f"answer-{answer.chat_id}", daemon=True).start()
 
     def _end(self, answer: Answer) -> None:
@@ -238,7 +240,8 @@ class Answers:
                 return False
         answer.keep = answer.keep and keep
         answer.hang_up.now()
-        self._end(answer)
+        if answer.asked:  # else ``write`` ends it, once its question is saved: never the answer before the question
+            self._end(answer)
         return True
 
     def stop_all(self) -> None:

@@ -38,6 +38,7 @@ WAITING_DAYS = 21
 AWAY_DAYS = 31
 # How many emails of a folder the digest as a file lists; the rest are counted.
 LISTED = 25
+NOTHING_COMING = "Nothing else is dated in the next 7 days."
 # Mail put away until today (later.py): the person asked to see it today, so it is on the list however much is overdue.
 BACK_TODAY = 900
 # Mail the person put on the list with "Needs me" (today.py): just after that.
@@ -110,7 +111,7 @@ def build_digest(
     now_due = sum(1 for a, _e in open_actions if a.due_date == today)
     overdue = [(a, e) for a, e in dated if a.due_date and a.due_date < today]
     due_today = [(a, e) for a, e in dated if a.due_date == today]
-    due_week = [(a, e) for a, e in dated if a.due_date and today < a.due_date <= week_end]
+    due_week = sorted(((a, e) for a, e in dated if a.due_date and today < a.due_date <= week_end), key=lambda one: one[0].due_date)
     undated = [(a, e) for a, e in open_actions if not a.due_date]
 
     emails_by_id: dict[str, EmailRecord] = {e.id: e for e in window_emails}
@@ -211,6 +212,7 @@ def build_digest(
         "cash_to_apply": [_email_card(e, as_of) for e in cash],
         "close_items": [_email_card(e, as_of) for e in close_items],
     }
+    payload["coming_up"] = coming_up(payload)
     if came is not None:
         payload["came"] = came
     if not save:
@@ -355,6 +357,26 @@ def more_said(payload: dict[str, Any]) -> str:
     digest saved before it was counted."""
     more = payload.get("more") or {}
     return " ".join(f"{more[key]}." for key in ("tasks_said", "emails_said") if more.get(key))
+
+
+def coming_up(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """What is due in the next 7 days, a group for each day, the soonest first: ``{"day", "label", "items"}``. One row
+    for each email, on its first day (``more``: how many others of its tasks are coming), and none for a day the focus
+    list says already ("Due Fri Sep 25"). Worked out from what a digest saves, so an older one has it too."""
+    said = {(row.get("email_id"), row.get("due")) for row in payload.get("focus") or [] if row.get("kind") in {"due_soon", "due_week"}}
+    first: dict[str, dict[str, Any]] = {}
+    for item in sorted(payload.get("due_this_week") or [], key=lambda item: item["due_date"]):  # within a day by priority, as saved
+        if (item["email_id"], item["due_date"]) in said:
+            continue
+        if item["email_id"] in first:
+            first[item["email_id"]]["more"] += 1
+        else:
+            first[item["email_id"]] = {**item, "more": 0}
+    days: dict[str, dict[str, Any]] = {}
+    for item in first.values():
+        day = days.setdefault(item["due_date"], {"day": item["due_date"], "label": item.get("due_label") or _short_day(item["due_date"]), "items": []})
+        day["items"].append(item)
+    return list(days.values())
 
 
 def _nothing_said(payload: dict[str, Any]) -> str:
@@ -511,8 +533,12 @@ def render_markdown(payload: dict[str, Any]) -> str:
             lines.append(f"- …and {len(rows) - LISTED} more in CloseDesk.")
         lines.append("")
     lines += ["## Coming up in the next 7 days", ""]
-    lines += _md_actions(payload["due_this_week"], "Nothing else is dated this week.")
-    lines.append("")
+    coming = coming_up(payload)
+    for day in coming:
+        lines += [f"### {day['label']}", ""]
+        lines += [f"- **{item['title']}** · {item['subject']}{_more_said(item)}" for item in day["items"]] + [""]
+    if not coming:
+        lines += [f"- {NOTHING_COMING}", ""]
     finance = [
         ("Invoices to enter", payload["invoices_to_enter"]),
         ("Cash to apply", payload["cash_to_apply"]),
@@ -520,7 +546,7 @@ def render_markdown(payload: dict[str, Any]) -> str:
     ]
     if any(rows for _, rows in finance):
         if payload.get("finance"):
-            lines += [f"## Month-end ({payload['days_to_close']} day(s) to {payload['close_date']})", ""]
+            lines += [f"## Month-end ({_days(payload)} to {_short_day(payload['close_date'])})", ""]
         else:
             lines += ["## Invoices & payments", ""]
         for heading, rows in finance:
@@ -548,10 +574,9 @@ def _amount(item: dict[str, Any]) -> str:
     return item.get("amount_label") or fmt_money(item.get("amount"))
 
 
-def _md_actions(items: list[dict[str, Any]], empty: str) -> list[str]:
-    if not items:
-        return [f"- {empty}"]
-    return [f"- **{item['title']}** — due {item['due_label'] or day_words(item['due_date'])} · {item['subject']}" for item in items]
+def _more_said(item: dict[str, Any]) -> str:
+    """" · +2 more", for an email with other tasks coming."""
+    return f" · +{item['more']} more" if item.get("more") else ""
 
 
 # The tags' and the alert's colors: the classic pages' (static/app.css), written out, as a page pasted into an email
@@ -614,6 +639,12 @@ def render_html(payload: dict[str, Any]) -> str:
             + rows(payload["critical_alerts"], "")
             + "</section>"
         )
+    coming = "".join(
+        f"<h3>{_esc(day['label'])}</h3><ul class='list'>"
+        + "".join(f"<li><strong>{_esc(item['title'])}</strong><span>{_esc(item['subject'] + _more_said(item))}</span></li>" for item in day["items"])
+        + "</ul>"
+        for day in coming_up(payload)
+    ) or f"<p class='empty'>{NOTHING_COMING}</p>"
     money = ""
     for heading, items in (
         ("Invoices to enter", payload.get("invoices_to_enter", [])),
@@ -624,13 +655,13 @@ def render_html(payload: dict[str, Any]) -> str:
             money += f"<h3>{heading} <small>{len(items)}</small></h3>" + rows(items, "", summary=False)
     if money:
         title = (
-            f"Month-end · {payload['days_to_close']} days to {payload['close_date']}"
+            f"Month-end · {_days(payload)} to {_short_day(payload['close_date'])}"
             if payload.get("finance")
             else "Invoices &amp; payments"
         )
         money = f"<h2>{title}</h2>" + money
     close_note = (
-        f" · month-end {payload['close_date']} ({payload['days_to_close']} days)" if payload.get("finance") else ""
+        f" · month-end {_short_day(payload['close_date'])} ({_days(payload)})" if payload.get("finance") else ""
     )
     new_mail = "".join(
         f"<h3>{heading} <small>{len(payload['new_mail'].get(folder, []))}</small></h3>"
@@ -679,7 +710,7 @@ def render_html(payload: dict[str, Any]) -> str:
   <h2>What came in since {_esc(since)}</h2>
   {new_mail}
   <h2>Coming up in the next 7 days</h2>
-  {rows(payload['due_this_week'], 'Nothing else is dated this week.', summary=False)}
+  {coming}
   {money}
   <h2>Snapshot</h2>
   <p class="stats">{k['emails']} new emails · {k['open_actions']} open tasks ({k['overdue_actions']} overdue) ·
@@ -718,6 +749,11 @@ def _long_date(value: date, *, short: bool = False) -> str:
     if short:
         return f"{value.strftime('%a')} {value.strftime('%b')} {value.day}"
     return f"{value.strftime('%A')}, {value.strftime('%B')} {value.day}, {value.year}"
+
+
+def _days(payload: dict[str, Any]) -> str:
+    """"1 day", "9 days": how far month-end is."""
+    return f"{payload['days_to_close']} day{'' if payload['days_to_close'] == 1 else 's'}"
 
 
 def _short_day(iso: str, today: date | None = None) -> str:

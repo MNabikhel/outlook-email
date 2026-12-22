@@ -12,7 +12,8 @@ from dateutil import parser as date_parser
 
 from controller_inbox import money
 from controller_inbox.classify import reads_as_credit, strip_html_comments
-from controller_inbox.documents import decode_text, extract_document, without_deletions
+from controller_inbox import file_kinds
+from controller_inbox.documents import TRACKED, cap, decode_text, extract_document, markup_table_text, without_deletions
 from controller_inbox.models import ExtractedFields
 from controller_inbox.ocr import image_text
 from controller_inbox.totals import is_total_label, is_total_word
@@ -37,11 +38,43 @@ _MIXED = r"(?=[A-Z]*\d)(?=\d*[A-Z])[A-Z0-9]{6,12}-\d{4}(?![\w-])"
 # Short groups, as FedEx and a staffing firm number theirs: "8-441-20987", "55-20987". Not "12-2026", a month, nor
 # "1-800-5550199", a phone.
 _GROUPS = r"(?!1-8\d\d-)\d{1,2}-(?:\d{3}-\d{4,8}|(?!(?:19|20)\d{2}(?!\d))\d{4,10})(?![\w-])"
-_INVOICE_ID = r"(?:" + _SLASHED + "|" + _MIXED + "|" + _GROUPS + r"|(?:[A-Z]{1,6}[-_]?\d{2,12}|(?!(?:19|20)\d{2}/\d)\d{3,12})" + _ID_TAIL + ")"
+# Letters that end a number are part of it: "GC-1180R" (the retainage on GC-1180), "10482A", "GC-1180-RET". Not a unit, a
+# currency or the next word run on to it ("5000LB", "10482DUE").
+_ID_ENDING = (
+    r"(?:-?(?:RET|R)(?![\w-])|(?!(?:LBS?|KGS?|HRS?|PCS|EA|DUE|NET|DAY|USD|CAD|EUR|GBP|AM|PM|X|K|M)(?![A-Z0-9]))(?-i:[A-Z]{1,3})(?![\w-]))?"
+)
+_INVOICE_ID = r"(?:" + _SLASHED + "|" + _MIXED + "|" + _GROUPS + r"|(?:[A-Z]{1,6}[-_]?\d{2,12}|(?!(?:19|20)\d{2}/\d)\d{3,12})" + _ID_TAIL + _ID_ENDING + ")"
 # The word before a number, also in a file's name ("Invoice_0000214.pdf", "Cedar_Inv 55120.pdf"): "inv" is not the start
 # of "invoice", nor of a number of its own ("INV-20551").
 _INVOICE_WORD = r"(?<![^\W_])(?:invoice|inv(?!oice|[-_/]?\d)\.?|bill)"
 INVOICE_RE = re.compile(_INVOICE_WORD + _NUMBER_WORD + r"[\s#:._-]*(" + _INVOICE_ID + r")", re.IGNORECASE)
+# "Invoices 55120, 55163 and 55170", "invoices #55120 ($2,310.00) & 55163": each number after the plural is one.
+_INVOICES_RE = re.compile(r"(?<![^\W_])(?:invoices|invs\.?)(?![^\W_])", re.IGNORECASE)
+_LISTED_ID = re.compile(r"(?:[A-Z]{1,6}[-_/]?)?\d[A-Z0-9]*(?:[-_][A-Z0-9]*\d[A-Z0-9]*)*(?:-(?:RET|R))?(?![\w%]|[.,]\d)", re.IGNORECASE)
+_BETWEEN_LISTED = re.compile(r"(?:\s{1,9}|\([^()\n]{0,60}\)|[$€£]\s?\d[\d,]*(?:\.\d\d)?|\d[\d,]*\.\d\d(?![\d.])|[,;&+#:/]|(?:and|or|nos?|numbers?|for)\b\.?)", re.IGNORECASE)
+
+
+def _listed_invoices(text: str) -> list[tuple[int, str]]:
+    """The numbers after "invoices", each with where it stands. Not a year, a date, or what is counted ("invoices 120
+    days past due")."""
+    found = []
+    for word in _INVOICES_RE.finditer(text):
+        at, end = word.end(), min(len(text), word.end() + 400)
+        while at < end:
+            if between := _BETWEEN_LISTED.match(text, at, end):
+                at = between.end()
+                continue
+            number = _LISTED_ID.match(text, at, end)
+            if number is None or (_COUNTED.match(text, number.end()) and text[number.end() : number.end() + 1] != "/"):
+                break
+            written = number.group(0)
+            if sum(ch.isdigit() for ch in written) < 3 or _NO_ID.fullmatch(written) or re.fullmatch(r"(?:19|20)\d\d", written):
+                break
+            found.append((at, _normalize_id(written)))
+            at = number.end()
+    return found
+
+
 # After a label that says a number follows ("Invoice Number", "Invoice No.", "Invoice #", "Invoice ID"), the number is
 # whatever stands there with a digit in it, whole: "17", "26-1187", "1YX4-KKQ1-4VJN", "SI/26/0118".
 _LABELLED_ID = r"(?=[A-Z0-9/.-]{0,24}\d)[A-Z0-9]{1,16}(?:[/.-](?=[A-Z0-9/.-]{0,16}\d)[A-Z0-9]{1,16}){0,5}(?![A-Z0-9]|[.,/-]\d)"
@@ -83,11 +116,37 @@ def _is_date(value: str) -> bool:
     except ValueError:
         return False
     return True
-INVOICE_BARE_RE = re.compile(r"\b(INV(?:/\d{2,8}){1,3}|INV[-_]?\d{3,8}(?:[-_]\d{1,8})*|IN[-_]?\d{4,8}(?:[-_]\d{1,8})*)\b", re.IGNORECASE)
-PO_RE = re.compile(
-    r"\b(?:purchase\s+order|p\.?o\.?)" + _NUMBER_WORD + r"[\s#:.-]*([A-Z]{1,4}-?(?:19|20)\d{2}(?:-\d{2,8})+|[A-Z]{0,4}-?\d{3,10})\b",
+INVOICE_BARE_RE = re.compile(
+    r"\b(INV(?:/\d{2,8}){1,3}|(?:INV[-_]?\d{3,8}(?:[-_]\d{1,8})*|IN[-_]?\d{4,8}(?:[-_]\d{1,8})*)" + _ID_ENDING + r")\b", re.IGNORECASE
+)
+# A PO number runs on through its groups: contractors number theirs by the job ("24118-44", "24-1187", "24-118-031",
+# "SC-24118-03"). Cut short, every PO on a job would be one PO.
+_PO_RE = re.compile(
+    r"\b(?:purchase\s+order|p\.?o\.?)" + _NUMBER_WORD + r"[\s#:.-]*((?>(?:[A-Z]{1,4}-?)?\d{1,10}(?:-(?:[A-Z]{1,3}-?)?\d{1,8}){0,3}(?:[A-Z](?![\w-]))?))(?!\w|-\d)",
     re.IGNORECASE,
 )
+# What stands after "PO" and is no number of one: a day, a month, a phone number.
+_NO_PO = re.compile(
+    r"\d{1,2}-\d{1,2}-(?:\d{4}|\d{2})|\d{4}-\d{1,2}-\d{1,2}|(?:0?[1-9]|1[0-2])-(?:19|20)\d{2}|\d{1,2}-?" + _MONTH + r"-?\d{2,4}|" + _MONTH + r"-?\d{1,4}(?:-\d{2,4})?|"
+    r"(?:1-)?\d{3}-\d{3}-\d{4}",
+    re.IGNORECASE,
+)
+
+
+def _po_numbers(text: str) -> list[str]:
+    """The PO numbers a text names. "1001-1002" is a run of POs, by its first."""
+    found = []
+    for match in _PO_RE.finditer(text):
+        value = match.group(1)
+        if _NO_PO.fullmatch(value) or not re.search(r"\d{3}", value):
+            continue
+        run = re.fullmatch(r"(\d{4,10})-(\d{4,10})", value)
+        if run and len(run.group(1)) == len(run.group(2)) and 0 < int(run.group(2)) - int(run.group(1)) < 100:
+            value = run.group(1)
+        found.append(_normalize_id(value))
+    return _unique(found)
+
+
 # An amount written European style ("4.210,50", "€48.000", "12,50"): thousands dots or decimal cents, so it
 # reads the same with a currency mark or without.
 _EU_FIGURE = r"[0-9]{1,3}(?:\.[0-9]{3})+(?:,[0-9]{2})?|[0-9]+,[0-9]{2}"
@@ -251,7 +310,7 @@ _ANY_DATE = (
 _DAY_CELL = re.compile(_ANY_DATE, re.IGNORECASE)
 _COLUMNS = (
     (r"(?:invoice|bill|pro)\s*(?:#|no\.?(?!\w)|number|id\b)", r"(?=[\w/.-]*\d)[\w/.-]+"),
-    (r"p\.?o\.?\s*(?:#|no\.?(?!\w)|number)", r"(?=[\w/.-]*\d)[\w/.-]+"),
+    (r"(?:(?:customer|cust\.?|client|your)\s+)?p\.?o\.?(?:\s*(?:#|no\.?(?!\w)|number))?", r"(?=[\w/.-]*\d)[\w/.-]+"),
     (r"(?:customer|account|order|reference|ref\.?)\s*(?:#|no\.?(?!\w)|number|id\b)", r"[*\w/.-]+"),
     (r"(?:payment\s+|net\s+)?due\s+date|date\s+due|(?:(?:invoice|bill(?:ing)?|statement|issued?|order|ship(?:ping|ped)?|service|posting)\s+)?date|tax\s+point", _ANY_DATE),
     (r"(?:(?:total|invoice)\s+)?(?:amount|balance)(?:\s+due)?|(?:grand\s+)?total(?:\s+amount)?(?:\s+due)?", _FIGURE),
@@ -276,7 +335,8 @@ _HEADINGS = re.compile(r"(?<![\w#])(?:(?:" + "|".join(label for label, _under in
 # named after the worksheet's ("A3: Due date | B3: 2027-01-08") or the block's first row ("Ref #: Pay by | KP-1: 11/15/2026").
 _PAIR = re.compile(r"^(?:[^|:\n]{1,60}:[ \t]*)?([A-Za-z][A-Za-z.# /-]{2,40}?)[ \t]*:?[ \t]*\|[ \t]*(?:[^|:\n]{1,60}:[ \t]*)?([^|\n:]{1,60})$", re.MULTILINE)
 _PAIR_LABEL = re.compile(
-    r"(?:invoice|bill|p\.?o\.?|purchase\s+order|credit\s+(?:memo|note))\s*(?:#|no\.?|num\.?|number)?|(?:payment\s+)?due(?:\s+date)?|date\s+due|"
+    r"(?:invoice|bill|(?:(?:customer|cust\.?|client|your)\s+)?p\.?o\.?|purchase\s+order|credit\s+(?:memo|note))\s*(?:#|no\.?|num\.?|number)?|"
+    r"(?:(?:invoice|bill(?:ing)?|issue)\s+)?date|(?:payment\s+)?due(?:\s+date)?|date\s+due|"
     r"(?:pay(?:ment)?|remit|respond)\s+by|(?:sub-?\s?|grand\s+|invoice\s+)?total(?:\s+(?:amount\s+)?(?:due|payable))?|"
     r"(?:(?:total|net|current|outstanding)\s+)?(?:amount|balance)\s+(?:due|payable|owing|owed|outstanding)|pay\s+this\s+amount|"
     r"final\s+amount|(?:credit|final)\s+total|(?:invoice|total)\s+amount|net\s+(?:due|payable)|total\s+(?:for\s+)?this\s+invoice|"
@@ -550,22 +610,29 @@ def extract_text_from_bytes(filename: str, content_type: str, data: bytes) -> st
         if structured:
             return structured
         if name.endswith((".txt", ".md")) or ctype.startswith("text/plain"):
-            return decode_text(data)[:400_000]
+            return cap(decode_text(data))
         if name.endswith((".ics", ".vcs")) or "calendar" in ctype:
             # An invitation is kept whole: its meetings are read again from it overnight, after an update and when
             # a hold is cleared, and a sample cut short of its END:VEVENT holds no meeting.
             return decode_text(data)[:400_000]
         if name.endswith(".rtf") or "rtf" in ctype:
-            return _rtf_text(data)
+            return cap(_rtf_text(data))
         if "html" in ctype or name.endswith((".html", ".htm")):
-            return html_to_text(decode_text(data))
-        if ctype.startswith("image/") or name.endswith((".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp")):
-            return image_text(data)
+            return cap(html_to_text(decode_text(data)))
+        if name.endswith(".xml") or ctype in ("text/xml", "application/xml"):
+            return cap(_xml_named_text(data, filename))
+        if name.endswith((".json", ".log")):
+            return cap(decode_text(data))
+        if ctype.startswith("image/") or name.endswith((".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp", ".jfif", ".heic", ".heif")):
+            # An iPhone photo can't be opened here, whatever its name.
+            return image_text(data) or (file_kinds.cant_read(".heic") if file_kinds.is_heif(data) else "")
         if name.endswith(".zip") or "zip" in ctype:
             return zip_text(data)
+        if note := file_kinds.cant_read(file_kinds.ending(name)):
+            return note
     except Exception as exc:  # extraction should never fail the pipeline
         return f"{EXTRACTION_ERROR} {exc}]"
-    # Last resort: if it looks like text, keep a sample. Cut on a character boundary, so a
+    # Last resort: if its start looks like text, it is read as text. The sample is cut on a character boundary, so a
     # UTF-8 character split at byte 2000 does not make a whole text file look binary.
     cut = min(len(data), 2000)
     back = 0
@@ -576,7 +643,7 @@ def extract_text_from_bytes(filename: str, content_type: str, data: bytes) -> st
         try:
             decoded = sample.decode("utf-8")
             if decoded.isprintable() or "\n" in decoded:
-                return decoded
+                return cap(decode_text(data))
         except UnicodeDecodeError:
             return ""
     return ""
@@ -596,9 +663,24 @@ _RTF_MARKS = {
 }
 
 
-def _rtf_text(data: bytes) -> str:
+def _xml_named_text(data: bytes, filename: str) -> str:
+    """An .xml file: an Excel or Word document saved as XML as what it is, a web page as its text, any other as its
+    fields, one a line."""
+    text = decode_text(data)
+    start = text[:4096]
+    if "urn:schemas-microsoft-com:office:spreadsheet" in start:
+        return markup_table_text(data, filename)
+    if "<w:wordDocument" in start or "<pkg:package" in start:
+        return file_kinds.word_xml_text(text)
+    if file_kinds.is_page(start):
+        return html_to_text(text)
+    return file_kinds.xml_text(text) or text
+
+
+def _rtf_text(data: bytes, *, accepted: bool = False) -> str:
     """The text of an RTF document. Characters written as codes (\\'a3 for £, \\u8364 for €) are decoded in
-    the document's code page; font and colour tables, pictures and other hidden groups are left out."""
+    the document's code page; font and colour tables, pictures and other hidden groups are left out. What a tracked
+    change deleted is marked "[deleted: …]", as in a .docx, or left out when ``accepted``."""
     raw = data.decode("latin-1")
     page = re.search(r"\\ansicpg(\d+)", raw[:4096])
     encoding = f"cp{page.group(1)}" if page else "cp1252"
@@ -608,7 +690,9 @@ def _rtf_text(data: bytes) -> str:
         encoding = "cp1252"
     out: list[str] = []
     coded = bytearray()  # \'hh bytes, decoded together so a two-byte character stays whole
-    groups: list[tuple[bool, int]] = []
+    groups: list[tuple[bool, int, bool]] = []
+    gone: list[tuple[int, int]] = []  # the pieces of ``out`` a tracked change deleted, first and past the last
+    deleted, since = False, 0
     hidden, fallback, drop = False, 1, 0  # after \uN, the next ``fallback`` characters repeat it for old readers
     for match in _RTF_TOKEN.finditer(raw):
         word, number, code, symbol, brace, text = match.groups()
@@ -616,14 +700,26 @@ def _rtf_text(data: bytes) -> str:
             out.append(coded.decode(encoding, errors="replace"))
             coded.clear()
         if brace == "{":
-            groups.append((hidden, fallback))
+            groups.append((hidden, fallback, deleted))
         elif brace == "}":
-            hidden, fallback = groups.pop() if groups else (hidden, fallback)
+            before = deleted
+            hidden, fallback, deleted = groups.pop() if groups else (hidden, fallback, deleted)
+            if before and not deleted:
+                gone.append((since, len(out)))
+            elif deleted and not before:
+                since = len(out)
             drop = 0
         elif symbol == "*" or word in _RTF_HIDDEN:
             hidden = True
         elif hidden:
             continue
+        elif word == "deleted" or (word == "plain" and deleted):
+            on = word == "deleted" and number != "0"
+            if on and not deleted:
+                since = len(out)
+            elif deleted and not on:
+                gone.append((since, len(out)))
+            deleted = on
         elif code:
             if drop:
                 drop -= 1
@@ -644,6 +740,17 @@ def _rtf_text(data: bytes) -> str:
             out.append(text)
     if coded:
         out.append(coded.decode(encoding, errors="replace"))
+    if deleted:
+        gone.append((since, len(out)))
+    marked = False
+    for first, last in gone:
+        lines = "".join(out[first:last]).replace("[", "(").replace("]", ")").split("\n")
+        out[first:last] = [""] * (last - first)
+        if last > first and not accepted:
+            out[first] = "\n".join(f"[deleted: {line}]" if line.strip() else line for line in lines)
+            marked = marked or any(line.strip() for line in lines)
+    if marked:
+        out.insert(0, TRACKED + "\n")
     text = "".join(out).encode("utf-16", "surrogatepass").decode("utf-16", errors="replace")
     return collapse_ws(re.sub(r"(?: \| )+(?=\n|$)", "", text))
 
@@ -1063,8 +1170,25 @@ def _due_dates(text: str, *, as_of: date, billed: bool) -> list[str]:
 
 
 def _cells(line: str) -> list[tuple[str, str]]:
-    """A row of a table read from a file, each cell with the heading the reader put before it ("Due Date: 13/01/2027")."""
-    return [(name.strip(), value.strip()) for name, _colon, value in (cell.strip().rpartition(": ") for cell in re.split(r"[|\t]", line))]
+    """A row of a table read from a file, each cell with the heading the reader put before it ("Due Date: 13/01/2027"),
+    or, on a worksheet, its column ("B5 (Terms): Net 30")."""
+    cells = [(name.strip(), value.strip()) for name, _colon, value in (cell.strip().rpartition(": ") for cell in re.split(r"[|\t]", line))]
+    return [(place.group(1), value) if (place := _SHEET_CELL.fullmatch(name)) else (name, value) for name, value in cells]
+
+
+_SHEET_CELL = re.compile(r"([A-Z]{1,3})\d{1,7}(?: \([^\n]*\))?")
+# A label beside its value in a row of several: "Invoice Number | LS-88214 | Invoice Date | 12/18/2026".
+_BESIDE = tuple((re.compile(label, re.IGNORECASE), re.compile(under, re.IGNORECASE)) for label, under in (
+    (r"(?:customer|cust\.?|client|your)\s+p\.?o\.?(?:\s*(?:#|no\.?|number))?|p\.?o\.?\s*(?:#|no\.?|number)", r"(?=[\w/.-]*\d)[\w/.-]+"),
+    (r"(?:invoice|bill|pro)\s*(?:#|no\.?|number|id)", r"(?=[\w/.-]*\d)[\w/.-]+"),
+    (r"(?:payment\s+|net\s+)?due\s+date|date\s+due|(?:invoice|bill(?:ing)?|issue)\s+date", _ANY_DATE),
+))
+
+
+def _labels_beside(row: list[str]) -> list[str]:
+    """The labels of a row with their values in the next cell, as pairs."""
+    pairs = zip((label.rstrip(" :") for label in row), row[1:])
+    return [f"{label}: {value}" for label, value in pairs if any(known.fullmatch(label) and kind.fullmatch(value) for known, kind in _BESIDE)]
 
 
 def _boxes_read(heads: list[tuple[str, str]], under: list[tuple[str, str]], more: list[tuple[str, str]]) -> list[str]:
@@ -1112,6 +1236,10 @@ def _table_rows(text: str) -> str:
         if rows[n]:
             out += _boxes_read(rows[n - 1], rows[n], rows[n + 1] if n + 1 < len(rows) else []) if n and rows[n - 1] else []
             out += _total_read(rows[n])
+            beside = _labels_beside([value for _name, value in rows[n]])
+            if not (n and rows[n - 1] and [name for name, _value in rows[n - 1]] == [name for name, _value in rows[n]]):
+                beside += _labels_beside([name for name, _value in rows[n]])  # its first row, taken for headings
+            out += beside
     return "\n".join(out)
 
 
@@ -1150,17 +1278,23 @@ def _values_under(text: str, group: list[tuple[re.Match[str], int]], start: int 
     if found is None:
         return None
     out, at = [f"{group[0][0].group(0)}: {found.group(1)}"], found.end()
+    read = True  # whether the heading before was given its value
     for n, ((before, _kind), (head, kind)) in enumerate(zip(group, group[1:]), start=1):
         under = re.compile(r"(?<![\w/.,-])(" + _COLUMNS[kind][1] + r")(?![\w/]|[.,]\d)", re.IGNORECASE)
-        beside = re.fullmatch(r"[\s|]*", text[before.end() : head.start()]) is not None
+        beside = read and re.fullmatch(r"[\s|]*", text[before.end() : head.start()]) is not None
         window = text[at : at + 80]
         found = re.compile(r"[\s|]*" + under.pattern, re.IGNORECASE).match(window) if beside else under.search(window)
+        if found is None and beside and kind == 1:
+            read = False  # a PO that wasn't given
+            continue
         if found is None:
             return None
         another = re.compile(r"[\s|]*" + under.pattern, re.IGNORECASE).match(window, found.end()) is not None
         theirs = n + 1 < len(group) and group[n + 1][1] == kind and not text[head.end() : group[n + 1][0].start()].strip(" \t\n|")
         if not beside and (kind not in (3, 4) or (another and not theirs)):
+            read = False
             continue  # what could as well be the value of the heading before it
+        read = True
         out.append(f"{head.group(0)}: {found.group(1)}")
         at += found.end()
     return at, out
@@ -1354,6 +1488,7 @@ def _invoice_numbers(text: str, *, as_of: date) -> list[str]:
             in_name.append(_normalize_id(value))
         elif named:
             printed.add(_normalize_id(value))
+    sure += [value for _at, value in _listed_invoices(text) if value not in sure and value not in less]
     return [value for value in _unique([*sure, *less]) if not printed or value in printed or value not in in_name]
 
 
@@ -1371,7 +1506,7 @@ def extract_fields(text: str, *, as_of: date, extra_vendor: str | None = None) -
         credit = next((_normalize_id(m.group(1) or m.group(2)) for m in CREDIT_RE.finditer(text) if not _is_date(m.group(1) or m.group(2))), "")
         if credit:
             invoices = [credit, *(number for number in invoices if number != credit)]
-    pos = _unique(_normalize_id(m.group(1)) for m in PO_RE.finditer(text))
+    pos = _po_numbers(text)
     invoices = invoices or _number_of_file(text, pos)
     marked: list[tuple[float, str]] = []  # every figure read, with the currency it is marked with
     in_cells = list(AMOUNT_CELL_RE.finditer(text))

@@ -7,7 +7,7 @@ from datetime import date, datetime, timedelta, timezone, tzinfo
 from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
-from controller_inbox import mail_words
+from controller_inbox import mail_words, payapp
 from controller_inbox.classify import POSITIVE_PAY_RE, own_words
 from controller_inbox.clock import aware_utc, day_words, parse_stamp
 from controller_inbox.extract import asked_by
@@ -97,6 +97,7 @@ def held_words(flags: list[str]) -> HeldWords:
     return BANK_CHANGE_HELD
 
 
+GIFT_CALL_TITLE = "Call them before buying gift cards or sending codes"
 # The one task of an email that passes on a held one, when there was something to enter, approve or pay.
 CARRIED_TITLE = "Check the held email by phone before paying anything from this one"
 CARRIED_DETAIL = (
@@ -210,6 +211,16 @@ def extract_actions(
             max(importance, Importance.HIGH, key=_RANK.index),
             "caution_rule",
         )
+    if "gift_card_request" in flags and not held:
+        # From someone you trust, whose address anyone can put on an email: no block, but a call before anything is bought.
+        add(
+            GIFT_CALL_TITLE,
+            "Asking for gift cards by email is a common fraud, also under a colleague's name. Call them on a number you already "
+            "have, not one from this email.",
+            as_of.isoformat(),
+            max(importance, Importance.HIGH, key=_RANK.index),
+            "caution_rule",
+        )
 
     if "duplicate_invoice" in flags and fields.primary_invoice:
         add(
@@ -232,6 +243,15 @@ def extract_actions(
             Importance.MEDIUM,
             "missing_attachment",
         )
+
+    stops: list[str] = []
+    if "pay_hold" in flags and not held and not waits:
+        from controller_inbox.pay_word import holds_asked
+
+        name = (sender or "a colleague").split("<")[0].strip() or "a colleague"
+        for number, words in holds_asked(subject, body, fields.invoice_numbers):
+            stops.append(" ".join(words.split()))
+            add(f"Hold invoice {number}: {name} asked" if number else f"Hold a payment: {name} asked", f"{stops[-1]} Put it on hold in your accounting system too.", None, Importance.HIGH, "pay_hold")
 
     own = own_words(body)
     who = (sender or "the sender").split("<")[0].strip() or "the sender"
@@ -274,11 +294,16 @@ def extract_actions(
     elif category == DocumentType.AP_INVOICE:
         for bill in bills or [None]:
             number, figure, day, note, key = (bill.number, bill.amount_text, bill.due, bill.due_note, bill.key) if bill else (invoice, fields.primary_amount_text, due, "", "")
-            title = _named("Code and enter", "invoice", number, bill.file_name if bill and len(bills) > 1 else subject)
+            app = payapp.label(bill.pay_app) if bill else ""
+            if app:
+                title = f"Code and enter {app}{f', invoice {number}' if number else ''}{f', {bill.file_name}' if len(bills) > 1 else ''}"
+            else:
+                title = _named("Code and enter", "invoice", number, bill.file_name if bill and len(bills) > 1 else subject)
             if figure:
                 title += f" ({figure})"
-            said = f"{day_words(day) or 'unspecified'}{f' ({note})' if note else ''}"
-            add(title, f"Vendor invoice ready for AP. Due {said}.", day or None, _due_priority(day, as_of, importance), "invoice", key)
+            said = f"Due {day_words(day)}{f' ({note})' if note else ''}." if day else "No due date on it."
+            what = "Pay application ready for AP" if app else f"It came with {bill.came_with}: its backup, or a bill of its own" if bill and bill.came_with else "Vendor invoice ready for AP"
+            add(title, f"{what}. {said}", day or None, _due_priority(day, as_of, importance), "invoice", key)
     elif category == DocumentType.CREDIT_MEMO:
         add(
             _named("Enter", "credit memo", fields.credit_number or (f"for invoice {invoice}" if invoice else None), subject),
@@ -359,6 +384,8 @@ def extract_actions(
                 continue  # "Payroll 12/19 - ready for your review": what to do is said plainly elsewhere
             if category == DocumentType.NEWSLETTER or told or any(item.source == "deadline" for item in items):
                 continue
+            if stops and any(" ".join(sentence.split()).rstrip(".") in stop or stop in " ".join(sentence.split()) for stop in stops):
+                continue  # its own task above
             if any(item.source == "wire" for item in items) and PAYING_RE.search(sentence) and mail_words.only_about_the_bill(sentence):
                 continue
             if any(item.source == "invoice" for item in items) and mail_words.only_about_the_bill(sentence):
@@ -468,7 +495,7 @@ def keep_task_status(fresh: list[ActionItem], stored: list[ActionItem]) -> list[
             pairs[n] = old
     for n, item in enumerate(fresh):  # one of several invoices, whose amount is read differently now
         if n not in pairs and item.bill:
-            old = next((key for key, old in held.items() if old.bill == item.bill or (not old.bill and _unpriced(key) == _unpriced(item.title))), None)
+            old = next((key for key, old in held.items() if old.source != payapp.SOURCE and (old.bill == item.bill or (not old.bill and _unpriced(key) == _unpriced(item.title)))), None)
             if old is not None:
                 pairs[n] = held.pop(old)
     for n, item in enumerate(fresh):

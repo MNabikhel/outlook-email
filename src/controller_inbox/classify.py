@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from functools import lru_cache
 
-from controller_inbox import mail_words
+from controller_inbox import mail_words, payapp
 from controller_inbox.clock import day_words
 from controller_inbox.models import DocumentType, ExtractedFields, Importance
 from controller_inbox.sealed import not_opened
@@ -1422,6 +1422,7 @@ FOR_INFORMATION = frozenset({
 })
 # How soon a date has to be for a notice about it to need the reader now.
 SOON = 14
+_STATEMENT_READY = re.compile(r"\bstatements?\b.{0,40}\b(?:ready|available|online)\b", re.IGNORECASE)
 _PAYROLL_WORD = re.compile(r"\b(?:payroll|time\s?cards?|time\s?sheets?|paychecks?|direct\s+deposit)\b", re.IGNORECASE)
 
 
@@ -1431,7 +1432,9 @@ def _who_acts(category: DocumentType, said: DocumentType, subject: str, own: str
     own words are, beside its files."""
     if category in {DocumentType.NEWSLETTER, DocumentType.PAYMENT_INSTRUCTION_CHANGE} or said == DocumentType.NEWSLETTER or AUTO_REPLY_RE.search(subject):
         return category, []
-    machine = mail_words.from_a_machine(sender) or said == DocumentType.NOTIFICATION
+    # "Your statement is ready. Please reconcile before month end." is the bank's standing line, not a person asking.
+    ready = category == DocumentType.BANK_STATEMENT and not colleague and _STATEMENT_READY.search(subject)
+    machine = mail_words.from_a_machine(sender) or said == DocumentType.NOTIFICATION or bool(ready)
     bulk = bool(mail_words.BULK_ADDRESS.search(sender)) or (not colleague and mail_words.pitches(own))
     fresh = "" if mail_words.REPLY_SUBJECT.match(subject) else subject
     words = f"{fresh}\n\n{own}"
@@ -1491,7 +1494,7 @@ def classify_document(
     own_domains: frozenset[str] | set[str] = frozenset(),
 ) -> Classification:
     """``payment_rule=False`` leaves bank-change wording to the fraud check in ``fraud.py``. ``empty``: the file has no
-    bytes. ``own_domains``: the user's own mail domains, to tell their company's invoice from one to pay."""
+    bytes. ``own_domains``: the user's own mail domains, to tell their company's invoice or pay application from one to pay."""
     if empty and not extracted_text.strip():
         # Its name says what it was meant to be ("statement.pdf"), but there is nothing in it to work on.
         return Classification(DocumentType.OTHER, 0.2, ["empty file"], importance=Importance.LOW, importance_score=20)
@@ -1503,6 +1506,11 @@ def classify_document(
         extracted_text=extracted_text,
         payment_rule=payment_rule,
     )
+    if DocumentType.PAYMENT_INSTRUCTION_CHANGE not in scores and (app := payapp.read(extracted_text)):
+        # A bill in its own form, as a workbook too, whatever other words are on it.
+        if payapp.is_ours(app, own_domains):
+            return Classification(DocumentType.AR_INVOICE, 0.9, ["your own pay application"])
+        return Classification(DocumentType.AP_INVOICE, 0.9, ["a pay application"])
     if DocumentType.AP_INVOICE in scores and only_mentions_an_invoice(subject, body, own_file=True):
         # A logo on an out-of-office reply, a newsletter's PDF: "invoice" is only in the email's words.
         if DocumentType.AP_INVOICE not in score_rules(subject="", body="", filename=filename, extracted_text=extracted_text, payment_rule=False):
@@ -1566,6 +1574,7 @@ def classify_email(
     colleague: bool = False,
     only_invitation: bool = False,
     invoice_known: bool = False,
+    pay_hold: bool = False,
 ) -> Classification:
     """Pick the email's category and importance.
 
@@ -1576,7 +1585,8 @@ def classify_email(
     one is about a meeting, whatever its subject says, unless it is mail of a kind
     that matters more (an invoice with an invitation for the call about it). ``only_invitation``: it brings no file but
     the invitation, so it is a meeting whatever the meeting is about. ``colleague``: the sender is at the company it was
-    sent to. ``invoice_known``: another email brings the invoice this one names.
+    sent to. ``invoice_known``: another email brings the invoice this one names. ``pay_hold``: a colleague asks to hold a
+    payment (pay_word.py), which is about a bill and is no bill or credit itself when no file comes with it.
     """
     if fraud is not None:
         attachments = [item for item in attachments if item.document_type != DocumentType.PAYMENT_INSTRUCTION_CHANGE]
@@ -1649,6 +1659,11 @@ def classify_email(
     if duplicate_invoice and category in _INVOICE_TYPES and (category != DocumentType.CREDIT_MEMO or fields.credit_number):
         combined_flags.append("duplicate_invoice")
         reasons.append("Invoice number already seen on another email")
+
+    if pay_hold:
+        if not attachments and category in {DocumentType.CREDIT_MEMO, DocumentType.AP_INVOICE}:
+            category = DocumentType.OTHER
+        combined_flags.append("pay_hold")
 
     if fraud == "high" or category == DocumentType.PAYMENT_INSTRUCTION_CHANGE or "fraud_risk" in combined_flags:
         combined_flags.extend(["fraud_risk", "do_not_process"])
@@ -1762,8 +1777,9 @@ def _importance(
     if "act_by" in flags:
         score += 40 if category in {DocumentType.NOTIFICATION, DocumentType.OTHER} else 10
         reasons.append("It says something has to be done by you")
-    if "asks_you" in flags and category not in {DocumentType.REPLY_NEEDED, DocumentType.APPROVAL_REQUEST}:
-        score += 16
+    asked = 16 if "asks_you" in flags and category not in {DocumentType.REPLY_NEEDED, DocumentType.APPROVAL_REQUEST} else 0
+    if asked:
+        score += asked
         reasons.append("Someone is waiting on your reply")
     if category == DocumentType.TAX_DOCUMENT and "vendor_form" in flags:
         score += 10
@@ -1807,6 +1823,9 @@ def _importance(
     if category in {DocumentType.NEWSLETTER, DocumentType.INTERNAL_FYI}:
         score -= 20
         reasons.append("Informational / newsletter")
+    if "pay_hold" in flags:
+        score += 32
+        reasons.append("A colleague asked you to hold a payment")
     if "not_read" in flags:
         score += 15
         reasons.append("Encrypted or signed: only Outlook can open it")
@@ -1882,6 +1901,8 @@ def _importance(
         score += 8
         reasons.append("Urgent timing language")
 
+    if score - asked < 85 <= score:
+        score = 84  # high, but never critical for that alone: most mail asks for something
     score = max(0, min(99, score))
     if score >= 85:
         importance = Importance.CRITICAL

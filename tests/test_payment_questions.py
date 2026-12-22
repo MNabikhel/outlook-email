@@ -11,7 +11,7 @@ from email.message import EmailMessage
 import pytest
 from fastapi.testclient import TestClient
 
-from controller_inbox import assistant, bills, mail_words, payment_questions
+from controller_inbox import assistant, bills, mail_words, payment_questions, services
 from controller_inbox.assistant import draft_reply
 from controller_inbox.folder_mail import ingest_folder
 from controller_inbox.models import DocumentType
@@ -222,6 +222,20 @@ def test_a_colleagues_words_are_quoted_not_judged(drop, box, reply):
     answer = reply(email)
     assert "Marcus Webb wrote about RC-2207: read it before you answer." in answer["note"]
     assert not re.search(r"Marcus|110|104|full|22,750|\$|hold|dispute", answer["text"])
+
+
+def test_a_bill_on_hold_is_said_to_you_and_not_to_them(store, settings, drop, box, reply):
+    bill = drop("Invoice RC-2207", "Attached.", day=1, files=invoice("RC-2207", "$22,750.00", "Due Date: 12/20/2026"))
+    email = drop("Invoice RC-2207", "When will invoice RC-2207 be paid?")
+    assert "on hold" not in said(box(email))["RC-2207"]
+    services.mark_paying(store, settings, bill.id, "", "hold", TODAY, reason="waiting for the waiver")
+    assert "on hold (you, Dec 21: waiting for the waiver)" in said(box(email))["RC-2207"]
+    answer = reply(email)
+    assert "hold" not in answer["text"] and "waiver" not in answer["text"]
+    assert "RC-2207 is on hold (you, Dec 21: waiting for the waiver). The reply doesn't say so." in answer["note"]
+    drop("RE: Invoice RC-2207", "Don't pay invoice RC-2207 in full.", sender=MARCUS, day=20)
+    services.mark_paying(store, settings, bill.id, bills.of_email(store, settings, bill, TODAY)[0].key, "undo", TODAY)
+    assert "on hold (Marcus Webb, Dec 20)" in said(box(email))["RC-2207"]
 
 
 def test_the_box_is_not_on_an_invoice_nor_on_other_mail(drop, box, harbor):

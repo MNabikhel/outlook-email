@@ -20,6 +20,7 @@ from __future__ import annotations
 import copy
 import math
 import re
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import date
 from itertools import islice
@@ -28,7 +29,7 @@ from typing import TYPE_CHECKING
 from controller_inbox.actions import tasks_before
 from controller_inbox.extract import parse_due_date
 from controller_inbox.money import fmt_money, parse_amount
-from controller_inbox.models import TAUGHT_LISTS, ActionItem, ActionStatus, Changed, ExtractedFields
+from controller_inbox.models import TAUGHT_LISTS, ActionItem, ActionStatus, ExtractedFields
 
 if TYPE_CHECKING:
     from controller_inbox.models import AttachmentRecord, EmailRecord
@@ -277,13 +278,17 @@ def _email_taught(email: EmailRecord, field: str) -> None:
         email.extracted = with_taught(email.extracted, field, entry["value"], by=entry.get("by", "you"), label=entry.get("label", ""))
 
 
-def templates(store: Store, sender: str, *, not_attachment: str = "") -> list[dict]:
-    """What was taught on this sender's files, newest first, one per field and vendor: {field, label, position}, with
-    the way the label is looked for (``pick``) and the name at the top of the file it was taught on (``vendor``) when
-    they are known."""
+def templates(store: Store, email: EmailRecord | str, *, not_attachment: str = "") -> list[dict]:
+    """What was taught on the files of this email's sender, newest first, one per field and vendor: {field, label,
+    position}, with the way the label is looked for (``pick``) and the name at the top of the file it was taught on
+    (``vendor``) when they are known. From an address that sends many vendors' files, only what was taught on this
+    vendor's (``senders.fixes_for``); by the address alone when that is all that is given."""
+    from controller_inbox.senders import fixes_for
+
+    taught = store.sender_fixes(email, not_attachment=not_attachment) if isinstance(email, str) else fixes_for(store, email, not_attachment=not_attachment)
     seen: set[tuple[str, str]] = set()
     out = []
-    for fix in store.sender_fixes(sender, not_attachment=not_attachment):
+    for fix in taught:
         anchor = fix.get("anchor") or {}
         key = (fix["now"], anchor.get("vendor") or "")
         if fix["kind"] != "field" or key in seen or not anchor.get("label"):
@@ -501,7 +506,7 @@ def apply_learnt(store: Store, email: EmailRecord, *, as_of: date) -> list[str]:
     filled: list[str] = []
     merged = email.extracted
     for att in email.attachments:
-        learnt = templates(store, email.sender_email, not_attachment=att.id)
+        learnt = templates(store, email, not_attachment=att.id)
         if not learnt:
             continue
         att.extracted_fields, found = with_learnt(att.extracted_fields, att.extracted_text or "", learnt, as_of=as_of)
@@ -517,36 +522,42 @@ def apply_learnt(store: Store, email: EmailRecord, *, as_of: date) -> list[str]:
 # Saving it -------------------------------------------------------------------------------------------
 
 
-def refile(store: Store, settings, email: EmailRecord, *, ctx=None, codes: bool = True) -> EmailRecord:
-    """Save the email with its fields as now taught, and file it again from them: due dates, tasks, priority and
-    the AP cost code follow. Tasks already done stay done. ``ctx`` is the fraud check's trust context, when the
-    caller files several emails; ``codes=False`` leaves the cost codes for the caller to refresh."""
-    from controller_inbox import cost_codes, fraud, statements
+def refile(
+    store: Store, settings, email: EmailRecord, change: Callable[[EmailRecord], object] | None = None, *, ctx=None, codes: bool = True,
+) -> EmailRecord:
+    """Put on the stored email what is taught now (``change``), and file it again from that: due dates, tasks, priority
+    and the AP cost code follow. Tasks already done stay done. ``change`` is given the email as it is stored, again when
+    it was corrected, reported or taught something else before it was saved; returning False, it leaves it as it is.
+    ``ctx`` is the fraud check's trust context, when the caller files several emails; ``codes=False`` leaves the cost
+    codes for the caller to refresh."""
+    from controller_inbox import cost_codes, fraud, payapp, statements
 
-    # Reading the page can take a while, and meanwhile you may have corrected the email or given a verdict on it: the
-    # fields go on the email as it is now, and it is filed from that.
-    with store.transaction() as conn:
-        latest = store.get_email(email.id, conn=conn)
-        if latest is None:
-            return email  # deleted in Outlook meanwhile
-        latest.extracted = email.extracted
-        fields = {att.id: att.extracted_fields for att in email.attachments}
-        for att in latest.attachments:
-            att.extracted_fields = fields.get(att.id, att.extracted_fields)
-        store.upsert_email(latest, conn=conn)
-        email = store.get_email(email.id, conn=conn)
-    before = tasks_before(email)
-    read = (email.folder, email.summary, email.model_status) if email.model_status != "script_draft" else None
-    email = fraud.refile_checked(store, settings, email, ctx=ctx)
-    email.actions = _same_tasks(before, tasks_before(email), keep_dropped=read is not None)
-    if read is not None:
+    before: list[ActionItem] = []
+    read: tuple[str, str, str] | None = None
+    held = left = False
+
+    def taught(email: EmailRecord) -> bool:
+        nonlocal before, read, held, left
+        left = change is not None and change(email) is False
+        before, held = tasks_before(email), fraud.attachments_locked(email)
+        read = (email.folder, email.summary, email.model_status) if email.model_status != "script_draft" else None
+        return not left
+
+    def keep(email: EmailRecord) -> None:
         # The local model's reading (its folder, summary and tasks) stays: a field shown on the page doesn't undo it.
-        email.folder, email.summary, email.model_status = read
-    try:
-        store.upsert_email(email, unless_changed=True)
-    except Changed:
-        pass  # given a verdict or corrected this moment: it stays as that filed it, with the fields as taught
+        # Not on an email held from now on, which says why it is held.
+        stays = read is not None and (held or not fraud.attachments_locked(email))
+        email.actions = _same_tasks(before, tasks_before(email), keep_dropped=stays)
+        if stays:
+            email.folder, email.summary, email.model_status = read
+
+    if (stored := store.get_email(email.id)) is None:
+        return email  # deleted in Outlook meanwhile
+    email = fraud.refile_checked(store, settings, stored, ctx=ctx, change=taught, keep=keep)
+    if left:
+        return email
     statements.forget(store)
+    payapp.settle(store, settings, email)
     if codes:
         cost_codes.refresh(store, settings, email_ids=[email.id])
     return store.get_email(email.id) or email
@@ -593,19 +604,30 @@ def read_fixed(store: Store, settings, email: EmailRecord, n: int, *, as_of: dat
     Returns the email and whether its file's fields changed."""
     from controller_inbox.pipeline import sent_date
 
-    att = email.attachments[n - 1]
+    file_id = email.attachments[n - 1].id
     anchor = sent_date(email.received_at, settings, fallback=as_of)
-    fresh = file_read_again(store, email, att, anchor)
-    if fresh.to_dict() == att.extracted_fields.to_dict():
-        return email, False
-    att.extracted_fields = fresh
-    email.extracted = email_read_again(email, anchor)
-    return refile(store, settings, email), True
+    changed = False
+
+    def read(email: EmailRecord) -> bool:
+        nonlocal changed
+        att = _file_of(email, file_id)
+        fresh = file_read_again(store, email, att, anchor) if att else None
+        changed = fresh is not None and fresh.to_dict() != att.extracted_fields.to_dict()
+        if changed:
+            att.extracted_fields = fresh
+            email.extracted = email_read_again(email, anchor)
+        return changed
+
+    return refile(store, settings, email, read), changed
+
+
+def _file_of(email: EmailRecord, file_id: str) -> AttachmentRecord | None:
+    return next((att for att in email.attachments if att.id == file_id), None)
 
 
 def file_read_again(store: Store, email: EmailRecord, att: AttachmentRecord, anchor: date) -> ExtractedFields:
     """One of the email's files' fields, read from its text again (``read_fixed``)."""
-    from controller_inbox import fixes, invoices
+    from controller_inbox import fixes, invoices, payapp
     from controller_inbox.extract import extract_fields
 
     vendor = email.sender_name if email.sender_email else ""
@@ -613,13 +635,13 @@ def file_read_again(store: Store, email: EmailRecord, att: AttachmentRecord, anc
     first = store.stored_text(att.id)
     own = [fix for fix in store.page_fixes(att.id, att.sha256) if fix["kind"] == "text"]
     text = fixes.apply_to_text(first, own) if first is not None else (att.extracted_text or "")
-    fresh = extract_fields(f"{att.filename}\n{text}", as_of=anchor, extra_vendor=vendor)
+    fresh = payapp.with_pay_app(extract_fields(f"{att.filename}\n{text}", as_of=anchor, extra_vendor=vendor), att.filename, text)
     # The bank numbers were read from the file before its text was masked: the masked text has none to read again.
     fresh = replace(fresh, account_last4=list(old.account_last4), mentions_routing_or_account=old.mentions_routing_or_account or fresh.mentions_routing_or_account)
     for field, entry in old.taught.items():
         if entry.get("by") == "you" and entry.get("value"):
             fresh = with_taught(fresh, field, str(entry["value"]), by="you", label=entry.get("label", ""))
-    learnt = templates(store, email.sender_email, not_attachment=att.id) if email.sender_email else []
+    learnt = templates(store, email, not_attachment=att.id) if email.sender_email else []
     fresh, _filled = with_learnt(fresh, text, learnt, as_of=anchor)
     return invoices.of_file(replace(att, extracted_text=text, extracted_fields=fresh), anchor)
 
@@ -644,7 +666,7 @@ def email_read_again(email: EmailRecord, anchor: date) -> ExtractedFields:
 
 
 # Changed whenever a bill's number, total or day due is read differently, so stored bills are read again.
-FIGURES_VERSION = "2"
+FIGURES_VERSION = "3"
 
 
 def bills_read_again(store: Store, settings, *, batch: int = 50) -> int:
@@ -652,7 +674,13 @@ def bills_read_again(store: Store, settings, *, batch: int = 50) -> int:
     kept, ``batch`` at a time, oldest first; resumes where the last call stopped. Their tasks to enter them and their
     summary say the same. How they were filed, and everything you did with them, stays; one held as possible payment
     fraud is left as it is. Returns how many emails were looked at."""
-    from controller_inbox import fraud
+    from controller_inbox import fraud, payapp
+
+    def read(email: EmailRecord) -> bool:
+        if fraud.attachments_locked(email):
+            return False
+        stored = copy.deepcopy(email)
+        return bill_read_again(store, settings, email) != stored
 
     version, _, after = (store.get_state("figures_read") or "").partition(":")
     if after == "all" and version == FIGURES_VERSION:
@@ -664,17 +692,9 @@ def bills_read_again(store: Store, settings, *, batch: int = 50) -> int:
             (int(after) if version == FIGURES_VERSION and after.isdigit() else 0, batch),
         ).fetchall()
     for _rowid, email_id in rows:
-        for _again in range(3):  # you may be marking it done meanwhile
-            stored = store.get_email(email_id)
-            if stored is None or fraud.attachments_locked(stored):
-                break
-            email = bill_read_again(store, settings, copy.deepcopy(stored))
-            if email == stored:
-                break
-            with store.transaction() as conn:
-                if store.get_emails([email_id], conn=conn).get(email_id) == stored:
-                    store.upsert_email(email, conn=conn)
-                    break
+        email = store.change_email(email_id, read)
+        if email is not None:
+            payapp.settle(store, settings, email)
     store.set_state("figures_read", f"{FIGURES_VERSION}:{rows[-1][0] if rows else 'all'}")
     return len(rows)
 
@@ -707,10 +727,16 @@ def bill_read_again(store: Store, settings, email: EmailRecord) -> EmailRecord:
 
 def teach_file(store: Store, settings, email: EmailRecord, n: int, field: str, value: str, *, label: str) -> EmailRecord:
     """The field you showed on the email's file ``n``: used for the file and the email from now on."""
-    att = email.attachments[n - 1]
-    att.extracted_fields = with_taught(att.extracted_fields, field, value, by="you", label=label)
-    email.extracted = with_taught(email.extracted, field, value, by="you", label=label)
-    return refile(store, settings, email)
+    file_id = email.attachments[n - 1].id
+
+    def shown(email: EmailRecord) -> bool:
+        if (att := _file_of(email, file_id)) is None:
+            return False
+        att.extracted_fields = with_taught(att.extracted_fields, field, value, by="you", label=label)
+        email.extracted = with_taught(email.extracted, field, value, by="you", label=label)
+        return True
+
+    return refile(store, settings, email, shown)
 
 
 def untaught(store: Store, settings, email: EmailRecord, n: int, field: str, *, as_of: date) -> EmailRecord:
@@ -719,16 +745,22 @@ def untaught(store: Store, settings, email: EmailRecord, n: int, field: str, *, 
     still teach. The sender's other emails that had learnt it from this file are read again the same way."""
     from controller_inbox.pipeline import sent_date
 
-    att = email.attachments[n - 1]
-    att.extracted_fields = without_taught(att.extracted_fields, field)
-    kept = [fix for fix in store.page_fixes(att.id) if fix["kind"] == "field" and fix["now"] == field]
-    if kept:
-        anchor = kept[-1].get("anchor") or {}
-        if anchor.get("value"):
-            att.extracted_fields = with_taught(att.extracted_fields, field, str(anchor["value"]), by="you", label=anchor.get("label") or "")
-    apply_learnt(store, email, as_of=sent_date(email.received_at, settings, fallback=as_of))
-    _email_taught(email, field)
-    email = refile(store, settings, email)
+    file_id = email.attachments[n - 1].id
+
+    def take_back(email: EmailRecord) -> bool:
+        if (att := _file_of(email, file_id)) is None:
+            return False
+        att.extracted_fields = without_taught(att.extracted_fields, field)
+        kept = [fix for fix in store.page_fixes(att.id) if fix["kind"] == "field" and fix["now"] == field]
+        if kept:
+            anchor = kept[-1].get("anchor") or {}
+            if anchor.get("value"):
+                att.extracted_fields = with_taught(att.extracted_fields, field, str(anchor["value"]), by="you", label=anchor.get("label") or "")
+        apply_learnt(store, email, as_of=sent_date(email.received_at, settings, fallback=as_of))
+        _email_taught(email, field)
+        return True
+
+    email = refile(store, settings, email, take_back)
     spread(store, settings, email.sender_email, not_email=email.id, as_of=as_of, forget=field)
     return store.get_email(email.id) or email
 
@@ -752,10 +784,11 @@ def spread(store: Store, settings, sender: str, *, not_email: str, as_of: date, 
         ]
     ctx = None
     changed: list[str] = []
-    for email_id in ids:
-        email = store.get_email(email_id)
-        if email is None or not email.attachments or fraud.attachments_locked(email):
-            continue
+
+    def read(email: EmailRecord) -> bool:
+        """What its sender's files teach now, on one of their emails. Whether that changed anything."""
+        if fraud.attachments_locked(email):
+            return False
         before = {key: (entry or {}).get("value") for key, entry in email.extracted.taught.items()}
         if forget:
             for att in email.attachments:
@@ -764,12 +797,16 @@ def spread(store: Store, settings, sender: str, *, not_email: str, as_of: date, 
         apply_learnt(store, email, as_of=sent_date(email.received_at, settings, fallback=as_of))
         if forget and (email.extracted.taught.get(forget) or {}).get("by") != "you":
             _email_taught(email, forget)
-        after = {key: (entry or {}).get("value") for key, entry in email.extracted.taught.items()}
-        if after != before:
-            # One trust context for the batch: building it reads every verdict and trusted sender.
-            ctx = ctx or fraud.trust_context(store, settings)
-            refile(store, settings, email, ctx=ctx, codes=False)
-            changed.append(email.id)
+        return before != {key: (entry or {}).get("value") for key, entry in email.extracted.taught.items()}
+
+    for email_id in ids:
+        email = store.get_email(email_id)
+        if email is None or not email.attachments or not read(email):
+            continue
+        # One trust context for the batch: building it reads every verdict and trusted sender.
+        ctx = ctx or fraud.trust_context(store, settings)
+        refile(store, settings, email, read, ctx=ctx, codes=False)
+        changed.append(email.id)
     if changed:
         cost_codes.refresh(store, settings, email_ids=changed)
     return len(changed)

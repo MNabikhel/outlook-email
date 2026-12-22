@@ -4,6 +4,7 @@
    server says now, with a line under the change saying what happened. */
 
 import { $, $$, h, icon, plural, replace, saveFrom, skeletonReader, toast } from "./dom.js";
+import { clockTime } from "./format.js";
 import { getJSON, inSentence, postJSON, unanswered } from "./api.js";
 
 const SHORTCUTS = [
@@ -22,15 +23,15 @@ const SHORTCUTS = [
 
 // The page's sections, in the order of the side list, grouped as it shows them.
 const SECTIONS = [
+  ["Mail", [["mail-in", "Getting mail in"], ["outlook", "Sync inbox"], ["schedule", "Every morning"], ["cost-codes", "AP cost codes"], ["teaching", "Teaching it"], ["sample", "Sample mailbox"]]],
   ["Workspace", [["appearance", "Appearance"], ["profile", "Inbox profile"], ["timezone", "Time zone"]]],
-  ["Local model", [["model", "Model and status"], ["context", "Context length"], ["vision", "Reading scans"], ["search", "Search by meaning"]]],
-  ["Mail", [["mail-in", "Getting mail in"], ["schedule", "Every morning"], ["cost-codes", "AP cost codes"], ["teaching", "Teaching it"], ["outlook", "Sync inbox"], ["sample", "Sample mailbox"]]],
   ["Help", [["backups", "Backups"], ["about", "This copy and its check"], ["keys", "Keyboard"], ["classic", "Classic view"]]],
+  ["Local model", [["model", "Model and status"], ["context", "Context length"], ["vision", "Reading scans"], ["search", "Search by meaning"]]],
 ];
 
 const STATE_LABELS = { on: "Ready", fallback: "Older method", off: "Off" };
 // The section a change's message shows in, when it isn't the change's own name.
-const SECTION_OF = { "step-back": "context", "outlook-more": "outlook", "sort-again": "outlook", colors: "appearance", "table-finder": "vision" };
+const SECTION_OF = { "step-back": "context", "outlook-more": "outlook", "sort-again": "outlook", colors: "appearance", "text-size": "appearance", "table-finder": "vision" };
 // Sections whose changes are never held back by a redraw: a box there saves as it is ticked, and Advanced under Sync
 // inbox keeps what was chosen in ``draft``.
 const ALWAYS_DRAWN = new Set(["appearance", "outlook"]);
@@ -43,17 +44,17 @@ const code = (text) => h("code", null, text);
 function zoneNow(zone) {
   const parts = {};
   try {
-    new Intl.DateTimeFormat("en-US", { timeZone: zone, weekday: "short", month: "short", day: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
+    new Intl.DateTimeFormat("en-US", { timeZone: zone, weekday: "short", month: "short", day: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
       .formatToParts(new Date())
       .forEach((part) => (parts[part.type] = part.value));
   } catch (error) {
     return "";
   }
-  return `${parts.weekday}, ${parts.month} ${parts.day}, ${parts.year} · ${parts.hour}:${parts.minute}`;
+  return `${parts.weekday} ${parts.month} ${parts.day}, ${parts.year}, ${clockTime(`2000-01-01T${parts.hour}:${parts.minute}`)}`;
 }
 
 /**
- * ctx: appearance() → { theme, railCollapsed, colors, importanceWords } as the page shows them now, setTheme(value),
+ * ctx: appearance() → { theme, railCollapsed, colors, importanceWords, textSize } as the page shows them now, setTheme(value),
  * toggleRail(), processMail(), job() → the job now, show(node, { keepScroll }) puts the page in the reading pane,
  * isShown() says it is still there, and changed(reply) is told about a change the rest of the workspace should pick up
  * (a new time zone, profile or colors).
@@ -350,7 +351,9 @@ export function createSettings(ctx) {
   /* ---------- Sections ---------- */
 
   function appearance() {
-    const { theme, railCollapsed, colors, importanceWords } = ctx.appearance();
+    const { theme, railCollapsed, colors, importanceWords, textSize } = ctx.appearance();
+    const size = (value, label) =>
+      h("button", { type: "button", id: `set-appearance-text-${value}`, class: `seg${textSize === value ? " on" : ""}`, "aria-pressed": String(textSize === value), onclick: (event) => save("text-size", "/api/settings/text-size", { size: value }, event.currentTarget) }, label);
     const segment = (value, label) => h("button", { type: "button", id: `set-appearance-${value}`, class: `seg${theme === value ? " on" : ""}`, "aria-pressed": String(theme === value), onclick: () => ctx.setTheme(value) }, label);
     // Saved on the server the moment a box is ticked, like the calendar's box; the page changes colour at once. Each
     // box shows what the page shows now, which a settings answer still on its way when the page was left can't undo,
@@ -369,7 +372,8 @@ export function createSettings(ctx) {
       "appearance",
       "Appearance",
       "sun",
-      "The theme and side bar are saved in this browser only. The two boxes under Colors are saved for CloseDesk on this computer, and the classic pages follow them too.",
+      "The text size and the two boxes under Colors are saved for CloseDesk on this computer, and the classic pages follow them too. The theme and side bar are saved in this browser only.",
+      h("div", { class: "set-row" }, h("span", { class: "set-row-label" }, "Text size"), h("div", { class: "segs", role: "group", "aria-label": "Text size" }, size("normal", "Normal"), size("large", "Large"), size("larger", "Larger")), status("text-size")),
       h("div", { class: "set-row" }, h("span", { class: "set-row-label" }, "Theme"), h("div", { class: "segs", role: "group", "aria-label": "Theme" }, segment("system", "Match the computer"), segment("light", "Light"), segment("dark", "Dark"))),
       h("div", { class: "set-row" }, h("span", { class: "set-row-label" }, "Side bar"), h("button", { type: "button", id: "set-appearance-rail", class: "btn btn-sm", onclick: ctx.toggleRail }, icon("sidebar", 14), railCollapsed ? "Show labels" : "Collapse to icons")),
       h(
@@ -946,9 +950,19 @@ export function createSettings(ctx) {
       "Teaching it",
       "pen",
       "",
-      h("p", null, "When a category is wrong, open the message and use ", b("Wrong category?"), ". Write one sentence on why. The next email from that sender follows your correction, the model never overwrites the message you fixed, and the example is saved to ", code(data.corrections_file), "."),
+      h("p", null, "When a category is wrong, open the message and use ", b("Wrong category?"), ". Write one sentence on why. Mail like it from that sender follows your correction, the model never overwrites the message you fixed, and the example is saved to ", code(data.corrections_file), "."),
       facts([["Corrections saved", String(data.corrections)]]),
       h("p", { class: "set-help" }, "A saved correction cannot clear a payment-instruction warning on a new message."),
+      ...(data.lessons || []).map((row) =>
+        h(
+          "div",
+          { class: "src-card", dataset: { lesson: row.id } },
+          h("p", null, b(row.category_label), ` because you corrected “${row.subject}” from ${row.sender || "an unknown sender"}`),
+          h("p", { class: "set-help" }, [row.when, row.reason].filter(Boolean).join(" · ")),
+          h("div", null, h("button", { type: "button", class: "btn btn-sm btn-quiet", onclick: (event) => save("teaching", `/api/lessons/${encodeURIComponent(row.id)}/forget`, {}, event.currentTarget, { busyText: "Removing…" }) }, "Remove"))
+        )
+      ),
+      actions("teaching"),
       h("p", null, "For fraud flags, use the ", b("Fraud check"), " on the email: “Not fraud”, trust the sender or their whole domain, or report it. See what is flagged on the ", h("a", { href: "/app/fraud", dataset: { nav: "" } }, "Fraud check page"), ". To trust a whole domain (your own company's, for example), trust it from the Fraud check of any email from it.")
     );
   }
@@ -1377,7 +1391,7 @@ export function createSettings(ctx) {
       h(
         "div",
         { class: "page-inner set-layout" },
-        h("header", { class: "set-head" }, h("p", { class: "kicker" }, "Settings"), h("h1", { class: "page-title" }, "Settings and setup"), h("p", { class: "lede" }, "How the workspace looks, and how CloseDesk reads your mail on this computer.")),
+        h("header", { class: "set-head" }, h("p", { class: "kicker" }, "Settings"), h("h1", { class: "page-title" }, "Settings and setup"), h("p", { class: "lede" }, "How CloseDesk gets and reads your mail on this computer, and how it looks.")),
         nav(),
         main
       )
@@ -1395,24 +1409,25 @@ export function createSettings(ctx) {
     return node;
   }
 
+  // In the order of SECTIONS.
   const BUILDERS = {
-    appearance,
-    profile,
-    timezone,
-    model: modelSection,
-    context,
-    vision: visionSection,
-    search,
     "mail-in": mailIn,
+    outlook,
     schedule,
     "cost-codes": costCodes,
     teaching,
-    outlook,
     sample,
+    appearance,
+    profile,
+    timezone,
     backups,
     about,
     keys,
     classic,
+    model: modelSection,
+    context,
+    vision: visionSection,
+    search,
   };
 
   // The side list marks the section being read: the last one whose top is above a line a third of the way down
