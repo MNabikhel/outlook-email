@@ -93,6 +93,8 @@ _PITCH = re.compile(
     r"\b(?:save|saves|saving)\s+(?:you\s+|them\s+)?(?:up\s+to\s+)?\d+\+?\s*(?:hours|hrs)\b|"
     r"\b(?:following|circling)\s+(?:up\s+|back\s+)?(?:on|to)\s+my\s+(?:last|previous|earlier)\s+(?:e-?mail|note|message)\b(?=[\s\S]{0,300}?\b(?:offer|rates?|funding|program|pre-?approved|services|solutions?|platform)\b)|"
     r"\bpre-?(?:approved|qualified)\s+for\b|\b(?:working\s+capital|same[\s-]day\s+funding|business\s+(?:loan|funding)|line\s+of\s+credit)\b[\s\S]{0,200}?\b(?:up\s+to|as\s+low\s+as|talk|call|chat)\b|"
+    r"\bi\s+(?:have|represent)\s+(?:\w+\s+){0,4}?(?:candidates?|accountants?|bookkeepers?|professionals|resumes)\b" + r"[^.!?\n]{0,80}?\bavailable\b|"
+    r"\b(?:introduce|tell\s+you\s+(?:more\s+)?about|walk\s+you\s+through)\s+(?:you\s+to\s+)?(?:our|myself|my\s+company)\b|"
     r"\b(?:our|we)\s+(?:clients|customers)\s+(?:typically\s+|often\s+)?(?:save|see|cut|reduce)\b|\bi\s+(?:came\s+across|noticed|saw)\s+(?:your|that\s+your)\s+(?:company|business|website|profile|team)\b",
     re.IGNORECASE,
 )
@@ -105,6 +107,14 @@ _OPINION = re.compile(
 _TO_READ = re.compile(r"\bthought\s+(?:that\s+)?you(?:'d|\s+would|\s+might|\s+may|\s+all\s+(?:would|might))\s+(?:find|like|enjoy|appreciate|want\s+to\s+(?:read|see))\b|\binteresting\s+(?:read|article|piece)\b", re.IGNORECASE)
 _FOR_READERS = re.compile(r"^\W*(?:who|what|where|when|how|which)\b[^?]{0,30}?\b(?:can|do|should|will|must)\s+i\b", re.IGNORECASE)
 _ASKER_GOES_ON = re.compile(r"^\W*(?:i|i'm|i've|i'd|we|we're|my|our|thanks?|please|the\s+(?:vendor|customer|bank))\b", re.IGNORECASE)
+
+
+_INVOICE_TO_COME = re.compile(r"\b(?:when|once|until|before|after|till)\s+(?:the|their|its|his|her|that|an?)\s+(?:\w+\s+)?(?:invoice|bill)\s+(?:comes?|arrives?|gets?\s+here|shows?\s+up|is\s+(?:in|here))\b", re.IGNORECASE)
+
+
+def invoice_to_come(own: str) -> bool:
+    """ "Tickets for Tuesday's pour, for when their invoice comes.": the invoice isn't here yet. """
+    return bool(_INVOICE_TO_COME.search(_straight(own)))
 
 
 def pitches(own: str) -> bool:
@@ -782,7 +792,7 @@ _BY_THEN = r"(?:\s+(?:by|before|on|in|on\s+or\s+before|no\s+later\s+than|is|date
 _MUST_DO = re.compile(
     r"\baction\s+(?:is\s+)?(?:required|needed)\b|\b(?:response|reply|decision|signature|approval)\s+(?:is\s+)?(?:required|needed|requested)\b|"
     r"\b(?:awaiting|waiting\s+(?:for|on)|needs?|need|pending|requires?)\s+your\s+(?:\w+\s+)?(?:approval|review|signature|response|decision|action|attention)\b|"
-    r"\b(?:to\s+review\s+and\s+sign|ready\s+for\s+(?:your\s+)?signature)\b|\byou\s+(?:must|are\s+required\s+to|have\s+to)\s+(?:file|respond|submit|pay|renew|complete|report|provide|return|sign|register|post|act)\w*\b|"
+    r"\b(?:to\s+review\s+and\s+sign|ready\s+for\s+(?:your\s+)?signature)\b|\byou\s+(?:must|are\s+required\s+to|have\s+to)\s+(?:begin|withhold|file|respond|submit|pay|renew|complete|report|provide|return|sign|register|post|act)\w*\b|"
     r"\b(?:couldn't|could\s+not|unable\s+to|can't|cannot|weren't\s+able\s+to|were\s+not\s+able\s+to)\s+(?:be\s+)?(?:charged?|process(?:ed)?|collect(?:ed)?|complete[d]?|file[d]?|submit(?:ted)?|renew(?:ed)?)\b|"
     r"\b(?:payment|charge|card|payroll|direct\s+deposit|autopay|return)\b" + _REST + r"{0,30}?\b(?:failed|(?:was|were|been)\s+(?:declined|rejected)|didn't\s+go\s+through|did\s+not\s+go\s+through)\b|\b(?:is|are)\s+(?:now\s+)?(?:delinquent|past\s+due|overdue)\b",
     re.IGNORECASE,

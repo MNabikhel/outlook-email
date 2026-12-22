@@ -355,7 +355,7 @@ For invoices, banking, payroll, and close (the finance profile adds the month-en
 - **Payment-instruction / BEC trap.** “Our bank details have changed, please wire today” is treated as critical. The only task is *verify by phone*; any other task the model suggests is removed, and the summary says to phone and not to pay.
 - **Duplicate invoice detection** on invoice number (the classic double-entry from a resent PDF).
 - **Missing attachment** when the body says “please see attached” and nothing arrived.
-- **Month-end countdown** and extra weight on recs, payroll, and workpapers in the last week of the month.
+- **Month-end countdown** and extra weight on recs, payroll, and workpapers in the last week of the month. A bank statement or workpaper that comes in the first ten days of a month is due five working days later: it belongs to the month being closed.
 - **Cash application** vs **AP invoice** vs **outgoing wire**, so remittances and bills are not one pile.
 - **CSV export** of the action list for the spreadsheet workflow you already have.
 - **Local-first.** SQLite on disk. The sample mailbox needs no Azure tenant.
