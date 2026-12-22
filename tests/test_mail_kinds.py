@@ -1189,3 +1189,9 @@ def test_a_statement_for_an_account_on_autopay_asks_for_nothing(drop, bills, bod
 def test_an_email_of_yours_that_bounced_is_to_send_again_not_to_answer(drop):
     email = drop("Undeliverable: Re: statement", "Your message to ap@oldvendor.example couldn't be delivered.", sender="Microsoft Outlook <postmaster@taz.com>")
     assert [title for title in tasks(email)] == ["Send it again: Re: statement didn't get through"]
+
+
+def test_a_mileage_form_to_approve_is_one_task(drop):
+    email = drop("Mileage for December", "Dana, my December mileage form is attached, $94.30 total. Could you approve it when you get a minute?",
+                 sender="Mara Jensen <mara@harborpointgroup.com>", files=[("Mileage.txt", b"Mileage Reimbursement\nEmployee: Mara Jensen\nTotal: $94.30\n")])
+    assert len(tasks(email)) == 1, (email.category, tasks(email))

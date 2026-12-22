@@ -527,7 +527,7 @@ def extract_actions(
                 continue  # the task to enter the invoice, or to decide on the quote, says as much
             whose = mail_words.expense_report_of(sentence) if "receipts" not in flags else None
             report = next((n for n, item in enumerate(items) if item.source == "expense"), None)
-            if whose is None and report is not None and "receipts" not in flags and mail_words.approves_it(sentence) and re.search(r"\bexpenses?\b", earlier, re.IGNORECASE):
+            if whose is None and report is not None and "receipts" not in flags and mail_words.approves_it(sentence) and re.search(r"\b(?:expenses?|mileage)\b", earlier, re.IGNORECASE):
                 whose = next(iter(reports), "")  # "Attached is my expense report. Please approve it by Friday."
             if whose is not None and report is not None and whose in (reports := reports or {whose}):
                 # "Could you please approve my expense report for November?" is the task it has, for the day it gives.
