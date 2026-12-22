@@ -110,7 +110,10 @@ def add_file(
         "sha256": sha256,
         "text": text,
     }
-    store.add_chat_file(chat_id, row)
+    if not store.add_chat_file(chat_id, row):
+        # Deleted while the file was being read: nothing of it stays.
+        delete(store, settings, chat_id)
+        raise ValueError(f"This conversation was deleted, so {name} wasn't added.")
     return {**row, "replaced": names.get(name, sha256) != sha256}
 
 
