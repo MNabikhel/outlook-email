@@ -1003,7 +1003,8 @@ function visionBox(data, ctx, { brief = false } = {}) {
   if (ctx.visionReading(email.id, file.n)) {
     body = [h("p", null, "The vision model is reading this file now. Its reading shows here when it's done; the bar at the top can stop it.")];
   } else if (offer.available && offer.pages.length) {
-    const which = `${offer.pages.length === 1 ? "page" : "pages"} ${offer.pages.join(", ")}`;
+    const now = offer.pages.slice(0, offer.at_once);
+    const which = `${now.length === 1 ? "page" : "pages"} ${now.join(", ")}`;
     body = [
       h("p", null, `${offer.text} The model looks at ${which} itself, and its reading is compared with the first one figure by figure.`),
       h("div", { class: "vision-go" }, btn("Read with the vision model", { class: "btn-sm btn-primary", onclick: start(false) }, "eye"), status),

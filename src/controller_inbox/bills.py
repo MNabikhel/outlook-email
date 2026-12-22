@@ -194,6 +194,8 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
         notes.append(f"Another file of this email may be an invoice that couldn't be read: {', '.join(invoice.unread)}")
     if invoice.amount is None and fields.amounts and not settled:
         notes.append("Couldn't tell which figure is its total")
+    if invoice.reading_note and not locked:
+        notes.append(invoice.reading_note)
     return {
         "id": email.id,
         "key": invoice.key,

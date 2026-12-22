@@ -252,7 +252,8 @@ def extract_actions(
             if figure:
                 title += f" ({figure})"
             said = f"{day_words(day) or 'unspecified'}{f' ({note})' if note else ''}"
-            add(title, f"Vendor invoice ready for AP. Due {said}.", day or None, _due_priority(day, as_of, importance), "invoice", key)
+            check = bill.reading_note if bill else fields.reading_note
+            add(title, f"Vendor invoice ready for AP. Due {said}.{f' {check}.' if check else ''}", day or None, _due_priority(day, as_of, importance), "invoice", key)
     elif category == DocumentType.CREDIT_MEMO:
         add(
             _named("Enter", "credit memo", fields.credit_number or (f"for invoice {invoice}" if invoice else None), subject),

@@ -54,6 +54,11 @@ class Invoice:
         return self.fields.amount_text(self.amount)
 
     @property
+    def reading_note(self) -> str:
+        """What to check on it when it is a scan that was read two ways (``ExtractedFields.reading_note``)."""
+        return (self.file.extracted_fields if self.file is not None else self.fields).reading_note
+
+    @property
     def file_name(self) -> str:
         """The file's own name, without the zip or email it came in."""
         return self.file.filename.rsplit(" › ", 1)[-1] if self.file is not None else ""

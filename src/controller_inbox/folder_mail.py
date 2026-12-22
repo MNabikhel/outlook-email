@@ -1090,6 +1090,7 @@ def reread_attachments(store: Store, settings: Settings, *, on_progress: Callabl
     """Once per new version of the attachment reader (``documents.READER_VERSION``), read the kept
     originals again so files already in the inbox get the better text too. Scanned PDFs keep their
     OCR text, and classifications stay as they are. Returns how many files changed."""
+    from controller_inbox import fraud
     from controller_inbox.documents import READER_VERSION
 
     before = store.get_state(READER_KEY)
@@ -1103,10 +1104,11 @@ def reread_attachments(store: Store, settings: Settings, *, on_progress: Callabl
             continue
         folder = kept_folder(settings, email_id)
         if sha and folder.is_dir():
-            todo.append((attachment_id, folder, filename, sha, text))
+            todo.append((attachment_id, email_id, folder, filename, sha, text))
     changed = 0
+    ctx = None
     zipped: tuple[Path | None, dict[str, bytes]] = (None, {})
-    for index, (attachment_id, folder, filename, sha, old) in enumerate(todo, start=1):
+    for index, (attachment_id, email_id, folder, filename, sha, old) in enumerate(todo, start=1):
         if on_progress:
             on_progress(index, len(todo), filename)
         try:
@@ -1124,6 +1126,10 @@ def reread_attachments(store: Store, settings: Settings, *, on_progress: Callabl
             log.warning("Couldn't read %s again", folder / filename, exc_info=True)
             continue
         if new.strip() and new != old:
+            email = store.get_email(email_id)
+            if email is not None:  # what the better reader found may be a reason to hold it
+                ctx = ctx or fraud.trust_context(store, settings)
+                fraud.check_read(store, settings, email, [(filename, new)], ctx=ctx)
             store.set_attachment_text(attachment_id, new)
             changed += 1
     if changed:

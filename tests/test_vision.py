@@ -1360,7 +1360,7 @@ def test_more_markup_a_reading_can_come_out_with():
 # The document reader by default -----------------------------------------------------------------------------------
 
 
-def test_the_document_readers_reading_is_the_page_and_ocrs_differences_raise_no_flags():
+def test_the_document_readers_reading_is_the_page_and_what_ocr_read_differently_is_flagged():
     # OCR misreads two figures and adds two from the page's notes; the reader's reading has a total that doesn't add
     # up as printed. A general model's reading wouldn't be shown (its totals hold up worse than OCR's, which has none),
     # a document reader's is.
@@ -1373,7 +1373,7 @@ def test_the_document_readers_reading_is_the_page_and_ocrs_differences_raise_no_
     page = vision.merged_page(first, reading, comparison, first_name="OCR", model=OVIS)
     assert page.startswith(f"[Read two ways, by OCR and by the vision model ({OVIS}):") and "Shown: the document reader's reading" in page
     assert "[OCR read differently: 30,256 where the reader read 30,250; 41,400 where the reader read 41,900]" in page
-    assert vision.unconfirmed("[page 1]\n" + page) == {}, "OCR's misreads don't flag the reader's figures"
+    assert vision.unconfirmed("[page 1]\n" + page) == {vision.Decimal("30250"): "OCR read 30,256", vision.Decimal("41900"): "OCR read 41,400"}
     # OCR found nothing: the reader's reading, unflagged.
     alone = vision.compare("(no text on this page)", model_page, trusted=True)
     assert vision.unconfirmed("[page 1]\n" + vision.merged_page("(no text on this page)", BALANCE, alone, first_name="OCR", model=OVIS)) == {}
@@ -1397,7 +1397,8 @@ def test_a_question_about_a_scan_waits_for_the_document_reader(scan, store, sett
     steps = [event["text"] for event in events if event["type"] == "step"]
     assert "Reading balance sheet.pdf, page 1 (1 of 1), with OvisOCR2 (the first page shows how long this computer takes)" in steps
     assert "Shown: the document reader's reading" in asked[-1] and "October 31 2026: 30,250" in asked[-1]
-    assert not [item for event in events if event["type"] == "check" for item in event["items"] if "vision model only" in item["text"]]
+    doubts = [item["text"] for event in events if event["type"] == "check" for item in event["items"] if "vision model only" in item["text"]]
+    assert doubts == ["30,250 was read from the page by the vision model only (OCR read 30,256): check it against the file."]
 
 
 def test_a_long_read_with_the_document_reader_is_still_offered(scan, store, settings, reader_server, monkeypatch):
@@ -1573,7 +1574,7 @@ def test_a_page_the_reader_couldnt_read_or_that_would_take_too_long_is_named_as_
     events = list(assistant.answer_stream(store, settings, "What is the accounts receivable for 2026?", email_id=scan.id))
     used = [event for event in events if event["type"] == "reading"][-1]
     assert used["state"] == "fallback" and used["label"] == "Older method: OCR"
-    assert "OvisOCR2 couldn't read balance sheet.pdf page 1 (LM Studio stopped)." in used["text"]
+    assert "OvisOCR2 couldn't read balance sheet.pdf page 1 (LM Studio stopped answering)." in used["text"]
     store.save_page_reading("earlier-file", 1, first="x", model_text="x", model=OVIS, seconds=900, comparison="{}", sha256="s")
     events = list(assistant.answer_stream(store, settings, "What is the cash for 2026?", email_id=scan.id))
     used = [event for event in events if event["type"] == "reading"][-1]

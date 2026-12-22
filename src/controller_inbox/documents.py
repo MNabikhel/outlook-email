@@ -257,7 +257,7 @@ def pdf_text(data: bytes) -> str:
     if heavy:
         pages.insert(0, _HEAVY_NOTE)
     elif total and words < 5 * len(pairs):
-        pages.insert(0, _SCANNED_NOTE if ocr.engine_name() else _SCANNED_NOTE + _OCR_HINT)
+        pages.insert(0, _SCANNED_NOTE if ocr.engine_name() else f"{_SCANNED_NOTE} [{ocr.missing_note(why_only=True)}]")
     elif scanned:
         pages.insert(0, f"[Scanned {'page' if len(scanned) == 1 else 'pages'} {_page_list(scanned)} read with OCR: check figures against the file.]")
     return "\n\n".join(pages)
@@ -277,7 +277,6 @@ _SCANNED_NOTE = (
     "[This PDF looks scanned: its pages are pictures with little or no text layer. "
     "Text from it may be missing; open the file to read it.]"
 )
-_OCR_HINT = ' [To read scanned pages, install the OCR add-on: pip install -e ".[ocr]"]'
 MAX_OCR_PAGES = 40
 # A page of dense text or a detailed drawing is a few MB of drawing instructions; this is far past any real file.
 MAX_PDF_CONTENT = 100_000_000

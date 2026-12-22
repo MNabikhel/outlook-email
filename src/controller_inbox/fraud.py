@@ -762,7 +762,7 @@ def assess(
         if quoted:
             add("bank_change_quoted", evidence.quote(everything, quoted))
         for filename, text in attachments or []:
-            hit = PAYMENT_CHANGE_RE.search(strip_notices(normalize_text((text or "")[:60_000])))
+            hit = PAYMENT_CHANGE_RE.search(strip_notices(normalize_text((text or "")[:_LOOKED_AT])))
             if hit:
                 add("bank_change_attachment", filename)
                 attached_mail = (text or "").startswith(ATTACHED_MAIL)
@@ -900,10 +900,73 @@ def dropped_file_body(email_id: str, sender_email: str, body: str, files: list[t
     return "\n\n".join([body, *(text or "" for _name, text in files)])
 
 
-def assess_email(store: "Store", ctx: TrustContext, email: "EmailRecord") -> FraudCheck:
+# ``assess`` looks at this much of each text it is given.
+_LOOKED_AT = 60_000
+
+
+def _in_pieces(name: str, texts: "Iterable[str]") -> list[tuple[str, str]]:
+    """The pages of a file, put together in pieces that ``assess`` looks at whole."""
+    out, piece = [], ""
+    for text in texts:
+        if piece and len(piece) + len(text) > _LOOKED_AT:
+            out.append((name, piece))
+            piece = ""
+        piece += f"{text}\n\n"
+    return [*out, (name, piece)] if piece.strip() else out
+
+
+def _every_reading(store: "Store", email: "EmailRecord") -> list[tuple[str, str]]:
+    """The text of the email's files as each reader read it. A page read two ways is shown one way, and what only the
+    other one could make out ("we have changed banks") counts all the same."""
+    from controller_inbox.vision import page_text
+
+    readings = store.file_readings([att.id for att in email.attachments])
+    out = [(att.filename, att.extracted_text) for att in email.attachments]
+    for att in email.attachments:
+        pages = [row for _page, row in sorted(readings.get(att.id, {}).items()) if not att.sha256 or row["sha256"] in ("", att.sha256)]
+        out += _in_pieces(att.filename, [row["first"] or "" for row in pages])
+        out += _in_pieces(att.filename, [page_text(row["model_text"] or "") for row in pages])
+    return out
+
+
+def check_read(store: "Store", settings: "Settings", email: "EmailRecord", read: list[tuple[str, str]], *,
+               ctx: TrustContext | None = None, now: datetime | None = None) -> bool:
+    """New text of a stored email's files (file name, text), checked before it is kept: an email it would have been held
+    for when it came is held now, before anybody or any model reads that text. Never lets one go. Returns whether the
+    email is held."""
+    from controller_inbox.pipeline import rescore_stored
+
+    if attachments_locked(email):
+        return True
+    ctx = ctx or trust_context(store, settings)
+    check = assess_email(store, ctx, email, also=[piece for name, text in read for piece in _in_pieces(name, _cut(text))])
+    if check.level != "high":
+        return False
+    email = rescore_stored(store, settings, email, check, now=now)
+    save_check(store, email, check, now=now)
+    held_now(store, settings, email, ctx=ctx, now=now)
+    return True
+
+
+def held_now(store: "Store", settings: "Settings", email: "EmailRecord", *, ctx: TrustContext | None = None, now: datetime | None = None) -> None:
+    """An email just held: its meetings go, and the mail that passes it on is checked again."""
+    from controller_inbox import calendar_events
+
+    calendar_events.follow_hold(store, settings, email, now=now)
+    recheck_passed_on(store, settings, [email.id], ctx=ctx, now=now)
+
+
+def _cut(text: str) -> list[str]:
+    """A long text in pieces of what ``assess`` looks at, each beginning a little before the last one ended."""
+    text = text or ""
+    return [text[at : at + _LOOKED_AT - 2] for at in range(0, max(len(text), 1), _LOOKED_AT - 1_000)]
+
+
+def assess_email(store: "Store", ctx: TrustContext, email: "EmailRecord", *, also: "Iterable[tuple[str, str]]" = ()) -> FraudCheck:
     """The check of an email stored, or about to be: what it says itself (``assess``), and whether it passes on one
-    that is held, which nobody should pay from either."""
-    files = [(att.filename, att.extracted_text) for att in email.attachments]
+    that is held, which nobody should pay from either. ``also``: text just read from its files (file name, text), not
+    kept with it yet."""
+    files = [*_every_reading(store, email), *also]
     check = assess(
         ctx,
         subject=email.subject,
