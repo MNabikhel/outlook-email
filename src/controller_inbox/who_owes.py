@@ -212,6 +212,40 @@ _YOU_WANT_IT = re.compile(r"\byou(?:'ll|'d|\s+will|\s+would|\s+may|\s+do)?\s+(?:
 _SEND_PAPERS = re.compile(r"\b(?:please|kindly)\s+(?:send|mail|submit)\s+(?:(?:me|us)\s+)?(?:them|both|it|those|these|(?:an?|your|the)\s+(?:[\w-]+\s+){0,2}?(?:invoice|w-?9))\b", re.IGNORECASE)
 
 
+# "¿Me la puede mandar otra vez?" under "nunca recibió la factura": they want it from the reader, in their own language.
+_SEND_IT_ELSEWHERE = re.compile(
+    r"\b(?:me|nos)\b" + _REST + r"{0,30}?\b(?:puede[ns]?|podr[ií]an?|podr[ií]as)\b" + _REST + r"{0,30}?\b(?:re)?(?:mandar|enviar)|\b(?:puede[ns]?|podr[ií]an?|podr[ií]as)\b" + _REST + r"{0,20}?\b(?:re)?(?:mandar|enviar)(?:me|nos)|\b(?:m[aá]nd|env[ií])e?(?:me|nos)(?:la|lo)?\b|"
+    r"\b(?:pouvez|pourriez)-vous\b" + _REST + r"{0,20}?\b(?:r?envoyer|transmettre)\b|\b(?:k[oö]nnen|k[oö]nnten)\s+sie\b" + _REST + r"{0,60}?\b(?:zu)?(?:schicken|senden)\b",
+    re.IGNORECASE,
+)
+_INVOICE_ELSEWHERE = re.compile(r"\b(?:factura|facture|rechnung)\b", re.IGNORECASE)
+
+
+def wants_a_copy_elsewhere(own: str) -> bool:
+    """Whether someone writing Spanish, French or German asks the reader to send an invoice: it is the reader's, not theirs."""
+    parts = _parts("", (own or "")[:20_000])
+    return bool(_INVOICE_ELSEWHERE.search((own or "")[:20_000])) and any(_SEND_IT_ELSEWHERE.search(part) for part in parts)
+
+
+_LAID_BY_YOU = re.compile(r"\binvoice\b(?:" + _REST + r"){0,60}?\b(?:is|are)\s+(?:attached|enclosed|below)\b|\b(?:attached|enclosed|here)\s+(?:is|are|you\s+will\s+find)\s+(?:the\s+|our\s+|an?\s+)?(?:\w+\s+)?invoice\b|\bour\s+invoice\b", re.IGNORECASE)
+_TO_LINE = re.compile(r"^[ \t>*]{0,6}to:\*?[ \t]*([^\n]{2,300})$", re.IGNORECASE | re.MULTILINE)
+
+
+def answers_your_invoice(sender: str, body: str, own: str) -> bool:
+    """Whether an email answers one that sent its writer an invoice: the email right under it went to them, and says "invoice
+    2093 is attached". Then the number and the sum in the thread are the reader's own bill."""
+    text = (body or "")[len(own) :][:6_000] if (body or "").startswith(own) else (body or "")[:12_000]
+    to = _TO_LINE.search(text)
+    if to is None:
+        return False
+    name = re.sub(r"[^a-z]", "", (sender or "").lower().rpartition("@")[0])
+    sent_to = to.group(1).lower()
+    if not ((sender or "").lower() in sent_to and sender or any(word in name for word in re.findall(r"[a-z]{4,}", sent_to.split(";")[0].partition("@")[0]))):
+        return False
+    under = re.split(r"\n[ \t>*]{0,6}from:", text[to.end() :], maxsplit=1, flags=re.IGNORECASE)[0]
+    return any(_LAID_BY_YOU.search(part) and not re.search(r"\byour\b" + _REST + r"{0,30}\binvoice\b", part, re.IGNORECASE) for part in sentences(_straight(unwrap(under))))
+
+
 def lists_papers(subject: str, own: str) -> bool:
     """Whether invoices are among the papers a request to them has to come with."""
     text = f"{_straight(subject)}\n{_straight(unwrap(own))}"

@@ -362,6 +362,8 @@ def extract_actions(
                 title = f"Pay back {who}: {mail_words.without_lead(subject)}"
             elif not number and mail_words.charge_failed(subject, own):
                 title = f"Pay what couldn't be charged: {mail_words.without_lead(subject)}"
+            elif bill and bill.account:
+                title = f"Code and enter the bill from {_billed_by(who, body, readers)} for account {bill.account}"
             elif not number and len(bills or ()) == 1 and "invoice" not in subject.lower():
                 title = f"Code and enter the bill from {_billed_by(who, body, readers)}: {mail_words.without_lead(subject) or subject}"
             else:

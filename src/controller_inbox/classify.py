@@ -4,7 +4,7 @@ import html
 import re
 import unicodedata
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime
 from functools import lru_cache
 
 from controller_inbox import for_whom, mail_asks, mail_words, payapp, plain_bills, who_owes
@@ -53,8 +53,10 @@ _SENT_OR_SUBJECT = (
     r"(?:sent|gesendet|envoy[ée]|enviad[oa](?:\s+el|\s+em)?|inviato|verzonden|sendt|skickat|date|datum|data|fecha|"
     r"subject|betreff|objet|asunto|oggetto|onderwerp|assunto|emne|[äa]mne)"
 )
+# "From: Northfork Seed" with "Document type: Invoice" under it is a portal's list of fields, and no email quoted.
+_A_FIELD_NEXT = r"[^\n]{0,200}\n[^\S\n]{0,20}(?:document|invoice|bill|amount|balance|total|due|reference|terms|p\.?o\.?)\b[^\n:]{0,30}:"
 QUOTE_START_RE = re.compile(
-    r"^[^\S\n]*(?:-{2,}\s*(?:original|forwarded)\s+message|_{5,}[^\S\n]*$|\*?(?:from|sent):\*?\s|on .{6,120} wrote:|>|begin forwarded message|"
+    r"^[^\S\n]*(?:-{2,}\s*(?:original|forwarded)\s+message|_{5,}[^\S\n]*$|\*?(?:from|sent):\*?\s(?!" + _A_FIELD_NEXT + r")|on .{6,120} wrote:|>|begin forwarded message|"
     r"\*?(?:von|de|da|van|fra|fr[åa]n)\s?:\*?\s[^\n]{1,200}\n(?:[^\n]{0,300}\n){0,3}?[ \t]*\*?" + _SENT_OR_SUBJECT + r"\s?:|"
     r"on\s(?=[^\n]{0,60}\d)[^\n]{0,250}(?:\n[^\n]{1,250}){0,2}?\bwrote:[ \t]*$|"
     r"\d{1,4}[/.-]\d{1,2}[/.-]\d{1,4}\b[^\n]{0,200}?\b(?:wrote|schrieb|a\s+[ée]crit)\b[^\n]{0,200}?:[ \t]*$|"
@@ -1397,6 +1399,36 @@ _CLOSE_PAPERS = (DocumentType.WORKPAPER, DocumentType.BANK_RECONCILIATION, Docum
 _OTHER_PAPERS = (DocumentType.PURCHASE_ORDER, DocumentType.PACKING_SLIP, DocumentType.CONTRACT, DocumentType.INSURANCE, DocumentType.EXPENSE_REPORT)
 
 
+# "The invoice is attached", "view your bill", "your payment is past due": an invoice that is here, or a sum that is owed.
+_HERE_OR_OWED = re.compile(
+    r"\b(?:attach\w*|enclos\w*|below|send(?:ing)?|sent|view|see|pay|paid|download|open|ready|available|submit\w*|find|forward\w*|new|due|here|status|late|unpaid|outstanding|received?|dated)\b|"
+    r"\b(?:past\s+due|overdue|(?:amount|balance|payment|total)\s+(?:is\s+|was\s+)?(?:due|owed|owing))\b", re.IGNORECASE
+)
+_OWED_WORDS = re.compile(r"\b(?:past\s+due|overdue|you\s+owe|unpaid|outstanding|(?:amount|balance|payment|total|invoice|bill)\s+(?:is\s+|was\s+)?(?:now\s+)?(?:due|owed|owing))\b", re.IGNORECASE)
+_BILL_WORD = re.compile(r"\b(?:invoices?|inv|bills?|billed|billing\s+statement|factur[ae]|fattura|rechnung|charges?)\b(?!\s+(?:address|cop(?:y|ies))\b)", re.IGNORECASE)
+# "$1,950 a push", "$185 per application": what one of something costs.
+_A_RATE = re.compile(r"\$\s?\d[\d,]*(?:\.\d\d)?\s*(?:/|\b(?:an?|per|each)\b)", re.IGNORECASE)
+
+
+_NEEDS_INVOICES = re.compile(r"\b(?:need|want|missing|looking\s+for|(?:send|get|find)\s+(?:me|us)|waiting\s+(?:on|for)|copies\s+of)\b[^.\n]{0,40}\binvoices?\b", re.IGNORECASE)
+_PAYING = re.compile(r"\b(?:pay|payable|payment|remit|due\s+(?:date|by|on|upon)|checks?\s+(?:to|payable)|net\s+\d\d)\b", re.IGNORECASE)
+
+
+def _names_no_bill(subject: str, own: str) -> bool:
+    """Whether an outsider's email that uses an invoice's words names no invoice, no sum but a price for one of something,
+    nothing owed, and doesn't say that one is here either."""
+    from controller_inbox.extract import AMOUNT_AFTER_RE, AMOUNT_RE, INVOICE_BARE_RE, INVOICE_RE
+
+    said = _A_RATE.sub(" ", f"{subject}\n{own}")
+    if INVOICE_RE.search(said) or INVOICE_BARE_RE.search(said) or _NAMED_INVOICE_RE.search(said) or _OWED_WORDS.search(said):
+        return False
+    naming = [part for part in mail_words.sentences(said)[:400] if _BILL_WORD.search(part)]
+    if AMOUNT_RE.search(said) or AMOUNT_AFTER_RE.search(said):
+        # An accountant's questions, with sums in them: "I need the invoices" is all it says of any.
+        return bool(naming) and all(_NEEDS_INVOICES.search(part) for part in naming) and not _PAYING.search(said)
+    return not any(_HERE_OR_OWED.search(part) for part in naming)
+
+
 def _settle_mail(scores: dict, subject: str, own: str, attachments: list[Classification], *, colleague: bool, invoice_known: bool) -> None:
     """What an email is when its words use an invoice's (or a statement's, a tax form's) without bringing one: a thank-you,
     a customer about an invoice of ours, a quote, a receipt, a bill that pays itself, a parcel's notice, a vendor asking
@@ -1437,6 +1469,10 @@ def _settle_mail(scores: dict, subject: str, own: str, attachments: list[Classif
         return only(DocumentType.INTERNAL_FYI, "It is taken back or finished: nothing is left to do")
     if not colleague and scores.keys() & _NAMES_MONEY and who_owes.wants_your_invoice(subject, own):
         return only(DocumentType.REPLY_NEEDED, "They want an invoice from you, not one to pay")
+    if not colleague and DocumentType.AP_INVOICE in scores and who_owes.wants_a_copy_elsewhere(own):
+        return only(DocumentType.REPLY_NEEDED, "They want an invoice from you, not one to pay")
+    if not colleague and DocumentType.AP_INVOICE in scores and _names_no_bill(subject, own):
+        scores.pop(DocumentType.AP_INVOICE)  # "thank you for the invoice copy", "payment terms 30/70": a word, and nothing owed
     if (scores.keys() & _NAMES_MONEY or not (scores or attachments)) and who_owes.owed_to_you(subject, own, colleague=colleague):
         return only(DocumentType.REPLY_NEEDED, "About money owed to you, not a bill to pay")
     # A statement stays one: the invoice it lists comes by itself, and would be called a duplicate of it.
@@ -1454,7 +1490,7 @@ def _settle_mail(scores: dict, subject: str, own: str, attachments: list[Classif
         scores.pop(DocumentType.REPLY_NEEDED, None)  # "Do you have 15 minutes for a quick demo?"
         if not attachments and not mail_words.states_a_bill(own) and scores.keys() <= _SALES_TALK:
             return only(DocumentType.NEWSLETTER, "Sells something", 40)  # expense reports are what it sells
-    if not attachments and mail_words.asked_list(own).items and DocumentType.AP_INVOICE in scores and not (
+    if mail_words.asked_list(own).items and DocumentType.AP_INVOICE in scores and not (
         mail_words.states_a_bill(own) or mail_words.owes_by_a_day(own) or mail_words.asks_to_be_paid(own) or _SENDS_INVOICE_RE.search(own)
     ):
         scores.pop(DocumentType.AP_INVOICE)  # an invoice is one of the papers it asks for
@@ -1617,8 +1653,9 @@ def classify_document(
     empty: bool = False,
     payment_rule: bool = True,
     own_domains: frozenset[str] | set[str] = frozenset(),
+    received_at: datetime | str = "",
 ) -> Classification:
-    """``payment_rule=False`` leaves bank-change wording to the fraud check in ``fraud.py``. ``empty``: the file has no
+    """``received_at``: when its email came, which a day on it is read against. ``payment_rule=False`` leaves bank-change wording to the fraud check in ``fraud.py``. ``empty``: the file has no
     bytes. ``own_domains``: the user's own mail domains, to tell their company's invoice or pay application from one to pay."""
     if empty and not extracted_text.strip():
         # Its name says what it was meant to be ("statement.pdf"), but there is nothing in it to work on.
@@ -1636,7 +1673,7 @@ def classify_document(
         if payapp.is_ours(app, own_domains):
             return Classification(DocumentType.AR_INVOICE, 0.9, ["your own pay application"])
         return Classification(DocumentType.AP_INVOICE, 0.9, ["a pay application"])
-    if DocumentType.AP_INVOICE in scores and (only_mentions_an_invoice(subject, body, own_file=True) or mail_words.invoice_to_come(body) or plain_bills.no_bill_yet(own_words(normalize_text(body)))):
+    if DocumentType.AP_INVOICE in scores and (only_mentions_an_invoice(subject, body, own_file=True) or mail_words.invoice_to_come(body) or plain_bills.no_bill_yet(own_words(normalize_text(body))) or (extracted_text.strip() and _names_no_bill(subject, own_words(normalize_text(body))))):
         # A logo on an out-of-office reply, a newsletter's PDF: "invoice" is only in the email's words.
         if DocumentType.AP_INVOICE not in score_rules(subject="", body="", filename=filename, extracted_text=extracted_text, payment_rule=False):
             scores.pop(DocumentType.AP_INVOICE)
@@ -1652,6 +1689,8 @@ def classify_document(
     if (not scores.keys() & _NO_PLAIN_PAPER or scores.keys() in ({DocumentType.AP_INVOICE, DocumentType.VENDOR_STATEMENT}, {DocumentType.AP_INVOICE, DocumentType.BANK_STATEMENT})) and not is_data_file(filename, content_type) and not _is_our_invoice(extracted_text, own_domains) and not _sent_out(sender, body, own_domains):
         if plain_bills.of_paper(normalize_text(subject), own_words(normalize_text(body)), filename, extracted_text):
             return Classification(DocumentType.AP_INVOICE, 0.8, [plain_bills.REASON])
+    if _asks_a_sum(scores, subject=subject, body=body, sender=sender, filename=filename, text=extracted_text, content_type=content_type, own_domains=own_domains, as_of=_day_of(received_at)):
+        return Classification(DocumentType.AP_INVOICE, 0.8, [plain_bills.REASON])
     if DocumentType.PAYMENT_INSTRUCTION_CHANGE not in scores:
         if mail_words.is_a_lien_waiver(filename, extracted_text) and not (DocumentType.AP_INVOICE in scores and _waiver_behind(extracted_text)):
             return Classification(DocumentType.CONTRACT, 0.8, [A_WAIVER], importance=Importance.LOW, importance_score=30)
@@ -1691,6 +1730,35 @@ def classify_document(
         reasons=reasons,
         flags=flags,
     )
+
+
+def _day_of(received_at: datetime | str) -> date:
+    try:
+        return date.fromisoformat(str(received_at)[:10])
+    except ValueError:
+        return date.today()
+
+
+def _asks_a_sum(
+    scores: dict, *, subject: str, body: str, sender: str, filename: str, text: str, content_type: str, own_domains: frozenset[str] | set[str], as_of: date
+) -> bool:
+    """Whether a file no rule takes for a bill asks for a sum all the same (asked_sums.py): a permit's fee, a deposit, a pro forma
+    to be paid before it ships."""
+    from controller_inbox import asked_sums
+
+    none = _NO_PLAIN_PAPER - {DocumentType.AP_INVOICE}
+    if mail_words.is_a_quote("", text):
+        none -= {DocumentType.PACKING_SLIP}  # a pro forma whose email says that the packing list will follow
+    if scores.keys() & none or not text.strip() or is_data_file(filename, content_type) or _sent_out(sender, body, own_domains):
+        return False
+    if DocumentType.AP_INVOICE in scores and _not_an_invoice(subject, body, filename, text) != A_QUOTE:
+        return False  # it is an invoice already, or paid
+    subject, own = normalize_text(subject), own_words(normalize_text(body))
+    colleague = (sender or "").rpartition("@")[2].strip(" >").lower() in own_domains
+    if (colleague and not asked_sums.leaves_it_to_you(own, paper=True)) or mail_words.pays_itself(own) or mail_words.paid_already(subject, own):
+        return False
+    asks = asked_sums.on_paper(filename, normalize_text(text), as_of=as_of, ours=own_domains, need_day=not re.search(r"\b(?:deposit|advance|prepa\w+|paid)\b", own, re.IGNORECASE))
+    return asks is not None
 
 
 def _letter_asks(text: str, name: str) -> bool:
@@ -1775,7 +1843,12 @@ def classify_email(
         email_scores.setdefault(DocumentType.REPLY_NEEDED, (45, ["It gives you something to do"], []))
     if not attachments and mail_asks.passes_on_a_bill(normalize_text(subject), normalize_text(body), own):
         email_scores[DocumentType.AP_INVOICE] = (84, ["It passes on a bill and asks to have it paid"], [])
+    if not colleague and DocumentType.AP_INVOICE in email_scores and DocumentType.AP_INVOICE not in attachment_types and who_owes.answers_your_invoice(sender, normalize_text(body), own):
+        email_scores.pop(DocumentType.AP_INVOICE)
+        email_scores.setdefault(DocumentType.REPLY_NEEDED, (60, ["About an invoice of yours, not a bill to pay"], []))
     blocks = _NO_VENDORS_BILL if colleague else _NO_VENDORS_BILL - {DocumentType.EXPENSE_REPORT}  # an outsider's "mileage" is on their bill
+    if owed and owed.laid_out:
+        blocks = blocks - {DocumentType.NEWSLETTER, DocumentType.AUDIT_REQUEST}
     if owed and not to_another and set(attachment_types) <= _NO_KIND and not (blocks & {max(email_scores, key=lambda kind: email_scores[kind][0])} if email_scores else ()):
         email_scores[DocumentType.AP_INVOICE] = (max([90, *(score[0] + 1 for score in email_scores.values())]), [plain_bills.REASON], [])
     else:
