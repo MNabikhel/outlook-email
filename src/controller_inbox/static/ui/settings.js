@@ -924,14 +924,21 @@ export function createSettings(ctx) {
     const c = data.cost_codes;
     const open = async (event) => {
       const button = event.currentTarget;
-      button.disabled = true;
+      // Busy, not switched off: switching it off would drop the keyboard off the page.
+      if (button.getAttribute("aria-disabled") === "true") return;
+      button.setAttribute("aria-disabled", "true");
+      const keys = document.activeElement === button;
       try {
         const reply = await postJSON("/coding/open");
         flash = { id: "cost-codes", tone: reply.ok ? "ok" : "error", text: reply.message };
       } catch (error) {
         flash = { id: "cost-codes", tone: "error", text: `${inSentence(error, (why) => `Couldn't open the workbook from here (${why}).`)} It is at ${c.workbook}.` };
       }
-      if (ctx.isShown()) draw();
+      button.removeAttribute("aria-disabled");
+      if (!ctx.isShown()) return;
+      draw();
+      // The page is drawn again: the keys go to the same button.
+      if (keys) [...root.querySelectorAll("button")].find((one) => one.textContent === button.textContent)?.focus({ preventScroll: true });
     };
     return section(
       "cost-codes",
