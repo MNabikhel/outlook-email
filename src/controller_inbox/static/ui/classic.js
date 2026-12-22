@@ -39,3 +39,15 @@ if (toggle) {
     }
   });
 }
+
+// A workbook, Word document, deck or zip as it looks, as on the workspace's Preview tab. Its text is folded away under it,
+// and open again when the file can't be drawn.
+const look = document.querySelector("[data-look]");
+if (look) {
+  const text = document.querySelector(".file-text");
+  import("/static/ui/preview.js").then(({ sheetPane }) => {
+    look.hidden = false;
+    if (text && !location.hash) text.open = false;
+    look.append(sheetPane(look.dataset.id, { n: look.dataset.n }, () => text && (text.open = true)));
+  });
+}

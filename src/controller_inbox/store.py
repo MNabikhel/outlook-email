@@ -1794,16 +1794,22 @@ class Store:
         return row["d"] if row else ""
 
     def attachment_previews(self, *, document_type: str | None, limit: int, offset: int) -> list[dict[str, Any]]:
-        """One page for Attachments. Keep full extracts and held text out of the page data."""
+        """One page for Attachments. Keep full extracts and held text out of the page data. ``n``: the file's number on its
+        email, as in its page's address (``get_email`` has the files in this order), looked up for the rows shown only."""
         held = _held_sql("e")
         sql = f"""
-            SELECT a.id, a.email_id, a.sha256, a.filename, a.content_type, a.document_type, a.document_confidence,
-                   e.subject, e.sender_name, e.sender_email, e.received_at, {held} AS held,
-                   CASE WHEN {held} THEN NULL ELSE substr(a.extracted_text, 1, 280) END AS extracted_text
-            FROM attachments a JOIN emails e ON e.id = a.email_id
-            {"WHERE a.document_type = ?" if document_type else ""}
-            ORDER BY e.received_at DESC, e.id, a.id
-            LIMIT ? OFFSET ?
+            SELECT shown.*, (SELECT COUNT(*) FROM attachments b WHERE b.email_id = shown.email_id
+                             AND (b.filename < shown.filename OR (b.filename = shown.filename AND b.rowid <= shown.place))) AS n
+            FROM (
+                SELECT a.id, a.rowid AS place, a.email_id, a.sha256, a.filename, a.size_bytes, a.document_type, a.document_confidence,
+                       e.subject, e.sender_name, e.sender_email, e.received_at, {held} AS held,
+                       CASE WHEN {held} THEN NULL ELSE substr(a.extracted_text, 1, 280) END AS extracted_text
+                FROM attachments a JOIN emails e ON e.id = a.email_id
+                {"WHERE a.document_type = ?" if document_type else ""}
+                ORDER BY e.received_at DESC, e.id, a.id
+                LIMIT ? OFFSET ?
+            ) shown
+            ORDER BY shown.received_at DESC, shown.email_id, shown.id
         """
         params = (document_type, limit, offset) if document_type else (limit, offset)
         with self.connect() as conn:
@@ -3070,6 +3076,12 @@ class Store:
                 self._quiet(conn, email_id)
             else:
                 self._not_later(conn, [email_id], back=back)
+
+    def undo_later_day(self, email_id: str) -> str:
+        """The day ``undo_later`` puts it away until; "" for none."""
+        with self.connect() as conn:
+            row = conn.execute("SELECT later_was FROM emails WHERE id = ?", (email_id,)).fetchone()
+        return ((_loads(row["later_was"], None) or {}).get("until") or "") if row else ""
 
     def undo_later(self, email_id: str) -> bool:
         """Put an email back as it was before it was last put away or brought back: done, with the same tasks closed,

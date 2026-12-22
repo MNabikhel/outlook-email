@@ -1040,3 +1040,46 @@ def test_a_phones_rows_name_their_figures(desk, page):
     assert not page.locator("td.empty").filter(visible=True).count(), "a count of nothing isn't shown"
     page.set_viewport_size({"width": 1280, "height": 800})
     assert cell.evaluate("el => getComputedStyle(el, '::before').content") == "none"
+
+
+def test_a_workbook_is_drawn_as_it_looks_with_its_text_folded_away(desk, page):
+    email = desk.store.get_email("demo-payroll")
+    at = f"{desk.url}/inbox/{email.id}/files/1"
+    page.goto(at)
+    page.wait_for_selector(".file-look .xl-grid")
+    row = page.locator(".xl-grid tbody tr", has_text="A. Chen").inner_text().split()
+    assert row[1:4] == ["A.", "Chen", "4200"], "a cell each, as Excel shows it"
+    assert not page.locator(".file-part").first.is_visible()
+    page.click(".file-text > summary")
+    assert page.locator(".file-part").first.is_visible()
+    # A file that can't be drawn has its text open.
+    page.route("**/sheet", lambda route: route.fulfill(status=422, json={"detail": "This file couldn't be shown."}))
+    page.goto(at)
+    page.wait_for_selector(".file-look:has-text(\"couldn't be shown\")")
+    assert page.locator(".file-part").first.is_visible()
+
+
+def test_a_printed_workbook_names_its_sheet_and_the_others_and_has_every_column(desk, page):
+    email = desk.store.get_email("demo-payroll")
+    row = {"n": 1, "cells": [{"c": n, "v": f"col{n}"} for n in range(1, 17)]}
+    cols = [{"n": n, "letter": f"C{n}", "w": 90, "hidden": False} for n in range(1, 17)]
+    sheets = [{"name": name, "hidden": False, "cols": cols, "rows": [row]} for name in ("Summary", "Detail")]
+    page.route("**/sheet", lambda route: route.fulfill(json={"kind": "sheet", "sheets": sheets}))
+    page.set_viewport_size({"width": 720, "height": 900})
+    page.goto(f"{desk.url}/inbox/{email.id}/files/1")
+    page.click(".xl-tab:has-text('Detail')")
+    said = page.locator(".xl-paper")
+    assert not said.is_visible()
+    page.emulate_media(media="print")
+    assert said.is_visible() and said.inner_text() == "Sheet: Detail (2 of 2). Not on this printout: Summary."
+    last, frame = page.locator(".xl-grid td").last.bounding_box(), page.locator(".xl").bounding_box()
+    assert last["x"] + last["width"] <= frame["x"] + frame["width"] + 1, "the last column is on the paper"
+    # One so wide that it would be too small to read is cut off, and the paper says where.
+    cols += [{"n": n, "letter": f"C{n}", "w": 90, "hidden": False} for n in range(17, 40)]
+    page.emulate_media(media="screen")
+    page.reload()
+    page.wait_for_selector(".xl-grid")
+    page.emulate_media(media="print")
+    assert "It is too wide for the paper: the columns from C18 on may be cut off. Download the file to print them." in said.inner_text()
+    fits = page.locator(".xl-grid thead th").nth(17).bounding_box()
+    assert fits["x"] + fits["width"] <= frame["x"] + frame["width"] + 1

@@ -818,7 +818,7 @@ def register_workspace(
             return sheet_preview.preview(original, att.filename, rows=rows, cols=cols)
         except Exception as exc:
             log.warning("Couldn't preview %s", att.filename, exc_info=True)
-            raise HTTPException(status_code=422, detail=f"This file couldn't be shown ({type(exc).__name__}). Its Text tab has what was read from it.") from None
+            raise HTTPException(status_code=422, detail=f"This file couldn't be shown ({type(exc).__name__}). Its text has what was read from it.") from None
 
     def page_file(email_id: str, n: int) -> tuple[Any, Any, bytes]:
         """The email, the attachment and its bytes as they arrived, for showing its pages; never a locked file's."""

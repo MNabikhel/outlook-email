@@ -361,6 +361,11 @@ def _dated(invoice: Invoice, printed: list[str | None], texts: list[str], receiv
     return invoice
 
 
+def _only_a_note(one: Invoice) -> bool:
+    """A text file, which is read whole, that has no figure and no word of paying: not a scan with little read from it."""
+    return one.file.filename.lower().endswith((".txt", ".md")) and not re.search(r"(?i)\d|\b(?:bill|pay|paid|due|owe|balance|total|charge|cost|price)", one.text)
+
+
 def _in_files(files: Files, received: date) -> tuple[list[Invoice], tuple[str, ...]]:
     """The invoices in the files filed as such, and the names of those that may be another and couldn't be read. Two
     files with one number are one invoice (the PDF and its workbook). One without a number is a copy when it comes to
@@ -402,7 +407,7 @@ def _in_files(files: Files, received: date) -> tuple[list[Invoice], tuple[str, .
     unread = [
         one.file_name for one in every
         if id(one) not in kept and not one.number and one.amount is None and not is_data_file(one.file.filename, one.file.content_type)
-        and (not one.fields.amounts and len(one.text) < 200 or re.search(r"(?i)(?<![^\W_])invoice(?!\s+date)", f"{one.file_name}\n{one.text[:400]}"))
+        and (not one.fields.amounts and len(one.text) < 200 and not _only_a_note(one) or re.search(r"(?i)(?<![^\W_])invoice(?!\s+date)", f"{one.file_name}\n{one.text[:400]}"))
     ]
     return found, tuple(dict.fromkeys(unread))
 
@@ -593,6 +598,9 @@ _FROM_LINE = re.compile(r"^[ \t>*]*From:[ \t*]{0,20}\"?([^<\[\n\"]{0,120}?)\"?[ 
 def _name(raw: str) -> str:
     """A company's or person's name in what is written where one goes; "" for an address, a number or a heading."""
     text = re.split(r"\s{3,}|,\s*(?=\d|P\.?\s?O\b|Suite\b|Attn\b)|\s+[\u2013\u2014-]\s+|\s+(?=\d{2,}\s+[A-Z])", raw.strip())[0].strip(" \t.,:;*#-")
+    # "Kessler GmbH · Industriestraße 12 · 70565 Stuttgart", but "Rapid Plumbing • Heating" is one name.
+    first = re.split(r"\s+[\u00b7\u2022](?:\s|$)", text)[0]
+    text = first if _COMPANY.search(first) else re.split(r"\s+[\u00b7\u2022]\s+(?=[^\u00b7\u2022]*\d)", text)[0].rstrip(" \u00b7\u2022")
     words = re.findall(r"[^\W\d_][\w'\u2019&.-]*", text)
     if not 2 <= len(text) <= 60 or len(words) > 7 or not text[0].isalnum() or _ADDRESS.search(text) or _SENTENCE.search(text) or re.search(r"\d{4}|[$€£%:/]", text):
         return ""

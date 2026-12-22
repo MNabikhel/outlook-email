@@ -2,6 +2,7 @@
 {% block title %}{{ att.filename }} · CloseDesk{% endblock %}
 {% block heading %}Attachment{% endblock %}
 {% block body %}
+{% if look %}<link rel="stylesheet" href="{{ ui_import_map.imports['/static/ui/preview.js'] | replace('preview.js', 'preview.css') }}"/>{% endif %}
 <p class="crumb">{% if email.source == 'chat' %}Added to an Ask CloseDesk conversation{% else %}<a href="/inbox/{{ email.id }}">{{ email.titled }}</a>{% endif %} / {{ att.filename }}</p>
 <article class="detail file-view">
   <header class="detail-head">
@@ -60,6 +61,13 @@
     {% endfor %}
   </section>
   {% endif %}
+  {% set drawn = look and not found and target is none %}
+  {% if drawn %}
+  {# Drawn by static/ui/classic.js; until it is, or when it can't be, the text below is open. #}
+  <section class="file-look" data-look data-id="{{ email.id }}" data-n="{{ n }}" aria-label="The file as it looks" hidden></section>
+  {% elif look %}
+  <p><a href="/inbox/{{ email.id }}/files/{{ n }}">See the file as it looks</a></p>
+  {% endif %}
   {% if locked %}
   {% elif not parts %}
   <section class="panel"><p class="muted">{{ no_text }}{% if viewable %} Open the original to see it.{% endif %}</p></section>
@@ -71,6 +79,7 @@
   {# What was found is marked; "Find" goes to the first (#found). #}
   {% set seen = namespace(first=true) %}
   {% macro mark(text) %}{% for piece, hit in found.pieces(text) %}{% if hit %}<mark class="found"{% if seen.first %}{% set seen.first = false %} id="found"{% endif %}>{{ piece }}</mark>{% else %}{{ piece }}{% endif %}{% endfor %}{% endmacro %}
+  {% if drawn %}<details class="file-text" open><summary>The text CloseDesk read from it</summary>{% endif %}
   <div class="file-layout">
     {% if parts | length > 1 %}
     <nav class="file-nav panel" aria-label="Sections">
@@ -99,6 +108,7 @@
       {% endfor %}
     </div>
   </div>
+  {% if drawn %}</details>{% endif %}
   {% endif %}
 </article>
 {% endblock %}

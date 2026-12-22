@@ -94,7 +94,7 @@
         {% if card.left_out %}<p class="small">{{ card.left_out }}</p>{% endif %}
         {% endif %}
         <div class="file-actions">
-          {% if not card.locked %}<a class="ghost" href="/inbox/{{ email.id }}/files/{{ card.n }}">{{ 'Read text' if card.chars else 'Open' }}</a>{% endif %}
+          {% if not card.locked %}<a class="ghost" href="/inbox/{{ email.id }}/files/{{ card.n }}">{{ 'Read text' if card.chars and not card.drawn else 'Open' }}</a>{% endif %}
           {% if card.locked %}
           <span class="muted small">Download locked</span>
           {% elif card.downloadable %}
