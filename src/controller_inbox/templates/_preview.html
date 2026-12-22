@@ -25,7 +25,7 @@
       <li class="{{ 'is-done' if action.status.value == 'done' else '' }}">
         <div>
           <strong>{{ action.title }}</strong>
-          <small>{{ action.priority.value | label_imp }}{% if action.due_date %} · due {{ action.due_date | shortday }}{% endif %} · {{ action.status.value }}</small>
+          <small>{{ action.priority.value | label_imp }}{% if action.due_date %} · {{ action | task_day('due ') }}{% endif %} · {{ action.status.value }}</small>
         </div>
         {% if action.status.value != 'done' %}
         <form method="post" action="/actions/{{ action.id }}/complete?next={{ back | urlencode }}">

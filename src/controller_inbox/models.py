@@ -312,6 +312,11 @@ class AttachmentRecord:
         return "" if self.document_type == DocumentType.VENDOR_STATEMENT else fields.invoice_label
 
 
+# In the detail of the task to enter a bill, after "Due Dec 24, 2026.": the day its sender asks for it (actions.py).
+ASKED_FOR_BY = " They ask for it by "
+_OWN_DAY = re.compile(r"\bDue ([A-Z][a-z]{2} \d{1,2}, \d{4})\b")
+
+
 @dataclass
 class ActionItem:
     id: str
@@ -325,6 +330,25 @@ class ActionItem:
     created_at: str = ""
     # On the task to enter an invoice, which of the email's invoices it is for (``invoices.Invoice.key``).
     bill: str = ""
+
+    @property
+    def own_day(self) -> str:
+        """The day a bill falls due itself, when its sender asks for it sooner and ``due_date`` is the day they ask;
+        else ""."""
+        own = _OWN_DAY.search(self.detail) if self.due_date and ASKED_FOR_BY in self.detail else None
+        try:
+            return datetime.strptime(own[1], "%b %d, %Y").date().isoformat() if own else ""
+        except ValueError:
+            return ""
+
+    def due_on(self, today: str) -> str | None:
+        """The day it is due. A bill asked for sooner is for the day they ask, and once that has gone by for its own:
+        only after that is it overdue."""
+        return self.own_day if self.own_day and self.due_date < today else self.due_date
+
+    def asked_for(self, today: str) -> str:
+        """The day its sender asks for a bill by, until the bill's own day has come; "" when they don't."""
+        return self.due_date if self.own_day and (self.due_date >= today or self.own_day > today) else ""
 
 
 # How "Why it was flagged" starts a reason the local model gave, and what CloseDesk's own check of its reading changed.
@@ -409,10 +433,12 @@ class EmailRecord:
     def due_day(self) -> str:
         """When it falls due: the day printed on it, else the one its invoice's terms come to, which its task to enter
         it has (``invoices.terms_due``); "" for none. The first, when it brings several invoices."""
-        days = sorted(task.due_date for task in self.actions if task.source == "invoice" and task.due_date)
+        days = sorted(task.own_day or task.due_date for task in self.actions if task.source == "invoice" and task.due_date)
         if self.extracted.several and days:
             return days[0]
-        return self.extracted.primary_due or (days[0] if days else "")
+        printed = self.extracted.primary_due
+        # The day the email asks for a bill by isn't the day on the bill.
+        return next((task.own_day for task in self.actions if task.own_day and task.due_date == printed), printed) or (days[0] if days else "")
 
 
     @property

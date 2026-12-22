@@ -12,6 +12,7 @@ from controller_inbox.classify import POSITIVE_PAY_RE, own_words
 from controller_inbox.clock import aware_utc, day_words, parse_stamp
 from controller_inbox.extract import asked_by
 from controller_inbox.models import (
+    ASKED_FOR_BY,
     ActionItem,
     ActionStatus,
     DocumentType,
@@ -570,10 +571,13 @@ def _said_words(text: str) -> set[str]:
 def _subject_once(items: list[ActionItem], subject: list[str], own: str) -> None:
     """ "Your statement is ready, please reconcile" and then "Please reconcile your account.": one job, whose task is the
     one the body words. Only when the body has every word of the subject's ask, so "invoice 101" there and "invoice
-    102" here stay two."""
+    102" here stay two. The number of an invoice it brings needn't be said again, when the body names no other."""
     if not any(item.source == "body" and item.detail in subject for item in items):
         return
     body = _said_words(own)
+    brought = {word for item in items if item.source == "invoice" for word in _said_words(item.title) if any(mark.isdigit() for mark in word)}
+    if all(_said_words(number) <= brought for number in mail_words.invoice_numbers(own)):
+        body |= brought
     for said in [item for item in items if item.source == "body" and item.detail in subject and item.detail not in own]:
         verb = _ASKS_TO_RE.search(said.detail)
         if verb is None or not _said_words(said.detail) <= body:
@@ -592,7 +596,8 @@ def _sooner(items: list[ActionItem], day: str | None, as_of: date, importance: I
     on no task: with several invoices it doesn't say which, so the ask stays a task of its own."""
     bills = [n for n, item in enumerate(items) if item.source == "invoice"]
     if day and len(bills) == 1 and (not items[bills[0]].due_date or day < items[bills[0]].due_date):
-        items[bills[0]] = replace(items[bills[0]], due_date=day, priority=_due_priority(day, as_of, importance))
+        detail = f"{items[bills[0]].detail.partition(ASKED_FOR_BY)[0]}{ASKED_FOR_BY}{day_words(day)}."
+        items[bills[0]] = replace(items[bills[0]], due_date=day, detail=detail, priority=_due_priority(day, as_of, importance))
     return not day or len(bills) == 1 or all(items[n].due_date and items[n].due_date <= day for n in bills)
 
 

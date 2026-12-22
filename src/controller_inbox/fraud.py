@@ -1550,7 +1550,7 @@ def rows_as_model_reads(store: "Store", rows: list[dict], *, near: HeldNear | No
             continue
         task = next((item for item in read.actions if item.id == task_id), None)
         if "due_date" in row:  # a task's card, listed by its day
-            if task is not None and task.due_date == row["due_date"]:
+            if task is not None and row["due_date"] in (task.due_date, task.own_day or task.due_date):
                 out.append(row | {"title": task.title, "detail": task.detail})
             continue
         fields = read.extracted

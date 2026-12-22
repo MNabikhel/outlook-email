@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter
+from dataclasses import replace
 from datetime import date, datetime, time, timedelta, timezone, tzinfo
 from typing import Any
 
@@ -38,6 +39,8 @@ WAITING_DAYS = 21
 AWAY_DAYS = 31
 # How many emails of a folder the digest as a file lists; the rest are counted.
 LISTED = 25
+# Days the focus list says already are left out of "coming up", and it says so.
+BESIDES = "Besides what is in the list above."
 NOTHING_COMING = "Nothing else is dated in the next 7 days."
 # Mail put away until today (later.py): the person asked to see it today, so it is on the list however much is overdue.
 BACK_TODAY = 900
@@ -103,10 +106,13 @@ def build_digest(
         brief=True,
     )
     total_emails = store.counts()["emails"]
+    today = as_of.isoformat()
+    # A bill asked for sooner than it falls due goes by its own day once the day asked for has gone by.
     open_actions = store.list_actions(status="open")
+    asked_for = {action.id: day for action, _stub in open_actions if (day := action.asked_for(today))}
+    open_actions = [(replace(action, due_date=action.due_on(today)), stub) for action, stub in open_actions]
     # Phone-verification tasks are reported as fraud alerts, not as overdue work.
     dated = [(a, e) for a, e in open_actions if a.source != "fraud_rule"]
-    today = as_of.isoformat()
     week_end = (as_of + timedelta(days=7)).isoformat()
 
     # Counted with the rest all the same, so Today and Tasks say the same number.
@@ -129,8 +135,12 @@ def build_digest(
             emails_by_id[email_id] = found
         return emails_by_id[email_id]
 
-    # A payment-change warning stays at the top until its verify task is done.
-    critical_alerts = [e for e in window_emails if _is_fraud(e)]
+    # A payment-change warning stays at the top until its verify task is done, and one from this window all day, unless
+    # you said it is fraud and marked it done: there is nothing left to verify.
+    marked = store.done_ids()
+    held = [e for e in window_emails if _is_fraud(e)]
+    critical_alerts = [e for e in held if not ("fraud_confirmed" in e.flags and e.id in marked)]
+    settled = len(held) - len(critical_alerts)
     alert_ids = {e.id for e in critical_alerts}
     for _action, stub in open_actions:
         email = full(stub.id)
@@ -158,7 +168,7 @@ def build_digest(
         )
     ]
 
-    focus = _focus(as_of, window_emails, open_actions, full, done, store.back_days(), store.asked_ids(), start=start, held=on_hold.line_of_task(store))
+    focus = _focus(as_of, window_emails, open_actions, full, done, store.back_days(), store.asked_ids(), start=start, held=on_hold.line_of_task(store), sooner=asked_for)
     listed = {row["email_id"] for row in focus}
     came = _came_in(window_emails, listed, away, done, as_of)
     focus = focus if whole else focus[:FOCUS_LIMIT]
@@ -179,7 +189,7 @@ def build_digest(
         "open_actions": len(open_actions),
         "overdue_actions": late,
         "due_today": now_due,
-        "fraud_alerts": len(critical_alerts),
+        "fraud_alerts": len(critical_alerts) + settled,  # all that is held, as the menu counts it
         "attachments": sum(len(e.attachments) for e in window_emails),
         # Held mail is never read by the model, so it isn't waiting for it (as Store.counts has it).
         "waiting_on_bionic": sum(1 for e in window_emails if e.model_status == "script_draft" and not attachments_locked(e)),
@@ -231,13 +241,14 @@ def build_digest(
 def _focus(
     as_of: date, window_emails, open_actions, full, done: set[str] | frozenset[str] = frozenset(),
     back: dict[str, str] | None = None, asked: set[str] | frozenset[str] = frozenset(), *, start: datetime, held: dict[str, str] | None = None,
+    sooner: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """Rank what the manager should do first. One row per email, best reason wins.
 
     Mail marked done is left out, except a payment-change warning: it stays until its phone check is done. ``back``:
     mail put away until a day that has come (the day, by email): on the list until it is dealt with, however old it is.
     ``asked``: mail the person put on the list ("Needs me"), there until it is dealt with too.
-    ``held``: by its task, who put a bill on hold.
+    ``held``: by its task, who put a bill on hold. ``sooner``: by its task, the day a bill is asked for before it falls due.
     ``start``: where the window of new mail starts; a request from before it that is still open says since when it waits.
     ``for_today`` says whether a row is among those left for today: not one from before the window that is only due in the
     days ahead, or waits with no date, or one request would keep the day open all week.
@@ -289,6 +300,8 @@ def _focus(
             score, kind, label = 40, "waiting", f"Waiting since {_long_date(came.astimezone(start.tzinfo).date(), short=True)}"
         else:
             continue
+        if kind.startswith("due") and (day := (sooner or {}).get(action.id)):
+            label = "Asked for today" if day == today else f"Asked for by {_short_day(day)}"
         score += _PRIORITY_WEIGHT.get(action.priority.value, 0) + email.importance_score // 10
         row = _focus_row(email, kind, label, score, action=action, stopped=held.get(action.id, ""))
         # The call to make before paying is what the row says, whichever of the email's tasks is the more pressing.
@@ -422,6 +435,7 @@ def _focus_row(email: EmailRecord, kind: str, label: str, score: int, *, action=
         "importance_label": IMPORTANCE_LABELS.get(email.importance, email.importance.value),
         "locked": attachments_locked(email),
         "caution": doubted(email),
+        "said_fraud": "fraud_confirmed" in email.flags,  # its check is answered: it can be marked done
         "action_id": action.id if action else "",
         # "Task 2 of 3": which of the email's tasks this is, the ticked ones counted.
         "tasks_done": sum(1 for task in email.actions if task.status == ActionStatus.DONE),
@@ -570,12 +584,14 @@ def render_markdown(payload: dict[str, Any]) -> str:
         if len(rows) > LISTED:
             lines.append(f"- …and {len(rows) - LISTED} more in CloseDesk.")
         lines.append("")
-    lines += ["## Coming up in the next 7 days", ""]
+    lines += ["## Also coming up in the next 7 days", ""]
     coming = coming_up(payload)
     for day in coming:
         lines += [f"### {day['label']}", ""]
         lines += [f"- **{item['title']}** · {item['subject']}{_more_said(item)}{_checked(item)}" for item in day["items"]] + [""]
-    if not coming:
+    if coming:
+        lines += [BESIDES, ""]
+    else:
         lines += [f"- {NOTHING_COMING}", ""]
     finance = [
         ("Invoices to enter", payload["invoices_to_enter"]),
@@ -717,7 +733,8 @@ def render_html(payload: dict[str, Any]) -> str:
     coming = "".join(
         f"<h3>{_esc(day['label'])}</h3><ul class='list'>" + "".join(line(item["title"], item["subject"] + _more_said(item), _check(item)) for item in day["items"]) + "</ul>"
         for day in coming_up(payload)
-    ) or f"<p class='empty'>{NOTHING_COMING}</p>"
+    )
+    coming = coming + f"<p class='empty'>{BESIDES}</p>" if coming else f"<p class='empty'>{NOTHING_COMING}</p>"
     money = "".join(
         mail(heading, items)
         for heading, items in (
@@ -788,7 +805,7 @@ def render_html(payload: dict[str, Any]) -> str:
   {alerts}
   {focus}
   {more}
-  <h2>Coming up in the next 7 days</h2>
+  <h2>Also coming up in the next 7 days</h2>
   {coming}
   {money}
   <h2>What came in since {_esc(since)}</h2>

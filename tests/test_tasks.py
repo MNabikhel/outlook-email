@@ -6,11 +6,12 @@ from datetime import date, datetime, timezone
 
 import pytest
 
+from controller_inbox import fraud, services
 from controller_inbox.actions import extract_actions
 from controller_inbox.extract import asked_by, extract_fields
 from controller_inbox.learn import record_correction
 from controller_inbox.models import DocumentType, ExtractedFields, Importance, RawMessage
-from controller_inbox.pipeline import ingest_demo, process_message
+from controller_inbox.pipeline import ingest_demo, process_message, rescore_stored
 
 # A category correction keeps a snoozed task only where the corrected category still asks for it: a mis-read
 # "invoice" corrected to a Newsletter (no tasks) loses its snoozed pay/enter task.
@@ -39,6 +40,37 @@ def test_snoozed_invoice_task_goes_when_corrected_to_newsletter(store, settings)
 
     after = store.get_email(email.id)
     assert [a for a in after.actions if a.status.value == "snoozed"] == [], [(a.title, a.status.value) for a in after.actions]
+
+
+def _asked(store, settings, subject, body, name="Lena Ortiz"):
+    now = datetime(2026, 9, 22, 13, 0, tzinfo=timezone.utc)
+    return process_message(RawMessage(id="asked", subject=subject, sender_name=name, sender_email="lena@taz.com", received_at=now, body_text=body,
+                                      body_preview="", has_attachments=False, source="folder"), store, settings, now=now)
+
+
+@pytest.mark.parametrize("kind", ["internal_fyi", "newsletter"])
+@pytest.mark.parametrize("subject, body", [
+    ("Lunch Thursday?", "Hi Bill,\n\nAre you free for lunch on Thursday?\n\nLena"),
+    ("Covenant certificate", "Hi Bill,\n\nPlease send the draft by October 5.\n\nLena"),
+])
+def test_an_email_you_say_is_only_to_know_asks_for_nothing(store, settings, kind, subject, body):
+    """It kept "Reply to the sender" and its place on Today, and said "Someone is waiting on your reply" beside your correction."""
+    assert _asked(store, settings, subject, body).actions
+    now = datetime(2026, 9, 22, 14, 0, tzinfo=timezone.utc)
+    record_correction(store, settings, email_id="asked", corrected_category=kind, reason="Nothing for me to do", now=now)
+    for again in (False, True):
+        if again:  # read again, as after an update
+            rescore_stored(store, settings, store.get_email("asked"), fraud.assess_email(store, fraud.trust_context(store, settings), store.get_email("asked")), now=now)
+        after = store.get_email("asked")
+        assert (after.folder, after.actions) == ("informational", []), (again, after.flags)
+        assert not any("waiting on your reply" in reason for reason in after.importance_reasons)
+        assert "asked" not in {row["email_id"] for row in services.digest_now(store, settings, now.date(), whole=True)["focus"]}
+
+
+def test_a_corrected_emails_task_names_its_sender(store, settings):
+    _asked(store, settings, "Parking", "The garage is closed on Friday.")
+    record_correction(store, settings, email_id="asked", corrected_category="reply_needed", reason="She wants to know where to park")
+    assert [task.title for task in store.get_email("asked").actions] == ["Reply to Lena Ortiz: Parking"]
 
 
 # Guards against: Correcting an email's category rebuilds its tasks from scratch: a task the user snoozed comes back

@@ -178,12 +178,15 @@ export function todayView(data, meta, actions) {
 /** What is due in the next 7 days, under each day: one row for each email, and none the list beside it says already. */
 function comingUp(days, listKey) {
   return card(
-    "Coming up in the next 7 days",
+    "Also coming up in the next 7 days",
     days.length
-      ? days.map((day) => [
-          h("h3", { class: "day-h" }, day.label),
-          itemList(day.items, "", (item) => [cautionChip(item), mailLink(item.email_id, item.title, listKey), h("small", null, `${item.subject}${item.more ? ` · +${item.more} more` : ""}`)]),
-        ])
+      ? [
+          days.map((day) => [
+            h("h3", { class: "day-h" }, day.label),
+            itemList(day.items, "", (item) => [cautionChip(item), mailLink(item.email_id, item.title, listKey), h("small", null, `${item.subject}${item.more ? ` · +${item.more} more` : ""}`)]),
+          ]),
+          h("p", { class: "muted small" }, `Besides what is in the list${listKey ? "" : " above"}.`),
+        ]
       : h("p", { class: "muted" }, "Nothing else is dated in the next 7 days.")
   );
 }

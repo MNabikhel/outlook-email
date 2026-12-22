@@ -38,9 +38,19 @@ def test_the_workspace_page_loads_at_every_address_with_versioned_scripts(client
 
 def test_the_classic_pages_link_to_the_workspace_and_back(client):
     assert 'href="/app"' in client.get("/").text
-    assert 'href="/app"' in client.get("/inbox").text
-    script = client.get("/static/ui/main.js").text
-    assert 'href: "/"' in script and "Classic view" in script
+    assert "Classic view" in client.get("/static/ui/main.js").text
+
+
+@pytest.mark.parametrize(("classic", "workspace"), [
+    ("/inbox", "/app/all"), ("/inbox?q=harbor+%26+co", "/app/all?q=harbor+%26+co"), ("/inbox/demo-tax", "/app/mail/demo-tax"),
+    ("/folder/important?done=1", "/app/folder/important?done=1"), ("/actions?status=done", "/app/tasks?status=done"), ("/bills", "/app/bills"),
+    ("/coding", "/app/coding"), ("/later", "/app/later"), ("/fraud", "/app/fraud"), ("/digest", "/app/digest"), ("/settings", "/app/settings"),
+    ("/digests", "/app"), ("/attachments", "/app"),
+])
+def test_the_link_to_the_workspace_opens_what_this_page_shows(client, classic, workspace):
+    """It always went to Today, and the email you were on had to be found again."""
+    page = client.get(classic).text
+    assert f'class="workspace-link" href="{workspace}"' in page
 
 
 def test_scripts_never_put_server_text_into_html_unescaped():

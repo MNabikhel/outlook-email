@@ -20,7 +20,7 @@
   </div>
   <div class="focus-action">
     {% if row.amount is not none %}<strong>{{ row.amount_label or (row.amount | money) }}</strong>{% endif %}
-    {% if row.locked or row.kind == 'fraud' %}
+    {% if (row.locked or row.kind == 'fraud') and not row.said_fraud %}
     <a data-full href="/inbox/{{ row.email_id }}#fraud" class="review-warning">Review warning</a>
     {% elif row.action_id %}
     <form method="post" action="/actions/{{ row.action_id }}/complete?next=/">
@@ -158,7 +158,7 @@
 <section class="split">
   {% if payload.coming_up %}
   <article class="panel">
-    <h3>Coming up in the next 7 days</h3>
+    <h3>Also coming up in the next 7 days</h3>
     {% include "_coming_up.html" %}
   </article>
   {% endif %}

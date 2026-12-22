@@ -67,7 +67,7 @@ from controller_inbox.clock import (
 from controller_inbox.config import PROFILES, Settings
 from controller_inbox.digest import FOCUS_LIMIT, more_said, page_to_show
 from controller_inbox.local_llm import check_model, set_min_context, use_chat_model
-from controller_inbox.models import DOCUMENT_LABELS, FOLDER_LABELS, IMPORTANCE_LABELS, DocumentType, Importance
+from controller_inbox.models import DOCUMENT_LABELS, FOLDER_LABELS, IMPORTANCE_LABELS, ActionStatus, DocumentType, Importance
 from controller_inbox.overnight import GRAPH_NOTE_KEY
 from controller_inbox.profile import active_profile, set_profile
 from controller_inbox.services import Invalid, Missing
@@ -118,6 +118,18 @@ def _shortday(context, value) -> str:
 
 
 templates.env.filters["shortday"] = _shortday
+
+
+@pass_context
+def _task_day(context, action, plain: str = "") -> str:
+    """The day of a task: "Mon Dec 28", or "Asked for by Tue Dec 22" for a bill its sender asks for before it falls due."""
+    today = context.get("today")
+    if today and action.status == ActionStatus.OPEN and (day := action.asked_for(today)):
+        return f"{'asked' if plain else 'Asked'} for by {_shortday(context, day)}"
+    return f"{plain}{_shortday(context, action.due_on(today) if today and action.status == ActionStatus.OPEN else action.due_date) or ('unspecified' if plain else '—')}"
+
+
+templates.env.filters["task_day"] = _task_day
 
 
 @pass_context
@@ -455,7 +467,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             "display_tz": settings.tz,
             "counts": counts,
             # Read by the strip at the top when no model runs, which shows it in the place of what waits for one.
-            "due_today": lambda: len(store.list_actions(due_on=today.isoformat())),
+            "due_today": lambda: sum(1 for action, _email in store.list_actions(status="open", due_on_or_before=today.isoformat()) if action.due_on(today.isoformat()) == today.isoformat()),
             **services.today_fields(today, sample=sample),
             "graph_configured": settings.graph_configured,
             "graph_note": (store.get_state(GRAPH_NOTE_KEY) or "") if settings.graph_configured else "",
@@ -476,6 +488,10 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             "notice": NOTICES.get(request.query_params.get("notice", ""), ""),
             # Which notice it is: a page can say it in the section the change goes back to (notices_in_place).
             "notice_key": request.query_params.get("notice", ""),
+            "workspace_url": _in_workspace(request),
+            "done_said": _done_said(request.query_params),
+            # Whether marking this email done takes a bill off Bills to pay.
+            "brings_bill": lambda email_id: bool(services.bills_leaving(store, settings, email_id, date.fromisoformat(base["today"]))),
             # This page's own address, for a form on it to come back to: as it is now, without that notice.
             "here": _local_path(f"{request.url.path}?{request.url.query}", "/"),
             "profile": profile,
@@ -629,9 +645,11 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     @app.post("/inbox/{email_id}/done")
     def mark_done(email_id: str, undo: int = 0, next: str = Query("/")):
         with service_errors(back=lambda why: _with_notice(next, "/", why)):
+            bills_off = 0 if undo else services.bills_leaving(store, settings, email_id, board_date())
             tasks = services.mark_done(store, email_id, not undo)
-        # How many of its tasks were closed with it goes along, for the page to say (app.js).
-        back = _with_notice(next, "/", str(tasks), said="closed") if tasks and not undo else _local_path(next, "/")
+        # How many of its tasks were closed with it, and of its bills are off Bills to pay, goes along for the page to say
+        # (app.js, and ``_done_said`` without scripts).
+        back = _local_path(next, "/") if undo else _with_notice(next, "/", f"{tasks}&bills={bills_off}" if bills_off else str(tasks), said="closed")
         if undo and later.shown(store, email_id, board_date()):  # as it was before it was done
             back = _with_notice(next, "/", "later-again")
         return RedirectResponse(back, status_code=303)
@@ -1437,7 +1455,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         on_hold.refresh(store, settings)
         rows = store.list_actions(status=status if status != "all" else None)
         # Open tasks due before today, on every tab: the Done tab lists none of them.
-        overdue = store.list_actions(status="open", due_on_or_before=(today - timedelta(days=1)).isoformat())
+        before = store.list_actions(status="open", due_on_or_before=(today - timedelta(days=1)).isoformat())
+        overdue = [action for action, _email in before if (action.due_on(today.isoformat()) or "") < today.isoformat()]
         return render(
             request,
             "actions.html",
@@ -1452,8 +1471,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         with service_errors(missing="Task not found", gone="task-gone", back=lambda why: _with_notice(next, "/actions", why)):
             did = services.set_task_status(store, settings, action_id, "done", board_date())
         # That its email was done with it, or why not, goes along for the page to say (app.js).
-        too = "email" if did["closed"] else "held" if did["held"] and not did["left"] else "bill" if did["bill"] else ""
-        return RedirectResponse(_with_notice(next, "/actions", too, said="last") if too else _local_path(next, "/actions"), status_code=303)
+        too = "email" if did["closed"] else "held" if did["held"] and not did["left"] else "bill" if did["bill"] else "task"
+        return RedirectResponse(_with_notice(next, "/actions", too, said="last"), status_code=303)
 
     @app.post("/actions/{action_id}/reopen")
     def reopen_action(action_id: str, next: str = Query("/actions?status=done")):
@@ -1959,9 +1978,43 @@ def _from_header(name: str, sender: str) -> str:
         return sender
 
 
-# What an address says of the action just done: a notice's name, how many tasks were closed with an email, and what
-# ticking the last task of an email did.
-_SAID = ("notice", "closed", "last")
+# What an address says of the action just done: a notice's name, how many tasks were closed with an email and how many
+# bills went off Bills to pay with it, and what ticking a task did.
+_SAID = ("notice", "closed", "bills", "last")
+_TICKED = {
+    "task": "",
+    "email": " It was the last task, so the email is done too.",
+    "bill": " The bill stays in Bills to pay until you mark it done there.",
+    "held": " The email is still held as possible payment fraud.",
+}
+
+
+def _done_said(params) -> str:
+    """What Done did, from the address it goes back to, for a browser without scripts (app.js says it with an Undo)."""
+    if "notice" in params:
+        return ""
+    if params.get("last") in _TICKED:
+        return f"Task done.{_TICKED[params['last']]} It is under Action items, Done, if you want it back."
+    if not params.get("closed", "").isdigit():
+        return ""
+    tasks, bills = int(params["closed"]), params.get("bills", "")
+    along = f", with its {'open task' if tasks == 1 else f'{tasks} open tasks'}" if tasks else ""
+    off = " Its bill is off Bills to pay too." if bills == "1" else f" Its {int(bills)} bills are off Bills to pay too." if bills.isdigit() and int(bills) else ""
+    return f"Marked done{along}.{off} It is in All mail, where Undo done puts it back."
+
+
+def _in_workspace(request: Request) -> str:
+    """The workspace's page of what this classic page shows; its Today for what only the classic view has."""
+    path, asked = request.url.path.rstrip("/"), request.query_params
+    if found := re.fullmatch(r"/inbox/([^/]+)(?:/files/(\d+))?", path):
+        return f"/app/mail/{found[1]}" + (f"/file/{found[2]}" if found[2] else "")
+    if path == "/inbox":
+        return "/app/all" + (f"?{urlencode({'q': asked['q']})}" if asked.get("q") else "")
+    if path.removeprefix("/folder/") in FOLDER_LABELS:
+        return f"/app{path}" + ("?done=1" if asked.get("done") == "1" else "")
+    if path in ("/actions", "/coding"):
+        return {"/actions": "/app/tasks", "/coding": "/app/coding"}[path] + (f"?{urlencode({'status': asked['status']})}" if asked.get("status") else "")
+    return f"/app{path}" if path in ("/later", "/fraud", "/bills", "/digest", "/settings") else "/app"
 
 
 def _with_notice(next_path: str, fallback: str, notice: str, anchor: str = "", *, said: str = "notice") -> str:

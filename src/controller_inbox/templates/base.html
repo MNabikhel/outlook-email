@@ -22,6 +22,8 @@
       }, true);
     })();
   </script>
+  {# Without scripts, a button that only a script answers would do nothing. #}
+  <noscript><style>[data-action], #chat-toggle { display: none !important; }</style></noscript>
 </head>
 <body{% if email is defined and email %} data-email-id="{{ email.id }}"{% endif %}{% if request.method == 'GET' and today %} data-day="{{ today }}"{% endif %}{% if display_tz %} data-tz="{{ display_tz.key }}"{% endif %}{% if notice %} data-said="{{ notice }}"{% endif %}>
   <div class="shell">
@@ -64,7 +66,7 @@
         </div>
         {% endif %}
         <p class="mode">{{ 'Outlook connected' if outlook_connected else 'Drop folder' }}{{ ' · sample mailbox' if is_sample else '' }}</p>
-        <a class="workspace-link" href="/app">Open the new workspace →</a>
+        <a class="workspace-link" href="{{ workspace_url }}">Open the new workspace →</a>
         {% if closedesk is defined %}
         {# Not on the page that says CloseDesk is updating: nothing offers the update that runs. #}
         <p class="mode">{% if closedesk.newer and not updating %}<a href="/settings#update">Update ready</a> · {% endif %}{{ closedesk.label }}</p>
@@ -106,6 +108,7 @@
       {% set shortcut_new = shortcut_note() if shortcut_note is defined else "" %}
       {% if shortcut_new %}<p class="notice" role="status">{{ shortcut_new }}</p>{% endif %}
       {% if notice and notice_key not in (notices_in_place | default([])) %}<p class="notice">{{ notice }}</p>{% endif %}
+      {% if done_said %}<noscript><p class="notice">{{ done_said }}</p></noscript>{% endif %}
       {% block body %}{% endblock %}
     </div>
   </div>

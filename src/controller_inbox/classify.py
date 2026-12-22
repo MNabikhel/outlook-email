@@ -1355,7 +1355,7 @@ _ASKS_FOR = {DocumentType.REPLY_NEEDED, DocumentType.APPROVAL_REQUEST}
 _SAY_NOTHING_OF_IT = _NO_KIND | {DocumentType.INTERNAL_FYI}
 # Papers an email may ask for or about ("did the payroll register go out?") without being one.
 _CLOSE_PAPERS = (DocumentType.WORKPAPER, DocumentType.BANK_RECONCILIATION, DocumentType.BANK_STATEMENT, DocumentType.PAYROLL)
-_OTHER_PAPERS = (DocumentType.PURCHASE_ORDER, DocumentType.PACKING_SLIP, DocumentType.CONTRACT, DocumentType.INSURANCE)
+_OTHER_PAPERS = (DocumentType.PURCHASE_ORDER, DocumentType.PACKING_SLIP, DocumentType.CONTRACT, DocumentType.INSURANCE, DocumentType.EXPENSE_REPORT)
 
 
 def _settle_mail(scores: dict, subject: str, own: str, attachments: list[Classification], *, colleague: bool, invoice_known: bool) -> None:
@@ -1433,6 +1433,8 @@ def _settle_mail(scores: dict, subject: str, own: str, attachments: list[Classif
         scores[DocumentType.NOTIFICATION] = (36, ["It pays itself"], [])
     if not attachments and DocumentType.REPLY_NEEDED in scores and mail_words.asks_for_a_paper(own):
         for kind in _CLOSE_PAPERS + (_OTHER_PAPERS if colleague else ()):
+            if kind == DocumentType.EXPENSE_REPORT and DocumentType.APPROVAL_REQUEST in scores:
+                continue  # "could you approve my expense report?" is about the report itself
             if kind in scores and "sender" not in scores[kind][1]:
                 scores.pop(kind)
 

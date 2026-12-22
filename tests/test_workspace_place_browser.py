@@ -538,3 +538,38 @@ def test_z_undoes_what_the_undo_on_the_screen_is_for(site, page, loaded):
     page.locator(".draft").wait_for()
     assert loaded.is_done(first)
     page.locator(".draft").get_by_role("button", name="Close").click()
+
+
+def test_classic_view_opens_what_is_open_here(site, page, loaded):
+    """It always went to the classic Today."""
+    link = page.locator(".rail-classic")
+    _ready(page, f"{site}/app/bills")
+    for path, classic in [
+        ("/app", "/"), ("/app/bills", "/bills"), ("/app/tasks?status=done", "/actions?status=done"), ("/app/folder/important", "/folder/important"), ("/app/all?q=harbor", "/inbox?q=harbor"),
+        ("/app/coding", "/coding?status=review"), ("/app/settings", "/settings"), ("/app/digest", "/digest"), ("/app/calendar", "/"), ("/app/mail/demo-tax?in=tasks%3Aopen", "/inbox/demo-tax"),
+    ]:
+        page.evaluate("(url) => { history.pushState({}, '', url); dispatchEvent(new PopStateEvent('popstate')); }", path)
+        page.wait_for_function("(url) => document.querySelector('.rail-classic')?.getAttribute('href') === url", arg=classic)
+    link.click()
+    page.wait_for_url("**/inbox/demo-tax")
+    page.locator(".workspace-link").click()
+    page.wait_for_url("**/app/mail/demo-tax")
+
+
+@pytest.mark.parametrize("size", ["large", "larger"])
+def test_bill_amounts_fit_a_narrow_window_with_larger_text(site, page, loaded, size):
+    """$3,149,756.30 lost its last digit in its card, and amounts in the list ran off the window's edge."""
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.route("**/api/bills", lambda route: route.fulfill(response=(answer := route.fetch()), body=re.sub(r'"\$[\d,]+\.\d\d"', '"$3,149,756.30"', answer.text())))
+    _ready(page, f"{site}/app/bills")
+    page.evaluate("(size) => { document.documentElement.dataset.textSize = size; }", size)
+    page.locator("#list .item-amount").first.wait_for()
+    said = page.locator(".bill-week b").all_inner_texts()
+    assert "$3,149,756.30" in said, said
+    past = page.evaluate("""() => [...document.querySelectorAll('#list .item-amount, .bill-week b')].filter((el) => {
+        if (!el.offsetParent) return false;
+        const box = el.closest('.item, .bill-week').getBoundingClientRect(), range = document.createRange();
+        range.selectNodeContents(el);
+        return range.getBoundingClientRect().right > Math.min(box.right, innerWidth) - 1;
+    }).map((el) => el.textContent)""")
+    assert past == []
