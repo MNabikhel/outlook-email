@@ -80,8 +80,8 @@ def nothing_open_by_age(text: str) -> bool:
 # "I already ticked it to AP", "checked against the ledger, all three are in".
 _CHECKED = re.compile(
     r"\b(?:already|i(?:'ve|\s+have)?|we(?:'ve|\s+have)?|been|is|are|it's|and)\s+(?:(?:already|just|all)\s+)?(?:ticked|checked|reconciled|matched|tied|agreed|compared|went\s+through|gone\s+through)\b" + _REST
-    + r"{0,60}?\b(?:a/?p|ledger|books|system|quickbooks|invoices|statement|ours?|out|off|in)\b|\balready\s+(?:ticked|checked|reconciled|matched|tied)\b|\b(?:ties|agrees|matches)\s+(?:out\b|to\s+(?:a/?p|the\s+ledger|our)|with\s+(?:a/?p|the\s+ledger|our))", re.IGNORECASE)
-_NOT_CHECKED = re.compile(r"\b(?:not|never|but|except|until|if|once|when|before|only|missing|short|off\s+by|some|half|most|can\s+you|please|still|need\w*)\b|n't\b|\?", re.IGNORECASE)
+    + r"{0,60}?\b(?:a/?p|ledger|books|system|quickbooks|invoices|statement|ours?|off)\b|\balready\s+(?:ticked|checked|reconciled|matched|tied)\b|\b(?:ties|agrees|matches)\s+(?:out\b|to\s+(?:a/?p|the\s+ledger|our)|with\s+(?:a/?p|the\s+ledger|our))", re.IGNORECASE)
+_NOT_CHECKED = re.compile(r"\b(?:owed?|owing|pay|due|not|never|but|except|until|if|once|when|before|only|missing|short|off\s+by|some|half|most|can\s+you|please|still|need\w*)\b|n't\b|\?", re.IGNORECASE)
 
 
 def checked_by_a_colleague(own: str) -> bool:
@@ -257,16 +257,23 @@ _SEND_IT_ELSEWHERE = re.compile(
     re.IGNORECASE,
 )
 _INVOICE_ELSEWHERE = re.compile(r"\b(?:factura|facture|rechnung)\b", re.IGNORECASE)
+# "Adjunto la factura. ¿Me puede enviar el comprobante?": theirs is here, or what they want back is something else.
+_HERE_OR_ELSE = re.compile(
+    r"\b(?:adjunt\w*|anex\w*|ci-joint\w*|veuillez\s+trouver|anbei|anhang|comprobante|pago|confirmaci[oó]n|r[eè]glement|paiement|virement|best[aä]tigung|zahlung\w*)\b", re.IGNORECASE
+)
 
 
 def wants_a_copy_elsewhere(own: str) -> bool:
     """Whether someone writing Spanish, French or German asks the reader to send an invoice: it is the reader's, not theirs."""
     parts = _parts("", (own or "")[:20_000])
-    return bool(_INVOICE_ELSEWHERE.search((own or "")[:20_000])) and any(_SEND_IT_ELSEWHERE.search(part) for part in parts)
+    return bool(_INVOICE_ELSEWHERE.search((own or "")[:20_000])) and not _HERE_OR_ELSE.search((own or "")[:20_000]) and any(_SEND_IT_ELSEWHERE.search(part) for part in parts)
 
 
 _LAID_BY_YOU = re.compile(r"\binvoice\b(?:" + _REST + r"){0,60}?\b(?:is|are)\s+(?:attached|enclosed|below)\b|\b(?:attached|enclosed|here)\s+(?:is|are|you\s+will\s+find)\s+(?:the\s+|our\s+|an?\s+)?(?:\w+\s+)?invoice\b|\bour\s+invoice\b", re.IGNORECASE)
 _TO_LINE = re.compile(r"^[ \t>*]{0,6}to:\*?[ \t]*([^\n]{2,300})$", re.IGNORECASE | re.MULTILINE)
+
+
+_A_DESK = {"account", "accounts", "accounting", "billing", "payable", "payables", "invoice", "invoices", "info", "office", "admin", "sales", "team", "service", "support"}
 
 
 def answers_your_invoice(sender: str, body: str, own: str) -> bool:
@@ -276,10 +283,16 @@ def answers_your_invoice(sender: str, body: str, own: str) -> bool:
     to = _TO_LINE.search(text)
     if to is None:
         return False
-    name = re.sub(r"[^a-z]", "", (sender or "").lower().rpartition("@")[0])
+    address = (sender or "").lower().strip(" <>")
+    name = re.sub(r"[^a-z]", "", address.rpartition("@")[0])
     sent_to = to.group(1).lower()
-    if not ((sender or "").lower() in sent_to and sender or any(word in name for word in re.findall(r"[a-z]{4,}", sent_to.split(";")[0].partition("@")[0]))):
+    # "To: Pat Lee" gives only a name. A desk's name ("accounts", "billing") is anybody's.
+    first = sent_to.split(";")[0]
+    by_name = "@" not in first and any(word in name for word in re.findall(r"[a-z]{4,}", first) if word not in _A_DESK)
+    if not address or not (address in sent_to or by_name):
         return False
+    if any(address in line for line in re.findall(r"from:([^\n]{0,300})", text[: to.start()].lower())[-1:]):
+        return False  # the email under it is their own, sent to the reader
     under = re.split(r"\n[ \t>*]{0,6}from:", text[to.end() :], maxsplit=1, flags=re.IGNORECASE)[0]
     return any(_LAID_BY_YOU.search(part) and not re.search(r"\byour\b" + _REST + r"{0,30}\binvoice\b", part, re.IGNORECASE) for part in sentences(_straight(unwrap(under))))
 
