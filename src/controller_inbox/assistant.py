@@ -2861,19 +2861,32 @@ def _sum_left_out(question: str, answer: str, listed: Listed | None, owed: bills
     return f"\n\nCloseDesk's own sum, from Bills to pay: {each}." + late
 
 
-_SAYS_NONE = when_used(r"\W*(?:(?:there\s+(?:are|is)|you\s+(?:have|owe)|we\s+(?:have|owe))\s+)?(?:no|none|nothing)\b", re.I)
+_SAYS_NONE = when_used(
+    r"\W*(?:(?:there\s+(?:are|is)|you\s+(?:have|owe)|we\s+(?:have|owe))\s+)?(?:no|none|nothing)\b"
+    r"|\W*(?:you|we)\s+(?:do\s+not|don['’]?t)\s+(?:currently\s+)?(?:owe|have)\s+any", re.I)
 
 
 def _none_said(answer: str, listed: Listed | None, sources: list[EmailRecord], numbers: dict) -> str:
-    """The bills Bills to pay has for a question, when a model's answer starts by saying there are none and names none of
-    them; or ""."""
+    """CloseDesk's own list for a question, when a model's answer names nothing on it and either starts by saying there
+    is nothing or was asked what falls due in some days (an invented vendor, nonsense); or ""."""
     from controller_inbox import bills
 
-    if listed is None or not _SAYS_NONE.match(answer) or not (rows := [bill for bill in listed.bills or [] if bills.is_owed(bill)]):
+    if listed is None or not (_SAYS_NONE.match(answer) or listed.window is not None):
         return ""
-    if any(str(row[key]).casefold().split()[0] in answer.casefold() for row in rows for key in ("vendor", "invoice", "amount_label") if row[key]):
+    if listed.bills is not None:
+        named = [(row["vendor"], row["invoice"], row["amount_label"]) for row in listed.bills if bills.is_owed(row)]
+        head = "CloseDesk's own list, from Bills to pay:"
+        named += [("", total) for total in bills.totals([row for row in listed.bills if bills.is_owed(row)])]
+    else:
+        named = [(email.sender_name, email.extracted.primary_invoice, email.extracted.primary_amount_text, email.subject) for email in listed.emails if email.id in numbers]
+        head = "CloseDesk's own list:"
+    said = answer.casefold()
+    # A vendor by its first word, an amount with or without its cents.
+    words = {word for row in named for word in (str(row[0] or "").split()[:1] + [str(one) for one in row[1:] if one])}
+    words |= {word.removesuffix(".00") for word in words}
+    if not named or any(word.casefold() in said for word in words):
         return ""
-    return "\n\n" + _listed_answer("CloseDesk's own list, from Bills to pay:", listed, sources, numbers, for_model=True)
+    return "\n\n" + _listed_answer(head, listed, sources, numbers, for_model=True)
 
 
 _A_NUMBER = when_used(r"(?<![\w-])[A-Za-z]{1,6}\d{3,}(?![\w-])")
