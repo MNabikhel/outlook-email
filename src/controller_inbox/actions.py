@@ -480,7 +480,9 @@ def extract_actions(
             asked = [f"{part.rstrip('.')}." for part in mail_words.requests(subject or "")]  # "Please book the audit accrual", and an empty email
         found = _sentences(own if theirs else f"{subject}.\n{own}")
         reports: set[str] = set()  # whose expense report the task for one is about
-        days = {day for part in found if (part in asked or ACTION_RE.search(part)) and (day := day_asked(part))}
+        # "Please reply by Monday" is the day for what was asked, not a day of its own.
+        answer_by = category in (DocumentType.REPLY_NEEDED, DocumentType.APPROVAL_REQUEST)
+        days = {day for part in found if (part in asked or ACTION_RE.search(part)) and not (answer_by and mail_words.only_wants_an_answer(part)) and (day := day_asked(part))}
         before = ""
         for sentence in found:
             earlier, before = before, sentence

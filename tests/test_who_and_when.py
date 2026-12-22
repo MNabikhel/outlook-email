@@ -333,3 +333,14 @@ def test_a_long_email_takes_no_longer_for_its_words(word):
 def test_a_customer_who_questions_what_they_were_charged_owes_you(drop, bills, body):  # noqa: F811
     email = drop("Question on invoice HG-5003", body, sender=CUSTOMER)
     assert email.id not in bills() and not any("Code and enter" in title for title in tasks(email)) and important(email)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "Dana, can you confirm nothing is overdue at the half year? Please reply by Monday, December 21.",
+        "Dana, can you confirm the cash position?\n\nPlease let me know by Monday, December 21.\n\nThanks,\nPriya",
+    ],
+)
+def test_the_day_to_reply_by_is_the_day_of_what_is_asked(drop, body):  # noqa: F811
+    assert days(drop("Half-year question", body, sender=COLLEAGUE)) == ["2026-12-21"]
