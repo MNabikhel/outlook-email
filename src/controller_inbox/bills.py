@@ -53,6 +53,9 @@ WARNED = "A held email names this invoice: don't use bank details from it"
 # A vendor's "when is this paid?" about an invoice that isn't here: what they say is owed is not lost.
 ONLY_ASKED = "They ask when it is paid, and this email doesn't bring the invoice"
 MARKS = ("done", "not_bill")
+# An invoice number with letters at its end, as ``invoice_key`` writes it, and what it is without them.
+_WITH_ENDING = re.compile(r"(.*\d)-?[a-z]{1,3}")
+_RETAINAGE = re.compile(r"\b(?:retainage|retention)\b", re.I)
 MOST_SET_ASIDE = 50  # how many of those taken off are listed
 
 # "Amount due: $0.00", "Balance due 0.00": a receipt, or an invoice already paid.
@@ -193,6 +196,8 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
     locked = fraud.attachments_locked(email)
     vendor, via, source = (email.sender_name or email.sender_email or "(unknown sender)", "", "") if locked else _vendor(email, invoice, settings)
     notes = ["It says nothing is due"] if settled else []
+    # Of several invoices in one email, each has the PO it prints itself: the email's may be another's.
+    orders = fields.po_numbers or ([] if email.extracted.several else email.extracted.po_numbers)
     if invoice.unread:
         notes.append(f"Another file of this email may be an invoice that couldn't be read: {', '.join(invoice.unread)}")
     if invoice.amount is None and fields.amounts and not settled:
@@ -208,7 +213,9 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
         "via": via,
         "subject": email.subject or "(no subject)",
         "invoice": invoice.number,
-        "po": (fields.po_numbers or email.extracted.po_numbers or [""])[0],
+        "po": orders[0] if orders else "",
+        # As it is shown: "PO 24118-44", "PO 24118-44 and 1 more".
+        "po_label": _po_said(orders),
         "amount": invoice.amount,
         "currency": fields.currency_of(invoice.amount),
         "amount_label": invoice.amount_text,
@@ -216,7 +223,8 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
         "due_label": day_label(day, today) if day else "",
         "due_in": _due_in(day, today),
         "due_note": invoice.due_note,
-        "group": _group(day, received, today),
+        # "21 days past due" is said of one still to pay, however long ago that was.
+        "group": "overdue" if day and invoice.due_note.startswith("They say") and day < today and (today - received).days <= OLD_DAYS else _group(day, received, today),
         "received_at": email.received_at,
         "received_on": received.isoformat(),
         "caution": "payment_caution" in email.flags or "bank_change_caution" in email.flags,
@@ -242,11 +250,19 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
         # Whether it is in the totals, and why not (or what to look at) in a few words.
         "counted": not settled,
         "note": ". ".join(notes),
+        "_retainage": bool(_RETAINAGE.search(invoice.text)),
         "_from": source or _place(email.sender_email),
         "_sha256": invoice.file.sha256 if invoice.file is not None else "",
         "_conversation": email.conversation_id,
         "_copy_of": None,
     }
+
+
+def _po_said(orders: list[str]) -> str:
+    if not orders:
+        return ""
+    first = orders[0] if orders[0].upper().startswith("PO") else f"PO {orders[0]}"
+    return f"{first} and {len(orders) - 1} more" if len(orders) > 1 else first
 
 
 def _place(address: str) -> str:
@@ -342,6 +358,13 @@ def _mark_copies(store: Store, bills: list[dict[str, Any]], dealt: list[dict[str
         for bill in same:
             if bill["counted"] and any(alike(bill, place, sha256) for place, sha256 in done.get(key, [])):
                 bill["note"] = "You marked an email with this invoice number done: check it isn't paid already"
+    # "GC-1180R" beside "GC-1180": the retainage on it, or GC-1180 again, corrected. The invoice says which, or nobody does.
+    for key, same in by_number.items():
+        plain = _WITH_ENDING.fullmatch(key)
+        for other in by_number.get(plain.group(1), []) if plain else []:
+            for bill in same:
+                if bill["counted"] and other["counted"] and not bill["note"] and bill["_from"] == other["_from"] and not bill["_retainage"]:
+                    bill["note"] = f"{other['invoice']} is on this list too: check this isn't a corrected copy of it"
 
 
 def is_owed(bill: dict[str, Any]) -> bool:

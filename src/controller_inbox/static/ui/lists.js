@@ -374,7 +374,7 @@ function billRow(d) {
       d.amount_label ? h("span", { class: `item-amount${d.counted ? "" : " uncounted"}` }, d.amount_label) : null
     ),
     h("div", { class: "item-subj" }, d.vendor),
-    h("div", { class: "item-snip" }, [d.invoice, d.file || d.subject, d.via].filter(Boolean).join(" · ")),
+    h("div", { class: "item-snip" }, [d.invoice, d.po_label, d.file || d.subject, d.via].filter(Boolean).join(" · ")),
     d.locked || d.note || d.warned || d.caution || d.later || d.due_note || d.codes.length
       ? h(
           "div",

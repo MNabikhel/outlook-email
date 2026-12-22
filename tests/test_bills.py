@@ -136,9 +136,25 @@ def test_terms_give_the_day_when_no_due_date_is_printed(store, settings):
     _bill(store, settings, "T-105", "Weight net 30 kg.\nTotal: $50.00")
     found = {b["invoice"]: (b["due"], b["due_note"]) for g in bills.board(store, settings, TODAY)["groups"] for b in g["bills"]}
     assert found == {
-        "T-101": ("2026-10-01", "Net 30 from Sep 1"), "T-102": ("2026-10-05", "Net 15 from Sep 20"), "T-103": ("2026-09-22", "Due on receipt"),
+        "T-101": ("2026-10-01", "Net 30 from Sep 1"), "T-102": ("2026-10-05", "Net 15 from the day it came"), "T-103": ("2026-09-22", "Due on receipt"),
         "T-104": ("", ""), "T-105": ("", ""),
     }
+
+
+def test_a_bill_they_say_is_past_due_is_overdue_everywhere(store, settings):
+    from controller_inbox.digest import build_digest
+
+    email = _bill(store, settings, "P-101", "This invoice is 41 days past due.\nTotal: $10.00")
+    found, by_group = _groups(store, settings)
+    assert by_group["overdue"] == ["P-101"] and found["groups"][0]["bills"][0]["due_note"] == "They say 41 days past due"
+    task = next(task for task in email.actions if task.source == "invoice")
+    assert task.due_date == email.due_day == "2026-08-11" and task.detail.endswith("Due Aug 11, 2026 (They say 41 days past due).")
+    assert len(build_digest(store, as_of=TODAY, generated_at=NOW, tz=settings.tz)["overdue_actions"]) == 1
+
+
+def test_a_bill_with_no_day_says_so(store, settings):
+    email = _bill(store, settings, "P-102", "Total: $10.00")
+    assert next(task for task in email.actions if task.source == "invoice").detail == "Vendor invoice ready for AP. No due date on it."
 
 
 def test_another_copy_is_counted_once_and_a_different_amount_or_a_paid_one_is_pointed_out(store, settings):
