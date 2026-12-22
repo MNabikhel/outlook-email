@@ -617,6 +617,7 @@ def docx_text(data: bytes) -> str:
     if refused := _office_refusal(data):
         return refused
     document = open_docx(data)
+    hidden = mark_hidden(document)
     top, bottom = docx_margins(document)
     lines = _docx_lines(top)
     lines += [""] if lines else []
@@ -624,6 +625,8 @@ def docx_text(data: bytes) -> str:
     foot = _docx_lines(bottom)
     lines += ["", *foot] if foot else []
     for title, notes in docx_notes(document):
+        for _number, note in notes:
+            hidden(note)
         said = [" ".join(_docx_lines(_docx_blocks(note))).strip() for _number, note in notes]
         lines += ["", f"{title} in the document:"] + [f"- {text}" for text in said if text]
     comments = _docx_comments(document)
@@ -632,6 +635,89 @@ def docx_text(data: bytes) -> str:
     if any("[deleted:" in line for line in lines):
         lines.insert(0, TRACKED)
     return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+
+
+# Put round the text of a run Word doesn't show, until its paragraph is put together.
+_UNSEEN, _SEEN = "\ue000", "\ue001"
+_UNSEEN_RE = when_used("\ue000([^\ue000\ue001]*)\ue001")
+# How a .docx's text says that words are hidden in the document. As with a hidden sheet, they are no amount, day or
+# number of it (``extract.on_show``), and are still checked for fraud.
+HIDDEN_TEXT = "[hidden text: "
+HIDDEN_TEXT_RE = when_used(r"\[hidden text: ([^\]\n]*)\]")
+
+
+def _said_hidden(text: str) -> str:
+    """``text`` with its hidden runs, which ``mark_hidden`` marked, said as ``[hidden text: …]``."""
+    if _UNSEEN not in text:
+        return text
+    text = re.sub(f"{_SEEN}([ \t]*){_UNSEEN}", r"\1", text)  # runs side by side are one
+    return _UNSEEN_RE.sub(lambda m: "\n".join(f"{HIDDEN_TEXT}{line.replace(']', ')')}]" if line.strip() else line for line in m[1].split("\n")), text)
+
+
+def mark_hidden(document):
+    """Mark the text of every run Word doesn't show (its "Hidden" mark, set on the run or by its style), in the body,
+    headers and footers. Returns the function that does the same for another part, such as a footnote."""
+    styles = {}
+    defaults = False
+    normal = {}
+    try:
+        root = document.styles.element
+        for style in root.iterchildren(f"{_W}style"):
+            styles[style.get(f"{_W}styleId")] = style
+            if style.get(f"{_W}default") in ("1", "true", "on"):
+                normal[style.get(f"{_W}type")] = style.get(f"{_W}styleId")
+        defaults = bool(_vanish(root.find(f"{_W}docDefaults/{_W}rPrDefault/{_W}rPr")))
+    except Exception:  # noqa: BLE001 - a file without its styles part
+        pass
+
+    def of_style(name) -> bool | None:
+        seen = set()
+        while name in styles and name not in seen:  # the nearest style that says so, up what each is based on
+            seen.add(name)
+            if (said := _vanish(styles[name].find(f"{_W}rPr"))) is not None:
+                return said
+            based = styles[name].find(f"{_W}basedOn")
+            name = based.get(f"{_W}val") if based is not None else None
+        return None
+
+    def named(element, path: str, kind: str):
+        found = element.find(path) if element is not None else None
+        return found.get(f"{_W}val") if found is not None else normal.get(kind)
+
+    def hides(run) -> bool:
+        if (said := _vanish(run.find(f"{_W}rPr"))) is not None:
+            return said
+        paragraph = next(run.iterancestors(f"{_W}p"), None)
+        table = next(run.iterancestors(f"{_W}tbl"), None)
+        said = [
+            of_style(named(run, f"{_W}rPr/{_W}rStyle", "character")),
+            of_style(named(paragraph, f"{_W}pPr/{_W}pStyle", "paragraph")),
+            of_style(named(table, f"{_W}tblPr/{_W}tblStyle", "table")) if table is not None else None,
+        ]
+        if all(one is None for one in said):
+            return defaults
+        return sum(one is True for one in said) % 2 == 1  # two styles that both hide show it again, as in Word
+
+    def mark(element) -> None:
+        for run in element.iter(f"{_W}r"):
+            if hides(run):
+                for text in run.iter(f"{_W}t"):  # a text box in a hidden run is hidden with it
+                    if text.text and not text.text.startswith(_UNSEEN):
+                        text.text = f"{_UNSEEN}{text.text}{_SEEN}"
+
+    mark(document.element.body)
+    for section in document.sections:
+        for name in ("header", "footer", "first_page_header", "first_page_footer", "even_page_header", "even_page_footer"):
+            part = getattr(section, name)
+            if not part.is_linked_to_previous:
+                mark(part._element)
+    return mark
+
+
+def _vanish(properties) -> bool | None:
+    """What run properties say of hiding: True, False, or None when they don't say."""
+    found = properties.find(f"{_W}vanish") if properties is not None else None
+    return None if found is None else found.get(f"{_W}val", "true") not in ("0", "false", "off")
 
 
 def _docx_lines(blocks) -> list[str]:
@@ -706,7 +792,9 @@ _DELETED = when_used(r"\[deleted: [^\]\n]*\]")
 def without_deletions(text: str) -> str:
     """``text`` without what a Word draft's tracked changes deleted (``[deleted: …]``, as docx_text marks it). The
     note stays in the file's text for reading it, but a figure struck out is never a field: "Total due:
-    [deleted: $12,500.00]$10,250.00" is due $10,250.00."""
+    [deleted: $12,500.00]$10,250.00" is due $10,250.00. Words hidden in the document are taken out too."""
+    if HIDDEN_TEXT in text:
+        text = HIDDEN_TEXT_RE.sub("", text)
     return _DELETED.sub("", text) if "[deleted: " in text else text
 
 
@@ -755,7 +843,7 @@ def _docx_runs(element, parts: list[str]) -> None:
 def _docx_paragraph(element) -> str:
     parts: list[str] = []
     _docx_runs(element, parts)
-    text = re.sub(r"\s*\x00[\x00\s]*", "\n", "".join(parts)).strip()
+    text = _said_hidden(re.sub(r"\s*\x00[\x00\s]*", "\n", "".join(parts)).strip())
     if not text:
         return ""
     style = element.find(f"{_W}pPr/{_W}pStyle")

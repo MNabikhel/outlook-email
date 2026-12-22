@@ -25,7 +25,7 @@ from urllib.parse import quote
 from controller_inbox import bills, company, fraud, invoices, links, on_hold, payapp, statement_lines
 from controller_inbox.actions import received_day, statement_task
 from controller_inbox.config import Settings
-from controller_inbox.extract import _ANY_DATE, currencies_in, extraction_failed, parse_due_date, reads_day_first
+from controller_inbox.extract import _ANY_DATE, currencies_in, extraction_failed, on_show, parse_due_date, reads_day_first
 from controller_inbox.file_kinds import not_read
 from controller_inbox.later import day_label
 from controller_inbox.models import AttachmentRecord, DocumentType, EmailRecord
@@ -157,7 +157,7 @@ def _read(email: EmailRecord) -> _Read | None:
     """The statement an email brings (``email`` as ``fraud.as_model_reads`` gives it): its files filed as one, or its
     own words when it has none. None when it brings nothing to say anything about."""
     files = [(n, att) for n, att in enumerate(email.attachments, 1) if att.document_type == _STATEMENT and att.extracted_text != fraud.HELD_FILE]
-    texts = [(n, "" if extraction_failed(att.extracted_text) else att.extracted_text or "") for n, att in files]
+    texts = [(n, "" if extraction_failed(att.extracted_text) else on_show(att.extracted_text or "")) for n, att in files]
     if not files and email.category == _STATEMENT:
         texts = [(0, email.body_text or "")]
     read = [(n, text, statement_lines.read(text)) for n, text in texts]

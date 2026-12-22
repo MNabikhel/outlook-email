@@ -785,7 +785,7 @@ def of_file(att: AttachmentRecord, received: date) -> ExtractedFields:
     if plain_bills.REASON in att.classification_reasons and not fields.taught:
         from controller_inbox import asked_sums
 
-        asks = asked_sums.on_paper(att.filename, att.extracted_text or "", as_of=received, need_day=False)
+        asks = asked_sums.on_paper(att.filename, on_show(att.extracted_text or ""), as_of=received, need_day=False)
         if asks is not None:
             fields = replace(fields, payable=asks.amount, due_dates=[asks.due] if asks.due else fields.due_dates, invoice_numbers=fields.invoice_numbers or ([asks.number] if asks.number else []))
     parts = _parts(replace(att, extracted_fields=fields), received)

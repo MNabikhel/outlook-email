@@ -15,7 +15,7 @@ from dateutil import parser as date_parser
 from controller_inbox import money
 from controller_inbox.classify import reads_as_credit, strip_html_comments
 from controller_inbox import bill_lines, file_kinds, long_scans, ocr, tables
-from controller_inbox.documents import TRACKED, cap, decode_text, extract_document, markup_table_text, pdf_text, without_deletions
+from controller_inbox.documents import HIDDEN_TEXT, HIDDEN_TEXT_RE, TRACKED, cap, decode_text, extract_document, markup_table_text, pdf_text, without_deletions
 from controller_inbox.models import ExtractedFields
 from controller_inbox.ocr import MAX_PIXELS, image_text
 from controller_inbox.patterns import when_used
@@ -1934,8 +1934,10 @@ _HIDDEN_SHEET = when_used(r'^\[sheet "[^\n]* hidden\]\n(?:(?!\[sheet ")[^\n]*(?:
 
 
 def on_show(text: str) -> str:
-    """A workbook's text without its hidden sheets: last year's invoice or a price list, hidden and not gone, isn't
-    what the invoice says."""
+    """A file's text without a workbook's hidden sheets or a document's hidden words: last year's invoice or a price
+    list, hidden and not gone, isn't what the invoice says."""
+    if HIDDEN_TEXT in text:
+        text = HIDDEN_TEXT_RE.sub("", text)
     return _HIDDEN_SHEET.sub("", text) if " hidden]\n" in text else text
 
 
@@ -1950,10 +1952,12 @@ def without_long_blanks(text: str) -> str:
 
 def extract_fields(text: str, *, as_of: date, extra_vendor: str | None = None) -> ExtractedFields:
     text = without_long_blanks(text)
-    hidden = ""
+    hidden = as_typed = ""
     if " hidden]\n" in text:
         hidden = _one_row_tables("\n".join(_HIDDEN_SHEET.findall(text)))  # only its bank numbers count
-        text = on_show(text)
+    if HIDDEN_TEXT in text:
+        as_typed = HIDDEN_TEXT_RE.sub(r"\1", text)  # a bank number's label may be shown and its digits not
+    text = on_show(text)
     text = _DUE_ON_THIS.sub(r"\1", text)
     text = money.with_commas(without_deletions(in_english(text)))  # a figure struck out under Track Changes isn't the invoice's
     if reads_as_credit(text):
@@ -2014,7 +2018,7 @@ def extract_fields(text: str, *, as_of: date, extra_vendor: str | None = None) -
         vendors = _unique([extra_vendor, *vendors])
     last4: list[str] = []
     mentions_account = False
-    whole = f"{text}\n{hidden}"
+    whole = f"{text}\n{hidden}\n{as_typed}"
     numbers = [m.group(1) for m in list(ACCOUNT_RE.finditer(whole)) + list(ROUTING_RE.finditer(whole)) if not is_ledger_account(m)]
     # The bank numbers that are masked are bank numbers here too: an IBAN or account number written in groups
     # ("DE89 3704 0044 0532 0130 00"), or after a dash. Its label holds no digits, so the match's digits are the number's.
