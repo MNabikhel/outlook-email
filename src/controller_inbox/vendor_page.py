@@ -282,14 +282,14 @@ def _alerts(store: Store, known: Index, key: str, names: set[str], rows: list[di
     held = []
     for email in store.list_emails(held=True, limit=-1, brief=True):
         theirs = vendors.of_address(email.sender_email, email.sender_name, email.reply_to, known.sent) == key
-        if theirs or _comparable(email.sender_name) in names - {""} or numbers & {invoice_key(number) for number in email.extracted.invoice_numbers if number}:
+        if theirs or _copies(store, email.id, key) or _comparable(email.sender_name) in names - {""} or numbers & {invoice_key(number) for number in email.extracted.invoice_numbers if number}:
             held.append(email)
     out = []
     if held:
         reasons = [reason for email in held[:3] for reason in fraud.hold_reasons(email, store.fraud_check(email.id), limit=1)]
         out.append({
             "tone": "stop",
-            "text": f"{_so_many(len(held), 'email')} held as possible payment fraud {'uses' if len(held) == 1 else 'use'} this vendor's name, address or an invoice number of theirs. {CALL}",
+            "text": f"{_so_many(len(held), 'email')} held as possible payment fraud {'uses' if len(held) == 1 else 'use'} this vendor's name, an address that is or copies theirs, or an invoice number of theirs. {CALL}",
             "why": list(dict.fromkeys(reason for reason in reasons if reason in _FIXED_WORDS)),
             "mail": [{"id": email.id, "label": "Open the fraud check" if len(held) == 1 else f"Open fraud check {at}"} for at, email in enumerate(held[:3], 1)],
         })
@@ -305,14 +305,28 @@ def _alerts(store: Store, known: Index, key: str, names: set[str], rows: list[di
     return out
 
 
+def _copies(store: Store, email_id: str, key: str) -> bool:
+    """Whether the fraud check found that an email is from an address made to pass for this vendor's."""
+    check = store.fraud_check(email_id) or {}
+    return any(signal["key"] == "lookalike_domain" and signal["detail"].endswith(f" looks like {key}") for signal in check.get("signals", []))
+
+
 # What the fraud check says of a signal in its own words, never the email's.
 _FIXED_WORDS = {*fraud.LABELS.values(), "You marked it as fraud", fraud.TAUGHT_HOLD}
+
+
+# The second wins for an email that has both.
+_ACCOUNT_SIGNALS = (("account_unseen", "asks to pay an account that no earlier email had"), ("account_changed", "gives another account to pay than those before it"))
 
 
 def _bank(store: Store, direct: list, key: str, days: _Days) -> dict[str, str]:
     """Whether the account they ask to be paid to ever changed, without a digit of it."""
     word = store.bills_word()[1]
     ids = [head.id for head in direct if not _PASSES_HELD & set(head.flags)]
+    # What the fraud check found, which also knows the accounts given before this mail and the bills that gave none.
+    found = {email_id: said for signal, said in _ACCOUNT_SIGNALS for email_id in store.with_signal(signal)}
+    if last := next((head for head in direct if head.id in found and head.id in ids), None):
+        return {"text": f"An email dated {days.said(last.received_at)} {found[last.id]}. {CALL}", "id": last.id, "tone": "check"}
     count, other, email_id = _READ.get_or((str(store.path), word, key, "bank"), lambda: _accounts(store, ids)) if word else _accounts(store, ids)
     if other:
         return {"text": f"An email dated {days.said(other)} gives another account to pay than those before it. {CALL}", "id": email_id, "tone": "check"}
