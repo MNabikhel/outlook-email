@@ -607,6 +607,8 @@ def copy_path(settings: Settings, email_id: str) -> Path:
 def _remove(store: Store, settings: Settings, row: dict) -> bool:
     """Stop following a message deleted in Outlook, and remove CloseDesk's copy. Returns whether the copy went: one
     the user dropped in by hand stays, and so does one still in another synced folder."""
+    from controller_inbox.folder_mail import kept_folder
+
     # Forgotten and removed together: a removal that fails leaves the message followed, so the next sync tries again.
     with store.transaction() as conn:
         store.forget_outlook_item(row["entry_id"], conn=conn)
@@ -616,7 +618,7 @@ def _remove(store: Store, settings: Settings, row: dict) -> bool:
             return False  # the same message is still in another synced folder
         store.delete_emails([row["email_id"]], conn=conn)
     copy_path(settings, row["email_id"]).unlink(missing_ok=True)
-    shutil.rmtree(settings.inbox_extracted / row["email_id"], ignore_errors=True)
+    shutil.rmtree(kept_folder(settings, row["email_id"]), ignore_errors=True)
     return True
 
 

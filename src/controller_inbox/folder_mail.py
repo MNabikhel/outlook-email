@@ -6,6 +6,7 @@ import base64
 import io
 import logging
 import mimetypes
+import os
 import quopri
 import re
 import shutil
@@ -19,7 +20,7 @@ from email.parser import BytesParser
 from email.utils import parseaddr, parsedate_to_datetime
 from pathlib import Path
 
-from controller_inbox import links, tnef
+from controller_inbox import config, links, tnef
 from controller_inbox.body_pictures import BodyPictures, is_picture
 from controller_inbox.config import Settings
 from controller_inbox.documents import decode_text
@@ -1057,17 +1058,22 @@ def _new_files(settings: Settings, raw: RawMessage, existing) -> list[RawAttachm
         att.id = att.filename
         fresh.append(att)
     taken = {safe_filename(name).casefold() for name in names}
-    folder = settings.inbox_extracted / raw.id
+    folder = kept_folder(settings, raw.id)
     if folder.is_dir():
         taken |= {path.name.casefold() for path in folder.iterdir()}
     return unique_attachments(fresh, taken=taken)
+
+
+def kept_folder(settings: Settings, email_id: str = "") -> Path:
+    """Where an email's files are kept as they came (inbox/extracted/<email id>), or the folder all of those are in."""
+    return config.long_path(settings.inbox_extracted / email_id)
 
 
 def write_extracted(settings: Settings, raw: RawMessage) -> None:
     """Keep a message's files under inbox/extracted/<email id>, by the names ``unique_attachments`` gave them."""
     if not raw.attachments:
         return
-    dest = settings.inbox_extracted / raw.id
+    dest = kept_folder(settings, raw.id)
     dest.mkdir(parents=True, exist_ok=True)
     for att in raw.attachments:
         (dest / safe_filename(att.filename)).write_bytes(att.content or b"")
@@ -1095,8 +1101,9 @@ def reread_attachments(store: Store, settings: Settings, *, on_progress: Callabl
             continue
         if _reads_the_same(before, text):
             continue
-        if sha and (settings.inbox_extracted / email_id).is_dir():
-            todo.append((attachment_id, settings.inbox_extracted / email_id, filename, sha, text))
+        folder = kept_folder(settings, email_id)
+        if sha and folder.is_dir():
+            todo.append((attachment_id, folder, filename, sha, text))
     changed = 0
     zipped: tuple[Path | None, dict[str, bytes]] = (None, {})
     for index, (attachment_id, folder, filename, sha, old) in enumerate(todo, start=1):
@@ -1153,6 +1160,10 @@ def _zipped_files(folder: Path) -> dict[str, bytes]:
 
 
 MAX_NAME_CHARS = 150
+# The longest path the other programs on Windows open; None: no limit.
+LONGEST_PATH = 259 if os.name == "nt" else None
+# Windows keeps these names for devices, with any ending: "AUX.pdf" can't be saved.
+_DEVICES = re.compile(r"(?i)(?:con|prn|aux|nul|com[1-9]|lpt[1-9])\s*(?:\.|$)")
 # Most file systems take 255 bytes in a file name; a Japanese or Cyrillic name reaches that well before 150 characters.
 MAX_NAME_BYTES = 255
 
@@ -1164,6 +1175,8 @@ def safe_filename(name: str) -> str:
     """
     base = re.split(r"[\\/]", name or "")[-1]
     cleaned = re.sub(r'[<>:"|?*\x00-\x1f]', "_", base).strip(" .")
+    if _DEVICES.match(cleaned):
+        cleaned = f"_{cleaned}"
     short = cleaned[:MAX_NAME_CHARS]
     if len(short.encode("utf-8")) > MAX_NAME_BYTES:
         stem, suffix = _split_suffix(cleaned)
@@ -1258,6 +1271,15 @@ def _archive(settings: Settings, paths: list[Path]) -> list[Path | None]:
     return _move_all(dest_root, paths)
 
 
+def _that_fits(folder: Path, stem: str, suffix: str) -> str:
+    """A file's name (without its ending), cut to what Windows opens in this folder, with room for the "-1a2b3c4d" of a
+    second file of that name and the ".why.txt" of one that couldn't be read."""
+    if LONGEST_PATH is None:
+        return stem
+    room = LONGEST_PATH - len(os.path.abspath(folder)) - len(suffix) - 1 - 17
+    return stem if len(stem) <= room else stem[: max(8, room)].rstrip(" .")
+
+
 def _move_all(dest_root: Path, paths: list[Path]) -> list[Path | None]:
     """Move files into ``dest_root``; returns where each one landed, in order (None when it could not move)."""
     moved: list[Path | None] = []
@@ -1265,10 +1287,11 @@ def _move_all(dest_root: Path, paths: list[Path]) -> list[Path | None]:
         if not path.exists():
             moved.append(None)
             continue
-        target = dest_root / path.name
+        stem, suffix = _that_fits(dest_root, path.stem, path.suffix), path.suffix
+        target = dest_root / f"{stem}{suffix}"
         try:
             if target.exists():
-                target = dest_root / f"{path.stem}-{sha256_bytes(path.read_bytes())[:8]}{path.suffix}"
+                target = dest_root / f"{stem}-{sha256_bytes(path.read_bytes())[:8]}{suffix}"
             shutil.move(str(path), str(target))
         except OSError:
             log.warning("Couldn't move %s to %s", path, dest_root, exc_info=True)
