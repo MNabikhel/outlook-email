@@ -225,7 +225,7 @@ def invoice_date(text: str, received: date, number: str = "") -> date | None:
         lines = [line for line in text[:4000].split("\n") if line.strip() and not _MARKER.match(line)]
         return [match.group(1) for line in lines[:16] if (match := _DATE_LINE.fullmatch(line))]
 
-    beside = re.compile(rf"(?<![\w-]){re.escape(number)}\s*(?:/|,?\s*(?:dated|of)\b)\s*({_ANY_DATE})", re.I) if number else None
+    beside = re.compile(rf"(?<![\w-]){re.escape(number)}\s*(?:/|,?\s*(?:date[d:]?|of)(?![a-z]))\s*({_ANY_DATE})", re.I) if number else None
     for given in (
         [match.group(1) for match in _LABELLED_DATE.finditer(text)],
         [match.group(1) for match in beside.finditer(text)] if beside else [],

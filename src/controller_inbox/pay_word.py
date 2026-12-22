@@ -834,12 +834,18 @@ def _not_a_bills(said: Said) -> bool:
     return bool(_WRITTEN_CHECK.search(said.words)) or {match.group(0).lower() for match in HOLD.finditer(normalize_text(said.words)[:1000])} <= {"dispute", "disputed", "disputing"}
 
 
+# "I put it on hold and asked them for a credit": done, by the one who writes.
+_HELD_ALREADY = re.compile(r"\b(?:i|we)(?:'ve|\s+have|\s+already)?\b[^.?!\n]{0,80}?\b(?:put|placed|got|have)\b[^.?!\n]{0,40}\bon\s+hold\b", _I)
+
+
 def holds_asked(subject: str, body: str, numbers: list[str] = ()) -> list[tuple[str, str]]:
     """What an email asks to hold: each invoice's number ("" when it gives none) and the sentence. ``numbers`` are the
     invoice numbers read in it."""
     found: dict[str, tuple[str, str]] = {}
     for said in read(subject, body or ""):
         if said.kind != "hold" or _not_a_bills(said):
+            continue
+        if _HELD_ALREADY.search(said.words) and not re.search(r"\byou\b[^.?!\n]{0,30}\b(?:put|hold|keep)\b|\bplease\b", said.words, _I):
             continue
         written = links._numbers_written(_unlabelled(said.words))
         named = [number for number in numbers if links.number_key(number) in written] or [

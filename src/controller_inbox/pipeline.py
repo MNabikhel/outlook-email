@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Protocol
 
-from controller_inbox import invoices, mail_words, payapp, trouble
+from controller_inbox import invoices, mail_asks, mail_words, payapp, trouble
 from controller_inbox.actions import extract_actions, held_words, keep_task_status, received_day, tasks_before
 from controller_inbox.classify import Classification, classify_document, classify_email, is_data_file, own_words
 from controller_inbox.clock import aware_utc, parse_stamp
@@ -225,7 +225,7 @@ def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Ma
         merged_fields.mentions_attachment
         and not has_files
         and "missing_attachment" not in classified_email.flags
-        and ATTACHMENT_MENTION_RE.search(f"{raw.subject}\n{own_words(raw.body_text)}")
+        and ATTACHMENT_MENTION_RE.search(mail_asks.without_your_file(f"{raw.subject}\n{own_words(raw.body_text)}"))
     ):
         classified_email.flags.append("missing_attachment")
 
@@ -792,6 +792,8 @@ def _classify(
         only_invitation=only_invitation,
         pay_hold=fraud not in {"caution", "high"} and _asks_to_hold(store, settings, me, subject, body, fields),
         invoice_known=known,
+        readers=_readers(me),
+        filenames=tuple(att.filename for att in getattr(record, "attachments", None) or []),
     )
     passed_over: list[dict] = []
 
@@ -845,6 +847,13 @@ def _colleague(record) -> bool:
     if not domain or domain in FREEMAIL:
         return False
     return any(domain_of(address) == domain for address in (getattr(record, "threading", None) or {}).get("to") or [])
+
+
+def _readers(record) -> frozenset[str]:
+    """The addresses it was sent to at the user's own company, or the only one there is."""
+    went_to = [address.lower() for address in (getattr(record, "threading", None) or {}).get("to") or []]
+    own = _own_domains(record)
+    return frozenset(went_to if len(went_to) == 1 else [address for address in went_to if domain_of(address) in own])
 
 
 def _asks_to_hold(store: Store, settings: Settings, record, subject: str, body: str, fields) -> bool:

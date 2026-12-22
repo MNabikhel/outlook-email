@@ -471,6 +471,7 @@ src/controller_inbox/
   pipeline.py       Ingest → classify → store (scripts only, fast)
   extract.py        Attachment text + invoice/amount/due-date parsing
   classify.py       Finance document rules + importance
+  mail_asks.py      What one sentence doesn't say: the day another one gives, an answer you waited for, a bill or receipts passed on
   mail_words.py     What an email's own words say it is for: a question, a request, a thank-you, a receipt, a quote
   actions.py        Action-item extraction
   learn.py          Corrections that teach the classifier
