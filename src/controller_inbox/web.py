@@ -15,7 +15,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from email.message import EmailMessage
 from email.utils import formataddr, format_datetime
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timezone
 from zoneinfo import ZoneInfo
 from pathlib import Path
 from types import SimpleNamespace
@@ -129,8 +129,10 @@ def _task_day(context, action, plain: str = "") -> str:
     """The day of a task: "Mon Dec 28", or "Asked for by Tue Dec 22" for a bill its sender asks for before it falls due."""
     today = context.get("today")
     if today and action.status == ActionStatus.OPEN and (day := action.asked_for(today)):
-        return f"{'asked' if plain else 'Asked'} for by {_shortday(context, day)}"
-    return f"{plain}{_shortday(context, action.due_on(today) if today and action.status == ActionStatus.OPEN else action.due_date) or ('unspecified' if plain else '—')}"
+        late = action.late(today)
+        said = f"{'asked' if plain or late else 'Asked'} for by {_shortday(context, day)}"
+        return f"{'overdue' if plain else 'Overdue'} · {said}" if late else said
+    return f"{plain}{_shortday(context, action.due_on(today) if today else action.due_date) or ('unspecified' if plain else '—')}"
 
 
 templates.env.filters["task_day"] = _task_day
@@ -488,7 +490,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             "display_tz": settings.tz,
             "counts": counts,
             # Read by the strip at the top when no model runs, which shows it in the place of what waits for one.
-            "due_today": lambda: sum(1 for action, _email in store.list_actions(status="open", due_on_or_before=today.isoformat()) if action.due_on(today.isoformat()) == today.isoformat()),
+            "due_today": lambda: sum(1 for action, _email in store.list_actions(status="open", due_on_or_before=today.isoformat()) if action.due_on(today.isoformat()) == today.isoformat() and not action.late(today.isoformat())),
             **services.today_fields(today, sample=sample),
             "graph_configured": settings.graph_configured,
             "graph_note": (store.get_state(GRAPH_NOTE_KEY) or "") if settings.graph_configured else "",
@@ -1533,8 +1535,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         on_hold.refresh(store, settings)
         rows = store.list_actions(status=status if status != "all" else None)
         # Open tasks due before today, on every tab: the Done tab lists none of them.
-        before = store.list_actions(status="open", due_on_or_before=(today - timedelta(days=1)).isoformat())
-        overdue = [action for action, _email in before if (action.due_on(today.isoformat()) or "") < today.isoformat()]
+        overdue = [action for action, _email in store.list_actions(status="open") if action.late(today.isoformat())]
         return render(
             request,
             "actions.html",
@@ -1915,7 +1916,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         statements.refresh(store, settings)
         on_hold.refresh(store, settings)
         return Response(
-            content=export_actions_csv(store).encode("utf-8-sig"),  # with the mark that says it is UTF-8, for Excel (bills.csv)
+            content=export_actions_csv(store, board_date().isoformat()).encode("utf-8-sig"),  # with the mark that says it is UTF-8, for Excel (bills.csv)
             media_type="text/csv; charset=utf-8",
             headers={"Content-Disposition": "attachment; filename=closedesk-actions.csv"},
         )

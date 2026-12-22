@@ -149,11 +149,12 @@ def written_at(value: str, tz) -> str:
 
 def task_day(action: ActionItem, today: date) -> tuple[str, str, bool]:
     """A task's day, how it is said, and whether it is overdue. A bill its sender asks for sooner says so until its own
-    day, and is overdue only after that."""
+    day, and is overdue only after that. One already late that they give a last day for says both."""
     due, open_ = action.due_on(today.isoformat()) or "", action.status == ActionStatus.OPEN
     if open_ and (asked := action.asked_for(today.isoformat())):
         said = "Asked for today" if asked == today.isoformat() else f"Asked for by {day_words(asked, today)}"
-        return due, said, False
+        late = action.late(today.isoformat())
+        return due, f"Overdue · {said[0].lower()}{said[1:]}" if late else said, late
     return due, due_label(due, today, done=not open_ and action.status == ActionStatus.DONE), bool(due and due < today.isoformat() and open_)
 
 
