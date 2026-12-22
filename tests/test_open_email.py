@@ -1,5 +1,7 @@
 """An open email: what is said under its subject, the order it is read in, and a long message's first lines."""
 
+from datetime import date
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -25,6 +27,14 @@ def test_the_line_under_the_sender(store, client):
     for path in ("/inbox/demo-inv-10482", "/inbox/demo-inv-10482/preview"):
         page = client.get(path).text
         assert "to ap@taz.com, +2</span>" in page and '<p class="in-short">INV-10482 · $12,850.00 · due Mon Oct 5</p>' in page
+
+
+def test_an_amount_of_one_of_several_invoices_isnt_put_beside_another(client, store):
+    email = store.get_email("demo-inv-10482")
+    email.extracted.invoice_numbers, email.extracted.primary_amount = ["55120", "55163"], 1145.0
+    assert open_email.in_short(email, date(2026, 9, 22)).startswith("55120, 55163") and "$" not in open_email.in_short(email, date(2026, 9, 22))
+    email.extracted.invoice_numbers = ["1", "2", "3", "4", "5"]
+    assert "1, 2, 3, +2" in open_email.in_short(email, date(2026, 9, 22))
 
 
 def test_held_mail_has_no_amount_to_pay_under_its_sender(store, client):

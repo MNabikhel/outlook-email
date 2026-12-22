@@ -24,6 +24,10 @@ def in_short(email: EmailRecord, today: date) -> str:
         return ""
     invoice = "" if email.category == DocumentType.VENDOR_STATEMENT else email.extracted.invoice_label
     amount = email.extracted.primary_amount_text
+    numbers = email.extracted.invoice_numbers
+    if invoice and len(numbers) > 1:
+        # One amount beside several invoices reads as the first one's, and may be another's.
+        invoice, amount = ", ".join(numbers[:3]) + (f", +{len(numbers) - 3}" if len(numbers) > 3 else ""), ""
     if not invoice and not amount:
         return ""
     due = day_words(email.due_day, today)
@@ -36,7 +40,7 @@ def summary(email: EmailRecord) -> str:
     if email.due_day:
         said.add(f"due {day_words(email.due_day)}")
     parts = (email.summary or "").split(" · ")
-    if not fraud.attachments_locked(email) and len(parts) > 2 and all(part in said for part in parts):
+    if not fraud.attachments_locked(email) and len(email.extracted.invoice_numbers) < 2 and len(parts) > 2 and all(part in said for part in parts):
         return ""
     return email.summary or ""
 
