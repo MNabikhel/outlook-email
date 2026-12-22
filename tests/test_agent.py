@@ -442,6 +442,33 @@ def test_an_answer_stops_where_the_model_starts_repeating_its_instructions():
         list(assistant.without_echo(iter(["Your draft answer:", " the memo..."])))
 
 
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "Grant has not asked about the lease in the emails here [1].",
+        "The auditor asked for the PBC list by Friday [1]. She has not asked about the fixed assets. The deadline is October 9.",
+        "Your notes: the lease ends in June, and the audit starts on October 9 [1].",
+    ],
+)
+def test_an_answer_in_words_like_the_prompts_is_kept_whole(answer):
+    for size in (len(answer), 7, 1):
+        assert "".join(assistant.without_echo(iter([answer[i : i + size] for i in range(0, len(answer), size)]))) == answer
+
+
+@pytest.mark.parametrize(
+    "echo",
+    [
+        "\n\n── File: Q4 budget.xlsx (Excel workbook; not asked about, read it with read_file)\nMore of the prompt.",
+        "\n\nYour notes:\n- The lease ends in June\n- The audit starts on October 9",
+    ],
+)
+def test_the_prompts_own_lines_are_still_cut_off_an_answer(echo):
+    answer = "The memo plans a Lisbon offsite on 12-14 November [1]."
+    text = answer + echo
+    for size in (len(text), 7, 1):
+        assert "".join(assistant.without_echo(iter([text[i : i + size] for i in range(0, len(text), size)]))) == answer
+
+
 def test_calculate_takes_one_date_from_another_as_the_days_between():
     """"2026-12-31 - 2026-10-15" is 77 days, not the sum 2026 - 12 - 31 - 2026 - 10 - 15; an accounting negative
     "(1,200)" is -1,200."""

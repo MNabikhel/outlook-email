@@ -3,7 +3,7 @@
     <span class="pill {{ email.importance.value }}">{{ email.importance.value | label_imp }}</span>
     {{ email.category.value | label_doc }}{% if email.folder %} · {{ email.folder | capitalize }}{% endif %}
   </p>
-  <h2>{{ email.subject }}</h2>
+  <h2>{{ email.titled }}</h2>
   <p class="muted">{{ email.sender_name or email.sender_email }}{% if email.sender_name and email.sender_email %} &lt;{{ email.sender_email }}&gt;{% endif %} · {{ email.received_at | shortdt }}</p>
   {% if locked %}
   <p class="warn-box">Held as possible payment fraud. Verify by phone using a number you already have. Don't pay, and don't reply with account details.{% if email.attachments %} Its files are locked until you mark it safe.{% endif %}</p>
@@ -61,6 +61,13 @@
       {% endfor %}
     </ul>
   </section>
+  {% endif %}
+  {% if lesson %}
+  <div class="preview-part">
+    <p>{{ lesson.said }}</p>
+    <form method="post" action="/lessons/{{ lesson.id }}/forget"><input type="hidden" name="next" value="{{ back }}"/>
+      <button type="submit" class="ghost tiny">Stop filing mail this way</button></form>
+  </div>
   {% endif %}
   <details class="preview-part correct">
     <summary>Wrong category? <small class="muted">({{ email.category.value | label_doc }})</small></summary>

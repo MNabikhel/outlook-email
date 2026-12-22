@@ -131,13 +131,15 @@ def carried(body: str, held: Iterable[HeldText], *, sender_email: str, received_
     sentences: a lookalike copies the vendor's. Not the held email's own sender, whose mail is checked for itself, nor
     mail that came before it, whose words the held email may have copied."""
     sender = (sender_email or "").strip().lower()
-    held = [text for text in held if text.sentences and text.sender_email != sender and text.before(received_at)]
+    held = [text for text in held if (text.sentences or colleague) and text.sender_email != sender and text.before(received_at)]
     if not held or not (body or "").strip():
         return []
     said = _SAID.get_or(body, lambda: _said(body))
     found = []
     for text in held:
         hits = [sentence for sentence in text.sentences if sentence.said in said]
+        if not text.sentences and _whole(body, text) is not None:
+            found.append(text)
         if not hits:
             continue
         shared = sum(sentence.words for sentence in hits)
@@ -149,6 +151,24 @@ def carried(body: str, held: Iterable[HeldText], *, sender_email: str, received_
     return found
 
 
+def _whole(body: str, held: HeldText) -> int | None:
+    """Where a held email with no sentence of its own to know it by ("Invoice 7731 attached.") stands whole in ``body``,
+    counted in words: below its sender's address, and with a figure in it or its subject in the text too. None if it
+    doesn't."""
+    if len(held.words) < 3 or not held.sender_email:
+        return None
+    address = body.lower().find(held.sender_email)
+    if address < 0:
+        return None
+    said = _SAID.get_or(body, lambda: _said(body))
+    words = f" {' '.join(held.words)} "
+    subject = _said(held.subject)
+    if not (any(len(word) >= 4 and word.isdigit() for word in held.words) or (len(subject.split()) >= 2 and subject in said)):
+        return None
+    at = said.find(words, len(_said(body[:address])) - 1)
+    return said.count(" ", 0, at) if at >= 0 else None
+
+
 def begins(body: str, held: HeldText) -> int | None:
     """Where in ``body`` the held email's words begin: at the first of its sentences there, going back over what comes
     before that in both (its greeting) and over a line above that names its sender with an address or a time."""
@@ -156,7 +176,10 @@ def begins(body: str, held: HeldText) -> int | None:
     places = [(said.find(sentence.said), sentence.first) for sentence in held.sentences]
     places = [(said.count(" ", 0, at), first) for at, first in places if at >= 0]
     if not places:
-        return None
+        whole = None if held.sentences else _whole(body, held)
+        if whole is None:
+            return None
+        places = [(whole, 0)]
     at, first = min(places)
     words = list(_WORD.finditer(body))
     while at and first and words[at - 1].group(0).lower() == held.words[first - 1]:

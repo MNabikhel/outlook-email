@@ -31,7 +31,7 @@
   {% endif %}
   {% if coding.others and coding.status != 'confirmed' %}
   <p class="coding-also">Also possible:
-    {% for item in coding.others %}<code class="cost-code">{{ item.code }}</code> {{ item.description }}{{ ', ' if not loop.last else '' }}{% endfor %}
+    {% for item in coding.others %}<code class="cost-code">{{ item.code }}</code> {{ item.description }}{% if item.named %} <small>({{ item.source }})</small>{% endif %}{{ ', ' if not loop.last else '' }}{% endfor %}
   </p>
   {% endif %}
   {% if coding.unlisted %}
@@ -42,6 +42,7 @@
     {% if coding.status != 'confirmed' and coding.codes %}
     <form method="post" action="/inbox/{{ email.id }}/coding/confirm">
       <input type="hidden" name="next" value="{{ back }}"/>
+      {% for item in coding.codes %}<input type="hidden" name="shown" value="{{ item.code }}"/>{% endfor %}
       <button type="submit">Confirm {{ 'codes' if coding.codes | length > 1 else 'code' }}</button>
     </form>
     {% endif %}

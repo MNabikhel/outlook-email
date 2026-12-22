@@ -29,7 +29,7 @@ def test_ask_never_covers_a_today_action(site, page):
     page.set_viewport_size({"width": 1280, "height": 800})
     page.goto(site)
     ask = page.locator("#chat-toggle")
-    assert ask.bounding_box()["y"] < page.locator(".focus-list").bounding_box()["y"]
+    assert ask.bounding_box()["y"] < page.locator(".focus-list").first.bounding_box()["y"]
     ask.click()
     assert page.locator("#chat").is_visible()
 
@@ -74,3 +74,101 @@ def test_closing_chat_returns_keyboard_focus_to_attachment(site, page):
     ask.click()
     page.keyboard.press("Escape")
     assert ask.evaluate("el => el === document.activeElement")
+
+
+# ---------- How many are left, the last tick, and the day done ----------
+
+ROWS = "#list .item"
+
+
+def _today(page, site):
+    page.goto(f"{site}/app")
+    page.wait_for_selector(ROWS)
+
+
+def test_today_shows_seven_rows_and_the_rest_when_asked(site, page):
+    _today(page, site)
+    assert page.locator("#list .list-sub").inner_text().startswith("13 left today.")
+    bar = page.locator("#list .day-bar")
+    assert (bar.get_attribute("aria-label"), bar.get_attribute("max")) == ("Today: 0 of 13 dealt with", "13")
+    assert page.locator(ROWS).count() == 7
+    page.get_by_role("button", name="and 6 more after these").click()
+    assert page.locator(ROWS).count() == 13
+    _today(page, site)
+    for _ in range(9):
+        page.keyboard.press("j")
+    page.wait_for_function(f"document.querySelectorAll('{ROWS}').length === 13")
+
+
+def test_a_ticked_row_keeps_its_place_and_the_last_tick_can_be_undone(site, page, loaded):
+    _today(page, site)
+    row = page.locator(ROWS, has_text="Please provide by September 25")
+    row.wait_for()
+    key = row.get_attribute("data-key")
+    row = page.locator(f'{ROWS}[data-key="{key}"]')
+    place = page.locator(ROWS).evaluate_all("(rows, key) => rows.findIndex((r) => r.dataset.key === key)", key)
+    assert "Task 1 of 2" in row.inner_text()
+    row.hover()
+    row.locator(".item-done").click()
+    page.locator(".toast", has_text="1 more task on this email.").wait_for()
+    row.get_by_text("Task 2 of 2").wait_for()
+    assert page.locator(ROWS).evaluate_all("(rows, key) => rows.findIndex((r) => r.dataset.key === key)", key) == place
+    assert not loaded.is_done(key)
+    row.hover()
+    row.locator(".item-done").click()
+    said = page.locator(".toast", has_text="so the email is done too")
+    said.wait_for()
+    page.wait_for_function("document.querySelector('#list .list-sub').textContent.startsWith('12 left today.')")
+    assert loaded.is_done(key) and page.locator("#list .day-bar").get_attribute("value") == "1"
+    said.get_by_role("button", name="Undo").click()
+    page.wait_for_function("document.querySelector('#list .list-sub').textContent.startsWith('13 left today.')")
+    assert not loaded.is_done(key)
+    row.wait_for()
+
+
+def test_the_day_done_is_said_in_both_views(site, page, loaded, settings):
+    from controller_inbox import fraud
+
+    _today(page, site)
+    fraud.record_fraud_verdict(loaded, settings, "demo-bec-wire", verdict="safe", scope="email")
+    for email in loaded.list_emails(limit=100):
+        loaded.set_done(email.id, True)
+    page.reload()
+    page.wait_for_selector(".today-overview .page-title")
+    assert page.locator(".today-overview .page-title").inner_text() == "That's today done."
+    assert not page.locator(".day-bar").count() and "That's today done." in page.locator("#list .list-sub").inner_text()
+    page.goto(site)
+    assert page.locator(".headline").inner_text() == "That's today done." and not page.locator(".day-bar").count()
+
+
+def test_what_came_in_opens_and_its_buttons_work_in_the_workspace(site, page, loaded):
+    page.set_viewport_size({"width": 1366, "height": 850})
+    _today(page, site)
+    came = page.locator(".today-overview .came-in")
+    assert not came.get_by_role("button").first.is_visible()
+    came.locator("summary").click()
+    came.get_by_role("button", name="Mark the other 3 done").click()
+    page.locator(".toast", has_text="3 emails marked done.").wait_for()
+    page.wait_for_function("document.querySelector('.today-overview .came-in summary')?.textContent.includes('3 done, 2 filed')")
+    assert came.get_by_role("button", name="Needs me").first.is_visible(), "it stays open"
+    assert len(loaded.done_ids()) == 3
+    page.locator(".toast", has_text="marked done").get_by_role("button", name="Undo").click()
+    came.get_by_role("button", name="Mark the other 3 done").wait_for()
+    assert not loaded.done_ids()
+    came.get_by_role("button", name="Needs me").first.click()
+    page.locator(".toast", has_text="It is on Today until you mark it done.").wait_for()
+    page.wait_for_function("document.querySelector('#list .list-sub').textContent.startsWith('14 left today.')")
+
+
+def test_on_a_phone_what_came_in_is_under_the_list_and_nothing_goes_sideways(site, page):
+    page.set_viewport_size({"width": 390, "height": 844})
+    _today(page, site)
+    foot = page.locator("#list .list-foot")
+    foot.locator("summary").click()
+    assert foot.bounding_box()["y"] > page.locator(ROWS).last.bounding_box()["y"]
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll('.list-foot li')].every((li) => li.scrollWidth <= li.clientWidth)")
+    page.goto(site)
+    page.locator("#came-in > summary").click()
+    page.locator("#focus-rest > summary").click()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    assert page.locator("#came-in").get_by_role("button", name="Needs me").first.is_visible()

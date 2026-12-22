@@ -503,8 +503,16 @@ def test_the_figures_in_a_table_of_an_html_mail_are_read(rows, number, due, amou
         ("Invoice date: 12/10/2026\n2% 10, net 30", "2027-01-09", "Net 30 from Dec 10"),
         ("Invoice date: 12/10/2026\nTerms: 30 days net", "2027-01-09", "Net 30 from Dec 10"),
         ("Invoice date: 12/10/2026\nNet 30 EOM", "2027-01-30", "Net 30 from Dec 31"),
-        ("Please pay within 14 days.", "2027-01-01", "Net 14 from Dec 18"),  # no date of its own: the day it came
+        ("Please pay within 14 days.", "2027-01-01", "Net 14 from the day it came"),  # no date of its own: the day it came
         ("Due on receipt", "2026-12-18", "Due on receipt"),
+        ("Invoice date: 12/14/2026\nTerms: Net 10th prox", "2027-01-10", "Net 10th of the next month, from Dec 14"),
+        ("Invoice date: 12/14/2026\nTerms | 10TH PROX", "2027-01-10", "Net 10th of the next month, from Dec 14"),
+        ("Invoice date: 12/14/2026\nTerms: 2% 10th net 25th", "2027-01-25", "Net 25th of the next month, from Dec 14"),
+        ("Invoice date: 12/14/2026\n2% 10th prox, net 30", "2027-01-13", "Net 30 from Dec 14"),
+        ("Invoice date: 01/20/2027\nPayment is due the 31st of the following month", "2027-02-28", "Net 31st of the next month, from Jan 20"),
+        ("Invoice 55120 is now 21 days past due.", "2026-11-27", "They say 21 days past due"),
+        ("Terms: Net 30. This invoice is 21 days past due.", "2026-11-27", "They say 21 days past due"),
+        ("Invoice date: 12/14/2026\nTerms: Net 30. This invoice is 21 days past due.", "2027-01-13", "Net 30 from Dec 14"),
         ("Terms: payable upon receipt of invoice", "2026-12-18", "Due on receipt"),
     ],
 )
@@ -526,6 +534,11 @@ def test_terms_give_the_day_an_invoice_is_due(text, day, said):
         "Invoices not paid within 30 days bear interest at 1.5%.",
         "A 2% discount applies if paid within 10 days.",
         "Your account is 30 days past due.",
+        "A fee is charged when an invoice is 10 days past due.",
+        "1-30 days past due | 31-60 days past due",
+        "Invoice 55120 is 21 days past due and 55163 is 12 days past due.",
+        "Invoice date: 12/14/2026\n2% 10th prox",  # when the discount ends, not when it is due
+        "We ship on the 10th of next month.",
         "We received your payment 30 days late.",
         "This quote is valid for 30 days.",
         "Returns are accepted within 30 days with a receipt.",

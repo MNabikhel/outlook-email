@@ -546,7 +546,7 @@ def test_flag_filter_finds_old_mail_past_the_limit(loaded: Store):
     base = loaded.list_emails(limit=1)[0]
     for i in range(210):
         email = copy.deepcopy(base)
-        email.id, email.flags, email.attachments, email.actions = f"new-{i}", [], [], []
+        email.id, email.read_as, email.flags, email.attachments, email.actions = f"new-{i}", b"", [], [], []
         email.received_at = f"2030-01-01T00:{i // 60:02d}:{i % 60:02d}+00:00"
         loaded.upsert_email(email)
     assert {e.id for e in loaded.list_emails(flag="fraud_risk")} == {e.id for e in fraud}
@@ -743,7 +743,7 @@ def test_each_app_formats_times_in_its_own_zone_even_when_another_renders_mid_pa
     app_ny, store_ny = _zoned_app(tmp_path / "ny", "America/New_York")
     app_la, _ = _zoned_app(tmp_path / "la", "America/Los_Angeles")
     client_ny, client_la = TestClient(app_ny), TestClient(app_la)
-    assert "· 09:00" in client_la.get("/").text
+    assert ", 9am" in client_la.get("/").text
 
     real_get_state = store_ny.get_state
     interleaved = []
@@ -756,8 +756,8 @@ def test_each_app_formats_times_in_its_own_zone_even_when_another_renders_mid_pa
     store_ny.get_state = get_state_with_other_render
     page = client_ny.get("/").text
     assert interleaved == [200]
-    assert "· 12:00" in page
-    assert "· 09:00" not in page
+    assert ", 12pm" in page
+    assert ", 9am" not in page
     assert 'data-tz="America/New_York"' in page
 
 
@@ -836,7 +836,8 @@ def test_an_old_notice_isnt_carried_to_the_next_action(client, loaded):
     """The page a form goes back to: its own address, without the notice of the action before."""
     task = loaded.list_actions(status="open")[0][0].id
     gone = client.post(f"/actions/{task}/complete", params={"next": "/actions?notice=corrected&status=all"}, follow_redirects=False)
-    assert gone.headers["location"] == "/actions?status=all"
+    # The held email's only task: what the page now says of it, and not the notice from before.
+    assert gone.headers["location"] == "/actions?status=all&last=held"
     done = client.post("/inbox/demo-newsletter/done", params={"next": "/?notice=corrected"}, follow_redirects=False)
     assert done.headers["location"] == "/"
     fixed = client.post(
@@ -913,7 +914,7 @@ def test_the_fraud_page_lists_every_flagged_email_a_page_at_a_time(settings, loa
     base = loaded.get_email("demo-newsletter")
     for i in range(230):
         email = copy.deepcopy(base)
-        email.id, email.attachments, email.actions, email.subject = f"caution-{i}", [], [], f"Caution {i:03d}"
+        email.id, email.read_as, email.attachments, email.actions, email.subject = f"caution-{i}", b"", [], [], f"Caution {i:03d}"
         loaded.upsert_email(email)
         loaded.save_fraud_check(email.id, level="caution", score=30, signals=[], at="2026-09-22T12:00:00+00:00")
     client = TestClient(create_app(settings, loaded))
@@ -934,7 +935,7 @@ def test_mail_from_an_earlier_year_says_the_year(settings, loaded):
     assert "Sep 22, 2026" not in client.get("/inbox").text  # the sample's day: its own year isn't written
     with loaded.connect() as conn:
         conn.execute("UPDATE emails SET received_at = '2025-12-22T20:09:00+00:00' WHERE id = 'demo-newsletter'")
-    assert "Dec 22, 2025 · 15:09" in client.get("/inbox").text
-    assert "Dec 22, 2025 · 15:09" in client.get("/inbox/demo-newsletter").text
+    assert "Dec 22, 2025, 3:09pm" in client.get("/inbox").text
+    assert "Dec 22, 2025, 3:09pm" in client.get("/inbox/demo-newsletter").text
     detail = client.get("/api/mail/demo-newsletter", headers=PAGE).json()
-    assert detail["when_full"] == "Dec 22, 2025 · 15:09"
+    assert detail["when_full"] == "Dec 22, 2025, 3:09pm"

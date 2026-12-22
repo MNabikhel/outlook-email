@@ -28,7 +28,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
-from controller_inbox import backups, cost_codes, fraud, links, pipeline, teach
+from controller_inbox import backups, cost_codes, fraud, learn, links, payapp, pipeline, teach
 from controller_inbox.actions import received_day
 from controller_inbox.config import Settings
 from controller_inbox.models import READING_VERSION, ActionStatus, DocumentType, EmailRecord
@@ -283,20 +283,20 @@ def _one(store: Store, settings: Settings, email_id: str, judged: _Judged, done:
             if changed:
                 done.before.setdefault(email_id, Was.of(stored))
                 store.upsert_email(email, conn=conn)
-                store.quiet_new_tasks(email_id, [item.id for item in stored.actions], conn=conn)
                 for replaced in store.replaced_invitations(email_id, conn=conn):  # as when it was read first
                     store.drop_open_tasks(replaced, source="meeting", conn=conn)
                 same_invoice = judged.numbers.changed(email_id, conn)
                 if look == 1 and _seen_by_others(email) != _seen_by_others(stored):
                     store.look_again(same_invoice | _conversation(email, conn), conn=conn)
             store.set_read_version(email_id, conn=conn)
+            if check is not None:
+                fraud.save_check(store, email, check, now=now, conn=conn)
             break
     else:
         return  # changed again and again: left for the next time
-    if check is not None:
-        fraud.save_check(store, email, check, now=now)
     if not changed:
         return
+    payapp.settle(store, settings, email, now=now)
     if store.bringing_invoices([email_id]) or store.cost_codings_for([email_id]):
         cost_codes.refresh(store, settings, email_ids=[email_id])  # to enter in AP now, or no longer
     if fraud.attachments_locked(email) and not fraud.attachments_locked(stored):
@@ -335,18 +335,17 @@ def read_again(store: Store, settings: Settings, stored: EmailRecord, ctx, *, no
         att.document_type, att.document_confidence, att.classification_reasons = kind.document_type, kind.confidence, kind.reasons
         att.extracted_fields = teach.file_read_again(store, email, att, sent)
     email.extracted = teach.email_read_again(email, sent)
-    away = {item.id for item in email.actions if item.status == ActionStatus.SNOOZED}
-    for item in email.actions:  # one put away with its email goes like an open one when it isn't asked for any more
-        item.status = ActionStatus.OPEN if item.id in away else item.status
     check = fraud.assess_email(store, ctx, email)
     pipeline.score_again(store, settings, email, check, now=now, as_of=received_day(stored.created_at, settings.tz, fallback=today),
                          kinds=kinds, numbers=numbers)
-    for item in email.actions:
-        item.status = ActionStatus.SNOOZED if item.id in away else item.status
+    was = {item.id: item.status for item in stored.actions}
+    for item in email.actions:  # put away or done with its email, as it was: ``Store.upsert_email`` says so of a new one
+        item.status = was.get(item.id, item.status)
     held = fraud.attachments_locked(email)
     if fraud.attachments_locked(stored) and not held:
         return stored, None  # only you let it go
-    if is_corrected(stored) and not held:  # what you said it is, and why it is shown as it is
+    # What you said it is, and why it is shown as it is. One that a correction of another email filed is read afresh.
+    if is_corrected(stored) and not held and learn.lesson_of(store, stored) is None:
         if email.category != stored.category:
             return teach.bill_read_again(store, settings, copy.deepcopy(stored)), check
         for name in ("folder", "model_status", "importance", "importance_score", "importance_reasons", "category_confidence"):
@@ -363,14 +362,19 @@ def _as_the_model_filed_it(stored: EmailRecord, email: EmailRecord) -> bool:
 
 
 def _keep_model_reading(stored: EmailRecord, email: EmailRecord) -> None:
-    """The model's summary, folder, importance and tasks stay; the figures, the flags, the calls to make about a payment
-    and the tasks to enter a bill are as read now."""
+    """The model's summary, folder, importance and tasks stay; the figures, the flags, the calls to make about a payment,
+    the tasks to enter a bill and the deadlines kept beside the model's tasks are as read now."""
     if any(item.source == "bionic" for item in stored.actions):
         bills = any(item.source == "invoice" for item in stored.actions)
         ours = SAFEGUARD_SOURCES | {"invoice"}
         fresh = [item for item in email.actions if item.source in SAFEGUARD_SOURCES or (bills and item.source == "invoice")]
         kept = {item.id for item in fresh}
-        email.actions = fresh + [item for item in stored.actions if item.source not in ours and item.id not in kept]
+        read = {item.id: item for item in email.actions}
+        email.actions = fresh + [
+            item if item.source == "bionic" else read.get(item.id, item) for item in stored.actions
+            if item.source not in ours and item.id not in kept
+            and (item.source == "bionic" or item.status != ActionStatus.OPEN or item.id in read)
+        ]
     for name in ("folder", "summary", "model_status", "importance", "importance_score", "importance_reasons", "category_confidence"):
         setattr(email, name, copy.deepcopy(getattr(stored, name)))
     email.flags = [flag for flag in email.flags if flag != "needs_model"]

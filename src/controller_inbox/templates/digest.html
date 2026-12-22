@@ -10,7 +10,7 @@
     <li{{ edge_class(item) }}>
       <div>
         {{ level(item) }}
-        <a href="/inbox/{{ item.email_id or item.id }}">{{ item.title or item.subject }}</a>
+        <a href="/inbox/{{ item.email_id or item.id }}">{{ item.title or item.subject or '(no subject)' }}</a>
         <small>
           {{ item.sender or item.priority or '' }}
           {% if item.due_label or item.due_date or item.due %} · due {{ item.due_label or (item.due_date or item.due) | shortday }}{% endif %}
@@ -28,9 +28,9 @@
 
 <section class="toolbar">
   <div class="tabs">
-    {% if older %}<a href="/digest?date={{ older }}">← {{ older }}</a>{% endif %}
-    {% if payload %}<a class="on" href="/digest?date={{ payload.date }}">{{ payload.date }}</a>{% endif %}
-    {% if newer %}<a href="/digest?date={{ newer }}">{{ newer }} →</a>{% endif %}
+    {% if older %}<a href="/digest?date={{ older }}">← {{ older | shortday }}</a>{% endif %}
+    {% if payload %}<a class="on" href="/digest?date={{ payload.date }}">{{ payload.date | shortday }}</a>{% endif %}
+    {% if newer %}<a href="/digest?date={{ newer }}">{{ newer | shortday }} →</a>{% endif %}
     <a href="/digests">All past digests</a>
   </div>
   <div class="tabs">
@@ -46,7 +46,7 @@
 <p class="lede">
   {{ payload.date_long or payload.date }}.
   {% if payload.window %}Covers mail since {{ payload.window.since_label }}; open tasks carry over until you mark them done.{% endif %}
-  {% if payload.kpis.waiting_on_bionic %}{{ payload.kpis.waiting_on_bionic }} were sorted by the scripts alone; no local model had read them yet.{% endif %}
+  {% if payload.kpis.waiting_on_bionic and payload.kpis.read_by_bionic %}{{ payload.kpis.waiting_on_bionic }} were sorted by the scripts alone; no local model had read them yet.{% endif %}
 </p>
 {% if written %}
 <p class="muted digest-written">{{ written }}.{% if payload.date == as_of %} <span class="written-hint">What you have done since is still on it: <b>Rebuild today's digest</b> writes it again.</span>{% endif %}</p>
@@ -103,7 +103,7 @@
     <h3>Due today</h3>
     {{ item_list(payload.due_today, 'Nothing due today.', False) }}
     <h3>Coming up in the next 7 days</h3>
-    {{ item_list(payload.due_this_week, 'Nothing else dated this week.', False) }}
+    {% include "_coming_up.html" %}
   </article>
   {% if payload.finance or payload.invoices_to_enter or payload.cash_to_apply %}
   <article class="panel">

@@ -1,0 +1,11 @@
+{# What is due in the next 7 days, under each day (digest.coming_up): one row for each email, and none the list above says already. #}
+{% for day in payload.coming_up %}
+<h4 class="day-h">{{ day.label }}</h4>
+<ul>
+  {% for item in day['items'] %}
+  <li><a href="/inbox/{{ item.email_id }}">{{ item.title }}</a><small>{{ item.subject }}{% if item.more %} · +{{ item.more }} more{% endif %}</small></li>
+  {% endfor %}
+</ul>
+{% else %}
+<p class="muted">Nothing else is dated in the next 7 days.</p>
+{% endfor %}

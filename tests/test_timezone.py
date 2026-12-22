@@ -63,10 +63,10 @@ IN_2026 = date(2026, 12, 21)
 
 
 def test_a_utc_stamp_is_shown_in_the_chosen_zone():
-    assert format_when(STAMP, ZoneInfo("America/New_York"), IN_2026) == "Sep 22 · 12:00"
-    assert format_when(STAMP, ZoneInfo("America/Chicago"), IN_2026) == "Sep 22 · 11:00"
-    assert format_when(STAMP, ZoneInfo("America/Los_Angeles"), IN_2026) == "Sep 22 · 09:00"
-    assert format_when("2026-09-22T16:00:00", ZoneInfo("America/Chicago"), IN_2026) == "Sep 22 · 11:00"
+    assert format_when(STAMP, ZoneInfo("America/New_York"), IN_2026) == "Sep 22, 12pm"
+    assert format_when(STAMP, ZoneInfo("America/Chicago"), IN_2026) == "Sep 22, 11am"
+    assert format_when(STAMP, ZoneInfo("America/Los_Angeles"), IN_2026) == "Sep 22, 9am"
+    assert format_when("2026-09-22T16:00:00", ZoneInfo("America/Chicago"), IN_2026) == "Sep 22, 11am"
     assert format_when("", ZoneInfo("UTC")) == ""
 
 
@@ -177,7 +177,7 @@ def test_an_evening_email_belongs_to_the_local_day():
 
 def test_a_stamp_with_z_matches_the_offset_form():
     zulu = datetime(2026, 1, 15, 18, 30, tzinfo=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    assert format_when(zulu, ZoneInfo("America/New_York"), IN_2026) == "Jan 15 · 13:30"
+    assert format_when(zulu, ZoneInfo("America/New_York"), IN_2026) == "Jan 15, 1:30pm"
 
 
 def test_the_fallback_zone_keeps_the_computers_daylight_saving(monkeypatch):

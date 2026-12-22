@@ -508,15 +508,25 @@ def test_no_positive_pay_exceptions_is_a_notice(drop):
 @pytest.mark.parametrize(
     ("subject", "body", "files"),
     [
-        ("Your statement is ready for account ending in 4471", "Your November 30, 2026 statement for BUSINESS CHECKING is ready.", ()),
         ("Account documents", "Statement period 11/01 to 11/30. Beginning balance $41,000.00. Ending balance $38,250.00.", ()),
         ("November", "Attached.", (("Statement_Nov.pdf", ("Statement period 11/01 - 11/30", "Beginning balance 41,000.00", "Ending balance 38,250.00")),)),
-        ("eStatement available", "Your account statement is available online.", ()),
     ],
 )
 def test_a_banks_statement_is_still_reconciled(drop, subject, body, files):
     email = drop(subject, body, sender="Chase <no.reply.alerts@chase.com>", files=[(name, pdf(*lines)) for name, lines in files])
     assert email.category == DocumentType.BANK_STATEMENT and "Reconcile bank statement" in tasks(email)
+
+
+@pytest.mark.parametrize(
+    ("subject", "body"),
+    [
+        ("Your statement is ready for account ending in 4471", "Your November 30, 2026 statement for BUSINESS CHECKING is ready."),
+        ("eStatement available", "Your account statement is available online."),
+    ],
+)
+def test_a_notice_that_a_statement_can_be_viewed_makes_no_task(drop, subject, body):
+    email = drop(subject, body, sender="Chase <no.reply.alerts@chase.com>")
+    assert email.category == DocumentType.BANK_STATEMENT and tasks(email) == [] and email.folder != "important"
 
 
 def test_a_banker_who_asks_is_answered(drop):
@@ -694,15 +704,26 @@ def test_a_vendors_your_invoice_is_a_bill(drop, bills, subject, body):
     assert email.category == DocumentType.AP_INVOICE and email.id in bills()
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        "Kessler Hardware sent you a payment through BILL.\n$5,214.00\nExpected to arrive by Dec 23, 2026\nInvoice NF-20907\nYou don't need to do anything else. The money is on its way.",
+        "A payment of $5,214.00 for invoice NF-20907 is on its way to you from Kessler Hardware.",
+    ],
+)
+def test_money_still_on_its_way_is_no_cash_to_apply_yet(drop, bills, body):
+    email = drop("Kessler Hardware payment", body, sender="BILL <account-services@hq.bill.com>")
+    assert email.category == DocumentType.REMITTANCE_ADVICE and tasks(email) == [] and email.folder != "important"
+    assert email.id not in bills()
+
+
 # 15. A customer's payment on its way ------------------------------------------------------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
     "body",
     [
-        "Kessler Hardware sent you a payment through BILL.\n$5,214.00\nExpected to arrive by Dec 23, 2026\nInvoice NF-20907\nYou don't need to do anything else. The money is on its way.",
         "Kessler Hardware paid you $5,214.00 for invoice NF-20907.",
-        "A payment of $5,214.00 for invoice NF-20907 is on its way to you from Kessler Hardware.",
         "Kessler Hardware has sent you a payment of $5,214.00 for invoice NF-20907.",
     ],
 )
@@ -1096,6 +1117,7 @@ def test_a_reply_to_a_person_greets_them(drop, sender, name):
         "Please review your invoice and let us know if you have any questions.",
         "Kindly review the enclosed bill at your earliest convenience.",
         "Can you please check the invoice below?",
+        "Please review and pay.",
     ],
 )
 def test_a_line_to_review_the_invoice_adds_no_second_task(drop, line):
@@ -1105,7 +1127,7 @@ def test_a_line_to_review_the_invoice_adds_no_second_task(drop, line):
 
 @pytest.mark.parametrize(
     "line",
-    ["Please review and pay.", "Please approve the attached invoice.", "Please code it to 6100.", "Please review the invoice below and confirm the PO number.", "Please review the hours on it with Tomas."],
+    ["Please approve the attached invoice.", "Please code it to 6100.", "Please review the invoice below and confirm the PO number.", "Please review the hours on it with Tomas."],
 )
 def test_a_line_that_asks_for_more_keeps_its_task(drop, line):
     email = drop("Invoice 1042", f"{line}\nInvoice 1042 for $1,875.00 is due January 14, 2027.")
@@ -1139,3 +1161,14 @@ def test_held_mail_stays_held_whatever_kind_its_words_are_of(drop, store, bills,
     assert not any(title.startswith(("Reply to", "Send the W-9", "Decide on", "Code and enter", "Please send all")) for title in tasks(email))
     assert email.id not in bills()
     assert email.id not in {item.id for item in store.list_emails(model_status="script_draft", held=False, order="queue", limit=50)}, "the model never reads it"
+
+
+def test_a_banks_ready_notice_is_not_a_person_asking(loaded):
+    assert "asks_you" not in loaded.get_email("demo-chase-stmt").flags, "\"Please reconcile\" is the bank's standing line"
+    assert loaded.get_email("demo-chase-stmt").folder == "reference"
+    assert "asks_you" in loaded.get_email("demo-close").flags, "a colleague asks the team to finish two things"
+
+
+def test_being_asked_something_is_not_critical_by_itself(loaded):
+    invoice = loaded.get_email("demo-inv-10482")
+    assert "asks_you" in invoice.flags and invoice.importance == Importance.HIGH, "an ordinary bill, due in two weeks"

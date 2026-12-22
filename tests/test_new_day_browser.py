@@ -148,3 +148,18 @@ def test_a_classic_page_left_open_moves_too_but_not_under_what_is_typed(desk, pa
     with page.expect_navigation():
         page.click("#new-day a")
     assert page.locator("#new-day").count() == 0 and "Overdue 2 days" in page.inner_text(".focus-list")
+
+
+def test_a_meetings_panel_says_its_last_day_and_that_outlook_does_not_have_it(office, desk, page):
+    from controller_inbox import outlook_sync
+
+    ics = INVITE.format(uid="Audit fieldwork", start="20260922T130000Z", end="20260924T210000Z")
+    office.store.save_invites("audit", from_ics(ics, email_id="audit", now=MONDAY), sender="maya@taz.com", received=MONDAY.isoformat())
+    outlook_sync.connect(office.store, calendar=True, now=MONDAY)
+    outlook_sync.sync_calendar(office.store, SimpleNamespace(calendar=lambda start, end: []), now=MONDAY + timedelta(hours=1))
+    page.goto(f"{desk.url}/app/calendar?view=day&date=2026-09-22")
+    page.click(".cal-chip:has-text('Audit fieldwork')")
+    page.wait_for_selector(".cal-facts")
+    facts = page.text_content(".cal-facts")
+    assert "Tuesday, September 22, 9am – Thursday, September 24, 5pm" in facts, facts
+    assert "It isn't on your Outlook calendar." in facts, facts

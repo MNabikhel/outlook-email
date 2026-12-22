@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import io
 import time
+from datetime import timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -13,7 +14,8 @@ from openpyxl import Workbook
 
 from controller_inbox import ocr, web
 from controller_inbox.folder_mail import ingest_folder
-from controller_inbox.pipeline import ingest_demo
+from controller_inbox.models import RawMessage
+from controller_inbox.pipeline import ingest_demo, process_message
 from helpers import PAGE
 from msgfactory import XLSX, write_msg
 
@@ -506,3 +508,37 @@ def test_the_whole_matter_shows_each_steps_sender_domain_in_lower_case(store, se
     client = TestClient(web.create_app(settings, store))
     steps = client.get("/api/trace/acme-2", headers=PAGE).json()["steps"]
     assert {(step["sender"], step["domain"]) for step in steps} >= {("Dana Ortiz", "acmesteel-billing.com"), ("Dana Ortiz", "acmesteei-billing.com")}
+
+
+def test_a_search_can_give_first_what_starts_with_the_words_typed(client, demo, settings, as_of_now):
+    """Ctrl+K: "ridge" gives Ridgeline before a newer Stonebridge. Without ``order`` the newest stays first."""
+    for n, subject in enumerate(["Ridgeline retainer 100% billed", "Stonebridge rent"]):
+        process_message(
+            RawMessage(
+                id=f"starts-{n}", subject=subject, sender_name="Pat Lee", sender_email="pat@lee.example", received_at=as_of_now - timedelta(hours=2 - n),
+                body_text="See above.", body_preview="", has_attachments=False, attachments=[], internet_message_id=f"<starts-{n}@x>",
+            ),
+            demo, settings, now=as_of_now,
+        )
+
+    def found(q, **more):
+        return [item["subject"] for item in api(client, "/api/mail", q=q, **more)["items"]]
+
+    assert found("ridge").index("Stonebridge rent") < found("ridge").index("Ridgeline retainer 100% billed")
+    assert found("ridge", order="starts")[0] == "Ridgeline retainer 100% billed"
+    assert set(found("ridge", order="starts")) == set(found("ridge")), "only the order changes"
+    assert found("lee.ex rent", order="starts") == ["Stonebridge rent"]
+    assert found("%", order="starts") == found("%") and found("", order="starts") == found("")
+
+
+def test_a_held_email_is_marked_done_only_after_its_check(client, demo):
+    """The classic pages: Review warning in place of Mark done until the fraud check is answered, as in the workspace."""
+    held = next(email.id for email in demo.list_emails(held=True) if not demo.is_done(email.id))
+    done = f'action="/inbox/{held}/done'
+    for path in (f"/inbox/{held}", "/folder/important"):
+        page = client.get(path).text
+        assert done not in page and f'href="/inbox/{held}#fraud">Review warning' in page, path
+    assert 'id="fraud"' in client.get(f"/inbox/{held}").text
+    client.post(f"/inbox/{held}/fraud", data={"choice": "fraud"})
+    page = client.get(f"/inbox/{held}").text
+    assert done in page and ">Review warning<" not in page

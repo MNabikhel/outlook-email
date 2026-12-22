@@ -1,22 +1,56 @@
 {% extends "base.html" %}
 {% from "_later.html" import later_menu %}
 {% from "_level.html" import level, focus_edge, edge_class %}
+{% macro focus_item(row) %}
+<li class="focus-item {{ row.kind }}{{ focus_edge(row) }}" data-email="{{ row.email_id }}">
+  <span class="rank">{{ row.rank }}</span>
+  <div class="focus-body">
+    <div class="focus-top">
+      <span class="tag {{ row.kind }}">{{ row.label }}</span>
+      {{ level(row) }}
+      <a href="/inbox/{{ row.email_id }}">{{ row.title }}</a>
+    </div>
+    <p>{{ row.summary or row.subject }}</p>
+    <small>
+      {{ row.sender }}{% if row.title != row.subject %} · {{ row.subject }}{% endif %}
+      {% if row.action_id and row.tasks_total > 1 %} · Task {{ row.tasks_done + 1 }} of {{ row.tasks_total }}{% endif %}
+      {% if row.model_status == 'bionic' %} · <span class="ai">read by local model</span>{% endif %}
+    </small>
+  </div>
+  <div class="focus-action">
+    {% if row.amount is not none %}<strong>{{ row.amount_label or (row.amount | money) }}</strong>{% endif %}
+    {% if row.locked or row.kind == 'fraud' %}
+    <a data-full href="/inbox/{{ row.email_id }}#fraud" class="review-warning">Review warning</a>
+    {% elif row.action_id %}
+    <form method="post" action="/actions/{{ row.action_id }}/complete?next=/">
+      <button class="tiny ghost" type="submit" data-icon="check" aria-label="Done — {{ row.title }}" title="Mark this task done">Done</button>
+    </form>
+    {% else %}
+    <form method="post" action="/inbox/{{ row.email_id }}/done?next=/">
+      <button class="tiny ghost" type="submit" data-icon="check" aria-label="Done — {{ row.title }}" title="Mark this email done">Done</button>
+    </form>
+    {% endif %}
+    {% if not (row.locked or row.kind == 'fraud') %}{{ later_menu(row.email_id, row.due, '/', later_choices(row.due)) }}{% endif %}
+  </div>
+</li>
+{% endmacro %}
 {% block title %}Today · CloseDesk{% endblock %}
 {% block heading %}Today{% endblock %}
 {% block body %}
 {% include "_job.html" %}
 <section class="today-head">
   <div>
-    <p class="headline">{{ payload.headline }}</p>
+    <p class="headline">{{ day.lead }}</p>
+    {% if day.rest %}<p class="day-rest">{{ day.rest }}</p>{% endif %}
+    {% if day.held_off %}<p class="day-rest"><a href="/fraud">Open the fraud check</a></p>{% endif %}
+    {% if day.left and day.total %}<progress class="day-bar" max="{{ day.total }}" value="{{ day.dealt_with }}" aria-label="Today: {{ day.dealt_with }} of {{ day.total }} dealt with"></progress>{% endif %}
     <p class="today-note">
       {% if job.state == 'running' %}
       Work down the list meanwhile: it is brought up to date when this is done.
       {% elif counts.waiting_on_bionic and model.active %}
       {{ counts.waiting_on_bionic }} message{{ '' if counts.waiting_on_bionic == 1 else 's' }} still waiting on the local model. Click <b>Process new mail</b> and it reads the most important first.
-      {% elif counts.waiting_on_bionic %}
-      Filed by the fast scripts. Start LM Studio's server and click <b>Process new mail</b> for the model's one-line summaries.
       {% else %}
-      Everything has been read. Work down the list; mark a task done and it drops off.
+      {% if not not_read and not counts.waiting_on_bionic %}Everything has been read. {% endif %}{% if day.left %}Work down the list; mark a task done and it drops off.{% endif %}
       {% endif %}
     </p>
   </div>
@@ -55,41 +89,32 @@
 {% endif %}
 {% include "_not_read.html" %}
 
+{% if day.next %}
+<section class="panel day-next">
+  <h2>Next</h2>
+  {% for said in day.next %}<p>{{ said }}</p>{% endfor %}
+</section>
+{% endif %}
+
 <section class="focus">
   <h2>Your focus today</h2>
   <ol class="focus-list">
-    {% for row in payload.focus %}
-    <li class="focus-item {{ row.kind }}{{ focus_edge(row) }}" data-email="{{ row.email_id }}">
-      <span class="rank">{{ row.rank }}</span>
-      <div class="focus-body">
-        <div class="focus-top">
-          <span class="tag {{ row.kind }}">{{ row.label }}</span>
-          {{ level(row) }}
-          <a href="/inbox/{{ row.email_id }}">{{ row.title }}</a>
-        </div>
-        <p>{{ row.summary or row.subject }}</p>
-        <small>
-          {{ row.sender }}{% if row.title != row.subject %} · {{ row.subject }}{% endif %}
-          {% if row.more_tasks %} · +{{ row.more_tasks }} more task{{ '' if row.more_tasks == 1 else 's' }}{% endif %}
-          {% if row.model_status == 'bionic' %} · <span class="ai">read by local model</span>{% endif %}
-        </small>
-      </div>
-      <div class="focus-action">
-        {% if row.amount is not none %}<strong>{{ row.amount_label or (row.amount | money) }}</strong>{% endif %}
-        {% if row.locked or row.kind == 'fraud' %}
-        <a data-full href="/inbox/{{ row.email_id }}#fraud" class="review-warning">Review warning</a>
-        {% elif row.action_id %}
-        <form method="post" action="/actions/{{ row.action_id }}/complete?next=/">
-          <button class="tiny ghost" type="submit" data-icon="check" aria-label="Done — {{ row.title }}" title="Mark this task done">Done</button>
-        </form>
-        {% endif %}
-        {% if not (row.locked or row.kind == 'fraud') %}{{ later_menu(row.email_id, row.due, '/', later_choices(row.due)) }}{% endif %}
-      </div>
-    </li>
+    {% for row in payload.focus[:first_rows] %}
+    {{ focus_item(row) }}
     {% else %}
-    <li class="focus-empty">{{ 'Nothing new needs you.' if payload.more.tasks or payload.more.emails else 'Nothing needs you right now.' }}</li>
+    <li class="focus-empty">{% if day.finished %}Nothing left on the list.{% elif payload.more.tasks or payload.more.emails %}Nothing new needs you.{% else %}Nothing needs you right now.{% endif %}</li>
     {% endfor %}
   </ol>
+  {% if payload.focus | length > first_rows %}
+  <details class="focus-rest" id="focus-rest">
+    <summary>and {{ payload.focus | length - first_rows }} more after these</summary>
+    <ol class="focus-list" start="{{ first_rows + 1 }}">
+      {% for row in payload.focus[first_rows:] %}
+      {{ focus_item(row) }}
+      {% endfor %}
+    </ol>
+  </details>
+  {% endif %}
   {% if payload.more.tasks or payload.more.emails %}
   <p class="muted focus-more">
     {%- if payload.more.tasks %}<a href="/actions">{{ payload.more.tasks_said }}</a>{% endif %}
@@ -99,45 +124,42 @@
   {% endif %}
 </section>
 
-<h2 class="section-title">What came in since {{ payload.window.since_label }} <small>{{ payload.kpis.emails }} email{{ '' if payload.kpis.emails == 1 else 's' }}{% if payload.kpis.dealt_with %}, {{ payload.kpis.dealt_with }} done or put away{% endif %}</small></h2>
-{% if payload.kpis.emails == 0 and counts.emails %}
-<p class="muted older-mail">Your {{ counts.emails }} email{{ '' if counts.emails == 1 else 's' }} arrived before {{ payload.window.since_label }}, so this section is empty. What is still open from them is in the list above or counted under it, and every email is under <a href="/inbox">All mail</a>.</p>
+{% set came = day.came_in %}
+{% if came.filed %}
+<details class="panel came-in" id="came-in">
+  <summary>{{ came.line }} <span class="look">Look them over</span></summary>
+  <ul>
+    {% for item in came.filed %}
+    <li{{ edge_class(item) }}>
+      <div class="came-words">
+        <p>{{ level(item) }} <strong>{{ item.sender }}</strong>{% for said in [item.amount_label, ('Due ' ~ item.due_label) if item.due_label else '', (item.tasks ~ ' task' ~ ('' if item.tasks == 1 else 's')) if item.tasks else '', 'Check before paying' if item.caution else ''] if said %} <span class="came-fact">{{ said }}</span>{% endfor %}</p>
+        <a href="/inbox/{{ item.id }}">{{ item.summary or item.subject }}</a>
+      </div>
+      <form method="post" action="/inbox/{{ item.id }}/needs-me?next=/"><button type="submit" class="tiny ghost" aria-label="Needs me: {{ item.subject }}" title="Put it on Today until you mark it done">Needs me</button></form>
+    </li>
+    {% endfor %}
+  </ul>
+  {% if came.filed_count > came.filed | length %}<p class="muted">The first {{ came.filed | length }} of {{ came.filed_count }} filed emails. The others are in <a href="/folder/informational">Informational</a> and <a href="/folder/reference">Reference</a>.</p>{% endif %}
+  {% if came.closable %}
+  <form method="post" action="/today/filed/done" class="came-done">
+    {% for one in came.closable %}<input type="hidden" name="id" value="{{ one }}"/>{% endfor %}
+    <button type="submit" class="ghost">{% if came.kept %}Mark the other {{ came.closable | length }} done{% elif came.closable | length == 1 %}Mark it done{% else %}Mark all {{ came.closable | length }} done{% endif %}</button>
+  </form>
+  {% endif %}
+  {% if came.kept %}<p class="muted">{{ came.kept_said }}</p>{% endif %}
+</details>
+{% else %}
+<p class="came-line">{{ came.line }}{% if not came.total and counts.emails %} What is still open from before is in the list above or counted under it, and every email is under <a href="/inbox">All mail</a>.{% endif %}</p>
 {% endif %}
-<section class="folder-grid three">
-  {% for folder, heading, href in [('important', 'Needs you', '/folder/important'), ('informational', 'Worth knowing', '/folder/informational'), ('reference', 'Filed for reference', '/folder/reference')] %}
-  {% set rows = payload.new_mail[folder] %}
-  <article class="panel folder-card {{ folder }}">
-    <span>{{ heading }}</span>
-    <b>{{ rows | length }}</b>
-    <ul>
-      {% for item in rows[:6] %}
-      <li{{ edge_class(item) }}>
-        {{ level(item) }}
-        <a href="/inbox/{{ item.id }}" title="{{ item.subject }}">{{ item.subject }}</a>
-        {% if item.summary and folder != 'reference' %}<small>{{ item.summary }}</small>{% endif %}
-      </li>
-      {% else %}
-      <li class="muted">Nothing new here.</li>
-      {% endfor %}
-    </ul>
-    {% if rows | length > 6 %}<a class="more" href="{{ href }}">See all in {{ {'important': 'Important', 'informational': 'Informational', 'reference': 'Reference'}[folder] }} ({{ counts[folder] }})</a>{% endif %}
-  </article>
-  {% endfor %}
-</section>
+{% if day.undo %}<form method="post" action="/today/filed/done" class="came-undo"><button type="submit" name="undo" value="1" class="ghost tiny">Undo ({{ day.undo }} marked done)</button></form>{% endif %}
 
 <section class="split">
+  {% if payload.coming_up %}
   <article class="panel">
     <h3>Coming up in the next 7 days</h3>
-    {% if payload.due_this_week %}
-    <ul>
-      {% for item in payload.due_this_week %}
-      <li><a href="/inbox/{{ item.email_id }}">{{ item.title }}</a><small>Due {{ item.due_label }} · {{ item.subject }}</small></li>
-      {% endfor %}
-    </ul>
-    {% else %}
-    <p class="muted">Nothing else is dated this week.</p>
-    {% endif %}
+    {% include "_coming_up.html" %}
   </article>
+  {% endif %}
   <article class="panel">
     <h3>The one-page version</h3>
     <p class="muted">The daily digest is this page as a file you can print, forward, or look back on. One is saved every day.</p>

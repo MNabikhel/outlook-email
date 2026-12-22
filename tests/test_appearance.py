@@ -401,7 +401,7 @@ def test_both_setup_pages_say_where_the_importance_words_go(client):
     assert "already" not in words and "Today and the digest" in words and "Inbox and folder lists" in words, words
     assert "not its printable page" in words and "the workspace's lists and digest" in words, words
     source = (Path(web.__file__).parent / "static" / "ui" / "settings.js").read_text(encoding="utf-8")
-    assert "The two boxes under Colors are saved for CloseDesk on this computer, and the classic pages follow them too." in source
+    assert "The text size and the two boxes under Colors are saved for CloseDesk on this computer, and the classic pages follow them too." in source
     # The workspace's said the box writes it on "the daily digest", where the digest's printable page has no words;
     # and both ended "that edge is the same for all three: this tells them apart", which read as the edge telling
     # them apart. A held email says it is held either way.
@@ -432,9 +432,9 @@ def test_classic_today_and_the_digest_write_the_importance_on_each_email(client,
     want = ["Held for fraud" if row["locked"] else IMPORTANCE_LABELS[demo.get_email(row["email_id"]).importance] for row in rows]
     assert levels(today)[: len(want)] == want
     assert 'class="pill critical item-level"' in today and 'class="pill high item-level"' in today
-    # What came in since: each email in the three folder cards.
-    cards = today[today.index('class="panel folder-card') : today.index("</section>", today.index('class="panel folder-card'))]
-    assert cards.count("item-level") == cards.count('<a href="/inbox/'), "each email in the cards"
+    # What came in: each filed email.
+    filed = today[today.index('id="came-in"') : today.index("</details>", today.index('id="came-in"'))]
+    assert filed.count("item-level") == filed.count('<a href="/inbox/') == 5, "each email in the list"
     assert client.post("/digest/rebuild", headers=SAME, follow_redirects=False).status_code == 303
     digest = client.get("/digest").text
     assert len(_focus_items(digest)) == len(levels(digest)) >= 3
@@ -470,11 +470,11 @@ def test_a_held_email_says_held_for_fraud_wherever_its_importance_is_written(cli
     assert not [row for row in rows if row["locked"] and row not in held]
     # Today's box of emails to verify by phone, in the workspace, from /api/focus.
     assert [alert["locked"] for alert in client.get("/api/focus", headers=PAGE).json()["alerts"]] == [True]
-    for path in ("/", "/digest"):
+    # Its box to verify by phone, its row in the focus list, and the digest's Needs you: each says held, not its importance.
+    for path, times in (("/", 2), ("/digest", 3)):
         html = client.get(path).text
-        # Its box to verify by phone, its row in the focus list, and in Needs you: each says held, not its importance.
-        assert _words_on(html, HELD) == [("pill held item-level", "Held for fraud")] * 3, path
-        assert html.count(">Held for fraud<") == 3, path
+        assert _words_on(html, HELD) == [("pill held item-level", "Held for fraud")] * times, path
+        assert html.count(">Held for fraud<") == times, path
 
 
 def test_a_digest_saved_before_it_said_which_emails_are_held_says_so_too(client, demo):

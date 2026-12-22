@@ -331,6 +331,8 @@ def test_a_bill_to_pay_that_the_statement_leaves_out(store: Store, settings):
     services.mark_done(store, "paid", True)
     _sent(store, settings)
     assert [(bill["number"], bill["amount_label"]) for bill in _check(store, settings)["not_on_it"]] == [("RC-2188", "$1,960.00")]
+    services.mark_paying(store, settings, "left", "", "hold", TODAY)
+    assert [bill["number"] for bill in _check(store, settings)["not_on_it"]] == ["RC-2188"], "one on hold is owed all the same"
 
 
 def test_a_bill_the_statement_shows_as_paid_is_on_it(store: Store, settings):
@@ -369,9 +371,12 @@ def test_a_total_shown_on_a_file_changes_the_title(store: Store, settings):
     email = _mail(store, settings, "one", _invoice("RC-2219", "6,000.00"))
     _sent(store, settings, _statement(LINES[3:]))
     assert _task(store, settings).title.endswith("1 invoice for a different amount")
-    for fields in (email.extracted, email.attachments[0].extracted_fields):
-        fields.amounts, fields.payable = [6120.0], 6120.0
-    teach.refile(store, settings, email)
+
+    def shown(email):
+        for fields in (email.extracted, email.attachments[0].extracted_fields):
+            fields.amounts, fields.payable = [6120.0], 6120.0
+
+    teach.refile(store, settings, email, shown)
     assert _task(store, settings).title.endswith("its 1 invoice agrees")
 
 

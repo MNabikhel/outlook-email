@@ -39,14 +39,14 @@ def _statuses(store, email_id):
 
 
 def test_done_goes_back_saying_how_many_tasks_were_closed_with_the_email(client, loaded):
-    tasks = _statuses(loaded, "demo-tax").count("open")
+    tasks = _statuses(loaded, "demo-inv-10482-dup").count("open")
     assert tasks > 1
-    done = client.post("/inbox/demo-tax/done?next=/folder/important%3Flimit%3D400%23mail-demo-pbc")
+    done = client.post("/inbox/demo-inv-10482-dup/done?next=/folder/important%3Flimit%3D400%23mail-demo-pbc")
     assert done.headers["location"] == f"/folder/important?limit=400&closed={tasks}#mail-demo-pbc"
     # Said once: a form on the page that says it doesn't carry it on, and undoing it says nothing of the kind.
     page = client.get(f"/folder/important?closed={tasks}").text
     assert "closed=" not in page
-    undone = client.post(f"/inbox/demo-tax/done?undo=1&next=/folder/important%3Fclosed%3D{tasks}")
+    undone = client.post(f"/inbox/demo-inv-10482-dup/done?undo=1&next=/folder/important%3Fclosed%3D{tasks}")
     assert undone.headers["location"] == "/folder/important"
     assert client.post("/inbox/demo-newsletter/done?next=/").headers["location"] == "/", "it had no open task"
 
@@ -73,7 +73,7 @@ def test_undo_puts_an_email_back_where_done_took_it_from(client, loaded):
 def test_show_200_more_goes_on_from_the_last_row_shown(client, loaded):
     base = replace(loaded.get_email("demo-newsletter"), folder="important", attachments=[], actions=[])
     for i in range(230):
-        loaded.upsert_email(replace(base, id=f"row-{i:03}", subject=f"Row {i:03}", importance_score=99 - i // 3))
+        loaded.upsert_email(replace(base, id=f"row-{i:03}", read_as=b"", subject=f"Row {i:03}", importance_score=99 - i // 3))
     page = client.get("/folder/important?notice=corrected").text
     last = re.findall(r'<tr [^>]*id="(mail-[^"]+)"', page)[-1]
     more = re.search(r'<a href="([^"]+)">Show 200 more', page).group(1)
@@ -108,11 +108,12 @@ def test_done_and_put_away_mail_leaves_the_lists_of_what_came_in(loaded, setting
 def test_today_and_the_digest_say_one_number_of_emails_that_need_you(client, loaded):
     loaded.set_done("demo-inv-10482", True)
     client.post("/digest/rebuild")
-    for path, card in (("/", r"<span>Needs you</span>\s*<b>(\d+)</b>"), ("/digest", r'Needs you <small class="muted">(\d+)</small>')):
-        page = client.get(path).text
-        headline = re.search(r'<p class="headline">(\d+) of \d+ emails', page).group(1)
-        assert re.search(card, page).group(1) == headline, path
-        assert "1 done or put away" in page, path
+    today, digest = client.get("/").text, client.get("/digest").text
+    left = re.search(r'<p class="headline">(\d+) left today', today).group(1)
+    assert re.search(r"(\d+) need you, 1 done, ", today).group(1) == left, "all of them came in since the last day"
+    headline = re.search(r'<p class="headline">(\d+) of \d+ emails', digest).group(1)
+    assert re.search(r'Needs you <small class="muted">(\d+)</small>', digest).group(1) == headline and "1 done or put away" in digest
+    for path, page in (("/", today), ("/digest", digest)):
         # The strip counts all mail, not only what came in since the last day: the menu's name and number for it.
         strip, menu = re.search(r'<a class="kpi-link" href="/folder/important"><span>(.+?)</span><b>(\d+)</b>', page).groups(), loaded.counts()["important"]
         assert strip == ("Important", str(menu)), path

@@ -112,3 +112,17 @@ def test_a_workbook_sent_as_a_zip_is_still_a_workbook(kind):
     book.active["A1"] = "Invoice"
     book.save(out)
     assert names("Accruals.xlsx", out.getvalue(), kind) == ["Accruals.xlsx"]
+
+
+def test_invoices_of_the_same_name_in_several_zips_are_each_a_bill_of_their_own(store, settings):
+    """The keys go from row to row by each bill's key: two alike, and j never got past the first."""
+    from datetime import date
+
+    from controller_inbox import bills
+
+    filed(store, settings, mail("all.zip", zipped(*(
+        (f"INV-{n}.zip", zipped(("invoice.pdf", make_pdf([["Northwind Supply", f"Invoice INV-{n}", f"Total due ${n}.00"]])))) for n in (501, 502, 503)
+    ))))
+    rows = [bill for group in bills.board(store, settings, date(2026, 9, 22))["groups"] for bill in group["bills"]]
+    assert sorted(bill["invoice"] for bill in rows) == ["INV-501", "INV-502", "INV-503"]
+    assert len({(bill["id"], bill["key"]) for bill in rows}) == 3

@@ -2,17 +2,17 @@
 
 import { h, icon, keepTabIn, replace } from "./dom.js";
 import { getJSON } from "./api.js";
-import { folded, hasWords, typedWords } from "./lists.js";
+import { folded, hasWords, startsWords, typedWords } from "./lists.js";
 
 const SHORTCUTS = [
   ["Moving", [["j", "Next in the list"], ["k", "Previous in the list"], ["Enter", "Open the selected email"], ["u", "Back to the list"], ["Esc", "Close what's open"]]],
-  ["Acting", [["e", "Mark done or review a payment warning"], ["l", "Put away until later"], ["c", "Show or hide Ask CloseDesk"], ["/", "Search"], ["Ctrl K", "Jump, find or ask"]]],
+  ["Acting", [["e", "Mark done or review a payment warning"], ["l", "Put away until later"], ["z", "Undo the last one"], ["c", "Show or hide Ask CloseDesk"], ["/", "Search"], ["Ctrl K", "Jump, find or ask"]]],
   ["Going", [["g t", "Today"], ["g m", "Calendar"], ["g i", "Important"], ["g n", "Informational"], ["g r", "Reference"], ["g a", "All mail"], ["g k", "Tasks"], ["g l", "Later"], ["g f", "Fraud check"], ["g c", "AP coding"], ["g b", "Bills to pay"], ["g d", "Digest"], ["g s", "Settings"]]],
   ["Calendar", [["d w m", "Day, week or month"], ["t", "Back to today"], ["← →", "Earlier or later"]]],
   ["Layout", [["[", "Collapse the side bar"], ["?", "This sheet"]]],
 ];
 
-export function createOverlays({ overlay, commands, localMail, ask, openMail }) {
+export function createOverlays({ overlay, commands, about, localMail, ask, openMail }) {
   let mode = "";
   let returnFocus = null;
 
@@ -61,17 +61,25 @@ export function createOverlays({ overlay, commands, localMail, ask, openMail }) 
       const q = input.value.trim();
       const words = typedWords(q);
       const out = [];
-      const cmds = commands().filter((cmd) => !words.length || matches(folded(`${cmd.label} ${cmd.keywords || ""}`), words));
+      const asked = (cmd) => !words.length || matches(folded(`${cmd.label} ${cmd.keywords || ""}`), words);
+      // The email that is open comes first: what can be done with it.
+      const own = about().filter(asked);
+      if (own.length) out.push({ group: "This email" }, ...own);
+      const cmds = commands().filter(asked);
       if (cmds.length) out.push({ group: "Go to and do" }, ...cmds.slice(0, words.length ? 6 : 12));
       const seen = new Set();
       const mail = [];
+      const later = []; // the words typed are only in the middle of others
       // What was found for the words typed a moment ago stays only while it still matches what is typed now.
       const found = remoteFor === q ? remote : remote.filter((item) => hasWords(folded(`${item.subject} ${item.sender}`), words));
       for (const item of [...localMail(words), ...found]) {
         if (seen.has(item.id)) continue;
         seen.add(item.id);
-        mail.push({ label: item.subject, hint: item.sender, icon: item.locked ? "lock" : "mail", run: () => openMail(item.id) });
+        const from = [item.sender, item.amount_label, item.when].filter(Boolean).join(" · ");
+        const starts = startsWords(folded(`${item.subject} ${item.sender} ${item.sender_email || ""}`), words);
+        (starts ? mail : later).push({ label: item.subject, hint: from, icon: item.locked ? "lock" : "mail", run: () => openMail(item.id) });
       }
+      mail.push(...later);
       if (words.length && mail.length) out.push({ group: "Emails" }, ...mail.slice(0, 8));
       if (q) out.push({ group: "Ask CloseDesk" }, { label: `Ask: ${q}`, icon: "chat", hint: "Ctrl Enter", run: () => ask(q), ask: true });
       results = out;
@@ -106,7 +114,8 @@ export function createOverlays({ overlay, commands, localMail, ask, openMail }) 
                 },
                 icon(r.icon || "right", 15),
                 h("span", { class: "pal-label" }, r.label),
-                r.hint ? h("span", { class: "pal-hint" }, r.hint) : null
+                r.hint ? h("span", { class: "pal-hint" }, r.hint) : null,
+                r.keys ? h("span", { class: "pal-keys" }, r.keys.split(" ").map((key, i) => [i ? " " : "", h("kbd", null, key)])) : null
               );
             })
           : h("li", { class: "pal-empty" }, "Nothing matches. Press Enter to ask CloseDesk.")
@@ -130,7 +139,7 @@ export function createOverlays({ overlay, commands, localMail, ask, openMail }) 
       if (controller) controller.abort();
       controller = new AbortController();
       try {
-        const data = await getJSON(`/api/mail?q=${encodeURIComponent(q)}&limit=8`, { signal: controller.signal });
+        const data = await getJSON(`/api/mail?q=${encodeURIComponent(q)}&order=starts&limit=8`, { signal: controller.signal });
         if (input.value.trim() !== q) return;
         remote = data.items;
         remoteFor = q;
@@ -209,7 +218,8 @@ export function createOverlays({ overlay, commands, localMail, ask, openMail }) 
       h("div", { class: "help-head" }, h("h2", null, "Keyboard shortcuts"), closeBtn),
       h(
         "div",
-        { class: "help-cols" },
+        // Scrolls in a short window: reached with Tab, so that the arrow keys and Page Down can.
+        { class: "help-cols", tabindex: "0", role: "group", "aria-label": "The shortcuts" },
         SHORTCUTS.map(([title, rows]) =>
           h("section", null, h("h3", null, title), h("dl", null, rows.map(([keys, what]) => [h("dt", null, keys.split(" ").map((key) => h("kbd", null, key))), h("dd", null, what)])))
         )

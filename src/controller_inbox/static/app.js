@@ -78,8 +78,14 @@
      or the next action doesn't say it again. */
   const noticed = new URLSearchParams(location.search).get("notice");
   const closed = Number(new URLSearchParams(location.search).get("closed")) || 0; // tasks done with their email
-  if (noticed || closed) {
-    const query = location.search.slice(1).split("&").filter((part) => !["notice", "closed"].includes(part.split("=")[0])).join("&");
+  // What ticking a task did when it was its email's last (static/ui/main.js says the same).
+  const LAST = {
+    email: ". It was the last task, so the email is done too",
+    bill: ". Its bill stays in Bills to pay until you mark it done there",
+    held: ". The email is still held as possible payment fraud",
+  }[new URLSearchParams(location.search).get("last")] || "";
+  if (noticed || closed || LAST) {
+    const query = location.search.slice(1).split("&").filter((part) => !["notice", "closed", "last"].includes(part.split("=")[0])).join("&");
     history.replaceState(history.state, "", location.pathname + (query ? `?${query}` : "") + location.hash);
   }
   const forgetNotice = () => {
@@ -146,7 +152,7 @@
   function sayDone({ what, undo, mark, bill }) {
     if (!undo) return toast(`Put back: ${what}`);
     const tasks = closed ? `, with its ${closed === 1 ? "open task" : `${closed} open tasks`}` : "";
-    toast(mark === "not_bill" ? `Taken off, not a bill: ${what}` : `Marked done${tasks}: ${what}`, 8000, () => {
+    toast(mark === "not_bill" ? `Taken off, not a bill: ${what}` : `Marked done${tasks}: ${what}${LAST}`, 8000, () => {
       const form = document.createElement("form");
       form.method = "post";
       form.action = `${undo}${undo.includes("?") ? "&" : "?"}next=${encodeURIComponent(here())}`;
@@ -481,8 +487,10 @@
       }).catch(() => null);
       if (!response) throw new Error(NOT_ANSWERING);
       if (!response.ok) {
-        const why = button.dataset.about ? await response.json().catch(() => null) : null;
-        throw new Error((why && why.detail) || `Couldn't write a draft: the server said ${response.status}.`);
+        const why = await response.json().catch(() => null);
+        const said = why && typeof why.detail === "string" ? why.detail : "";
+        // A letter asked for (a statement's, say) says why in whole sentences of its own.
+        throw new Error(said && button.dataset.about ? said : `Couldn't write a draft: ${said || `the server said ${response.status}.`}`);
       }
       const data = await response.json();
       fillReply(box, {
@@ -581,6 +589,7 @@
     chatSend.disabled = reloading;
     chatSend.textContent = value && !reloading ? "Stop" : "Send";
     chatHint.textContent = "";
+    sayTooLong();
   }
 
   const isHere = (upload) => (upload.id ? upload.id === chatId : upload.round === chatRound);
@@ -596,6 +605,14 @@
     }
     const why = chatSend.disabled ? "the model is being reloaded" : live && live.turns !== turns ? "an answer in another conversation is still being written" : "the answer above is still being written";
     chatHint.textContent = `Not sent yet: ${why}. Press Enter again once it is done${chatSend.disabled ? "" : ", or Stop to end it"}.`;
+  }
+
+  /* Said above the box while the question is too long to be sent, until it isn't. */
+  function sayTooLong() {
+    const why = shared().tooLong(chatInput.value);
+    if (why || chatHint.classList.contains("over")) chatHint.textContent = why;
+    chatHint.classList.toggle("over", Boolean(why));
+    return Boolean(why);
   }
 
   /* End the answer being written: leaving the page doesn't, it is finished and waiting in the conversation. */
@@ -627,6 +644,7 @@
     asked: { get: () => null, set() {} },
     questionId: () => "",
     stopWriting: async () => null,
+    tooLong: () => "",
     watchAnswer: () => ({ event() {}, end() {} }),
   };
   const shared = () => window.CloseDeskShared || WITHOUT;
@@ -735,7 +753,7 @@
         const warned = turn.checks.some((item) => item.warning);
         html += `<ul class="msg-check${warned ? " warn" : ""}">${turn.checks.map((item) => `<li class="${item.warning ? "warn" : "ok"}">${escapeHtml(item.text)}</li>`).join("")}</ul>`;
       }
-      if (turn.context) html += `<p class="msg-context">${escapeHtml(turn.context)} <a href="/settings">Setup</a></p>`;
+      if (turn.context) html += `<p class="msg-context">${escapeHtml(turn.context)} <a href="/settings">Settings</a></p>`;
       if (turn.vision && !turn.pending) html += visionOffer(turn.vision);
       if (turn.more_time) html += moreTimeOffer(turn.more_time);
       // Closed: answered before (reloaded, or kept as is), and saved so with the conversation.
@@ -1276,7 +1294,7 @@
         return;
       }
     } catch (error) {
-      say(`Couldn't follow the read (${error.message}). It may still be running; see Setup.`);
+      say(`Couldn't follow the read (${error.message}). It may still be running; see Settings.`);
       button.disabled = false;
     }
   }
@@ -1328,7 +1346,8 @@
       .map((item) => {
         const label = dayLabel(item.updated_at);
         const heading = label !== group ? `<li class="chat-history-day">${escapeHtml((group = label))}</li>` : "";
-        const time = new Date(item.updated_at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit", timeZone: displayZone });
+        const parts = zoneParts(new Date(item.updated_at));
+        const time = shared().clockTime ? shared().clockTime(`2000-01-01T${parts.hour}:${parts.minute}`) : "";
         const bits = [`${item.questions} question${item.questions === 1 ? "" : "s"}`];
         if (item.files) bits.push(`${item.files} file${item.files === 1 ? "" : "s"}`);
         return (
@@ -1441,7 +1460,8 @@
       if (live && live.id === id) live.files = added;
       chatNews(id);
       trouble = Boolean(result.problems && result.problems.length);
-      said = trouble ? result.problems.join(" ") : `Added ${what}. Ask away.`;
+      const told = [...(result.problems || []), ...(result.notes || [])];
+      said = told.length ? told.join(" ") : `Added ${what}. Ask away.`;
     } catch (error) {
       trouble = true;
       said = `The files weren't added (${error.message}).`;
@@ -1559,12 +1579,14 @@
       // Only a click on Stop stops an answer: Enter on the next question keeps the question, and the answer.
       if (busy) return event.submitter === chatSend ? stopAnswer() : chatInput.value.trim() ? notYet() : undefined;
       if (addingHere().length) return chatInput.value.trim() ? notYet() : undefined;
+      if (sayTooLong()) return;
       const question = chatInput.value;
       const emailId = aboutBox();
       chatInput.value = "";
       about = null;
       ask(question, emailId);
     });
+    chatInput.addEventListener("input", sayTooLong);
     // Send is Stop once it is pressed: the second click of a double-click doesn't end the answer.
     chatSend.addEventListener("click", (event) => event.detail > 1 && event.preventDefault());
     // Emptied, or begun with other words: about the email open again.
@@ -1785,6 +1807,8 @@
       else delete html.dataset.colors;
       if (look.importance_words) html.dataset.importanceWords = "on";
       else delete html.dataset.importanceWords;
+      if (look.text_size) html.dataset.textSize = look.text_size;
+      else delete html.dataset.textSize;
       // Setup → Colors: its boxes show the change too, and what they show is what Save compares with (the form's
       // _was fields). A box ticked or unticked here and not saved yet stays as it is.
       const form = $("#colors form");
@@ -1853,7 +1877,7 @@
       const name = option.textContent.replace(/^This computer: /, "").replace(/^\([^)]*\)\s*/, "");
       const daylight = option.dataset.daylight ? " (daylight saving time)" : "";
       tzPreview.innerHTML =
-        `Time there now: <b>${escapeHtml(`${p.weekday}, ${p.month} ${p.day}, ${p.year} · ${p.hour}:${p.minute}`)}</b>` +
+        `Time there now: <b>${escapeHtml(`${p.weekday} ${p.month} ${Number(p.day)}, ${p.year}, ${shared().clockTime ? shared().clockTime(`2000-01-01T${p.hour}:${p.minute}`) : `${p.hour}:${p.minute}`}`)}</b>` +
         ` · ${escapeHtml(name)} is ${escapeHtml(option.dataset.now)} right now${daylight}.`;
     };
     tzSelect.addEventListener("change", showZone);

@@ -40,6 +40,7 @@ from controller_inbox.local_llm import (
     EmptyReply,
     check_model,
     forget_reader_failures,
+    hung_up,
     load_for_reading,
     reader_load_problem,
     stream_text,
@@ -192,7 +193,7 @@ def older_method(settings: Settings, model: str | None = None) -> str:
 def why_not_reader(settings: Settings, model: str | None = None) -> str:
     """Why scans aren't read by a document reader (OvisOCR2) now, as one sentence; "" when they are."""
     if settings.vision_mode == "off":
-        return "Reading scans with a vision model is turned off in Setup."
+        return "Reading scans with a vision model is turned off in Settings."
     if not can_render():
         return "The page renderer isn't installed (open CloseDesk again to add it)."
     model = reading_model(settings) if model is None else model
@@ -204,11 +205,11 @@ def why_not_reader(settings: Settings, model: str | None = None) -> str:
     chosen = (settings.vision_model or "").strip()
     if chosen and chosen != "auto":
         if chosen not in status.vision_models:
-            return f"The model chosen in Setup to read pages ({chosen}) isn't in LM Studio now."
-        return f"Setup has {chosen} chosen to read pages; choose Automatic there to read them with OvisOCR2."
+            return f"The model chosen in Settings to read pages ({chosen}) isn't in LM Studio now."
+        return f"Settings has {chosen} chosen to read pages; choose Automatic there to read them with OvisOCR2."
     for reader in status.vision_models:
         if trusted_reader(reader) and (problem := reader_load_problem(reader)):
-            return f"{problem.rstrip('.')}. CloseDesk tries {reader_name(reader)} again in half an hour, or when Setup is saved."
+            return f"{problem.rstrip('.')}. CloseDesk tries {reader_name(reader)} again in half an hour, or when Settings are saved."
     return "OvisOCR2 isn't downloaded in LM Studio (search OvisOCR2, ATH-MaaS build, Q8_0, about 1 GB)."
 
 
@@ -1856,8 +1857,12 @@ def _read_pages(store, settings, email, att, data, pages, *, on_progress=None, s
     todo = pages[:MAX_PAGES]
     result.left = len(pages) - len(todo)
     ctx, slow = None, 0
+
+    def stopping() -> bool:
+        return bool(should_stop and should_stop()) or hung_up()
+
     for index, page in enumerate(todo, start=1):
-        if should_stop and should_stop():
+        if stopping():
             result.stopped = True
             break
         first = bodies.get(page, "")
@@ -1879,6 +1884,9 @@ def _read_pages(store, settings, email, att, data, pages, *, on_progress=None, s
         except Blank:
             raw_reading = ""  # a blank page (the back of a sheet): nothing on it to read
         except Exception as exc:  # one page failing doesn't lose the others
+            if stopping():  # CloseDesk hung up on the model as asked: the page didn't fail, and can be read later
+                result.stopped = True
+                break
             log.warning("Vision reading of %s page %s failed: %s", att.filename, page, exc)
             slow = slow + 1 if isinstance(exc, httpx.ReadTimeout) else 0
             down = server_trouble(exc) or slow > 1  # two pages in a row that never came: the server hangs
@@ -2086,11 +2094,14 @@ def read_waiting(
                 return total
             if on_progress:
                 on_progress(total.pages, 0, f"{att.filename}, page {page}")
-            one = read_pages(store, settings, email, att, data, [page])
+            one = read_pages(store, settings, email, att, data, [page], should_stop=should_stop)
             total.pages += one.pages
             total.seconds += one.seconds
             total.shown_model += one.shown_model
             total.failed += one.failed
+            if one.stopped:
+                total.stopped = True
+                return total
             if one.down:
                 total.down = True
                 return total  # nothing more is asked of a server that stopped answering
@@ -2248,15 +2259,15 @@ def offer(store: Store, settings: Settings, email: EmailRecord, att: AttachmentR
     elif att.id in fraud.held_files(store, email):
         reason = LOCKED_COPY
     elif settings.vision_mode == "off":
-        reason = "Reading scans with the vision model is turned off in Setup."
+        reason = "Reading scans with the vision model is turned off in Settings."
     elif not can_render():
         reason = "The page renderer isn't installed. Open CloseDesk again (double-click it) to add it."
     elif not check_model(settings).reachable:
         reason = "No model server is answering. Start LM Studio's server to read scans both ways."
     elif settings.vision_model and not available(settings):
         reason = (
-            f"The model chosen in Setup to read pages ({settings.vision_model}) isn't in LM Studio now, or can't look "
-            "at pictures. Choose another one in Setup, or Automatic, to read scans both ways."
+            f"The model chosen in Settings to read pages ({settings.vision_model}) isn't in LM Studio now, or can't look "
+            "at pictures. Choose another one in Settings, or Automatic, to read scans both ways."
         )
     elif not available(settings):
         reason = (

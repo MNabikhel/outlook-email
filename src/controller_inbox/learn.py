@@ -1,4 +1,5 @@
-"""Corrections the user makes become the next classification for that sender.
+"""Corrections the user makes become the next classification for that sender's mail like the one corrected
+(``holds_for``). The email says which correction filed it, and each can be taken back (``forget``).
 
 Rules still win when a message looks like a payment-instruction change. A saved
 correction cannot silence that. Everything else the user teaches is applied on
@@ -8,22 +9,36 @@ the next similar message and written to a JSONL file for a local model.
 from __future__ import annotations
 
 import json
+import re
 import uuid
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime, timezone
 
-from controller_inbox import invoices
-from controller_inbox.actions import extract_actions, keep_task_status, local_today, received_day
+from controller_inbox import invoices, payapp, senders
+from controller_inbox.actions import extract_actions, keep_task_status, local_today, received_day, tasks_before
 from controller_inbox.calendar_events import all_over, invitation_method
 from controller_inbox.classify import _INVOICE_TYPES as INVOICE_TYPES
 from controller_inbox.classify import Classification, score_importance
 from controller_inbox.config import Settings
-from controller_inbox.models import DOCUMENT_LABELS, ActionStatus, DocumentType, Importance
+from controller_inbox.models import DOCUMENT_LABELS, ActionStatus, Changed, DocumentType, EmailRecord, Importance
 from controller_inbox.profile import is_finance
 from controller_inbox.store import Store
 
 
-def match_correction(store: Store, *, sender_email: str, subject: str, email_id: str = "", read_at: str = "") -> dict | None:
+# Kinds of mail that ask for nothing: a correction to one of these must never hide mail that does.
+_QUIET = {DocumentType.NEWSLETTER, DocumentType.NOTIFICATION, DocumentType.INTERNAL_FYI, DocumentType.OTHER}
+_ASKS = {DocumentType.REPLY_NEEDED, DocumentType.APPROVAL_REQUEST, DocumentType.WIRE_ACH_REQUEST}
+PAYS = INVOICE_TYPES | {DocumentType.WIRE_ACH_REQUEST, DocumentType.APPROVAL_REQUEST, DocumentType.VENDOR_STATEMENT}
+_ANSWERS = re.compile(r"^\s*(?:(?:re|fwd?|aw|wg|tr|sv|vs|rv|antw)\s*:\s*)+", re.I)
+_UNSUBSCRIBE = re.compile(r"\bunsubscribe\b", re.I)
+
+_OWED = re.compile(r"\b(?:past[- ]due|over-?due|(?:amount|balance|payment)\s+(?:is\s+)?due|balance\s+of|final\s+notice|please\s+(?:pay|remit))\b", re.I)
+
+
+def match_correction(
+    store: Store, *, sender_email: str, subject: str, email_id: str = "", read_at: str = "", fits: Callable[[dict], bool] | None = None
+) -> dict | None:
     """The correction saved for this email itself, else the latest for this sender, else one for the same subject
     from the same company. An email you corrected keeps your correction when it is filed again, even after you
     corrected another email from the sender differently.
@@ -31,9 +46,12 @@ def match_correction(store: Store, *, sender_email: str, subject: str, email_id:
     A subject match never crosses to another company's mail (or to another person's
     free-mail address): one vendor's "Invoice" correction must not refile everyone's invoices.
 
-    ``read_at``: the email was read then, and is sorted again now (sort_again.py). A correction of another email made
-    since is for the mail that came after it: you saw this one, and left it. One that holds mail (a payment-instruction
-    change) counts all the same.
+    ``fits``: whether a correction of another email is about mail like this one (``holds_for``); one that isn't is
+    passed over.
+
+    ``read_at``: the email was read then, and is filed again now. A correction of another email made since is for the
+    mail that came after it: you saw this one, and left it. One that holds mail (a payment-instruction change) counts
+    all the same.
     """
     from controller_inbox.fraud import FREEMAIL, domain_of
 
@@ -45,20 +63,61 @@ def match_correction(store: Store, *, sender_email: str, subject: str, email_id:
     if not sender:
         return None
     held = DocumentType.PAYMENT_INSTRUCTION_CHANGE.value
-    known = None
-    if read_at:
-        known = [row for row in store.list_corrections() if (row["created_at"] or "") <= read_at or row["corrected_category"] == held]
-    row = store.latest_correction(sender_email=sender) if known is None else next((row for row in known if (row["sender_email"] or "").lower() == sender), None)
-    if row:
-        return row
+    known = [
+        row for row in store.list_corrections()
+        if not read_at or _moment(row["created_at"]) <= _moment(read_at) or row["corrected_category"] == held
+    ]
     normalized = _norm(subject)
     domain = domain_of(sender)
-    if not normalized or not domain or domain in FREEMAIL:
-        return None
-    for row in store.list_corrections() if known is None else known:
-        if _norm(row["subject"]) == normalized and domain_of(row.get("sender_email") or "") == domain:
-            return row
-    return None
+    found = [row for row in known if (row["sender_email"] or "").lower() == sender]
+    if normalized and domain and domain not in FREEMAIL:
+        found += [
+            row for row in known
+            if _norm(row["subject"]) == normalized and domain_of(row["sender_email"] or "") == domain and (row["sender_email"] or "").lower() != sender
+        ]
+    return next((row for row in found if fits is None or fits(row)), None)
+
+
+def holds_for(store: Store, correction: dict, fresh: Classification, email, *, fraud: str, mailbox: str = "") -> bool:
+    """Whether what you said of one email holds for ``email``, another one, read as ``fresh``: it does for mail like it.
+
+    An address that passes on many companies' mail (``senders.many_senders``) is no one sender: there it must be the same
+    vendor's, or mail with the same subject and nothing to enter. Mail with an invoice to enter, or something urgent, is
+    never filed away as a newsletter or the like. A payment-instruction change you found holds the sender's
+    later mail; a colleague's, whose name anyone can borrow, or what a shared address sends, only when the check warns
+    of it too."""
+    target, previous = DocumentType(correction["corrected_category"]), correction.get("previous_category") or ""
+    kind, fields = fresh.document_type, email.extracted
+    has_bill = any(att.document_type in INVOICE_TYPES for att in email.attachments)
+    many = senders.many_senders(email, mailbox)
+    alike = subjects_alike(email.subject, correction.get("subject") or "")
+    same_sender = not many
+    if many:
+        taught_on = store.get_email(correction["email_id"] or "")
+        same_sender = alike and not has_bill or taught_on is not None and senders.from_one_vendor(email, taught_on, mailbox)
+    if target == DocumentType.PAYMENT_INSTRUCTION_CHANGE:
+        return not many or (fraud in ("caution", "high") and (many != "service" or same_sender))
+    if kind in _ASKS and target not in _ASKS and not alike:
+        # A question, an approval or a wire is taken for what it reads as, unless a machine sends it.
+        if many or kind.value != previous or not _UNSUBSCRIBE.search(email.body_text or ""):
+            return False
+    if target in _QUIET:
+        figures = kind in INVOICE_TYPES and fields.primary_invoice and fields.primary_amount is not None
+        if has_bill or figures or fresh.importance == Importance.CRITICAL or (fresh.importance == Importance.HIGH and not alike):
+            return False
+        if kind in _QUIET:
+            # A sum to pay in words alone reads as other mail: "your balance of $6,250.00 is past due".
+            text = f"{email.subject}\n{email.body_text or ''}"
+            owed = _OWED.search(text) or (fields.primary_amount is not None and not _UNSUBSCRIBE.search(text))
+            return alike or (many != "colleague" and not owed)
+        return same_sender and (kind.value == previous or (alike and kind not in _ASKS))
+    if not same_sender:
+        return False
+    if kind == target or alike:
+        return True
+    if target in INVOICE_TYPES and not (has_bill or fields.primary_invoice or fields.primary_amount is not None):
+        return False  # nothing in it to enter
+    return kind.value == previous or (kind in _QUIET and previous in {quiet.value for quiet in _QUIET})
 
 
 def trusted_since(store: Store, correction: dict, *, sender_email: str) -> bool:
@@ -78,8 +137,109 @@ def trusted_since(store: Store, correction: dict, *, sender_email: str) -> bool:
     )
 
 
-def apply_learned(classification: Classification, correction: dict) -> Classification:
+# What an email says when a correction of another one from its sender decided how it is filed.
+HELD_BEFORE = "You marked another email from this address as a payment-instruction change: check before paying"
+
+
+def lesson_note(correction: dict) -> str:
+    """What an email filed by a correction of another one says about it."""
+    subject = (correction.get("subject") or "").strip()
+    subject = subject if len(subject) <= 90 else subject[:89].rstrip() + "…"
+    other = f"“{subject}”" if subject else "another email from this sender"
     corrected = DocumentType(correction["corrected_category"])
+    if corrected == DocumentType.PAYMENT_INSTRUCTION_CHANGE:
+        return f"Held because you corrected {other} to {DOCUMENT_LABELS[corrected]}"
+    return f"Filed as {DOCUMENT_LABELS[corrected]} because you corrected {other}"
+
+
+def lesson_of(store: Store, email: EmailRecord) -> dict | None:
+    """The correction of another email that this one is filed by, or None: it isn't, or you corrected it yourself."""
+    if "user_trained" not in email.flags or store.email_correction(email.id):
+        return None
+    first = None
+    same_kind: list[dict] = []
+
+    def look(row: dict) -> bool:
+        nonlocal first
+        if first is None and lesson_note(row) in email.importance_reasons:
+            first = row
+        if row["corrected_category"] == email.category.value:
+            same_kind.append(row)
+        return False
+
+    match_correction(store, sender_email=email.sender_email, subject=email.subject, fits=look)
+    # One filed by an older CloseDesk doesn't say which: the latest that files mail as this kind.
+    return first or (same_kind[0] if same_kind else None)
+
+
+def corrected_by_you(email: EmailRecord) -> bool:
+    """Whether you corrected this very email, not another one that it is filed by."""
+    return email.model_status == "corrected" and any(reason.startswith("You corrected this") for reason in email.importance_reasons)
+
+
+def lesson_view(store: Store, email: EmailRecord) -> dict | None:
+    """What the email's page says of the correction that filed it, and which to take back: {id, said}."""
+    row = lesson_of(store, email)
+    return {"id": row["id"], "said": f"{lesson_note(row)}: {row['reason']}" if row.get("reason") else lesson_note(row)} if row else None
+
+
+def lessons_view(store: Store, *, limit: int = 200) -> list[dict]:
+    """What your corrections teach, for Settings: newest first."""
+    return [
+        {"id": row["id"], "subject": row["subject"] or "(no subject)", "sender": row["sender_email"] or "", "reason": row["reason"] or "",
+         "category_label": DOCUMENT_LABELS[DocumentType(row["corrected_category"])], "created_at": row["created_at"] or ""}
+        for row in store.list_corrections()[:limit]
+    ]
+
+
+def forget(store: Store, settings: Settings, correction_id: str) -> int:
+    """Take back what a correction teaches. The email you corrected stays as you filed it; the others it filed are filed
+    again as they read. Returns how many those were."""
+    from controller_inbox import cost_codes, fraud
+
+    row = store.correction(correction_id)
+    if row is None:
+        raise KeyError(correction_id)
+    if row.get("forgotten_at"):
+        return 0
+    filed = []
+    for email_id in store.filed_by_lessons(fraud.domain_of(row["sender_email"] or "")):
+        email = store.get_email(email_id)
+        lesson = lesson_of(store, email) if email is not None else None
+        if lesson is not None and lesson["id"] == row["id"]:
+            filed.append(email_id)
+    store.forget_correction(row["id"], at=datetime.now(timezone.utc).replace(microsecond=0).isoformat())
+    export_training(store, settings)
+    ctx = fraud.trust_context(store, settings) if filed else None
+
+    def read_anew(email: EmailRecord) -> bool:
+        if store.email_correction(email.id):
+            return False  # you corrected it yourself meanwhile: it stays as you filed it
+        email.model_status = "script_draft"  # the reading it had was made under the correction
+        return True
+
+    turned = []
+    for email_id in filed:
+        email = store.get_email(email_id)
+        if email is None:
+            continue
+        was_held = fraud.attachments_locked(email)
+        email = fraud.refile_checked(store, settings, email, ctx=ctx, change=read_anew)
+        if fraud.attachments_locked(email) != was_held:
+            turned.append(email_id)
+    if filed:
+        cost_codes.refresh(store, settings, email_ids=filed)
+    if turned:
+        fraud.recheck_passed_on(store, settings, turned, ctx=ctx)
+    return len(filed)
+
+
+def apply_learned(classification: Classification, correction: dict, *, own: bool = False) -> Classification:
+    """``own``: the correction is of this email itself."""
+    corrected = DocumentType(correction["corrected_category"])
+    if corrected != classification.document_type:
+        # "Nothing to do" and "a W-9 to file" were said of the kind it was taken for.
+        classification.flags = [flag for flag in classification.flags if flag not in {"for_information", "vendor_form"}]
     reason = (correction.get("reason") or "").strip()
     if (
         "fraud_risk" in classification.flags
@@ -92,11 +252,12 @@ def apply_learned(classification: Classification, correction: dict) -> Classific
     classification.confidence = 0.99
     note = f"Learned from you: {reason}" if reason else "Learned from a correction you saved"
     classification.reasons.insert(0, note)
+    said = f"You corrected this to {DOCUMENT_LABELS[corrected]}: {reason}" if own else lesson_note(correction)
     if corrected == DocumentType.PAYMENT_INSTRUCTION_CHANGE:
         classification.flags = list(dict.fromkeys([*classification.flags, "fraud_risk", "do_not_process", "user_trained"]))
         classification.importance = Importance.CRITICAL
         classification.importance_score = 100
-        classification.importance_reasons.insert(0, "You taught this pattern as a payment-instruction change")
+        classification.importance_reasons.insert(0, said)
         return classification
 
     classification.flags = [flag for flag in classification.flags if flag not in {"fraud_risk", "do_not_process"}]
@@ -110,6 +271,7 @@ def apply_learned(classification: Classification, correction: dict) -> Classific
     if corrected == DocumentType.NEWSLETTER:
         classification.importance = Importance.LOW
         classification.importance_score = min(classification.importance_score, 15)
+    classification.importance_reasons = [said, *classification.importance_reasons]
     return classification
 
 
@@ -120,7 +282,11 @@ def record_correction(
     email_id: str,
     corrected_category: str,
     reason: str,
+    now: datetime | None = None,
 ) -> dict:
+    """File an email under the category the user says it is, and remember that for its sender. ``now``: the board's
+    moment, which in the sample mailbox is the sample's own day."""
+    now = now or datetime.now(timezone.utc)
     email = store.get_email(email_id)
     if email is None:
         raise KeyError(email_id)
@@ -128,19 +294,52 @@ def record_correction(
     reason = reason.strip()
     if len(reason) < 3:
         raise ValueError("Say why this category was wrong so the next message can learn from it.")
+    # What CloseDesk read it as, not what an earlier correction made of it.
+    earlier = store.email_correction(email.id) or lesson_of(store, email)
     row = {
         "id": str(uuid.uuid4()),
         "email_id": email.id,
-        "previous_category": email.category.value,
+        "previous_category": (earlier or {}).get("previous_category") or email.category.value,
         "corrected_category": corrected.value,
         "reason": reason[:500],
         "sender_email": (email.sender_email or "").lower(),
         "subject": email.subject,
-        "created_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
+        "created_at": now.astimezone(timezone.utc).replace(microsecond=0).isoformat(),
     }
     store.add_correction(row)
     export_training(store, settings)
+    from controller_inbox import calendar_events, cost_codes, fraud, pipeline
 
+    logged: set[str] = set()
+    held = fraud.attachments_locked(email)
+    while True:
+        try:
+            email, recheck, was_held = _file_corrected(store, settings, email, row, now=now, logged=logged)
+        except Changed:  # read or filed again by a run this moment: your correction goes on what it is now
+            email = store.get_email(email_id)
+            if email is None:
+                raise KeyError(email_id) from None
+            if corrected != DocumentType.PAYMENT_INSTRUCTION_CHANGE and fraud.attachments_locked(email) and not held:
+                return row  # held since you said so: only what you say about that lets it go, and then it is filed as this
+            continue
+        break
+
+    email = store.get_email(email_id) or email
+    if recheck is not None and fraud.attachments_locked(email) != was_held:
+        pipeline.follow_hold_change(store, settings, email, now=now)
+        fraud.recheck_passed_on(store, settings, [email.id], now=now)
+    calendar_events.follow_hold(store, settings, email, now=now)  # held or cleared by the correction: its meetings follow
+
+    cost_codes.refresh(store, settings, email_ids=[email.id])
+    payapp.settle(store, settings, store.get_email(email.id) or email, now=now)
+    return row
+
+
+def _file_corrected(store: Store, settings: Settings, email: EmailRecord, row: dict, *, now: datetime, logged: set[str]):
+    """Save ``email`` under the correction ``row``: its flags, priority, tasks and words follow. Returns it, the fraud
+    check it was given when the correction is a verdict too, and whether it was held before. ``logged``: the verdicts
+    this correction has put in the fraud log already."""
+    corrected, reason = DocumentType(row["corrected_category"]), row["reason"]
     learned = Classification(
         document_type=email.category,
         confidence=email.category_confidence,
@@ -152,7 +351,7 @@ def record_correction(
     )
     # Manual correction is explicit, including clearing a fraud flag on THIS message.
     learned.flags = [flag for flag in learned.flags if flag not in {"fraud_risk", "do_not_process"}]
-    learned = apply_learned(learned, row)
+    learned = apply_learned(learned, row, own=True)
     if corrected != DocumentType.PAYMENT_INSTRUCTION_CHANGE:
         learned.flags = [flag for flag in learned.flags if flag not in {"fraud_risk", "do_not_process"}]
         learned.flags.append("user_trained")
@@ -165,20 +364,23 @@ def record_correction(
     if was_fraud != (corrected == DocumentType.PAYMENT_INSTRUCTION_CHANGE):
         keep, drop = ("fraud_confirmed", "fraud_cleared") if not was_fraud else ("fraud_cleared", "fraud_confirmed")
         learned.flags = [flag for flag in learned.flags if flag != drop] + [keep]
-        check = store.fraud_check(email.id)
-        store.log_fraud(
-            {
-                "at": row["created_at"],
-                "email_id": email.id,
-                "event": "marked_safe" if was_fraud else "marked_fraud",
-                "level": check["level"] if check else "",
-                "score": check["score"] if check else 0,
-                "sender_email": row["sender_email"],
-                "subject": email.subject,
-                "signals": check["signals"] if check else [],
-                "note": f"scope: email — category corrected to {DOCUMENT_LABELS[corrected]}: {reason[:200]}",
-            }
-        )
+        event = "marked_safe" if was_fraud else "marked_fraud"
+        if event not in logged:
+            logged.add(event)
+            check = store.fraud_check(email.id)
+            store.log_fraud(
+                {
+                    "at": row["created_at"],
+                    "email_id": email.id,
+                    "event": event,
+                    "level": check["level"] if check else "",
+                    "score": check["score"] if check else 0,
+                    "sender_email": row["sender_email"],
+                    "subject": email.subject,
+                    "signals": check["signals"] if check else [],
+                    "note": f"scope: email — category corrected to {DOCUMENT_LABELS[corrected]}: {reason[:200]}",
+                }
+            )
         # Checked again under that verdict, before it is scored and its tasks are written, as Not fraud does it: changed
         # bank details still get a caution and a phone call before anyone pays.
         recheck = fraud.assess_email(store, fraud.trust_context(store, settings), replace(email, flags=learned.flags))
@@ -187,7 +389,7 @@ def record_correction(
             learned.flags.append("duplicate_invoice")
 
     # Text dates are read from the day it arrived; priorities are measured from today.
-    today = local_today(settings.tz)
+    today = local_today(settings.tz, now)
     received_on = received_day(email.received_at, settings.tz, fallback=today)
     if corrected != DocumentType.PAYMENT_INSTRUCTION_CHANGE:
         # Score it again as the corrected category, as a refiled email is (pipeline.rescore_stored):
@@ -216,7 +418,7 @@ def record_correction(
     email.importance_reasons = [f"You corrected this to {DOCUMENT_LABELS[corrected]}: {reason}"] + [
         item for item in learned.importance_reasons if not item.startswith("You corrected")
     ]
-    stored = list(email.actions)
+    stored = tasks_before(email)
     meetings = store.email_meetings(email.id)  # an Outlook meeting request has no file to say what it is
     # One that passes on a held email is filed by what is its own, as when it was read.
     said, fields, files = email.body_text, email.extracted, email.attachments
@@ -236,7 +438,7 @@ def record_correction(
         as_of=today,
         received_on=received_on,
         invitation=invitation_method(email.attachments, meetings),
-        meeting_over=all_over(meetings, datetime.now(timezone.utc)),
+        meeting_over=all_over(meetings, now),
         entered_elsewhere=pipeline.only_asks_when_paid(email) or pipeline.entered_elsewhere(store, email),
     )
     # The tasks are written again for the new category; one it still asks for keeps what the user did with it.
@@ -250,18 +452,11 @@ def record_correction(
 
     assign_script_draft(email, said)
     email.model_status = "corrected"
-    store.upsert_email(email)
-    if recheck is not None:
-        fraud.save_check(store, email, recheck)
-        if fraud.attachments_locked(email) != was_held:
-            pipeline.follow_hold_change(store, settings, email)
-            fraud.recheck_passed_on(store, settings, [email.id])
-    from controller_inbox import calendar_events, cost_codes
-
-    calendar_events.follow_hold(store, settings, email)  # held or cleared by the correction: its meetings follow
-
-    cost_codes.refresh(store, settings, email_ids=[email.id])
-    return row
+    with store.transaction() as conn:
+        store.upsert_email(email, conn=conn)
+        if recheck is not None:
+            fraud.save_check(store, email, recheck, now=now, conn=conn)
+    return email, recheck, was_held
 
 
 def export_training(store: Store, settings: Settings) -> None:
@@ -283,5 +478,22 @@ def export_training(store: Store, settings: Settings) -> None:
     settings.training_path.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
 
 
+def _moment(value: str | None) -> datetime:
+    try:
+        at = datetime.fromisoformat(value or "")
+    except ValueError:
+        return datetime.min.replace(tzinfo=timezone.utc)
+    return at if at.tzinfo else at.replace(tzinfo=timezone.utc)
+
+
 def _norm(value: str) -> str:
     return " ".join((value or "").casefold().split())
+
+
+def subjects_alike(one: str, other: str) -> bool:
+    return bool(_like(one)) and _like(one) == _like(other)
+
+
+def _like(subject: str) -> str:
+    """A subject without its "RE:", numbers and dates: "Weekly pack 3" and "RE: Weekly pack 4" are alike."""
+    return _norm(re.sub(r"\S*\d\S*", " ", _ANSWERS.sub("", subject or "")))

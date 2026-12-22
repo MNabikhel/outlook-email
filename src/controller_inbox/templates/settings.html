@@ -3,6 +3,7 @@
    in sight, when the page has that section. #}
 {% set said_in = {
   "timezone": ["timezone"],
+  "text-size": ["text-size"],
   "colors": ["colors", "importance-words"],
   "chat-model": ["chat-model", "chat-model-failed", "chat-model-busy", "chat-model-kept"] if chat_choice else [],
   "model-wait": ["model-wait", "model-wait-auto", "model-wait-refused"] if model_fit else [],
@@ -14,9 +15,118 @@
 } %}
 {% set notices_in_place = said_in.values() | sum(start=[]) %}
 {% macro say(section) %}{% if notice and notice_key in said_in[section] %}<p class="notice">{{ notice }}</p>{% endif %}{% endmacro %}
-{% block title %}Setup · CloseDesk{% endblock %}
-{% block heading %}Setup{% endblock %}
+{% block title %}Settings · CloseDesk{% endblock %}
+{% block heading %}Settings{% endblock %}
 {% block body %}
+{# The mail first, then how the pages look, this copy, and the local model, which nobody needs, last: as in the workspace. #}
+<section class="split">
+  <article class="panel">
+    <h3>Getting mail in (no Outlook add-in or IT approval needed)</h3>
+    {% include "_export_help.html" %}
+    <form method="post" action="/process">
+      <button type="submit" {{ 'disabled' if job.state == 'running' else '' }}>Process new mail</button>
+    </form>
+    <p class="muted">
+      Files that are read move to <code>inbox/processed</code>. Attachments are unpacked into <code>inbox/extracted</code>.
+      Anything that cannot be read goes to <code>{{ inbox_failed }}</code> with a note saying why.
+      If attachments were saved separately, put them in <code>{{ inbox_attachments }}/&lt;same name as the message&gt;/</code>.
+    </p>
+    {% if ocr_engine %}
+    <p class="muted">Scanned PDFs and pictures are read with {{ ocr_engine }} on this computer.</p>
+    {% else %}
+    <p class="muted">{{ ocr_missing }}</p>
+    {% endif %}
+  </article>
+  <article class="panel" id="outlook">
+    <h3>Sync inbox</h3>
+    <p><b>Classic Outlook (Windows):</b> CloseDesk can copy your mail from it by itself, and your calendar if you like. It only reads: nothing in Outlook is changed. <a href="/app/settings#set-outlook">Connect it, or change how it syncs, in the workspace →</a></p>
+    <h4>Microsoft 365 sign-in (optional, needs IT)</h4>
+    {% if graph_configured %}
+    <p>Microsoft 365 sign-in is set up on this computer and only reads your mail. Last Outlook sync: {{ last_sync | shortdt if last_sync else 'never' }}</p>
+    {% if graph_note %}<p class="warn-box">{{ graph_note }}</p>{% endif %}
+    {% else %}
+    <p>Microsoft 365 sign-in (for new Outlook or Outlook on the web) isn't set up on this computer: it needs an app your IT team registers for CloseDesk, and it would only read your mail. Ask IT if you need it. The drop folder works without it.</p>
+    {% endif %}
+  </article>
+</section>
+{% if sort_again.message %}
+<section class="panel" id="sort-again">
+  <h3>Sort my mail again</h3>
+  <p>{{ sort_again.message }}</p>
+  {% if sort_again.left %}
+  <p class="muted">Reads the mail you have again, the way this version of CloseDesk reads new mail. What you did stays: done, Later, the categories you chose, ticked tasks, and what you said about fraud. No file is opened and nothing leaves this computer. A copy of your mail is made first.</p>
+  <form method="post" action="/sort-again"><button type="submit" name="answer" value="yes" {{ 'disabled' if job.state == 'running' else '' }}>{{ sort_again.button }}</button></form>
+  {% endif %}
+</section>
+{% endif %}
+<section class="split">
+  <article class="panel" id="teaching">
+    <h3>Teaching it</h3>
+    <p>When a category is wrong, click the message and use <b>Wrong category?</b> at the bottom of the preview (or next to the category on the full email page). Write one sentence on why. Mail like it from that sender follows your correction, the model never overwrites the message you fixed, and the example is saved to <code>data/training/corrections.jsonl</code>.</p>
+    <p class="muted">Corrections saved: {{ correction_count }}. A saved correction cannot clear a payment-instruction warning on a new message.</p>
+    {% if lessons %}
+    <ul class="trust-list">
+      {% for row in lessons %}
+      <li>
+        <span><b>{{ row.category_label }}</b><small>because you corrected “{{ row.subject }}” from {{ row.sender or 'an unknown sender' }} · {{ row.created_at | shortdt }}{% if row.reason %} · {{ row.reason }}{% endif %}</small></span>
+        <form method="post" action="/lessons/{{ row.id }}/forget"><button type="submit" class="ghost tiny">Remove</button></form>
+      </li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+    <p>For fraud flags, use the <b>Fraud check</b> panel on the email: “Not fraud”, trust the sender or their whole domain, or report it. Manage trusted domains (for example your own company's) on the <a href="/fraud">Fraud check page</a>.</p>
+  </article>
+  <article class="panel">
+    <h3>Running it every morning</h3>
+    <p>Open <b>CloseDesk</b> with its shortcut: on the Desktop or in the Start menu (Windows), in Applications or the Dock (Mac). Double-clicking <code>CloseDesk.bat</code> or <code>CloseDesk.command</code> in CloseDesk's folder works too. It reads the drop folder, lets the model read, writes today's digest, and opens this dashboard.</p>
+    <p class="muted">To have it done by itself before you start: see “Run it before you wake up” in the setup guide (<code>docs/SETUP.md</code> in the CloseDesk folder). Last run: {{ last_run | shortdt if last_run else 'never' }} · drop folder last read: {{ last_folder | shortdt if last_folder else 'never' }}.</p>
+  </article>
+</section>
+<section class="panel" id="cost-codes">
+  <h3>AP cost codes</h3>
+  <p>Keep your JDE cost codes in <code>{{ settings.cost_codes_folder / 'AP cost codes.xlsx' }}</code>: one row each, with <b>Description</b> and <b>Cost Code</b> (for example <code>1100.6110.100</code>). Every AP invoice is checked against it, and the email page shows the code with <b>Confirm</b> and <b>Revise</b>.</p>
+  <p><button type="button" data-action="open-codes">Open workbook</button> <a href="/coding">Go to AP coding →</a></p>
+</section>
+<section class="panel">
+  <h3>Sample mailbox</h3>
+  {% if counts.emails and not is_sample %}
+  <p class="muted">Your own mail is loaded, so the sample is switched off here — loading it would erase your mail.</p>
+  {% else %}
+  <p>Load the built-in sample to see the dashboard before your own mail is in the folder. The first time you process your own mail, the sample is removed.</p>
+  <form method="post" action="/demo/reload">
+    <button type="submit">Load sample mailbox</button>
+  </form>
+  {% endif %}
+</section>
+<section class="panel" id="text-size">
+  <h3>Text size</h3>
+  {{ say("text-size") }}
+  <form method="post" action="/settings/text-size" class="profile-form">
+    {% for key, label in text_sizes.items() %}
+    <label class="choice"><input type="radio" name="size" value="{{ key }}" autocomplete="off" {{ 'checked' if (appearance.text_size or 'normal') == key }}/> <span>{{ label }}</span></label>
+    {% endfor %}
+    <button type="submit">Save</button>
+  </form>
+  <p class="muted">Saved for CloseDesk on this computer: these pages and the workspace both use it.</p>
+</section>
+<section class="panel" id="colors">
+  <h3>Colors</h3>
+  {{ say("colors") }}
+  <p>Saved for CloseDesk on this computer: these pages and the workspace both use them.</p>
+  <form method="post" action="/settings/colors" class="profile-form color-form">
+    {# What the boxes showed when the page was drawn: only a box changed on it is saved, so a page left open doesn't
+       undo a change made since in the workspace. autocomplete="off": Back to this page sends it again, as it is now,
+       and the browser would put each box back as it was left (and Firefox the _was fields too), so the page would be
+       in the new colors with its box saying the old, and Save would undo the change. #}
+    <input type="hidden" name="colors_was" value="{{ appearance.colors }}" autocomplete="off"/>
+    <input type="hidden" name="importance_words_was" value="{{ '1' if appearance.importance_words else '0' }}" autocomplete="off"/>
+    <label class="choice"><input type="checkbox" name="colors" value="color-blind" autocomplete="off" {{ 'checked' if appearance.colors == 'color-blind' }}/>
+      <span><b>Colors for color blindness</b> <small class="muted">Critical and fraud turn crimson, done turns blue-green, and High and warnings stay amber.</small></span></label>
+    <label class="choice"><input type="checkbox" name="importance_words" value="1" autocomplete="off" {{ 'checked' if appearance.importance_words }}/>
+      <span><b>Show Critical, High, Medium or Low on each email</b> <small class="muted">On Today and the digest here (not its printable page), and in the workspace's lists and digest. The Inbox and folder lists here always show it, in their Importance column. With a Windows contrast theme (high contrast) on, Critical, High and held emails have the same edge: tick this to tell them apart.</small></span></label>
+    <button type="submit">Save</button>
+  </form>
+</section>
 <section class="panel profile-card">
   <h3>What kind of inbox is this?</h3>
   <form method="post" action="/settings/profile" class="profile-form">
@@ -47,294 +157,14 @@
   </form>
   <p class="muted" data-tz-preview>Time there now: <b>{{ now_local }}</b> · {{ active_zone_name }} is {{ active_offset }} right now{% if active_daylight %} (daylight saving time){% endif %}.</p>
 </section>
-<section class="panel" id="colors">
-  <h3>Colors</h3>
-  {{ say("colors") }}
-  <p>Saved for CloseDesk on this computer: these pages and the workspace both use them.</p>
-  <form method="post" action="/settings/colors" class="profile-form color-form">
-    {# What the boxes showed when the page was drawn: only a box changed on it is saved, so a page left open doesn't
-       undo a change made since in the workspace. autocomplete="off": Back to this page sends it again, as it is now,
-       and the browser would put each box back as it was left (and Firefox the _was fields too), so the page would be
-       in the new colors with its box saying the old, and Save would undo the change. #}
-    <input type="hidden" name="colors_was" value="{{ appearance.colors }}" autocomplete="off"/>
-    <input type="hidden" name="importance_words_was" value="{{ '1' if appearance.importance_words else '0' }}" autocomplete="off"/>
-    <label class="choice"><input type="checkbox" name="colors" value="color-blind" autocomplete="off" {{ 'checked' if appearance.colors == 'color-blind' }}/>
-      <span><b>Colors for color blindness</b> <small class="muted">Critical and fraud turn crimson, done turns blue-green, and High and warnings stay amber.</small></span></label>
-    <label class="choice"><input type="checkbox" name="importance_words" value="1" autocomplete="off" {{ 'checked' if appearance.importance_words }}/>
-      <span><b>Show Critical, High, Medium or Low on each email</b> <small class="muted">On Today and the digest here (not its printable page), and in the workspace's lists and digest. The Inbox and folder lists here always show it, in their Importance column. With a Windows contrast theme (high contrast) on, Critical, High and held emails have the same edge: tick this to tell them apart.</small></span></label>
-    <button type="submit">Save</button>
-  </form>
-</section>
-<section class="split">
-  <article class="panel">
-    <h3>Getting mail in (no Outlook add-in or IT approval needed)</h3>
-    {% include "_export_help.html" %}
-    <form method="post" action="/process">
-      <button type="submit" {{ 'disabled' if job.state == 'running' else '' }}>Process new mail</button>
-    </form>
-    <p class="muted">
-      Files that are read move to <code>inbox/processed</code>. Attachments are unpacked into <code>inbox/extracted</code>.
-      Anything that cannot be read goes to <code>{{ inbox_failed }}</code> with a note saying why.
-      If attachments were saved separately, put them in <code>{{ inbox_attachments }}/&lt;same name as the message&gt;/</code>.
-    </p>
-    {% if ocr_engine %}
-    <p class="muted">Scanned PDFs and pictures are read with {{ ocr_engine }} on this computer.</p>
-    {% else %}
-    <p class="muted">{{ ocr_missing }}</p>
-    {% endif %}
-  </article>
-  <article class="panel llm-card">
-    <h3>Local model</h3>
-    {% if model.mode != 'off' and not model.reachable %}
-    <p class="model-line off">No local model is running. That's fine: sorting, summaries, tasks, the digest, search, and <b>Ask CloseDesk</b> all work without one.</p>
-    <p>To add one later: open <a href="https://lmstudio.ai/" rel="noopener">LM Studio</a>, load a small instruct model (3B–8B), and click <b>Start server</b> on the Developer tab. CloseDesk finds it on its own.</p>
-    <p class="muted"><small>Tried {{ model.base_url }}: {{ model.error }}</small></p>
-    {% else %}
-    <p class="model-line {{ 'on' if model.active else 'off' }}">{{ model.describe() }}</p>
-    {% endif %}
-    <table class="models-table" id="models">
-      <caption>Models CloseDesk uses</caption>
-      <thead><tr><th scope="col">Job</th><th scope="col">Model</th><th scope="col">Status</th></tr></thead>
-      <tbody>
-        {% for row in models %}
-        <tr>
-          <th scope="row">{{ row.role }}</th>
-          <td>{% if row.model %}<b>{{ row.model }}</b>{% else %}<span class="muted">none</span>{% endif %}</td>
-          <td><span class="model-state {{ row.state }}">{{ {'on': 'Ready', 'fallback': 'Older method', 'off': 'Off'}[row.state] }}</span> {{ row.status }}{% if row.note %}<br><small class="muted">{{ row.note }}</small>{% endif %}</td>
-        </tr>
-        {% endfor %}
-      </tbody>
-    </table>
-    {% set loaded_now = model.loaded if model.lm_studio else model.models %}
-    {% if loaded_now %}
-    <p class="muted small">Loaded in {{ 'LM Studio' if model.lm_studio else 'the model server' }} now: {{ loaded_now | join(', ') }}</p>
-    {% endif %}
-    {% if chat_choice %}
-    {% if model_tip %}
-    <div class="model-tip" id="model-tip">
-      <p>{{ model_tip.message }}</p>
-      <form method="post" action="/settings/chat-model" class="inline"><input type="hidden" name="model" value="{{ model_tip.suggested }}"><button type="submit" data-loading="Loading in LM Studio…">Load {{ model_tip.suggested }}</button></form>
-      <form method="post" action="/settings/chat-model/keep" class="inline"><input type="hidden" name="model" value="{{ model_tip.current }}"><button type="submit" class="ghost">Keep {{ model_tip.current }}</button></form>
-    </div>
-    {% endif %}
-    <form method="post" action="/settings/chat-model" class="chat-model-form" id="chat-model">
-      {{ say("chat-model") }}
-      {% if chat_problem %}<p class="warn-box small">{{ chat_problem }}</p>{% endif %}
-      {% if chat_choice.pinned %}
-      <p class="muted small">The model that answers is set in <code>.env</code> (<code>CONTROLLER_INBOX_LLM_MODEL={{ settings.llm_model }}</code>). Remove that line to choose it here.</p>
-      {% else %}
-      <label>Model that answers your questions
-        <select name="model" required>
-          {% if not chat_choice.current %}<option value="">Choose a model</option>{% endif %}
-          {% for key in chat_choice.models %}
-          <option value="{{ key }}" {{ 'selected' if key == chat_choice.current }}{% if key in chat_choice.too_big %} data-too-big="{{ chat_choice.too_big[key] }}"{% endif %}>{{ key }}{% if key in chat_choice.loaded %} (loaded){% endif %}{% if key in chat_choice.too_big %} (likely too big for this computer){% endif %}</option>
-          {% endfor %}
-        </select>
-      </label>
-      <button type="submit" data-loading="Loading in LM Studio…">Load and use</button>
-      {% set too_big_now = chat_choice.too_big.get(chat_choice.current, '') %}
-      <p class="warn-box small" data-too-big-note{% if not too_big_now %} hidden{% endif %}>{{ too_big_now }}</p>
-      <p class="muted small">CloseDesk has LM Studio load it{% if settings.min_context_tokens %} with a context of up to {{ '{:,}'.format(settings.min_context_tokens) }} tokens (less for a model too big for that on this computer, or the most it supports){% endif %} and unload the other chat model, so the two don't share the memory. The page reader and the search model are left as they are. Loading can take a minute or two. Not while an answer is being written: stop it or let it finish first.</p>
-      {% endif %}
-    </form>
-    <script>
-      // A model too big for this computer's memory is still offered; choosing it says why it will likely fail.
-      document.querySelectorAll('#chat-model select[name=model]').forEach(function (select) {
-        var note = select.form.querySelector('[data-too-big-note]');
-        select.addEventListener('change', function () {
-          var warning = select.selectedOptions[0] ? select.selectedOptions[0].dataset.tooBig || '' : '';
-          note.textContent = warning;
-          note.hidden = !warning;
-        });
-      });
-      document.querySelectorAll('[data-loading]').forEach(function (button) {
-        button.form.addEventListener('submit', function () { button.disabled = true; button.textContent = button.dataset.loading; });
-      });
-    </script>
-    {% endif %}
-    {% if model_fit %}
-    <form method="post" action="/settings/model-wait" class="model-wait" id="model-wait">
-      {{ say("model-wait") }}
-      <p class="small" data-model-fit>{{ model_fit.line }}</p>
-      {% if wait_problem %}<p class="warn-box small">{{ wait_problem }}</p>{% endif %}
-      <input type="hidden" name="model" value="{{ model_fit.model }}">
-      <label>Wait up to <input type="number" name="minutes" min="2" max="120" step="1" value="{{ model_fit.minutes }}" inputmode="numeric" style="width:5em"> minutes</label>
-      <button type="submit">Save</button>
-      {% if model_fit.yours %}<button type="submit" name="automatic" value="1" class="ghost" formnovalidate>Automatic</button>{% endif %}
-      <p class="muted small">How long CloseDesk waits for this model: for Ask CloseDesk to read a question and its files before it writes a word, and between words while it reads new mail. A file's summary or a related-mail check is written whole before anything comes back, so it waits at least this long, and longer when the model needs it. CloseDesk works the wait out from how fast the model has been on this computer, or from its size; a wait you set is kept for this model.</p>
-    </form>
-    {% endif %}
-    {% if context_line.shown %}
-    <p class="context-line {{ context_line.tone }}" id="context-line">
-      Context window: <b>{{ context_line.label }}</b>.
-      {{ context_line.advice }}
-    </p>
-    {{ say("context-line") }}
-    {% if step_back_said %}<p class="small" data-step-back-said>{{ step_back_said }}</p>{% endif %}
-    {% if context_line.step_back %}
-    <form method="post" action="/settings/step-back" class="step-back" data-step-back>
-      <input type="hidden" name="model" value="{{ context_line.step_back.model }}">
-      <input type="hidden" name="size" value="{{ context_line.step_back.size }}">
-      <button type="submit" data-loading="Reloading in LM Studio…">Reload with {{ "{:,}".format(context_line.step_back.size) }}</button>
-    </form>
-    <script>
-      // Reloading can take minutes: the button says so and can't be pressed again meanwhile (a second press would be
-      // turned away while the first one goes on to reload the model).
-      document.querySelectorAll('form[data-step-back]').forEach(function (form) {
-        var button = form.querySelector('button[data-loading]');
-        form.addEventListener('submit', function () { button.disabled = true; button.textContent = button.dataset.loading; });
-      });
-    </script>
-    {% endif %}
-    {% endif %}
-    <div class="search-box" id="search">
-      <h4>Search by meaning</h4>
-      {{ say("search") }}
-      {% if job.state == 'error' and (job.about or {}).kind == 'index' %}
-      <p class="notice" role="alert">Indexing stopped: {{ job.error }}</p>
-      {% endif %}
-      {% if search.model %}
-      <p class="muted small">Ask CloseDesk finds mail and file sections that say the same thing in other words, using <b>{{ search.model }}</b>.</p>
-      <div class="search-stats">
-        <span><b>{{ search.emails_done }}</b> of {{ search.emails }} emails</span>
-        <span><b>{{ search.sections_done }}</b> of {{ search.sections }} file sections</span>
-        <span>Last indexed <b>{{ search.indexed_at | shortdt if search.indexed_at else 'never' }}</b></span>
-      </div>
-      {% if job.state == 'running' %}
-      <div class="job running search-job">
-        <div><strong data-index-label>{% if job.stage == 'indexing' %}Indexing{% if job.total %} · {{ job.done }} of {{ job.total }}{% endif %}{% else %}Processing mail{% endif %}</strong></div>
-        <progress {% if job.total %}value="{{ job.done }}" max="{{ job.total }}"{% endif %}></progress>
-      </div>
-      <script>
-        // Done: Setup is loaded again to show it, unless something on it is being used (a choice not saved yet, a
-        // question being typed). Then it is said here, with a link, and the page stays as it is.
-        function ended() {
-          var page = window.CloseDeskPage;
-          if (!page || !page.inUse()) return location.pathname + location.search === '/settings' ? location.reload() : location.replace('/settings#search');
-          var box = document.querySelector('.search-job');
-          box.classList.remove('running');
-          box.setAttribute('role', 'status');
-          box.innerHTML = '<div><strong>Done.</strong> <a href="/settings#search">Show it</a></div>';
-          box.querySelector('a').addEventListener('click', function (event) {
-            event.preventDefault();
-            location.hash = 'search';
-            location.reload();
-          });
-        }
-        var missed = 0; // looks in a row that CloseDesk didn't answer
-        (function poll() {
-          setTimeout(function () {
-            fetch('/process/status').then(function (r) { return r.json(); }).then(function (s) {
-              missed = 0;
-              if (s.state !== 'running') return ended();
-              var label = document.querySelector('[data-index-label]');
-              var bar = document.querySelector('.search-job progress');
-              if (s.stage === 'indexing') label.textContent = 'Indexing' + (s.total ? ' · ' + s.done + ' of ' + s.total : '');
-              else label.textContent = 'Processing mail';
-              if (s.total) { bar.max = s.total; bar.value = s.done; }
-              poll();
-            }).catch(function () {
-              missed += 1;
-              if (missed === 3) document.querySelector('[data-index-label]').textContent = "CloseDesk isn't answering. If it has closed, double-click CloseDesk to start it again.";
-              poll();
-            });
-          }, 1200);
-        })();
-      </script>
-      {% elif search.waiting %}
-      <form method="post" action="/settings/index" class="search-action">
-        <button type="submit">Index all mail now</button>
-        <span class="muted small">{{ search.waiting }} email{{ '' if search.waiting == 1 else 's' }} waiting. The overnight run also does this.</span>
-      </form>
-      {% else %}
-      <p class="indexed">✓ Everything is indexed</p>
-      {% endif %}
-      {% else %}
-      <p class="muted small">Off: search matches words only. Load an embedding model in LM Studio (it ships <b>nomic-embed-text</b>), then come back here to index your mail.</p>
-      {% endif %}
-    </div>
-    <script>
-      // This page loads itself again when an index ends: it is back at this section then, not at the top.
-      window.addEventListener('load', function () {
-        if (location.hash === '#search') document.getElementById('search').scrollIntoView();
-      });
-    </script>
-    <div class="search-box" id="vision">
-      <h4>Reading scans with the model's vision</h4>
-      {{ say("vision") }}
-      {% if not vision_setup.reachable %}
-      <p class="muted small">No model server is answering, so scans are read with OCR only. Start LM Studio's server to read them with a model as well.</p>
-      {% elif vision_setup.missing %}
-      <p class="muted small">The model chosen to read pages, <b>{{ vision_setup.missing }}</b>, isn't in LM Studio now or can't look at pictures, so scans are read with OCR only. Choose another one below, or Automatic.</p>
-      {% elif vision_setup.sees and vision_setup.mode == 'off' %}
-      <p class="muted small">Off: scans are read with OCR only. When it's on, pages are read by <b>{{ vision_setup.reader }}</b> ({{ vision_setup.reader_label }}) as well, side by side with OCR.</p>
-      {% elif vision_setup.sees %}
-      <p class="muted small">Pages are read by <b>{{ vision_setup.reader }}</b> ({{ vision_setup.reader_label }}). {% if vision_setup.by_default %}Scanned PDFs and pictures are read by it and by OCR; its reading is the one the chat and the table lookup use, and the file's page shows where OCR read differently.{% else %}Scanned PDFs and pictures are read by OCR and by the model side by side: figures both read the same way are confirmed, and the file's page shows where they differ.{% endif %} {{ vision_setup.speed or 'The first page read shows how long one takes on this computer; a laptop without a graphics card can take a few minutes.' }}</p>
-      {% elif vision_setup.unused %}
-      <p class="muted small">{{ vision_setup.unused }}</p>
-      {% else %}
-      <p class="muted small">No model in LM Studio can look at pictures, so scans are read with OCR only. Download <b>OvisOCR2</b> in LM Studio (a small model made for reading document pages: the most accurate and fastest we measured), or load one that can see (Qwen3.5 9B, Gemma 3), to read them both ways.</p>
-      {% endif %}
-      {% if not vision_setup.renderer %}<p class="warn-box small">The page renderer isn't installed. Open CloseDesk again (double-click it) to add it.</p>{% endif %}
-      <form method="post" action="/settings/vision" class="vision-form">
-        <label><input type="radio" name="mode" value="auto" {{ 'checked' if vision_setup.mode == 'auto' }}/> <b>Automatic</b>: {% if vision_setup.by_default %}scans are read with the document reader, and its reading is the one the chat uses. Process new mail and the overnight run read waiting scans ({{ settings.vision_minutes_per_run | round | int }} minutes at most each); a question about a scan not read yet waits for it when that takes under 10 minutes, and a longer read is offered with its time.{% else %}the overnight run reads waiting scans ({{ settings.vision_minutes_per_run | round | int }} minutes at most). Process new mail and a question only read pages this computer reads in under a minute; a longer read is offered with its time.{% endif %}</label>
-        <label><input type="radio" name="mode" value="ask" {{ 'checked' if vision_setup.mode == 'ask' }}/> <b>Only when I ask</b>: nothing is read until you click Read with the vision model, after seeing how long it will take.</label>
-        <label><input type="radio" name="mode" value="off" {{ 'checked' if vision_setup.mode == 'off' }}/> <b>Off</b>: OCR only.</label>
-        {% if vision_setup.choices %}
-        <label class="vision-model">Model that reads pages
-          <select name="model">
-            <option value="auto" {{ 'selected' if vision_setup.chosen == 'auto' }}>Automatic: a document reader when there is one{% if vision_setup.chosen == 'auto' and vision_setup.reader %} (now {{ vision_setup.reader }}){% endif %}</option>
-            {% for choice in vision_setup.choices %}
-            <option value="{{ choice }}" {{ 'selected' if vision_setup.chosen == choice }}>{{ choice }}{% if choice == vision_setup.missing %} (can't read pages now){% endif %}</option>
-            {% endfor %}
-          </select>
-        </label>
-        {% endif %}
-        <button type="submit">Save</button>
-        {% if vision_setup.pages_read %}<span class="muted small">{{ vision_setup.pages_read }} page{{ '' if vision_setup.pages_read == 1 else 's' }} read both ways so far.</span>{% endif %}
-      </form>
-    </div>
-    <div class="search-box" id="table-finder">
-      <h4>Finding tables on scans</h4>
-      {{ say("table-finder") }}
-      {% if table_finder.here %}
-      <p class="muted small">On: the table finder is on this computer. It looks at the picture of a scanned page and marks its tables on the <b>Page</b> tab, also when their columns don't line up. It works without the internet.</p>
-      <form method="post" action="/settings/table-finder" class="inline"><input type="hidden" name="on" value="0"><button type="submit" class="ghost">Remove it from this computer</button></form>
-      {% else %}
-      <p class="muted small">Off: a table on a scan is found only where its text lines up in columns. The table finder is an extra file that also finds the others, from the picture of the page. It is not part of CloseDesk: it is <b>one download of {{ table_finder.size }} from {{ table_finder.site }}</b>, a download site in China, made only when you click here. Nothing about you or your mail is sent, and afterwards it works on this computer without the internet.</p>
-      {% if table_finder.can_run %}
-      <form method="post" action="/settings/table-finder" class="inline"><input type="hidden" name="on" value="1"><button type="submit" data-loading="Downloading…">Download it ({{ table_finder.size }} from {{ table_finder.site }})</button></form>
-      {% else %}
-      <p class="muted small">It needs the scan reader (OCR), which isn't installed. Open CloseDesk again (double-click it) to add it.</p>
-      {% endif %}
-      {% endif %}
-    </div>
-    {% set chosen = context_steps[context_step] %}
-    <form method="post" action="/settings/context" class="context-form" id="context">
-      {{ say("context") }}
-      {% if context_change %}<p class="small">{{ context_change }}</p>{% endif %}
-      <label for="context-slider">Minimum context for Ask CloseDesk: <b data-context-label>{{ chosen.label }}</b></label>
-      <input type="range" id="context-slider" name="step" min="0" max="{{ context_steps | length - 1 }}" step="1"
-             value="{{ context_step }}" data-context-steps='{{ context_steps | tojson }}' aria-describedby="context-capacity"/>
-      <div class="context-ticks" aria-hidden="true">
-        {% for item in context_steps %}<span>{{ 'Off' if not item.tokens else ('{}k'.format(item.tokens // 1024)) }}</span>{% endfor %}
-      </div>
-      <p id="context-capacity" class="context-capacity {{ chosen.tier }}" data-context-text aria-live="polite">{{ chosen.text }}</p>
-      <button type="submit">Save</button>
-      <span class="muted"><small>A model loaded in LM Studio with less is reloaded with this on the next question, and one CloseDesk loaded with more is reloaded with it now. A model too big for that is loaded with the most this computer fits. Other servers: set the context length there.</small></span>
-    </form>
-    <p><a href="/settings?recheck=1">Check again</a></p>
-    <p>The fast scripts pull text, amounts, dates, and file types, then file a draft. The model reads that short packet — never the raw files — and writes the category, folder, a one-line summary, and tasks. The most important mail is read first.</p>
-    <p>In <b>Ask CloseDesk</b>, the model reads the text pulled from attachments (PDF pages, workbook cells and formulas, Word drafts with tracked changes, slides) and can open other emails and their files to answer. It notes what it finds and checks its answer against those notes. Files on an email flagged as possible fraud are never given to it.</p>
-    <p>Guard rails that hold even with a small model:</p>
-    <ul class="plain">
-      <li>A payment-instruction change stays in Important with “verify by phone”, whatever the model says.</li>
-      <li>A summary that quotes a dollar amount not in the email is replaced by the script summary.</li>
-      <li>A due date the model made up is dropped. A task due this week keeps the email in Important.</li>
-      <li>If the server stops answering, the run stops asking and the mail stays filed from the draft.</li>
-    </ul>
-    <p class="muted">Mode: <b>{{ model.mode }}</b> ({{ settings.llm_base_url }}). <code>auto</code> uses a model whenever LM Studio's server is running; with it stopped, CloseDesk files the mail without one.</p>
-  </article>
+<section class="panel" id="backups">
+  <h3>Backups</h3>
+  <p>Once a day CloseDesk copies its database: your mail as filed, tasks, corrections and settings. If the database is ever damaged, CloseDesk says so and asks whether to put the newest copy back.</p>
+  <p>Last copy: <b>{{ backup.last or 'none yet (the first is made once your own mail is in)' }}</b>. The newest {{ backup.keep }}, one a day, are kept in <code>{{ backup.folder }}</code>.</p>
+  {% if backup.problem %}<p class="notice" role="status">{{ backup.problem }}</p>{% endif %}
+  <p><b>Back up now</b> downloads one zip to keep somewhere else: the database, your settings file (<code>.env</code>, with any keys in it) and your AP cost codes. It holds your mail, so keep it where you would keep your mail. The messages and attachments themselves stay in the <code>inbox</code> folder and aren't in it.</p>
+  <p class="muted">Mail held as possible payment fraud stays held in a copy. An email or conversation deleted since stays in the copies made before, until newer ones replace them.</p>
+  <p class="coding-buttons"><a class="ghost" href="/backup.zip" download>Back up now</a></p>
 </section>
 <section class="panel" id="update">
   <h3>This copy</h3>
@@ -383,63 +213,256 @@
   {% if shortcut_said and shortcut_said.said %}<p class="{{ 'notice' if shortcut_said.ok else 'warn-box' }}" role="status">{{ shortcut_said.said }}</p>{% endif %}
   {% endif %}
 </section>
-<section class="split">
-  <article class="panel">
-    <h3>Teaching it</h3>
-    <p>When a category is wrong, click the message and use <b>Wrong category?</b> at the bottom of the preview (or next to the category on the full email page). Write one sentence on why. The next email from that sender follows your correction, the model never overwrites the message you fixed, and the example is saved to <code>data/training/corrections.jsonl</code>.</p>
-    <p class="muted">Corrections saved: {{ correction_count }}. A saved correction cannot clear a payment-instruction warning on a new message.</p>
-    <p>For fraud flags, use the <b>Fraud check</b> panel on the email: “Not fraud”, trust the sender or their whole domain, or report it. Manage trusted domains (for example your own company's) on the <a href="/fraud">Fraud check page</a>.</p>
-  </article>
-  <article class="panel">
-    <h3>Running it every morning</h3>
-    <p>Double-click <code>CloseDesk.bat</code> (Windows) or <code>CloseDesk.command</code> (Mac) in the project folder. It reads the drop folder, lets the model read, writes today's digest, and opens this dashboard.</p>
-    <p class="muted">To have it done by itself before you start: see “Run it before you wake up” in the setup guide (<code>docs/SETUP.md</code> in the CloseDesk folder). Last run: {{ last_run | shortdt if last_run else 'never' }} · drop folder last read: {{ last_folder | shortdt if last_folder else 'never' }}.</p>
-  </article>
-</section>
-<section class="panel" id="cost-codes">
-  <h3>AP cost codes</h3>
-  <p>Keep your JDE cost codes in <code>{{ settings.cost_codes_folder / 'AP cost codes.xlsx' }}</code>: one row each, with <b>Description</b> and <b>Cost Code</b> (for example <code>1100.6110.100</code>). Every AP invoice is checked against it, and the email page shows the code with <b>Confirm</b> and <b>Revise</b>.</p>
-  <p><button type="button" data-action="open-codes">Open workbook</button> <a href="/coding">Go to AP coding →</a></p>
-</section>
-{% if sort_again.message %}
-<section class="panel" id="sort-again">
-  <h3>Sort my mail again</h3>
-  <p>{{ sort_again.message }}</p>
-  {% if sort_again.left %}
-  <p class="muted">Reads the mail you have again, the way this version of CloseDesk reads new mail. What you did stays: done, Later, the categories you chose, ticked tasks, and what you said about fraud. No file is opened and nothing leaves this computer. A copy of your mail is made first.</p>
-  <form method="post" action="/sort-again"><button type="submit" name="answer" value="yes" {{ 'disabled' if job.state == 'running' else '' }}>{{ sort_again.button }}</button></form>
+<section class="panel llm-card">
+  <h3>Local model</h3>
+  {% if model.mode != 'off' and not model.reachable %}
+  <p class="model-line off">No local model is running. That's fine: sorting, summaries, tasks, the digest, search, and <b>Ask CloseDesk</b> all work without one.</p>
+  <p>To add one later: open <a href="https://lmstudio.ai/" rel="noopener">LM Studio</a>, load a small instruct model (3B–8B), and click <b>Start server</b> on the Developer tab. CloseDesk finds it on its own.</p>
+  <p class="muted"><small>Tried {{ model.base_url }}: {{ model.error }}</small></p>
+  {% else %}
+  <p class="model-line {{ 'on' if model.active else 'off' }}">{{ model.describe() }}</p>
   {% endif %}
-</section>
-{% endif %}
-<section class="split">
-  <article class="panel">
-    <h3>Outlook direct connection (optional, needs IT)</h3>
-    {% if graph_configured %}
-    <p>Microsoft 365 sign-in is set up on this computer and only reads your mail. Last Outlook sync: {{ last_sync | shortdt if last_sync else 'never' }}</p>
-    {% if graph_note %}<p class="warn-box">{{ graph_note }}</p>{% endif %}
+  <table class="models-table" id="models">
+    <caption>Models CloseDesk uses</caption>
+    <thead><tr><th scope="col">Job</th><th scope="col">Model</th><th scope="col">Status</th></tr></thead>
+    <tbody>
+      {% for row in models %}
+      <tr>
+        <th scope="row">{{ row.role }}</th>
+        <td>{% if row.model %}<b>{{ row.model }}</b>{% else %}<span class="muted">none</span>{% endif %}</td>
+        <td><span class="model-state {{ row.state }}">{{ {'on': 'Ready', 'fallback': 'Older method', 'off': 'Off'}[row.state] }}</span> {{ row.status }}{% if row.note %}<br><small class="muted">{{ row.note }}</small>{% endif %}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% set loaded_now = model.loaded if model.lm_studio else model.models %}
+  {% if loaded_now %}
+  <p class="muted small">Loaded in {{ 'LM Studio' if model.lm_studio else 'the model server' }} now: {{ loaded_now | join(', ') }}</p>
+  {% endif %}
+  {% if chat_choice %}
+  {% if model_tip %}
+  <div class="model-tip" id="model-tip">
+    <p>{{ model_tip.message }}</p>
+    <form method="post" action="/settings/chat-model" class="inline"><input type="hidden" name="model" value="{{ model_tip.suggested }}"><button type="submit" data-loading="Loading in LM Studio…">Load {{ model_tip.suggested }}</button></form>
+    <form method="post" action="/settings/chat-model/keep" class="inline"><input type="hidden" name="model" value="{{ model_tip.current }}"><button type="submit" class="ghost">Keep {{ model_tip.current }}</button></form>
+  </div>
+  {% endif %}
+  <form method="post" action="/settings/chat-model" class="chat-model-form" id="chat-model">
+    {{ say("chat-model") }}
+    {% if chat_problem %}<p class="warn-box small">{{ chat_problem }}</p>{% endif %}
+    {% if chat_choice.pinned %}
+    <p class="muted small">The model that answers is set in <code>.env</code> (<code>CONTROLLER_INBOX_LLM_MODEL={{ settings.llm_model }}</code>). Remove that line to choose it here.</p>
     {% else %}
-    <p>Microsoft 365 sign-in (for new Outlook or Outlook on the web) isn't set up on this computer: it needs an app your IT team registers for CloseDesk, and it would only read your mail. Ask IT if you need it. The drop folder works without it.</p>
+    <label>Model that answers your questions
+      <select name="model" required>
+        {% if not chat_choice.current %}<option value="">Choose a model</option>{% endif %}
+        {% for key in chat_choice.models %}
+        <option value="{{ key }}" {{ 'selected' if key == chat_choice.current }}{% if key in chat_choice.too_big %} data-too-big="{{ chat_choice.too_big[key] }}"{% endif %}>{{ key }}{% if key in chat_choice.loaded %} (loaded){% endif %}{% if key in chat_choice.too_big %} (likely too big for this computer){% endif %}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <button type="submit" data-loading="Loading in LM Studio…">Load and use</button>
+    {% set too_big_now = chat_choice.too_big.get(chat_choice.current, '') %}
+    <p class="warn-box small" data-too-big-note{% if not too_big_now %} hidden{% endif %}>{{ too_big_now }}</p>
+    <p class="muted small">CloseDesk has LM Studio load it{% if settings.min_context_tokens %} with a context of up to {{ '{:,}'.format(settings.min_context_tokens) }} tokens (less for a model too big for that on this computer, or the most it supports){% endif %} and unload the other chat model, so the two don't share the memory. The page reader and the search model are left as they are. Loading can take a minute or two. Not while an answer is being written: stop it or let it finish first.</p>
     {% endif %}
-  </article>
-  <article class="panel">
-    <h3>Sample mailbox</h3>
-    {% if counts.emails and not is_sample %}
-    <p class="muted">Your own mail is loaded, so the sample is switched off here — loading it would erase your mail.</p>
-    {% else %}
-    <p>Load the built-in sample to see the dashboard before your own mail is in the folder. The first time you process your own mail, the sample is removed.</p>
-    <form method="post" action="/demo/reload">
-      <button type="submit">Load sample mailbox</button>
+  </form>
+  <script>
+    // A model too big for this computer's memory is still offered; choosing it says why it will likely fail.
+    document.querySelectorAll('#chat-model select[name=model]').forEach(function (select) {
+      var note = select.form.querySelector('[data-too-big-note]');
+      select.addEventListener('change', function () {
+        var warning = select.selectedOptions[0] ? select.selectedOptions[0].dataset.tooBig || '' : '';
+        note.textContent = warning;
+        note.hidden = !warning;
+      });
+    });
+    document.querySelectorAll('[data-loading]').forEach(function (button) {
+      button.form.addEventListener('submit', function () { button.disabled = true; button.textContent = button.dataset.loading; });
+    });
+  </script>
+  {% endif %}
+  {% if model_fit %}
+  <form method="post" action="/settings/model-wait" class="model-wait" id="model-wait">
+    {{ say("model-wait") }}
+    <p class="small" data-model-fit>{{ model_fit.line }}</p>
+    {% if wait_problem %}<p class="warn-box small">{{ wait_problem }}</p>{% endif %}
+    <input type="hidden" name="model" value="{{ model_fit.model }}">
+    <label>Wait up to <input type="number" name="minutes" min="2" max="120" step="1" value="{{ model_fit.minutes }}" inputmode="numeric" style="width:5em"> minutes</label>
+    <button type="submit">Save</button>
+    {% if model_fit.yours %}<button type="submit" name="automatic" value="1" class="ghost" formnovalidate>Automatic</button>{% endif %}
+    <p class="muted small">How long CloseDesk waits for this model: for Ask CloseDesk to read a question and its files before it writes a word, and between words while it reads new mail. A file's summary or a related-mail check is written whole before anything comes back, so it waits at least this long, and longer when the model needs it. CloseDesk works the wait out from how fast the model has been on this computer, or from its size; a wait you set is kept for this model.</p>
+  </form>
+  {% endif %}
+  {% if context_line.shown %}
+  <p class="context-line {{ context_line.tone }}" id="context-line">
+    Context window: <b>{{ context_line.label }}</b>.
+    {{ context_line.advice }}
+  </p>
+  {{ say("context-line") }}
+  {% if step_back_said %}<p class="small" data-step-back-said>{{ step_back_said }}</p>{% endif %}
+  {% if context_line.step_back %}
+  <form method="post" action="/settings/step-back" class="step-back" data-step-back>
+    <input type="hidden" name="model" value="{{ context_line.step_back.model }}">
+    <input type="hidden" name="size" value="{{ context_line.step_back.size }}">
+    <button type="submit" data-loading="Reloading in LM Studio…">Reload with {{ "{:,}".format(context_line.step_back.size) }}</button>
+  </form>
+  <script>
+    // Reloading can take minutes: the button says so and can't be pressed again meanwhile (a second press would be
+    // turned away while the first one goes on to reload the model).
+    document.querySelectorAll('form[data-step-back]').forEach(function (form) {
+      var button = form.querySelector('button[data-loading]');
+      form.addEventListener('submit', function () { button.disabled = true; button.textContent = button.dataset.loading; });
+    });
+  </script>
+  {% endif %}
+  {% endif %}
+  <div class="search-box" id="search">
+    <h4>Search by meaning</h4>
+    {{ say("search") }}
+    {% if job.state == 'error' and (job.about or {}).kind == 'index' %}
+    <p class="notice" role="alert">Indexing stopped: {{ job.error }}</p>
+    {% endif %}
+    {% if search.model %}
+    <p class="muted small">Ask CloseDesk finds mail and file sections that say the same thing in other words, using <b>{{ search.model }}</b>.</p>
+    <div class="search-stats">
+      <span><b>{{ search.emails_done }}</b> of {{ search.emails }} emails</span>
+      <span><b>{{ search.sections_done }}</b> of {{ search.sections }} file sections</span>
+      <span>Last indexed <b>{{ search.indexed_at | shortdt if search.indexed_at else 'never' }}</b></span>
+    </div>
+    {% if job.state == 'running' %}
+    <div class="job running search-job">
+      <div><strong data-index-label>{% if job.stage == 'indexing' %}Indexing{% if job.total %} · {{ job.done }} of {{ job.total }}{% endif %}{% else %}Processing mail{% endif %}</strong></div>
+      <progress {% if job.total %}value="{{ job.done }}" max="{{ job.total }}"{% endif %}></progress>
+    </div>
+    <script>
+      // Done: Setup is loaded again to show it, unless something on it is being used (a choice not saved yet, a
+      // question being typed). Then it is said here, with a link, and the page stays as it is.
+      function ended() {
+        var page = window.CloseDeskPage;
+        if (!page || !page.inUse()) return location.pathname + location.search === '/settings' ? location.reload() : location.replace('/settings#search');
+        var box = document.querySelector('.search-job');
+        box.classList.remove('running');
+        box.setAttribute('role', 'status');
+        box.innerHTML = '<div><strong>Done.</strong> <a href="/settings#search">Show it</a></div>';
+        box.querySelector('a').addEventListener('click', function (event) {
+          event.preventDefault();
+          location.hash = 'search';
+          location.reload();
+        });
+      }
+      var missed = 0; // looks in a row that CloseDesk didn't answer
+      (function poll() {
+        setTimeout(function () {
+          fetch('/process/status').then(function (r) { return r.json(); }).then(function (s) {
+            missed = 0;
+            if (s.state !== 'running') return ended();
+            var label = document.querySelector('[data-index-label]');
+            var bar = document.querySelector('.search-job progress');
+            if (s.stage === 'indexing') label.textContent = 'Indexing' + (s.total ? ' · ' + s.done + ' of ' + s.total : '');
+            else label.textContent = 'Processing mail';
+            if (s.total) { bar.max = s.total; bar.value = s.done; }
+            poll();
+          }).catch(function () {
+            missed += 1;
+            if (missed === 3) document.querySelector('[data-index-label]').textContent = "CloseDesk isn't answering. If it has closed, double-click CloseDesk to start it again.";
+            poll();
+          });
+        }, 1200);
+      })();
+    </script>
+    {% elif search.waiting %}
+    <form method="post" action="/settings/index" class="search-action">
+      <button type="submit">Index all mail now</button>
+      <span class="muted small">{{ search.waiting }} email{{ '' if search.waiting == 1 else 's' }} waiting. The overnight run also does this.</span>
     </form>
+    {% else %}
+    <p class="indexed">✓ Everything is indexed</p>
     {% endif %}
-  </article>
-</section>
-<section class="panel" id="backups">
-  <h3>Backups</h3>
-  <p>Once a day CloseDesk copies its database: your mail as filed, tasks, corrections and settings. If the database is ever damaged, CloseDesk says so and asks whether to put the newest copy back.</p>
-  <p>Last copy: <b>{{ backup.last or 'none yet (the first is made once your own mail is in)' }}</b>. The newest {{ backup.keep }}, one a day, are kept in <code>{{ backup.folder }}</code>.</p>
-  {% if backup.problem %}<p class="notice" role="status">{{ backup.problem }}</p>{% endif %}
-  <p><b>Back up now</b> downloads one zip to keep somewhere else: the database, your settings file (<code>.env</code>, with any keys in it) and your AP cost codes. It holds your mail, so keep it where you would keep your mail. The messages and attachments themselves stay in the <code>inbox</code> folder and aren't in it.</p>
-  <p class="muted">Mail held as possible payment fraud stays held in a copy. An email or conversation deleted since stays in the copies made before, until newer ones replace them.</p>
-  <p class="coding-buttons"><a class="ghost" href="/backup.zip" download>Back up now</a></p>
+    {% else %}
+    <p class="muted small">Off: search matches words only. Load an embedding model in LM Studio (it ships <b>nomic-embed-text</b>), then come back here to index your mail.</p>
+    {% endif %}
+  </div>
+  <script>
+    // This page loads itself again when an index ends: it is back at this section then, not at the top.
+    window.addEventListener('load', function () {
+      if (location.hash === '#search') document.getElementById('search').scrollIntoView();
+    });
+  </script>
+  <div class="search-box" id="vision">
+    <h4>Reading scans with the model's vision</h4>
+    {{ say("vision") }}
+    {% if not vision_setup.reachable %}
+    <p class="muted small">No model server is answering, so scans are read with OCR only. Start LM Studio's server to read them with a model as well.</p>
+    {% elif vision_setup.missing %}
+    <p class="muted small">The model chosen to read pages, <b>{{ vision_setup.missing }}</b>, isn't in LM Studio now or can't look at pictures, so scans are read with OCR only. Choose another one below, or Automatic.</p>
+    {% elif vision_setup.sees and vision_setup.mode == 'off' %}
+    <p class="muted small">Off: scans are read with OCR only. When it's on, pages are read by <b>{{ vision_setup.reader }}</b> ({{ vision_setup.reader_label }}) as well, side by side with OCR.</p>
+    {% elif vision_setup.sees %}
+    <p class="muted small">Pages are read by <b>{{ vision_setup.reader }}</b> ({{ vision_setup.reader_label }}). {% if vision_setup.by_default %}Scanned PDFs and pictures are read by it and by OCR; its reading is the one the chat and the table lookup use, and the file's page shows where OCR read differently.{% else %}Scanned PDFs and pictures are read by OCR and by the model side by side: figures both read the same way are confirmed, and the file's page shows where they differ.{% endif %} {{ vision_setup.speed or 'The first page read shows how long one takes on this computer; a laptop without a graphics card can take a few minutes.' }}</p>
+    {% elif vision_setup.unused %}
+    <p class="muted small">{{ vision_setup.unused }}</p>
+    {% else %}
+    <p class="muted small">No model in LM Studio can look at pictures, so scans are read with OCR only. Download <b>OvisOCR2</b> in LM Studio (a small model made for reading document pages: the most accurate and fastest we measured), or load one that can see (Qwen3.5 9B, Gemma 3), to read them both ways.</p>
+    {% endif %}
+    {% if not vision_setup.renderer %}<p class="warn-box small">The page renderer isn't installed. Open CloseDesk again (double-click it) to add it.</p>{% endif %}
+    <form method="post" action="/settings/vision" class="vision-form">
+      <label><input type="radio" name="mode" value="auto" {{ 'checked' if vision_setup.mode == 'auto' }}/> <b>Automatic</b>: {% if vision_setup.by_default %}scans are read with the document reader, and its reading is the one the chat uses. Process new mail and the overnight run read waiting scans ({{ settings.vision_minutes_per_run | round | int }} minutes at most each); a question about a scan not read yet waits for it when that takes under 10 minutes, and a longer read is offered with its time.{% else %}the overnight run reads waiting scans ({{ settings.vision_minutes_per_run | round | int }} minutes at most). Process new mail and a question only read pages this computer reads in under a minute; a longer read is offered with its time.{% endif %}</label>
+      <label><input type="radio" name="mode" value="ask" {{ 'checked' if vision_setup.mode == 'ask' }}/> <b>Only when I ask</b>: nothing is read until you click Read with the vision model, after seeing how long it will take.</label>
+      <label><input type="radio" name="mode" value="off" {{ 'checked' if vision_setup.mode == 'off' }}/> <b>Off</b>: OCR only.</label>
+      {% if vision_setup.choices %}
+      <label class="vision-model">Model that reads pages
+        <select name="model">
+          <option value="auto" {{ 'selected' if vision_setup.chosen == 'auto' }}>Automatic: a document reader when there is one{% if vision_setup.chosen == 'auto' and vision_setup.reader %} (now {{ vision_setup.reader }}){% endif %}</option>
+          {% for choice in vision_setup.choices %}
+          <option value="{{ choice }}" {{ 'selected' if vision_setup.chosen == choice }}>{{ choice }}{% if choice == vision_setup.missing %} (can't read pages now){% endif %}</option>
+          {% endfor %}
+        </select>
+      </label>
+      {% endif %}
+      <button type="submit">Save</button>
+      {% if vision_setup.pages_read %}<span class="muted small">{{ vision_setup.pages_read }} page{{ '' if vision_setup.pages_read == 1 else 's' }} read both ways so far.</span>{% endif %}
+    </form>
+  </div>
+  <div class="search-box" id="table-finder">
+    <h4>Finding tables on scans</h4>
+    {{ say("table-finder") }}
+    {% if table_finder.here %}
+    <p class="muted small">On: the table finder is on this computer. It looks at the picture of a scanned page and marks its tables on the <b>Page</b> tab, also when their columns don't line up. It works without the internet.</p>
+    <form method="post" action="/settings/table-finder" class="inline"><input type="hidden" name="on" value="0"><button type="submit" class="ghost">Remove it from this computer</button></form>
+    {% else %}
+    <p class="muted small">Off: a table on a scan is found only where its text lines up in columns. The table finder is an extra file that also finds the others, from the picture of the page. It is not part of CloseDesk: it is <b>one download of {{ table_finder.size }} from {{ table_finder.site }}</b>, a download site in China, made only when you click here. None of your mail is sent; the site sees this computer's internet address, as any website does. Afterwards it works without the internet.</p>
+    {% if table_finder.can_run %}
+    <form method="post" action="/settings/table-finder" class="inline"><input type="hidden" name="on" value="1"><button type="submit" data-loading="Downloading…">Download it ({{ table_finder.size }} from {{ table_finder.site }})</button></form>
+    {% else %}
+    <p class="muted small">It needs the scan reader (OCR), which isn't installed. Open CloseDesk again (double-click it) to add it.</p>
+    {% endif %}
+    {% endif %}
+  </div>
+  {% set chosen = context_steps[context_step] %}
+  <form method="post" action="/settings/context" class="context-form" id="context">
+    {{ say("context") }}
+    {% if context_change %}<p class="small">{{ context_change }}</p>{% endif %}
+    <label for="context-slider">Minimum context for Ask CloseDesk: <b data-context-label>{{ chosen.label }}</b></label>
+    <input type="range" id="context-slider" name="step" min="0" max="{{ context_steps | length - 1 }}" step="1"
+           value="{{ context_step }}" data-context-steps='{{ context_steps | tojson }}' aria-describedby="context-capacity"/>
+    <div class="context-ticks" aria-hidden="true">
+      {% for item in context_steps %}<span>{{ 'Off' if not item.tokens else ('{}k'.format(item.tokens // 1024)) }}</span>{% endfor %}
+    </div>
+    <p id="context-capacity" class="context-capacity {{ chosen.tier }}" data-context-text aria-live="polite">{{ chosen.text }}</p>
+    <button type="submit">Save</button>
+    <span class="muted"><small>A model loaded in LM Studio with less is reloaded with this on the next question, and one CloseDesk loaded with more is reloaded with it now. A model too big for that is loaded with the most this computer fits. Other servers: set the context length there.</small></span>
+  </form>
+  <p><a href="/settings?recheck=1">Check again</a></p>
+  <p>The fast scripts pull text, amounts, dates, and file types, then file a draft. The model reads that short packet — never the raw files — and writes the category, folder, a one-line summary, and tasks. The most important mail is read first.</p>
+  <p>In <b>Ask CloseDesk</b>, the model reads the text pulled from attachments (PDF pages, workbook cells and formulas, Word drafts with tracked changes, slides) and can open other emails and their files to answer. It notes what it finds and checks its answer against those notes. Files on an email flagged as possible fraud are never given to it.</p>
+  <p>Guard rails that hold even with a small model:</p>
+  <ul class="plain">
+    <li>A payment-instruction change stays in Important with “verify by phone”, whatever the model says.</li>
+    <li>A summary that quotes a dollar amount not in the email is replaced by the script summary.</li>
+    <li>A due date the model made up is dropped. A task due this week keeps the email in Important.</li>
+    <li>If the server stops answering, the run stops asking and the mail stays filed from the draft.</li>
+  </ul>
+  <p class="muted">Mode: <b>{{ model.mode }}</b> ({{ settings.llm_base_url }}). <code>auto</code> uses a model whenever LM Studio's server is running; with it stopped, CloseDesk files the mail without one.</p>
 </section>
 {% endblock %}

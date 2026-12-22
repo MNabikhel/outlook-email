@@ -412,7 +412,7 @@ def test_the_offer_says_why_it_cant_read(scan, store, settings, monkeypatch):
     reason = vision.offer(store, settings, email, att)["reason"]
     assert "No model in LM Studio can look at pictures" in reason and "Download OvisOCR2" in reason
     settings.vision_mode = "off"
-    assert "turned off in Setup" in vision.offer(store, settings, email, att)["reason"]
+    assert "turned off in Settings" in vision.offer(store, settings, email, att)["reason"]
 
 
 # How long it takes, and asking first ---------------------------------------------------------------------------
@@ -808,6 +808,29 @@ def test_a_read_can_be_stopped_between_pages(store, settings, monkeypatch, seein
     assert result.pages == 1 and result.stopped and "Stopped as asked" in vision.result_text(result)
     client = TestClient(web.create_app(settings, store))
     assert client.post("/api/process/stop", headers=PAGE).json() == {"ok": True, "stopping": False}, "nothing running"
+
+
+@pytest.mark.parametrize("how", ["chat", "job"])
+def test_a_page_whose_read_was_stopped_is_not_counted_as_failed(store, settings, monkeypatch, seeing, how):
+    """Two failures leave a page out for good: pressing Stop twice isn't the page failing."""
+    email = _ingest_scan(store, settings, monkeypatch, pages=2)
+    att = email.attachments[0]
+    data = agent.original_file(settings, email, att).read_bytes()
+    asked = []
+    for _time in range(2):
+        handle, stop = local_llm.HangUp(), []
+
+        def hung_up_on(*_args, **_kwargs):
+            asked.append(1)
+            handle.now() if how == "chat" else stop.append(True)
+            raise RuntimeError("the connection was closed")
+
+        monkeypatch.setattr(vision, "transcribe", hung_up_on)
+        with local_llm.hanging_up(handle):
+            result = vision.read_pages(store, settings, email, att, data, [1, 2], should_stop=lambda: bool(stop))  # noqa: B023 - called now
+        assert result.stopped and not result.failed and not result.pages
+    assert len(asked) == 2, "the next page isn't tried once stopped"
+    assert vision.unread_pages(store, att, data) == [1, 2]
 
 
 def _read_stopping(store, settings, email_id, asked):
@@ -1223,7 +1246,7 @@ def test_a_model_chosen_in_setup_must_see_and_one_gone_is_said_so(scan, store, s
     settings.vision_model = "gemma-3-12b"
     email = store.get_email(scan.id)
     reason = vision.offer(store, settings, email, email.attachments[0])["reason"]
-    assert "The model chosen in Setup to read pages (gemma-3-12b) isn't in LM Studio now" in reason
+    assert "The model chosen in Settings to read pages (gemma-3-12b) isn't in LM Studio now" in reason
     # Gone in the middle of a read: the read stops, and the pages aren't counted as failed.
     result = _read(store, settings, scan.id)
     assert result.pages == 0 and result.failed == ["no model that can look at pictures is answering"]
@@ -1536,7 +1559,7 @@ def test_with_no_model_that_can_see_the_answer_says_it_used_ocr_only(scan, store
     assert used["text"].startswith("balance sheet.pdf was read with the older method (OCR only).")
     settings.vision_mode = "off"
     [used] = [event for event in assistant.answer_stream(store, settings, "What is the cash for 2026?", email_id=scan.id) if event["type"] == "reading"]
-    assert "Reading scans with a vision model is turned off in Setup." in used["text"]
+    assert "Reading scans with a vision model is turned off in Settings." in used["text"]
 
 
 def test_a_question_not_about_the_files_gets_no_reading_note(scan, store, settings, monkeypatch):

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from dataclasses import asdict, dataclass, field, fields
 from datetime import date, datetime
 from enum import Enum
@@ -9,7 +10,7 @@ from controller_inbox.money import fmt_money, symbol_for
 
 # How mail is read: raised when new rules read it differently enough that people should be asked whether to have the
 # mail they have sorted again (sort_again.py). Each email keeps the number it was read under.
-READING_VERSION = 1
+READING_VERSION = 2
 
 
 class DocumentType(str, Enum):
@@ -149,6 +150,8 @@ class ExtractedFields:
     as_read: dict[str, list] = field(default_factory=dict)
     # The amounts that aren't in dollars, by the figure: {"1234.56": "EUR"}. One that isn't here is written with "$".
     currencies: dict[str, str] = field(default_factory=dict)
+    # A subcontractor's pay application, as its form was read (payapp.py); empty for anything else.
+    pay_app: dict[str, Any] = field(default_factory=dict)
     # A scan read two ways: what the other reading has for "total", "due_date" and "invoice_number" where it differs,
     # and "by", whose that reading is. {"alone": "OvisOCR2"} for one that only the page reader could read.
     other_reading: dict[str, str] = field(default_factory=dict)
@@ -209,7 +212,10 @@ class ExtractedFields:
     @property
     def invoice_label(self) -> str:
         """The invoice it is about, as it is shown beside the amount: its number, or "3 invoices"."""
-        return f"{self.several} invoices" if self.several else self.primary_invoice or ""
+        if self.several:
+            return f"{self.several} {'bills' if self.pay_app else 'invoices'}"
+        number = self.pay_app.get("n")
+        return self.primary_invoice or (f"Pay app {number}" if number else "Pay app" if self.pay_app else "")
 
     @property
     def primary_due(self) -> str | None:
@@ -259,6 +265,7 @@ class ExtractedFields:
             },
             currencies={**other.currencies, **self.currencies},
             other_reading=self.other_reading or other.other_reading,
+            pay_app=self.pay_app or other.pay_app,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -293,6 +300,8 @@ class AttachmentRecord:
     document_confidence: float
     extracted_fields: ExtractedFields = field(default_factory=ExtractedFields)
     classification_reasons: list[str] = field(default_factory=list)
+    # Its text as it was shown when it was loaded: handed back like that, it is no new reading of the file.
+    as_loaded: str | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass
@@ -319,10 +328,27 @@ _SAID_BEFORE = {"Bionic: ": MODEL_SAID, "Guard: ": CHECK_SAID}
 
 def plain_reasons(reasons: list[str]) -> list[str]:
     """``reasons`` with today's words in place of the ones mail read by an older CloseDesk was saved with."""
+    reasons = [re.sub(r"^Due in \d+ day\(s\)$", "Due soon when it was read", reason) for reason in reasons]
+    reasons = [re.sub(r"^Month-end is in \d+ day\(s\)$", "Close to month-end", reason) for reason in reasons]
     return [
         next((now + reason[len(before):] for before, now in _SAID_BEFORE.items() if reason.startswith(before)), reason)
         for reason in reasons
     ]
+
+
+# How the summary of mail in Reference ends.
+FILED = "Filed for reference."
+
+
+def plain_summary(summary: str, open_tasks: bool) -> str:
+    """``summary`` without "Filed for reference." while the email has an open task, and in today's words."""
+    summary = summary.replace("Filed for reference, not an overnight task.", FILED)
+    return summary.removesuffix(f" {FILED}") if open_tasks else summary
+
+
+class Changed(Exception):
+    """The email was filed otherwise since the copy to be saved was loaded (a verdict, a correction, a field taught), or
+    is gone: it wasn't saved, and is to be worked out again from what it is now."""
 
 
 @dataclass
@@ -359,6 +385,17 @@ class EmailRecord:
     # How the message ties to others (links.py): "in_reply_to" and "references" (Message-IDs), "conversation"
     # (Outlook's conversation, from its Thread-Index), "to" (the addresses it went to, To and Cc).
     threading: dict = field(default_factory=dict)
+    # When it was loaded: whether it was put away until later (later.py), its open tasks "snoozed" only until it is back,
+    # and the tasks that were done with it when it was marked done, not ticked one by one (``actions.tasks_before``).
+    away: bool = field(default=False, compare=False, repr=False)
+    done_with: tuple = field(default=(), compare=False, repr=False)
+    # A mark of how it was filed when it was loaded (``Store.upsert_email``); none on one that was just read.
+    read_as: bytes = field(default=b"", compare=False, repr=False)
+
+    @property
+    def titled(self) -> str:
+        """Its subject as a list or a page names it: one without a subject says so, or its link would have no words."""
+        return self.subject.strip() or "(no subject)"
 
     @property
     def due_day(self) -> str:

@@ -73,7 +73,7 @@ export function getStarted(meta, actions) {
         h("button", { type: "button", class: "btn btn-primary", disabled: running, onclick: actions.processMail }, icon("play", 14), running ? "Processing…" : "Process new mail"),
         h("button", { type: "button", class: "btn", onclick: actions.loadSample }, "Load sample mailbox")
       ),
-      h("p", { class: "muted small" }, "The sample mailbox lets you try it first; it is removed the first time you process your own mail. ", h("a", { href: "/app/settings", dataset: { nav: "" } }, "More on getting mail in"), ".")
+      h("p", { class: "muted small" }, "The sample mailbox lets you try it first; it is removed the first time you process your own mail. ", h("a", { href: "/app/settings#set-mail-in", dataset: { nav: "" } }, "More on getting mail in"), ".")
     )
   );
 }
@@ -134,12 +134,13 @@ export function todayView(data, meta, actions) {
     h(
       "div",
       { class: "page-inner today-overview" },
-      h("h1", { class: "page-title" }, data.headline),
+      h("h1", { class: "page-title" }, data.today.lead),
+      data.today.rest ? h("p", { class: "lede" }, data.today.rest) : null,
+      fraudCheckLink(data),
       meta.finance ? h("p", { class: "lede" }, `${plural(meta.days_to_close, "day")} to month-end`) : null,
       h(
         "div",
         { class: "kpis" },
-        kpi("Need you", k.need_you, "", "/app/folder/important"),
         kpi("Open tasks", k.open_actions, "", "/app/tasks"),
         kpi("Overdue", k.overdue_actions, k.overdue_actions ? "warn" : ""),
         kpi("Due today", k.due_today),
@@ -150,24 +151,10 @@ export function todayView(data, meta, actions) {
       h(
         "div",
         { class: "cards2" },
-        card(
-          "Coming up in the next 7 days",
-          itemList(data.due_this_week, "Nothing else is dated this week.", (item) => [mailLink(item.email_id, item.title, "today"), h("small", null, `Due ${item.due_label} · ${item.subject}`)])
-        ),
+        data.coming_up.length ? comingUp(data.coming_up, "today") : null,
         card(
           `What came in since ${data.since_label}`,
-          h(
-            "ul",
-            { class: "plain-list folders" },
-            meta.folders.map((folder) =>
-              h(
-                "li",
-                null,
-                h("a", { href: `/app/folder/${folder.key}`, dataset: { nav: "" } }, folder.label),
-                h("b", { class: "num" }, String(data.new_mail[folder.key] || 0))
-              )
-            )
-          ),
+          cameIn(data, actions),
           h("p", { class: "muted small" }, `${plural(meta.counts.emails, "email")} in all · `, h("a", { href: "/app/digest", dataset: { nav: "" } }, "the daily digest"), " is this page as a file to print or forward.")
         )
       ),
@@ -175,6 +162,67 @@ export function todayView(data, meta, actions) {
     )
   );
 }
+
+/** What is due in the next 7 days, under each day: one row for each email, and none the list beside it says already. */
+function comingUp(days, listKey) {
+  return card(
+    "Coming up in the next 7 days",
+    days.length
+      ? days.map((day) => [
+          h("h3", { class: "day-h" }, day.label),
+          itemList(day.items, "", (item) => [mailLink(item.email_id, item.title, listKey), h("small", null, `${item.subject}${item.more ? ` · +${item.more} more` : ""}`)]),
+        ])
+      : h("p", { class: "muted" }, "Nothing else is dated in the next 7 days.")
+  );
+}
+
+/** Finished, with an email still held as possible payment fraud: where to look at it. */
+export const fraudCheckLink = (data) =>
+  data.today.held_off ? h("p", { class: "small" }, h("a", { class: "link-arrow", href: "/app/fraud", dataset: { nav: "" } }, "Open the fraud check", icon("right", 12))) : null;
+
+/** One closed line on every email that came in. Opened, it lists the filed ones: "Needs me" puts one on Today, and those
+    with nothing left to do are marked done together. */
+export function cameIn(data, actions) {
+  const came = data.today.came_in;
+  if (!came.filed.length) return h("p", { class: "came-in" }, came.line);
+  const n = came.closable.length;
+  return h(
+    "details",
+    { class: "came-in", open: actions.cameOpen(), ontoggle: (event) => actions.cameOpen(event.currentTarget.open) },
+    h("summary", { dataset: { keep: "came-in" } }, came.line, " ", h("span", { class: "look" }, "Look them over")),
+    h(
+      "ul",
+      { class: "plain-list" },
+      came.filed.map((item) =>
+        h(
+          "li",
+          { class: edgeClass(item) || null },
+          h(
+            "div",
+            { class: "came-words" },
+            h(
+              "p",
+              null,
+              levelTag(item),
+              h("b", null, item.sender),
+              [item.amount_label, item.due_label ? `Due ${item.due_label}` : "", item.tasks ? plural(item.tasks, "task") : "", item.caution ? "Check before paying" : ""]
+                .filter(Boolean)
+                .map((said) => h("span", { class: "came-fact" }, said))
+            ),
+            mailLink(item.id, item.summary || item.subject, "today")
+          ),
+          h("button", { type: "button", class: "btn btn-sm", title: "Put it on Today until you mark it done", "aria-label": `Needs me: ${item.subject}`, onclick: (event) => actions.needsMe(item.id, event.currentTarget) }, "Needs me")
+        )
+      )
+    ),
+    came.filed_count > came.filed.length ? h("p", { class: "muted small" }, `The first ${came.filed.length} of ${came.filed_count} filed emails. The others are in Informational and Reference.`) : null,
+    n ? h("button", { type: "button", class: "btn btn-sm came-done", onclick: (event) => actions.filedDone(came.closable, event.currentTarget) }, came.kept ? `Mark the other ${n} done` : n === 1 ? "Mark it done" : `Mark all ${n} done`) : null,
+    came.kept ? h("p", { class: "muted small" }, came.kept_said) : null
+  );
+}
+
+/** The day is done: what comes next, as far as the calendar and the bills say. */
+const nextCard = (data) => (data.today.next.length ? card("Next", ...data.today.next.map((said) => h("p", { class: "day-next" }, said))) : null);
 
 /** The top of Today: whether to sort the mail again after an update, a model that would fit better, the payment warnings and today's meetings. A phone, which
     shows the list on its own, shows these above it (main.js). */
@@ -192,6 +240,7 @@ export function todayBrief(data, meta, actions) {
         )
       : null,
     ...notRead(meta && meta.not_read),
+    nextCard(data),
     meetingsCard(data.meetings_today || []),
   ].filter(Boolean);
 }
@@ -249,7 +298,7 @@ export function fraudView(data) {
       h(
         "p",
         { class: "lede" },
-        `An email is blocked as possible payment fraud when its sender asks, in their own words, to change bank details or to buy gift cards and you haven't said you trust them, when such a request in a file or a quoted email comes with other warning signs, or when you report it. Nothing on it is processed and its files are locked. Other signs add up to a score: from ${data.caution_at}, and for any other word of changed bank details, an email gets a “double-check before paying” note that doesn't block work.`
+        `An email is blocked as possible payment fraud when its sender asks, in their own words, to change bank details or to buy gift cards and you haven't said you trust them, when such a request in a file or a quoted email comes with other warning signs, or when you report it or have taught its sender's mail as a payment-instruction change. Nothing on it is processed and its files are locked. Other signs add up to a score: from ${data.caution_at}, and for any other word of changed bank details, an email gets a “double-check before paying” note that doesn't block work.`
       ),
       h(
         "div",
@@ -295,16 +344,16 @@ export function codingView(data) {
 
 /** What the bills of each week add up to, each a button that narrows the list to them (``show``). */
 function billWeeks(data, show) {
-  if (!data.count) return null;
+  if (!data.count && !data.on_hold.count) return null;
   return h(
     "div",
     { class: "bill-weeks" },
     data.groups
-      .filter((group) => group.key !== "old")
+      .filter((group) => group.key !== "old" && (group.key !== "hold" || group.count))
       .map((group) =>
         h(
           "button",
-          { type: "button", class: `bill-week${group.key === "overdue" && group.count ? " late" : ""}`, disabled: !group.count, onclick: () => show(group.key) },
+          { type: "button", class: `bill-week${group.key === "overdue" && group.count ? " late" : group.key === "hold" ? " hold" : ""}`, disabled: !group.count, onclick: () => show(group.key) },
           h("span", null, group.label),
           (group.totals.length ? group.totals : ["—"]).map((total) => h("b", null, total)),
           h("small", null, plural(group.owed, "bill"))
@@ -316,6 +365,50 @@ function billWeeks(data, show) {
 const billsTotal = (data) =>
   !data.count ? "No bills to pay." : data.count === data.uncounted ? "Nothing here is added up: each bill says why." : `${data.totals.join(" + ") || "No amounts read"} in ${plural(data.count - data.uncounted, "bill")}`;
 
+/** What is on hold, beside the total it isn't in. */
+const holdSaid = (data) => {
+  const { count, totals } = data.on_hold;
+  if (!count) return null;
+  return h("p", { class: "bills-hold" }, `${data.count ? "Another " : ""}${totals.join(" + ") || "No amount read"} in ${plural(count, "bill")} is on hold${data.count ? " and not in this sum" : ""}.`);
+};
+
+/** "Which bill is this about?": a colleague asked to hold something, and it isn't clear which bill. ``pay`` saves the
+    answer. */
+function askWhich(data, pay) {
+  if (!data.asks.length) return null;
+  const open = data.groups.flatMap((group) => group.bills);
+  const one = (ask) => {
+    const hold = (id, key) => pay({ id, bill: key, state: "hold", note: ask.id });
+    const others = open.filter((bill) => !ask.bills.some((offered) => offered.id === bill.id && offered.key === bill.key));
+    const pick = h(
+      "select",
+      { class: "set-select ask-pick", "aria-label": "Another bill", onchange: () => pick.value && hold(others[pick.value].id, others[pick.value].key) },
+      h("option", { value: "" }, ask.bills.length ? "Another bill…" : "Choose the bill…"),
+      others.map((bill, i) => h("option", { value: String(i) }, bill.label))
+    );
+    return h(
+      "div",
+      { class: "ask-which" },
+      h("p", null, ask.line, " ", h("a", { href: `/app/mail/${enc(ask.id)}?in=bills`, dataset: { nav: "", focus: "said" } }, "Open the email")),
+      h(
+        "div",
+        { class: "row-actions" },
+        ask.bills.map((bill) => h("button", { type: "button", class: "btn btn-sm", onclick: () => hold(bill.id, bill.key) }, bill.label)),
+        others.length ? pick : null,
+        h("button", { type: "button", class: "btn btn-sm btn-quiet", onclick: () => pay({ id: ask.id, state: "not" }) }, "Not one of these bills")
+      )
+    );
+  };
+  return h(
+    "section",
+    { class: "card card-ask" },
+    h("h2", { class: "rd-h" }, "Which bill is this about?"),
+    h("p", { class: "muted small" }, "A colleague asked to hold a payment. The bill you choose is put on hold with their words."),
+    data.asks.slice(0, 3).map(one),
+    data.asks.length > 3 ? h("p", { class: "muted small" }, `${data.asks.length - 3} more after these.`) : null
+  );
+}
+
 /** What the total leaves out, and the bills as a spreadsheet. */
 function billsNotes(data) {
   const old = data.groups.find((group) => group.key === "old");
@@ -324,10 +417,10 @@ function billsNotes(data) {
       ? h(
           "p",
           { class: "muted small" },
-          [data.uncounted ? `${plural(data.uncounted, "more email")} not added up: another copy of a bill, or one that says nothing is due.` : "", data.no_amount ? `No amount was read on ${plural(data.no_amount, "bill")}.` : ""].filter(Boolean).join(" ")
+          [data.uncounted ? `${plural(data.uncounted, "more bill")} not added up: ${data.uncounted_said}.` : "", data.no_amount ? `No amount was read on ${plural(data.no_amount, "bill")}.` : ""].filter(Boolean).join(" ")
         )
       : null,
-    data.count || (old && old.count) ? h("p", { class: "small" }, h("a", { href: "/bills.csv", download: true }, "Download as a spreadsheet (CSV)")) : null,
+    data.count || data.on_hold.count || (old && old.count) ? h("p", { class: "small" }, h("a", { href: "/bills.csv", download: true }, "Download as a spreadsheet (CSV)")) : null,
   ];
 }
 
@@ -346,15 +439,34 @@ function takenOff(data, putBack) {
   );
 }
 
+/** What the pay applications say is held back: one line, opened to a row for each contract. */
+function retainageHeld(data) {
+  const held = data.retainage;
+  if (!held || !held.rows.length) return null;
+  return h(
+    "details",
+    { class: "card retainage" },
+    h("summary", null, held.title),
+    h("p", { class: "muted small" }, held.about),
+    itemList(held.rows, "", (row) => [
+      mailLink(row.id, row.vendor, "bills"),
+      " ",
+      h("b", { class: "num" }, row.amount_label),
+      h("small", null, [row.percent, row.contract, row.pay_app, row.period && `to ${row.period}`].filter(Boolean).join(" · ")),
+      row.note ? h("small", null, row.note) : null,
+    ])
+  );
+}
+
 /** Bills to pay above its list, in a window too narrow for the overview beside it: the total, the weeks, what the
     total leaves out and the spreadsheet, and what was taken off. */
-export function billsBrief(data, { show, putBack }) {
-  return [data.count ? h("p", { class: "bills-total" }, billsTotal(data)) : null, billWeeks(data, show), ...billsNotes(data), takenOff(data, putBack)].filter(Boolean);
+export function billsBrief(data, { show, putBack, pay }) {
+  return [data.count ? h("p", { class: "bills-total" }, billsTotal(data)) : null, holdSaid(data), askWhich(data, pay), billWeeks(data, show), ...billsNotes(data), retainageHeld(data), takenOff(data, putBack)].filter(Boolean);
 }
 
 /** Bills to pay: what each week adds up to, the ones not to pay, and what is long past due. ``clearOld`` marks
     those done; ``show`` narrows the list beside it to a group; ``putBack`` puts back one that was taken off. */
-export function billsView(data, { clearOld, show, putBack }) {
+export function billsView(data, { clearOld, show, putBack, pay }) {
   const old = data.groups.find((group) => group.key === "old");
   const [notes, csv] = billsNotes(data);
   return h(
@@ -365,9 +477,11 @@ export function billsView(data, { clearOld, show, putBack }) {
       { class: "page-inner bills-overview" },
       h("p", { class: "kicker" }, "Bills to pay"),
       h("h1", { class: "page-title" }, billsTotal(data)),
-      h("p", { class: "lede" }, "The invoices vendors sent you, by the day they are due. CloseDesk can't see what has been paid: mark a bill done once it is."),
+      holdSaid(data),
+      h("p", { class: "lede" }, "The invoices vendors sent you, by the day they are due. CloseDesk can't see what has been paid: mark a bill done once it is. What colleagues wrote about a bill is shown on it. CloseDesk reads the words; you decide."),
       billWeeks(data, show),
       notes,
+      askWhich(data, pay),
       data.held.length
         ? h(
             "section",
@@ -385,10 +499,14 @@ export function billsView(data, { clearOld, show, putBack }) {
               "div",
               { class: "row-actions" },
               h("button", { type: "button", class: "btn btn-sm", onclick: () => show("old") }, "Show them"),
-              h("button", { type: "button", class: "btn btn-sm", onclick: (event) => clearOld(event.currentTarget) }, icon("check", 14), old.count === 1 ? "Mark it done" : `Mark all ${old.count} done`)
-            )
+              data.old_to_clear
+                ? h("button", { type: "button", class: "btn btn-sm", onclick: (event) => clearOld(event.currentTarget) }, icon("check", 14), old.count === 1 ? "Mark it done" : data.old_to_clear === old.count ? `Mark all ${old.count} done` : `Mark the other ${data.old_to_clear} done`)
+                : null
+            ),
+            data.old_to_clear < old.count ? h("p", { class: "muted small" }, `${old.count - data.old_to_clear} put away until later ${old.count - data.old_to_clear === 1 ? "stays" : "stay"} here.`) : null
           )
         : null,
+      retainageHeld(data),
       takenOff(data, putBack),
       csv
     )
@@ -399,6 +517,7 @@ export function billsView(data, { clearOld, show, putBack }) {
 
 export function digestView(data, { rebuild } = {}) {
   const p = data.payload;
+  const said = (day) => (data.said || {})[day] || day;
   // The latest days are listed here; the classic page has every day with its numbers.
   const history = data.history || [];
   const past = history.length
@@ -406,16 +525,16 @@ export function digestView(data, { rebuild } = {}) {
         "section",
         { class: "card", id: "past-digests" },
         h("h2", { class: "rd-h" }, "Past digests"),
-        h("ul", { class: "plain-list" }, history.map((day) => h("li", null, day === data.date ? h("b", null, day) : h("a", { href: `/app/digest?date=${enc(day)}`, dataset: { nav: "" } }, day)))),
+        h("ul", { class: "plain-list" }, history.map((day) => h("li", null, day === data.date ? h("b", null, said(day)) : h("a", { href: `/app/digest?date=${enc(day)}`, dataset: { nav: "" } }, said(day))))),
         h("p", { class: "muted small" }, h("a", { href: "/digests" }, "Every past digest"), " (classic view).")
       )
     : null;
   const nav = h(
     "div",
     { class: "doc-nav" },
-    data.older ? h("a", { class: "btn btn-sm", href: `/app/digest?date=${enc(data.older)}`, dataset: { nav: "" } }, "← ", data.older) : null,
-    data.date ? h("span", { class: "doc-date" }, data.date) : null,
-    data.newer ? h("a", { class: "btn btn-sm", href: `/app/digest?date=${enc(data.newer)}`, dataset: { nav: "" } }, data.newer, " →") : null,
+    data.older ? h("a", { class: "btn btn-sm", href: `/app/digest?date=${enc(data.older)}`, dataset: { nav: "" } }, "← ", said(data.older)) : null,
+    data.date ? h("span", { class: "doc-date" }, said(data.date)) : null,
+    data.newer ? h("a", { class: "btn btn-sm", href: `/app/digest?date=${enc(data.newer)}`, dataset: { nav: "" } }, said(data.newer), " →") : null,
     h("span", { class: "rd-bar-gap" }),
     data.printable ? h("a", { class: "btn btn-sm", href: data.printable, target: "_blank", rel: "noopener" }, icon("external", 14), "Printable page") : null,
     past ? h("a", { class: "btn btn-sm", href: "#past-digests" }, "Past digests") : h("a", { class: "btn btn-sm", href: "/digests" }, "All past digests")
@@ -481,9 +600,9 @@ export function digestView(data, { rebuild } = {}) {
         { class: "cards2" },
         card("Overdue", list(p.overdue_actions, "Nothing overdue.")),
         card("Due today", list(p.due_today, "Nothing due today.")),
-        card("Coming up in the next 7 days", list(p.due_this_week, "Nothing else dated this week.")),
+        comingUp(p.coming_up || []),
         p.finance || (p.invoices_to_enter || []).length || (p.cash_to_apply || []).length
-          ? card("Invoices to enter", list(p.invoices_to_enter, "No new vendor invoices."), h("h2", { class: "rd-h" }, "Cash to apply"), list(p.cash_to_apply, "No remittances."))
+          ? card("Invoices to enter", list(p.invoices_to_enter, "No new vendor invoices."), h("h2", { class: "rd-h" }, "Cash to apply"), list(p.cash_to_apply, "No remittances."), ...(p.finance ? [h("h2", { class: "rd-h" }, "Close / reconcile"), list(p.close_items, "No close items.")] : []))
           : card("Open tasks with no due date", list((p.undated_actions || []).slice(0, 8), "Nothing undated is open."))
       ),
       data.markdown

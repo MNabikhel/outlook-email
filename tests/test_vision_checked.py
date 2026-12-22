@@ -167,7 +167,7 @@ def test_a_scan_only_the_page_reader_could_read_gets_its_amount_and_due_date(arr
     now = store.get_email(email.id)
     assert (now.extracted.primary_amount, now.extracted.primary_due) == (2673.54, "2026-10-15")
     bill = _bill(store, settings)
-    assert bill["amount"] == 2673.54 and "Only OvisOCR2 could read this scan: check it against the file" in bill["note"]
+    assert bill["amount"] == 2673.54 and "Only OvisOCR2 could read this scan: check it against the file" in bill["check"]
     task = next(item for item in now.actions if "INV-20417" in item.title)
     assert task.due_date == "2026-10-15" and "Only OvisOCR2 could read this scan" in task.detail
     assert "OCR" not in _text(store, now).split("]")[1], "nothing more is said of a missing reader"
@@ -179,7 +179,7 @@ def test_where_ocr_and_the_page_reader_differ_the_bill_says_both(arrive, read, s
     read(email, READ)
     now = store.get_email(email.id)
     assert (now.extracted.primary_amount, now.extracted.primary_due) == (2673.54, "2026-10-15")
-    note = _bill(store, settings)["note"]
+    note = _bill(store, settings)["check"]
     assert "OCR read $2,678.54 for the total and 10/16/2026 for the due date: check it against the file" in note
 
 
@@ -187,14 +187,14 @@ def test_a_total_that_doesnt_add_up_on_the_page_readers_page_doesnt_replace_ocrs
     email = arrive(INVOICE)
     read(email, READ.replace("2,673.54", "2,763.54"))
     assert store.get_email(email.id).extracted.primary_amount == 2673.54
-    assert "OvisOCR2 read $2,763.54 for the total: check it against the file" in _bill(store, settings)["note"]
+    assert "OvisOCR2 read $2,763.54 for the total: check it against the file" in _bill(store, settings)["check"]
 
 
 def test_a_day_that_disagrees_beside_such_a_total_is_told_too(arrive, read, store, settings):
     email = arrive(INVOICE)
     read(email, READ.replace("2,673.54", "2,763.54").replace("10/15/2026", "10/25/2026"))
     assert store.get_email(email.id).extracted.primary_due == "2026-10-15"
-    assert "OvisOCR2 read $2,763.54 for the total and 10/25/2026 for the due date" in _bill(store, settings)["note"]
+    assert "OvisOCR2 read $2,763.54 for the total and 10/25/2026 for the due date" in _bill(store, settings)["check"]
 
 
 def test_a_total_ocr_couldnt_make_out_is_said_to_be_the_page_readers(arrive, read, store, settings):
@@ -202,7 +202,7 @@ def test_a_total_ocr_couldnt_make_out_is_said_to_be_the_page_readers(arrive, rea
     before = email.extracted.payable
     read(email, READ)
     assert store.get_email(email.id).extracted.primary_amount == 2673.54
-    assert f"OCR read {'nothing' if before is None else email.extracted.amount_text(before)} for the total" in _bill(store, settings)["note"]
+    assert f"OCR read {'nothing' if before is None else email.extracted.amount_text(before)} for the total" in _bill(store, settings)["check"]
 
 
 def test_what_you_did_with_the_task_stays_after_a_read(arrive, read, store, settings):

@@ -241,8 +241,7 @@ def regions(settings: Settings, data: bytes, filename: str, page: int, *, sha256
                 "version": VERSION,
                 "source": "ocr",
                 "regions": [],
-                "reason": "RapidOCR isn't installed, so CloseDesk can't show where it read this scan. "
-                "Double-click CloseDesk once to install it.",
+                "reason": "CloseDesk can't show where it read this scan. " + ocr.missing_note(why_only=True),
             }
         result = {"source": "ocr", "regions": boxes, "reason": "" if boxes else "OCR found no text on this page."}
     result["version"] = VERSION

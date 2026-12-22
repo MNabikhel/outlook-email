@@ -741,7 +741,7 @@ def test_the_top_bar_shows_the_date_and_the_progress_whole_at_1280(browser, serv
         route.fulfill(response=reply, body=_json.dumps(state))
 
     page.route("**/api/state", running)
-    page.evaluate("dispatchEvent(new Event('visibilitychange'))")
+    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
     page.wait_for_selector(".top-job .job")
     page.wait_for_timeout(300)
     assert page.evaluate(CUT, ".top-job .job") is False
@@ -976,6 +976,7 @@ def test_connecting_outlook_asks_first_and_cancel_reads_nothing(loaded, settings
         dialog = page.wait_for_selector("dialog.consent[open]")
         text = dialog.inner_text()
         assert "It only reads." in text and "deleted or sent" in text and "Read my calendar too" in text
+        assert "(the Inbox and the folders inside it)" in text, "which folders are copied is said before the yes"
         page.click("dialog.consent button:has-text('Cancel')")
         page.wait_for_selector("dialog.consent", state="detached")
         assert not outlook_sync.config(loaded)["consent"], "cancelled: nothing agreed, nothing read"
@@ -1026,7 +1027,8 @@ def test_sync_inbox_says_what_happened_on_the_card_and_keeps_advanced_open(loade
     monkeypatch.setattr(outlook_desktop, "connect", closed)
     outlook_sync.connect(loaded, calendar=False)
     outlook_sync.note_failure(loaded, "Outlook couldn't be read this time (the MAPI store is offline).")
-    page.on("dialog", lambda dialog: dialog.accept())
+    asked = []
+    page.on("dialog", lambda dialog: (asked.append(dialog.message), dialog.accept()))
     with serving(web.create_app(settings, loaded)) as base:
         page.goto(f"{base}/app/settings#set-outlook")
         banner = page.wait_for_selector("#set-outlook-banner.error")
@@ -1047,6 +1049,8 @@ def test_sync_inbox_says_what_happened_on_the_card_and_keeps_advanced_open(loade
         page.click("#set-outlook button:has-text('Disconnect')")
         gone = page.wait_for_selector('#set-outlook .src-card [data-status="outlook"].ok')
         assert gone.is_visible() and "Disconnected" in gone.inner_text(), "the card not connected says it too"
+        # The mail stays, but the meetings read from Outlook go: said before the yes, and after.
+        assert "Outlook calendar are removed" in asked[-1] and "calendar are gone" in gone.inner_text()
         page.click("#set-outlook-more > summary")
         advanced = page.inner_text("#set-outlook-more")
         assert "Ask IT" in advanced and "python -m" not in advanced and "AZURE_CLIENT_ID" not in advanced
