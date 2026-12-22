@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import argparse
 import csv
 import io
@@ -986,7 +987,10 @@ def _run_server(app, *, host: str, port: int) -> None:
             raise
         if _opened_meanwhile(host, port, wait=10):
             return
-        print(f"\nCloseDesk couldn't open on port {port}: {refused[0]}", flush=True)
+        # In plain words: Windows says "[Errno 10048] only one usage of each socket address".
+        taken = refused[0].errno in (errno.EADDRINUSE, errno.EACCES)
+        why = "it is in use by another program on this computer." if taken else refused[0]
+        print(f"\nCloseDesk couldn't open on port {port}: {why}", flush=True)
         raise
     finally:
         said.removeFilter(keep)

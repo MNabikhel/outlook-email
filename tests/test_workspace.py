@@ -1216,7 +1216,7 @@ def test_a_meeting_over_several_days_says_its_last_day(tmp_path):
         "  ['2026-10-05T09:00', '2026-10-07T17:00'], ['2026-10-05T17:00', '2026-10-06T09:00'], ['2026-10-05', '2026-10-06'], ['2026-10-05', '2026-10-08'], ['2026-10-30', '2026-11-03']])\n"
         "  console.log(`${meetingTime(m(a, b))} | ${meetingWhen(m(a, b))}`);\n"
     )
-    said = subprocess.run([node, str(script)], capture_output=True, text=True, check=True, env={**os.environ, "LC_ALL": "en_US.UTF-8"}).stdout.splitlines()
+    said = subprocess.run([node, str(script)], capture_output=True, encoding="utf-8", check=True, env={**os.environ, "LC_ALL": "en_US.UTF-8"}).stdout.splitlines()
     assert said == [
         "9am–10:30am | Monday, October 5 · 9am–10:30am",
         "10pm–2am | Monday, October 5 · 10pm–2am",  # one that merely passes midnight stays short
