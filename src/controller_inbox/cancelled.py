@@ -16,7 +16,7 @@ _DOUBTED = {"payment_caution", "bank_change_caution", "carries_held_mail", "quot
 
 _NOT_SURE = when_used(
     r"\b(?:if|unless|when|once|until|whether|should|will|would|can|could|may|might|shall|need\w*|not|never|still|reinstat\w*|"
-    r"paid|pay(?:ment)?s?|paying|che(?:ck|que)s?|credit\w*)\b|n't|\?")
+    r"paid|settled|pay(?:ment)?s?|paying|che(?:ck|que)s?|credit\w*)\b|n't|\?")
 _NUMBER = r"(?:(?:the|our|this)\s+)?(?:(?:invoice|bill)\s*)?(?:(?:no\.?|number)\s*)?#?\s*§"
 _START = r"(?:^|[,;:.!\-\u2013\u2014]\s+)"
 _END = r"(?=\s*(?:$|[.,;:!)]|[\-\u2013\u2014]\s|(?:it|which|as|that|because|since|and|issued|sent|raised|dated|on\s+our)\b))"
@@ -28,6 +28,12 @@ _SAYS = when_used(
 
 # "Already paid? Disregard invoice ...": said of those who have paid, not of everyone.
 _FOR_THE_PAID = when_used(r"(?i)\b(?:already|if)\b[^.!?\n]{0,60}\b(?:paid|sent\s+(?:your\s+)?(?:payment|a\s+che(?:ck|que)))\b")
+
+
+# What is taken back is a second copy, or was taken back by mistake: the bill itself is still owed.
+_STILL_OWED = when_used(
+    r"(?i)\b(?:(?:sent|emailed)(?:\s+(?:it|this))?(?:\s+to\s+you)?\s+twice|(?:original|first(?:\s+one)?|it|other(?:\s+one)?)\s+(?:still\s+)?stands"
+    r"|(?:attached|new|corrected)\s+copy\s+(?:below\s+)?replaces|still\s+(?:due|owed|payable|valid))\b")
 
 
 def core(number: str) -> str:
@@ -51,7 +57,7 @@ def says(number: re.Pattern[str], email: EmailRecord) -> bool | None:
     named = [number.sub("§", one) for one in [subject, *pay_sentences.sentences(typed)] if number.search(one)]
     if not named:
         return None
-    if _DOUBTED & set(email.flags) or _FOR_THE_PAID.search(typed):
+    if _DOUBTED & set(email.flags) or _FOR_THE_PAID.search(typed) or _STILL_OWED.search(typed):
         return False
     lows = (" ".join(one.lower().replace("\u2019", "'").split()) for one in named)
     return any(_SAYS.search(low) and not _NOT_SURE.search(low) for low in lows)
