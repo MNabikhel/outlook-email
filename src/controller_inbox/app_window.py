@@ -785,6 +785,23 @@ def _environment(**more: str) -> dict:
     return env
 
 
+class Awake:
+    """A wait of so many seconds, of which only those the computer was awake count: on Windows the clock goes on while
+    a laptop sleeps, and a wait measured by it alone was over at the first look after waking, with CloseDesk (or the
+    update) given up on though nothing was wrong. Looked at (``over``) every few seconds at most."""
+
+    LONGEST_LOOK = 5.0  # a longer time between two looks was sleep
+
+    def __init__(self, seconds: float) -> None:
+        self.left, self._at = seconds, time.monotonic()
+
+    def over(self) -> bool:
+        now = time.monotonic()
+        self.left -= min(now - self._at, self.LONGEST_LOOK)
+        self._at = now
+        return self.left <= 0
+
+
 class App:
     """One CloseDesk window, with the CloseDesk it started (``owned``) or found already open at ``url``."""
 
@@ -834,7 +851,7 @@ class App:
         self.load_wait, self.up_wait, self.other_wait, self.poll = LOAD_WAIT, UP_WAIT, OTHER_WAIT, 0.25
         self.ask_every = 2.0  # seconds between looks at what is under way, on a Mac (``_until_stopped``)
         self.watch, self.gone_for_good, self.update_longest = WATCH_EVERY, GONE_FOR_GOOD, UPDATE_LONGEST
-        self._update_until = 0.0
+        self._update_wait = Awake(0)  # what is left of the longest an update may take
 
     # On the main thread -----------------------------------------------------------------------------------------
 
@@ -943,7 +960,7 @@ class App:
         """CloseDesk the window started stopped to update once the window had closed: the update runs all the same, as
         a program of its own (waited for as an update the window was closed during is: not on a Mac)."""
         print("CloseDesk stopped to update after its window was closed: the update runs by itself.", flush=True)
-        self._update_until = time.monotonic() + self.update_longest
+        self._update_wait = Awake(self.update_longest)
         self.update_for = server
         try:
             self.update = self._start_update()
@@ -976,16 +993,20 @@ class App:
     def _wait_for_update(self, update) -> int:
         """The update's exit code once it ends; given up on (and ended) past ``update_longest``: something holds it
         that won't let go."""
-        try:
-            return update.wait(max(0.0, self._update_until - time.monotonic()))
-        except subprocess.TimeoutExpired:
-            print(f"The update was still running after {self.update_longest / 60:g} minutes: the window gave up on it.", flush=True)
+        while not self._update_wait.over():
             try:
-                update.terminate()
-                update.wait(10)
-            except (OSError, subprocess.TimeoutExpired):
+                return update.wait(min(1.0, self._update_wait.left))
+            except subprocess.TimeoutExpired:
                 pass
-            return 1
+        if update.poll() is not None:
+            return update.poll()
+        print(f"The update was still running after {self.update_longest / 60:g} minutes: the window gave up on it.", flush=True)
+        try:
+            update.terminate()
+            update.wait(10)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        return 1
 
     def _end(self, server) -> None:
         """Stop CloseDesk the window started, as Ctrl+C would: its input ends. Ended outright if it doesn't."""
@@ -1162,8 +1183,8 @@ class App:
             return self.server
 
     def _wait_up(self, server) -> bool:
-        deadline = time.monotonic() + self.up_wait
-        while time.monotonic() < deadline:
+        wait = Awake(self.up_wait)
+        while not wait.over():
             if self.closing or server.poll() is not None:
                 return False
             if self.answers(self.url):
@@ -1194,7 +1215,7 @@ class App:
         """The window shows a CloseDesk it didn't start. True when that one has gone for good: it stopped answering, its
         port is free, and no update runs in its folder (an update brings it back on the same port) for
         ``gone_for_good`` seconds. Back meanwhile (updated), it is shown again. False once the window closes."""
-        away = None
+        away: Awake | None = None
         while not self.closing:
             time.sleep(self.watch)
             if self.closing:
@@ -1214,9 +1235,9 @@ class App:
             if away is None:
                 print("The CloseDesk the window shows has stopped: the window waits a moment, since an update brings it back.", flush=True)
             if away is None or self.update_running():
-                away = time.monotonic()
+                away = Awake(self.gone_for_good)
                 continue
-            if time.monotonic() - away >= self.gone_for_good:
+            if away.over():
                 print("It didn't come back (closed with its own window): the window starts CloseDesk itself.", flush=True)
                 return True
         return False
@@ -1224,11 +1245,11 @@ class App:
     def _another_answers(self) -> bool:
         """Whether this CloseDesk, started by another window (or launcher), answers on the port in time. Another
         folder's, or another person's, doesn't count."""
-        deadline = time.monotonic() + self.other_wait
+        wait = Awake(self.other_wait)
         while not self.closing:
             if self.answers(self.url):
                 return True
-            if self.theirs() or time.monotonic() >= deadline:
+            if self.theirs() or wait.over():
                 return False
             time.sleep(self.poll)
         return False
@@ -1389,7 +1410,7 @@ class App:
             with self._lock:
                 if self.closing:
                     return False
-                self._update_until = time.monotonic() + self.update_longest
+                self._update_wait = Awake(self.update_longest)
                 self.update_for = self.server
                 self.update = self._start_update()
             if self.smoke_quit:
@@ -1459,7 +1480,7 @@ class App:
             if not self.update_running():
                 print("The other update is done.", flush=True)
                 return True
-            if time.monotonic() >= self._update_until:
+            if self._update_wait.over():
                 print(f"The other update was still running after {self.update_longest / 60:g} minutes: CloseDesk opens as it is.", flush=True)
                 return False
             time.sleep(self.watch)
