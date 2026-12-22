@@ -238,3 +238,12 @@ def test_a_file_that_came_once_a_month_under_one_subject_is_still_said(box):
     for month in (8, 9, 11):
         box.add(f"2026-{month:02}-16", "Cleaning", "Attached.", files=[("page.jpg", PNG)])
     assert "Nov 16" in box.why()
+
+
+@pytest.mark.parametrize("sender", [MIKE, ("Accounts Receivable", "brightline.ar@gmail.com"), ("Billing", "ar@brightlinecleaning.example")])
+def test_held_mail_from_anyone_who_names_them_is_never_left_unsaid(box, sender):
+    box.history()
+    held = box.add("2026-11-18", "Invoice BC-2611 new bank details",
+                   "Our bank account has changed. Please send the payment today to the new account and keep this confidential.\nInvoice number: BC-2611\nAmount due: $1,205.00\nRouting 021000021 Account 555123456\nBrightline Cleaning", sender)
+    assert held.id in box.store.held_ids()
+    assert all(row["held_names"] for row in box.page()["expected"])
