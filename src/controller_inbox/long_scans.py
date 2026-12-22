@@ -38,6 +38,7 @@ TRIES = 3
 
 NOT_YET = "(a picture CloseDesk hasn't read yet)"
 LEFT = "(a picture CloseDesk didn't read)"
+NO_TEXT = "(no text on this page)"
 _WAITING_KEY = "scans_being_read"  # {attachment id: times begun with nothing read}
 
 
@@ -168,7 +169,10 @@ def _sections(text: str) -> tuple[str, list[tuple[int, str]]]:
     """What comes before the first page, and each page's number and text."""
     from controller_inbox.documents import PAGE_MARKER_RE
 
-    marks = list(PAGE_MARKER_RE.finditer(text))
+    marks = []
+    for mark in PAGE_MARKER_RE.finditer(text):
+        if int(mark.group(1)) == len(marks) + 1:  # one printed on the page itself ("[page 1]" at its foot) starts no page
+            marks.append(mark)
     ends = [mark.start() for mark in marks[1:]] + [len(text)]
     return text[: marks[0].start()] if marks else text, [(int(mark.group(1)), text[mark.end() : end].strip()) for mark, end in zip(marks, ends)]
 
@@ -182,24 +186,27 @@ def waiting_pages(text: str) -> list[int]:
     return [number for number, body in _sections(text)[1] if body.startswith(NOT_YET)]
 
 
-def with_page(text: str, page: int, read: str | None) -> str:
+def with_page(text: str, page: int, read: str | None, *, pdf: bool = True) -> str:
     """The file's text with what was read on ``page`` in the place of its mark (None: it can't be read), and the notes
-    at its top put right."""
-    from controller_inbox.documents import cap
+    at its top put right. A page that isn't there (the text is cut where it is too long to keep) is no longer waited for."""
+    from controller_inbox.documents import _SCANNED_NOTE, cap
 
     head, sections = _sections(text)
     bodies = dict(sections)
-    if not bodies.get(page, "").startswith(NOT_YET):
-        return text
-    typed = bodies[page][len(NOT_YET) :].strip()
-    bodies[page] = f"{LEFT}\n{typed}".strip() if read is None else joined(read, typed) or "(no text on this page)"
+    here = bodies.get(page, "").startswith(NOT_YET)
+    if here:
+        typed = bodies[page][len(NOT_YET) :].strip()
+        bodies[page] = f"{LEFT}\n{typed}".strip() if read is None else joined(read, typed) or NO_TEXT
     was = _OCR_NOTE.search(head)
     numbers = {int(number) for number in re.findall(r"\d+", was.group(1))} if was else set()
-    if (read or "").strip():
+    if here and read is not None and (read.strip() or not typed):
         numbers.add(page)
     tops = notes([number for number, body in bodies.items() if body.startswith(NOT_YET)],
                  [number for number, body in bodies.items() if body.startswith(LEFT)])
-    if numbers:
+    words = sum(len(body.split()) for body in bodies.values() if body != NO_TEXT)
+    if pdf and numbers and not tops and words < 5 * len(bodies):
+        tops.append(_SCANNED_NOTE)  # as when it is read at once (documents.pdf_text): open the file
+    elif numbers:
         tops.append(read_with_ocr(sorted(numbers), int(was.group(2) or 0) if was else 0))
     if rest := _OCR_NOTE.sub("", _NOTE.sub("", head)).strip():
         tops.append(rest)
@@ -292,6 +299,10 @@ def _read_file(store: Store, settings: Settings, attachment_id: str, begun: dict
             return 0
         changed = True
         note(0)
+    if not stop() and (row := store.attachment_file(attachment_id)) and waits(row.text) and not waiting_pages(row.text):
+        # The text is cut where it is too long to keep, before those pages: it says so there.
+        _keep(store, settings, email_id, attachment_id, filename, 0, None)
+        changed = True
     if changed:
         teach.pages_read(store, settings, email_id)
     note(None)
@@ -321,15 +332,19 @@ def _keep(store: Store, settings: Settings, email_id: str, attachment_id: str, f
         if accounts:
             # Only the last four are kept, read before they are masked, as when a file comes.
             fields = replace(fields, account_last4=list(dict.fromkeys([*fields.account_last4, *accounts])), mentions_routing_or_account=True)
-        store.save_file_reading(attachment_id, with_page(row.text, page, None if read is None else said), fields, conn=conn)
+        store.save_file_reading(attachment_id, with_page(row.text, page, None if read is None else said, pdf=not _is_tiff(filename)), fields, conn=conn)
     return True
+
+
+def _is_tiff(filename: str) -> bool:
+    return Path(filename or "").suffix.lower().startswith(".tif")
 
 
 def _picture(filename: str, data: bytes, page: int) -> str:
     """What OCR reads on one page of a PDF or a TIFF."""
     from controller_inbox.documents import _ocr_page
 
-    if not Path(filename or "").suffix.lower().startswith(".tif") and data[:1024].find(b"%PDF") >= 0:
+    if not _is_tiff(filename) and data[:1024].find(b"%PDF") >= 0:
         from pypdf import PdfReader
 
         reader = PdfReader(io.BytesIO(data))

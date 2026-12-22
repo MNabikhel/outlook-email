@@ -90,6 +90,27 @@ def test_the_same_text_as_when_read_at_once(store, settings, read, monkeypatch):
     assert stored(store, email.id) == documents.pdf_text(scan(12))
 
 
+@pytest.mark.parametrize("words", ["", "Page one of it\n[page 1]\nand what is under its number, in enough words to be read"])
+def test_pages_with_nothing_or_a_page_number_on_them_read_as_when_read_at_once(store, settings, read, monkeypatch, words):
+    monkeypatch.setattr(ocr, "_page_text", lambda data: words)
+    monkeypatch.setattr(long_scans, "EMAIL_SECONDS", 0.0)
+    drop(settings, "a", ("notes.pdf", scan(3)))
+    [email] = ingest_folder(store, settings)
+    long_scans.read_rest(store, settings)
+    assert stored(store, email.id) == documents.pdf_text(scan(3))
+    assert vision.looks_scanned(store.get_email(email.id).attachments[0]), "a model that sees may still read them"
+
+
+def test_pages_past_the_end_of_a_text_cut_short_are_not_waited_for(store, settings, read, monkeypatch):
+    monkeypatch.setattr(documents, "MAX_TEXT", 420)
+    monkeypatch.setattr(ocr, "_page_text", lambda data: "Clause of the lease\n" * 9)
+    drop(settings, "a", ("lease.pdf", scan(4)))
+    [email] = ingest_folder(store, settings)
+    long_scans.read_rest(store, settings)
+    text = stored(store, email.id)
+    assert "hasn't read" not in text and documents.STOPPED in text and store.scans_waiting() == []
+
+
 def test_a_fax_of_many_pages_waits_too(store, settings, read):
     drop(settings, "a", ("fax.tiff", scan(3, "TIFF")))
     [email] = ingest_folder(store, settings)
