@@ -397,6 +397,7 @@ class RawAttachment:
     content_type: str
     size_bytes: int
     content: bytes = b""
+    quoted: bool = False  # a picture shown only in an earlier email this one quotes
 
 
 @dataclass
@@ -421,3 +422,4 @@ class RawMessage:
     # What a dropped .eml or .msg doesn't say itself and was taken from its file: "subject" (the file's name)
     # or "sent" (the file's date).
     from_file: tuple[str, ...] = ()
+    has_pictures: bool = False  # its body shows pictures, which Microsoft 365 doesn't count among the attachments

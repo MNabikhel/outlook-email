@@ -12,7 +12,7 @@ from typing import Any
 
 from controller_inbox import answer_check, documents
 from controller_inbox.config import Settings
-from controller_inbox.folder_mail import safe_filename
+from controller_inbox.folder_mail import kept_folder, safe_filename
 from controller_inbox.models import AttachmentRecord, DocumentType, EmailRecord, Importance
 from controller_inbox.pipeline import attachment_text
 from controller_inbox.store import Store, shown_text
@@ -51,7 +51,7 @@ def title_for(question: str) -> str:
 
 def files_dir(settings: Settings, chat_id: str) -> Path:
     """Originals sit where email attachments do, so opening, cell tools and the PDF viewer work the same."""
-    return settings.inbox_extracted / f"{PREFIX}{chat_id}"
+    return kept_folder(settings, f"{PREFIX}{chat_id}")
 
 
 def _kept_name(filename: str) -> str:
@@ -104,7 +104,7 @@ def remove_file(store: Store, settings: Settings, chat_id: str, filename: str) -
 def delete(store: Store, settings: Settings, chat_id: str) -> None:
     store.delete_chat(chat_id)
     folder = files_dir(settings, chat_id)
-    if folder.is_dir() and folder.resolve().is_relative_to(settings.inbox_extracted.resolve()):
+    if folder.is_dir() and folder.resolve().is_relative_to(kept_folder(settings).resolve()):
         shutil.rmtree(folder, ignore_errors=True)
 
 

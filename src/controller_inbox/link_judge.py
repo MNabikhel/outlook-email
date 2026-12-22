@@ -90,7 +90,7 @@ def candidates(store: Store, settings: Settings | None, email: EmailRecord, *, l
         low, high = (when - timedelta(days=WINDOW_DAYS)).isoformat(), (when + timedelta(days=WINDOW_DAYS)).isoformat()
         found = store.search_ranked(terms, limit=limit * 4, received_from=low, received_before=high)
         if settings is not None and semantic.embedding_model(settings) and store.has_embeddings():
-            found += [other for other in semantic.search(store, settings, query, limit=limit * 4) if other.id not in {e.id for e in found}]
+            found += [other for other in semantic.search(store, settings, query, limit=limit * 4) or [] if other.id not in {e.id for e in found}]
     else:
         found, _meaning, _how = semantic.find_mail(store, settings, query, terms, limit=limit * 4)
     out = []
@@ -107,14 +107,15 @@ def candidates(store: Store, settings: Settings | None, email: EmailRecord, *, l
 
 def judge(
     store: Store, settings: Settings, email: EmailRecord, *, limit: int = CANDIDATES, spent: list | None = None,
-    status: ModelStatus | None = None, waits: list | None = None,
+    status: ModelStatus | None = None, waits: list | None = None, unanswered: list | None = None,
 ) -> list[dict]:
     """Ask about ``email`` and its candidates; keep and return each verdict ({"other", "same", "why"}). Each
-    question put to the model is added to ``spent``. Each waits as long as the model needs (``_wait_for``), and each
-    wait used is added to ``waits``."""
+    question put to the model is added to ``spent``, and to ``unanswered`` too when it gave no verdict. Each waits as
+    long as the model needs (``_wait_for``), and each wait used is added to ``waits``."""
     if not llm_active(settings) or _suspect(email):
         return []
     out = []
+    unanswered = [] if unanswered is None else unanswered
     model = settings.llm_model or ""
     wait_for = None
     # Each as the model may read it: a reply quoting held mail without the quote (fraud.as_model_reads).
@@ -139,11 +140,18 @@ def judge(
         if spent is not None:
             spent.append(other.id)
         if verdict is None:
+            unanswered.append(other.id)
             continue
         store.save_ai_link(email.id, other.id, same=verdict["same"], why=verdict["why"], key=key)
         out.append({"other": other.id, **verdict})
-    store.mark_ai_checked(email.id, PROMPT_VERSION)
+    # Without every verdict it isn't weighed: another model is asked again, not this one on every run.
+    store.mark_ai_checked(email.id, _no_verdict((status or check_model(settings)).model or model) if unanswered else PROMPT_VERSION)
     return out
+
+
+def _no_verdict(model: str) -> str:
+    """How an email ``model`` gave no usable verdict on is marked."""
+    return f"{PROMPT_VERSION} no answer from {model}"
 
 
 def _wait_for(
@@ -188,12 +196,13 @@ def judge_recent(
     for email in first + after:
         if asked >= limit or time.monotonic() - started > max_seconds:
             break
-        if _suspect(email) or store.ai_checked(email.id) == PROMPT_VERSION:
+        if _suspect(email) or store.ai_checked(email.id) in (PROMPT_VERSION, _no_verdict(model)):
             continue  # held or cautioned mail is never weighed, and costs this run nothing
         spent: list[str] = []
+        unanswered: list[str] = []
         waits: list[model_fit.Wait] = []
         try:
-            judge(store, settings, email, limit=min(CANDIDATES, limit - asked), spent=spent, status=status, waits=waits)
+            judge(store, settings, email, limit=min(CANDIDATES, limit - asked), spent=spent, status=status, waits=waits, unanswered=unanswered)
         except (httpx.ReadTimeout, httpx.WriteTimeout, httpx.PoolTimeout) as exc:
             wait = waits[-1] if waits else model_fit.background_wait(
                 store, settings, model, status, tokens=QUESTION_TOKENS, written=reply_budget(settings, REPLY_TOKENS)
@@ -211,7 +220,7 @@ def judge_recent(
         if email.id in aside:
             model_fit.done_with(store, model, email.id)
         asked += len(spent)  # a verdict already kept asked nothing
-        weighed += 1
+        weighed += not unanswered
     return weighed
 
 

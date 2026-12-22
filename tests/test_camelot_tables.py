@@ -136,3 +136,50 @@ def test_dot_leaders_are_dropped_and_a_long_cell_of_them_is_quick():
     start = time.monotonic()
     camelot_tables.clean([[". " * 16000 + "x", "1,200"]])
     assert time.monotonic() - start < 1
+
+
+LETTERHEAD = """[page 1]
+[notes]
+Harbor Steel LLC
+Tacoma, WA 98402
+Bill to:
+Spokane, WA 99201
+INVOICE
+
+[facts]
+Invoice number: INV-20417
+Due date: 10/14/2026
+
+[table]
+"""
+ITEMS = """Item | Description | Qty | Amount
+Item: A-100 | Description: Steel bracket, galvanized | Qty: 25 | Amount: 460.00
+Item: A-220 | Description: Hex bolts 3/8 in | Qty: 12 | Amount: 297.00
+Item: not listed | Description: not listed | Qty: Total due | Amount: 757.00"""
+WITH_LETTERHEAD = [
+    ["Harbor Steel LLC", "", "", "INVOICE"],
+    ["Tacoma, WA 98402", "", "", ""],
+    ["Bill to:", "", "Invoice number:", "INV-20417"],
+    ["Spokane, WA 99201", "", "Due date:", "10/14/2026"],
+    ["Item", "Description", "Qty", "Amount"],
+    ["A-100", "Steel bracket, galvanized", "25", "460.00"],
+    ["A-220", "Hex bolts 3/8 in", "12", "297.00"],
+    ["", "", "Total due", "757.00"],
+]
+
+
+def test_an_invoices_items_read_again_with_its_letterhead_are_left_out():
+    ours = LETTERHEAD + ITEMS
+    assert camelot_tables.combine(ours, [WITH_LETTERHEAD]) == ours
+
+
+def test_a_table_with_names_for_rows_read_without_any_is_added():
+    """CloseDesk lost the column names of the items below the letterhead: the second reading has them."""
+    ours = LETTERHEAD + "A-100 | Steel bracket, galvanized | 25 | 460.00\nA-220 | Hex bolts 3/8 in | 12 | 297.00\nTotal due | 757.00"
+    grid = [["Item", "Description", "Qty", "Amount"], *WITH_LETTERHEAD[5:]]
+    assert "Item: A-220 | Description: Hex bolts 3/8 in | Qty: 12 | Amount: 297.00" in camelot_tables.combine(ours, [grid])
+
+
+def test_rows_read_otherwise_are_still_added():
+    ours = LETTERHEAD + ITEMS.replace("Qty: 25 | Amount: 460.00", "Qty: 25").replace("Qty: 12 | Amount: 297.00", "Qty: 460.00")
+    assert camelot_tables.combine(ours, [WITH_LETTERHEAD]).count("[table]") == 2

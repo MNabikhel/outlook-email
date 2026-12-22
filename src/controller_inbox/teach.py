@@ -5,7 +5,10 @@ date...). CloseDesk uses that value for the email at once, and remembers the lab
 How a later file is read: its text is searched for the same label, and the value is taken from just after it on the
 same line, or from the line below when the label was printed above the value. Only a value that reads as that kind
 of field is taken (a date for a date, an amount for the total), so a label the sender prints elsewhere doesn't
-fill a field with the wrong thing.
+fill a field with the wrong thing. A label is only learnt when it finds the value you showed on the file you showed
+it on, and it is looked for in the same way after that (the last "Total", say, where the line items' column is headed
+"Total" too). One address can send several vendors' bills (a payment portal): what was learnt from one vendor's file
+doesn't change what another's says of itself (``letterhead``).
 
 A taught field is a page fix of kind "field" (``fixes.py``): ``now`` is the field, ``was`` the value as read, and
 ``anchor`` holds the label and where the value is from it. Taking the fix back (Undo) forgets it: the email, and the
@@ -19,6 +22,7 @@ import math
 import re
 from dataclasses import replace
 from datetime import date
+from itertools import islice
 from typing import TYPE_CHECKING
 
 from controller_inbox.actions import tasks_before
@@ -274,48 +278,176 @@ def _email_taught(email: EmailRecord, field: str) -> None:
 
 
 def templates(store: Store, sender: str, *, not_attachment: str = "") -> list[dict]:
-    """What was taught on this sender's files, newest first, one per field: {field, label, position}."""
-    seen: set[str] = set()
+    """What was taught on this sender's files, newest first, one per field and vendor: {field, label, position}, with
+    the way the label is looked for (``pick``) and the name at the top of the file it was taught on (``vendor``) when
+    they are known."""
+    seen: set[tuple[str, str]] = set()
     out = []
     for fix in store.sender_fixes(sender, not_attachment=not_attachment):
-        if fix["kind"] != "field" or fix["now"] in seen:
-            continue
         anchor = fix.get("anchor") or {}
-        if not anchor.get("label"):
+        key = (fix["now"], anchor.get("vendor") or "")
+        if fix["kind"] != "field" or key in seen or not anchor.get("label"):
             continue
-        seen.add(fix["now"])
-        out.append({"field": fix["now"], "label": anchor["label"], "position": anchor.get("position") or "right"})
+        seen.add(key)
+        known = {name: anchor[name] for name in ("pick", "vendor") if anchor.get(name)}
+        out.append({"field": fix["now"], "label": anchor["label"], "position": anchor.get("position") or "right", **known})
     return out
+
+
+# Words a file starts with that name no one: what kind of paper it is, and a month.
+_NO_NAME = frozenset(
+    """invoice invoices bill statement tax credit debit memo note receipt page of date dated no number num original copy customer
+    account order purchase estimate quote quotation proforma pro forma sales commercial final remittance advice due total amount
+    document ref reference scanned with the and a for from id january february march april may june july august september
+    october november december""".split()
+)
+_ADDRESSED = re.compile(r"(?i)\W*(?:bill|sold|ship|invoice|deliver)(?:ed)?\s*to\b|\W*(?:to|attn|attention|customer|client)\s*:")
+
+
+def letterhead(text: str) -> str:
+    """The name printed at the top of a file, as its letters: the first words that are neither what kind of paper it
+    is ("INVOICE"), a number nor a date, before the block that says who it is to. "" when it can't be told."""
+    lines = [line for line in (text or "")[:4000].splitlines() if line.strip() and not line.startswith("[")]
+    for line in lines[:8]:
+        for cell in line.split(" | "):
+            if _ADDRESSED.match(cell):
+                return ""
+            words = [word for word in re.findall(r"[A-Za-z][A-Za-z'&.]*", re.sub(r"\S*\d\S*", " ", cell)) if word.strip(".").lower() not in _NO_NAME]
+            name = re.sub(r"[^a-z]", "", " ".join(words).lower())
+            if len(name) >= 4 and not cell.rstrip().endswith(":"):
+                return name[:60]
+    return ""
+
+
+# How a label is looked for on a file, in the order tried: where it stands ("own": as the label of its line or cell;
+# "any": as a column's name too; "loose": after other words on its line, as on a scan whose cells run together) and
+# which of the places counts. A total is the last one on the page, anything else the first.
+_PICKS = {
+    True: ("own last", "own first", "any last", "any first", "loose last", "loose first"),
+    False: ("own first", "own last", "any first", "any last", "loose first", "loose last"),
+}
+_STANDS = {"own": {"own"}, "any": {"own", "column"}, "loose": {"own", "loose"}}
+# A word that makes a longer label of the one after it: "Sub Total", "Order Date".
+_LONGER = re.compile(
+    r"(?i)\b(?:sub|order(?:ed)?|ship(?:ping|ped)?|delivery|due|invoice|statement|purchase|p\.?o\.?|customer|account|tax|vat|net|gross|prior|previous|project|job)[\s.-]*$"
+)
+_CELL_END = re.compile(r" \| |\s{2,}|: ")
+
+
+def _found(lines: list[str], template: dict, *, as_of: date) -> list[tuple[str, str]]:
+    """Every value the template's label finds in a file's lines, top to bottom, with how the label stands there."""
+    pattern = _label_pattern(template["label"])
+    if pattern is None:
+        return []
+    field, below = template["field"], template["position"] == "below"
+    out: list[tuple[str, str]] = []
+    for index, line in enumerate(lines):
+        # A label isn't printed dozens of times on one line: a file that is one long line is still read quickly.
+        for found in islice(pattern.finditer(line), 20):
+            before = _CELL_END.split(line[max(0, found.start() - 200) : found.start()])[-1]
+            words = bool(re.search(r"[A-Za-z]", before))
+            if _LONGER.search(before) or (words and " | " in line):
+                continue  # the end of a longer label: "Total" in "Sub Total", "Date" in "Order Date"
+            rest = line[found.start("after"):][:400]
+            if found.group("after") == " " and not _starts_value(field, rest[1:]):
+                continue  # the start of a longer label: "Total" in "Total VAT"
+            if below:
+                after = next((ln for ln in lines[index + 1 : index + 3] if ln.strip()), "")
+                value = _below(field, line, after, found.start(), as_of=as_of)
+            else:
+                value = value_of(field, rest.partition(" | ")[0] if field == "vendor" and rest.strip(" :|") else rest[:120], as_of=as_of)
+            if value is None:
+                continue
+            first = " | " not in line[: found.start()]
+            alone = rest.lstrip(" :.#").startswith("|") or not rest.strip(" :.#")
+            out.append((value, "loose" if words else "own" if first or alone or below else "column"))
+            break
+    return out
+
+
+def _picked(places: list[tuple[str, str]], pick: str) -> str | None:
+    stands, _, which = pick.partition(" ")
+    values = [value for value, stand in places if stand in _STANDS[stands]]
+    return values[-1 if which == "last" else 0] if values else None
+
+
+def _same_value(field: str, one: str, two: str) -> bool:
+    if field == "total":
+        return abs(float(one) - float(two)) < 0.005
+    return re.sub(r"\W", "", one).lower() == re.sub(r"\W", "", two).lower()
+
+
+def learnable(fix: dict, text: str, *, as_of: date) -> dict:
+    """The taught field with how its label finds the value again (``pick``) on the file it was shown on, whose text
+    is ``text``, and the name at the top of that file. When the label doesn't find it (it is printed in other places,
+    over other figures), it isn't learnt: the fix keeps the value and has no label."""
+    from controller_inbox.documents import without_deletions
+
+    anchor = dict(fix["anchor"])
+    if not anchor.get("label"):
+        return fix
+    template = {"field": fix["now"], "label": anchor["label"], "position": anchor["position"]}
+    places = _found(without_deletions(text or "").splitlines(), template, as_of=as_of)
+    for pick in _PICKS[fix["now"] == "total"]:
+        value = _picked(places, pick)
+        if value is not None and _same_value(fix["now"], value, anchor["value"]):
+            return {**fix, "anchor": {**anchor, "pick": pick, "vendor": letterhead(text)}}
+    return {**fix, "anchor": {**anchor, "label": "", "position": "", "unread": anchor["label"]}}
 
 
 def read_with(text: str, learnt: list[dict], *, as_of: date) -> dict[str, dict]:
-    """The fields read from ``text`` with what was taught on the sender's other files: {field: {value, label}}."""
+    """The fields read from ``text`` with what was taught on the sender's other files: {field: {value, label}}. A
+    value found with a label taught on another vendor's file also has ``other_vendor``."""
     from controller_inbox.documents import without_deletions
 
-    lines = without_deletions(text or "").splitlines()
+    text = without_deletions(text or "")
+    lines = text.splitlines()
+    letters = re.sub(r"[^a-z]", "", text.lower()) if any(template.get("vendor") for template in learnt) else ""
+
+    def strange(template: dict) -> bool:
+        return bool(template.get("vendor")) and template["vendor"] not in letters
+
     out: dict[str, dict] = {}
-    for template in learnt:
-        pattern = _label_pattern(template["label"])
-        if pattern is None:
+    # What this vendor's own files taught first, then what can't be told, then another vendor's.
+    for template in sorted(learnt, key=lambda t: 2 if strange(t) else 0 if t.get("vendor") else 1):
+        field, total = template["field"], template["field"] == "total"
+        if field in out:
             continue
-        field = template["field"]
-        for index, line in enumerate(lines):
-            value = None
-            for found in pattern.finditer(line):
-                rest = line[found.start("after"):]
-                if found.group("after") == " " and not _starts_value(field, rest[1:]):
-                    continue  # the start of a longer label: "Total" in "Total VAT"
-                if template["position"] == "below":
-                    after = next((ln for ln in lines[index + 1 : index + 3] if ln.strip()), "")
-                    value = _below(field, line, after, found.start(), as_of=as_of)
-                else:
-                    value = value_of(field, rest[:120], as_of=as_of)
-                if value is not None:
-                    break
-            if value is not None:
-                out[field] = {"value": value, "label": template["label"]}
-                break
+        picks = _PICKS[total]
+        if template.get("pick"):
+            # As it was found on the file it was taught on; a total's label isn't then taken for a column's name.
+            picks = (template["pick"], *(pick for pick in picks if pick != template["pick"] and not (total and pick.startswith("any"))))
+        places = _found(lines, template, as_of=as_of)
+        value = next((value for pick in picks if (value := _picked(places, pick)) is not None), None)
+        if value is not None:
+            out[field] = {"value": value, "label": template["label"], **({"other_vendor": True} if strange(template) else {})}
     return out
+
+
+def _was_read(fields: ExtractedFields, field: str) -> bool:
+    """Whether the file says the field itself, by a label the scripts know."""
+    read = without_taught(fields, field)
+    if field == "total":
+        return read.primary_amount is not None
+    name = TAUGHT_LISTS.get(field)
+    return bool(name and getattr(read, name))
+
+
+def with_learnt(fields: ExtractedFields, text: str, learnt: list[dict], *, as_of: date) -> tuple[ExtractedFields, list[str]]:
+    """A file's ``fields`` with what its sender's other files teach read from its ``text``, and which were filled. What
+    you taught on the file itself stays, and so does what the file says of itself when the label was learnt from
+    another vendor's file."""
+    filled = []
+    for field, got in read_with(text, learnt, as_of=as_of).items():
+        if (fields.taught.get(field) or {}).get("by") == "you":
+            continue
+        if got.get("other_vendor") and _was_read(fields, field):
+            if field in fields.taught:
+                fields = without_taught(fields, field)
+            continue
+        fields = with_taught(fields, field, got["value"], by="learnt", label=got["label"])
+        filled.append(field)
+    return fields, filled
 
 
 def _label_pattern(label: str) -> re.Pattern | None:
@@ -372,11 +504,9 @@ def apply_learnt(store: Store, email: EmailRecord, *, as_of: date) -> list[str]:
         learnt = templates(store, email.sender_email, not_attachment=att.id)
         if not learnt:
             continue
-        found = read_with(att.extracted_text or "", learnt, as_of=as_of)
-        for field, got in found.items():
-            if (att.extracted_fields.taught.get(field) or {}).get("by") == "you":
-                continue
-            att.extracted_fields = with_taught(att.extracted_fields, field, got["value"], by="learnt", label=got["label"])
+        att.extracted_fields, found = with_learnt(att.extracted_fields, att.extracted_text or "", learnt, as_of=as_of)
+        for field in found:
+            got = att.extracted_fields.taught[field]
             if (merged.taught.get(field) or {}).get("by") != "you":
                 merged = with_taught(merged, field, got["value"], by="learnt", label=got["label"])
             filled.append(field)
@@ -391,7 +521,7 @@ def refile(store: Store, settings, email: EmailRecord, *, ctx=None, codes: bool 
     """Save the email with its fields as now taught, and file it again from them: due dates, tasks, priority and
     the AP cost code follow. Tasks already done stay done. ``ctx`` is the fraud check's trust context, when the
     caller files several emails; ``codes=False`` leaves the cost codes for the caller to refresh."""
-    from controller_inbox import cost_codes, fraud
+    from controller_inbox import cost_codes, fraud, statements
 
     # Reading the page can take a while, and meanwhile you may have corrected the email or given a verdict on it: the
     # fields go on the email as it is now, and it is filed from that.
@@ -416,6 +546,7 @@ def refile(store: Store, settings, email: EmailRecord, *, ctx=None, codes: bool 
         store.upsert_email(email, unless_changed=True)
     except Changed:
         pass  # given a verdict or corrected this moment: it stays as that filed it, with the fields as taught
+    statements.forget(store)
     if codes:
         cost_codes.refresh(store, settings, email_ids=[email.id])
     return store.get_email(email.id) or email
@@ -489,9 +620,7 @@ def file_read_again(store: Store, email: EmailRecord, att: AttachmentRecord, anc
         if entry.get("by") == "you" and entry.get("value"):
             fresh = with_taught(fresh, field, str(entry["value"]), by="you", label=entry.get("label", ""))
     learnt = templates(store, email.sender_email, not_attachment=att.id) if email.sender_email else []
-    for field, got in read_with(text, learnt, as_of=anchor).items():
-        if (fresh.taught.get(field) or {}).get("by") != "you":
-            fresh = with_taught(fresh, field, got["value"], by="learnt", label=got["label"])
+    fresh, _filled = with_learnt(fresh, text, learnt, as_of=anchor)
     return invoices.of_file(replace(att, extracted_text=text, extracted_fields=fresh), anchor)
 
 
@@ -515,7 +644,7 @@ def email_read_again(email: EmailRecord, anchor: date) -> ExtractedFields:
 
 
 # Changed whenever a bill's number, total or day due is read differently, so stored bills are read again.
-FIGURES_VERSION = "1"
+FIGURES_VERSION = "2"
 
 
 def bills_read_again(store: Store, settings, *, batch: int = 50) -> int:

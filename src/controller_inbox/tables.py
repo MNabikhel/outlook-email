@@ -18,11 +18,15 @@ import re
 BLANK = "not listed"
 EMPTY = "(empty)"
 
+# The currencies an amount can be written with by their code ("EUR 1,234.56", "1,234.56 USD").
+CURRENCY_CODES = (
+    r"(?:EUR|USD|GBP|CHF|CAD|AUD|NZD|JPY|SEK|NOK|DKK|PLN|CZK|HUF|MXN|INR|CNY|HKD|SGD|ZAR|BRL|KRW|ILS|TRY|RUB|THB|PHP|VND|AED|SAR)"
+)
 _MONTH = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?"
 # A negative figure can be "(1,250.00)", "$(1,250.00)" (a currency sign before its parentheses), "-1,250.00",
 # "–1,250.00" (a typeset minus), or "1,250.00-" with its minus last, as SAP and Oracle reports print it.
 _VALUE_RE = re.compile(
-    r"[(\-+−–]?\s*[$€£¥]?\s*[(\-+−–]?\d[\d,.' ]*(?:%|k|m|bn|x)?[-−]?\)?"
+    r"[(\-+−–]?\s*(?:[$€£¥]|" + CURRENCY_CODES + r")?\s*[(\-+−–]?\d[\d,.' ]*(?:%|k|m|bn|x|" + CURRENCY_CODES + r")?[-−]?\)?"
     r"|\d{1,4}[-/.]\d{1,2}(?:[-/.]\d{1,4})?"
     r"|\d{1,2}(?:st|nd|rd|th)?\s+" + _MONTH + r"(?:,?\s+\d{2,4})?"
     r"|" + _MONTH + r"\s+\d{1,2}(?:st|nd|rd|th)?(?:,?\s+\d{2,4})?"
@@ -41,6 +45,11 @@ _PERIOD_RE = re.compile(
 )
 
 
+def is_period(cell: str) -> bool:
+    """A year, a month or a date: what can stand over a column of figures."""
+    return bool(_PERIOD_RE.fullmatch((cell or "").strip()))
+
+
 def is_value(cell: str) -> bool:
     """A number, amount, percentage, date or yes/no, the kind of cell a header row doesn't have."""
     return bool(_VALUE_RE.fullmatch((cell or "").strip()))
@@ -51,7 +60,8 @@ _FORMULA_RE = re.compile(r"(?:^|\s\()=[A-Z]")
 _BUCKET_RE = re.compile(r"(?i)(?:\d{1,3}\s*(?:-|–|to)\s*\d{1,3}|(?:over|>)\s*\d{1,3}|\d{1,3}\s*\+)(?:\s*days?)?")
 
 
-def _value_of(cell: str) -> str:
+def without_formula(cell: str) -> str:
+    """A workbook cell without the formula written after its value."""
     return re.sub(r"\s*\(=.*\)$", "", cell)
 
 
@@ -68,17 +78,17 @@ def has_header(rows: list[list[str | None]], *, marked: bool = False, bold_first
         return False
     first = [cell.strip() for cell in rows[0] if cell is not None]
     filled = [cell for cell in first if cell]
-    if len(filled) < 2 or (len(set(filled)) != len(filled) and not _repeated_block(filled)):
+    if len(filled) < 2 or (len(set(filled)) != len(filled) and not _repeated_block(filled) and not _repeated_apart(rows)):
         return False
     # A year or a month over each column ("2026", "Oct 2026") names it when the file marks the row as headings, or
     # when a word heads the row and figures sit under two or more periods ("Account | Sep 2026 | Oct 2026").
     periods = marked or bold_first or _period_headings(rows)
     # An aging's buckets ("1-30", "61-90", "Over 90") head their columns beside words ("Vendor", "Current").
-    words = sum(1 for cell in filled if not is_value(_value_of(cell)) and not _BUCKET_RE.fullmatch(cell))
+    words = sum(1 for cell in filled if not is_value(without_formula(cell)) and not _BUCKET_RE.fullmatch(cell))
     buckets = words >= 2
     if any(
         (
-            is_value(_value_of(cell))
+            is_value(without_formula(cell))
             and not (periods and _PERIOD_RE.fullmatch(cell))
             and not (buckets and _BUCKET_RE.fullmatch(cell))
             # "No" beside other headings is the line number's column ("No | Description | Qty"), not a no.
@@ -117,6 +127,18 @@ def _repeated_block(labels: list[str]) -> bool:
     return False
 
 
+def _repeated_apart(rows: list[list[str | None]]) -> bool:
+    """Labels repeated only across a column that is empty all the way down ("Account | Actual | Budget", a gap,
+    "Actual | Budget"): the two halves of one table, set apart to be read more easily."""
+    halves: list[list[str]] = [[]]
+    for column, label in enumerate(rows[0]):
+        if label and label.strip():
+            halves[-1].append(label.strip())
+        elif halves[-1] and not any(column < len(row) and (row[column] or "").strip() for row in rows):
+            halves.append([])
+    return len([half for half in halves if half]) > 1 and all(len(set(half)) == len(half) for half in halves)
+
+
 def _period_headings(rows: list[list[str | None]]) -> bool:
     """A first row of a word, then two or more distinct periods, each over a column of figures that are not periods
     themselves: "Account | Sep 2026 | Oct 2026 | Nov 2026" over each account's months."""
@@ -135,10 +157,15 @@ def _period_headings(rows: list[list[str | None]]) -> bool:
     return True
 
 
-_AMOUNT_RE = re.compile(r"[(\-−–]?\s*[$€£¥]?\s*[(\-−–]?\d[\d,]*(?:\.\d+)?%?\)?")
+_AMOUNT_RE = re.compile(r"[(\-−–]?\s*(?:[$€£¥]|" + CURRENCY_CODES + r")?\s*[(\-−–]?\d[\d,]*(?:\.\d+)?%?\)?")
 _MONEY_RE = re.compile(r"[$€£¥]|\d,\d{3}|\.\d\d\b")
 # A field a form fills in with a number that is not an amount: "Invoice No.", "PO Number", "Vendor #", "Tax ID".
 _ID_LABEL_RE = re.compile(r"(?i)(?:\b(?:no|nos|number|id|code|ref|reference)\.?|#)\s*:?$")
+
+
+def is_amount(cell: str) -> bool:
+    """A number or an amount of money, not a date or a word."""
+    return bool(_AMOUNT_RE.fullmatch(without_formula((cell or "").strip())))
 
 
 def _names_over_amounts(rows: list[list[str | None]]) -> bool:

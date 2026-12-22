@@ -56,8 +56,9 @@ def test_codes_confirmed_before_this_version_are_kept_by_sender_too(store, setti
     with store.connect() as conn:
         conn.execute("DROP INDEX IF EXISTS idx_cost_codings_sender")
         conn.execute("ALTER TABLE cost_codings DROP COLUMN sender_email")
+        conn.execute("ALTER TABLE cost_codings DROP COLUMN vendor")
     again = Store(settings.db_path)
-    assert [item["code"] for item in again.last_confirmed_codes("ar@redline.com")] == ["5010.100"]
+    assert [[item["code"] for item in codes] for _id, codes, _vendor in again.confirmed_codes("ar@redline.com")] == [["5010.100"]]
 
 
 def test_the_sample_mailbox_keeps_how_long_to_wait_and_which_model_to_keep(store, settings):
@@ -221,3 +222,20 @@ def test_an_email_without_a_subject_has_words_to_click_everywhere(client, loaded
         found.pop("log", None)
         walk(found, path)
     assert empty == [] and "****" not in client.get("/api/digest", headers=PAGE).json()["markdown"]
+
+
+def test_a_deleted_invoices_code_goes_to_its_own_vendor_only(store, settings):
+    """Many vendors bill through one address: the vendor is kept with the code, as the email is gone."""
+    _codes(settings)
+
+    def bill(email_id, vendor):
+        text = f"{vendor}\nINVOICE\nInvoice Number: {email_id}-100\nTotal $1,234.00\n".encode()
+        file = RawAttachment(id="a1", filename=f"{email_id}.txt", content_type="text/plain", size_bytes=len(text), content=text)
+        _mail(store, settings, email_id, f"Invoice {email_id}-100", "Please find the invoice attached.", sender="quickbooks@notification.intuit.com", files=[file])
+        return [item["code"] for item in store.cost_coding(email_id)["codes"]]
+
+    bill("H1", "Harbor Steel LLC")
+    cost_codes.revise(store, settings, "H1", ["5010.100"])
+    store.delete_emails(["H1"])
+    assert bill("H2", "Harbor Steel LLC") == ["5010.100"]
+    assert bill("N1", "Northwind Paper Inc") == []
