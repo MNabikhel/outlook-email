@@ -51,6 +51,17 @@ def test_a_bill_in_dollars_beside_euros_keeps_the_month_first():
     assert extract_fields(text, as_of=SENT).primary_due == "2026-10-03"
 
 
+@pytest.mark.parametrize("text, due", [
+    ("Invoice no: A-1180\nInvoice date: 09/01/2026\nDue date: 10/01/2026\nTotal due \u20ac4,500.00", "2026-10-01"),  # else 10 January, eight months before it came
+    ("Please approve the EUR 4,500.00 for Dublin Pumps by 10/05/2026.", "2026-10-05"),
+    ("The EUR ledger closes early. Please reply by 10/05/2026.", "2026-10-05"),
+    ("Invoice no: A-1180\nInvoice date: 09/03/2026\nDue date: 10/03/2026\nTotal due USD 4,500.00\nWe also take EUR.", "2026-10-03"),
+])
+def test_euros_alone_dont_turn_an_american_day_round(text, due):
+    """Written either way, the day that lies nearer to when the mail came is meant."""
+    assert extract_fields(text, as_of=SENT).primary_due == due
+
+
 def test_a_german_invoices_block_of_labels_is_read():
     text = "[table]\nRechnungsnummer | 2026-0815\nRechnungsnummer: Rechnungsdatum | 2026-0815: 04.09.2026\nRechnungsnummer: Fällig am | 2026-0815: 04.10.2026\n\nGesamtbetrag 2.165,80 €"
     fields = extract_fields(text, as_of=SENT)
@@ -135,6 +146,35 @@ def test_a_hidden_sheets_old_invoice_is_not_the_bill(store, settings):
     assert "0021" in kept.extracted_fields.account_last4, "and a bank number there still counts"
 
 
+@pytest.mark.parametrize("shown, old, due", [
+    ([], [("Terms", "Net 10"), ("Invoice Date", "09/10/2026")], ""),
+    ([("Terms: Net 30",), ("Invoice Date", "09/10/2026")], [("Terms: Net 10",), ("Invoice Date", "01/10/2026")], "2026-10-10"),
+])
+def test_a_hidden_sheets_terms_are_not_the_bills(store, settings, shown, old, due):
+    """The day due is worked out from the terms and the date on the sheets one sees, not last year's."""
+    from openpyxl import Workbook
+
+    from controller_inbox import bills
+    from controller_inbox.models import RawAttachment, RawMessage
+    from controller_inbox.pipeline import process_message
+
+    wb = Workbook()
+    hidden = wb.create_sheet("Old invoice")
+    hidden.sheet_state = "hidden"
+    for row in (("INVOICE",), ("Invoice No", "PC-6105"), ("Total Due", 6650.0), *shown):
+        wb.active.append(row)
+    for row in (("INVOICE",), *old):
+        hidden.append(row)
+    out = io.BytesIO()
+    wb.save(out)
+    now = datetime(2026, 9, 15, 15, tzinfo=timezone.utc)
+    file = RawAttachment(id="a", filename="bill.xlsx", content_type="", size_bytes=len(out.getvalue()), content=out.getvalue())
+    process_message(RawMessage(id="m", subject="Invoice attached", sender_name="Prairie Concrete", sender_email="ar@prairie.example", received_at=now, body_text="Our invoice is attached.",
+                               body_preview="", has_attachments=True, attachments=[file], internet_message_id="<m@x>"), store, settings, now=now)
+    [bill] = [bill for group in bills.board(store, settings, now.date())["groups"] for bill in group["bills"]]
+    assert (bill["invoice"], bill["amount"], bill["due"]) == ("PC-6105", 6650.0, due)
+
+
 @pytest.mark.parametrize("label", ["Net amount due this invoice", "Amount due this period", "Balance due on this invoice", "Total due this billing", "Amount payable for this invoice"])
 @pytest.mark.parametrize("row", ["{} $45,000.00", "{}: $45,000.00", "{} | $45,000.00", "Qty: {} | Amount: $45,000.00"])
 def test_what_this_invoice_asks_for_is_what_is_owed(label, row):
@@ -154,3 +194,11 @@ def test_a_csv_that_names_its_own_separator_is_shown_as_it_is_read():
     assert "sep=" not in documents.csv_text(data, "bill.csv") and "(512" in documents.csv_text(data, "bill.csv")
     rows = sheet_preview.preview(data, "bill.csv")["sheets"][0]["rows"]
     assert [[cell["v"] for cell in row["cells"]] for row in rows] == [["Invoice Number", "Due Date", "Amount"], ["SP-77", "10/08/2026", "(512,40)"]]
+
+
+def test_a_tab_separated_file_is_cut_at_its_tabs_whatever_commas_it_holds():
+    """Names and amounts with commas, and no heading row: its cells were cut at the commas, and 1,250.00 was 250.00."""
+    data = b"Acme, Inc.\t1,250.00\nBolt, LLC\t2,300.00\nCarr, Co\t3,100.00\n"
+    assert "B1: 1,250.00" in documents.csv_text(data, "bills.tsv")
+    rows = sheet_preview.preview(data, "bills.tsv")["sheets"][0]["rows"]
+    assert [[cell["v"] for cell in row["cells"]] for row in rows][0] == ["Acme, Inc.", "1,250.00"]

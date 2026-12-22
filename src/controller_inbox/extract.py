@@ -1248,18 +1248,38 @@ def _when_done(match: re.Match[str], as_of: date) -> bool:
     return bool(_DONE.search(before)) and (parse_due_date(match.group("day"), as_of=as_of) or "9999") < as_of.isoformat()
 
 
-_FIGURE_DATE = re.compile(r"(?<![\w/.-])(\d{1,2})[/-](\d{1,2})[/-](?:\d{4}|\d{2})(?![\w/-])")
-_ABROAD = re.compile(r"[£€]|\b(?:GBP|EUR|VAT|tax\s+point)\b", re.IGNORECASE)
+_FIGURE_DATE = re.compile(r"(?<![\w/.-])(\d{1,2})[/-](\d{1,2})[/-](\d{4}|\d{2})(?![\w/-])")
+_BRITISH = re.compile(r"£|\bGBP\b|\bVAT\b|\btax\s+point\b", re.IGNORECASE)
+_EUROS = re.compile(r"€|\bEUR\b", re.IGNORECASE)
+_IN_DOLLARS = re.compile(r"\b(?:USD|CAD|CDN|dollars)\b", re.IGNORECASE)
 
 
-def reads_day_first(text: str) -> bool:
+def _nearer_day_first(dates: set[tuple[int, int, int]], as_of: date) -> bool:
+    """Whether dates that can be read both ways lie nearer to ``as_of`` read day first."""
+    def away(day_first: bool) -> int:
+        return sum(abs((date(year, b if day_first else a, a if day_first else b) - as_of).days) for a, b, year in dates)
+
+    try:
+        return away(True) <= away(False)
+    except ValueError:  # a 0, or the year 0000
+        return False
+
+
+def reads_day_first(text: str, as_of: date | None = None) -> bool:
     """Whether 09/01/2027 in this text is the 9th of January. Only when the text shows it: another of its dates can be
     read no other way ("14/12/2026") and none is written month first, or none says either way and its money is in
-    pounds or euros or it charges VAT, with no dollar sign anywhere."""
-    pairs = {(int(a), int(b)) for a, b in _FIGURE_DATE.findall(text)}
-    if any(b > 12 for _a, b in pairs):
+    pounds or it charges VAT, with no dollar sign anywhere. In euros, which a supplier here may bill in too, the reading
+    nearer to ``as_of``, the day the text came, counts."""
+    dates = {(int(a), int(b), int(year) + 2000 * (len(year) == 2)) for a, b, year in _FIGURE_DATE.findall(text)}
+    if any(b > 12 for _a, b, _year in dates):
         return False
-    return any(a > 12 for a, _b in pairs) or ("$" not in text and _ABROAD.search(text) is not None)
+    if any(a > 12 for a, _b, _year in dates):
+        return True
+    if not dates or "$" in text:
+        return False
+    if _BRITISH.search(text):
+        return True
+    return _EUROS.search(text) is not None and not _IN_DOLLARS.search(text) and (as_of is None or _nearer_day_first(dates, as_of))
 
 
 def _due_dates(text: str, *, as_of: date, billed: bool) -> list[str]:
@@ -1269,7 +1289,7 @@ def _due_dates(text: str, *, as_of: date, billed: bool) -> list[str]:
     owed: list[str] = []
     asked: list[str] = []
     every: list[str] = []
-    day_first = reads_day_first(text)
+    day_first = reads_day_first(text, as_of)
     for match in DUE_RE.finditer(text):
         day = parse_due_date(match.group("day"), as_of=as_of, day_first=day_first, past=_WAS_DUE.search(text[max(0, match.start() - 12) : match.end()]) is not None)
         if not day:
@@ -1750,12 +1770,17 @@ _DUE_ON_THIS = re.compile(r"\b(due|payable|owed|owing)\s+(?:(?:on|for)\s+)?this\
 _HIDDEN_SHEET = re.compile(r'^\[sheet "[^\n]* hidden\]\n(?:(?!\[sheet ")[^\n]*(?:\n|\Z))*', re.MULTILINE)
 
 
+def on_show(text: str) -> str:
+    """A workbook's text without its hidden sheets: last year's invoice or a price list, hidden and not gone, isn't
+    what the invoice says."""
+    return _HIDDEN_SHEET.sub("", text) if " hidden]\n" in text else text
+
+
 def extract_fields(text: str, *, as_of: date, extra_vendor: str | None = None) -> ExtractedFields:
     hidden = ""
     if " hidden]\n" in text:
-        # Last year's invoice or a price list, hidden in the workbook and not gone: only its bank numbers count.
-        hidden = _one_row_tables("\n".join(_HIDDEN_SHEET.findall(text)))
-        text = _HIDDEN_SHEET.sub("", text)
+        hidden = _one_row_tables("\n".join(_HIDDEN_SHEET.findall(text)))  # only its bank numbers count
+        text = on_show(text)
     text = _DUE_ON_THIS.sub(r"\1", text)
     text = money.with_commas(without_deletions(in_english(text)))  # a figure struck out under Track Changes isn't the invoice's
     if reads_as_credit(text):

@@ -25,7 +25,7 @@ from itertools import islice
 
 from controller_inbox import memo, plain_bills, who_owes
 from controller_inbox.clock import day_words
-from controller_inbox.extract import _ANY_DATE, _MONTH, _one_row_tables, due_days_listed, extract_fields, parse_due_date, reads_day_first
+from controller_inbox.extract import _ANY_DATE, _MONTH, _one_row_tables, due_days_listed, extract_fields, on_show, parse_due_date, reads_day_first
 from controller_inbox.models import AttachmentRecord, DocumentType, EmailRecord, ExtractedFields
 from controller_inbox.store import invoice_key
 
@@ -267,7 +267,7 @@ def _work_day(text: str, received: date) -> date | None:
     found = [match for said in (_WORK_DONE, _FINISHED_THEN) for match in said.finditer(text)]
     if any(_AND_ANOTHER_DAY.match(text, match.end()) for match in found):
         return None  # "delivered 9/10 and 9/15"
-    days = {_gone_day(match.group("day"), received, reads_day_first(text)) for match in found} - {None}
+    days = {_gone_day(match.group("day"), received, reads_day_first(text, received)) for match in found} - {None}
     return days.pop() if len(days) == 1 else None
 
 
@@ -310,7 +310,7 @@ def invoice_date(text: str, received: date, number: str = "") -> date | None:
     """The date an invoice prints as its own: the one labelled so, or written with its number ("9003318821 /
     12/15/2026"), or its only "Date", or the one that stands alone near its top as on a letter."""
     text = _one_row_tables(text)
-    day_first = reads_day_first(text)
+    day_first = reads_day_first(text, received)
 
     def read(raw: str) -> date | None:
         day = parse_due_date(raw, as_of=received, day_first=day_first, past=True)
@@ -411,7 +411,7 @@ def _of(files: Files, fields: ExtractedFields, body: str, received: date) -> lis
     email's. An email whose files are no invoices, or that has none, is one invoice itself."""
     found, unread = _in_files(files, received)
     if not found:
-        text = "\n".join([body, *(att.extracted_text or "" for att, _kind in files)])
+        text = "\n".join([body, *(on_show(att.extracted_text or "") for att, _kind in files)])
         number = fields.primary_invoice or ""
         return [_dated(Invoice(WHOLE_EMAIL, None, fields, text, number, fields.primary_amount), [fields.primary_due], [text], received)]
     # The days the email's own text names, which are for all it brings.
@@ -565,7 +565,7 @@ def _with_pay_apps(every: list[Invoice]) -> tuple[list[Invoice], tuple[str, ...]
 
 def _parts(att: AttachmentRecord, received: date) -> list[Invoice]:
     """The invoices in one file: one, or one for each when its pages are several invoices."""
-    fields, text = att.extracted_fields, att.extracted_text or ""
+    fields, text = att.extracted_fields, on_show(att.extracted_text or "")
     key = att.sha256 or att.id
     if len(set(fields.invoice_numbers)) > 1 and "\n[page 2]" in text and not fields.pay_app:
         pages = _by_page(text, received)

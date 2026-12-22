@@ -1741,6 +1741,8 @@ def csv_dialect(text: str, filename: str):
     named = re.match(r"sep=(.)[ \t]*(?:\r\n|\n|\r|$)", text)
     if named:
         return text[named.end():], type("Named", (csv.excel,), {"delimiter": named.group(1)})
+    if filename.lower().endswith(".tsv") and "\t" in text[:4096]:
+        return text, csv.excel_tab  # named for its tabs: the commas are its names' and amounts' own
     try:
         dialect = csv.Sniffer().sniff(text[:4096], delimiters=",;\t|")
         # The sniffer turns doubled quotes off when its sample has none, and a quote written twice further down
