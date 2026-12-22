@@ -106,6 +106,9 @@ def held_elsewhere(data_dir: Path, *, sleep=time.sleep, clock=time.monotonic, on
     """The name of another computer that has CloseDesk open on ``data_dir`` now, or "". Answers at once unless another
     computer's mark is there, which is then watched for up to ``WATCH`` seconds."""
     first = read_mark(data_dir)
+    if first is None and (Path(data_dir) / MARK_NAME).exists():
+        sleep(POLL)  # met as it was being written
+        first = read_mark(data_dir)
     if first is None or _mine(first):
         return ""
     if on_wait:
@@ -121,6 +124,16 @@ def held_elsewhere(data_dir: Path, *, sleep=time.sleep, clock=time.monotonic, on
         if not _mine(now) and (now.get("run"), now.get("beat")) != (first.get("run"), first.get("beat")):
             return str(now["computer"])
     return ""
+
+
+def take_over(data_dir: Path) -> None:
+    """Once another computer's mark has been found to stand still: ours in its place, so the CloseDesk started next
+    doesn't watch it all over again."""
+    found = read_mark(data_dir)
+    if found is not None and not _mine(found):
+        mark = Mark(data_dir)
+        mark._left = True  # nobody keeps this one fresh: the CloseDesk started next takes it away as it closes
+        mark.beat()
 
 
 def refusal(name: str) -> str:
@@ -147,6 +160,8 @@ class Mark:
         self.other = ""  # another computer seen writing here since this one started
         self._count = 0
         self._quiet = 0
+        self._beside = False  # whether a mark of this computer's was there first: another CloseDesk here may be open
+        self._left = False
         self._over = threading.Event()
         self._thread: threading.Thread | None = None
         self._lock = threading.Lock()
@@ -154,6 +169,8 @@ class Mark:
     def _write(self) -> None:
         self._count += 1
         said = {"computer": computer_name(), "id": computer_id(), "card": hardware(), "run": self.run, "beat": self._count, "time": time.time()}
+        if self._left:
+            said["left"] = True
         try:
             self.path.write_text(json.dumps(said), encoding="utf-8")
         except OSError:
@@ -163,7 +180,10 @@ class Mark:
         with self._lock:
             if self._over.is_set():
                 return
-            found = read_mark(self.path.parent) if self._count else None  # the first takes the place of what is left
+            found = read_mark(self.path.parent)
+            if not self._count:  # the first takes the place of what is there
+                self._beside = found is not None and _mine(found) and not found.get("left")
+                found = None
             if found is not None and not _mine(found):
                 if not self.other:
                     print(opened_elsewhere(str(found["computer"])), file=sys.stderr, flush=True)
@@ -189,7 +209,9 @@ class Mark:
         with self._lock:
             self._over.set()
             found = read_mark(self.path.parent)
-            if found is not None and found.get("run") == self.run:
+            # Left where it was here before we were: the one still open here would be unmarked until its next write.
+            # (With none open it stands still, and locks nobody out.)
+            if not self._beside and found is not None and found.get("run") == self.run:
                 try:
                     self.path.unlink()
                 except OSError:
@@ -204,7 +226,7 @@ _SERVICES = (
     ("Google Drive", re.compile(r"google ?drive", re.I)),
     ("iCloud Drive", re.compile(r"iclouddrive|icloud drive", re.I)),
 )
-_NETWORK_TYPES = {"cifs", "smb3", "smbfs", "nfs", "nfs4", "afpfs", "webdav", "davfs", "fuse.sshfs", "9p"}
+_NETWORK_TYPES = {"cifs", "smb3", "smbfs", "nfs", "nfs4", "afpfs", "webdav", "davfs", "fuse.sshfs"}
 
 
 def place_warning(folder, *, what: str = "CloseDesk's folder", platform: str = "", env=None, home=None, mounts: str | None = None, drive_type=None) -> str:

@@ -115,6 +115,31 @@ def test_closing_takes_the_mark_away_and_another_computers_is_left(monkeypatch, 
     assert sf.read_mark(tmp_path)["computer"] == "HOME-LAPTOP"
 
 
+def test_once_a_left_mark_is_found_still_the_next_start_does_not_watch_it_again(monkeypatch, tmp_path):
+    _mark_of(monkeypatch, tmp_path, "OFFICE-PC", tmp_path)
+    _computer(monkeypatch, tmp_path, "HOME-LAPTOP")
+    sf.take_over(tmp_path)
+    held, clock = _held(tmp_path)
+    assert held == "" and clock.waits == 0
+
+
+def test_a_second_start_here_that_ends_leaves_the_open_one_marked(monkeypatch, tmp_path):
+    _mark_of(monkeypatch, tmp_path, "OFFICE-PC", tmp_path)
+    second = _mark_of(monkeypatch, tmp_path, "OFFICE-PC", tmp_path)  # a status check, a second double-click
+    second.stop()
+    assert sf.read_mark(tmp_path)["computer"] == "OFFICE-PC"
+
+
+def test_a_taken_over_mark_is_removed_by_the_start_that_follows(monkeypatch, tmp_path):
+    _mark_of(monkeypatch, tmp_path, "OFFICE-PC", tmp_path)
+    _computer(monkeypatch, tmp_path, "HOME-LAPTOP")
+    sf.take_over(tmp_path)
+    mine = sf.Mark(tmp_path)
+    mine.beat()
+    mine.stop()
+    assert not (tmp_path / sf.MARK_NAME).exists()
+
+
 def test_a_mark_that_goes_or_cannot_be_read_refuses_nobody(monkeypatch, tmp_path):
     _mark_of(monkeypatch, tmp_path, "OFFICE-PC", tmp_path)
     _computer(monkeypatch, tmp_path, "HOME-LAPTOP")

@@ -1604,6 +1604,7 @@ def prepare(args, webview) -> App | None:
         if other:  # before the database is looked at
             tell(shared_folder.refusal(other))
             return None
+        shared_folder.take_over(settings.data_dir)
     if not running and _database_damaged(settings):
         return None
     return App(webview, url=url_for(host, port), port=port, owned=not running, log=log_path(), host=args.host)
