@@ -5,7 +5,7 @@
 
 import { h, icon, append, replace, toast, plural, reducedMotion } from "./dom.js";
 import { getJSON, inSentence, postJSON, postStream, unanswered } from "./api.js";
-import { formatAnswer, mailHref, fileHref, lookedAt, whenSaid } from "./format.js";
+import { formatAnswer, mailHref, fileHref, lookedAt, chatWhen, dayWord } from "./format.js";
 import { asked, questionId, stopWriting, tooLong, watchAnswer } from "./waiting.js";
 import { vendorUrl } from "./vendor.js";
 
@@ -456,12 +456,15 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
       );
       return;
     }
+    let day = ""; // a line says the day above the first question of each
     replace(
       log,
-      turns.map((turn) => {
+      turns.flatMap((turn) => {
         const el = turnEl(turn);
         elements.set(turn, el);
-        return el;
+        if (turn.role !== "user" || !turn.at || dayWord(turn.at) === day) return [el];
+        day = dayWord(turn.at);
+        return [h("p", { class: "msg-day" }, chatWhen(turn.at)), el];
       })
     );
     log.scrollTop = log.scrollHeight;
@@ -710,7 +713,7 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
     clearTimeout(lookTimer);
     // null: about all mail, whatever is open; none given: the email in scope.
     const about = emailId === null ? null : emailId || (scope && !scopeOff ? scope.id : null);
-    turns.push({ role: "user", text: question });
+    turns.push({ role: "user", text: question, at: new Date().toISOString() });
     const answer = { role: "assistant", text: "", sources: [], steps: [], notes: [], pending: true };
     turns.push(answer);
     const talk = (live = { id: chatId, title: title.textContent, turns, files });
@@ -914,7 +917,7 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
             "button",
             { type: "button", class: "chat-history-open", onclick: () => { closeHistory(); load(item.id); } },
             h("b", null, item.title || "Files only"),
-            h("small", null, `${whenSaid(item.updated_at)} · ${plural(item.questions, "question")}${item.files ? ` · ${plural(item.files, "file")}` : ""}`)
+            h("small", null, `${chatWhen(item.updated_at)} · ${plural(item.questions, "question")}${item.files ? ` · ${plural(item.files, "file")}` : ""}`)
           ),
           h("button", { type: "button", class: "icon-btn", title: "Delete this conversation", "aria-label": "Delete this conversation", onclick: () => remove(item.id) }, icon("x", 14))
         )

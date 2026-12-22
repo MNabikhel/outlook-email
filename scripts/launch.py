@@ -65,6 +65,7 @@ import threading
 import time
 import tomllib
 import zipfile
+import zlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -79,6 +80,7 @@ LOG = VENV / "closedesk-setup.log"
 REBUILD = 76
 UPDATE = 75
 UPDATE_UNDER_WAY = 77
+CANT_WRITE_HERE = -1  # ``ensure_packages``'s own, never an exit code: CloseDesk's folder takes no new files, as said
 
 WINDOWS = os.name == "nt"
 # The app (``--app``): set for what it runs, so none of it opens a console window. The names are
@@ -745,6 +747,10 @@ def ensure_packages() -> int:
     if not here and not wrong:
         say(moved)
         here = point_at_this_folder()
+    if (wrong or not here) and cant_write():
+        # Nothing installs there: said as it is, not as the internet's doing, and the environment is left alone.
+        (tell if app_mode() else say)(CANT_WRITE.format(folder=ROOT))
+        return CANT_WRITE_HERE
     if wrong or not here:
         installed = True
         if app_mode() and not _after_update:
@@ -860,6 +866,21 @@ def only_one_sets_up(argv: list[str]) -> int | None:
             continue
         _setup_lock = handle
         return _start_again(argv) if waited else None
+
+
+def _locked_elsewhere() -> bool:
+    """Whether another program holds ``SETUP_LOCK`` now: an update does from its start to the end of the check after it."""
+    if _setup_lock is not None:
+        return False  # this one holds it
+    try:
+        with open(ROOT / SETUP_LOCK, "r+b") as handle:  # not there: nothing was set up here
+            try:
+                _lock(handle)
+            except OSError as exc:
+                return exc.errno in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK, errno.EDEADLK)
+    except OSError:
+        pass
+    return False
 
 
 def _start_again(argv: list[str]) -> int:
@@ -1310,10 +1331,14 @@ def update(stopped: str = "") -> int:
                 if len(top) != 1 or unsafe:
                     raise ValueError("not a CloseDesk download")
                 bundle.extractall(Path(tmp) / "new")
-        except (zipfile.BadZipFile, ValueError, OSError) as exc:
+        except (zipfile.BadZipFile, zlib.error, ValueError) as exc:
+            say(f"The download isn't a CloseDesk update ({exc}). Nothing was changed.")
+            return 1
+        except OSError as exc:  # this computer's doing (an antivirus, a path too long for Windows), not the download's
             if _no_room(exc):
                 raise
-            say(f"The download isn't a CloseDesk update ({exc}). Nothing was changed.")
+            say(f"The update couldn't be unpacked in CloseDesk's folder ({exc}). Nothing was changed; try again. If it "
+                "happens again, move the CloseDesk folder somewhere with a shorter path, such as your home folder.")
             return 1
         new = Path(tmp) / "new" / top.pop()
         try:
@@ -1489,7 +1514,9 @@ def update_under_way() -> bool:
         pid, started = 0, 0.0
     # Whose update it was: this person's unless another person's mark says so (an older CloseDesk's doesn't say).
     mine = str(said.get("user") or _me()) == _me()
-    if pid and 0 <= time.time() - started < UPDATE_LONGEST and _alive(pid, started, mine=mine):
+    # Older than an update takes (or from a clock since set back), it still counts while the set-up's lock is held: a
+    # laptop that slept in the middle goes on with it.
+    if pid and (0 <= time.time() - started < UPDATE_LONGEST or _locked_elsewhere()) and _alive(pid, started, mine=mine):
         return True
     left = Path(str(said.get("folder") or "")).name
     if left.startswith(".update-"):
@@ -1551,6 +1578,8 @@ def app(args: list[str]) -> int:
         say("CloseDesk's environment has to be made again: the double-click launcher does that, in its window.")
         open_launcher()
         return 0
+    if code == CANT_WRITE_HERE:  # said already
+        return 1
     if code:
         tell(f"CloseDesk couldn't install what it needs. {NO_ROOM}" if _installing_met_a_full_disk() else SETUP_FAILED.format(log=LOG))
         return code
@@ -1668,7 +1697,7 @@ def main(argv: list[str]) -> int:
         return started
     code = ensure_packages()
     if code:
-        return code
+        return 1 if code == CANT_WRITE_HERE else code
     module = [sys.executable, "-m", "controller_inbox"]
     if "--check" in args:
         return _hand_over([*module, "doctor"])

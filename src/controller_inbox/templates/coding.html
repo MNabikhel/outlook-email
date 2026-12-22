@@ -73,7 +73,7 @@
         <td>{% set state = 'waiting' if coding_counts.waiting and row.status == 'unmatched' else row.status %}<span class="coding-state {{ state }}">{{ {'waiting': 'Waiting for your codes', 'confirmed': 'Confirmed', 'suggested': 'Suggested', 'unmatched': 'No code found'}[state] }}</span></td>
       </tr>
       {% else %}
-      <tr><td colspan="6" class="muted">{% if coding_q %}No AP invoice matches “{{ coding_q }}”.{% elif status == 'review' %}Nothing waiting: every AP invoice is confirmed.{% else %}No AP invoices here yet.{% endif %}</td></tr>
+      <tr><td colspan="6" class="muted">{% if coding_q %}No AP invoice matches “{{ coding_q }}”.{% elif status == 'review' and coding_counts.all %}Nothing waiting: every AP invoice is confirmed.{% else %}No AP invoices here yet.{% endif %}</td></tr>
       {% endfor %}
     </tbody>
   </table>

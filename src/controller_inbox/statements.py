@@ -22,8 +22,10 @@ from functools import cached_property
 from typing import Any
 from urllib.parse import quote
 
-from controller_inbox import bills, company, fraud, invoices, links, on_hold, payapp, statement_lines
+from controller_inbox import bills, cancelled, company, fraud, invoices, links, on_hold, payapp, statement_lines
 from controller_inbox.actions import received_day, statement_task
+from controller_inbox.cancelled import core as _core
+from controller_inbox.cancelled import pattern as _pattern
 from controller_inbox.config import Settings
 from controller_inbox.extract import _ANY_DATE, currencies_in, extraction_failed, parse_due_date, reads_day_first
 from controller_inbox.file_kinds import not_read
@@ -62,6 +64,14 @@ class _Mail:
 
     store: Store
     settings: Settings
+    # Emails already read, kept for the next statement: for a run that only looks. None: read each time.
+    kept: dict[str, EmailRecord] | None = None
+
+    def emails(self, ids: list[str]) -> dict[str, EmailRecord]:
+        if self.kept is None:
+            return self.store.get_emails(ids)
+        self.kept.update(self.store.get_emails([one for one in ids if one not in self.kept]))
+        return {one: self.kept[one] for one in ids if one in self.kept}
 
     @cached_property
     def near(self) -> fraud.HeldNear:
@@ -216,12 +226,6 @@ def _vendor(mail: _Mail, email: EmailRecord) -> _Vendor:
 # Finding each invoice -------------------------------------------------------------------------------------------
 
 
-def _core(number: str) -> str:
-    """The number without "INV" before it, Sage's "-IN" after it, or zeros in front."""
-    plain = re.sub(r"(?i)^inv(?:oice)?[\s#.:-]*(?=\d)", "", number.strip())
-    return re.sub(r"^0+(?=\d)", "", re.sub(r"(?i)(?<=\d)-(?:in|inv)$", "", plain))
-
-
 def _digits(number: str) -> str:
     return max(re.findall(r"\d+", number), key=len, default="").lstrip("0")
 
@@ -230,12 +234,6 @@ def _searchable(number: str) -> bool:
     """Long enough to be known in a text: "118" and "VL-31", not "31" or "NG-7"."""
     core = _core(number)
     return sum(char.isdigit() for char in core) >= 3 or (core[:2].isalpha() and sum(char.isalnum() for char in core) >= 4)
-
-
-def _pattern(number: str) -> re.Pattern[str]:
-    """The number standing alone in a text: not part of a longer number, a date or a price."""
-    body = r"[\s_-]{0,3}".join(re.escape(part) for part in re.split(r"[\s_-]+", _core(number)) if part)
-    return re.compile(rf"(?<![\w.,$/-])(?:inv(?:oice)?[\s#.:_-]{{0,3}})?0{{0,8}}{body}(?:-in\b)?(?![\w/-]|[.,]\d)", re.I)
 
 
 def _cents(amount: float | Decimal | None) -> Decimal | None:
@@ -262,6 +260,7 @@ class _Finder:
         self.found: dict[str, _Hit] = {}
         self.held: dict[str, EmailRecord] = {}
         self.other_names: set[str] = set()  # the numbers, as the invoices have them, of those the statement writes short
+        self.cancelled: dict[str, EmailRecord] = {}  # what their own last word on a number says is cancelled
         self.unread = 0  # the vendor's files that couldn't be read, where an invoice may be
 
     def look(self) -> None:
@@ -274,7 +273,7 @@ class _Finder:
         for at in range(0, len(ids), 200):
             chunk = ids[at : at + 200]
             done, marks = store.done_times(chunk), store.bill_marks(chunk)
-            emails = store.get_emails(chunk)
+            emails = self.mail.emails(chunk)
             for email_id in chunk:
                 if email_id in emails:
                     self._in(emails[email_id], done.get(email_id, ""), marks.get(email_id, {}))
@@ -300,6 +299,12 @@ class _Finder:
         received = received_day(other.received_at, self.mail.settings.tz, fallback=self.today)
         brought = [one for one in invoices.of_email(other, received) if one.file is not None]
         for key in keys:
+            if theirs and other.id != self.email.id and key in self.patterns:
+                said = cancelled.says(self.patterns[key], other)
+                if said:
+                    self.cancelled[key] = other
+                elif said is not None:
+                    self.cancelled.pop(key, None)  # they write of it again since
             hit = self._numbered(key, other, brought, theirs, received, done, marks)
             if hit is None and theirs:
                 hit = self._written(key, other, brought, received, done, marks)
@@ -498,6 +503,12 @@ def _row(store: Store, key: str, line: Line, finder: _Finder, have: str, since: 
         state, text, other = LOOK, "Not found, but its number is too short to look for in every file: look for it yourself", None
     else:
         state, text, other = MISSING, f"Not in your mail since {_short(since, today)}" if since else "Not in your mail", None
+    # Cancelled by their own email: not asked for, and said to look at. Not when the invoice was sent again since.
+    void = finder.cancelled.get(key)
+    if void is not None and state != HELD and not (hit is not None and hit.rank > 1 and (hit.email.received_at or "") > (void.received_at or "")):
+        came = received_day(void.received_at, finder.mail.settings.tz, fallback=today)
+        wrote = f"They wrote {_short(came, today)} that it was cancelled: open that email"
+        state, text, other = LOOK, f"{text}. {wrote}" if hit is not None and hit.rank > 1 else wrote, void
     can_have = state in _CAN_HAVE
     if have and can_have:
         state, text, other = HAVE, f"You said you have it ({_short(date.fromisoformat(have), today)})", None

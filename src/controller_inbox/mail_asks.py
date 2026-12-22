@@ -56,7 +56,7 @@ _OF_IT = when_used(r"\b(?:it|this|these|those|them|that|both|all\s+(?:of\s+(?:it
 _WANTED = when_used(r"\b(?:need\w*|want|like|have|get|send|back|receiv\w*|in\s+hand|please|due|must)\b", re.IGNORECASE)
 # "Before that date", "before they start": the day stands in an earlier sentence.
 _BEFORE_THAT = when_used(r"\b(?:before|by)\s+(?:then|that(?:\s+(?:date|day|time))?)\b(?!\s+\w+\s+(?:is|was|will)\b)", re.IGNORECASE)
-_BEFORE_IT_HAPPENS = when_used(r"\bbefore\s+(?:they|he|she|it|we|you|the\s+\w+|that)\s+(start|arriv|com|open|clos|begin|leav|ship|expir)\w*\b", re.IGNORECASE)
+_BEFORE_IT_HAPPENS = when_used(r"\bbefore\s+(?:they|he|she|it|we|you|the\s+\w+|that)\s+(start|arriv|com|go|open|clos|begin|leav|ship|expir)\w*\b", re.IGNORECASE)
 
 
 # "I need it by Thursday so I can file on Friday": the day is that of what was asked for before.

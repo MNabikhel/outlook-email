@@ -45,7 +45,7 @@
       {% for row in domains if row.verdict == 'safe' %}
       <li>
         <span><b>@{{ row.value }}</b><small>added {{ row.created_at | shortdt }}{% if row.note %} · {{ row.note }}{% endif %}</small></span>
-        <form method="post" action="/fraud/domain/remove"><input type="hidden" name="domain" value="{{ row.value }}"/><button type="submit" class="ghost tiny">Remove</button></form>
+        <form method="post" action="/fraud/domain/remove"><input type="hidden" name="domain" value="{{ row.value }}"/><button type="submit" class="ghost tiny" aria-label="Remove @{{ row.value }}">Remove</button></form>
       </li>
       {% endfor %}
       {% if not configured and not (domains | selectattr('verdict', 'equalto', 'safe') | list) %}
@@ -54,7 +54,7 @@
     </ul>
     <form method="post" action="/fraud/domain" class="trust-form">
       <input type="text" name="domain" required placeholder="taz.com" aria-label="Domain to trust" autocomplete="off"/>
-      <input type="text" name="note" maxlength="300" placeholder="Why (optional)" aria-label="Why"/>
+      <input type="text" name="note" maxlength="300" placeholder="Why (optional)" aria-label="Why you trust it (optional)"/>
       <input type="hidden" name="verdict" value="safe"/>
       <button type="submit">Trust domain</button>
     </form>
@@ -65,7 +65,7 @@
       {% for domain, count in suggestions %}
       <li>
         <span><b>@{{ domain }}</b><small>{{ count }} email{{ '' if count == 1 else 's' }}</small></span>
-        <form method="post" action="/fraud/domain"><input type="hidden" name="domain" value="{{ domain }}"/><input type="hidden" name="verdict" value="safe"/><button type="submit" class="ghost tiny">Trust</button></form>
+        <form method="post" action="/fraud/domain"><input type="hidden" name="domain" value="{{ domain }}"/><input type="hidden" name="verdict" value="safe"/><button type="submit" class="ghost tiny" aria-label="Trust @{{ domain }}">Trust</button></form>
       </li>
       {% endfor %}
     </ul>
@@ -78,13 +78,13 @@
       {% for row in senders %}
       <li>
         <span><b>{{ row.value }}</b><small>{{ 'trusted' if row.verdict == 'safe' else 'reported as fraud' }} · {{ row.created_at | shortdt }}{% if row.note %} · {{ row.note }}{% endif %}</small></span>
-        <form method="post" action="/fraud/sender/remove"><input type="hidden" name="sender" value="{{ row.value }}"/><button type="submit" class="ghost tiny">Remove</button></form>
+        <form method="post" action="/fraud/sender/remove"><input type="hidden" name="sender" value="{{ row.value }}"/><button type="submit" class="ghost tiny" aria-label="Remove {{ row.value }}">Remove</button></form>
       </li>
       {% endfor %}
       {% for row in domains if row.verdict != 'safe' %}
       <li>
         <span><b class="bad">@{{ row.value }}</b><small>reported as fraud · {{ row.created_at | shortdt }}{% if row.note %} · {{ row.note }}{% endif %}</small></span>
-        <form method="post" action="/fraud/domain/remove"><input type="hidden" name="domain" value="{{ row.value }}"/><button type="submit" class="ghost tiny">Remove</button></form>
+        <form method="post" action="/fraud/domain/remove"><input type="hidden" name="domain" value="{{ row.value }}"/><button type="submit" class="ghost tiny" aria-label="Remove @{{ row.value }}">Remove</button></form>
       </li>
       {% endfor %}
       {% if not senders and not (domains | rejectattr('verdict', 'equalto', 'safe') | list) %}
@@ -93,7 +93,7 @@
     </ul>
     <form method="post" action="/fraud/domain" class="trust-form">
       <input type="text" name="domain" required placeholder="bad-domain.com" aria-label="Domain to report" autocomplete="off"/>
-      <input type="text" name="note" maxlength="300" placeholder="Why (optional)" aria-label="Why"/>
+      <input type="text" name="note" maxlength="300" placeholder="Why (optional)" aria-label="Why you report it (optional)"/>
       <input type="hidden" name="verdict" value="fraud"/>
       <button type="submit" class="danger">Report domain</button>
     </form>
