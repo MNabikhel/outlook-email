@@ -95,7 +95,12 @@ SOFT_BANK = {"bank_change_quoted", "bank_change_attachment", "model_said_bank_ch
 # Worth a phone call before paying, from anyone and whatever the score: never enough to hold an email.
 CALL_FIRST = {"bank_change_told", "payment_route"}
 CONTEXT = CORE | SOFT_BANK | CALL_FIRST | {"account_numbers", "payment_request", "lookalike_domain", "display_name_spoof", "reported"}
-LEARNABLE = {key for key, points in POINTS.items() if points > 0 and key not in {"reported", "carries_held", "account_changed"}}
+# What a report teaches to weigh more: what sets the email apart. Not that it asks for a payment, gives an account or is due
+# today, as every vendor's ordinary invoice does.
+LEARNABLE = {
+    key for key, points in POINTS.items()
+    if points > 0 and key not in {"reported", "carries_held", "account_changed", "account_numbers", "payment_request", "pressure", "first_contact"}
+}
 
 # What a check puts on an email besides the hold itself: all of it goes when the check comes out otherwise.
 CAUTION_FLAGS = {"payment_caution", "bank_change_caution", "gift_card_request", "reported_sender", "carries_held_mail", "quotes_held_mail"}
@@ -369,7 +374,8 @@ class FraudCheck:
         if self.level == "caution":
             # "bank_change_caution" says the caution is about changed bank details, so the summary and tasks say so.
             bank = {item.key for item in self.signals} & ({"bank_change", "account_changed"} | SOFT_BANK | CALL_FIRST)
-            return ["payment_caution", *(["bank_change_caution"] if bank else []), *passed_on]
+            gifts = any(item.key == "gift_cards" for item in self.signals)
+            return ["payment_caution", *(["bank_change_caution"] if bank else []), *(["gift_card_request"] if gifts else []), *passed_on]
         return passed_on
 
     def signal_dicts(self) -> list[dict]:
@@ -384,9 +390,21 @@ class TrustContext:
     known: dict[str, int] = field(default_factory=dict)
     names: dict[str, str] = field(default_factory=dict)
     weights: dict[str, float] = field(default_factory=dict)
+    # (sender, Reply-To) of the emails you marked Not fraud: that sender's answers do go there.
+    answers: set[tuple[str, str]] = field(default_factory=set)
+    _read: list[tuple] | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         self.names = name_index(self.names)
+
+    def known_read(self) -> list[tuple]:
+        """The known domains, the most frequent first, each as ``_lookalike`` compares it: read once."""
+        if self._read is None:
+            self._read = [
+                (item, count, shown := _skeleton(item), _letters(shown), len(item.split(".")[0]), *_name_and_ending(item))
+                for item, count in self.known.items()
+            ]
+        return self._read
 
 
 def name_key(name: str) -> str:
@@ -447,16 +465,37 @@ def trust_context(store: "Store", settings: "Settings") -> TrustContext:
         elif row["kind"] == "sender":
             ctx.senders[row["value"]] = row["verdict"]
     ctx.fraud_domains -= ctx.domains
-    ctx.known = dict(store.sender_domains(limit=200))
+    # Every domain you hear from, however many newsletters write more often. Not one whose mail was held or that you
+    # reported: the real vendor would be taken for a copy of it.
+    ctx.known = {
+        domain: count for domain, count in store.sender_domains(limit=-1, cleared=True)
+        if not (ctx.fraud_domains and domain_matches(domain, ctx.fraud_domains))
+    }
     ctx.names = name_index(store.names_at_domains(ctx.domains))
-    ctx.weights = learned_weights(store)
+    verdicts = _verdicts(store)
+    ctx.weights = learned_weights(store, verdicts)
+    answers: dict[str, set[tuple[str, str]]] = {"marked_safe": set(), "marked_fraud": set()}
+    for row in verdicts:
+        for item in row["signals"]:
+            if isinstance(item, dict) and item.get("key") == "reply_to_mismatch":
+                answers[row["event"]].add(((row["sender_email"] or "").lower(), (item.get("detail") or "").lower()))
+    ctx.answers = answers["marked_safe"] - answers["marked_fraud"]
     return ctx
 
 
-def learned_weights(store: "Store") -> dict[str, float]:
-    """How much each signal counts, nudged by every "fraud" / "not fraud" verdict the user gave."""
-    tally: dict[str, list[int]] = {}
+def _verdicts(store: "Store") -> list[dict]:
+    """What you said of each email, "fraud" or "not fraud": your latest word on it, however often you gave one."""
+    latest: dict[str, dict] = {}
     for row in store.fraud_log(limit=2000, events=("marked_fraud", "marked_safe")):
+        latest.setdefault(row["email_id"] or f"log {row['id']}", row)
+    return list(latest.values())
+
+
+def learned_weights(store: "Store", verdicts: list[dict] | None = None) -> dict[str, float]:
+    """How much each signal counts, raised by every email you reported as fraud. A "not fraud" takes back what reports
+    raised, never more: what is right about one sender's email says nothing about a stranger's."""
+    tally: dict[str, list[int]] = {}
+    for row in _verdicts(store) if verdicts is None else verdicts:
         for item in row["signals"]:
             key = item.get("key") if isinstance(item, dict) else None
             if key in LEARNABLE:
@@ -464,9 +503,7 @@ def learned_weights(store: "Store") -> dict[str, float]:
                 counts[0 if row["event"] == "marked_fraud" else 1] += 1
     weights = {}
     for key, (fraud_n, safe_n) in tally.items():
-        # A bank-change or gift-card request always blocks; "not fraud" answers never weaken it.
-        floor = 1.0 if key in CORE else 0.5
-        weights[key] = round(max(floor, min(1.6, 1 + 0.15 * (fraud_n - safe_n))), 2)
+        weights[key] = round(max(1.0, min(1.6, 1 + 0.15 * (fraud_n - safe_n))), 2)
     return weights
 
 
@@ -746,7 +783,6 @@ def assess(
         found = PAYMENT_CHANGE_RE.finditer(words)
         return next((item for item in found if not (known and account_only_opened(words, item)) and not told_of_a_call(words, item)), None)
 
-    attached_mail = False  # the change is asked for in an email attached to this one
     text = own
     match = change_in(own)
     if not match:
@@ -765,7 +801,6 @@ def assess(
             hit = PAYMENT_CHANGE_RE.search(strip_notices(normalize_text((text or "")[:60_000])))
             if hit:
                 add("bank_change_attachment", filename)
-                attached_mail = (text or "").startswith(ATTACHED_MAIL)
                 # A stranger's "RE: Updated bank details" over a quoted thread is still theirs when they attach the
                 # bank-change letter too: a forged thread is how such a request is dressed up.
                 said = PAYMENT_CHANGE_RE.search(subject or "") if stranger and is_reply else None
@@ -810,6 +845,7 @@ def assess(
         and not same_or_under(reply_domain, domain)
         and not same_or_under(domain, reply_domain)
         and not domain_matches(reply_domain, ctx.domains)
+        and (sender, reply_to.lower()) not in ctx.answers
     ):
         add("reply_to_mismatch", reply_to.lower())
 
@@ -875,10 +911,10 @@ def assess(
         level = "high"
     elif score >= CAUTION_AT and keys & CONTEXT:
         level = "caution"
-    elif ("bank_change_quoted" in keys or attached_mail) and not (trust and DISAVOW_RE.search(mine)):
+    elif keys & {"bank_change_quoted", "bank_change_attachment"} and not (trust and DISAVOW_RE.search(mine)):
         # Bank-change wording below a quote marker ("From:", ">") can be a forged thread, and a
-        # colleague forwarding a vendor's change, under their own words or as an attached email, still needs a
-        # phone call before anyone pays.
+        # colleague forwarding a vendor's change, under their own words or in a file, still needs a phone call before
+        # anyone pays. So does a letter that says it, whoever sent it: trust is no reason to stay silent about it.
         # Only someone you trust saying it was fake ("it was not them") keeps it quiet: anyone
         # can write "this is not phishing" above a forged thread.
         level = "caution"
@@ -1655,34 +1691,55 @@ def _lookalike(domain: str, ctx: TrustContext, *, established: bool = False, mon
     ``money``: the email asks for a payment or gives bank details. Then a name you hear from under another ending
     ("harborpointgroup.net" for "harborpointgroup.com") is a lookalike too, unless you already have mail from it.
     """
-    mine = ctx.known.get(domain, 0)
-    candidates = [(item, True) for item in ctx.domains] + [
-        (item, False) for item, count in ctx.known.items() if count > max(mine, 1)
-    ]
+    mine = max(ctx.known.get(domain, 0), 1)
     shown = _skeleton(domain)
+    letters = _letters(shown)
     name, ending = _name_and_ending(domain)
     tokens = re.split(r"[.-]", shown.rsplit(".", 1)[0])
-    for other, trusted in candidates:
+    for other in ctx.domains:
         if same_or_under(domain, other) or same_or_under(other, domain):
             continue
         theirs = _skeleton(other)
         if shown == theirs:
             return other
-        # One letter off a name you trust ("tax.com", "tazz.com", "t4z.com" for "taz.com"). A domain you
-        # merely hear from a lot needs a longer name, so "pwc.com" is not taken for "pnc.com".
-        label = other.split(".")[0]
+        # One letter off a name you trust ("tax.com", "tazz.com", "t4z.com" for "taz.com").
         limit = 2 if len(other) >= 10 else 1
-        if not established and len(label) >= (3 if trusted else 4) and _distance(shown, theirs, limit) <= limit:
+        if not established and len(other.split(".")[0]) >= 3 and _distance(shown, theirs, limit) <= limit:
             return other
         # A trusted name inside another domain ("taz-payments.net"), both read the same way.
-        if trusted and len(label) >= 3 and theirs.split(".")[0] in tokens:
+        if len(other.split(".")[0]) >= 3 and theirs.split(".")[0] in tokens:
             return other
-        # The same name with another ending. A short one ("ups.net") is often another company's own.
-        if money and not established and len(name) >= 6 and other not in FREEMAIL:
-            known_name, known_ending = _name_and_ending(other)
-            if name == known_name and ending != known_ending:
-                return other
+        if money and not established and _other_ending(name, ending, *_name_and_ending(other), other):
+            return other
+    for place, (other, count, theirs, their_letters, label, their_name, their_ending) in enumerate(ctx.known_read()):
+        if count <= mine:
+            break  # the most frequent come first
+        # A domain you merely hear from needs a longer name, so "pwc.com" is not taken for "pnc.com", and among the
+        # many that write now and then only one letter off counts: two real companies are easily two apart.
+        limit = 2 if len(other) >= 10 and place < OFTEN else 1
+        close = not established and label >= (4 if place < OFTEN else 6) and (letters ^ their_letters).bit_count() <= 2 * limit
+        close = close and _distance(shown, theirs, limit) <= limit
+        same_name = money and not established and _other_ending(name, ending, their_name, their_ending, other)
+        if (shown == theirs or close or same_name) and not same_or_under(domain, other) and not same_or_under(other, domain):
+            return other
     return ""
+
+
+# How many of the domains that write most are compared as closely as the ones you trust.
+OFTEN = 200
+
+
+def _letters(text: str) -> int:
+    """Which characters are in it, as bits: two texts a letter apart differ in two at most, which rules most out at once."""
+    bits = 0
+    for char in text:
+        bits |= 1 << (ord(char) & 127)
+    return bits
+
+
+def _other_ending(name: str, ending: str, their_name: str, their_ending: str, other: str) -> bool:
+    """The same name with another ending. A short one ("ups.net") is often another company's own."""
+    return len(name) >= 6 and name == their_name and ending != their_ending and other not in FREEMAIL
 
 
 def _display_name_spoof(name: str, sender: str, domain: str, trusted_domain: str, ctx: TrustContext, *,

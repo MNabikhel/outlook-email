@@ -62,6 +62,14 @@
     </ul>
   </section>
   {% endif %}
+  {% if lesson %}
+  <section class="panel" id="lesson">
+    <h3>Filed by your correction</h3>
+    <p>{{ lesson.said }}</p>
+    <form method="post" action="/lessons/{{ lesson.id }}/forget"><input type="hidden" name="next" value="/inbox/{{ email.id }}"/>
+      <button type="submit" class="ghost tiny">Stop filing mail this way</button></form>
+  </section>
+  {% endif %}
 
   <div class="split">
     <section class="panel">
@@ -164,9 +172,9 @@
   <section class="panel correct" id="correct">
     <h3>Wrong category?</h3>
     {{ say(correct_said) }}
-    <p class="muted">Say what this actually is, and why. The next message from this sender follows that correction, and the example is saved for the local model.</p>
+    <p class="muted">Say what this actually is, and why. Mail like it from this sender follows that correction, and the example is saved for the local model.</p>
     {% if 'user_trained' in email.flags %}
-    <p class="note">This category came from a correction you saved.</p>
+    <p class="note">{{ lesson.said if lesson else 'This category came from a correction you saved.' }}</p>
     {% endif %}
     <form method="post" action="/inbox/{{ email.id }}/correct">
       <label>Correct category

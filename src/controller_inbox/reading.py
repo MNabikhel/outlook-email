@@ -85,6 +85,8 @@ class ReadingRefused(ValueError):
 def script_folder(category: DocumentType, importance: Importance, flags: list[str]) -> str:
     if "fraud_risk" in flags or category == DocumentType.PAYMENT_INSTRUCTION_CHANGE:
         return "important"
+    if {"bank_change_caution", "gift_card_request"} & set(flags):
+        return "important"  # there is a call to make before any money goes
     if category == DocumentType.MEETING and importance in {Importance.CRITICAL, Importance.HIGH}:
         return "important"
     if category in INFO_CATEGORIES:
@@ -112,6 +114,8 @@ def script_summary(email: EmailRecord, said: str | None = None) -> str:
         return f"{lead} (Passes on an email held as possible payment fraud.)".strip()
     if "bank_change_caution" in email.flags:
         return "Bank details may have changed. Confirm by phone with a number you already have before any payment."
+    if "gift_card_request" in email.flags:
+        return "Asks for gift cards. Call the person on a number you already have before you buy any or send codes."
     label = DOCUMENT_LABELS.get(email.category, email.category.value)
     lead = lead_sentence(email.body_text)
     has_facts = bool(email.extracted.primary_invoice or email.extracted.primary_amount is not None)

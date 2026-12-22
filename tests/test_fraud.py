@@ -180,15 +180,17 @@ def test_free_mail_domains_cannot_be_trusted_wholesale(store, settings):
         set_domain_trust(store, settings, "gmail.com")
 
 
-def test_verdicts_teach_how_much_a_signal_counts(store, settings):
+def test_reports_teach_how_much_a_signal_counts(store, settings):
+    """A report raises what sets the email apart; Not fraud takes that back, and never goes below it."""
     for n in range(3):
         _mail(store, settings, f"w{n}", subject="Wire", sender=f"cfo{n}@unknown{n}.example",
               body="Please wire the funds today, our bank details have changed.")
         record_fraud_verdict(store, settings, f"w{n}", verdict="safe")
+    assert set(learned_weights(store).values()) == {1.0}
+    for n in range(3):
+        record_fraud_verdict(store, settings, f"w{n}", verdict="fraud")
     weights = learned_weights(store)
-    assert weights["pressure"] < 1 and weights["payment_request"] < 1
-    # "Not fraud" answers never weaken a bank-change request: it must still block.
-    assert weights["bank_change"] == 1.0
+    assert weights["bank_change"] > 1 and not {"pressure", "payment_request", "account_numbers"} & set(weights)
 
 
 def test_model_alone_cannot_block_an_email(store, settings):

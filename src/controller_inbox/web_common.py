@@ -33,7 +33,7 @@ NOTICES = {
     "context": "Saved. If the model in LM Studio is loaded with less, the next question reloads it with this context.",
     "context-off": "Saved. CloseDesk now uses the model as LM Studio loaded it.",
     "context-reloaded": "Saved.",
-    "fraud-safe": "Saved as not fraud. Mail it covers was checked again, and the fraud check learns from it.",
+    "fraud-safe": "Saved as not fraud. Mail it covers was checked again.",
     "fraud-reported": "Reported as fraud. Its files stay locked, and the fraud check learns from it.",
     "fraud-freemail": "That is a free email service anyone can sign up for, so it can't be trusted as a whole. "
     "Trust the sender's address instead.",
@@ -53,7 +53,8 @@ NOTICES = {
     "bill-held": "This one is held as possible payment fraud. Open its warning and check it by phone first.",
     "bill-changed": "This email was read again since the page was opened. Its bills are as they are now: try again.",
     "bills-cleared": "Marked done: the bills due more than 30 days ago. They are in their folder under Done.",
-    "corrected": "Category corrected. Mail from this sender follows it, and the example is saved for the local model.",
+    "corrected": "Category corrected. Mail like it from this sender follows it, and the example is saved for the local model.",
+    "lesson-forgotten": "Forgotten. The email you corrected stays as you filed it; the others it had filed were filed again.",
     "findings-cleared": "Notes cleared. Ask CloseDesk reads the files fresh next time.",
     "indexing": "Indexing started. This page updates as it goes.",
     "indexed": "Indexed for search. Ask CloseDesk can now find these files by meaning.",

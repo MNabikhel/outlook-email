@@ -368,10 +368,20 @@
   {% endif %}
 </section>
 <section class="split">
-  <article class="panel">
+  <article class="panel" id="teaching">
     <h3>Teaching it</h3>
-    <p>When a category is wrong, click the message and use <b>Wrong category?</b> at the bottom of the preview (or next to the category on the full email page). Write one sentence on why. The next email from that sender follows your correction, the model never overwrites the message you fixed, and the example is saved to <code>data/training/corrections.jsonl</code>.</p>
+    <p>When a category is wrong, click the message and use <b>Wrong category?</b> at the bottom of the preview (or next to the category on the full email page). Write one sentence on why. Mail like it from that sender follows your correction, the model never overwrites the message you fixed, and the example is saved to <code>data/training/corrections.jsonl</code>.</p>
     <p class="muted">Corrections saved: {{ correction_count }}. A saved correction cannot clear a payment-instruction warning on a new message.</p>
+    {% if lessons %}
+    <ul class="trust-list">
+      {% for row in lessons %}
+      <li>
+        <span><b>{{ row.category_label }}</b><small>because you corrected “{{ row.subject }}” from {{ row.sender or 'an unknown sender' }} · {{ row.created_at | shortdt }}{% if row.reason %} · {{ row.reason }}{% endif %}</small></span>
+        <form method="post" action="/lessons/{{ row.id }}/forget"><button type="submit" class="ghost tiny">Remove</button></form>
+      </li>
+      {% endfor %}
+    </ul>
+    {% endif %}
     <p>For fraud flags, use the <b>Fraud check</b> panel on the email: “Not fraud”, trust the sender or their whole domain, or report it. Manage trusted domains (for example your own company's) on the <a href="/fraud">Fraud check page</a>.</p>
   </article>
   <article class="panel">

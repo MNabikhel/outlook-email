@@ -272,11 +272,16 @@ def _email_taught(email: EmailRecord, field: str) -> None:
         email.extracted = with_taught(email.extracted, field, entry["value"], by=entry.get("by", "you"), label=entry.get("label", ""))
 
 
-def templates(store: Store, sender: str, *, not_attachment: str = "") -> list[dict]:
-    """What was taught on this sender's files, newest first, one per field: {field, label, position}."""
+def templates(store: Store, email: EmailRecord | str, *, not_attachment: str = "") -> list[dict]:
+    """What was taught on the files of this email's sender, newest first, one per field: {field, label, position}. From
+    an address that sends many vendors' files, only on this vendor's (``senders.fixes_for``); by the address alone when
+    that is all that is given."""
+    from controller_inbox.senders import fixes_for
+
+    taught = store.sender_fixes(email, not_attachment=not_attachment) if isinstance(email, str) else fixes_for(store, email, not_attachment=not_attachment)
     seen: set[str] = set()
     out = []
-    for fix in store.sender_fixes(sender, not_attachment=not_attachment):
+    for fix in taught:
         if fix["kind"] != "field" or fix["now"] in seen:
             continue
         anchor = fix.get("anchor") or {}
@@ -368,7 +373,7 @@ def apply_learnt(store: Store, email: EmailRecord, *, as_of: date) -> list[str]:
     filled: list[str] = []
     merged = email.extracted
     for att in email.attachments:
-        learnt = templates(store, email.sender_email, not_attachment=att.id)
+        learnt = templates(store, email, not_attachment=att.id)
         if not learnt:
             continue
         found = read_with(att.extracted_text or "", learnt, as_of=as_of)
@@ -472,7 +477,7 @@ def file_read_again(store: Store, email: EmailRecord, att: AttachmentRecord, anc
     for field, entry in old.taught.items():
         if entry.get("by") == "you" and entry.get("value"):
             fresh = with_taught(fresh, field, str(entry["value"]), by="you", label=entry.get("label", ""))
-    learnt = templates(store, email.sender_email, not_attachment=att.id) if email.sender_email else []
+    learnt = templates(store, email, not_attachment=att.id) if email.sender_email else []
     for field, got in read_with(text, learnt, as_of=anchor).items():
         if (fresh.taught.get(field) or {}).get("by") != "you":
             fresh = with_taught(fresh, field, got["value"], by="learnt", label=got["label"])
