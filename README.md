@@ -95,6 +95,7 @@ Every address is a link you can keep, such as `/app/mail/<id>` for an email or `
 - **What it follows.** Each sync copies new mail from the folders you pick (the Inbox by default, with subfolders if you like) received in the last 7, 30, 90 or 365 days. Read/unread, flags and moves between folders follow Outlook. Mail you delete in Outlook (in Deleted Items, Junk, or gone for good) is removed from CloseDesk; your corrections and the fraud log are kept. Mail moved to a folder that isn't synced stays.
 - **When.** **Sync automatically** syncs when CloseDesk starts and every 5, 15, 30 or 60 minutes while it's open; between starts it waits for Outlook to be open rather than starting Outlook in the background. With it off, **Sync now** syncs whenever you click it. **Process new mail** also syncs when automatic sync is on.
 - **Safe on a bad day.** A folder Outlook can't read this time removes nothing. A message counts as deleted only when it's in Deleted Items or Junk (in any language), or Outlook no longer has it anywhere: one archived or moved to another folder, even where Outlook gives it a new id, is found by its Message-ID and kept. A folder you picked that was renamed or deleted in Outlook is reported. The mail of a shared mailbox or archive that isn't open in Outlook just now stays as it is, with what you marked done, and its folder stays picked.
+- **Nothing left out unsaid.** A message Outlook wouldn't give is tried again at each sync, and until one works it is named on **Today** (its subject, folder and when it came) with the reason, so you can open it in Outlook.
 - If Outlook asks whether to allow a program to access it, choose **Allow**. Outlook starts in the background if it isn't open. The New Outlook has no such interface: use the drop folder there.
 
 ## Laptop drop folder
@@ -107,6 +108,8 @@ Every address is a link you can keep, such as `/app/mail/<id>` for an email or `
 Originals move to `inbox/processed/`. Unpacked copies are written to `inbox/extracted/`. A file that cannot be read moves to `inbox/failed/` with a `.why.txt` note instead of being retried forever.
 
 Mail is identified by its `Message-ID`, so the same email saved twice — or once as `.msg` and once as `.eml` — is one record. A message the model already read, or that you corrected, is never reset by dropping it again.
+
+A picture in the body of an email (a photo of a receipt, a pasted screenshot, a letter sent as a picture) is listed, read and checked for payment fraud like an attached one; logos, signature pictures and tracking pixels are left out. A zip's files are read, and those of zips inside it, three deep. What an email only links to (a file shared from OneDrive) or holds in a form that can't be opened is listed by name with a note that says so. An encrypted email says that it is, and stays with what needs you.
 
 Supported attachments: PDF, Excel (`.xlsx`, `.xlsm`, `.xls`), Word (`.docx`), PowerPoint (`.pptx`), CSV, TSV, TXT, RTF, HTML, and ZIP. Scanned PDF pages and pictures are read with OCR on the laptop: the launchers install the RapidOCR add-on (`pip install -e ".[ocr]"`, Python 3.12 or older), and Tesseract is used instead if that's what is installed. A page fed sideways or saved in strips is read as a viewer shows it, and one with only a line typed on it ("Scanned with CamScanner", a fax's header) is read as the scan it is. A scanned page says so in the text, so figures from it can be checked against the file. **Setup** shows which OCR is in use.
 
@@ -381,6 +384,8 @@ python -m controller_inbox sync --hours 72
 python -m controller_inbox serve
 ```
 
+**Process new mail** and each start read Microsoft 365 too from then on. When the sign-in has run out, they don't wait for a new one: they say so, and `python -m controller_inbox auth` signs in again.
+
 Leave it running in the background:
 
 ```bash
@@ -444,7 +449,9 @@ src/controller_inbox/
   links.py          Which emails belong together (one conversation, the same invoice, PO or file), a whole matter, what changed
   link_judge.py     The local model's view of which emails are about the same matter where nothing they carry says so
   calendar_events.py Meetings from Outlook's calendar and from invitations in mail, for the calendar page and the chat
-  tnef.py           The files inside a winmail.dat
+  body_pictures.py  Which pictures in an email's body are files someone sent, and which are logos and decoration
+  sealed.py         Encrypted mail (says so) and mail signed with its text inside (read from the signed file)
+  tnef.py           The files and emails inside a winmail.dat
   demo.py           Sample mailbox
   pipeline.py       Ingest → classify → store (scripts only, fast)
   extract.py        Attachment text + invoice/amount/due-date parsing
