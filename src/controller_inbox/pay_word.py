@@ -27,10 +27,11 @@ import re
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from functools import lru_cache
+from collections.abc import Collection
 from typing import Any
 from urllib.parse import quote
 
-from controller_inbox import fraud, links
+from controller_inbox import company, fraud, links
 from controller_inbox.clock import aware_utc
 from controller_inbox.classify import normalize_text
 from controller_inbox.config import Settings
@@ -56,15 +57,8 @@ _AUTOMATIC = re.compile(r"\s*(?:automatic\s+reply|auto[- ]?reply|out\s+of\s+(?:t
 
 
 def home(store: Store, settings: Settings) -> str:
-    """The user's own company, as a mail domain: the mailbox's in the settings, else the one most mail is addressed to
-    when it is clearly one. "" when it can't be told, or is a free mail service, where anyone has an address."""
-    if domain := fraud.domain_of(settings.mailbox):
-        return "" if domain in fraud.FREEMAIL else domain
-    counted, total = store.recipient_domains()
-    top = [(domain, times) for domain, times in counted if domain not in fraud.FREEMAIL][:2]
-    if not top or top[0][1] * 2 < total or (len(top) > 1 and top[0][1] < 2 * top[1][1]):
-        return ""
-    return top[0][0]
+    """The user's own company, as a mail domain (company.py); "" when it can't be told."""
+    return company.home(store, settings)
 
 
 @dataclass
@@ -91,25 +85,26 @@ class Note:
         return f"{self.subject}\n{self.own}"
 
 
-def _counts(row: Any, domain: str) -> bool:
-    """Whether an email from the company's domain is to be taken at its word: not one the fraud check doubts, nor one
+def _counts(row: Any, own: Collection[str]) -> bool:
+    """Whether an email from one of the company's own domains is to be taken at its word: not one the fraud check doubts, nor one
     whose answers go elsewhere."""
     if {"fraud_risk", "fraud_confirmed", "reported_sender", "payment_caution", "bank_change_caution"} & set(row["flags"]):
         return False
-    return not row["reply_to"] or fraud.domain_of(row["reply_to"]) == domain
+    return not row["reply_to"] or fraud.domain_of(row["reply_to"]) in own
 
 
 def notes(store: Store, settings: Settings, today: date, *, near: Any = None) -> list[Note]:
     """The latest emails from the user's own company that wrote something of their own, the oldest first."""
     from controller_inbox.actions import received_day
 
-    domain = home(store, settings)
-    if not domain:
+    domains = company.ours(store, settings)
+    if not domains:
         return []
     near = near if near is not None else fraud.held_neighbours(store)
     found = []
-    for row in store.mail_from_domain(domain, (today - timedelta(days=MOST_DAYS)).isoformat(), MOST_NOTES):
-        if not _counts(row, domain) or _AUTOMATIC.match(row["subject"]):
+    since = (today - timedelta(days=MOST_DAYS)).isoformat()
+    for row in (row for domain in sorted(domains) for row in store.mail_from_domain(domain, since, MOST_NOTES)):
+        if not _counts(row, domains) or _AUTOMATIC.match(row["subject"]):
             continue
         own = _own(row["body_text"])
         said = read(row["subject"], row["body_text"])
@@ -743,7 +738,7 @@ def _credits(store: Store, settings: Settings, pool: list[dict[str, Any]], today
     wanted = {bill["_number"] for bill in pool if bill["_number"]}
     found = []
     ids = store.credit_memo_ids((today - timedelta(days=MOST_DAYS)).isoformat()) if wanted else []
-    domain = home(store, settings) if ids else ""
+    domains = company.ours(store, settings) if ids else frozenset()
     for email in store.get_emails(ids).values():
         if fraud.attachments_locked(email) or {"payment_caution", "bank_change_caution", "carries_held_mail"} & set(email.flags):
             continue
@@ -756,7 +751,7 @@ def _credits(store: Store, settings: Settings, pool: list[dict[str, Any]], today
             continue
         found.append({
             "email_id": email.id, "number": fields.credit_number or "", "amount": abs(fields.primary_amount) if fields.primary_amount else None, "currency": fields.currency_of(fields.primary_amount), "at": _stamp(email.received_at),
-            "day": received_day(email.received_at, settings.tz, fallback=today), "from": _place(email.sender_email), "ours": bool(domain) and fraud.domain_of(email.sender_email) == domain,
+            "day": received_day(email.received_at, settings.tz, fallback=today), "from": _place(email.sender_email), "ours": fraud.domain_of(email.sender_email) in domains,
             "named": named, "text": text,
         })
     return sorted(found, key=lambda credit: credit["at"])
@@ -882,9 +877,9 @@ def ask_draft(bill: dict[str, Any]) -> str:
 def said_in(store: Store, settings: Settings, email: Any) -> list[str]:
     """The sentences of one email that were read as an OK or a hold, to be marked in it: none of mail that doesn't
     count."""
-    if fraud.attachments_locked(email) or not (domain := home(store, settings)) or fraud.domain_of(email.sender_email) != domain:
+    if fraud.attachments_locked(email) or fraud.domain_of(email.sender_email) not in (domains := company.ours(store, settings)):
         return []
-    if not _counts({"flags": email.flags, "reply_to": email.reply_to}, domain):
+    if not _counts({"flags": email.flags, "reply_to": email.reply_to}, domains):
         return []
     return [said.words for said in read(email.subject, email.body_text or "") if said.words in (email.body_text or "")]
 

@@ -149,7 +149,7 @@ table.mail td { padding: 10px; border-bottom: 1px solid #eee6d8; vertical-align:
    column asks for of the room there is: one long link doesn't take it from the others. */
 @media screen and (min-width: 641px) {
   table.mail td.words { min-width: 11em; max-width: 20em; overflow-wrap: anywhere; }
-  table.mail td.words.long { min-width: 15em; max-width: 36em; }
+  table.mail td.words.long { min-width: 14em; max-width: 36em; }
 }
 table.mail tr.critical { box-shadow: inset 3px 0 0 var(--imp-critical); }
 table.mail tr.high { box-shadow: inset 3px 0 0 var(--imp-high); }
