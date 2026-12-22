@@ -230,3 +230,11 @@ def test_their_word_that_the_bill_is_late_never_calls_it_missing(box):
     box.history()
     box.add("2026-11-16", "Running behind", "Our November invoice is going to be late this month, sorry.\n\nBrightline")
     assert box.named("expected") == []
+
+
+def test_a_file_that_came_once_a_month_under_one_subject_is_still_said(box):
+    """Once a month is how a bill comes: a photo of this month's may be under the same words as the other photos."""
+    box.history()
+    for month in (8, 9, 11):
+        box.add(f"2026-{month:02}-16", "Cleaning", "Attached.", files=[("page.jpg", PNG)])
+    assert "Nov 16" in box.why()

@@ -481,13 +481,13 @@ def _sort_of(subject: str) -> str:
 
 
 def _routine(vendor: Vendor, last: Bill, mail: Mail) -> set[str]:
-    """The sorts of mail with a file that is no bill (a job report, a photo) that they sent in two earlier months, beside
-    their bills."""
-    months: dict[str, set[tuple[int, int]]] = defaultdict(set)
+    """The sorts of mail with a file that is no bill (a job report, a photo) that they sent in two earlier months, and
+    more than once in one of them: what comes once a month may be the bill itself."""
+    months: dict[str, list[tuple[int, int]]] = defaultdict(list)
     for other in mail.others:
         if (other["unread"] or other.get("unknown")) and other["day"] < last.day and _same(other["goes_by"], vendor.names):
-            months[_sort_of(other["subject"])].add((other["day"].year, other["day"].month))
-    return {sort for sort, when in months.items() if sort and len(when) >= 2}
+            months[_sort_of(other["subject"])].append((other["day"].year, other["day"].month))
+    return {sort for sort, when in months.items() if sort and len(set(when)) >= 2 and len(when) > len(set(when))}
 
 
 def _change_said(vendor: Vendor, since: date, until: date, mail: Mail) -> str:
