@@ -103,3 +103,30 @@ def test_other_ways_of_saying_pay_somewhere_else(body):
 ])
 def test_their_look_alikes_stay_quiet(body):
     assert "account_passed_on" not in {item.key for item in _check(body).signals}
+
+
+@pytest.mark.parametrize("body", [
+    "We overpaid you by $2,400 on the last run. Please return it to this account: 60-83-01 20559317.",
+    "You paid us twice. Kindly refund the duplicate payment into the following account.",
+    "Please pay the credit note balance out to our new account, details attached.",
+    "Please send all future cheques to PO Box 118, Larkfield, instead.",
+    "Our new remittance address is 4 Orrin Wharf. Please update your file.",
+])
+def test_refunds_and_cheques_sent_somewhere_else(body):
+    assert _check(body, sender="ar@greyfold.example", history=19).level != "none"
+
+
+@pytest.mark.parametrize("body", [
+    "You overpaid invoice 5521, so we will refund $40.00 to your account.",
+    "Credit note CN-12 for $80.00 attached. We have applied it to your next invoice.",
+    "We received a duplicate payment and have returned it to the account it came from.",
+    "Please send the cheques to the usual address before Friday.",
+    "Our new delivery address is 4 Orrin Wharf.",
+])
+def test_ordinary_refunds_and_addresses_stay_quiet(body):
+    assert "account_passed_on" not in {item.key for item in _check(body, sender="ar@greyfold.example", history=19).signals}
+
+
+def test_a_personal_mailbox_giving_an_account_is_cautioned():
+    body = "Hi it's Ben. Gary at Orrin says use Fernside Bank, 4417882019 for the run. Cheers"
+    assert _check(body, sender="ben.office@gmail.com", history=0).level == "caution"
