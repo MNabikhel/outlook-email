@@ -9,6 +9,7 @@ import io
 import logging
 import re
 import zipfile
+from datetime import date, timedelta
 from urllib.parse import unquote
 
 import httpx
@@ -56,6 +57,8 @@ FILES = [
     ("copy.pdf", "application/pdf", build_pdf([[Text(72, 720, "INVOICE CP-20931"), Text(72, 700, "QUOKKAPDF account 7781120043")]])),
     ("call.ics", "text/calendar", INVITE),
 ]
+
+HELD_DAYS = ("2026-09-01", "2026-10-30")  # around the meeting the held email invites to
 
 # Addresses that give a held email's own text away on purpose: (method, path as the app lists it, which email) and why.
 SHOWS_IT = {
@@ -188,13 +191,14 @@ def test_no_address_gives_a_held_email_away(store, settings, monkeypatch, caplog
                             ("What meetings are coming up, and what is owed?", "")]:
         walk("POST", "/chat", "", "/chat", json={"message": question, "chat_id": chat, "email_id": about or None})
 
-    meetings = [row["id"] for row in store.meetings_between("2026-09-01", "2026-10-30")]
+    meetings = [row["id"] for row in store.meetings_between(*HELD_DAYS)]
     values = {
         "period": [NOW.astimezone(settings.tz).date().isoformat()], "name": ["important", "later", "filed"],
         "chat_id": [chat], "meeting_id": meetings or ["none"], "rest": ["mail/h1"], "p": ["1"], "fix_id": ["1"],
         "correction_id": ["1"],
     }
-    queries = ["", "?q=obsidian", "?q=Cascade", "?q=quokkatxt", "?done=1", "?folder=important", "?order=starts&q=Invoice"]
+    queries = ["", "?q=obsidian", "?q=Cascade", "?q=quokkatxt", "?done=1", "?folder=important", "?order=starts&q=Invoice",
+               f"?start={HELD_DAYS[0]}&end={HELD_DAYS[1]}"]  # the calendar's days are today's unless asked for
 
     def addresses(path: str, email_id: str):
         urls = [path]
@@ -224,8 +228,14 @@ def test_no_address_gives_a_held_email_away(store, settings, monkeypatch, caplog
                         walk("POST", path, email_id, url, json={})
             assert attachments_locked(store.get_email("h1")), f"{method} {path} let the held email go"
 
-    for url in (f"/chats/{chat}", "/api/digest", "/bills.csv", "/fraud/log.csv", "/export/actions.csv"):
-        walk("GET", url, "", url)
+    # The lists again, after all that was changed, with the colleague's email kept for later (a held one can't be):
+    # until now Later had nothing on it.
+    until = (date.today() + timedelta(days=3)).isoformat()
+    assert client.post("/inbox/f1/later", data={"until": until}, follow_redirects=False).status_code == 303
+    assert SUBJECT in client.get("/api/later").text and SUBJECT in client.get("/later").text
+    for path, methods in routes:
+        if "GET" in methods and "{" not in path and path not in NOT_WALKED:
+            walk("GET", path, "", path)
     assert not leaks, "\n".join(leaks)
     # What runs on its own reads mail too: the overnight reading, the weighing of links and the search by meaning.
     overnight.read_queue(store, settings, now=NOW)
