@@ -2141,7 +2141,12 @@ class Store:
             self.set_action_status(action_id, "open", conn=conn)
             if not row["goes"] and action_id not in self._closed_with(conn, row["email_id"]):
                 return True
-            conn.execute("UPDATE emails SET done_at = '', done_tasks = '', done_later = '' WHERE id = ? AND COALESCE(done_at, '') != ''", (row["email_id"],))
+            # One that had come back from Later says so again, and is on Today however old it is.
+            back = self._put_by(conn, row["email_id"])["done_later"][1]
+            conn.execute(
+                "UPDATE emails SET done_at = '', done_tasks = '', done_later = '', later_back = COALESCE(NULLIF(?, ''), later_back)"
+                " WHERE id = ? AND COALESCE(done_at, '') != ''", (back, row["email_id"]),
+            )
         return True
 
     def bill_marks(self, email_ids: list[str]) -> dict[str, dict[str, dict[str, str]]]:

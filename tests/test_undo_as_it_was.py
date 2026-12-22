@@ -142,6 +142,16 @@ def test_a_call_ticked_after_its_email_was_done_is_opened_again_by_itself(store,
     assert _as_is(store, "a") == before and store.call_left("a")
 
 
+def test_a_task_opened_again_on_an_email_that_had_come_back_is_on_today(store, settings):
+    """It had left Today for good: too old to be new, with nothing saying it had come back."""
+    email = _mail(store, settings, "a")
+    later.put_away(store, "a", "2026-09-28", TODAY)
+    store.wake_later("2026-09-28")
+    services.mark_done(store, "a", True)
+    services.set_task_status(store, settings, email.actions[0].id, "open", date(2026, 9, 28))
+    assert store.back_days() == {"a": "2026-09-28"}
+
+
 def test_undoing_later_leaves_what_was_done_since(store, settings):
     _mail(store, settings, "a")
     later.put_away(store, "a", "2026-09-28", TODAY)
