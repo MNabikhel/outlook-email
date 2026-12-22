@@ -78,8 +78,14 @@
      or the next action doesn't say it again. */
   const noticed = new URLSearchParams(location.search).get("notice");
   const closed = Number(new URLSearchParams(location.search).get("closed")) || 0; // tasks done with their email
-  if (noticed || closed) {
-    const query = location.search.slice(1).split("&").filter((part) => !["notice", "closed"].includes(part.split("=")[0])).join("&");
+  // What ticking a task did when it was its email's last (static/ui/main.js says the same).
+  const LAST = {
+    email: ". It was the last task, so the email is done too",
+    bill: ". Its bill stays in Bills to pay until you mark it done there",
+    held: ". The email is still held as possible payment fraud",
+  }[new URLSearchParams(location.search).get("last")] || "";
+  if (noticed || closed || LAST) {
+    const query = location.search.slice(1).split("&").filter((part) => !["notice", "closed", "last"].includes(part.split("=")[0])).join("&");
     history.replaceState(history.state, "", location.pathname + (query ? `?${query}` : "") + location.hash);
   }
   const forgetNotice = () => {
@@ -146,7 +152,7 @@
   function sayDone({ what, undo, mark, bill }) {
     if (!undo) return toast(`Put back: ${what}`);
     const tasks = closed ? `, with its ${closed === 1 ? "open task" : `${closed} open tasks`}` : "";
-    toast(mark === "not_bill" ? `Taken off, not a bill: ${what}` : `Marked done${tasks}: ${what}`, 8000, () => {
+    toast(mark === "not_bill" ? `Taken off, not a bill: ${what}` : `Marked done${tasks}: ${what}${LAST}`, 8000, () => {
       const form = document.createElement("form");
       form.method = "post";
       form.action = `${undo}${undo.includes("?") ? "&" : "?"}next=${encodeURIComponent(here())}`;
@@ -747,7 +753,7 @@
         const warned = turn.checks.some((item) => item.warning);
         html += `<ul class="msg-check${warned ? " warn" : ""}">${turn.checks.map((item) => `<li class="${item.warning ? "warn" : "ok"}">${escapeHtml(item.text)}</li>`).join("")}</ul>`;
       }
-      if (turn.context) html += `<p class="msg-context">${escapeHtml(turn.context)} <a href="/settings">Setup</a></p>`;
+      if (turn.context) html += `<p class="msg-context">${escapeHtml(turn.context)} <a href="/settings">Settings</a></p>`;
       if (turn.vision && !turn.pending) html += visionOffer(turn.vision);
       if (turn.more_time) html += moreTimeOffer(turn.more_time);
       // Closed: answered before (reloaded, or kept as is), and saved so with the conversation.
@@ -1288,7 +1294,7 @@
         return;
       }
     } catch (error) {
-      say(`Couldn't follow the read (${error.message}). It may still be running; see Setup.`);
+      say(`Couldn't follow the read (${error.message}). It may still be running; see Settings.`);
       button.disabled = false;
     }
   }

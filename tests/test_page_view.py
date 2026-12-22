@@ -167,7 +167,7 @@ def test_without_rapidocr_a_scan_still_shows_its_page(client, files, monkeypatch
     monkeypatch.setattr(ocr, "engine_name", lambda: "")
     invoice = files["Invoice INV-1042"]
     view = _regions(client, invoice, "delivery note.png")
-    assert view["regions"] == [] and "RapidOCR isn't installed" in view["reason"]
+    assert view["regions"] == [] and view["reason"].endswith(ocr.missing_note(why_only=True)), "the same advice as Settings"
     _get(client, f"/api/mail/{invoice.id}/files/{_n(invoice, 'delivery note.png')}/pages/1.png")
 
 

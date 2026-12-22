@@ -132,6 +132,7 @@ def _same_payee(email: EmailRecord, other: EmailRecord) -> bool:
     Bill.com): there the Reply-To, or the name shown, says whose it is."""
     from controller_inbox.classify import AUTOMATED_SENDERS
     from controller_inbox.fraud import domain_of
+    from controller_inbox.senders import billing_service
 
     def answers(one: EmailRecord) -> str:
         reply_to = (one.reply_to or "").strip().lower()
@@ -139,6 +140,6 @@ def _same_payee(email: EmailRecord, other: EmailRecord) -> bool:
 
     if answers(email) or answers(other):
         return answers(email) == answers(other)
-    if any(needle in (email.sender_email or "").lower() for needle in AUTOMATED_SENDERS):
+    if billing_service(domain_of(email.sender_email)) or any(needle in (email.sender_email or "").lower() for needle in AUTOMATED_SENDERS):
         return (email.sender_name or "").strip().lower() == (other.sender_name or "").strip().lower()
     return True

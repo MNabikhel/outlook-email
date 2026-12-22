@@ -409,17 +409,6 @@ def is_ours(app: dict[str, Any] | None, domains: Iterable[str]) -> bool:
     return any(min(len(name), len(stem)) >= 6 and (name.startswith(stem) or stem.startswith(name)) for stem in stems)
 
 
-def own_domains(record: Any) -> set[str]:
-    """The user's own mail domain, as far as an email tells it: that of a colleague who sent it, or the one place it was
-    sent to."""
-    from controller_inbox import fraud
-
-    sender = (getattr(record, "sender_email", "") or "").rpartition("@")[2].lower()
-    to = {(address or "").rpartition("@")[2].lower() for address in (getattr(record, "threading", None) or {}).get("to") or []} - {""}
-    own = {sender} if sender in to else to if len(to) == 1 else set()
-    return own - set(fraud.FREEMAIL)
-
-
 def _plain(name: str) -> str:
     from controller_inbox.invoices import _plain as plain
 

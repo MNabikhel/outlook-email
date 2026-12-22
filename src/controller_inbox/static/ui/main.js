@@ -6,7 +6,7 @@ import { $, h, icon, replace, toast, plural, isTyping, keepTabIn, reducedMotion,
 import { getJSON, inSentence, postJSON } from "./api.js";
 import { alsoWaiting, hasWords, listSpec, loadList, needsReview, pageOf, rowEl, rowId, typedWords } from "./lists.js";
 import { emailView, fileView, errorView, closeTip, showPosition } from "./reader.js";
-import { todayView, todayBrief, getStarted, fraudView, codingView, billsView, billsBrief, digestView, emptyReader } from "./pages.js";
+import { todayView, todayBrief, cameIn, fraudCheckLink, getStarted, fraudView, codingView, billsView, billsBrief, digestView, emptyReader } from "./pages.js";
 import { createSettings } from "./settings.js";
 import { createChat } from "./chat.js";
 import { createOverlays } from "./palette.js";
@@ -28,6 +28,8 @@ const S = {
   cache: new Map(), // list key -> { data, items }
   want: new Map(), // list key -> how many rows "Load more" has asked for
   files: new Map(), // "id:n" -> file JSON
+  stay: new Map(), // email id -> its place on Today, kept when one of its tasks is ticked (inPlace)
+  cameOpen: false, // Today's line on what came in is open
   list: null, // { spec, data, items, error }
   headerKey: "",
   filter: "all",
@@ -274,6 +276,8 @@ function renderTop() {
                   class: "btn btn-sm btn-quiet",
                   title: job.about && job.about.kind === "sort"
                     ? "Stop after the email being read now: what is sorted stays so, and Settings goes on from there"
+                    : job.stage === "rereading"
+                    ? "Stop after the file being read now: the rest of the run carries on, and the next one reads the files that are left"
                     : job.can_stop
                     ? "Stop the local model now: the rest of the run carries on, and what it didn't get to is done next run"
                     : "Stop reading pages with the vision model after the page being read now",
@@ -460,15 +464,21 @@ function listHeader(spec) {
         ? h("a", { class: "link-sm", href: listSpec(`folder:${spec.folder}:done`).url, dataset: { nav: "" } }, `Done (${doneCount})`)
         : null;
   }
-  const subtitle = spec.kind === "focus" && data ? data.headline : spec.q ? `Results for “${spec.q}”` : "";
+  const subtitle = spec.kind === "focus" && data && S.meta && S.meta.counts.emails ? dayLine(data) : spec.q ? `Results for “${spec.q}”` : "";
   return h(
     "div",
     { class: "list-head" },
     h("div", { class: "list-title" }, h("h1", null, spec.title(data)), h("span", { class: "list-count", "aria-live": "polite" }), extra),
-    subtitle ? h("p", { class: "list-sub" }, subtitle) : null,
+    subtitle ? h("div", { class: "list-sub" }, subtitle) : null,
     h("div", { class: "list-search-wrap" }, icon("search", 14), search, h("kbd", null, "/")),
     chips
   );
+}
+
+/** Today's line and its bar: how many are left for the day, or that it is done. */
+function dayLine({ today }) {
+  const said = `Today: ${today.dealt_with} of ${today.total} dealt with`;
+  return [h("p", null, today.line), today.left ? h("progress", { class: "day-bar", max: String(today.total), value: String(today.dealt_with), "aria-label": said, title: said }) : null];
 }
 
 function renderList() {
@@ -502,6 +512,8 @@ function refreshHeader() {
 // A list sent whole (Tasks, Bills) can have thousands of rows: this many are drawn, and as many again when asked for or
 // reached with the keys. Mail comes a page at a time already.
 const ROWS_DRAWN = 500;
+// Today shows its first seven, and the rest when asked for.
+const firstRows = (spec) => (spec.kind === "focus" ? 7 : ROWS_DRAWN);
 
 function drawMore() {
   S.rows += ROWS_DRAWN;
@@ -559,11 +571,12 @@ function renderItems() {
   const count = $(".list-count", listPane);
   // What the words typed keep is of the rows here; what a quick filter keeps, of them all.
   const kept = every && !S.query.trim() ? matching : shown.length;
-  if (count) count.textContent = kept === total ? String(total) : `${kept} of ${total}`;
+  // Today's line says how many there are; here, only what a filter keeps of them.
+  if (count) count.textContent = kept === total ? (spec.kind === "focus" ? "" : String(total)) : `${kept} of ${total}`;
   // A phone shows Today's list without the overview beside it: its warnings and meetings come first here. So do
   // what the bills of each week add up to.
   const empty = (spec.kind === "focus" || spec.key === "all") && S.meta && !S.meta.counts.emails;
-  const brief = !S.list.data ? [] : empty ? [getStarted(S.meta, { processMail, loadSample })] : spec.kind === "focus" ? todayBrief(S.list.data, S.meta, { loadModel, keepModel, sortAgain }) : spec.kind === "bill" ? billsBrief(S.list.data, { show: showGroup, putBack: putBillBack }) : [];
+  const brief = !S.list.data ? [] : empty ? [getStarted(S.meta, { processMail, loadSample })] : spec.kind === "focus" ? [fraudCheckLink(S.list.data), ...todayBrief(S.list.data, S.meta, todayActions)].filter(Boolean) : spec.kind === "bill" ? billsBrief(S.list.data, { show: showGroup, putBack: putBillBack }) : [];
   const top = brief.length ? h("div", { class: "list-brief" }, ...brief) : null;
   const whole = S.filter === "all" && !S.query.trim();
   // What still needs the reader and isn't on Today's list (past its end, or older): counted, with where it is.
@@ -579,16 +592,20 @@ function renderItems() {
           spec.kind === "coding" ? " to filter them too." : " or search to narrow."
         )
       : null);
+  // What came in, where the overview that says it isn't beside the list.
+  const foot = spec.kind === "focus" && S.list.data && !empty && whole ? h("div", { class: "list-foot" }, cameIn(S.list.data, todayActions)) : null;
   if (!shown.length) {
     const none =
       !items.length && S.filter === "all"
-        ? also
+        ? spec.kind === "focus" && S.list.data.today.finished
+          ? "Nothing left on the list."
+          : also
           ? "Nothing new needs you."
           : spec.empty
         : S.query.trim()
           ? `Nothing ${more ? `in the first ${items.length}` : "here"} matches. Press Enter in the box to search all mail.`
           : "Nothing matches this filter.";
-    replace(body, top, h("div", { class: "list-empty" }, icon(spec.kind === "focus" ? "ok" : "all", 24), h("p", null, none)), more);
+    replace(body, top, h("div", { class: "list-empty" }, icon(spec.kind === "focus" ? "ok" : "all", 24), h("p", null, none)), more, foot);
     drawPosition();
     return;
   }
@@ -609,10 +626,12 @@ function renderItems() {
   });
   const hadFocus = body.contains(document.activeElement);
   const scrolled = body.scrollTop;
-  const rest = undrawn > 0
+  const rest = undrawn > 0 && spec.kind === "focus"
+    ? h("div", { class: "list-more" }, h("button", { type: "button", class: "btn btn-sm", onclick: drawMore }, `and ${undrawn} more after these`))
+    : undrawn > 0
     ? h("div", { class: "list-more" }, `Showing ${S.rows} of ${shown.length} · `, h("button", { type: "button", class: "btn btn-sm", onclick: drawMore }, "Show more"))
     : more;
-  replace(body, top, ul, rest);
+  replace(body, top, ul, rest, rest === more ? null : also, foot);
   // A list gone back to is where it was left, once its rows are here.
   body.scrollTop = S.top || scrolled;
   S.top = 0;
@@ -676,7 +695,8 @@ async function ensureList(key, { force = false, quiet = false } = {}) {
     S.filter = place ? place.filter : "all";
     S.query = place ? place.query : "";
     S.sel = place ? place.sel : null;
-    S.rows = Math.max(ROWS_DRAWN, place ? place.rows : 0);
+    S.rows = Math.max(firstRows(spec), place ? place.rows : 0);
+    S.stay.clear();
     S.top = place ? place.top : 0;
     const cached = S.cache.get(spec.key);
     S.list = cached ? { spec, ...cached } : { spec, data: null, items: null };
@@ -689,10 +709,10 @@ async function ensureList(key, { force = false, quiet = false } = {}) {
     const only = S.list.data && S.list.data.filters && S.filter !== "all" ? S.filter : "";
     const data = await loadList(spec, undefined, S.want.get(spec.key), only);
     if (token !== S.listToken) return S.list;
-    const items = spec.items(data);
+    const items = spec.kind === "focus" ? inPlace(spec.items(data)) : spec.items(data);
     if (only) S.cache.delete(spec.key);
     else S.cache.set(spec.key, { data, items });
-    if (spec.key === "today") S.todayCount = items.length;
+    if (spec.key === "today") S.todayCount = data.today.left;
     S.list = { spec, data, items };
     // Its title says what only the data knows (Today's headline, how many are done), also the first time.
     refreshHeader();
@@ -709,6 +729,17 @@ async function ensureList(key, { force = false, quiet = false } = {}) {
     }
   }
   return S.list;
+}
+
+/** Today's rows with those one of whose tasks was ticked here where they were, though their next task ranks lower: the
+    list doesn't move under the pointer. Until another list is opened. */
+function inPlace(items) {
+  for (const [id, at] of [...S.stay].sort((a, b) => a[1] - b[1])) {
+    const now = items.findIndex((item) => item.emailId === id);
+    if (now >= 0) items.splice(Math.min(at, items.length - 1), 0, ...items.splice(now, 1));
+  }
+  if (S.stay.size) items.forEach((item, i) => (item.data.rank = i + 1));
+  return items;
 }
 
 function loadMore(spec) {
@@ -824,8 +855,16 @@ function showOverview() {
   document.title = `${spec.title(data)} · CloseDesk`;
   const key = `overview:${spec.key}:${data ? "data" : "none"}:${S.meta ? S.meta.version : ""}`;
   if (S.shown === key) return;
+  // Today again, after a change made on it: where it was read, and the keys on the line on what came in.
+  const again = spec.kind === "focus" && S.shown.startsWith("overview:today:data");
+  const at = reader.scrollTop;
+  const keys = again && $(".came-in", reader)?.contains(document.activeElement);
   if (!data) return setReader(skeletonReader(), key, { animate: false });
-  if (spec.kind === "focus") setReader(todayView(data, S.meta, { processMail, loadSample, loadModel, keepModel, sortAgain }), key);
+  if (spec.kind === "focus") {
+    setReader(todayView(data, S.meta, todayActions), key, { animate: !again });
+    if (again) reader.scrollTop = at;
+    if (keys) $(".came-in summary", reader)?.focus({ preventScroll: true });
+  }
   else if (spec.kind === "fraud") setReader(fraudView(data), key);
   else if (spec.kind === "coding") setReader(codingView(data), key);
   else if (spec.kind === "bill") setReader(billsView(data, { clearOld: clearOldBills, show: showGroup, putBack: putBillBack }), key);
@@ -1280,7 +1319,7 @@ function countToday() {
       const spec = listSpec("today");
       const data = await loadList(spec);
       const items = spec.items(data);
-      S.todayCount = items.length;
+      S.todayCount = data.today.left;
       if (currentKey() !== "today") S.cache.set("today", { data, items });
       updateRail(navId());
     } catch (error) {
@@ -1418,7 +1457,10 @@ function setTask(actionId, status, item = null) {
   // in the list moves on.
   const stay = !item && Boolean(S.email && (S.email.tasks.some((t) => t.id !== actionId && t.status === "open") || $(".draft", reader)));
   item = item || (S.list && S.list.items ? S.list.items.find((x) => (x.kind === "task" && x.key === actionId) || (x.kind === "focus" && x.data.action_id === actionId)) : null);
-  const leaves = Boolean(item && spec && (item.kind === "focus" ? status === "done" : spec.status !== "all"));
+  // On Today, an email with another task to do stays where it is, and shows that one next.
+  const place = item && item.kind === "focus" && status === "done" && item.data.more_tasks > 0 ? S.list.items.indexOf(item) : -1;
+  if (place >= 0) S.stay.set(item.emailId, place);
+  const leaves = Boolean(item && spec && (item.kind === "focus" ? status === "done" && place < 0 : spec.status !== "all"));
   let putBack = () => {};
   const setOpen = (value) => {
     const task = S.email && S.email.tasks.find((t) => t.id === actionId);
@@ -1452,11 +1494,68 @@ function setTask(actionId, status, item = null) {
     },
     request: () => postJSON(`/api/tasks/${enc(actionId)}`, { status }),
     undo: () => postJSON(`/api/tasks/${enc(actionId)}`, { status: back }),
-    message: (result) => result.message || (status === "done" ? "Task done." : "Task reopened."),
-    // Its email is put away until later: the task waits with it, as the open email says.
-    changed: (result) => result.message && S.email && S.email.tasks.some((t) => t.id === actionId) && refreshEmail(),
+    message: (result) => result.message || (status === "done" ? taskSaid(result) : "Task reopened."),
+    changed: () => {
+      // Done with its last task, or not after all; or put away until later, and the task waits with it.
+      if (S.email && S.email.tasks.some((t) => t.id === actionId)) refreshEmail();
+      if (place >= 0) poll();
+    },
   });
 }
+
+/** What ticking a task did: the next one's turn, or that its email is done with its last (static/app.js says the same). */
+function taskSaid({ left, closed, bill, held }) {
+  if (closed) return "Task done. It was the last one, so the email is done too.";
+  if (bill) return "Task done. The bill stays in Bills to pay until you mark it done there.";
+  if (held && !left) return "Task done. The email is still held as possible payment fraud.";
+  return left ? `Task done. ${plural(left, "more task")} on this email.` : "Task done.";
+}
+
+/* ---------- What came in ---------- */
+
+/** One of Today's changes, with Undo, and Today read again after both. */
+async function onToday(button, ask, undo, said) {
+  button.disabled = true;
+  try {
+    const done = await ask();
+    afterChange(done.counts);
+    poll();
+    toast(said(done), {
+      action: "Undo",
+      ms: 8000,
+      onAction: async () => {
+        try {
+          afterChange((await undo(done)).counts);
+          poll();
+        } catch (error) {
+          toast(error.message, { tone: "error" });
+        }
+      },
+    });
+  } catch (error) {
+    button.disabled = false;
+    toast(error.message, { tone: "error" });
+  }
+}
+
+/** A filed email put on Today until it is dealt with. */
+const needsMe = (id, button) => {
+  const send = (on) => postJSON(`/api/mail/${enc(id)}/needs-me`, { on });
+  return onToday(button, () => send(true), () => send(false), () => "It is on Today until you mark it done.");
+};
+
+/** The filed emails with nothing left to do, marked done together. */
+const filedDone = (ids, button) =>
+  onToday(
+    button,
+    () => postJSON("/api/today/filed/done", { ids }),
+    (done) => postJSON("/api/today/filed/done", { undo: done.ids }),
+    (done) => `${plural(done.ids.length, "email")} marked done.`
+  );
+
+const cameOpen = (open) => (open === undefined ? S.cameOpen : (S.cameOpen = open));
+
+const todayActions = { processMail, loadSample, loadModel, keepModel, sortAgain, needsMe, filedDone, cameOpen };
 
 /* ---------- Bills to pay ---------- */
 

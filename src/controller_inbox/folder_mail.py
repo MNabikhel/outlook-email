@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import io
+import json
 import logging
 import mimetypes
 import os
@@ -21,11 +22,11 @@ from email.parser import BytesParser
 from email.utils import parseaddr, parsedate_to_datetime
 from pathlib import Path
 
-from controller_inbox import config, links, sealed, tnef, trouble
+from controller_inbox import backups, config, links, sealed, tnef, trouble
 from controller_inbox.body_pictures import BodyPictures, is_picture
 from controller_inbox.config import Settings
 from controller_inbox.documents import decode_text
-from controller_inbox.extract import _rtf_text, explode_archives, html_to_text, sha256_bytes
+from controller_inbox.extract import _rtf_text, explode_archives, extraction_failed, html_to_text, sha256_bytes
 from controller_inbox.mail_identity import file_id, find_existing, stable_id, tidy
 from controller_inbox.models import RawAttachment, RawMessage
 from controller_inbox.pipeline import attachment_text, process_message
@@ -118,7 +119,8 @@ def ingest_folder(
         except Exception as exc:
             why = trouble.said(exc, settings.data_dir)
             if why:
-                # The disk is full or the database is in use: nothing is wrong with the file, and the next ones would
+                backups.note_damage(settings, exc)
+                # The disk is full, or the database is in use or damaged: nothing is wrong with the file, and the next ones would
                 # fail the same way. They all stay where they are for the next run.
                 log.warning("Stopped at %s", path.name, exc_info=True)
                 stopped = _stopped_said(len(batches) - index + 1, why)
@@ -1212,50 +1214,133 @@ _REREAD = {".pdf", ".docx", ".pptx", ".xlsx", ".xlsm", ".xls", ".csv", ".tsv"}
 _MAX_REREAD_BYTES = 40_000_000
 
 
-def reread_attachments(store: Store, settings: Settings, *, on_progress: Callable[[int, int, str], None] | None = None) -> int:
-    """Once per new version of the attachment reader (``documents.READER_VERSION``), read the kept
-    originals again so files already in the inbox get the better text too. Scanned PDFs keep their
-    OCR text, and classifications stay as they are. Returns how many files changed."""
+# Which files a new reader version reads again ({"version", "ids"}), and how many of those are done: kept, so CloseDesk
+# closed on the way goes on from there.
+REREAD_LIST_KEY = "attachment_reader_list"
+REREAD_DONE_KEY = "attachment_reader_done"
+# Files that couldn't be read this time, though an earlier version could: {attachment id: [days tried, last day]}.
+REREAD_LATER_KEY = "attachment_reader_later"
+_REREAD_DAYS = 5
+
+
+def list_rereads(store: Store, settings: Settings) -> list[str]:
+    """The attachments a new version of the attachment reader (``documents.READER_VERSION``) is still to read again.
+    Listed once per version, before new mail comes in: that is read with this version already."""
     from controller_inbox.documents import READER_VERSION
 
     before = store.get_state(READER_KEY)
     if before == READER_VERSION:
-        return 0
-    todo = []
+        return []
+    listed = _kept_state(store, REREAD_LIST_KEY)
+    if listed.get("version") == READER_VERSION:
+        return listed["ids"][int(store.get_state(REREAD_DONE_KEY) or 0) :]
+    ids = []
     for attachment_id, email_id, filename, sha, text in store.attachment_files():
         if Path(filename).suffix.lower() not in _REREAD or "read with OCR" in text[:400] or text.startswith("[This PDF looks scanned"):
             continue
         if _reads_the_same(before, filename, text):
             continue
-        folder = kept_folder(settings, email_id)
-        if sha and folder.is_dir():
-            todo.append((attachment_id, folder, filename, sha, text))
-    changed = 0
+        if sha and kept_folder(settings, email_id).is_dir():
+            ids.append(attachment_id)
+    if not ids:
+        store.set_state(READER_KEY, READER_VERSION)
+        return []
+    store.set_state(REREAD_DONE_KEY, "0")
+    store.set_state(REREAD_LIST_KEY, json.dumps({"version": READER_VERSION, "ids": ids}))
+    return ids
+
+
+def reread_attachments(
+    store: Store,
+    settings: Settings,
+    *,
+    now: datetime | None = None,
+    on_progress: Callable[[int, int, str], None] | None = None,
+    should_stop: Callable[[], bool] | None = None,
+) -> int:
+    """Once per new version of the attachment reader, read the kept originals again so files already in the inbox get the
+    better text too (``list_rereads``). Scanned PDFs keep their OCR text, and classifications stay as they are. Stopped
+    partway, the next run goes on from there. A file that can't be read now keeps the text it has, and is tried again on
+    a few later days. Returns how many files changed."""
+    from controller_inbox.documents import READER_VERSION
+
+    todo = list_rereads(store, settings)
+    later = _kept_state(store, REREAD_LATER_KEY)
+    today = f"{(now or datetime.now(timezone.utc)).astimezone(settings.tz):%Y-%m-%d}"
+    listed = set(todo)
+    again = [attachment_id for attachment_id, (_days, last) in later.items() if last != today and attachment_id not in listed]
+    if not todo and not again:
+        return 0
+    order = again + todo
+    wanted = set(order)
+    files = {row[0]: row[1:] for row in store.attachment_files() if row[0] in wanted}
+    changed, tried = 0, dict(later)
+    done = begun = len(_kept_state(store, REREAD_LIST_KEY).get("ids", [])) - len(todo) if todo else 0
     zipped: tuple[Path | None, dict[str, bytes]] = (None, {})
-    for index, (attachment_id, folder, filename, sha, old) in enumerate(todo, start=1):
-        if on_progress:
-            on_progress(index, len(todo), filename)
-        try:
-            # Only the attachment's own bytes: a file that came in a zip is read from the zip, never from
-            # another attachment that has its name ("invoice.pdf" beside "older.zip" holding an "invoice.pdf").
-            data = _kept_file(folder / safe_filename(filename), sha)
-            if data is None:
-                if zipped[0] != folder:
-                    zipped = (folder, _zipped_files(folder))
-                data = zipped[1].get(sha)
-            if data is None:
-                continue
-            new = attachment_text(filename, "", data)
-        except Exception:
-            log.warning("Couldn't read %s again", folder / filename, exc_info=True)
-            continue
-        if new.strip() and new != old:
-            store.set_attachment_text(attachment_id, new)
-            changed += 1
-    if changed:
-        store.set_state("figures_read", "")  # the bills get their amounts from the better text (teach.bills_read_again)
-    store.set_state(READER_KEY, READER_VERSION)
+    saved = time.monotonic()
+
+    def keep() -> None:
+        if done != begun:
+            store.set_state(REREAD_DONE_KEY, str(done))
+        if tried != later:
+            store.set_state(REREAD_LATER_KEY, json.dumps(tried) if tried else "")
+
+    finished = False
+    try:
+        for index, attachment_id in enumerate(order, start=1):
+            if should_stop and should_stop():
+                break
+            email_id, filename, sha, old = files.get(attachment_id, ("", "", "", ""))
+            if on_progress:
+                on_progress(index, len(order), filename)
+            new = None
+            if sha:  # still there
+                folder = kept_folder(settings, email_id)
+                try:
+                    # Only the attachment's own bytes: a file that came in a zip is read from the zip, never from
+                    # another attachment that has its name ("invoice.pdf" beside "older.zip" holding an "invoice.pdf").
+                    data = _kept_file(folder / safe_filename(filename), sha)
+                    if data is None:
+                        if zipped[0] != folder:
+                            zipped = (folder, _zipped_files(folder))
+                        data = zipped[1].get(sha)
+                    new = attachment_text(filename, "", data) if data is not None else ""
+                except Exception:
+                    log.warning("Couldn't read %s again", folder / filename, exc_info=True)
+            if sha and (new is None or extraction_failed(new)) and old.strip() and not extraction_failed(old):
+                days = (tried.get(attachment_id) or [0, ""])[0] + 1
+                if days < _REREAD_DAYS:
+                    tried[attachment_id] = [days, today]
+                else:
+                    tried.pop(attachment_id, None)
+            else:
+                tried.pop(attachment_id, None)
+                if new and new.strip() and new != old:
+                    store.set_attachment_text(attachment_id, new)
+                    changed += 1
+            if index > len(again):
+                done += 1
+            if time.monotonic() - saved > 2:
+                keep()
+                saved = time.monotonic()
+        else:
+            finished = True
+    finally:
+        if changed:
+            store.set_state("figures_read", "")  # the bills get their amounts from the better text (teach.bills_read_again)
+        keep()
+    if finished and todo:
+        store.set_state(READER_KEY, READER_VERSION)
+        store.set_state(REREAD_LIST_KEY, "")
     return changed
+
+
+def _kept_state(store: Store, key: str) -> dict:
+    try:
+        kept = json.loads(store.get_state(key) or "{}")
+    except ValueError:
+        kept = {}
+    return kept if isinstance(kept, dict) else {}
 
 
 def _reads_the_same(before: str | None, filename: str, text: str) -> bool:
@@ -1401,7 +1486,22 @@ def _archive(settings: Settings, paths: list[Path]) -> list[Path | None]:
     day = datetime.now(settings.tz).strftime("%Y-%m-%d")
     dest_root = settings.inbox_processed / day
     dest_root.mkdir(parents=True, exist_ok=True)
-    return _move_all(dest_root, paths)
+    message = _move_all(dest_root, paths[:1])
+    # The files that came beside a message go in a folder with its name, as the drop folder takes them: dropped in again
+    # (after a copy of the database was put back), the message brings them along.
+    beside = dest_root
+    if len(paths) > 1 and message[0]:
+        named = dest_root / message[0].stem
+        if LONGEST_PATH is None or len(os.path.abspath(named)) < LONGEST_PATH - ROOM_FOR_A_NAME:
+            try:
+                named.mkdir(exist_ok=True)
+                beside = named
+            except OSError:  # a file has that name: they go beside the message
+                log.warning("Couldn't make the folder %s", named, exc_info=True)
+    return message + _move_all(beside, paths[1:])
+
+
+ROOM_FOR_A_NAME = 40
 
 
 def _that_fits(folder: Path, stem: str, suffix: str) -> str:

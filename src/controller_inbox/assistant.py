@@ -536,7 +536,8 @@ def meeting_sources(
 # Help with CloseDesk itself: the things it names, not "how do I" alone ("How do I approve it?" is about the email).
 _HELP = re.compile(
     r"\b(closedesk|lm studio|ollama|bionic|local model|the model|install\w*|set ?up (?:the )?(?:app|model|server|outlook)|"
-    r"export\w* (?:my |the )?(?:mail|e-?mails?|messages?|from outlook)|drop folder|inbox/incoming|outlook profile|launcher|"
+    r"export\w* (?:my |the )?(?:mail|e-?mails?|messages?|from outlook)|drop folder|inbox/incoming|sync inbox|"
+    r"(?:connect|link|sync)\w* (?:[\w']+ ){0,3}outlook|(?:updat\w+|upgrad\w+|back(?:ing)? ?up) (?:my |the )?closedesk|outlook profile|launcher|"
     r"start (?:the )?server|process new mail)\b",
     re.I,
 )
@@ -628,10 +629,14 @@ ANSWER_FROM_READING = (
 HELP_TEXT = (
     "Quick help:\n"
     "- **Add mail:** in Outlook, drag emails into the `inbox/incoming` folder, then click **Process new mail**.\n"
+    "- **Classic Outlook on Windows:** Settings → Sync inbox → **Connect to Outlook**, and CloseDesk copies your mail "
+    "by itself. It only reads Outlook.\n"
     "- **Local model (optional):** open LM Studio, load a small instruct model, and start its server "
     "(Developer tab → Start). CloseDesk finds it on its own; Settings shows the status.\n"
     "- **No model?** Everything still works: mail is sorted, summarized, and the digest is written.\n"
     "- **Inbox type:** Settings → *What kind of inbox is this?* (General or Finance).\n"
+    "- **Backup:** Settings → Backups → **Back up now**.\n"
+    "- **Update:** CloseDesk asks as it opens when a newer version is out; Settings → *This copy* shows which one you have.\n"
     "Ask me things like *what's urgent today*, *emails from Maya*, or *invoice 10482*."
 )
 

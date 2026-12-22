@@ -28,6 +28,7 @@ class Check:
     text: str
     todo: str = ""
     copy: Path | None = None  # a damaged database: the copy that can be put back (backups.py)
+    gone: bool = False  # it isn't damaged but empty or not there
 
 
 def listening(host: str, port: int) -> bool:
@@ -189,6 +190,7 @@ def _database(settings) -> Check:
     from controller_inbox.store import Store
 
     try:
+        backups.opens(settings)  # first: Store would begin a new database where there is none
         store = Store(settings.db_path)
         backups.look(settings)
         emails = store.counts()["emails"]
@@ -203,6 +205,15 @@ def _database(settings) -> Check:
                 "the disk isn't full and that you can change files in that folder.",
             )
         copy = backups.newest_good(settings)
+        if isinstance(exc, backups.Gone) and copy is not None:
+            return Check(
+                PROBLEM,
+                f"Database: there is no mail in CloseDesk ({settings.db_path}: {exc}), but a copy from {backups.said_day(copy)} holds some",
+                f"The copy is {copy.name}. Close CloseDesk, then double-click {backups.launcher()} in its folder: it asks whether to "
+                f"put that copy back or start with an empty board. {backups.by_hand(settings, copy)}",
+                copy,
+                gone=True,
+            )
         if copy is None:
             return Check(
                 PROBLEM,
@@ -285,7 +296,7 @@ def _optional(settings) -> list[Check]:
             Check(
                 NOTE,
                 "Scanned pages and pictures: not read (the OCR add-on isn't built for this Python yet)",
-                "It works on Python 3.11 and 3.12: install Python 3.12, delete the .venv folder and open CloseDesk again. Or install Tesseract.",
+                "It works on Python 3.11 and 3.12: install Python 3.12.10 (the last 3.12 with an installer on python.org), delete the .venv folder and open CloseDesk again. Or install Tesseract.",
             )
         )
     else:
@@ -319,11 +330,12 @@ def _optional(settings) -> list[Check]:
 def _outlook_sync(settings) -> Check:
     """Classic Outlook can be read here: whether it is connected (Settings → Sync inbox), its calendar too, and when
     it was last synced."""
-    from controller_inbox import outlook_sync
+    from controller_inbox import backups, outlook_sync
     from controller_inbox.clock import apply_saved_timezone, format_when
     from controller_inbox.store import Store
 
     try:
+        backups.opens(settings)  # not a new database, before the person was asked about a copy
         store = Store(settings.db_path)
         apply_saved_timezone(settings, store)  # the time zone chosen in Setup, as the app shows times
         cfg = outlook_sync.config(store)
@@ -392,8 +404,8 @@ def main(*, ask: bool = True) -> int:
         except (ValueError, OSError):
             pass
     print(report(found))
-    copy = next((check.copy for check in found if check.copy), None)
-    if ask and copy and _someone_there() and _put_back(copy):
+    lost = next((check for check in found if check.copy), None)
+    if ask and lost and _someone_there() and _put_back(lost.copy, gone=lost.gone):
         found = checks()
         print()
         print(report(found))
@@ -408,7 +420,7 @@ def _someone_there() -> bool:
         return False
 
 
-def _put_back(copy: Path) -> bool:
+def _put_back(copy: Path, *, gone: bool = False) -> bool:
     from controller_inbox import backups
 
     settings, _read = _settings()
@@ -418,4 +430,4 @@ def _put_back(copy: Path) -> bool:
     if listening(host, port) and (closedesk_on(host, port) == "mine" or next_port(host, port)[1]):
         print("\nCloseDesk is open: close it first, then open it again here to put the copy back.")
         return False
-    return backups.ask(settings, copy)
+    return backups.ask(settings, copy, gone=gone)

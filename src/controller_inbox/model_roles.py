@@ -59,7 +59,7 @@ def reader_row(settings: Settings, status: ModelStatus) -> dict:
     row = {"role": "Reads scanned pages and pictures", "model": "", "state": "fallback", "status": "", "note": ""}
     if settings.vision_mode == "off":
         row["state"] = "off"
-        row["status"] = "Turned off in Setup: scans are read with OCR only (the older method)."
+        row["status"] = "Turned off in Settings: scans are read with OCR only (the older method)."
         return row
     reader = vision.reading_model(settings)
     if reader and vision.trusted_reader(reader) and vision.can_render():

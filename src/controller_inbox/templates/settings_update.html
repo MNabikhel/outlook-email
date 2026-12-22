@@ -1,12 +1,12 @@
 {% extends "base.html" %}
 {% block title %}Updating · CloseDesk{% endblock %}
-{% block heading %}Setup{% endblock %}
+{% block heading %}Settings{% endblock %}
 {% block body %}
 <section class="panel" id="update">
   {% if refused %}
   <h3>Update CloseDesk</h3>
   <p class="notice">{{ refused }}</p>
-  <p><a href="/settings#update">Back to Setup</a></p>
+  <p><a href="/settings#update">Back to Settings</a></p>
   {% else %}
   <h3>Updating CloseDesk</h3>
   <p data-update-line>{{ message }}</p>

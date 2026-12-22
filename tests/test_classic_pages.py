@@ -108,11 +108,12 @@ def test_done_and_put_away_mail_leaves_the_lists_of_what_came_in(loaded, setting
 def test_today_and_the_digest_say_one_number_of_emails_that_need_you(client, loaded):
     loaded.set_done("demo-inv-10482", True)
     client.post("/digest/rebuild")
-    for path, card in (("/", r"<span>Needs you</span>\s*<b>(\d+)</b>"), ("/digest", r'Needs you <small class="muted">(\d+)</small>')):
-        page = client.get(path).text
-        headline = re.search(r'<p class="headline">(\d+) of \d+ emails', page).group(1)
-        assert re.search(card, page).group(1) == headline, path
-        assert "1 done or put away" in page, path
+    today, digest = client.get("/").text, client.get("/digest").text
+    left = re.search(r'<p class="headline">(\d+) left today', today).group(1)
+    assert re.search(r"(\d+) need you, 1 done, ", today).group(1) == left, "all of them came in since the last day"
+    headline = re.search(r'<p class="headline">(\d+) of \d+ emails', digest).group(1)
+    assert re.search(r'Needs you <small class="muted">(\d+)</small>', digest).group(1) == headline and "1 done or put away" in digest
+    for path, page in (("/", today), ("/digest", digest)):
         # The strip counts all mail, not only what came in since the last day: the menu's name and number for it.
         strip, menu = re.search(r'<a class="kpi-link" href="/folder/important"><span>(.+?)</span><b>(\d+)</b>', page).groups(), loaded.counts()["important"]
         assert strip == ("Important", str(menu)), path

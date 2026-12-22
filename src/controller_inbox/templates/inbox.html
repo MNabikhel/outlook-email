@@ -77,7 +77,7 @@
           {% elif email.model_status == 'bionic' %}
           <span class="flag bionic">Read by local model</span>
           {% else %}
-          <span class="flag user_trained">Corrected by you</span>
+          <span class="flag user_trained">{{ 'Corrected by you' if email is corrected_by_you else 'Filed as you taught' }}</span>
           {% endif %}
           </div>
           {% endif %}
