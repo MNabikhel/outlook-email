@@ -889,7 +889,8 @@ def _only_invitation(attachments: list) -> bool:
 
 def _only_asks_when_paid(me, body: str) -> bool:
     """A vendor asking when an invoice will be paid, without sending it again: the task is to answer, not to enter it."""
-    return not me.invoice_file and mail_words.asks_when_paid(me.subject, own_words(body))
+    own = own_words(body)
+    return not me.invoice_file and mail_words.asks_when_paid(me.subject, own) and not mail_words.gives_the_invoice(own)
 
 
 def only_asks_when_paid(email: EmailRecord) -> bool:
