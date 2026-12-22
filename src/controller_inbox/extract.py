@@ -1308,8 +1308,23 @@ def _due_in_its_column(text: str, *, as_of: date, day_first: bool) -> str | None
     return days[0] if len(set(days)) == 1 else None
 
 
+_SETTLED_CELL = re.compile(r"(?:paid(?:\s+in\s+full)?|closed|void(?:ed)?|credit(?:ed)?)", re.IGNORECASE)
+_LEFT_HEADING = re.compile(r"(?:open|balance|remaining|outstanding|amount\s+due|open\s+(?:amount|balance)|balance\s+due)", re.IGNORECASE)
+_NOTHING_LEFT = re.compile(r"[$€£]?\s*0?[.,]00|[$€£]?\s*0|-")
+_TAKEN_OFF = re.compile(r"\(\s*[$€£]?\s*[\d,]+\.\d\d\s*\)|-\s?[$€£]?\s?[\d,]+\.\d\d|[$€£]\s?-[\d,]+\.\d\d|[$€£]?[\d,]+\.\d\d\s?(?:-|CR)", re.IGNORECASE)
+
+
+def _nothing_owed(heads: list[str], cells: list[str]) -> bool:
+    """Whether a statement's row is paid, or a payment or credit: its day is nobody's to pay by."""
+    return any(
+        _SETTLED_CELL.fullmatch(cell) or _TAKEN_OFF.fullmatch(cell) or (_LEFT_HEADING.fullmatch(head.rstrip(" :")) and _NOTHING_LEFT.fullmatch(cell))
+        for head, cell in zip(heads, cells, strict=True)
+    )
+
+
 def due_days_listed(text: str, *, as_of: date, day_first: bool = False) -> list[str | None]:
-    """The day in each row of the first such table that has any, None for a row that names none."""
+    """The day in each row of the first such table that has any, None for a row that names none. Rows with nothing left to
+    pay are left out."""
     lines = text.split("\n")
     for n, line in enumerate(lines[:400]):
         if "due" not in line.lower() and "pay" not in line.lower():
@@ -1325,6 +1340,8 @@ def due_days_listed(text: str, *, as_of: date, day_first: bool = False) -> list[
             cells = _in_columns(row)
             if len(cells) != len(heads):
                 break
+            if _nothing_owed(heads, cells):
+                continue
             found.append(parse_due_date(cells[at[0]], as_of=as_of, day_first=day_first, past=True) if _A_DUE_CELL.fullmatch(cells[at[0]]) else None)
         if any(found):
             return found

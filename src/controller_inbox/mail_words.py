@@ -334,12 +334,27 @@ _PLAIN_WORK = re.compile(
 _IT_WAS = re.compile(r"^\W*(?:\w+\W+){1,3}?(?:is|are|was|were|went|came|has|have|had|will|did|looks?|got)\b", re.IGNORECASE)
 
 
+# "The steps are:", "this is how I closed November:", "... - all done today": how it is done, or that it has been.
+_HOW_IT_IS_DONE = re.compile(
+    r"\b(?:the|these)\s+(?:steps|instructions)\s+(?:are|were|to)\b|\b(?:this|here)(?:\s+is|'s)\s+how\s+(?:i|we|you|it|to)\b|\bhow\s+(?:i|we)\s+(?:do|did|closed?|post(?:ed)?|r[au]n|handled?)\b[^.?!\n]{0,60}:\s*$|"
+    r"\b(?:steps|instructions|how)\s+to\s+\w+[^.?!\n]{0,60}:\s*$", re.IGNORECASE | re.MULTILINE)
+_ALL_DONE = re.compile(r"\b(?:all|is|are)\s+done\b", re.IGNORECASE)
+
+
 def told_to_do(own: str) -> list[str]:
     """The sentences in which a colleague gives the reader work in plain words, without asking: only for a colleague's mail, as a
     vendor's or a system's "Send the payment to ..." is their standing line."""
-    if to_everybody(own) or sells(own):
+    if to_everybody(own) or sells(own) or _HOW_IT_IS_DONE.search(_straight(own)):
         return []
-    return [part for part in sentences(own) if len(part) <= 400 and _PLAIN_WORK.search(_straight(part)) and not _IT_WAS.search(_straight(part)) and not _ONLY_IF.search(_straight(part)) and not _FOR_QUESTIONS.search(part) and not _is_a_compliment(_straight(part))]
+    return [part for part in sentences(own) if len(part) <= 400 and not _ASKS.search(part) and not _ALL_DONE.search(part) and _PLAIN_WORK.search(_straight(part)) and not _IT_WAS.search(_straight(part)) and not _ONLY_IF.search(_straight(part)) and not _FOR_QUESTIONS.search(part) and not _is_a_compliment(_straight(part))]
+
+
+_GOES_ON = re.compile(r"^\W*(?:(?:then|and|also)\W+)?(?:post|book|accrue|record|void|reverse|re-?issue|pay|enter|code|correct|charge|expense)\s+(?:it|them)\b", re.IGNORECASE)
+
+
+def goes_on_from(asked: list[str]) -> bool:
+    """Whether a sentence that asks says "it" for what an instruction before it names ("Reverse it on January 4")."""
+    return any(_GOES_ON.search(_straight(part)) for part in asked)
 
 
 def wants_a_call(sentence: str) -> bool:
@@ -1148,7 +1163,7 @@ _DUE_LINE = re.compile(r"^\W*(?:due(?:\s+(?:date|by|on))?|deadline|complete\s+by
 _NOT_BEGUN = re.compile(r"^[^\w\n]{0,20}(?:progress\s*:\s*0\s*%|(?:status|progress)\s*:\s*(?:not\s+(?:yet\s+)?(?:started|begun|complete\w*|submitted)|incomplete|assigned|to\s+do))", re.IGNORECASE | re.MULTILINE)
 
 
-_TO_BUY = re.compile(r"\b(?:purchase|order|booking|checkout|check-?out|cart|survey|profile|sign-?up|registration|review\s+of|feedback|questions?)\b", re.IGNORECASE)
+_TO_BUY = re.compile(r"\b(?:purchase|order|booking|checkout|check-?out|cart|survey|profile|sign-?up|registration|review\s+of|feedback|questions?|re-?open)\b", re.IGNORECASE)
 
 
 def _within_days(sentence: str) -> bool:
@@ -1166,7 +1181,8 @@ def not_begun(own: str) -> str:
 
 def some_of_yours_stop(own: str) -> bool:
     """Whether some of what the reader has stops: "three of your cards will stop working at the pump that day"."""
-    return bool(re.search(_SOME_STOP, _straight(own), re.IGNORECASE))
+    text = _straight(own)
+    return bool(re.search(_SOME_STOP, text, re.IGNORECASE)) and not _SELLS.search(text) and not re.search(r"\b(?:buy\s+(?:one|a|an|any|our|the\s+new)|on\s+sale)\b", text, re.IGNORECASE)
 
 
 def _window_closing(subject: str, own: str) -> str:

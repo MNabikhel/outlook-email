@@ -736,7 +736,7 @@ _REPORT_STATEMENT = re.compile(
     r"earnings|financial|changes)\b|\b(?:employer|physician|provider|witness|claimant|insured|applicant)(?:'?s)?[\s_]+statements?\b|\bstatements?\s+of\s+(?:claim|facts|disability|compliance|health)\b",
     re.IGNORECASE,
 )
-_MILEAGE_TO_PAY = re.compile(r"\b(?:reimburs\w*|expenses?|receipts?|trips?|drove|driven|miles|(?:my|his|her|our)\s+mileage|mileage\s+(?:log|sheet|report|claim|form|rate|is\s+attached))\b|\$\s?\d", re.IGNORECASE)
+_MILEAGE_TO_PAY = re.compile(r"\b(?:reimburs\w*|expenses?|receipts?|trips?|drove|driven|miles|(?:my|his|her|our)\s+mileage|mileage\s+(?:log|sheet|report|claim|form|rate|is\s+attached))\b|\$\s?\d|\b\d[\d,.]*\s*mi\b", re.IGNORECASE)
 
 AUTO_REPLY_RE = re.compile(r"^\s*(?:\[[^\]\n]{1,30}\]\s*)?(?:automatic\s+reply|auto(?:mated)?[\s-]?(?:reply|response)|out\s+of\s+(?:the\s+)?office)\b", re.IGNORECASE)
 # A vendor's receipt for a payment already made.

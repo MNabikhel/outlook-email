@@ -21,6 +21,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from functools import lru_cache
+from itertools import islice
 
 from controller_inbox import memo, plain_bills, who_owes
 from controller_inbox.clock import day_words
@@ -185,6 +186,7 @@ _FROM_THE_WORK = re.compile(r"\s*(?:from|of|after)\s+(?:the\s+)?(?:date\s+of\s+)
 # The day those terms count from: "Delivered 08/18/26", "completed on September 21"; or said beside them ("net 10, we finished yesterday").
 _WORK_DONE = re.compile(r"\b(?:delivered|delivery\s+date|date\s+of\s+(?:delivery|service|completion)|service\s+date|completed|completion\s+date|finished|installed|picked\s+up|shipped|ship(?:ped|ment)?\s+date)\b[\s:|]*(?:on\s+)?(?P<day>" + _A_DAY_SAID + r"|yesterday\b)", re.I)
 _FINISHED_THEN = re.compile(r"\b(?:we|i|work|job|it|they|crew)\b[^.;\n]{0,30}?\b(?:finished|completed|wrapped)\b(?:\s+(?:up|it|the\s+(?:job|work)|everything|here|there)){0,2}\s+(?:on\s+)?(?P<day>yesterday|(?:last\s+)?(?:mon|tues|wednes|thurs|fri|satur|sun)day|" + _A_DAY_SAID + r")\b", re.I)
+_AND_ANOTHER_DAY = re.compile(r"\s{0,3}(?:,|&|-|\u2013|and|to|thru|through)\s{0,3}(?:and\s+)?" + _A_DAY_SAID, re.I)
 _ONLY_TERMS = re.compile(r"^[ \t]*" + _DAYS + r"[ \t]+days[ \t]*\.?[ \t]*$", re.I | re.M)
 
 
@@ -257,7 +259,10 @@ def _gone_day(raw: str, received: date, day_first: bool = False) -> date | None:
 
 def _work_day(text: str, received: date) -> date | None:
     """The one day a bill says its goods or its work were delivered, for terms that count from it."""
-    days = {_gone_day(match.group("day"), received, reads_day_first(text)) for said in (_WORK_DONE, _FINISHED_THEN) for match in said.finditer(text)} - {None}
+    found = [match for said in (_WORK_DONE, _FINISHED_THEN) for match in said.finditer(text)]
+    if any(_AND_ANOTHER_DAY.match(text, match.end()) for match in found):
+        return None  # "delivered 9/10 and 9/15"
+    days = {_gone_day(match.group("day"), received, reads_day_first(text)) for match in found} - {None}
     return days.pop() if len(days) == 1 else None
 
 
@@ -308,7 +313,7 @@ def invoice_date(text: str, received: date, number: str = "") -> date | None:
         return found if found and -_LONGEST_AGO <= (found - received).days <= _LONGEST_AHEAD else None
 
     def labelled() -> Iterable[str]:
-        for match in _LABELLED_DATE.finditer(text):
+        for match in islice(_LABELLED_DATE.finditer(text), 500):
             if match.group(0).lower().startswith("dated") and not _its_own_date(text, match.start()):
                 continue
             yield match.group(1)
@@ -336,7 +341,7 @@ def invoice_date(text: str, received: date, number: str = "") -> date | None:
                 yield match.group(2)
 
     def said() -> Iterable[str]:
-        for match in _SAID_DATED.finditer(text):
+        for match in islice(_SAID_DATED.finditer(text), 500):
             if (day := _gone_day(match.group("day"), received, day_first)) and _its_own_date(text, match.start(), sent=bool(match.group("sent"))):
                 yield day.isoformat()
 

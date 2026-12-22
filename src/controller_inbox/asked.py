@@ -300,7 +300,7 @@ def _not_until(text: str, match: re.Match, piece: str, today: date) -> date | No
     """The first day of "not due until January": what isn't due before it, where "due until January" is up to it."""
     if not (said := _NOT_BEFORE.match(piece)) or not _NOT_THEN.search(text[max(0, match.start("anchor") - 30) : match.start("anchor")]) or _IS_ONE.match(text):
         return None
-    period = _days(piece[said.end() :], today, past=False)
+    period = _days(piece[said.end() :], today, past=False, to_come=True)
     return period[0] if period and period[0] > today else None
 
 
@@ -316,8 +316,9 @@ def due(question: str, today: date) -> Due | None:
     parts: list[tuple[date, date, str, bool]] = []
     if match is not None:
         past, prep = bool(re.search(r"\b(?:was|were|did|had)\b", text, re.I)), ""
+        to_come = bool(re.search(r"\b(?:will|(?:coming|falling)\s+due|upcoming)\b", text, re.I))
         for piece in _pieces(match.group("when")):
-            if (found := _part(piece, today, prep, past=past)) is None:
+            if (found := _part(piece, today, prep, past=past, to_come=to_come)) is None:
                 return None
             first, last, said, up_to, prep = found
             if (up_to or first == today or first == date.min) and (starts := _not_until(text, match, piece, today)):
@@ -354,9 +355,10 @@ def _day(day: date) -> str:
     return f"{day:%A %B} {day.day}"
 
 
-def _part(text: str, today: date, before: str, *, past: bool) -> tuple[date, date, str, bool, str] | None:
+def _part(text: str, today: date, before: str, *, past: bool, to_come: bool = False) -> tuple[date, date, str, bool, str] | None:
     """One period as (first day, last day, how it is said, whether it was asked "by" a day, its preposition).
-    ``before``: the preposition of the period before it, which "by Thursday or Friday" says once."""
+    ``before``: the preposition of the period before it, which "by Thursday or Friday" says once. ``to_come``: it asks about
+    what will fall due, as "by" and "before" a month do too."""
     text = " ".join(text.lower().split())
     if ends := _range(text, today):
         return *ends, f"from {_day(ends[0])} to {_day(ends[1])}", False, ""
@@ -364,7 +366,8 @@ def _part(text: str, today: date, before: str, *, past: bool) -> tuple[date, dat
     if match is None or (text == "may" and not before):  # "is anything due, may I ask"
         return None
     prep, when = match.group("prep") or before or "", match.group("when")
-    if (found := _days(when, today, past=past)) is None:
+    ahead = to_come or prep in {"before", "prior to", "ahead of"} or bool(re.fullmatch(_UP_TO, prep))
+    if (found := _days(when, today, past=past, to_come=ahead)) is None:
         return None
     first, last, said, one_day = found
     if prep in {"after", "later than"}:
@@ -408,7 +411,7 @@ def _range(text: str, today: date, *, past: bool = False) -> tuple[date, date] |
     return (first, last) if first <= last else None
 
 
-def _days(text: str, today: date, *, past: bool) -> tuple[date, date, str, bool] | None:
+def _days(text: str, today: date, *, past: bool, to_come: bool = False) -> tuple[date, date, str, bool] | None:
     """A period on its own, as (first day, last day, how it is said with its preposition, whether it is one day)."""
     text = re.sub(rf"^{_CLOCK}(?=\S)", "", re.sub(r"\s+", " ", text.lower()).strip(" ."))
     sunday = today + timedelta(days=6 - today.weekday())
@@ -479,8 +482,9 @@ def _days(text: str, today: date, *, past: bool) -> tuple[date, date, str, bool]
     if month := re.fullmatch(rf"(?:next |this )?{MONTH}(?: (20\d\d))?", text):
         number = MONTH_NAMES.index(month.group(1)[:3]) + 1
         # "Who do we owe for November?", asked in December: the month just gone by, not the one eleven months off.
-        ahead = number < today.month and today.month - number > MONTHS_BACK and not past
-        first = date(int(month.group(2)) if month.group(2) else today.year + (1 if ahead else 0) - (1 if number - today.month >= 12 - MONTHS_BACK else 0), number, 1)
+        back = 0 if (to_come or text.startswith("next ")) and not past else MONTHS_BACK
+        ahead = number < today.month and today.month - number > back and not past
+        first = date(int(month.group(2)) if month.group(2) else today.year + (1 if ahead else 0) - (1 if number - today.month >= 12 - back else 0), number, 1)
         return first, month_end(first), f"in {MONTHS_ALL[number - 1].capitalize()}{'' if first.year == today.year else f' {first.year}'}", False
     # "15th" as "the 15th", and a day gone by when that is what is asked about ("what was due on March 3?").
     dated = re.sub(r"^(?=\d{1,2}(?:st|nd|rd|th)$)", "the ", text)

@@ -446,6 +446,8 @@ def extract_actions(
         theirs = bool({"carries_held_mail", "quotes_held_mail"} & set(flags)) and _ANSWERS_RE.match(subject or "")
         open_kind = category in _OPEN_KINDS or ("asks_you" in flags and not any(item.source == "invoice" for item in items))
         asked = list(dict.fromkeys([*(mail_words.requests(own) if open_kind else []), *given]))
+        if open_kind and category == DocumentType.REPLY_NEEDED and not told and mail_words.goes_on_from(asked):
+            asked = list(dict.fromkeys([*mail_words.told_to_do(own), *asked]))  # "Accrue the invoice for December. Reverse it on January 4."
         if not asked and category == DocumentType.REPLY_NEEDED and "asks_you" in flags and not mail_words.open_question(own) and not mail_words.leans_on_you(subject, own):
             asked = mail_words.told_to_do(own)
         asked_day = mail_asks.day_for_it(own, as_of=read_from, asked=asked, written=written) if not told else None

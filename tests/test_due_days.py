@@ -208,6 +208,7 @@ def test_the_day_is_read_from_the_sentence_that_has_it(drop, body, day):  # noqa
 # What waits for the reader, and what does not ---------------------------------------------------------------------------------
 
 NOTICES = "Learning Center <learning@harborpointgroup.com>"
+MACHINE = "Portal <no-reply@portal.example>"
 OUTSIDE = "Carrier Registry <service@registry.example>"
 
 
@@ -216,7 +217,7 @@ OUTSIDE = "Carrier Registry <service@registry.example>"
     [
         (NOTICES, "Reminder: complete the safety training", "Hi Dana,\n\nCourse: Safety for supervisors (55 min)\nAssigned: 24 Nov\nDue: 30 Dec\nProgress: 0%\n\nYou'll get this reminder each week until you finish.", "2026-12-30"),
         (OUTSIDE, "Hours report: November", "EMPLOYER #4471\n\nNo hours report has been received for the month above. Report covered hours by member through the employer portal by December 22, 2026.", "2026-12-22"),
-        (OUTSIDE, "Fuel cards: new PINs", "Hi,\n\nAll cards need a six-digit PIN on December 28, 2026. Three of your cards still have four digits and will stop working at the pump that day.\n\nYou are receiving this because you administer an account.", "2026-12-28"),
+        (OUTSIDE, "Fuel cards: new PINs", "Hi,\n\nAll cards need a six-digit PIN on December 28, 2026. Three of your cards still have four digits and will stop working at the pump that day:\n\nCard 0934   Whitfield\nCard 1007   Shop spare\n\nYou are receiving this because you administer an account.", "2026-12-28"),
         ("Neil Abernathy <neil@district.example>", "Question on Application 5", "Line 14 shows 85% and change order 3 doesn't tie.\n\nThe packet closes Tuesday the 22nd. If I can have a corrected application by then, payment will go out on the normal cycle.", "2026-12-22"),
     ],
 )
@@ -384,3 +385,93 @@ def test_words_that_only_look_like_work_are_none(drop, sender, body):  # noqa: F
 def test_a_vendors_standing_line_adds_no_task_to_its_bill(drop):  # noqa: F811
     bill = drop("Invoice 8841", "Invoice 8841 for $140.00 is due January 8, 2027. Send the payment to PO Box 12, Dayton. Add the invoice number to the check.", sender=OUTSIDE)
     assert [task.source for task in bill.actions] == ["invoice"]
+
+
+# Second look: what the words above must not catch ----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        "Invoice date: 11/1/2026\nPlease pay within 30 days.",
+        "Invoice date: 11/1/2026\nPayment is due within 30 days.",
+        "Due date: 12/1/2026\nIf payment is not received within 30 days a late fee of 1.5% applies.",
+        "Due date: 12/1/2026\nI'll call you by December 29 about the overdue balance.",
+        "Due date: 12/1/2026\nPlease return the overdue scaffolding by December 29.",
+        "Due date: 12/1/2026\nNew orders over $5,000 placed by December 29 ship free.",
+    ],
+)
+def test_a_late_bill_is_not_put_off_by_its_terms_or_another_day(drop, words):  # noqa: F811
+    bill = drop("Invoice 7712", f"Invoice 7712 for $900.00\n{words}", sender=OUTSIDE)
+    assert [task.due_date for task in bill.actions if task.source == "invoice"] == ["2026-12-01"]
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        "Invoice   Date   Due   Amount   Status\n3391   10/1/26   11/1/26   $10.00   Paid\n3420   12/1/26   12/31/26   $20.00   Open",
+        "Invoice   Date   Due   Amount   Balance\n3391   10/1/26   11/1/26   $10.00   0.00\n3420   12/1/26   12/31/26   $20.00   20.00",
+        "Invoice | Date | Due | Amount\nPmt 88 | 11/1/26 | 11/1/26 | ($10.00)\n3420 | 12/1/26 | 12/31/26 | $20.00",
+    ],
+)
+def test_a_paid_row_of_a_statement_is_not_the_first_to_fall_due(drop, rows):  # noqa: F811
+    bill = drop("Statement December", f"Statement\n\n{rows}\n\nBalance due $20.00", sender=OUTSIDE)
+    assert [task.due_date for task in bill.actions if task.source == "invoice"] == ["2026-12-31"]
+
+
+@pytest.mark.parametrize("days", ["9/10/26 and 9/15/26", "9/10/26, 9/15/26", "9/10/26 - 9/15/26"])
+def test_goods_delivered_on_two_days_give_no_day_to_count_from(days):
+    assert terms_due(f"Invoice 7712 for $900.00. Delivered {days}. Net 10 from delivery.", AS_OF, "7712")[1] == "Net 10 from the day it came"
+
+
+def test_a_hold_asked_for_after_the_rule_is_still_one():
+    assert [number for number, _ in holds_asked("Holds", "All invoices not coded are on hold, please hold 7712 too.", ["7712"])] == ["7712"]
+
+
+def test_a_claim_for_miles_driven_is_an_expense_report(drop):  # noqa: F811
+    assert drop("Mileage", "Ray's December mileage: 212 mi at 0.70 = 148.40", sender=OUTSIDE).category == DocumentType.EXPENSE_REPORT
+
+
+@pytest.mark.parametrize(
+    ("sender", "subject", "body"),
+    [
+        (MACHINE, "Ticket 4471 closed", "Your ticket was resolved. Reply within 7 days to reopen it."),
+        (MACHINE, "Ticket 4471", "Ticket solved. To reopen, reply to this email within 5 business days."),
+        (MACHINE, "Plans", "Buy one of our plans. Some of your old tools will stop working soon!\n\nUnsubscribe here."),
+        (COLLEAGUE, "Steps to run payroll", "For your notes, the steps are:\n\nEnter the hours in Paycom.\nPost the entry to the GL."),
+        (COLLEAGUE, "How I did it", "This is how I closed November:\n1. Post the accrual\n2. Reverse the prior month"),
+        (COLLEAGUE, "Close", "Post the entry, reconcile the bank, close the month - all done today, great job team."),
+        (COLLEAGUE, "Re: check", "Void the check? No, leave it, I took care of it."),
+    ],
+)
+def test_news_and_how_it_is_done_give_no_task(drop, sender, subject, body):  # noqa: F811
+    email = drop(subject, body, sender=sender)
+    assert str(email.folder) != "important" and not email.actions, [(task.title, task.due_date) for task in email.actions]
+
+
+@pytest.mark.parametrize(
+    ("body", "titles"),
+    [
+        ("Accrue the Harlan invoice for December. Reverse it on January 4.", ["Accrue the Harlan invoice for December.", "Reverse it on January 4."]),
+        ("Here are two things to do. Void check 10442 and reissue it. Call Harlan about the credit.", ["Void check 10442 and reissue it.", "Call Harlan about the credit."]),
+    ],
+)
+def test_each_piece_of_work_told_is_a_task(drop, body, titles):  # noqa: F811
+    assert {task.title for task in drop("Re: accrual", body, sender=COLLEAGUE).actions} == set(titles)
+
+
+@pytest.mark.parametrize(
+    ("question", "day", "first", "last"),
+    [
+        ("What will be due in November?", TODAY, date(2027, 11, 1), date(2027, 11, 30)),
+        ("What is coming due in November?", TODAY, date(2027, 11, 1), date(2027, 11, 30)),
+        ("What is due next November?", TODAY, date(2027, 11, 1), date(2027, 11, 30)),
+        ("What is due next November?", date(2027, 1, 12), date(2027, 11, 1), date(2027, 11, 30)),
+        ("Which bills are due before January?", date(2027, 2, 3), date(2027, 2, 3), date(2027, 12, 31)),
+        ("Which bills are not due until January?", date(2027, 2, 3), date(2028, 1, 1), date.max),
+        ("What is due after November?", TODAY, date(2026, 12, 1), date.max),
+        ("What was due in November?", TODAY, date(2026, 11, 1), date(2026, 11, 30)),
+    ],
+)
+def test_a_month_still_to_come_is_not_the_one_gone_by(question, day, first, last):
+    assert asked.due(question, day).spans == ((first, last),)

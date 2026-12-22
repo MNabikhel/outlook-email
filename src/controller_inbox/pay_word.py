@@ -916,7 +916,7 @@ def holds_asked(subject: str, body: str, numbers: list[str] = ()) -> list[tuple[
     for said in read(subject, body or ""):
         if said.kind != "hold" or _not_a_bills(said):
             continue
-        if _WHAT_HAPPENS.search(said.words):
+        if _WHAT_HAPPENS.search(said.words) and not re.search(r"\bplease\b|\b(?:hold|stop)\b[^.?!\n]{0,30}\d", said.words, _I):
             continue
         if _HELD_ALREADY.search(said.words) and not re.search(r"\byou\b[^.?!\n]{0,30}\b(?:put|hold|keep)\b|\bplease\b", said.words, _I):
             continue

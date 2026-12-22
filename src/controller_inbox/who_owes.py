@@ -263,12 +263,15 @@ _THE_MONEY = re.compile(
 _ELSE = re.compile(
     r"\b(?:interrupt\w*|disconnect\w*|shut[\s-]?off|suspen\w+|terminat\w+|cancel\w*|stop\w*|lien|collections?|refer(?:red)?|on\s+hold|penalty|late\s+(?:fee|charge))\b", re.IGNORECASE)
 _UNLESS_PAID = re.compile(r"\b(?:unless|if)\b" + _REST + r"{0,80}?\b(?:paid|unpaid|payment|received|outstanding|open|settled|don't\s+have\s+(?:it|the))\b", re.IGNORECASE)
-_SOME_DAYS = re.compile(r"\bwithin\s+(?:the\s+next\s+)?(?:(?P<word>[a-z]+)\s*\(?\s*)?(?P<days>\d{1,2})?\)?\s*(?:calendar\s+)?days?\b(?!\s+(?:past|late|after)\b)", re.IGNORECASE)
+# Only days counted from this email: "within 30 days" alone is the bill's own terms, which are over.
+_SOME_DAYS = re.compile(
+    r"\bwithin\s+(?P<next>the\s+next\s+)?(?:(?P<word>[a-z]+)\s*\(?\s*)?(?P<days>\d{1,2})?\)?\s*(?:calendar\s+)?days?\b"
+    r"(?(next)(?!\s+(?:past|late|after)\b)|\s+(?:of|from|after|following)\s+(?:(?:the\s+)?(?:date|receipt)\s+of\s+)?(?:this|the)\s+(?:date\s+of\s+this\s+)?(?:letter|notice|e-?mail|message|reminder)\b)", re.IGNORECASE)
 _SMALL_NUMBERS = {"three": 3, "five": 5, "seven": 7, "eight": 8, "ten": 10, "fourteen": 14, "fifteen": 15, "twenty": 20, "thirty": 30}
 # A discount's last day, how long there is to object, when a payment shows, what the sender does by then, another month's bill.
 _NOT_TO_PAY_BY = re.compile(
     r"\bdiscount|\bto\s+save\b|\bdisput\w*|\bin\s+error\b|\b(?:next|last|previous|prior|future)\s+(?:invoice|bill|statement|payment)s?\b|\bif\s+you(?:'ve|\s+have)\b|\b(?:invoices|accounts|balances|payments)\s+(?:not|that|over|more|received|made)\b|"
-    r"\b(?:we|i)(?:'ll|\s+will|\s+can)\s+(?:send|ship|deliver|be|have|pay|credit|start)\b|\bterms\b|\bnet\s+\d|\bof\s+(?:the\s+)?(?:invoice|delivery|receipt)\b",
+    r"\b(?:we|i)(?:'ll|\s+will|\s+can)\s+(?:send|ship|deliver|be|have|pay|credit|start|call|phone|e-?mail|write|visit|check|follow|come|get|reach|stop\s+by)\b|\bterms\b|\b(?:new|future)\s+orders?\b|\borders?\s+(?:over|placed)\b|\breturn(?:ed)?\b|\btax(?:es)?\s+returns?\b|\bnet\s+\d|\bof\s+(?:the\s+)?(?:invoice|delivery|receipt)\b",
     re.IGNORECASE,
 )
 
