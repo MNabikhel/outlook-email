@@ -363,14 +363,19 @@ def _as_the_model_filed_it(stored: EmailRecord, email: EmailRecord) -> bool:
 
 
 def _keep_model_reading(stored: EmailRecord, email: EmailRecord) -> None:
-    """The model's summary, folder, importance and tasks stay; the figures, the flags, the calls to make about a payment
-    and the tasks to enter a bill are as read now."""
+    """The model's summary, folder, importance and tasks stay; the figures, the flags, the calls to make about a payment,
+    the tasks to enter a bill and the deadlines kept beside the model's tasks are as read now."""
     if any(item.source == "bionic" for item in stored.actions):
         bills = any(item.source == "invoice" for item in stored.actions)
         ours = SAFEGUARD_SOURCES | {"invoice"}
         fresh = [item for item in email.actions if item.source in SAFEGUARD_SOURCES or (bills and item.source == "invoice")]
         kept = {item.id for item in fresh}
-        email.actions = fresh + [item for item in stored.actions if item.source not in ours and item.id not in kept]
+        read = {item.id: item for item in email.actions}
+        email.actions = fresh + [
+            item if item.source == "bionic" else read.get(item.id, item) for item in stored.actions
+            if item.source not in ours and item.id not in kept
+            and (item.source == "bionic" or item.status != ActionStatus.OPEN or item.id in read)
+        ]
     for name in ("folder", "summary", "model_status", "importance", "importance_score", "importance_reasons", "category_confidence"):
         setattr(email, name, copy.deepcopy(getattr(stored, name)))
     email.flags = [flag for flag in email.flags if flag != "needs_model"]

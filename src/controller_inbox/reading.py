@@ -489,9 +489,7 @@ class _Message:
 
     @cached_property
     def figures(self) -> answer_check.Grounding:
-        found = answer_check.Grounding([])
-        found.values = sorted({number.value for part in self.parts for number in answer_check.numbers_in(part)})
-        return found
+        return answer_check.Grounding(self.parts)
 
     @cached_property
     def days(self) -> set[str]:
@@ -532,7 +530,7 @@ class _Message:
                 exact = number.percent or "," in number.shown or "." in number.shown
                 if not exact or not answer_check._is_claim(text, number):
                     continue
-            if self.figures.has(number):
+            if self.figures.has(replace(number, money=True) if before or after else number):
                 continue
             rounded = number.tolerance >= 50  # "$48k", "$1.2M"
             if any(abs(number.value - item) <= (max(0.06 * item, 1) if rounded else number.tolerance + 1e-9) for item in self.amounts):
@@ -607,7 +605,9 @@ def _with_user_tasks(previous: list[ActionItem], model: list[ActionItem], *, kee
         claimed[old.id] = old
         # The day the scripts read beside "due" counts over a later one the model took from elsewhere in the message.
         due = min(day for day in (item.due_date, old.due_date) if day) if item.due_date or old.due_date else None
-        return replace(item, id=old.id, status=old.status, created_at=old.created_at, bill=old.bill, due_date=due, source=old.source)
+        # The task to enter a bill stays known as one: the day its terms come to is read from it (``due_day``).
+        source = old.source if old.source == "invoice" else item.source
+        return replace(item, id=old.id, status=old.status, created_at=old.created_at, bill=old.bill, due_date=due, source=source)
 
     for item in model:
         old = next((b for b in previous if b.id not in claimed and _same_purpose(item, b)), None)
