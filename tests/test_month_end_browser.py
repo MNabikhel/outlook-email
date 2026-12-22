@@ -40,8 +40,8 @@ def _open(page, url, path="/app/month-end" + HERE):
 def test_a_tick_and_a_note_with_the_keyboard_alone(page, url, filled):  # noqa: F811
     _open(page, url)
     row = page.locator("#month-expected .month-row")
-    box = page.get_by_role("checkbox", name="Tick: Brightline Cleaning, not here")
-    box.focus()
+    check = page.get_by_role("checkbox", name="Tick: Brightline Cleaning, not here")
+    check.focus()
     page.keyboard.press("Space")
     page.wait_for_function("document.querySelector('.month-end [role=status]').textContent === 'Ticked.'")
     assert "1 of" in page.locator(".month-done").inner_text() and filled.month_marks("2026-11")[0]["ticked_at"]
@@ -55,7 +55,7 @@ def test_a_tick_and_a_note_with_the_keyboard_alone(page, url, filled):  # noqa: 
     assert page.evaluate("document.activeElement.textContent") == "Change note"
     page.reload()
     page.wait_for_selector(".month-section")
-    assert box.is_checked() and row.locator(".month-note").inner_text().startswith("JE 114, e and z")
+    assert check.is_checked() and row.locator(".month-note").inner_text().startswith("JE 114, e and z")
 
 
 def test_a_note_half_written_is_there_after_looking_at_a_bill(page, url):
@@ -72,10 +72,10 @@ def test_a_note_half_written_is_there_after_looking_at_a_bill(page, url):
 def test_a_tick_that_isnt_saved_goes_off_again(page, url):
     _open(page, url)
     page.route("**/api/month-end/mark", lambda route: route.fulfill(status=500, body="{}"))
-    box = page.locator("#month-expected input")
-    box.click()
+    check = page.locator("#month-expected input")
+    check.click()
     page.wait_for_selector(".toast")
-    assert not box.is_checked()
+    assert not check.is_checked()
 
 
 def test_going_there_by_the_keys_and_to_the_classic_view(page, url):
