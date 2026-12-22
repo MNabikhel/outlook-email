@@ -556,13 +556,17 @@ _STARTS_WITH_WORK = re.compile(r"^(?:please\s+)?" + _JOB + r"\b", re.IGNORECASE)
 _OPENS_A_QUESTION = re.compile(r"^(?:are|is|do|does|did|can|could|will|would|should|have|has|why|what|when|where|which|who|how)\s+(?:you|we|it|the|this|that|they|there|i|he|she|much|many|do|did|is|are|was)\b", re.IGNORECASE)
 
 
+# The full stop of the sentence the item stood in; a shortened word keeps its own ("Acme Inc.", "Sept.").
+_LAST_STOP = re.compile(r"(?<=[A-Za-z0-9)]{3})(?<!\binc)(?<!\bltd)(?<!\bllc)(?<!\bcorp)(?<!\bbros)(?<!\betc)(?<!\bdept)(?<!\bacct)(?<!\bsept)(?<!\bmisc)(?<!\bapprox)(?<!\b[a-z]\.[a-z])\.$", re.IGNORECASE)
+
+
 def item_title(item: str, who: str) -> str:
     """An item of a list as a task: "Confirm the person is still an active employee" as it is, "Quarterly 941s" with who
     needs it."""
     said = " ".join(item.split())
     if _STARTS_WITH_WORK.match(said) or any(_is_asked(part) or asks_for_something(part) for part in sentences(said)):
         return said
-    return f"{who} needs: {said}"
+    return f"{who} needs: {_LAST_STOP.sub('', said)}"
 
 
 _SEND_IT = re.compile(r"\b(?:send|resend|share|forward|e-?mail|give|get|upload|provide|need|submit)\b", re.IGNORECASE)
