@@ -38,6 +38,7 @@ import httpx
 from controller_inbox import long_scans, memo, ocr, tables
 from controller_inbox.documents import MARKER_RE, MAX_PDF_PAGES, PAGE_MARKER_RE
 from controller_inbox.local_llm import (
+    CutShort,
     EmptyReply,
     check_model,
     forget_reader_failures,
@@ -871,6 +872,8 @@ def why_failed(exc: Exception) -> str:
         return STOPPED_ANSWERING
     if isinstance(exc, httpx.ReadTimeout):
         return "the model took too long"
+    if isinstance(exc, CutShort):
+        return str(exc)
     if isinstance(exc, httpx.HTTPError):
         return "LM Studio didn't take the page. Its model may be too small for a picture this size, or can't look at pictures"
     if isinstance(exc, (CutOff, Refused, EmptyReply)):

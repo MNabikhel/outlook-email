@@ -1,8 +1,8 @@
 {# Put an email away until a day, or bring it back (later.py): opens where it is, and works with JavaScript off.
    ``email_id``, its due date (``due``), where to go after (``next``). #}
-{% macro later_menu(email_id, due, next, choices) -%}
+{% macro later_menu(email_id, due, next, choices, about="") -%}
 <details class="later">
-  <summary class="ghost tiny" title="Put it away until a day you pick: it leaves Today and its folder, and comes back by itself">Later</summary>
+  <summary class="ghost tiny"{% if about %} aria-label="Later — {{ about }}"{% endif %} title="Put it away until a day you pick: it leaves Today and its folder, and comes back by itself">Later</summary>
   <div class="later-pop">
   <form method="post" action="/inbox/{{ email_id }}/later" class="later-menu">
     <input type="hidden" name="next" value="{{ next }}"/>

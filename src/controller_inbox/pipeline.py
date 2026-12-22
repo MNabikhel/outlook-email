@@ -24,7 +24,7 @@ from controller_inbox.extract import (
     sha256_bytes,
     without_long_blanks,
 )
-from controller_inbox.models import AttachmentRecord, Changed, DocumentType, EmailRecord, ExtractedFields, Importance, RawMessage
+from controller_inbox.models import EVERYDAY_CATEGORIES, AttachmentRecord, Changed, DocumentType, EmailRecord, ExtractedFields, Importance, RawMessage
 from controller_inbox.calendar_events import all_over, invitation_method
 from controller_inbox.file_kinds import has_text
 from controller_inbox.fraud import (
@@ -491,6 +491,10 @@ ASKS_TO_BE_PAID = frozenset({DocumentType.AP_INVOICE, DocumentType.CREDIT_MEMO, 
 _ONE_FIGURE = ASKS_TO_BE_PAID | {DocumentType.REMITTANCE_ADVICE, DocumentType.VENDOR_STATEMENT}
 
 
+# A workbook filed as one of these asks for no money.
+_NOTHING_OWED = frozenset({DocumentType.SPREADSHEET, DocumentType.OTHER, *EVERYDAY_CATEGORIES} - {DocumentType.APPROVAL_REQUEST})
+
+
 def _email_fields(att: AttachmentRecord, document_type: DocumentType) -> ExtractedFields:
     """What a file adds to its email's fields. A workbook or CSV that is no invoice of its own (a close workbook,
     an AP export) lists invoice numbers that were already seen, so they don't make the email about that invoice. Nor
@@ -501,6 +505,9 @@ def _email_fields(att: AttachmentRecord, document_type: DocumentType) -> Extract
         fields = replace(fields, invoice_numbers=[])
     if document_type == DocumentType.VENDOR_STATEMENT:
         fields = replace(fields, due_dates=[])  # those of the invoices on it: the statement itself has none
+    if document_type in _NOTHING_OWED and is_data_file(att.filename, att.content_type) and "total" not in fields.taught:
+        # A report, a schedule or a list: its totals are sales, hours or balances, and no amount that is owed.
+        return replace(fields, amounts=[], payable=None, not_owed=[], currencies={})
     if fields.payable is None:
         return fields
     if document_type in _ONE_FIGURE:

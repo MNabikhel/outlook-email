@@ -130,7 +130,7 @@ def test_both_views_say_it(store, settings):
     for path in ("/actions", "/", f"/inbox/bill-{NUMBER}", f"/inbox/bill-{NUMBER}/preview", "/api/tasks", f"/api/mail/bill-{NUMBER}"):
         page = client.get(path, headers=PAGE).text
         assert title in page, path
-    assert re.search(r'<a data-full class="pay-link" href="/inbox/[^"]+#paying">', client.get("/bills").text)
+    assert re.search(r'<a data-full class="pay-link" href="/inbox/[^"]+#paying"[^>]*>', client.get("/bills").text)
 
 
 def test_nothing_is_worked_out_again_while_nothing_changed(store, settings, monkeypatch):
