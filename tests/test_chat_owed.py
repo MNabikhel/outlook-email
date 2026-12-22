@@ -1,0 +1,245 @@
+"""What an accountant types in a hurry: "how much do we owe Summit?", "and Harbor?", "whats due tmrw", "how much are they".
+The figure is worked out from Bills to pay, not left to the reader to add up."""
+
+from __future__ import annotations
+
+from datetime import date, datetime, timedelta, timezone
+
+import pytest
+from fastapi.testclient import TestClient
+
+from conftest import _test_settings
+from controller_inbox import asked, assistant, bills_asked, services, web
+from controller_inbox.models import RawAttachment, RawMessage
+from controller_inbox.pipeline import process_message
+from controller_inbox.store import Store
+from test_chat_everyday import Talk
+
+TODAY = date(2026, 12, 22)
+NOW = datetime(2026, 12, 22, 14, 0, tzinfo=timezone.utc)
+
+
+def _bill(number: str, amount: str, due: str) -> str:
+    return f"Invoice number: {number}\nAmount due: {amount}\n" + (f"Due date: {due}\n" if due else "")
+
+
+# (id, who, address, days ago, subject, text)
+MAIL = [
+    ("S1", "Summit Electrical", "billing@summitelectric.example", 30, "Invoice SE-2201", _bill("SE-2201", "$52,500.00", "December 20, 2026")),
+    ("S2", "Summit Electrical", "billing@summitelectric.example", 4, "Invoice SE-2230", _bill("SE-2230", "$48,700.00", "January 19, 2027")),
+    ("H1", "Harbor Steel", "ar@harborsteel.example", 9, "Invoice HS-7731", _bill("HS-7731", "$12,640.00", "December 28, 2026")),
+    # Names Summit, and is not Summit's.
+    ("T1", "Tri-County Concrete", "billing@tricounty.example", 8, "Invoice TC-20418", "For the slab beside the Summit switchgear room.\n\n" + _bill("TC-20418", "$18,400.00", "December 23, 2026")),
+    ("L1", "Lakeside Tooling", "billing@lakeside.example", 7, "Invoice LT-5512", _bill("LT-5512", "$2,310.00", "December 23, 2026")),
+    ("L2", "Lakeside Tooling", "billing@lakeside.example", 3, "FW: Invoice LT-5512", _bill("LT-5512", "$2,310.00", "December 23, 2026")),
+    ("P1", "Pine Office", "billing@pineoffice.example", 1, "Invoice PO-6610", _bill("PO-6610", "$410.00", "")),
+    ("HOLD", "Mike Reyes", "mike.reyes@ridgelinebuild.example", 1.2, "Harbor Steel HS-7731", "Dana,\n\nPlease hold payment on Harbor Steel invoice HS-7731 until they replace the damaged beams.\n\nMike"),
+    ("STMT", "Harbor Steel", "ar@harborsteel.example", 2.5, "Statement of account - November 2026", "Your statement of account as of November 30, 2026. Balance due: $15,140.00. Invoices HS-7731 $12,640.00 and HS-7698 $2,500.00."),
+    ("BANK", "Pinnacle Roofing", "billing@pinnacleroof.example", 3, "Updated bank details for Pinnacle Roofing",
+     "Our bank account has changed. Please send payment for invoice PR-880 to the new account: routing 021000021, account 88812345. Please process today and keep this confidential."),
+    ("ASK", "Priya Shah", "priya.shah@ridgelinebuild.example", 0.9, "December accruals", "Hi Dana,\n\nCould you send me the December accrual list by Wednesday?\n\nThanks,\nPriya"),
+]
+AGING = "Customer,Current,Over 90,Total\nBayview School District,22150,980,23130\nOrchard Retail,8000,0,8000\n"
+
+
+@pytest.fixture(scope="module")
+def filled(tmp_path_factory):
+    root = tmp_path_factory.mktemp("owed")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("CONTROLLER_INBOX_LLM", "false")
+        settings = _test_settings(root)
+        store = Store(settings.db_path)
+        for one, name, address, days, subject, text in sorted(MAIL, key=lambda mail: -mail[3]):
+            _take(store, settings, one, name, address, days, subject, text)
+        _take(store, settings, "AR", "Owen Clark", "owen.clark@ridgelinebuild.example", 0.5, "AR aging November", "Dana,\n\nThe November AR aging is attached.\n\nOwen",
+              [RawAttachment("ar", "AR aging Nov 2026.csv", "text/csv", len(AGING), AGING.encode())])
+    return settings, store
+
+
+def _take(store, settings, one, name, address, days, subject, text, files=()):
+    at = NOW - timedelta(days=days)
+    process_message(RawMessage(
+        id=one, subject=subject, sender_name=name, sender_email=address, received_at=at, body_text=text, body_preview="", has_attachments=bool(files),
+        attachments=list(files), internet_message_id=f"<{one}@owed.example>", threading={"to": ["dana.reed@ridgelinebuild.example"]},
+    ), store, settings, now=at)
+
+
+@pytest.fixture
+def talk(filled, monkeypatch):
+    monkeypatch.setattr(services, "board_day", lambda *_args, **_more: TODAY)
+    return Talk(TestClient(web.create_app(*filled)))
+
+
+# One vendor --------------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("question", [
+    "how much do we owe Summit?", "what do we owe summit electrical", "whats our balance with summit", "total owed to Summit", "what bills does Summit have open",
+    "sum of summit invoices", "add up the summit bills", "Summit's unpaid invoices", "how much is outstanding with Summit?", "how much do i still owe Summit",
+])
+def test_what_one_vendor_is_owed_is_a_sum(talk, question):
+    said = talk(question)
+    assert "You owe **Summit Electrical** $101,200.00 on 2 bills" in said, said
+    assert talk.ids == ["S1", "S2"] and "TC-20418" not in said, "one that only names Summit is not Summit's"
+
+
+def test_the_vendor_named_next_is_asked_the_same(talk):
+    talk("how much do we owe Summit?")
+    said = talk("and Lakeside?")
+    assert "You owe **Lakeside Tooling** $2,310.00 on 1 bill" in said and "counted once" in said, said
+    assert "You owe **Tri-County Concrete** $18,400.00" in talk("what about tri county")
+    assert "You owe **Summit Electrical** $52,500.00" in talk("how much do we owe on SE-2201?") and talk.ids == ["S1"]
+
+
+def test_a_bill_on_hold_is_said_apart_and_the_vendors_own_statement_beside_it(talk):
+    said = talk("how much do we owe Harbor?")
+    assert "$12,640.00" in said and "on hold" in said and "You owe **Harbor Steel** $12,640.00" not in said, said
+    assert "Their last statement, which came Dec 19, says $15,140.00" in said and "STMT" in talk.ids, said
+
+
+def test_a_name_two_vendors_share_is_not_one_sum(filled, tmp_path, monkeypatch):
+    from shutil import copy
+
+    settings, store = filled
+    copy(settings.db_path, tmp_path / settings.db_path.name)
+    copied = Store(tmp_path / settings.db_path.name)
+    _take(copied, settings, "S3", "Summit Office Supply", "ar@summitoffice.example", 2, "Invoice 9911", _bill("9911", "$100.00", "January 4, 2027"))
+    owes = bills_asked.owed_to(copied, settings, "how much do we owe Summit?", TODAY)
+    said = assistant.offline_answer("how much do we owe Summit?", owes.emails, about_today=False, focus=[], listed=owes, today=TODAY.isoformat())
+    assert "**Summit Electrical** $101,200.00" in said and "**Summit Office Supply** $100.00" in said and "101,300" not in said, said
+
+
+def test_someone_who_sent_no_bill_is_said_to_have_none(talk):
+    said = talk("how much do we owe Bayview?")
+    assert "Bills to pay has no bill from “Bayview”" in said and "AR" in talk.ids, said
+    said = talk("total owed to harbour steele")
+    assert "It has one from Harbor Steel: ask *how much do we owe Harbor Steel?*" in said, "said, not taken for it"
+    assert "Bills to pay has no bill" not in talk("how much do we owe for the switchgear?"), "a bill names it"
+
+
+# All of them -------------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("question", [
+    "how much do we owe", "how much do we owe in total?", "what's our total AP right now?", "total of all open bills", "what is the total of our unpaid bills",
+    "how much do we owe altogether", "total accounts payable",
+])
+def test_what_is_owed_in_all_is_a_sum(talk, question):
+    said = talk(question)
+    assert "You owe $122,320.00 in all, on 5 bills" in said, said
+    assert "**Summit Electrical** · $101,200.00" in said and "HS-7731" in said, said
+
+
+def test_what_is_overdue_already_is_said_with_its_sum(talk):
+    said = talk("how much do we owe this week?")
+    assert "$20,710.00" in said and "1 more is already overdue:" in said and "It comes to $52,500.00." in said, said
+
+
+@pytest.mark.parametrize("question", ["how much cash do i need for friday", "how much money will we need by friday?"])
+def test_the_cash_a_day_needs_is_the_bills_due_by_it(talk, question):
+    assert "$20,710.00" in talk(question)
+
+
+# A follow-up on the bills just listed ------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("question", ["how much are they", "how much is that in total?", "add them up", "total?", "what do they add up to"])
+def test_the_bills_just_listed_are_added_up(talk, question):
+    talk("which bills are due tomorrow?")
+    said = talk(question)
+    assert "They add up to $20,710.00" in said and set(talk.ids) == {"T1", "L1"}, said
+
+
+def test_the_biggest_of_them_after_their_sum(talk):
+    talk("which bills are due tomorrow?")
+    talk("how much are they")
+    said = talk("which is biggest")
+    assert talk.ids == ["T1", "L1"] and "largest first" in said, said
+
+
+# Typed in a hurry --------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("typed, meant", [
+    ("whats due tmrw", "whats due tomorrow"), ("bills due b4 friday", "bills due before friday"), ("what came in yestarday", "what came in yesterday"),
+    ("anything due on xmas", "anything due on December 25"), ("bills due after new years", "bills due after January 1"), ("due next wk?", "due next week?"),
+    ("any invioces due wensday", "any invoices due wednesday"),
+    ("what is in cell B4", "what is in cell B4"), ("when is the xmas party", "when is the xmas party"), ("the new years party on friday", "the new years party on friday"),
+])
+def test_shorthand_is_read_as_the_word(typed, meant):
+    assert asked.spelled_out(typed) == meant
+
+
+def test_a_day_typed_short_is_that_day(talk):
+    said = talk("whats due tmrw")
+    assert "due on Wednesday December 23" in said or "due tomorrow" in said, said
+    assert "focus list" not in said and "W-9" not in said and "T1" in talk.ids, said
+    assert "arrived yesterday" in talk("what came in yestarday")
+
+
+def test_a_number_typed_without_its_dash_is_found(talk):
+    assert "TC-20418" in talk("tc20418") and "T1" in talk.ids
+    assert "HS-7731" in talk("what is hs7731 for")
+
+
+def test_bills_with_no_due_date(talk):
+    said = talk("which bills dont have a due date")
+    assert talk.ids == ["P1"] and "without a due date" in said, said
+    assert talk.ids == ["P1"] and "PO-6610" in talk("bills with no due date?")
+
+
+# What the lists know -----------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("question", ["what have i not replied to", "who is waiting on me", "who's waiting for a reply?", "who do i need to get back to", "who haven't I answered?"])
+def test_who_waits_for_an_answer(talk, question):
+    assert "ASK" in (talk(question) and talk.ids), question
+
+
+@pytest.mark.parametrize("question", ["what's still open", "whats left to do", "what is still outstanding?"])
+def test_what_is_open_is_the_focus_list(talk, question):
+    assert "Your focus list" in talk(question)
+
+
+def test_another_day_after_today(talk):
+    talk("what do i need to do today")
+    said = talk("and tomorrow?")
+    assert "T1" in talk.ids and "ASK" in talk.ids and "focus list" not in said, said
+
+
+@pytest.mark.parametrize("question", ["any scams?", "any fraudulent emails?", "anything that looks fake?"])
+def test_held_mail_is_what_scams_asks_for(talk, question):
+    said = talk(question)
+    assert talk.ids == ["BANK"] and "88812345" not in said and "021000021" not in said, said
+
+
+def test_copies_of_a_bill(talk):
+    said = talk("any duplicate invoices")
+    assert "LT-5512" in said and "SE-2201" not in said, said
+
+
+@pytest.mark.parametrize("question", ["have we paid HS-7731?", "did we pay Lakeside?", "is TC-20418 paid", "has summit been paid"])
+def test_what_was_paid_cannot_be_seen_and_is_said(talk, question):
+    said = talk(question)
+    assert said.count("CloseDesk can't see from the mail what has been paid") == 1 and "Bills to pay" in said, said
+
+
+def test_whether_a_vendor_was_paid_is_their_mail_alone(talk):
+    talk("did we pay Lakeside?")
+    assert set(talk.ids) == {"L1", "L2"}
+    assert talk("which bills have not been paid?").count("CloseDesk can't see from the mail what has been paid") == 1
+
+
+def test_who_owes_us_is_the_aging_not_our_bills(talk):
+    for question in ("who owes us money", "total AR", "how much do customers owe us?"):
+        said = talk(question)
+        assert talk.ids[:1] == ["AR"] and "SE-2201" not in said, (question, said)
+
+
+def test_the_emails_with_files_are_the_ones_that_have_them(talk):
+    said = talk("what files came in this week")
+    assert talk.ids == ["AR"] and "AR aging Nov 2026.csv" in said, said
+
+
+def test_help_alone_is_help(talk):
+    assert talk("help").startswith("Quick help") and talk("Help me").startswith("Quick help")
