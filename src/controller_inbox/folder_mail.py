@@ -1267,6 +1267,7 @@ def reread_attachments(
     better text too (``list_rereads``). Scanned PDFs keep their OCR text, and classifications stay as they are. Stopped
     partway, the next run goes on from there. A file that can't be read now keeps the text it has, and is tried again on
     a few later days. Returns how many files changed."""
+    from controller_inbox import fraud
     from controller_inbox.documents import READER_VERSION
 
     todo = list_rereads(store, settings)
@@ -1291,6 +1292,7 @@ def reread_attachments(
             store.set_state(REREAD_LATER_KEY, json.dumps(tried) if tried else "")
 
     finished = False
+    ctx = None
     try:
         for index, attachment_id in enumerate(order, start=1):
             if should_stop and should_stop():
@@ -1321,6 +1323,10 @@ def reread_attachments(
             else:
                 tried.pop(attachment_id, None)
                 if new and new.strip() and new != old:
+                    email = store.get_email(email_id)
+                    if email is not None:  # what the better reader found may be a reason to hold it
+                        ctx = ctx or fraud.trust_context(store, settings)
+                        fraud.check_read(store, settings, email, [(filename, new)], ctx=ctx)
                     store.set_attachment_text(attachment_id, new)
                     changed += 1
             if index > len(again):

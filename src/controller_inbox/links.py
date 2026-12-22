@@ -566,7 +566,8 @@ def when(record: EmailRecord) -> datetime | None:
 
 
 def catch_up(store, settings, *, limit: int = 20_000, seconds: float | None = None) -> dict:
-    """File mail stored before links were kept: its keys from what is stored, then its conversation headers from
+    """Mail whose scans an older version read is checked for what they say (``teach.scans_read_again``). Then mail stored
+    before links were kept is filed: its keys from what is stored, then its conversation headers from
     the .eml or .msg it was read from (kept in the inbox folder), then its amounts' currencies, then what its bills
     come to and when they are due as this version reads them (teach.py), a batch at a time. Runs with the run lock
     held, so a dropped email isn't read twice over. Stops after ``seconds`` when given; the next call carries on. Returns how
@@ -576,7 +577,9 @@ def catch_up(store, settings, *, limit: int = 20_000, seconds: float | None = No
     from controller_inbox import teach
 
     deadline = time.monotonic() + seconds if seconds is not None else None
-    filed = headers = currencies = figures = 0
+    filed = headers = currencies = figures = scans = 0
+    while scans < limit and (deadline is None or time.monotonic() < deadline) and (done := teach.scans_read_again(store, settings)):
+        scans += done
     while filed < limit and (deadline is None or time.monotonic() < deadline) and (done := store.file_link_keys(batch=500)):
         filed += done
     while headers < limit and (deadline is None or time.monotonic() < deadline) and (done := _headers_from_files(store, settings, batch=200)):
