@@ -17,11 +17,12 @@ from types import SimpleNamespace
 import pytest
 
 import controller_inbox
-from controller_inbox import calendar_events, fraud, learn, overnight, sort_again, teach
+from controller_inbox import calendar_events, fraud, learn, overnight, payapp, sort_again, teach
 from controller_inbox.fraud import attachments_locked
 from controller_inbox.models import Changed, RawAttachment
 from controller_inbox.reading import ReadingRefused, apply_bionic_reading
 from controller_inbox.store import Store
+from test_payapp import THREE, form
 from test_undo_as_it_was import NOW, READING, _mail
 
 SENDER, DOMAIN = "ar@redline.com", "redline.com"
@@ -160,6 +161,28 @@ def _invited(w):
         conn.execute("UPDATE attachments SET filename = 'RS-4001-1.ics', extracted_text = 'METHOD:REQUEST' WHERE id = (SELECT MIN(id) FROM attachments WHERE email_id = 'a')")
 
 
+def _lesson(w):
+    """a is filed by what was said of b."""
+    learn.record_correction(w.store, w.settings, email_id="b", corrected_category="vendor_statement", reason="It is a statement", now=NOW)
+    fraud.refile_checked(w.store, w.settings, w.store.get_email("a"), now=NOW)
+    assert w.store.get_email("a").category.value == "vendor_statement"
+
+
+def _forget(w):
+    learn.forget(w.store, w.settings, w.store.list_corrections()[-1]["id"])
+
+
+def _pay_apps(w):
+    """a's pay app doesn't go on from the one before it, and hasn't its task to check that yet."""
+    for one, rows, days in (("p3", form(3, **THREE), 30), ("a", form(previous=198300, due=42900), 1)):
+        data = "\n".join(rows).encode()
+        app = RawAttachment(id="f1", filename="Pay App.txt", content_type="text/plain", size_bytes=len(data), content=data)
+        w.store.delete_emails([one])
+        _mail(w.store, w.settings, one, "Pay application", "Attached is our pay application.", sender=SENDER, when=NOW - timedelta(days=days),
+              files=[app, _file(2, "RS-4001")])
+    assert w.store.drop_open_tasks("a", source=payapp.SOURCE) == 1
+
+
 def _tool_reads(w):
     with suppress(ReadingRefused):  # corrected meanwhile: it says so
         apply_bionic_reading(w.store, "a", READING, w.settings.tz)
@@ -185,6 +208,8 @@ WORK = {
     "tool reads": ("a", None, _tool_reads),
     "sort again": ("a", _older, _sort),
     "correct": ("a", None, lambda w: learn.record_correction(w.store, w.settings, email_id="a", corrected_category="vendor_statement", reason="It is a statement", now=NOW)),
+    "forget": ("a", _lesson, _forget),
+    "pay app": ("a", _pay_apps, lambda w: payapp.settle(w.store, w.settings, w.store.get_email("a"), now=NOW)),
     "invitation": ("a", _invited, lambda w: calendar_events._refile_invitation(w.store, w.settings, "a", NOW)),
 }
 
@@ -195,8 +220,9 @@ WHERE = {
     "fraud.held_email_gone": "copy gone", "fraud.reassess_email": "recheck", "fraud.refile_checked": "refile",
     "fraud.recheck_passed_on": "same number", "fraud.record_fraud_verdict": "same number",
     "fraud._recheck_one": "report",
-    "learn._file_corrected": "correct",
+    "learn._file_corrected": "correct", "learn.forget": "forget",
     "overnight._read_waiting": "model reads",
+    "payapp._set_tasks": "pay app",
     "pipeline._add_files": "a file more", "pipeline._read_message": "another copy", "pipeline._refile_others": "same number",
     "pipeline.rescore_stored": "refile",
     "reading.apply_bionic_reading": "tool reads",
@@ -234,7 +260,8 @@ def _held(w, one):
     assert attachments_locked(email), email.flags
     assert "fraud_confirmed" in email.flags or "reported_sender" in email.flags, email.flags
     assert w.user.fraud_check(one)["level"] == "high"
-    assert not _task(w, one), "nothing to enter and pay"
+    asked = [item.title for item in email.actions if item.source in ("invoice", payapp.SOURCE) and item.status.value == "open"]
+    assert not asked, "nothing to enter, check or pay"
 
 
 def _category(w, one):
@@ -278,15 +305,16 @@ CLICKS = {
     "not done": (lambda w, one: w.store.set_done(one, True), lambda w, one: w.user.set_done(one, False), _not_done),
     "teach": (None, lambda w, one: teach.teach_file(w.user, w.settings, w.user.get_email(one), 2, "invoice_number", "ZZ-772", label="Other ref"), _both_taught),
 }
-# Not a clash: the user's own two words about one thing, where the later one wins.
-SKIP = {("correct", "category"), ("trust", "report"), ("report", "category"), ("untaught", "teach")}
+# Not a clash: the user's own two words about one thing, where the later one wins; and a pay app on an email marked done
+# gets no task.
+SKIP = {("correct", "category"), ("trust", "report"), ("report", "category"), ("untaught", "teach"), ("pay app", "not done")}
 
 
 @pytest.mark.parametrize("click", CLICKS)
 @pytest.mark.parametrize("work", WORK)
 def test_a_click_lands_at_any_moment(mailbox, settings, tmp_path, work, click):
     if (work, click) in SKIP:
-        pytest.skip("both are the user's word on the same thing")
+        pytest.skip("these two don't clash")
     one, first, do = WORK[work]
     ready, act, holds = CLICKS[click]
 

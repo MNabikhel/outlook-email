@@ -701,10 +701,14 @@ def settle(store: Store, settings: Settings, email: EmailRecord, *, now: datetim
 
 
 def _set_tasks(store: Store, email_id: str, wanted: list[tuple[str, str, str]], now: datetime, today: date) -> None:
+    from controller_inbox.fraud import attachments_locked
+
     with store.transaction() as conn:
         email = store.get_email(email_id, conn=conn)
         if email is None:
             return
+        if attachments_locked(email):  # held since: nothing to check before paying it
+            wanted = []
         had = [item for item in email.actions if item.source == SOURCE]
         titles = {title.lower() for _key, title, _why in wanted}
         kept = [item for item in had if item.status != ActionStatus.OPEN or item.title.lower() in titles]

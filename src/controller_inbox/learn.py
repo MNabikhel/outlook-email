@@ -212,6 +212,13 @@ def forget(store: Store, settings: Settings, correction_id: str) -> int:
             filed.append(email_id)
     store.forget_correction(row["id"], at=datetime.now(timezone.utc).replace(microsecond=0).isoformat())
     export_training(store, settings)
+
+    def as_it_reads(email: EmailRecord) -> bool:
+        if corrected_by_you(email):  # said of this very one meanwhile
+            return False
+        email.model_status = "script_draft"  # the reading it had was made under the correction
+        return True
+
     ctx = fraud.trust_context(store, settings) if filed else None
     turned = []
     for email_id in filed:
@@ -219,9 +226,7 @@ def forget(store: Store, settings: Settings, correction_id: str) -> int:
         if email is None:
             continue
         was_held = fraud.attachments_locked(email)
-        # The reading it had was made under the correction.
-        email.model_status = "script_draft"
-        email = fraud.refile_checked(store, settings, email, ctx=ctx)
+        email = fraud.refile_checked(store, settings, email, ctx=ctx, change=as_it_reads)
         if fraud.attachments_locked(email) != was_held:
             turned.append(email_id)
     if filed:
