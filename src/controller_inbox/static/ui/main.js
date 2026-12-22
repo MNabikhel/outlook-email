@@ -596,7 +596,7 @@ function renderItems() {
     const none =
       !items.length && S.filter === "all"
         ? spec.kind === "focus" && S.list.data.today.finished
-          ? S.list.data.today.lead
+          ? "Nothing left on the list."
           : also
           ? "Nothing new needs you."
           : spec.empty
