@@ -10,14 +10,14 @@ import logging
 import re
 import zipfile
 from datetime import date, timedelta
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 
 import httpx
 import pytest
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
-from controller_inbox import link_judge, local_llm, overnight, semantic, services
+from controller_inbox import link_judge, local_llm, overnight, semantic, services, vendors
 from controller_inbox.fraud import attachments_locked
 from controller_inbox.models import RawAttachment, RawMessage
 from controller_inbox.pipeline import process_message
@@ -196,6 +196,8 @@ def test_no_address_gives_a_held_email_away(store, settings, monkeypatch, caplog
         "period": [NOW.astimezone(settings.tz).date().isoformat()], "name": ["important", "later", "filed"],
         "chat_id": [chat], "meeting_id": meetings or ["none"], "rest": ["mail/h1"], "p": ["1"], "fix_id": ["1"],
         "correction_id": ["1"],
+        # A vendor's page: the held sender's own, the colleague's, and the names printed or signed there.
+        "key": [vendors.of_address(BILLING), quote(BILLING), "taz.com", f"{vendors.PAPER}~{vendors.plain('Cascade Packaging')}", f"{vendors.PAPER}~{vendors.plain('Cascade Billing')}"],
     }
     queries = ["", "?q=obsidian", "?q=Cascade", "?q=quokkatxt", "?done=1", "?folder=important", "?order=starts&q=Invoice",
                f"?start={HELD_DAYS[0]}&end={HELD_DAYS[1]}"]  # the calendar's days are today's unless asked for
