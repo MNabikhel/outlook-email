@@ -408,6 +408,8 @@ def _mark_copies(store: Store, bills: list[dict[str, Any]], dealt: list[dict[str
         same.sort(key=lambda bill: (bill["group"] == "old", bill["received_at"] or ""))
         anyones = not links.one_senders(same[0]["invoice"])
 
+        apart = {bill["id"]: store.different_bills(bill["id"]) for bill in same} if len(same) > 1 else {}
+
         def alike(bill: dict[str, Any], place: str, sha256: str) -> bool:
             return anyones or bill["_from"] == place or bool(sha256 and sha256 == bill["_sha256"])
 
@@ -416,7 +418,8 @@ def _mark_copies(store: Store, bills: list[dict[str, Any]], dealt: list[dict[str
             if not bill["counted"]:
                 continue
             what = (bill["amount"], bill["currency"])
-            theirs = [other for other in kept if alike(bill, other["_from"], other["_sha256"]) or other["vendor"].casefold() == bill["vendor"].casefold()]
+            others = [other for other in kept if other["id"] not in apart.get(bill["id"], ())]  # not those you said are another bill
+            theirs = [other for other in others if alike(bill, other["_from"], other["_sha256"]) or other["vendor"].casefold() == bill["vendor"].casefold()]
             if first := next((other for other in theirs if (other["amount"], other["currency"]) == what), None):
                 bill["counted"], bill["note"], bill["_copy_of"] = False, "Another copy, counted once", (first["id"], first["key"])
                 continue
@@ -424,7 +427,7 @@ def _mark_copies(store: Store, bills: list[dict[str, Any]], dealt: list[dict[str
                 bill["note"] = "Same invoice number as another bill: check it isn't the same one"
             elif theirs:
                 bill["note"] = "Same invoice number as another bill, with a different amount"
-            elif bill["amount"] is not None and any((other["amount"], other["currency"]) == what for other in kept):
+            elif bill["amount"] is not None and any((other["amount"], other["currency"]) == what for other in others):
                 bill["note"] = "Another sender has a bill with this number and amount: check it isn't the same one"
             kept.append(bill)
         for bill in same:

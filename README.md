@@ -353,7 +353,7 @@ For any inbox:
 For invoices, banking, payroll, and close (the finance profile adds the month-end view; the fraud and invoice checks run in every profile):
 
 - **Payment-instruction / BEC trap.** “Our bank details have changed, please wire today” is treated as critical. The only task is *verify by phone*; any other task the model suggests is removed, and the summary says to phone and not to pay.
-- **Duplicate invoice detection** on invoice number (the classic double-entry from a resent PDF).
+- **Duplicate invoice detection** on invoice number (the classic double-entry from a resent PDF). The email says which other one has the number and what differs, with **Same bill: close this copy** and **Different bills**, which is remembered.
 - **Missing attachment** when the body says “please see attached” and nothing arrived.
 - **Month-end countdown** and extra weight on recs, payroll, and workpapers in the last week of the month.
 - **Cash application** vs **AP invoice** vs **outgoing wire**, so remittances and bills are not one pile.
@@ -479,6 +479,7 @@ src/controller_inbox/
                     it, the task to check one that doesn't match, and the retainage held
   bills.py          Bills to pay: the invoices not marked done, by when they are due, added up a week at a time
   pay_word.py       What colleagues wrote about paying a bill, and the holds and OKs set by hand
+  same_bill.py      Two emails with one invoice number: which, what differs, and what you said of them
   payment_questions.py  "Where is our payment?": what is known about the invoices it names, and the reply that starts from it
   statements.py     A vendor's statement checked against the mail: which of its invoices are here, with the request for the rest
   statement_lines.py  The lines of a vendor's statement, read only when they add up to the total it prints

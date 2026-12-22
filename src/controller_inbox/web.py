@@ -42,7 +42,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from controller_inbox import (
     agent, answers, appearance, backups, bills, chats, cost_codes, documents, fraud, later, learn, links, local_llm, model_choice, model_fit, model_roles, ocr,
-    outlook_sync, pay_word, payapp, payment_questions, semantic, services, shortcut, sort_again, statements, table_finder, trouble, updates, version, vision,
+    outlook_sync, pay_word, payapp, payment_questions, same_bill, semantic, services, shortcut, sort_again, statements, table_finder, trouble, updates, version, vision,
 )
 from controller_inbox import today as today_page
 from controller_inbox.assistant import MAX_QUESTION, answer_stream, draft_reply
@@ -626,6 +626,17 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             notice = exc.notice
         return RedirectResponse(_with_notice(next, "/", notice), status_code=303)
 
+    @app.post("/inbox/{email_id}/copy")
+    def copy_or_not(email_id: str, answer: str = Form("")):
+        """Another email has its invoice number: the same bill, or a different one (same_bill.py)."""
+        back = f"/inbox/{email_id}"
+        try:
+            with service_errors(back=lambda why: _with_notice(back, "/", why)):
+                notice = same_bill.answer(store, settings, email_id, answer)
+        except Invalid as exc:
+            notice = exc.notice or "copy-none"
+        return RedirectResponse(_with_notice(back, "/", notice), status_code=303)
+
     @app.post("/inbox/{email_id}/needs-me")
     def needs_me(email_id: str, next: str = Query("/")):
         """Put an email CloseDesk filed on Today, until it is dealt with (today.py)."""
@@ -692,6 +703,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             done=store.is_done(email.id),
             lesson=learn.lesson_view(store, email),
             known=payment_questions.known(store, settings, email, board_date()),
+            copy=same_bill.view(store, settings, email, board_date()),
             coding=cost_codes.with_named(store, codebook, store.cost_coding(email.id), paying),
             codebook=codebook,
             pay_apps=payapp.view(store, settings, email),
@@ -937,6 +949,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             "_preview.html",
             email=email,
             known=payment_questions.known(store, settings, email, board_date()),
+            copy=same_bill.view(store, settings, email, board_date()),
             coding=store.cost_coding(email.id),
             codebook=cost_codes.load(settings),
             back=_local_path(next, "/"),
