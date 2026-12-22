@@ -6,16 +6,19 @@ import pytest
 
 pytest.importorskip("playwright")
 
+from controller_inbox import payment_questions  # noqa: E402
 from controller_inbox.web import create_app  # noqa: E402
 from liveserver import serving  # noqa: E402
-from test_payment_questions import chase, drop, harbor  # noqa: E402, F401
+from test_payment_questions import TODAY, chase, drop, harbor  # noqa: E402, F401
 
 pytestmark = pytest.mark.browser
 
 
 @pytest.mark.parametrize("width", [1366, 390])
 @pytest.mark.parametrize(("path", "box"), [("/app/mail/", ".rd-known"), ("/inbox/", ".known")])
-def test_what_you_know_and_the_reply_in_the_browser(store, settings, page, drop, harbor, path, box, width):  # noqa: F811
+def test_what_you_know_and_the_reply_in_the_browser(store, settings, page, drop, harbor, path, box, width, monkeypatch):  # noqa: F811
+    known = payment_questions.known  # on the mail's own day, whatever day it is
+    monkeypatch.setattr(payment_questions, "known", lambda store, settings, email, _today: known(store, settings, email, TODAY))
     email = chase(drop)
     page.set_viewport_size({"width": width, "height": 820})
     with serving(create_app(settings, store)) as base:
