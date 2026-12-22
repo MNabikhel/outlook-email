@@ -6,7 +6,7 @@ import { $, h, icon, replace, toast, plural, isTyping, keepTabIn, reducedMotion,
 import { getJSON, inSentence, postJSON, unanswered, whenSlow } from "./api.js";
 import { alsoWaiting, hasWords, listSpec, loadList, needsReview, pageOf, rowEl, rowId, toReview, typedWords } from "./lists.js";
 import { emailView, fileView, errorView, closeTip, draftReply, openOriginal, showPosition, toKept } from "./reader.js";
-import { todayView, todayBrief, cameIn, fraudCheckLink, getStarted, fraudView, codingView, codingBrief, billsView, billsBrief, digestView, emptyReader } from "./pages.js";
+import { todayView, todayBrief, cameIn, fraudCheckLink, meetingsCard, getStarted, fraudView, codingView, codingBrief, billsView, billsBrief, digestView, emptyReader } from "./pages.js";
 import { createSettings } from "./settings.js";
 import { createChat } from "./chat.js";
 import { createOverlays } from "./palette.js";
@@ -631,7 +631,7 @@ function renderItems() {
   // A phone shows Today's list without the overview beside it: its warnings and meetings come first here. So do
   // what the bills of each week add up to.
   const empty = (spec.kind === "focus" || spec.key === "all") && S.meta && !S.meta.counts.emails;
-  const brief = !S.list.data ? [] : empty ? [getStarted(S.meta, { processMail, loadSample })] : spec.kind === "focus" ? [fraudCheckLink(S.list.data), ...todayBrief(S.list.data, S.meta, todayActions)].filter(Boolean) : spec.kind === "bill" ? billsBrief(S.list.data, { show: showGroup, putBack: putBillBack, pay: payMark }) : spec.kind === "coding" ? codingBrief(S.list.data, { openCodes, check: checkCoding }) : [];
+  const brief = !S.list.data ? [] : empty ? [getStarted(S.meta, { processMail, loadSample })] : spec.kind === "focus" ? [fraudCheckLink(S.list.data), ...todayBrief(narrowBrief(S.list.data, shown), S.meta, todayActions)].filter(Boolean) : spec.kind === "bill" ? billsBrief(S.list.data, { show: showGroup, putBack: putBillBack, pay: payMark }) : spec.kind === "coding" ? codingBrief(S.list.data, { openCodes, check: checkCoding }) : [];
   if (partly && shown.length) brief.push(h("p", { class: "muted small" }, `Only the first ${items.length} of ${matching} are looked through. Press Enter in the box to search all mail.`));
   const top = brief.length ? h("div", { class: "list-brief" }, ...brief) : null;
   const whole = S.filter === "all" && !S.query.trim();
@@ -648,8 +648,8 @@ function renderItems() {
           spec.kind === "coding" ? " to filter them too." : " or search to narrow."
         )
       : null);
-  // What came in, where the overview that says it isn't beside the list.
-  const foot = spec.kind === "focus" && S.list.data && !empty && whole ? h("div", { class: "list-foot" }, cameIn(S.list.data, todayActions)) : null;
+  // Today's meetings and what came in, where the overview that says them isn't beside the list.
+  const foot = spec.kind === "focus" && S.list.data && !empty ? h("div", { class: "list-foot" }, meetingsCard(S.list.data.meetings_today || []), whole ? cameIn(S.list.data, todayActions) : null) : null;
   if (!shown.length) {
     const none =
       !items.length && S.filter === "all"
@@ -695,6 +695,16 @@ function renderItems() {
   if (hadFocus) ul.focus({ preventScroll: true });
   updateSelection(false);
   drawPosition();
+}
+
+/** Today's data for the cards above its list in a narrow window. Meetings go under the list. The red box is left out
+    only while every held email in it is a held row drawn right now: a search, a quick filter or a row not drawn yet
+    brings it back. */
+function narrowBrief(data, shown) {
+  const rows = Math.max(S.rows, shown.findIndex((item) => item.key === S.sel) + 1); // the chosen row is always drawn
+  const held = new Set(shown.slice(0, rows).filter((item) => item.data.locked || item.data.kind === "fraud").map((item) => item.emailId));
+  const listed = S.filter === "all" && !S.query.trim() && (data.alerts || []).every((alert) => held.has(alert.id));
+  return { ...data, alerts: listed ? [] : data.alerts, meetings_today: [] };
 }
 
 /** Where the open email stands in the list ("4 of 12"), as the list loads and changes. */

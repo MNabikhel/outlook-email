@@ -268,7 +268,7 @@ export function todayBrief(data, meta, actions) {
 
 /* Today's meetings, each opening in the calendar beside the mail about it. A doubtful invitation's (a lookalike's,
    or with a payment caution) says to check who sent it, as the calendar does: this is where people click to join. */
-function meetingsCard(meetings) {
+export function meetingsCard(meetings) {
   if (!meetings.length) return null;
   return card(
     "Today's meetings",
