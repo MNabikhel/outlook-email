@@ -55,6 +55,13 @@ def _parts(subject: str, own: str) -> list[str]:
     return [part for part in sentences(f"{_straight(subject)}\n{_straight(unwrap(own))}")[:80] if len(part) <= 500]
 
 
+# Another payment than this bill's: "we received your last payment", "payments received after the 25th will appear on your
+# next invoice", "no payment is due on the credit portion".
+_ANOTHER_PAYMENT = re.compile(
+    r"\b(?:last|previous|prior|earlier|august|july|june|may|april|march|february|january|september|october|november|december)\s+(?:month's\s+)?" + _PAY + r"\b|"
+    r"\breceived\s+(?:after|before|by|since)\b|\b(?:next|last|previous|prior)\s+(?:invoice|bill|statement|month|cycle)\b|\bportion\b",
+    re.IGNORECASE,
+)
 # What still asks for the money, once "nothing past due" is out of the way.
 _DEMANDS = re.compile(
     r"\b(?:please|kindly)\s+(?:pay|remit|send|mail|submit)\b|\b(?:past\s+due|overdue)\b|\b(?:amount|balance|total|payment|fee)\s+(?:now\s+)?(?:is\s+)?due\b|\b(?:is|are)\s+(?:now\s+)?due\b(?!\s+(?:to|for)\b)|\bremaining\s+balance\b|\bbalance\s+of\b|\bdue\s+(?:date|by|on|upon|in)\b|\bpay\s+(?:by|online|now|this)\b|\bremit\s+to\b|\bnet\s+\d\d\b|"
@@ -67,7 +74,8 @@ def settled(subject: str, own: str) -> bool:
     """Whether the sender writes that it is paid, cleared or taken back ("7601 and 7633 are both cleared", "never mind, I
     found your check"), and nothing in the email still asks for money."""
     parts = _parts("", own)
-    said = [part for part in parts if not _IF.search(part) and (_NOTHING_OWED.search(part) or _TAKEN_BACK.search(part) or (_WAS_PAID.search(part) and not _NOT_YET.search(part)))]
+    said = [part for part in parts if not _IF.search(part) and not _ANOTHER_PAYMENT.search(part)
+            and (_NOTHING_OWED.search(part) or _TAKEN_BACK.search(part) or (_WAS_PAID.search(part) and not _NOT_YET.search(part)))]
     if not said:
         return False
     return not any(_DEMANDS.search(_NOTHING_OWED.sub(" ", part)) and part not in said and not _IF.search(part.replace("please pay", "").replace("please remit", "")) for part in parts)
@@ -90,10 +98,23 @@ _WE_BILLED = re.compile(r"\binvoice\s+(?:went|was\s+sent|has\s+gone)\s+out\b|\b(
 _THEIR_BILL = re.compile(r"\b(?:our|my|this)\s+(?:[\w#.-]+\s+){0,2}?invoices?\b|\binvoices?\s+(?:\S+\s+)?(?:is\s+|are\s+)?(?:attached|enclosed)\b|\bplease\s+(?:pay|remit)\b|\bremit\s+(?:to|payment)\b|\bwe\s+(?:billed|invoiced)\b|\bterms\b", re.IGNORECASE)
 
 
+# What a vendor offers at the foot of its own bill: "if you need a corrected invoice, call us", "questions about your invoice?".
+_OFFER = re.compile(
+    r"\b(?:if|should|when|in\s+case)\s+(?:you\s+(?:have|had|need|want|wish|require|believe|feel|think|see|find|notice|are|do|don't|did|didn't|would\s+like|received?|got)|your|there|this|any(?:thing)?)\b|"
+    r"^\W*(?:(?:for|with)\s+)?(?:any\s+|other\s+|billing\s+)*(?:questions?|concerns?|inquir(?:y|ies)|help|disputes?)\b|"
+    r"\b(?:feel\s+free|happy|glad|contact|call|email|e-mail|reach|write|reply|here)\b" + _REST + r"{0,60}?\b(?:any|with|answer|for|have)\s+(?:\w+\s+){0,2}?(?:questions?|concerns?)\b",
+    re.IGNORECASE,
+)
+# "Amount due: $945.00" on a line of its own is a bill's.
+_STATES_A_SUM = re.compile(r"^[^\S\n]*(?:total\s+)?(?:amount|balance|total)\s+(?:now\s+)?due\b[^\S\n]*[:$|]", re.IGNORECASE | re.MULTILINE)
+
+
 def owed_to_you(subject: str, own: str, *, colleague: bool = False) -> bool:
     """Whether the money is owed to the reader's company: a customer who holds back a payment, questions what they were billed
     or wants the invoice corrected, or a colleague after a customer's payment."""
-    text = f"{_straight(subject)}\n{_straight(unwrap(own))}"
+    if _STATES_A_SUM.search(_straight(own)):
+        return False
+    text = "\n".join(part for part in sentences(f"{_straight(subject)}\n{_straight(unwrap(own))}") if not _OFFER.search(part[:500]))
     if _WE_BILLED.search(text) and not _THEIR_BILL.search(text):
         return True
     return not colleague and bool(_BILLED_BY_US.search(text) and _WONT_PAY_YET.search(text)) and not _THEIR_BILL.search(text)
