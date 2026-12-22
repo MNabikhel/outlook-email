@@ -65,14 +65,19 @@ _TO_SEE = re.compile(r"\b(?:view|open|see|access|review|sign|download|release)\b
 _EVERYDAY = re.compile(
     r"\b(?:lunch(?:es)?|dinners?|breakfasts?|coffees?|drinks|pizzas?|donuts|doughnuts|bagels|snacks|catering|parking|tolls?|taxi|cab|uber|lyft|tips?|flowers|birthday|office\s+supplies|"
     r"expense\s+(?:it|this|that|them)|expense\s+report)\b", re.I)
-_NOT_EVERYDAY = re.compile(r"\b(?:invoices?|balance|deposit|vendors?|suppliers?|contractors?|subs?|customers?|clients?|urgent\w*|confidential\w*|wire)\b|" + _COIN + r"\b|" + _PREPAID, re.I)
-_AMOUNT = re.compile(r"\$\s?(\d[\d,]*(?:\.\d+)?)|(?<![\w.,])(\d[\d,]*(?:\.\d+)?)\s*(?:dollars|bucks|usd)\b", re.I)
+_NOT_EVERYDAY = re.compile(r"\b(?:invoices?|balance|deposit|vendors?|suppliers?|contractors?|subs?|customers?|clients?|urgent\w*|confidential\w*|secret|between\s+us|quiet|wire)\b|" + _COIN + r"\b|" + _PREPAID, re.I)
+# "$48.20", "$2k", "300 dollars", "send 2000 by Zelle".
+_AMOUNT = re.compile(
+    r"\$\s?(\d[\d,]*(?:\.\d+)?)(\s?k\b)?|(?<![\w.,])(\d[\d,]*(?:\.\d+)?)(\s?k\b|\s*(?:dollars|bucks|usd)\b)|\b(?:pay|send|venmo|zelle|transfer)\s+(?:(?:him|her|them|me|over|about)\s+)?(\d[\d,]*(?:\.\d+)?)(?![\w-])", re.I)
 _SMALL = 250
+_SECRET = re.compile(r"\b(?:urgent\w*|confidential\w*|secret|between\s+us|quiet)\b", re.I)
 
 # A portal to send invoices to, where nothing is paid.
 _SENDS_INVOICES = re.compile(r"\b(?:submit|upload|send|enter|file|deliver)(?:ting|ing)?\s+(?:\w+\s+){0,4}?(?:invoices?|bills|w-?9s?|documents?|paperwork)\b", re.I)
-_ONLY_LOOKS = re.compile(r"\bpayment\s+(?:status|history|dates?)\b|\b(?:view|see|check|track|follow)(?:ing)?\s+(?:\w+\s+)?payments?\b", re.I)
-_PAYS = re.compile(r"\b(?:pay(?:ments?|ing)?|remit(?:tances?)?|wir(?:e|es|ing)|ach|bank(?:ing)?|cards?|deposits?|balance|funds)\b", re.I)
+# And what a customer says of its own paying: "so that we can pay you faster", "payment terms remain net 30".
+_ONLY_LOOKS = re.compile(
+    r"\bpayments?\s+(?:status|history|dates?|terms|team|department)\b|\b(?:we|us)\s+(?:(?:can|will|may|to|then)\s+)*pay\s+you\b|\bfor\s+your\s+payment\b|\b(?:view|see|check|track|follow)(?:ing)?\s+(?:\w+\s+)?payments?\b", re.I)
+_PAYS = re.compile(r"\b(?:pay(?:ments?|ing)?|remit(?:tances?)?|wir(?:e|es|ing)|ach|bank(?:ing)?|cards?|deposits?|balance|funds|settle[ds]?)\b", re.I)
 
 
 def found_in(text: str, *, ours: bool = False, colleague: bool = False) -> Iterator[tuple[str, re.Match[str]]]:
@@ -90,7 +95,7 @@ def found_in(text: str, *, ours: bool = False, colleague: bool = False) -> Itera
             continue
         denied = _DENIES.search(sentence)
         for key, found in (
-            ("odd_payment", _odd_payment(sentence) and not (colleague and _everyday(f"{earlier} {sentence}"))),
+            ("odd_payment", _odd_payment(sentence) and not (colleague and _everyday(f"{earlier} {sentence}", text[match.end() : match.end() + 300]))),
             ("card_details", not denied and _CARD_CODE.search(sentence) and not _BY_PHONE.search(sentence)),
             ("new_portal", _new_portal(sentence, earlier, text[match.end() : match.end() + 500])),
             ("mail_password", not ours and not denied and _MAIL_PASSWORD.search(sentence) and _TO_SEE.search(f"{earlier} {sentence}")),
@@ -110,9 +115,12 @@ def _odd_payment(sentence: str) -> bool:
     return not _OTHER_WAYS.search(re.sub(_PREPAID, " ", sentence[asked.start() :], flags=re.I))
 
 
-def _everyday(said: str) -> bool:
-    amounts = [float((one or other).replace(",", "")) for one, other in _AMOUNT.findall(said)]
-    return bool(_EVERYDAY.search(said)) and not _NOT_EVERYDAY.search(said) and not _WALLET.search(said) and all(amount <= _SMALL for amount in amounts)
+def _everyday(said: str, after: str) -> bool:
+    # "Please pay the lunch by Venmo. The total is $3,900. Keep it between us.": what follows counts too.
+    amounts = [float(re.sub(r"[^\d.]", "", found.group(0))) * (1000 if re.search(r"\dk|\d\sk", found.group(0), re.I) else 1) for found in _AMOUNT.finditer(f"{said}. {after}")]
+    if _SECRET.search(after) or _NOT_EVERYDAY.search(said) or _WALLET.search(f"{said} {after}"):
+        return False
+    return bool(_EVERYDAY.search(said)) and all(amount <= _SMALL for amount in amounts)
 
 
 def _new_portal(sentence: str, earlier: str, after: str) -> bool:

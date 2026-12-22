@@ -95,6 +95,8 @@ def test_an_answer_with_its_last_four_digits_is_not_doubted(store, settings, hel
 @pytest.mark.parametrize("said", [
     "Corinth, 5580216640", "Corinth 5580 216 640, wire it today", "**5580216640** is the new one", "Corinth: 5580-2166-40 for the wire", "Corinth,5580216640.",
     "061000104/5580216640", "5580216640/061000104", "For invoice HS-7721, 5580216640", "pay invoice 7721, 5580216640", "please check 5580216640 is right", "(5580216640)", "#5580216640", "Line one\n5580216640",
+    "Corinth 5580 216 640", "Corinth, 5580.216.640", "Corinth 5580\u2013216\u2013640", "Corinth 5580\u00a02166\u00a040", "061000104,5580216640", "061000104-5580216640",
+    "5580216640-061000104", "ACH-5580216640", "BANK/5580216640",
 ])
 def test_however_it_is_typed(store, settings, held, said):
     _from_tom(store, settings, said)
@@ -114,6 +116,7 @@ def test_an_iban_too(store, settings):
     "$5512346640", "$ 55,126,640.00", "5512346640.25", "Total 1,556,640",
     "Call me on 5550186640 about the wire", "Tel. 5550186640", "(555) 018-6640 for the bank", "555-018-6640 for the bank", "+1 555 018 6640, wire room", "+44 20 7946 6640 bank desk", "m: 5550186640",
     "HS-5516640", "INV-5512346640", "4cd0-446655446640", "5580216641", "6640", "account 9930021111", "20266640-02",
+    "Qty 12 450 6640", "100.00 66.40 to pay", "Remit to PO Box 9, Dallas TX 75201-6640", "Pay 55.806.640 EUR",
 ])
 def test_no_other_number_is_hidden(store, settings, held, said):
     assert pay_accounts.without_held(settings, said) == said
@@ -124,6 +127,32 @@ def test_a_number_that_ordinary_mail_gave_before_is_not_the_held_emails(store, s
     put(store, settings, "v2", subject="Invoice 8812346640", sender="ar@birch.example", name="Birch", body="Invoice number: 8812346640\nAmount due: $90.00", when=NOW - timedelta(hours=1))
     for number in ("7712346640", "8812346640"):
         assert pay_accounts.without_held(settings, f"Sam's {number} again") == f"Sam's {number} again"
+
+
+@pytest.mark.parametrize("subject, body", [
+    ("New account 5580216640", "Our bank details have changed. Please use the account in the subject for the wire."),
+    ("New bank details", "Our bank details have changed, please use the details below.\n\n-----Original Message-----\nFrom: Bob\nSent: Monday\nSubject: bank\n\nrouting 061000104, account 5580216640"),
+    ("New bank details", "Our bank details have changed. From now on wire it to your account with Corinth: account 5580216640, routing 061000104"),
+])
+def test_wherever_the_held_email_has_it(store, settings, subject, body):
+    email = put(store, settings, "h1", subject=subject, sender="ar@harborsteel.example", name="Harbor Steel", when=NOW - timedelta(hours=5), body=body)
+    assert fraud.attachments_locked(email)
+    assert pay_accounts.without_held(settings, "Corinth, 5580216640") == "Corinth, ****6640"
+
+
+def test_the_held_emails_invoices_and_phones_are_no_accounts(store, settings):
+    email = put(store, settings, "h1", subject="HS", sender="ar@harborsteel.example", name="Harbor Steel", when=NOW - timedelta(hours=5),
+                body="Our bank details have changed. Please pay invoices 5512340001, 5512346640 and 5512349999 to our new account: routing 061000104, account 7780211234.\nOffice 5550188888")
+    assert fraud.attachments_locked(email)
+    for said in ("Invoice 5512346640", "5512349999 is entered", "Sam's 5550188888"):
+        assert pay_accounts.without_held(settings, said) == said
+
+
+def test_a_day_is_no_account(store, settings):
+    put(store, settings, "h1", subject="HS", sender="ar@harborsteel.example", name="Harbor Steel", when=NOW - timedelta(hours=5),
+        body="Our bank details have changed. Pay to our new account: routing 061000104, account 7780212026.")
+    assert pay_accounts.without_held(settings, "Wire it on 12-22-2026") == "Wire it on 12-22-2026"
+    assert pay_accounts.without_held(settings, "Wire it to 7780212026") == "Wire it to ****2026"
 
 
 def test_one_typed_out_in_the_held_email_is_known_whole(store, settings):
@@ -144,7 +173,7 @@ def test_not_fraud_shows_it_again_and_with_nothing_held_nothing_is_hidden(store,
 def test_a_very_long_text_is_read_quickly(store, settings, held):
     import time
 
-    for piece in ("55 ", "5580 216 640 ", "123456789012345678", "invoice 1, ", "5512346640, ", "GB29 ", "1-"):
+    for piece in ("55 ", "5580 216 640 ", "123456789012345678", "invoice 1, ", "5512346640, ", "GB29 ", "1-", "55.", "5512346640,", "061000104-"):
         start = time.perf_counter()
         pay_accounts.without_held(settings, piece * (200_000 // len(piece)))
         assert time.perf_counter() - start < 4, piece

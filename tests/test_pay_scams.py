@@ -97,6 +97,10 @@ def test_a_colleagues_lunch_is_no_scam(store, settings, body):
     (f"tom.alvarez@{OURS}", "Can you send $900 by Venmo for the client dinner?"),
     (f"tom.alvarez@{OURS}", "Can you send the money by Zelle? I will pay you back."),
     (f"tom.alvarez@{OURS}", "Please pay the lunch invoice in Bitcoin."),
+    (f"tom.alvarez@{OURS}", "Please pay the lunch by Venmo. The total is $3,900."),
+    (f"tom.alvarez@{OURS}", "Please send $2k by Zelle for the lunch."),
+    (f"tom.alvarez@{OURS}", "Please pay 2000 by Zelle for the lunch."),
+    (f"tom.alvarez@{OURS}", "Send $200 by Zelle to 555-0177 for the birthday. Keep this between us."),
     ("tom@stranger.example", "Can you pay the $50 lunch with Venmo and expense it?"),
 ])
 def test_a_colleagues_larger_ask_or_a_strangers_still_has_the_caution(store, settings, sender, body):
@@ -110,6 +114,8 @@ def test_a_colleagues_larger_ask_or_a_strangers_still_has_the_caution(store, set
     "We have a new vendor payment portal. From now on, use this link to upload your invoices and W-9: https://portal.client.example",
     "Our new payment portal is live. Going forward, to submit an invoice please use the portal.",
     "We have a new payment portal. Going forward use the portal for submitting invoices and checking payment status.",
+    "We are switching to a new payment portal. Going forward please use the portal to submit invoices so that we can pay you faster.",
+    "We are switching to a new payment portal. Going forward please use the portal to submit invoices. Payment terms remain net 30.\n\nThanks for your payment last week.",
 ])
 def test_a_portal_to_send_invoices_to_is_no_scam(store, settings, body):
     email = put(store, settings, "p1", subject="New portal", sender="ap@client.example", name="Client AP", body=body)
@@ -123,6 +129,8 @@ def test_a_portal_to_send_invoices_to_is_no_scam(store, settings, body):
     "We have a new payment portal. Going forward use the portal to submit invoices. Please make your payments there too.",
     "We have a new payment portal. From now on use this link to submit payment for your invoices.",
     "We have a new payment portal. Going forward use the portal to submit invoices and confirm your bank details.",
+    "We have a new payment portal. Going forward use the portal to submit invoices. All open amounts must be settled there by Friday.",
+    "We have a new payment portal. Going forward use the portal to submit invoices so that we can pay you, and enter your bank details.",
 ])
 def test_a_portal_to_pay_on_still_has_the_caution(store, settings, body):
     email = put(store, settings, "p2", subject="New portal", sender="ar@harbor-billing.example", name="Harbor", body=body)

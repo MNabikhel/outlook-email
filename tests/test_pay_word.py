@@ -246,7 +246,7 @@ def test_without_a_clear_company_nothing_is_read_and_by_hand_works(store, settin
 # Which bill ------------------------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("sign", ["Mike", "Thanks,\nMike Reyes\nmike@ridgeline.example", "Mike Reyes | Project Manager", "- mike", "This is Mike, by the way."])
+@pytest.mark.parametrize("sign", ["Mike", "Thanks,\nMike Reyes\nmike@ridgeline.example", "Mike Reyes | Project Manager", "- mike", "This is Mike, by the way.", "Mike PM", "Mike Reyes PMP", "-Mike", "Mike & crew"])
 def test_the_writers_own_name_names_no_vendor(store, settings, sign):
     """A note from Mike about India Tile also offered Mike's Masonry."""
     _bill(store, settings, "IT-1", "500.00", sender=("India Tile", "ar@indiatile.example"))
@@ -258,7 +258,7 @@ def test_the_writers_own_name_names_no_vendor(store, settings, sign):
     assert [sorted(bill["id"] for bill in ask["bills"]) for ask in asks] == [["bill-IT-1", "bill-IT-2"]], asks
 
 
-@pytest.mark.parametrize("said, bill", [("Mike's Masonry", "MM-9"), ("Reyes Supply", "RS-4")])
+@pytest.mark.parametrize("said, bill", [("Mike's Masonry", "MM-9"), ("Reyes Supply", "RS-4"), ("Reyes supply", "RS-4")])
 def test_a_vendor_with_the_writers_name_is_still_named(store, settings, said, bill):
     _bill(store, settings, "MM-9", "900.00", sender=("Mike's Masonry", "ar@mikesmasonry.example"))
     _bill(store, settings, "RS-4", "950.00", sender=("Reyes Supply", "ar@reyessupply.example"))

@@ -437,7 +437,9 @@ def extract_actions(
         found = _sentences(own if theirs else f"{subject}.\n{own}")
         reports: set[str] = set()  # whose expense report the task for one is about
         days = {day for part in found if (part in asked or ACTION_RE.search(part)) and (day := day_asked(part))}
+        before = ""
         for sentence in found:
+            earlier, before = before, sentence
             if not ACTION_RE.search(sentence) and sentence not in asked:
                 continue
             if sentence not in plain and not ACTION_RE.search(_FOR_YOUR.sub(" ", sentence)) and sentence not in asked and (
@@ -466,6 +468,8 @@ def extract_actions(
                 continue  # the task to enter the invoice, or to decide on the quote, says as much
             whose = mail_words.expense_report_of(sentence) if "receipts" not in flags else None
             report = next((n for n, item in enumerate(items) if item.source == "expense"), None)
+            if whose is None and report is not None and "receipts" not in flags and mail_words.approves_it(sentence) and re.search(r"\bexpenses?\b", earlier, re.IGNORECASE):
+                whose = next(iter(reports), "")  # "Attached is my expense report. Please approve it by Friday."
             if whose is not None and report is not None and whose in (reports := reports or {whose}):
                 # "Could you please approve my expense report for November?" is the task it has, for the day it gives.
                 items[report] = replace(items[report], detail=sentence.strip())

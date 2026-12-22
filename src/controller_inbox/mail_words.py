@@ -909,10 +909,20 @@ def expense_report_of(sentence: str) -> str | None:
     """Whose expense report a sentence only asks to approve ("Please approve Kim's expense report by Friday": "kim"; ""
     for the sender's own), or None when it asks for anything else too."""
     match = _EXPENSE_REPORT.match(" ".join(sentence.replace("\u2019", "'").split()))
-    if match is None or re.search(r"\b(?:and|then|also|but|plus)\b|&|;", _MONTHS_TOO.sub(" ", match["rest"]), re.I) or re.search(r"\band\b", match["whose"], re.I):
+    if match is None or re.search(r"\b(?:and|then|also|but|plus)\b|&|;|,\s*(?:please\s+)?(?:send|forward|call|e-?mail|pay|book|post|enter|code|tell|ask|give|get)\b", _MONTHS_TOO.sub(" ", match["rest"]), re.I) or re.search(r"\band\b", match["whose"], re.I):
         return None
     named = re.search(r"([\w-]+)'s\b", match["whose"])
     return named[1].lower() if named and not _MONTHS_TOO.match(f"and {named[1]}") else ""
+
+
+_APPROVE_IT = re.compile(
+    r"\W*(?:please|kindly|(?:can|could|would|will)\s+you(?:\s+please)?)\s+(?:please\s+)?(?:(?:review|approve|check|process|sign(?:\s+off\s+on)?|look\s+(?:over|at))(?:\s*(?:,|and|&)\s*)?\s*){1,3}"
+    r"(?:it|this|(?:the\s+)?attached)(?:\s+(?:by|before|today|tomorrow|this|when|asap|as\s+soon|so|for)\b(?:(?!\b(?:and|then|also)\b)(?:[^,;&]|,(?=\s?\d)))*)?\W*", re.I)
+
+
+def approves_it(sentence: str) -> bool:
+    """ "Please approve it by Friday.", and nothing else: what it is stands in the sentence before. """
+    return bool(_APPROVE_IT.fullmatch(_straight(sentence)))
 
 
 def only_says_review(sentence: str) -> bool:

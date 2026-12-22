@@ -27,7 +27,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from functools import cached_property, lru_cache
-from collections.abc import Collection
+from collections.abc import Collection, Iterable
 from typing import Any
 from urllib.parse import quote
 
@@ -87,17 +87,34 @@ class Note:
 
     @cached_property
     def _signs(self) -> re.Pattern[str] | None:
-        """Its writer's own name as they sign with it: "Mike", "Mike Reyes", the address. Not "Mike's" nor "Reyes Supply"."""
+        """Its writer's own name as they sign with it: "Mike", "Mike Reyes", the address. Not "Mike's"."""
         names = {word for word in re.findall(r"[a-z]{3,}", f"{self.who} {self.sender.partition('@')[0]}".lower())}
         names |= {short for short, whole in _SHORT_FOR.items() if whole in names} | {_SHORT_FOR[name] for name in names if name in _SHORT_FOR}
         if not names:
             return None
         one = f"(?i:{'|'.join(sorted(names))})"
-        return re.compile(rf"(?i:{re.escape(self.sender)})|(?<![\w@.-]){one}(?:[ ]+(?:[A-Z]\.?[ ]+)?{one}){{0,3}}(?![\w@-]|['\u2019][sS]|[ ]+[A-Z&])")
+        return re.compile(rf"(?i:{re.escape(self.sender)})|(?<![\w@.])(?<!\w-){one}(?:[ ]+(?:[A-Z]\.?[ ]+)?{one}){{0,3}}(?![\w@]|-\w|['\u2019][sS])")
 
-    def unsigned(self, text: str) -> str:
-        """The text without its writer's own name, which names no vendor: Mike, about India Tile, isn't Mike's Masonry."""
-        return self._signs.sub(" ", text) if self._signs else text
+    def unsigned(self, text: str, bills: Iterable[dict[str, Any]]) -> str:
+        """The text without its writer's own name, which names no vendor: Mike, about India Tile, isn't Mike's Masonry.
+        It stays before the next word of a vendor's name ("Reyes Supply"), not before anything else ("Mike Reyes PM")."""
+        def left(match: re.Match[str]) -> str:
+            last = re.findall(r"\w+", match.group(0))[-1]
+            after = _NEXT_WORD.match(text, match.end())
+            if after is None or not (after[1].lower() in _COMPANY_ENDS or any({last.lower(), after[1].lower()} <= _name_words(bill["vendor"]) for bill in bills)):
+                return " "
+            return f" {last}"
+
+        return self._signs.sub(left, text) if self._signs else text
+
+
+_NEXT_WORD = re.compile(r"[ ]+(?:(?:&|and)[ ]+)?(\w+)", re.I)
+_COMPANY_ENDS = {"inc", "llc", "ltd", "co", "corp", "company", "sons", "bros"}
+
+
+@lru_cache(maxsize=4000)
+def _name_words(vendor: str) -> frozenset[str]:
+    return frozenset(re.findall(r"\w+", vendor.lower()))
 
 
 def _counts(row: Any, own: Collection[str]) -> bool:
@@ -312,7 +329,7 @@ def _named_in(text: str, note: Note, pool: _Pool, today: date) -> list[dict[str,
     apps = _apps_in(text)
     if not written and not digits_alone and not apps:
         return []
-    vendors = _vendors_in(note.unsigned(text), pool)
+    vendors = _vendors_in(note.unsigned(text, pool), pool)
     by_number: dict[str, list[dict[str, Any]]] = {}
     for bill in pool.with_number(written | digits_alone):
         key = bill["_number"]
@@ -321,20 +338,20 @@ def _named_in(text: str, note: Note, pool: _Pool, today: date) -> list[dict[str,
         if how == "part" or links.one_senders(bill["invoice"]):
             if vendors and bill["vendor"].casefold() not in vendors:
                 continue
-            borne_out = _in_talk(note, bill) or (how == "whole" and _with_its_letters(bill, text, pool)) or _vendor_named(bill, note.unsigned(note.text)) or (bill["amount"] is not None and bill["amount"] in _fields(note.text, today).amounts)
+            borne_out = _in_talk(note, bill) or (how == "whole" and _with_its_letters(bill, text, pool)) or _vendor_named(bill, note.unsigned(note.text, pool)) or (bill["amount"] is not None and bill["amount"] in _fields(note.text, today).amounts)
             digits = re.sub(r"\D", "", key)
             if not borne_out and not (how == "whole" and re.search(rf"\b(?:invoices?|inv|bill)\b\W{{0,3}}(?:no\.?|number)?\W{{0,3}}0*{digits}(?![\w-])", left, _I)):
                 continue
         by_number.setdefault(key, []).append(bill)
     for bill in pool if apps else ():
         if bill["_app"] in apps and not any(bill is one for same in by_number.values() for one in same):
-            by_vendor = _from_them([bill], vendors or _vendors_in(note.unsigned(note.text), pool))
-            if by_vendor and (vendors or _in_talk(note, bill) or _vendor_named(bill, note.unsigned(note.text))):
+            by_vendor = _from_them([bill], vendors or _vendors_in(note.unsigned(note.text, pool), pool))
+            if by_vendor and (vendors or _in_talk(note, bill) or _vendor_named(bill, note.unsigned(note.text, pool))):
                 by_number.setdefault(f"app {bill['_app']}", []).append(bill)
     found = []
     for same in by_number.values():
         if _several(same):  # one number of two vendors, or of two amounts: the one it is about, when the note tells
-            same = (vendors and _from_them(same, vendors)) or [bill for bill in same if _in_talk(note, bill)] or [bill for bill in same if _vendor_named(bill, note.unsigned(note.text))] or same
+            same = (vendors and _from_them(same, vendors)) or [bill for bill in same if _in_talk(note, bill)] or [bill for bill in same if _vendor_named(bill, note.unsigned(note.text, pool))] or same
         found += same
     return found
 
@@ -433,7 +450,7 @@ def _to_pay(said: Said, note: Note, pool: list[dict[str, Any]], today: date, tal
     marks = {mark: currency for mark, currency in (("\u20ac", "EUR"), ("\u00a3", "GBP")) if mark in note.text}
     # What it says it is about: this sentence, the subject, and "This is for ...".
     about = " . ".join([said.words, *_IS_FOR.findall(note.own)])
-    vendors = _vendors_in(note.unsigned(f"{about} . {note.subject}"), pool)
+    vendors = _vendors_in(note.unsigned(f"{about} . {note.subject}", pool), pool)
     apps = _apps_in(note.text) | {int(n) for n in _HASH.findall(about)}
     out = []
     for bill in named:
@@ -464,7 +481,7 @@ def _on_hold(said: Said, note: Note, pool: list[dict[str, Any]], today: date) ->
         rest = [bill for bill in around if _same(bill) not in left]
         return rest, not rest
     named = _named_in(head, note, pool, today) or _named_in(said.clause, note, pool, today)
-    vendors, apps = _vendors_in(note.unsigned(head), pool), _apps_in(head)
+    vendors, apps = _vendors_in(note.unsigned(head, pool), pool), _apps_in(head)
     whose = {word.lower() for match in _WHOSE.findall(normalize_text(head)) for word in re.findall(r"[A-Za-z]{2,}", match)} - PLAIN - {"pay", "app", "payment", "do", "not", "friday", "monday"}
 
     def strange(bill: dict[str, Any]) -> bool:
@@ -852,7 +869,8 @@ def _asked(store: Store, asks: list[tuple[Note, Said, list[dict[str, Any]]]], bi
             continue
         if _not_a_bills(said):
             continue
-        offered = about or [bill for bill in bills if _vendor_named(bill, note.unsigned(note.text)) or (bill["amount"] is not None and bill["amount"] in _fields(note.text, today).amounts)]
+        said_by_them = note.unsigned(note.text, bills)
+        offered = about or [bill for bill in bills if _vendor_named(bill, said_by_them) or (bill["amount"] is not None and bill["amount"] in _fields(note.text, today).amounts)]
         numbers = set() if about else _unknown_number(said.words, today) or _another_invoice(note.text, [], today)
         if numbers:
             if done is None:

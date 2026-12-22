@@ -20,6 +20,7 @@ def _expenses(store, settings, body, subject="November expenses"):
     "Could you please approve my expense report for November, $412?",
     "Please approve my November expense report.",
     "Hi Dana,\n\nPlease approve Kim's expense report.\n\nTom",
+    "Here is my expense report. Please approve it when you can.",
     "My expense report is ready. Can you sign off on my expense report for October and November?",
 ])
 def test_an_expense_report_to_approve_is_one_task(store, settings, subject, body):
@@ -32,6 +33,11 @@ def test_the_same_ask_in_the_subject_is_the_same_task(store, settings):
     assert "$412" in store.get_email("e1").actions[0].detail
 
 
+def test_approve_it_by_friday_is_its_day(store, settings):
+    email = _expenses(store, settings, "My expense report is in the shared folder. Please approve it by September 25, 2026.", "Expense report")
+    assert _open(email) == [REVIEW] and email.actions[0].due_date == "2026-09-25", email.actions
+
+
 def test_the_day_it_is_asked_for_stays_with_it(store, settings):
     email = _expenses(store, settings, "Please approve my November expense report by September 25, 2026.")
     assert _open(email) == [REVIEW] and email.actions[0].due_date == "2026-09-25", email.actions
@@ -39,6 +45,8 @@ def test_the_day_it_is_asked_for_stays_with_it(store, settings):
 
 @pytest.mark.parametrize("body, more", [
     ("Could you approve my expense report for November and send me the coding for the hotel?", "send me the coding"),
+    ("Please approve my expense report, send the receipts to Kim.", "Kim"),
+    ("Here is my expense report. Please approve it and send me the card form.", "card form"),
     ("Please approve my expense report. Please also send me the new card form.", "card form"),
     ("Please approve Kim's expense report. Please approve Lee's expense report too.", "Lee"),
 ])
