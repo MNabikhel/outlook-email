@@ -392,7 +392,8 @@ def invoice_date(text: str, received: date, number: str = "") -> date | None:
         labelled(),
         [found.group(1) for match in named.finditer(text) if (found := _DATE_BESIDE.match(text, match.end()))] if named else [],
         with_number(),
-        bill_lines.date_beside(text, number, lambda cell: _DATE_LINE.fullmatch(cell) is not None) if number else [],
+        # One still to come is more likely the day it is due than the day it was made.
+        bill_lines.date_beside(text, number, lambda cell: _DATE_LINE.fullmatch(cell) is not None and _gone_day(cell, received, day_first) is not None) if number else [],
         plain(),
         alone(),
         at_the_end(),

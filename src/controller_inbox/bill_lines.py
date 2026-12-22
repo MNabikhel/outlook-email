@@ -51,14 +51,16 @@ def title(line: str) -> str:
 
 
 def date_beside(text: str, number: str, a_date: Callable[[str], bool]) -> list[str]:
-    """The dates that stand in the cell after an invoice's heading, where nothing calls them the day it is due."""
+    """The dates that stand alone in the cell after an invoice's heading: not one with a label of its own ("Delivered:
+    11/25/26"), nor on a line that says "due"."""
     out = []
     for line in text[:MOST].split("\n"):
         if number.upper() not in line.upper() or title(line) != number.upper() or re.search(r"(?i)\bdue\b", line):
             continue
         cells = values(line)
         at = next((n for n, cell in enumerate(cells) if number.upper() in cell.upper()), len(cells))
-        out += [cell for cell in cells[at + 1 : at + 2] if a_date(cell)]
+        labelled = {cell.rpartition(": ")[2].strip() for cell in line.split("|") if ": " in cell}
+        out += [cell for cell in cells[at + 1 : at + 2] if cell not in labelled and a_date(cell)]
     return out
 
 
@@ -152,7 +154,7 @@ _ITS_DAY = re.compile(r"(?i)\b(?:due|payable|by)\b[ :]{1,3}(?:(?:on|by)[ ])?(?P<
 _ONE_SUM = re.compile(r"(?<![\d.,])\$?\s?(\d{1,3}(?:,\d{3})*\.\d\d|\d{1,7}\.\d\d)(?!\d)")
 
 
-def next_part(text: str, printed: set[float], read_day: Callable[[str], str | None], today: str) -> float | None:
+def next_part(text: str, printed: set[float], read_day: Callable[[str], str | None], today: str) -> tuple[str, float] | None:
     """What is to be paid next on a bill in parts, each with its sum and its own day ("Deposit $444.00 due 27 November",
     "Balance $1,036.00 due 28 January"): the first of them, when its day isn't past and the parts come to a figure on it."""
     parts = []
@@ -165,4 +167,4 @@ def next_part(text: str, printed: set[float], read_day: Callable[[str], str | No
             parts.append((day, float(sums[0].replace(",", ""))))
     if len(parts) < 2 or len({day for day, _sum in parts}) != len(parts) or parts != sorted(parts) or parts[0][0] < today:
         return None
-    return parts[0][1] if round(sum(amount for _day, amount in parts), 2) in printed else None
+    return parts[0] if round(sum(amount for _day, amount in parts), 2) in printed else None
