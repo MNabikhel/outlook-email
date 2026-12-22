@@ -446,10 +446,11 @@ def register_workspace(
     @api.get("/mail")
     def mail(
         folder: str = "", q: str = "", importance: str = "", category: str = "", flag: str = "", done: int = 0, limit: int = 200, offset: int = 0,
-        only: str = "",
+        only: str = "", order: str = "",
     ):
         # ``total`` is how many match; the page asks again with ``offset`` for the next ones. ``only``: one of the
         # page's quick filters, for a list longer than the page has been sent (``filters`` in the reply counts each).
+        # ``order=starts``: what the Ctrl+K box finds, with the words that start as typed first.
         limit = max(1, min(limit, 500))
         offset = max(0, offset)
         today = board_date()
@@ -470,7 +471,7 @@ def register_workspace(
         if q:
             cost_codes.refresh_if_changed(store, settings)
         filters = dict(importance=importance or None, category=category or None, flag=flag or None, q=q[:200] or None, only=only or None)
-        emails = store.list_emails(**filters, limit=limit, offset=offset)
+        emails = store.list_emails(**filters, order="starts" if order == "starts" else None, limit=limit, offset=offset)
         done_ids = store.done_ids() if emails else set()
         away = store.later_days() if emails else {}
         items = [mail_card(email, settings.tz, today, done=email.id in done_ids, back_on=away.get(email.id, "")) for email in emails]

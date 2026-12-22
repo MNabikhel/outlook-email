@@ -281,7 +281,7 @@ table.mail tr[id] { scroll-margin-top: 120px; }
 .focus-action strong { font-variant-numeric: tabular-nums; font-size: 16px; }
 .focus-action button.tiny, .review-warning { padding: 6px 10px; font-size: 13px; border-radius: 6px; }
 .focus-action button:hover { border-color: var(--navy); }
-.review-warning { color: var(--danger); font-weight: 600; border: 1px solid var(--danger-line); background: var(--danger-soft); }
+.review-warning { display: inline-block; color: var(--danger); font-weight: 600; border: 1px solid var(--danger-line); background: var(--danger-soft); }
 .focus-top .tag { border-radius: 4px; font-size: 12px; font-weight: 600; letter-spacing: normal; }
 @media (max-width: 760px) {
   .top { gap: 14px; margin-bottom: 16px; }

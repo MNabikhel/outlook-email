@@ -178,6 +178,9 @@ export function toast(message, { action = "", onAction = null, ms = 4000, tone =
       h("button", { type: "button", class: "toast-action", onclick: () => { close(); onAction(); } }, action)
     );
   }
+  // One message at a time: this one takes the last one's place. What went wrong stays its time, and so does an Undo until
+  // the next thing that can be undone.
+  for (const old of [...box.children]) if (!old.classList.contains("error") && (action || !old.querySelector(".toast-action"))) old.remove();
   item.append(h("button", { type: "button", class: "toast-close", "aria-label": "Dismiss", onclick: close }, icon("x", 14)));
   box.append(item);
   while (box.children.length > 3) box.firstElementChild.remove();

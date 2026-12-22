@@ -49,6 +49,16 @@ function spellings(word) {
 /** Whether a row's text (``folded``) has every word typed (``typedWords``). */
 export const hasWords = (text, words) => words.every((word) => spellings(word).some((spelling) => text.includes(spelling)));
 
+/** Whether each word typed starts a word of the text (``folded``): "ridge" starts Ridgeline, and is only in the middle
+    of Stonebridge. */
+export const startsWords = (text, words) =>
+  words.every((word) =>
+    spellings(word).some((spelling) => {
+      for (let at = text.indexOf(spelling); at >= 0; at = text.indexOf(spelling, at + 1)) if (!at || !/[\p{L}\p{N}]/u.test(text[at - 1])) return true;
+      return false;
+    })
+  );
+
 const asMail = (listKey) => (d) => ({ key: d.id, emailId: d.id, kind: "mail", data: d, text: mailText(d), done: Boolean(d.done), listKey });
 
 /** What a list key ("today", "folder:important", "search:acme", "tasks:open", ...) means. */
@@ -140,6 +150,7 @@ export function listSpec(key) {
     };
   }
   if (base === "bills") {
+    // ``tile``: what it adds up to is a button of its own beside the list (pages.js billWeeks).
     const due = (...groups) => (d) => groups.includes(d.group);
     return {
       key: "bills",
@@ -149,10 +160,10 @@ export function listSpec(key) {
       kind: "bill",
       filters: [
         { id: "all", label: "All" },
-        { id: "overdue", label: "Overdue", test: due("overdue") },
-        { id: "this_week", label: "This week", test: due("this_week") },
-        { id: "next_week", label: "Next week", test: due("next_week") },
-        { id: "after", label: "After that", test: due("after") },
+        { id: "overdue", label: "Overdue", test: due("overdue"), tile: true },
+        { id: "this_week", label: "This week", test: due("this_week"), tile: true },
+        { id: "next_week", label: "Next week", test: due("next_week"), tile: true },
+        { id: "after", label: "After that", test: due("after"), tile: true },
         { id: "undated", label: "No date", test: due("undated") },
         { id: "held", label: "Held", test: (d) => d.locked },
         { id: "old", label: "Older", test: due("old") },
@@ -408,9 +419,14 @@ export function alsoWaiting(more) {
 
 const ROWS = { mail: mailRow, bill: billRow, focus: focusRow, task: taskRow, fraud: fraudRow, coding: codingRow };
 
+/** An email held as possible payment fraud that nobody has answered yet ("This is fraud" keeps it held, and it can be
+    marked done). */
+export const toReview = (d) => Boolean(d.locked && !d.done && !(d.flags || []).includes("fraud_confirmed"));
+
 // A quick action on a payment warning should open it for review. Undo remains available.
 export function needsReview(item) {
-  if (item.kind === "mail" || item.kind === "bill") return item.data.locked && !item.done;
+  if (item.kind === "mail") return toReview(item.data);
+  if (item.kind === "bill") return item.data.locked && !item.done;
   return item.kind === "focus" && (item.data.locked || item.data.kind === "fraud");
 }
 
