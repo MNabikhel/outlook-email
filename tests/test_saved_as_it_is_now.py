@@ -17,7 +17,7 @@ from types import SimpleNamespace
 import pytest
 
 import controller_inbox
-from controller_inbox import calendar_events, fraud, learn, overnight, payapp, sort_again, teach
+from controller_inbox import calendar_events, fraud, learn, overnight, payapp, same_bill, sort_again, teach
 from controller_inbox.fraud import attachments_locked
 from controller_inbox.models import Changed, RawAttachment
 from controller_inbox.reading import ReadingRefused, apply_bionic_reading
@@ -176,6 +176,27 @@ def _wrong_pay_app(w):
     assert w.store.drop_open_tasks("p", source=payapp.SOURCE) == 1
 
 
+def _twice(w):
+    """a came after c, which has the same number."""
+    w.store.delete_emails(["a"])
+    _bill(w.store, w.settings, "a", "RS-4001")
+    assert "duplicate_invoice" in w.store.get_email("a").flags
+
+
+def _better_text(w):
+    file = w.store.get_email("a").attachments[0]
+    w.store.set_attachment_text(file.id, file.extracted_text.replace("9,999.00", "8,888.00"))
+
+
+BANK_LETTER = "We have changed banks. Please send all future payments to the new account.\nPlease process the wire today. This is urgent and confidential."
+
+
+def _doubted(w):
+    """Its answers go elsewhere and it is urgent: with a letter about new bank details, enough to hold it."""
+    with w.store.connect() as conn:
+        conn.execute("UPDATE emails SET reply_to = 'pay@elsewhere.example', body_text = 'Urgent: please process this payment today, before 5pm.' WHERE id = 'a'")
+
+
 def _tool_reads(w):
     with suppress(ReadingRefused):  # corrected meanwhile: it says so
         apply_bionic_reading(w.store, "a", READING, w.settings.tz)
@@ -203,6 +224,9 @@ WORK = {
     "correct": ("a", None, lambda w: learn.record_correction(w.store, w.settings, email_id="a", corrected_category="vendor_statement", reason="It is a statement", now=NOW)),
     "forget": ("a", _learnt_from_another, lambda w: learn.forget(w.store, w.settings, w.lesson)),
     "pay app": ("p", _wrong_pay_app, lambda w: payapp.settle(w.store, w.settings, w.store.get_email("p"), now=NOW)),
+    "pages read": ("a", _better_text, lambda w: teach.pages_read(w.store, w.settings, "a", now=NOW)),
+    "read as fraud": ("a", _doubted, lambda w: fraud.check_read(w.store, w.settings, w.store.get_email("a"), [("letter.txt", BANK_LETTER)], now=NOW)),
+    "two bills": ("a", _twice, lambda w: same_bill.answer(w.store, w.settings, "a", "different", now=NOW)),
     "invitation": ("a", _invited, lambda w: calendar_events._refile_invitation(w.store, w.settings, "a", NOW)),
 }
 
@@ -221,6 +245,7 @@ WHERE = {
     "reading.apply_bionic_reading": "tool reads",
     "sort_again._one": "sort again",
     "store.change_email": "bills", "teach.bills_read_again": "bills", "teach.refile": "teach",
+    "fraud.check_read": "read as fraud", "same_bill.answer": "two bills", "teach.pages_read": "pages read",
 }
 WRITES = {"upsert_email", "change_email", "rescore_stored", "refile_checked", "reassess_email", "_check_and_file"}
 
@@ -298,8 +323,9 @@ CLICKS = {
     "not done": (lambda w, one: w.store.set_done(one, True), lambda w, one: w.user.set_done(one, False), _not_done),
     "teach": (None, lambda w, one: teach.teach_file(w.user, w.settings, w.user.get_email(one), 2, "invoice_number", "ZZ-772", label="Other ref"), _both_taught),
 }
-# Not a clash: the user's own two words about one thing, where the later one wins.
-SKIP = {("correct", "category"), ("trust", "report"), ("report", "category"), ("untaught", "teach")}
+# Not a clash: the user's own two words about one thing, where the later one wins; and a file that asks for a payment
+# change holds the email, whatever its kind.
+SKIP = {("correct", "category"), ("trust", "report"), ("report", "category"), ("untaught", "teach"), ("read as fraud", "category")}
 
 # An email marked done gets no pay app to check, so nothing is saved: the click is tried each time it is looked at.
 NOTHING_TO_SAVE = {("pay app", "not done")}
