@@ -157,6 +157,25 @@ def test_a_bill_with_no_day_says_so(store, settings):
     assert next(task for task in email.actions if task.source == "invoice").detail == "Vendor invoice ready for AP. No due date on it."
 
 
+def test_a_reminder_of_an_invoice_you_reported_as_fraud_is_not_counted(store, settings):
+    def mail(name, subject, body, *, address="ar@tricounty.example", hours=0):
+        raw = RawMessage(
+            id=name, subject=subject, sender_name="Tricounty Electrical", sender_email=address, received_at=NOW - timedelta(days=2) + timedelta(hours=hours),
+            body_text=body, body_preview="", has_attachments=False, attachments=[],
+        )
+        return process_message(raw, store, settings, now=NOW)
+
+    mail("bill", "Invoice TR-1740", "Invoice number: TR-1740\nAmount due: $33,695.41\nDue date: January 9, 2027")
+    mail("late", "Past due: TR-1740", "Invoice TR-1740 for $33,695.41 is past due. When can we expect payment?", hours=3)
+    today = NOW.date()
+    assert bills.board(store, settings, today)["totals"] == ["$33,695.41"]
+    services.fraud_verdict(store, settings, "bill", "fraud", now=NOW)
+    found = bills.board(store, settings, today)
+    assert found["totals"] == [] and [bill["invoice"] for bill in found["held"]] == ["TR-1740"]
+    (late,) = [bill for group in found["groups"] for bill in group["bills"]]
+    assert late["note"] == "The invoice it asks about is held as possible fraud: not added up"
+
+
 def test_another_copy_is_counted_once_and_a_different_amount_or_a_paid_one_is_pointed_out(store, settings):
     first = _bill(store, settings, "D-100", "Amount due: $100.00\nDue date: September 25, 2026", days=5)
     _bill(store, settings, "D-100", "Amount due: $100.00\nDue date: September 25, 2026", days=1, subject="Second notice: invoice D-100")

@@ -140,6 +140,7 @@ def board(store: Store, settings: Settings, today: date, *, also: EmailRecord | 
     gone = _marked_done(store, settings, [email_id for email_id in _same_app_done(store, bills, every) | done if email_id not in emails and (also is None or email_id != also.id)], today, near=near)
     _mark_done_copies(store, bills, [*dealt, *gone])
     _mark_kin(store, [*bills, *dealt, *extra, *gone], every)
+    _mark_asked_of_held(bills, [*warnings, *put_aside, *(email for email in emails.values() if fraud.attachments_locked(email))])
     said = pay_word.attach(store, settings, bills, today, dealt=[*dealt, *aside, *extra], gone=gone, near=near)
     for bill in bills:
         if bill["_beside"] is not None and bill["_beside"]["hold"] and not bill["hold"]:
@@ -179,6 +180,16 @@ def board(store: Store, settings: Settings, today: date, *, also: EmailRecord | 
         "uncounted_said": UNCOUNTED_WITH_PAY_APPS if any(bill["pay_app"] for bill in owed) else UNCOUNTED_WITH_REPLACED if any(bill["replaced"] for bill in owed) else UNCOUNTED,
         "no_amount": sum(1 for bill in owed if bill["counted"] and bill["amount"] is None),
     }
+
+
+def _mark_asked_of_held(bills: list[dict[str, Any]], held: list[EmailRecord]) -> None:
+    """A reminder about an invoice that is held as possible payment fraud, from the address that sent it, is that money
+    asked for again: it is not to pay either. From another address it stays: a lookalike may have copied its number."""
+    numbers = {(email.sender_email.lower(), invoice_key(number)) for email in held for number in email.extracted.invoice_numbers if number}
+    for bill in bills:
+        if bill["_asks"] and bill["invoice"] and (bill["vendor_email"].lower(), invoice_key(bill["invoice"])) in numbers:
+            bill["counted"] = False
+            bill["note"] = "The invoice it asks about is held as possible fraud: not added up"
 
 
 def _brought(store: Store, email: EmailRecord, received: date, *, near=None) -> tuple[EmailRecord, list[invoices.Invoice]]:
