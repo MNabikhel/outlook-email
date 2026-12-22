@@ -122,7 +122,7 @@ function alertBox(d) {
 // Which row of "What was read from it" a taught field (teach.py) belongs to.
 const TAUGHT_ROW = { invoice_number: "Invoice", po_number: "PO", total: "Total", due_date: "Due", invoice_date: "Invoice date", vendor: "Vendor" };
 
-function facts(d) {
+function facts(d, ctx) {
   const f = d.fields;
   const coding = d.coding;
   const taught = f.taught || {};
@@ -752,7 +752,7 @@ export function emailView(d, ctx) {
         replyBox(d),
         alertBox(d),
         d.summary ? h("p", { class: "rd-summary" }, d.summary) : null,
-        facts(d),
+        facts(d, ctx),
         tasks(d, ctx),
         attachments(d, ctx),
         coding(d, ctx),

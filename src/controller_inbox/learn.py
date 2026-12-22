@@ -90,7 +90,7 @@ def holds_for(store: Store, correction: dict, fresh: Classification, email, *, f
     kind, fields = fresh.document_type, email.extracted
     has_bill = any(att.document_type in INVOICE_TYPES for att in email.attachments)
     many = senders.many_senders(email, mailbox)
-    alike = bool(_like(email.subject)) and _like(email.subject) == _like(correction.get("subject") or "")
+    alike = subjects_alike(email.subject, correction.get("subject") or "")
     same_sender = not many
     if many:
         taught_on = store.get_email(correction["email_id"] or "")
@@ -451,6 +451,10 @@ def _moment(value: str | None) -> datetime:
 
 def _norm(value: str) -> str:
     return " ".join((value or "").casefold().split())
+
+
+def subjects_alike(one: str, other: str) -> bool:
+    return bool(_like(one)) and _like(one) == _like(other)
 
 
 def _like(subject: str) -> str:

@@ -200,8 +200,13 @@ def assign_script_draft(email: EmailRecord, said: str | None = None) -> EmailRec
 def build_packet(email: EmailRecord, corrections: list[dict] | None = None) -> dict:
     sender = (email.sender_email or "").lower()
     matched = []
+    from controller_inbox.learn import subjects_alike
+    from controller_inbox.senders import many_senders
+
+    # From an address that passes on many companies' mail, only what was said of mail with this subject.
+    any_subject = not (corrections and many_senders(email))
     for row in corrections or []:
-        if (row.get("sender_email") or "").lower() == sender and sender:
+        if (row.get("sender_email") or "").lower() == sender and sender and (any_subject or subjects_alike(row.get("subject") or "", email.subject)):
             matched.append(
                 {
                     "category": row.get("corrected_category"),

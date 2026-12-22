@@ -302,3 +302,13 @@ def test_a_table_hidden_by_an_earlier_fix_is_named():
     hidden.clear()
     fixes.tables(found, [{"id": "t1", "label": "Table 1", "box": box}], shown, [lesson], hidden=hidden)
     assert hidden == [], "you asked for it back"
+
+
+def test_the_model_is_told_of_a_correction_only_for_mail_like_it(store, mail, correct):
+    from controller_inbox.reading import build_packet
+
+    mail("t", *TIPS)
+    correct("t", "newsletter")
+    other, same = mail("o", "Your monthly activity", QB, "Here is it."), mail("s", "New in QuickBooks: 7 tips", QB, "Tips.")
+    told = [build_packet(email, store.list_corrections())["saved_corrections_for_sender"] for email in (other, same)]
+    assert told[0] == [] and len(told[1]) == 1

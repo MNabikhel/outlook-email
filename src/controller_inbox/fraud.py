@@ -400,10 +400,7 @@ class TrustContext:
     def known_read(self) -> list[tuple]:
         """The known domains, the most frequent first, each as ``_lookalike`` compares it: read once."""
         if self._read is None:
-            self._read = [
-                (item, count, shown := _skeleton(item), _letters(shown), len(item.split(".")[0]), *_name_and_ending(item))
-                for item, count in self.known.items()
-            ]
+            self._read = [(item, count, *_as_compared(item)) for item, count in self.known.items()]
         return self._read
 
 
@@ -1727,6 +1724,13 @@ def _lookalike(domain: str, ctx: TrustContext, *, established: bool = False, mon
 
 # How many of the domains that write most are compared as closely as the ones you trust.
 OFTEN = 200
+
+
+@lru_cache(maxsize=32768)
+def _as_compared(domain: str) -> tuple:
+    """A known domain as ``_lookalike`` compares it: kept, as every email read is compared with all of them."""
+    shown = _skeleton(domain)
+    return shown, _letters(shown), len(domain.split(".")[0]), *_name_and_ending(domain)
 
 
 def _letters(text: str) -> int:
