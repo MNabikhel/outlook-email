@@ -106,7 +106,7 @@
         <td data-label="Files"{% if not email.attachments %} class="empty"{% endif %}>{{ email.attachments | length }}</td>
       </tr>
       {% else %}
-      <tr><td colspan="{{ 8 if folder_name is defined else 7 }}" class="muted">{{ 'Nothing marked done yet.' if showing_done else 'No mail matches this filter.' }}</td></tr>
+      <tr><td colspan="{{ 8 if folder_name is defined else 7 }}" class="muted">{{ 'Nothing marked done yet.' if showing_done else 'Nothing in this folder needs you.' if folder_name is defined else 'No mail yet. Process new mail to fill it.' if heading == 'All mail' else 'No mail matches this filter.' }}</td></tr>
       {% endfor %}
     </tbody>
   </table>

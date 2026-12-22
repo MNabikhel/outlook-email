@@ -688,7 +688,11 @@ function renderItems() {
   if (!shown.length) {
     const none =
       !items.length && S.filter === "all"
-        ? spec.kind === "focus" && S.list.data.today.finished
+        ? empty
+          ? "No mail yet."
+          : spec.kind === "coding" && !S.list.data.counts.all
+          ? "No AP invoices here yet."
+          : spec.kind === "focus" && S.list.data.today.finished
           ? "Nothing left on the list."
           : also
           ? "Nothing new needs you."
