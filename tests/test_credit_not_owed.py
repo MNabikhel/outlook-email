@@ -38,6 +38,8 @@ def listed(store, settings):
     ["Total $450.00 CR"],
     ["Total (450.00)"],
     ["Balance due $-450.00"],
+    ["CREDIT MEMO", "CM-3", "Total $450.00"],
+    ["Invoice reference 78", "CREDIT NOTE", "Total $450.00"],
 ])
 def test_a_total_written_as_a_credit_is_listed_and_not_added_up(listed, lines):
     found, bill = listed("AC-107", *lines)
@@ -53,6 +55,8 @@ def test_a_total_written_as_a_credit_is_listed_and_not_added_up(listed, lines):
     (["Subtotal $900.00", "Less credit memo CM-1 -$450.00", "Amount due $450.00"], "$450.00"),
     (["Total $900.00", "Total credits -$450.00", "Balance due $450.00"], "$450.00"),
     (["Total credit limit $450.00", "Total - $450.00"], "$450.00"),
+    (["Credit memo CM-1", "Amount due $450.00"], "$450.00"),
+    (["We will send a credit memo next week.", "Total $450.00"], "$450.00"),
 ])
 def test_an_invoice_that_only_mentions_credit_is_to_pay(listed, lines, owed):
     found, bill = listed("AC-114", *lines)

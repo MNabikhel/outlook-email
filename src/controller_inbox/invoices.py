@@ -141,7 +141,7 @@ def of_words(fields: ExtractedFields, subject: str, said: str, received: date | 
 
 # The line that gives what a paper comes to ("Total", "Amount due"), and one that gives what it takes off ("Total credit").
 _TOTAL_LINE = when_used(
-    r"(?:^|\|)[ \t]{0,20}(?:(?P<credit>(?:total[ \t]+(?:amount[ \t]+)?credit(?:ed)?|credit[ \t]+total|amount[ \t]+credited|total[ \t]+to[ \t]+be[ \t]+credited)"
+    r"(?:^|\||(?<=[.!?] ))[ \t]{0,20}(?:(?P<credit>(?:total[ \t]+(?:amount[ \t]+)?credit(?:ed)?|credit[ \t]+total|amount[ \t]+credited|total[ \t]+to[ \t]+be[ \t]+credited)"
     r"(?![ \t]*(?:limit|available|terms|card)))|(?:(?:invoice|grand|net|document)[ \t]+)?(?:total(?:[ \t]+(?:amount|balance))?(?:[ \t]+(?:now[ \t]+)?due)?|(?:amount|balance)(?:[ \t]+now)?[ \t]+due))"
     r"[ \t:=|]{0,20}(?P<sign>[-\u2212(](?=[$\u20ac\u00a3\d]|US\$|CA\$))?(?:(?:US\$|CA\$|[$\u20ac\u00a3]|USD|CAD|EUR|GBP)[ \t]{0,3})?(?P<sign2>[-\u2212(](?=[$\d]))?"
     r"(?P<figure>\d[\d,]{0,15}\.\d{2})(?!\d)(?P<tail>[ \t]{0,3}\)?[ \t]{0,3}CR\b|\)?-(?=[ \t]{0,20}(?:\||$)))?",
@@ -149,10 +149,23 @@ _TOTAL_LINE = when_used(
 )
 
 
+# A paper headed "CREDIT MEMO" or "CREDIT NOTE CM-3", and one that gives a sum as due.
+_CREDIT_HEADING = when_used(r"[ \t]*credit[ \t]+(?:memo(?:randum)?|note)(?:[ \t]*(?:no\.?|number|#)?[ \t]*:?[ \t]*[\w-]{0,12}\d[\w-]{0,12})?[ \t]*", re.I)
+_SOMETHING_DUE = when_used(r"\b(?:amount|balance|total)[ \t]+(?:now[ \t]+)?due\b", re.I)
+
+
+def _headed_credit(text: str) -> bool:
+    """Whether one of a paper's first lines is just "Credit memo", and nothing on it is said to be due."""
+    lines = [line for line in text[:600].splitlines() if line.strip() and not line.startswith("[")]
+    return any(_CREDIT_HEADING.fullmatch(line) for line in lines[:6]) and not _SOMETHING_DUE.search(text)
+
+
 def reads_as_credit_total(text: str, amount: float | None) -> bool:
     """Whether what an invoice comes to is written as a credit ("Total -$450.00", "(450.00)", "450.00 CR", "Total
     credit"): money taken off, not money to pay. Not where a total line gives the same figure as owed: an invoice that
     takes a credit memo off and asks for the rest is to pay."""
+    if _headed_credit(text):
+        return True
     cents = None if amount is None else round(abs(amount) * 100)
     credit = False
     for found in _TOTAL_LINE.finditer(text):
