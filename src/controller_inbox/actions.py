@@ -259,9 +259,11 @@ def extract_actions(
     elif "bank_change_caution" in flags and not waits:
         # Cleared as not fraud, or from someone you trust: no block, but changed bank details still get a call,
         # first, and as urgent as the email.
+        another_way = "paid_another_way" in flags
         add(
-            "Confirm the bank-detail change by phone before paying",
-            "Bank details on this email changed. Call a number you already have before paying the new account.",
+            "Confirm the new way of paying by phone first" if another_way else "Confirm the bank-detail change by phone before paying",
+            "This email asks for payment to go another way than before. Call a number you already have before you send money, bank details or a payment form."
+            if another_way else "Bank details on this email changed. Call a number you already have before paying the new account.",
             as_of.isoformat(),
             max(importance, Importance.HIGH, key=_RANK.index),
             "caution_rule",
