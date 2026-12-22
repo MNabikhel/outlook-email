@@ -1042,14 +1042,19 @@ def duty(subject: str, own: str) -> str:
 _A_DAY = re.compile(r"\b(?:jan|feb|mar|apr|may|june?|july?|aug|sept?|oct|nov|dec)[a-z]*\.?\s+\d{1,2}(?:,?\s+\d{4})?\b|\b\d{1,2}/\d{1,2}(?:/\d{2,4})?\b|\b\d{4}-\d\d-\d\d\b", re.IGNORECASE)
 
 
-def duty_day(sentence: str, *, as_of: date) -> str | None:
-    """The day a ``duty`` names: "expires December 30, 2026", "is due by 4pm Tuesday"."""
+# "Payroll for check date 09/25 has not been submitted": the day says which payroll.
+_OF_A_PERIOD = re.compile(r"\b(?:(?:check|pay|statement|invoice)\s+date|(?:period|week|month|quarter)(?:\s+(?:ending|ended|of))?|ending|ended|dated)\W+(?:\w{3,9}\W+)?$", re.IGNORECASE)
+
+
+def duty_day(sentence: str, *, as_of: date, of_a_period: bool = False) -> str | None:
+    """The day a ``duty`` names: "expires December 30, 2026", "is due by 4pm Tuesday". ``of_a_period``: also the check date
+    of the payroll it is about."""
     from controller_inbox.extract import asked_by, parse_due_date
     from controller_inbox.the_day import the_day
 
     if (day := asked_by(sentence, as_of=as_of) or the_day(sentence, as_of=as_of)) and day >= as_of.isoformat():
         return day
-    return next((day for match in _A_DAY.finditer(sentence) if (day := parse_due_date(match.group(0), as_of=as_of)) and day >= as_of.isoformat()), None)
+    return next((day for match in _A_DAY.finditer(sentence) if (of_a_period or not _OF_A_PERIOD.search(sentence[: match.start()])) and (day := parse_due_date(match.group(0), as_of=as_of)) and day >= as_of.isoformat()), None)
 
 
 def is_yours(subject: str, own: str) -> bool:
@@ -1128,6 +1133,11 @@ def owes_by_a_day(text: str) -> bool:
 
 _MY_BILL = re.compile(r"\b(?:here(?:'?s|\s+is|\s+are)|attached\s+is|this\s+is|sending(?:\s+you)?|below\s+is)\s+(?:my|our)\s+(?:[\w-]+\s+)?(?:bill|invoice)\b", re.IGNORECASE)
 _A_TOTAL = re.compile(r"\b(?:total|comes\s+to|altogether)\b[\s:=]*" + _MONEY + r"\s*" + _NOT_ZERO, re.IGNORECASE)
+
+
+def sends_a_bill(own: str) -> bool:
+    """Whether someone says that the file is their bill: "attached is my bill for August"."""
+    return bool(_MY_BILL.search(_straight(own)))
 
 
 def writes_out_a_bill(own: str) -> bool:
@@ -1280,7 +1290,7 @@ _TROUBLE = re.compile(
     r"(?:isn't|aren't|wasn't|not|never)\s+(?:been\s+)?(?:signed|dated|filled|attached|included|approved|entered|posted|paid|recorded|coded|filed)|"
     r"(?:won't|can't|cannot|can\s+not|couldn't|unable\s+to|not\s+able\s+to)\s+(?!wait\b|believe\b|thank\b|be\s+(?:in|there|reached)\b|make\s+it\b|come\b|say\b|stress\b)\w+|(?:didn't|did\s+not|don't|doesn't)\s+(?:make|order|match|recognize|tie|have\s+(?:a|the|your)|agree|show|see)|"
     r"without\s+(?:a|the|your|it|one|them|that)|(?:has|have)\s+to\s+come\s+from\s+you|should\s+(?:(?:have\s+)?(?:been|go|gone)|be\s+(?!there\b|here\b|in\b|with\b|ready\b|able\b|good\b|fine\b|ok\b|back\b))|belongs?\s+(?:to|in|on)|"
-    r"you(?:'re|\s+are)\s+the\s+(?:one|person)|asking\s+for\s+you|(?:wants?|asked|needs?)\s+to\s+know|supposed\s+to|(?<!we )(?<!i )(?<!you )(?<!no )needs\s+(?!to\b|no\b|nothing\b)\w+|(?:down|up)\s+to\s+\$|still\s+(?:has|shows?|says|\$|at\s+\$)|that's\s+you|if\s+(?:we|you)\s+miss|waiting\s+(?:here|at|in|for\s+you)|(?:once|when|until|after)\s+(?:we|i)\s+(?:have|get|receive)\s+(?:it|them|this|that|the|your)|problem\s+with|(?:dismissed|dissolved|forfeited))\b",
+    r"you(?:'re|\s+are)\s+the\s+(?:one|person)|asking\s+for\s+you|for\s+(?:your\s+)?review|(?:i|we)\s+want\s+to\s+\w+\s+(?:\w+\s+){0,3}?by|(?:wants?|asked|needs?)\s+to\s+know|supposed\s+to|(?<!we )(?<!i )(?<!you )(?<!no )needs\s+(?!to\b|no\b|nothing\b)\w+|(?:down|up)\s+to\s+\$|still\s+(?:has|shows?|says|\$|at\s+\$)|that's\s+you|if\s+(?:we|you)\s+miss|waiting\s+(?:here|at|in|for\s+you)|(?:once|when|until|after)\s+(?:we|i)\s+(?:have|get|receive)\s+(?:it|them|this|that|the|your)|problem\s+with|(?:dismissed|dissolved|forfeited))\b",
     re.IGNORECASE,
 )
 _NOT_WANTED = re.compile(

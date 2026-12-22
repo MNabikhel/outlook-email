@@ -1392,7 +1392,7 @@ def _settle_mail(scores: dict, subject: str, own: str, attachments: list[Classif
         if AMOUNT_RE.search(own) or AMOUNT_AFTER_RE.search(own) or re.search(r"(?<![\d/.,-])\d[\d,]*\.\d\d(?!\d)", own):
             scores[DocumentType.AP_INVOICE] = (87, [BACK_PAY], [])
         return
-    if not colleague and DocumentType.AP_INVOICE not in scores and (mail_words.charges_you(subject, own) or mail_words.says_what_to_pay(own)):
+    if not colleague and DocumentType.AP_INVOICE not in scores and (mail_words.charges_you(subject, own) or mail_words.says_what_to_pay(own) or mail_words.sends_a_bill(own)):
         scores[DocumentType.AP_INVOICE] = (78, ["It says what you owe, when and how to pay it"], [])
         scores.pop(DocumentType.NEWSLETTER, None)
     if DocumentType.NEWSLETTER in scores and mail_words.owes_by_a_day(own):
@@ -1718,7 +1718,7 @@ def classify_email(
                     category = primary
         else:
             category = primary
-        if set(attachment_types) <= _NO_KIND and (BACK_PAY in reasons or email_type in _ASKS_FOR or (category == DocumentType.OTHER and email_type != DocumentType.AP_INVOICE)):
+        if set(attachment_types) <= _NO_KIND and (BACK_PAY in reasons or (email_type == DocumentType.AP_INVOICE and mail_words.sends_a_bill(own)) or email_type in _ASKS_FOR or (category == DocumentType.OTHER and email_type != DocumentType.AP_INVOICE)):
             category = email_type  # the files say nothing of what the email is for, and its words do
         if set(attachment_types) == {DocumentType.VENDOR_STATEMENT} and A_LATE_BILL in reasons:
             category = email_type  # the statement lists it; the email asks for it to be paid

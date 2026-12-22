@@ -314,7 +314,7 @@ def extract_actions(
         category in {DocumentType.PAYROLL, DocumentType.NOTIFICATION, DocumentType.OTHER, DocumentType.INSURANCE, DocumentType.PURCHASE_ORDER, DocumentType.SPREADSHEET, DocumentType.IMAGE_SCAN}
         or (category == DocumentType.APPROVAL_REQUEST and "asks_you" not in flags and mail_words.duty(subject, ""))  # the subject says it all
     ):
-        day = mail_words.duty_day(waits_for, as_of=read_from) or the_day(own, as_of=read_from, subject=subject or "") or due
+        day = mail_words.duty_day(waits_for, as_of=read_from) or the_day(own, as_of=read_from, subject=subject or "") or due or mail_words.duty_day(waits_for, as_of=read_from, of_a_period=True)
         add(mail_words.without_lead(subject) or _title_from_sentence(waits_for), waits_for, day, _due_priority(day, as_of, importance), "deadline")
     elif category == DocumentType.TAX_DOCUMENT and "vendor_form" in flags:
         if "asks_you" not in flags or _SET_UP_RE.search(own):

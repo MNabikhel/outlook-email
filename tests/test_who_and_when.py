@@ -194,6 +194,58 @@ def test_a_second_question_waits_for_its_own_answer(drop):  # noqa: F811
     assert tasks(email) == ["Reply to Priya Rao: Year end", "Answer: Also, are we still ok to close on the 8th?"]
 
 
+# Trouble, told and not asked -----------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("told", "over"),
+    [
+        ("Page 2 of the form for Luis isn't signed. That one has to come from you.", "Page 2 of the form for Luis is signed now, I got it on Friday."),
+        ("There is a $212 charge on my card that I didn't make.", "That $212 charge was mine after all, I found the slip. Never mind."),
+        ("Journal 4410 is on the wrong job, it belongs to the Canton yard.", "I moved 4410 to the Canton yard, it was on the wrong job by mistake."),
+        ("My limit in the order system is still $500 and I'm supposed to have $5,000.", "My limit in the order system works now."),
+        ("The broker needs the wages by class to quote next year.", "The broker has the wages by class and sent the quote to the board."),
+        ("Bank recs for July are in your folder for review.", "Bank recs for July went to the auditors this morning."),
+    ],
+)
+def test_trouble_told_to_you_is_yours_until_it_is_over(drop, told, over):  # noqa: F811
+    assert important(drop("A thing", told, sender=COLLEAGUE)) and not important(drop("A thing", over, sender=COLLEAGUE))
+
+
+@pytest.mark.parametrize(
+    ("subject", "body", "day"),
+    [
+        ("Fourth quarter assessment", "The fourth quarter assessment for Unit 12 is $375.00. Payment is due January 5, 2027. A late fee applies after January 15.", "2027-01-05"),
+        ("Balance due notice", "Withholding tax for November\nTotal $1,375.50\nPay by January 12, 2027 to stop further interest.", "2027-01-12"),
+        ("Towing", "Two tows last week. 175 each so 350 total. Venmo or check is fine.\nMike", None),
+        ("December mowing", "Hi, attached is my bill for December. Thanks, Dan", None),
+        ("Reminder", "Invoice 9917 for $1,022.60 is 40 days past due. Please let us know when it goes out.", None),
+    ],
+)
+def test_a_bill_by_any_name_is_one(drop, bills, subject, body, day):  # noqa: F811
+    files = [("mowing.pdf", pdf("DAN'S LANDSCAPE", "December mowing, 4 visits at 85.00", "Amount owed 340.00"))] if "attached" in body else []
+    email = drop(subject, body, files=files)
+    assert important(email) and email.id in bills() and (day is None or day in days(email))
+
+
+@pytest.mark.parametrize(
+    ("subject", "body"),
+    [
+        ("Copier lease - payment notice", "Payment 18 of 36: $289.00\nThis payment will be debited from your account on January 15, 2027."),
+        ("Payment confirmation", "Your payment of $1,375.50 was received on December 14, 2026. Confirmation number 443120."),
+        ("Credit application", "Your account is open with a $10,000 limit and net 30 terms. Welcome aboard."),
+        ("Towing", "I got your check for 350 total, thanks. The truck is at the yard."),
+    ],
+)
+def test_a_sum_that_is_not_owed_is_no_bill(drop, bills, subject, body):  # noqa: F811
+    assert drop(subject, body).id not in bills()
+
+
+def test_a_payrolls_own_date_is_not_when_to_submit_it(drop):  # noqa: F811
+    email = drop("Submit your payroll", "Payroll for check date 12/23/2026 has not been submitted. Submit by 5 PM on 12/21/2026 so employees are paid on time.", sender="Payworks <no-reply@payworks.example>")
+    assert days(email) == ["2026-12-21"]
+
+
 # The day ---------------------------------------------------------------------------------------------------------------
 
 
@@ -206,6 +258,8 @@ def test_a_second_question_waits_for_its_own_answer(drop):  # noqa: F811
         ("Can you sign the form? It was due Monday.", None),
         ("Can you look at the October 2 run? It is on the shared drive.", None),
         ("Can we meet Monday or Tuesday?", None),
+        ("I'd like to take January 11 to 15 off.", None),
+        ("The blank ones are on my desk. I close the period Friday.", "2026-12-18"),
     ],
 )
 def test_the_day_is_the_one_the_email_gives(words, day):
@@ -220,7 +274,7 @@ def test_a_tax_notice_without_a_day_gets_none(drop):  # noqa: F811
 # Speed ------------------------------------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("word", ["your payment ", "Dana to ", "please ", "a, ", "invoice 1 ", "to avoid ", "\n", "Tomas, ", "12/18 ", "$1 ", "need your ", "balance due "])
+@pytest.mark.parametrize("word", ["your payment ", "Dana to ", "please ", "a, ", "invoice 1 ", "to avoid ", "\n", "Tomas, ", "12/18 ", "$1 ", "need your ", "balance due ", "invoice 1 past due $1 ", "drop a check ", "needs a "])
 def test_a_long_email_takes_no_longer_for_its_words(word):
     long = word * (200_000 // len(word))
     began = time.perf_counter()
@@ -237,6 +291,12 @@ def test_a_long_email_takes_no_longer_for_its_words(word):
     mail_words.questions_beside(long)
     mail_words.says_nothing_is_wanted("", long)
     mail_words.duty("", long)
+    mail_words.is_news("", long)
+    mail_words.to_everybody(long)
+    mail_words.charges_you("", long)
+    mail_words.says_what_to_pay(long)
+    mail_words.sends_a_bill(long)
+    who_owes.demands_a_late_bill("", long)
     assert time.perf_counter() - began < 6
 
 
