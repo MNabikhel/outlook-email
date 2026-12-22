@@ -30,6 +30,7 @@ NOTICES = {
     "timezone": "Saved. Times and “today” now use this time zone.",
     "colors": "Saved. The workspace and the classic pages on this computer now look this way.",
     # Not the classic Inbox and folder lists: they show the importance in a column either way.
+    "text-size": "Saved. The workspace and the classic pages on this computer now have text of this size.",
     "importance-words": "Saved. The workspace's lists and digest on this computer, and Today and the digest on the classic pages, now look this way.",
     "context": "Saved. If the model in LM Studio is loaded with less, the next question reloads it with this context.",
     "context-off": "Saved. CloseDesk now uses the model as LM Studio loaded it.",
@@ -118,8 +119,23 @@ NOTICES = {
 # Files that download from the email page. Programs, scripts, and macro-enabled Office files stay in Outlook.
 DOWNLOADABLE = {
     ".pdf", ".docx", ".doc", ".rtf", ".xlsx", ".xls", ".csv", ".pptx", ".txt", ".png", ".jpg", ".jpeg",
-    ".gif", ".tif", ".tiff", ".bmp", ".msg", ".eml", ".ics",
+    ".gif", ".tif", ".tiff", ".bmp", ".msg", ".eml", ".ics", ".webp", ".jfif", ".heic", ".heif", ".ods", ".odt", ".odp", ".tsv",
+    ".xml", ".json", ".log", ".md", ".ppsx", ".potx", ".xltx", ".dotx",
 }
+_NOT_DOWNLOADED = {
+    ".zip": "A zip can hold programs, so it only opens from Outlook", ".html": "A web page can run scripts, so it only opens from Outlook",
+}
+_NOT_DOWNLOADED[".htm"] = _NOT_DOWNLOADED[".html"]
+
+
+def why_blocked(filename: str) -> str:
+    """Why a file has no Download, by its kind, or ""."""
+    suffix = Path(filename).suffix.lower()
+    if suffix in DOWNLOADABLE:
+        return ""
+    return _NOT_DOWNLOADED.get(suffix, "Only the usual documents and pictures download; programs, scripts, macro files and other kinds only open from Outlook")
+
+
 # Only mail files are handed to the OS; anything else dropped in the inbox could be a program.
 MAIL_FILES = {".msg", ".eml"}
 
@@ -176,7 +192,10 @@ def why_unreadable(att) -> str:
     """Why nothing of a file can be shown (it is empty, or damaged), or ""."""
     if not att.size_bytes and not (att.extracted_text or "").strip():
         return EMPTY
-    return UNREADABLE if extraction_failed(att.extracted_text) else ""
+    if not extraction_failed(att.extracted_text):
+        return ""
+    downloads = Path(att.filename or "").suffix.lower() in DOWNLOADABLE
+    return UNREADABLE if downloads else UNREADABLE.replace("Download it to check", "Open the original to check")
 
 
 def no_text_said(att) -> str:

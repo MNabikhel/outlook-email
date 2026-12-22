@@ -3,14 +3,14 @@
    Loaded as a module before app.js, which finds it as window.CloseDeskShared. Also what the CloseDesk window does
    with links that leave CloseDesk (in_window.js), as in the workspace. */
 
-import { fileHref, formatAnswer } from "./format.js";
+import { clockTime, fileHref, formatAnswer } from "./format.js";
 import { postStream } from "./api.js";
 import { asked, questionId, stopWriting, tooLong, watchAnswer } from "./waiting.js";
 import { icon, isTyping } from "./dom.js";
 // In the CloseDesk window, what leaves CloseDesk opens where it would from a browser.
 import { pageLoaded } from "./in_window.js";
 
-window.CloseDeskShared = { fileHref, formatAnswer, postStream, isTyping, asked, questionId, stopWriting, tooLong, watchAnswer };
+window.CloseDeskShared = { clockTime, fileHref, formatAnswer, postStream, isTyping, asked, questionId, stopWriting, tooLong, watchAnswer };
 pageLoaded();
 
 // Share the workspace icons. Navigation stays available if scripts are disabled.

@@ -123,8 +123,14 @@ def _draft(page, words: str) -> str:
     return page.input_value(".draft-text")
 
 
-def test_next_leaves_an_email_with_two_tasks_in_the_task_list(site, page):
+def test_next_leaves_an_email_with_two_tasks_in_the_task_list(site, page, loaded):
     # Next looked for the email's first row, so on an email with two tasks in a row it came back to itself.
+    # The sample's email with two tasks in a row is the last of the list: a less important task follows it here.
+    from controller_inbox.models import ActionItem, Importance
+
+    after = loaded.get_email("demo-newsletter")
+    after.actions.append(ActionItem("after", after.id, "Read the newsletter", "", None, Importance.LOW))
+    loaded.upsert_email(after)
     page.goto(f"{site}/app/tasks")
     page.wait_for_selector(".items li")
     rows = page.eval_on_selector_all(".items li a.item-main", "els => els.map(e => new URL(e.href).pathname)")
@@ -741,7 +747,7 @@ def test_the_top_bar_shows_the_date_and_the_progress_whole_at_1280(browser, serv
         route.fulfill(response=reply, body=_json.dumps(state))
 
     page.route("**/api/state", running)
-    page.evaluate("dispatchEvent(new Event('visibilitychange'))")
+    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
     page.wait_for_selector(".top-job .job")
     page.wait_for_timeout(300)
     assert page.evaluate(CUT, ".top-job .job") is False

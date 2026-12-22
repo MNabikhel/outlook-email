@@ -17,7 +17,7 @@ from datetime import date, timedelta
 from typing import Any
 
 from controller_inbox import services
-from controller_inbox.clock import parse_stamp
+from controller_inbox.clock import clock_time, parse_stamp
 from controller_inbox.config import Settings
 from controller_inbox.later import working_day
 from controller_inbox.models import ActionStatus
@@ -243,7 +243,7 @@ def _what_next(store: Store, settings: Settings, today: date) -> tuple[int, list
         first = min(meetings, key=lambda one: (one["all_day"] or one["start"][:10] < day.isoformat(), one["start"]))
         when = "tomorrow" if day == today + timedelta(days=1) else f"on {day:%A}"
         start = parse_stamp(first["start"])
-        at = "" if first["all_day"] or start is None or first["start"][:10] < day.isoformat() else f" at {start:%I:%M%p}".replace(" 0", " ").replace(":00", "").lower()
+        at = "" if first["all_day"] or start is None or first["start"][:10] < day.isoformat() else f" at {clock_time(start)}"
         said.append(f"First meeting {when}: {first['subject']}{at}." + (f" {first['caution']}" if first["caution"] else ""))
     late = 0
     for group in bills.board(store, settings, today)["groups"]:

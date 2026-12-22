@@ -47,7 +47,7 @@
         <span class="nav-label">Everything</span>
         <a href="/inbox" class="{{ 'on' if page == 'inbox' else '' }}" data-icon="all">All mail</a>
         <a href="/attachments" class="{{ 'on' if page == 'attachments' else '' }}" data-icon="clip">Attachments</a>
-        <a href="/coding" class="{{ 'on' if page == 'coding' else '' }}" data-icon="coding">AP coding{% if coding_counts.review %} <i>{{ coding_counts.review }}</i>{% endif %}</a>
+        <a href="/coding" class="{{ 'on' if page == 'coding' else '' }}" data-icon="coding">AP coding{% if coding_counts.review and not coding_counts.waiting %} <i>{{ coding_counts.review }}</i>{% endif %}</a>
         <a href="/bills" class="{{ 'on' if page == 'bills' else '' }}" data-icon="bills">Bills to pay</a>
         <a href="/fraud" class="{{ 'on' if page == 'fraud' else '' }}" data-icon="fraud">Fraud check{% if counts.fraud_alerts %} <i>{{ counts.fraud_alerts }}</i>{% endif %}</a>
         <a href="/settings" class="{{ 'on' if page == 'settings' else '' }}" data-icon="settings">Settings</a>
@@ -77,7 +77,7 @@
           <h1>{% block heading %}Inbox{% endblock %}</h1>
           <p class="page-date">{{ today_long }}</p>
           {% if finance %}
-          <p class="sub">Month-end {{ close_date }} · {{ days_to_close }} day{{ '' if days_to_close == 1 else 's' }} left</p>
+          <p class="sub">Month-end {{ close_date | shortday }} · {{ days_to_close }} day{{ '' if days_to_close == 1 else 's' }} left</p>
           {% else %}
           <p class="sub">{{ counts.emails }} email{{ '' if counts.emails == 1 else 's' }} sorted{% if last_run %} · last processed {{ last_run | shortdt }}{% endif %}</p>
           {% endif %}
@@ -97,7 +97,7 @@
           {% if model.active %}
           <div><span>Waiting on model</span><b>{{ counts.waiting_on_bionic }}</b></div>
           {% else %}
-          <a class="kpi-link" href="/settings" title="No local model is running. Everything works without one; Settings shows how to add one."><span>Local AI</span><b>Off</b></a>
+          <a class="kpi-link" href="/actions"><span>Due today</span><b>{{ due_today() if due_today is defined else 0 }}</b></a>
           {% endif %}
           <a class="kpi-link {{ 'hot' if counts.fraud_alerts else '' }}" href="/fraud"><span>Fraud flags</span><b>{{ counts.fraud_alerts }}</b></a>
         </div>

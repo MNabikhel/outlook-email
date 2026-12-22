@@ -26,6 +26,7 @@ from controller_inbox.models import (
     ExtractedFields,
     Importance,
     plain_reasons,
+    plain_summary,
 )
 
 # Python 3.12 deprecated sqlite3's built-in datetime adapter; this is the same format it wrote.
@@ -435,7 +436,7 @@ SETTING_KEYS = frozenset(
         # and how each did on this computer, which no mail changes
         "model_wait", "model_kept", "model_rates", "model_speed", "model_ran_out", "model_background_ran_out", "model_thinking",
         # Settings → Appearance (appearance.py)
-        "colors", "importance_words",
+        "colors", "importance_words", "text_size",
         # Settings → Sync inbox (outlook_sync.py)
         "outlook_auto", "outlook_interval", "outlook_days", "outlook_folders", "outlook_subfolders",
         "outlook_folder_list", "outlook_account",
@@ -557,12 +558,12 @@ def _filed_as(row: sqlite3.Row, files: Iterable[sqlite3.Row]) -> bytes:
     held = [row["category"], row["flags"], _col(row, "model_status", ""), row["extracted"]]
     for file in sorted(files, key=lambda file: file["id"]):
         held += [file["id"], file["extracted_fields"], file["extracted_text"]]
-    return hashlib.blake2b("\0".join(item or "" for item in held).encode(errors="replace"), digest_size=16).digest()
+    return row["id"].encode() + b"\0" + hashlib.blake2b("\0".join(item or "" for item in held).encode(errors="replace"), digest_size=16).digest()
 
 
 def _filed_now(conn: sqlite3.Connection, email_id: str) -> bytes | None:
     """The mark of an email as it is filed at this moment; None when it is gone."""
-    row = conn.execute("SELECT category, flags, model_status, extracted FROM emails WHERE id = ?", (email_id,)).fetchone()
+    row = conn.execute("SELECT id, category, flags, model_status, extracted FROM emails WHERE id = ?", (email_id,)).fetchone()
     return _filed_as(row, conn.execute("SELECT id, extracted_fields, extracted_text FROM attachments WHERE email_id = ?", (email_id,)).fetchall()) if row else None
 
 
@@ -769,8 +770,9 @@ class Store:
             email.read_as = _filed_now(conn, email.id) or b""
 
     def still_as_read(self, email: EmailRecord, conn: sqlite3.Connection) -> None:
-        """Raises ``Changed`` when a loaded email isn't filed any more as it was then, or is gone."""
-        if email.read_as and _filed_now(conn, email.id) != email.read_as:
+        """Raises ``Changed`` when a loaded email isn't filed any more as it was then, or is gone. Not of a copy of it
+        under an id of its own: that is another email."""
+        if email.read_as.startswith(email.id.encode() + b"\0") and _filed_now(conn, email.id) != email.read_as:
             raise Changed(email.id)
 
     def _put_tasks(self, conn: sqlite3.Connection, email: EmailRecord, filed: sqlite3.Row | None) -> None:
@@ -1382,11 +1384,12 @@ class Store:
 
     def file_heads(self) -> list[sqlite3.Row]:
         """Every file on the mail, the newest mail's first: its email, name, SHA-256, how its text begins and how many of
-        its pages were read a second time (``vision.read_waiting``)."""
+        its pages were read a second time, or failed to be (``vision.read_waiting``)."""
         with self.connect() as conn:
             return conn.execute(
                 """SELECT a.id, a.email_id, a.filename, COALESCE(a.sha256, '') AS sha256, substr(a.extracted_text, 1, 400) AS extracted_text,
-                          (SELECT COUNT(*) FROM page_readings p WHERE p.attachment_id = a.id) AS readings
+                          (SELECT COUNT(*) FROM page_readings p WHERE p.attachment_id = a.id) AS readings,
+                          (SELECT COUNT(*) FROM page_failures f WHERE f.attachment_id = a.id) AS failures
                    FROM attachments a JOIN emails e ON e.id = a.email_id ORDER BY e.received_at DESC, e.rowid DESC, a.rowid"""
             ).fetchall()
 
@@ -1451,7 +1454,8 @@ class Store:
         """List messages.
 
         ``order`` is ``newest`` (default), ``oldest``, ``score`` (most important
-        first), or ``queue`` (the order the local model should read: Important
+        first), ``starts`` (with ``q``: those whose subject or sender has a word that starts as each word typed first,
+        so "ridge" gives Ridgeline before Stonebridge), or ``queue`` (the order the local model should read: Important
         first, then by score, oldest first within a tie). ``offset`` skips that
         many for the next page; ``count_emails`` gives the total. ``held=False`` leaves out mail held as possible
         payment fraud (``held=True`` gives only that). ``only`` keeps one quick filter's mail (``QUICK_FILTERS``).
@@ -1469,6 +1473,10 @@ class Store:
             "queue": "CASE folder WHEN 'important' THEN 0 WHEN 'informational' THEN 1 ELSE 2 END, "
             "importance_score DESC, received_at ASC",
         }.get(order, "received_at DESC")
+        words = search_words(q or "")[:8] if order == "starts" else []
+        if words:
+            order_sql = f"({' AND '.join([_STARTS_WORD] * len(words))}) DESC, {order_sql}"
+            params.extend(pattern + _like_escape(word) + "%" for word in words for pattern in _BEFORE_A_WORD)
         params.extend([limit, max(0, offset)])
         with self.connect() as conn:
             sql = f"SELECT {_columns(conn, 'emails', brief)} FROM emails WHERE {' AND '.join(clauses)} ORDER BY {order_sql} LIMIT ? OFFSET ?"
@@ -1601,9 +1609,9 @@ class Store:
                 f" + CASE WHEN fold(summary) {_LIKE} THEN 2 ELSE 0 END"
                 f" + CASE WHEN fold(body_text) {_LIKE} THEN 1 ELSE 0 END"
                 f" + CASE WHEN {_FILES_SEARCHED} AND EXISTS (SELECT 1 FROM attachments a WHERE a.email_id = emails.id AND {_FILE_SEARCHED}"
-                f" AND (fold(a.filename) {_LIKE} OR fold(a.extracted_text) {_LIKE})) THEN 1 ELSE 0 END)"
+                f" AND (fold(a.filename) {_LIKE} OR fold(a.extracted_text) {_LIKE} OR {_PAGE_SAYS})) THEN 1 ELSE 0 END)"
             )
-            params.extend([like] * 7)
+            params.extend([like] * 8)
         window, window_params = "", []
         if received_from:
             window += " AND received_at >= ?"
@@ -2127,6 +2135,16 @@ class Store:
             ).fetchall()
         return [row[0] for row in rows]
 
+    def pay_app_emails(self, *, limit: int = 2000) -> list[str]:
+        """The emails with a file read as a pay application (payapp.py), newest first."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT DISTINCT emails.id, emails.received_at FROM attachments a JOIN emails ON emails.id = a.email_id "
+                """WHERE a.document_type = 'ap_invoice' AND a.extracted_fields LIKE '%"pay_app": {"%' ORDER BY emails.received_at DESC LIMIT ?""",
+                (limit,),
+            ).fetchall()
+        return [row[0] for row in rows]
+
     def amounts_read(self) -> list[dict[str, Any]]:
         """Every email with an amount read from it, newest first: its id, kind, amount, currency and invoice number, and
         whether it is done or held as possible payment fraud. For a question about amounts ("bills over $5,000")."""
@@ -2561,29 +2579,40 @@ class Store:
             )
             conn.execute("DELETE FROM page_failures WHERE attachment_id = ? AND page = ?", (attachment_id, page))
 
-    def note_page_failure(self, attachment_id: str, page: int, *, sha256: str, error: str, model: str = "") -> None:
+    def note_page_failure(self, attachment_id: str, page: int, *, sha256: str, error: str, model: str = "", counts: bool = True) -> None:
+        """``counts=False``: the model's server failed, not the page: it isn't held against it (``page_failures``), but
+        the page waits its turn behind the others (``pages_put_off``)."""
+        one = int(counts)
         with self.connect() as conn:
             conn.execute(
                 """
-                INSERT INTO page_failures (attachment_id, page, sha256, tries, error, updated_at, model) VALUES (?, ?, ?, 1, ?, ?, ?)
+                INSERT INTO page_failures (attachment_id, page, sha256, tries, error, updated_at, model) VALUES (?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(attachment_id, page) DO UPDATE SET
                     tries = CASE WHEN page_failures.sha256 = excluded.sha256 AND page_failures.model = excluded.model
-                        THEN page_failures.tries + 1 ELSE 1 END,
+                        THEN page_failures.tries + excluded.tries ELSE excluded.tries END,
                     sha256 = excluded.sha256, error = excluded.error, updated_at = excluded.updated_at, model = excluded.model
                 """,
-                (attachment_id, page, sha256 or "", error[:300], _now(), model or ""),
+                (attachment_id, page, sha256 or "", one, error[:300], _now(), model or ""),
             )
 
     def page_failures(self, attachment_id: str, sha256: str = "", model: str | None = None) -> dict[int, int]:
         """Page -> how many times in a row the vision model failed to read it (this file's, when sha256 is given;
-        only ``model``'s failures, when given, and those kept before the model was)."""
+        only ``model``'s failures, when given, and those kept before the model was). Not the times its server didn't
+        answer, which older versions counted too."""
         with self.connect() as conn:
-            rows = conn.execute("SELECT page, sha256, tries, model FROM page_failures WHERE attachment_id = ?", (attachment_id,)).fetchall()
+            rows = conn.execute("SELECT page, sha256, tries, error, model FROM page_failures WHERE attachment_id = ?", (attachment_id,)).fetchall()
         return {
             int(row["page"]): int(row["tries"])
             for row in rows
             if (not sha256 or row["sha256"] in {"", sha256}) and (model is None or row["model"] in {"", model})
+            and row["tries"] and not _SERVER_FAILED.match(row["error"] or "")
         }
+
+    def pages_put_off(self) -> set[tuple[str, int]]:
+        """(attachment id, page) of the pages the model's server failed on when they were last asked for."""
+        with self.connect() as conn:
+            rows = conn.execute("SELECT attachment_id, page, tries, error FROM page_failures").fetchall()
+        return {(row["attachment_id"], int(row["page"])) for row in rows if not row["tries"] or _SERVER_FAILED.match(row["error"] or "")}
 
     # What the user fixed on a file's page (fixes.py) ---------------------------------------------
 
@@ -2674,6 +2703,11 @@ class Store:
             rows = _readings_for(conn, [attachment_id]).get(attachment_id, {})
         return _same_file(rows, sha256)
 
+    def file_readings(self, attachment_ids: list[str]) -> dict[str, dict[int, dict]]:
+        """Attachment id -> page -> the stored reading, for several files."""
+        with self.connect() as conn:
+            return _readings_for(conn, attachment_ids)
+
     def chat_readings(self, chat_id: str) -> dict[str, dict[int, dict]]:
         """Attachment id -> page -> reading, for a conversation's files."""
         with self.connect() as conn:
@@ -2730,18 +2764,13 @@ class Store:
                     row["created_at"],
                 ),
             )
-            # What you said of this email before no longer teaches anything: your latest word on it does.
-            conn.execute(
-                "UPDATE corrections SET forgotten_at = ? WHERE email_id = ? AND id != ? AND COALESCE(forgotten_at, '') = ''",
-                (row["created_at"], row["email_id"], row["id"]),
-            )
 
     def list_corrections(self) -> list[dict[str, Any]]:
         """What your corrections teach about other mail, newest first: not those you took back (``forget_correction``), nor
-        a payment-instruction change you said since is not fraud (``_TAKEN_BACK``)."""
+        a payment-instruction change you said since is not fraud, nor one you corrected otherwise since (``_TEACHES``)."""
         with self.connect() as conn:
             rows = conn.execute(
-                f"SELECT * FROM corrections WHERE COALESCE(forgotten_at, '') = '' AND NOT {_TAKEN_BACK} ORDER BY created_at DESC, rowid DESC"
+                f"SELECT * FROM corrections WHERE {_TEACHES} ORDER BY created_at DESC, rowid DESC"
             ).fetchall()
         return [dict(row) for row in rows]
 
@@ -2751,9 +2780,10 @@ class Store:
         return dict(row) if row else None
 
     def forget_correction(self, correction_id: str, *, at: str) -> None:
-        """The email you corrected stays as you filed it; its sender's other mail no longer follows it."""
+        """The email you corrected stays as you filed it; its sender's other mail no longer follows it, nor what you
+        said of that email before."""
         with self.connect() as conn:
-            conn.execute("UPDATE corrections SET forgotten_at = ? WHERE id = ?", (at, correction_id))
+            conn.execute("UPDATE corrections SET forgotten_at = ? WHERE email_id = (SELECT email_id FROM corrections WHERE id = ?)", (at, correction_id))
 
     def email_correction(self, email_id: str) -> dict[str, Any] | None:
         """The latest correction saved for this email, one you took back for other mail too."""
@@ -2765,7 +2795,7 @@ class Store:
 
     def correction_count(self) -> int:
         with self.connect() as conn:
-            return conn.execute(f"SELECT COUNT(*) AS n FROM corrections WHERE COALESCE(forgotten_at, '') = '' AND NOT {_TAKEN_BACK}").fetchone()["n"]
+            return conn.execute(f"SELECT COUNT(*) AS n FROM corrections WHERE {_TEACHES}").fetchone()["n"]
 
     # Notes the chat kept while reading an email's files -------------------------------------
 
@@ -3027,7 +3057,8 @@ class Store:
 
     def past_exchanges(self, *, exclude: str = "", limit: int = 2_000) -> list[dict[str, Any]]:
         """Question-and-answer pairs from other conversations, newest first. Only finished answers from the
-        model count: failed, stopped and plain-lookup replies are not worth learning from."""
+        model count: failed, stopped and plain-lookup replies are not worth learning from. Conversations answered at
+        the same time are saved one between the other, so each question is paired within its own."""
         with self.connect() as conn:
             rows = conn.execute(
                 """
@@ -3037,14 +3068,16 @@ class Store:
                 (exclude, limit),
             ).fetchall()
         pairs: list[dict[str, Any]] = []
-        answer: dict[str, Any] | None = None
+        answers: dict[str, dict[str, Any] | None] = {}  # by conversation: the answer whose question comes next
         for row in rows:
+            chat_id = row["chat_id"]
             if row["role"] == "assistant":
                 data = _loads(row["data"], {})
-                answer = dict(row) if data.get("mode") == "model" and not data.get("failed") else None
-            elif answer is not None and answer["chat_id"] == row["chat_id"]:
-                pairs.append({"chat_id": row["chat_id"], "title": row["title"], "question": row["text"], "answer": answer["text"], "at": row["at"]})
-                answer = None
+                # Two answers with no question between (an earlier version could save both questions first): whose is whose isn't known.
+                known = chat_id not in answers and data.get("mode") == "model" and not data.get("failed")
+                answers[chat_id] = dict(row) if known else None
+            elif answer := answers.pop(chat_id, None):
+                pairs.append({"chat_id": chat_id, "title": row["title"], "question": row["text"], "answer": answer["text"], "at": row["at"]})
         return pairs
 
     def delete_chat(self, chat_id: str) -> None:
@@ -3813,6 +3846,12 @@ _TAKEN_BACK = (
     " FROM fraud_log f WHERE f.email_id = corrections.email_id AND f.event IN ('marked_safe', 'marked_fraud') ORDER BY f.id DESC LIMIT 1), 0))"
 )
 
+# The corrections that count for other mail: your latest word on each email, unless you took it back.
+_TEACHES = (
+    f"(COALESCE(forgotten_at, '') = '' AND NOT {_TAKEN_BACK} AND NOT EXISTS (SELECT 1 FROM corrections later WHERE later.email_id = corrections.email_id"
+    f" AND later.rowid > corrections.rowid AND NOT {_TAKEN_BACK.replace('corrections.', 'later.').replace('(corrected_category', '(later.corrected_category')}))"
+)
+
 # The quick filters above the workspace's mail lists (static/ui/lists.js, ``mailFilters``), for a list too long to be
 # sent whole: what each keeps, as the page decides it for the rows it has.
 QUICK_FILTERS = {
@@ -3971,9 +4010,12 @@ def _readings_for(conn: sqlite3.Connection, attachment_ids: list[str]) -> dict[s
     for chunk in _chunks(attachment_ids):
         marks = ", ".join("?" for _ in chunk)
         rows.extend(conn.execute(f"SELECT * FROM page_readings WHERE attachment_id IN ({marks}) ORDER BY page", chunk).fetchall())
+    from controller_inbox.vision import refused
+
     out: dict[str, dict[int, dict]] = {}
     for row in rows:
-        out.setdefault(row["attachment_id"], {})[int(row["page"])] = {key: row[key] for key in row.keys()}
+        if not refused(row["model_text"]):  # "I can't read this image", kept as the page's text by an older version
+            out.setdefault(row["attachment_id"], {})[int(row["page"])] = {key: row[key] for key in row.keys()}
     return out
 
 
@@ -4102,7 +4144,7 @@ def _email_from_rows(
         writeback_status=row["writeback_status"] or "skipped",
         created_at=row["created_at"] or datetime.now(timezone.utc).replace(tzinfo=None).isoformat(),
         folder=_col(row, "folder", ""),
-        summary=_col(row, "summary", ""),
+        summary=plain_summary(_col(row, "summary", "") or "", any(item["status"] == "open" for item in action_rows)),
         model_status=_col(row, "model_status", "script_draft") or "script_draft",
         source_path=_col(row, "source_path", ""),
         reply_to=_col(row, "reply_to", "") or "",
@@ -4112,10 +4154,12 @@ def _email_from_rows(
         away=bool(_col(row, "later_until", "")),
         done_with=tuple(_ids(_col(row, "done_tasks", ""))) if _col(row, "done_at", "") else (),
         # A brief one's is no email's mark: saving it, which would lose its text, raises ``Changed``.
-        read_as=b"brief" if brief else _filed_as(row, attachment_rows),
+        read_as=row["id"].encode() + b"\0brief" if brief else _filed_as(row, attachment_rows),
     )
 
 
+# How a failure kept by an older version begins when it was the model's server that failed.
+_SERVER_FAILED = re.compile(r"Server error|\[Errno|\[WinError|Server disconnected|All connection attempts failed|peer closed", re.I)
 _LIKE = "LIKE ? ESCAPE '\\'"
 # Mail the fraud check let through, or that the user said wasn't fraud (for sender and domain history).
 _NOT_FLAGGED = (
@@ -4135,11 +4179,23 @@ _FILE_SEARCHED = (
     f" AND (a.sha256 IN ({_HELD_FILES}) OR a.filename LIKE '% › %' OR a.extracted_text LIKE 'Forwarded message%'))"
 )
 
+# What the page reader read on a file's pages is that file's text too.
+_PAGE_SAYS = (
+    "EXISTS (SELECT 1 FROM page_readings p WHERE p.attachment_id = a.id AND (p.sha256 = '' OR COALESCE(a.sha256, '') IN ('', p.sha256))"
+    f" AND fold(p.model_text) {_LIKE})"
+)
+
+# Whether a word of the subject, the sender's name or address starts as typed: after a space, an address's @, a bracket,
+# a quotation mark or a hyphen.
+_BEFORE_A_WORD = ("% ", "%@", "%(", '%"', "%-", "%/")
+_STARTS_WORD = (
+    "(" + " OR ".join([f"fold(' ' || COALESCE(subject, '') || ' ' || COALESCE(sender_name, '') || ' ' || COALESCE(sender_email, '')) {_LIKE}"] * len(_BEFORE_A_WORD)) + ")"
+)
 _MATCH_ANY = (
     f"(fold(subject) {_LIKE} OR fold(sender_email) {_LIKE} OR fold(sender_name) {_LIKE} OR fold(summary) {_LIKE}"
     f" OR fold(body_text) {_LIKE}"
     f" OR {_FILES_SEARCHED} AND EXISTS (SELECT 1 FROM attachments a WHERE a.email_id = emails.id AND {_FILE_SEARCHED}"
-    f" AND (fold(a.filename) {_LIKE} OR fold(a.extracted_text) {_LIKE}))"
+    f" AND (fold(a.filename) {_LIKE} OR fold(a.extracted_text) {_LIKE} OR {_PAGE_SAYS}))"
     # The cost code an AP invoice was coded to, and its description, find it too.
     f" OR EXISTS (SELECT 1 FROM cost_codings c WHERE c.email_id = emails.id AND fold(c.codes) {_LIKE}))"
 )
@@ -4310,12 +4366,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     if "bill" not in {row[1] for row in conn.execute("PRAGMA table_info(action_items)")}:
         _add_column(conn, "ALTER TABLE action_items ADD COLUMN bill TEXT DEFAULT ''")
     if "forgotten_at" not in {row[1] for row in conn.execute("PRAGMA table_info(corrections)")}:
-        if _add_column(conn, "ALTER TABLE corrections ADD COLUMN forgotten_at TEXT DEFAULT ''"):
-            # Of an email corrected more than once, only the last word teaches (add_correction).
-            conn.execute(
-                """UPDATE corrections SET forgotten_at = created_at WHERE EXISTS (
-                   SELECT 1 FROM corrections later WHERE later.email_id = corrections.email_id AND later.rowid > corrections.rowid)"""
-            )
+        _add_column(conn, "ALTER TABLE corrections ADD COLUMN forgotten_at TEXT DEFAULT ''")
     # Every column of the meetings table the schema has and an older database doesn't (a calendar build kept fewer).
     meeting_cols = {row[1] for row in conn.execute("PRAGMA table_info(meetings)")}
     for name, definition in _schema_columns("meetings"):

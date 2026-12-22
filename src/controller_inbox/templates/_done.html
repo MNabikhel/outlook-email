@@ -5,6 +5,9 @@
   {% if done %}
   <form method="post" action="/inbox/{{ email.id }}/done?undo=1&next={{ back | urlencode }}"><button class="tiny ghost" type="submit">Undo done</button></form>
   <small class="muted">Marked done. It is hidden from its folder list.</small>
+  {% elif locked and 'fraud_confirmed' not in email.flags %}
+  <a data-full class="review-warning" href="/inbox/{{ email.id }}#fraud">Review warning</a>
+  <small class="muted">Answer the fraud check first: Not fraud, or This is fraud. Then it can be marked done.</small>
   {% elif email.folder %}
   {% set put_away = later_day(email.id) %}
   <form method="post" action="/inbox/{{ email.id }}/done?next={{ back | urlencode }}"><button class="tiny" type="submit">Mark done</button></form>

@@ -744,7 +744,7 @@ def test_a_first_message_that_cant_be_read_brings_the_sample_back(store, setting
     report = sync(store, settings, outlook)
     assert report["failed"] and len(store.list_emails(limit=100)) == sample, "the board isn't left empty"
     # Said in words on Settings → Sync inbox ("1 couldn't be read: ..."), not as the bare error.
-    assert report["failed"][0]["error"] == "\"Invoice INV-7741 from Northwind\" (Inbox, received Oct 20 · 11:00): It couldn't be read (unreadable)."
+    assert report["failed"][0]["error"] == "\"Invoice INV-7741 from Northwind\" (Inbox, received Oct 20, 11am): It couldn't be read (unreadable)."
 
 
 def test_outlook_message_without_message_id_synced_and_dropped_is_stored_twice(store, settings):

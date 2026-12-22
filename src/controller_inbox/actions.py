@@ -3,11 +3,11 @@ from __future__ import annotations
 import re
 import uuid
 from dataclasses import dataclass, replace
-from datetime import date, datetime, timezone, tzinfo
+from datetime import date, datetime, timedelta, timezone, tzinfo
 from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
-from controller_inbox import mail_words
+from controller_inbox import mail_words, payapp
 from controller_inbox.classify import POSITIVE_PAY_RE, own_words
 from controller_inbox.clock import aware_utc, day_words, parse_stamp
 from controller_inbox.extract import asked_by
@@ -244,13 +244,22 @@ def extract_actions(
             "missing_attachment",
         )
 
+    stops: list[str] = []
+    if "pay_hold" in flags and not held and not waits:
+        from controller_inbox.pay_word import holds_asked
+
+        name = (sender or "a colleague").split("<")[0].strip() or "a colleague"
+        for number, words in holds_asked(subject, body, fields.invoice_numbers):
+            stops.append(" ".join(words.split()))
+            add(f"Hold invoice {number}: {name} asked" if number else f"Hold a payment: {name} asked", f"{stops[-1]} Put it on hold in your accounting system too.", None, Importance.HIGH, "pay_hold")
+
     own = own_words(body)
     who = (sender or "the sender").split("<")[0].strip() or "the sender"
     # What the email is about, beside its category: a quote, a contract that renews by itself, a W-9 they want.
     quote = category == DocumentType.REPLY_NEEDED and ("quote" in flags or mail_words.brings_a_quote(subject, own))
     renewal = category == DocumentType.CONTRACT and mail_words.renews_itself(subject, own)
     w9 = category == DocumentType.REPLY_NEEDED and mail_words.wants_a_w9(subject, own)
-    chaser = mail_words.asks_when_paid(subject, own) and (
+    chaser = mail_words.asks_when_paid(subject, own) and not mail_words.gives_the_invoice(own) and (
         category == DocumentType.REPLY_NEEDED or (category == DocumentType.AP_INVOICE and entered_elsewhere)
     )
 
@@ -271,8 +280,11 @@ def extract_actions(
         left_out |= category in _FOR_THE_HELD and not entered_elsewhere
     elif told:
         pass
-    elif waits_for and category in {DocumentType.PAYROLL, DocumentType.NOTIFICATION, DocumentType.OTHER, DocumentType.INSURANCE, DocumentType.PURCHASE_ORDER, DocumentType.SPREADSHEET, DocumentType.IMAGE_SCAN}:
-        day = asked_by(waits_for, as_of=received_on or as_of) or due
+    elif waits_for and (
+        category in {DocumentType.PAYROLL, DocumentType.NOTIFICATION, DocumentType.OTHER, DocumentType.INSURANCE, DocumentType.PURCHASE_ORDER, DocumentType.SPREADSHEET, DocumentType.IMAGE_SCAN}
+        or (category == DocumentType.APPROVAL_REQUEST and "asks_you" not in flags and mail_words.duty(subject, ""))  # the subject says it all
+    ):
+        day = mail_words.duty_day(waits_for, as_of=received_on or as_of) or due
         add(mail_words.without_lead(subject) or _title_from_sentence(waits_for), waits_for, day, _due_priority(day, as_of, importance), "deadline")
     elif category == DocumentType.TAX_DOCUMENT and "vendor_form" in flags:
         if "asks_you" not in flags:
@@ -282,11 +294,17 @@ def extract_actions(
     elif category == DocumentType.AP_INVOICE:
         for bill in bills or [None]:
             number, figure, day, note, key = (bill.number, bill.amount_text, bill.due, bill.due_note, bill.key) if bill else (invoice, fields.primary_amount_text, due, "", "")
-            title = _named("Code and enter", "invoice", number, bill.file_name if bill and len(bills) > 1 else subject)
+            app = payapp.label(bill.pay_app) if bill else ""
+            if app:
+                title = f"Code and enter {app}{f', invoice {number}' if number else ''}{f', {bill.file_name}' if len(bills) > 1 else ''}"
+            else:
+                title = _named("Code and enter", "invoice", number, bill.file_name if bill and len(bills) > 1 else subject)
             if figure:
                 title += f" ({figure})"
-            said = f"{day_words(day) or 'unspecified'}{f' ({note})' if note else ''}"
-            add(title, f"Vendor invoice ready for AP. Due {said}.", day or None, _due_priority(day, as_of, importance), "invoice", key)
+            said = f"Due {day_words(day)}{f' ({note})' if note else ''}." if day else "No due date on it."
+            what = "Pay application ready for AP" if app else f"It came with {bill.came_with}: its backup, or a bill of its own" if bill and bill.came_with else "Vendor invoice ready for AP"
+            check = bill.reading_note if bill else fields.reading_note
+            add(title, f"{what}. {said}{f' {check}.' if check else ''}", day or None, _due_priority(day, as_of, importance), "invoice", key)
     elif category == DocumentType.CREDIT_MEMO:
         add(
             _named("Enter", "credit memo", fields.credit_number or (f"for invoice {invoice}" if invoice else None), subject),
@@ -307,7 +325,7 @@ def extract_actions(
             "Reconcile bank statement",
             subject,
             _close_due(as_of),
-            Importance.HIGH if _days_to_month_end(as_of) <= 10 else Importance.MEDIUM,
+            Importance.HIGH if _days_to_month_end(as_of) <= 10 or as_of.day <= CLOSING_DAYS else Importance.MEDIUM,
             "bank_statement",
         )
     elif category == DocumentType.BANK_RECONCILIATION:
@@ -367,14 +385,19 @@ def extract_actions(
                 continue  # "Payroll 12/19 - ready for your review": what to do is said plainly elsewhere
             if category == DocumentType.NEWSLETTER or told or any(item.source == "deadline" for item in items):
                 continue
+            if stops and any(" ".join(sentence.split()).rstrip(".") in stop or stop in " ".join(sentence.split()) for stop in stops):
+                continue  # its own task above
             if any(item.source == "wire" for item in items) and PAYING_RE.search(sentence) and mail_words.only_about_the_bill(sentence):
                 continue
             if any(item.source == "invoice" for item in items) and mail_words.only_about_the_bill(sentence):
-                _sooner(items, asked_by(sentence, as_of=received_on or as_of), as_of, importance)
-                continue  # entering the invoice is the first step of paying it
+                if _sooner(items, asked_by(sentence, as_of=received_on or as_of), as_of, importance):
+                    continue  # entering the invoice is the first step of paying it
             if mail_words.only_says_review(sentence) and (quote or category == DocumentType.NOTIFICATION or any(item.source == "invoice" for item in items)):
                 continue  # the task to enter the invoice, or to decide on the quote, says as much
             if (w9 and mail_words.sends_the_w9(sentence)) or (renewal and mail_words.says_no_in_time(sentence)):
+                continue
+            if category in (DocumentType.REPLY_NEEDED, DocumentType.APPROVAL_REQUEST) and mail_words.only_wants_an_answer(sentence):
+                due = asked_by(sentence, as_of=received_on or as_of) or due
                 continue
             if "bank_change_caution" in flags and PAYING_RE.search(sentence):
                 # "Process the wire today" waits for the phone call above; the payment is its own task after it.
@@ -410,7 +433,7 @@ def extract_actions(
         elif category == DocumentType.REPLY_NEEDED and not body_tasks:
             who = (sender or "the sender").split("<")[0].strip() or "the sender"
             add(f"Reply to {who}: {subject}", "They asked you something and are waiting on an answer.", due, _due_priority(due, as_of, importance), "reply")
-    elif category == DocumentType.APPROVAL_REQUEST and not (body_tasks and decides_today) and not any(
+    elif category == DocumentType.APPROVAL_REQUEST and not any(item.source == "deadline" for item in items) and not (body_tasks and decides_today) and not any(
         item.source == "body" and re.search(r"\b(approv\w*|sign)\b", item.title, re.I) for item in items
     ):
         add(f"Approve or decline: {subject}", f"{sender or 'The sender'} is waiting on your approval.", due, _due_priority(due, as_of, importance), "approval")
@@ -420,6 +443,8 @@ def extract_actions(
     elif chaser and not body_tasks:
         about = f"when will invoice {invoice} be paid" if invoice else subject
         add(f"Reply to {who}: {about}", "They asked when it will be paid.", None, _due_priority(None, as_of, importance), "reply")
+    elif any(item.source == "pay_hold" for item in items) and "?" not in own:
+        pass  # to hold it is what was asked
     elif (category == DocumentType.REPLY_NEEDED and not body_tasks) or ("asks_you" in flags and not held and not told and category != DocumentType.MEETING and not items):
         add(f"Reply to {who}: {subject}", "They asked you something and are waiting on an answer.", due, _due_priority(due, as_of, importance), "reply")
     elif category == DocumentType.MEETING and not meeting_over and (
@@ -452,11 +477,13 @@ def statement_task(subject: str) -> tuple[str, str]:
     return title, "Compare it with AP: invoices that never arrived, amounts that differ, and what is past due."
 
 
-def _sooner(items: list[ActionItem], day: str | None, as_of: date, importance: Importance) -> None:
-    """ "Please pay by Friday" on an invoice due next month: its one task is for Friday."""
+def _sooner(items: list[ActionItem], day: str | None, as_of: date, importance: Importance) -> bool:
+    """ "Please pay by Friday" on an invoice due next month: its one task is for Friday. False when the day asked for is
+    on no task: with several invoices it doesn't say which, so the ask stays a task of its own."""
     bills = [n for n, item in enumerate(items) if item.source == "invoice"]
     if day and len(bills) == 1 and (not items[bills[0]].due_date or day < items[bills[0]].due_date):
         items[bills[0]] = replace(items[bills[0]], due_date=day, priority=_due_priority(day, as_of, importance))
+    return not day or len(bills) == 1 or all(items[n].due_date and items[n].due_date <= day for n in bills)
 
 
 def keep_task_status(fresh: list[ActionItem], stored: list[ActionItem]) -> list[ActionItem]:
@@ -473,7 +500,7 @@ def keep_task_status(fresh: list[ActionItem], stored: list[ActionItem]) -> list[
             pairs[n] = old
     for n, item in enumerate(fresh):  # one of several invoices, whose amount is read differently now
         if n not in pairs and item.bill:
-            old = next((key for key, old in held.items() if old.bill == item.bill or (not old.bill and _unpriced(key) == _unpriced(item.title))), None)
+            old = next((key for key, old in held.items() if old.source != payapp.SOURCE and (old.bill == item.bill or (not old.bill and _unpriced(key) == _unpriced(item.title)))), None)
             if old is not None:
                 pairs[n] = held.pop(old)
     for n, item in enumerate(fresh):
@@ -550,8 +577,19 @@ def _days_to_month_end(as_of: date) -> int:
     return (_month_end(as_of) - as_of).days
 
 
+# In a month's first days the month before is being closed.
+CLOSING_DAYS = 10
+
+
 def _close_due(as_of: date) -> str:
-    return _month_end(as_of).isoformat()
+    """The day close work is due: five working days on while last month is being closed, else the end of this month."""
+    if as_of.day > CLOSING_DAYS:
+        return _month_end(as_of).isoformat()
+    day, left = as_of, 5
+    while left:
+        day += timedelta(days=1)
+        left -= day.weekday() < 5
+    return day.isoformat()
 
 
 def received_day(received_at, tz: tzinfo | None = None, *, fallback: date | None = None) -> date:

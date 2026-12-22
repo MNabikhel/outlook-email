@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from dataclasses import asdict, dataclass, field, fields
 from datetime import date, datetime
 from enum import Enum
@@ -9,7 +10,7 @@ from controller_inbox.money import fmt_money, symbol_for
 
 # How mail is read: raised when new rules read it differently enough that people should be asked whether to have the
 # mail they have sorted again (sort_again.py). Each email keeps the number it was read under.
-READING_VERSION = 1
+READING_VERSION = 2
 
 
 class DocumentType(str, Enum):
@@ -149,6 +150,24 @@ class ExtractedFields:
     as_read: dict[str, list] = field(default_factory=dict)
     # The amounts that aren't in dollars, by the figure: {"1234.56": "EUR"}. One that isn't here is written with "$".
     currencies: dict[str, str] = field(default_factory=dict)
+    # A subcontractor's pay application, as its form was read (payapp.py); empty for anything else.
+    pay_app: dict[str, Any] = field(default_factory=dict)
+    # A scan read two ways: what the other reading has for "total", "due_date" and "invoice_number" where it differs,
+    # and "by", whose that reading is. {"alone": "OvisOCR2"} for one that only the page reader could read.
+    other_reading: dict[str, str] = field(default_factory=dict)
+
+    @property
+    def reading_note(self) -> str:
+        """What to check on a scan before its figures are used, in a sentence; "" when there is nothing."""
+        told = {key: value for key, value in self.other_reading.items() if (self.taught.get(key) or {}).get("by") != "you"}
+        names = {"total": "total", "due_date": "due date", "invoice_number": "invoice number"}
+        parts = [f"{told[key]} for the {name}" for key, name in names.items() if told.get(key)]
+        if parts:
+            said = parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
+            return f"This scan was read two ways, and {told.get('by') or 'the other reading'} read {said}: check it against the file"
+        if told.get("alone") and len([key for key in ("total", "due_date") if (self.taught.get(key) or {}).get("by") == "you"]) < 2:
+            return f"Only {told['alone']} could read this scan: check it against the file"
+        return ""
 
     def currency_of(self, amount: float | None) -> str:
         """"EUR", "GBP" or "CAD" for an amount the mail prints in it; "" for dollars, or when it doesn't say. A total
@@ -193,7 +212,10 @@ class ExtractedFields:
     @property
     def invoice_label(self) -> str:
         """The invoice it is about, as it is shown beside the amount: its number, or "3 invoices"."""
-        return f"{self.several} invoices" if self.several else self.primary_invoice or ""
+        if self.several:
+            return f"{self.several} {'bills' if self.pay_app else 'invoices'}"
+        number = self.pay_app.get("n")
+        return self.primary_invoice or (f"Pay app {number}" if number else "Pay app" if self.pay_app else "")
 
     @property
     def primary_due(self) -> str | None:
@@ -242,6 +264,8 @@ class ExtractedFields:
                 if key in TAUGHT_LISTS
             },
             currencies={**other.currencies, **self.currencies},
+            other_reading=self.other_reading or other.other_reading,
+            pay_app=self.pay_app or other.pay_app,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -304,10 +328,22 @@ _SAID_BEFORE = {"Bionic: ": MODEL_SAID, "Guard: ": CHECK_SAID}
 
 def plain_reasons(reasons: list[str]) -> list[str]:
     """``reasons`` with today's words in place of the ones mail read by an older CloseDesk was saved with."""
+    reasons = [re.sub(r"^Due in \d+ day\(s\)$", "Due soon when it was read", reason) for reason in reasons]
+    reasons = [re.sub(r"^Month-end is in \d+ day\(s\)$", "Close to month-end", reason) for reason in reasons]
     return [
         next((now + reason[len(before):] for before, now in _SAID_BEFORE.items() if reason.startswith(before)), reason)
         for reason in reasons
     ]
+
+
+# How the summary of mail in Reference ends.
+FILED = "Filed for reference."
+
+
+def plain_summary(summary: str, open_tasks: bool) -> str:
+    """``summary`` without "Filed for reference." while the email has an open task, and in today's words."""
+    summary = summary.replace("Filed for reference, not an overnight task.", FILED)
+    return summary.removesuffix(f" {FILED}") if open_tasks else summary
 
 
 class Changed(Exception):

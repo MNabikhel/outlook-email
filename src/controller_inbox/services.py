@@ -17,6 +17,7 @@ from datetime import date, datetime
 from controller_inbox import cost_codes, fraud, sort_again, vision
 from controller_inbox.actions import held_words, local_today
 from controller_inbox.classify import month_end
+from controller_inbox.clock import day_words
 from controller_inbox.config import Settings
 from controller_inbox.digest import build_digest, coming_up, markdown_to_show
 from controller_inbox.invoices import WHOLE_EMAIL
@@ -64,6 +65,7 @@ def today_fields(as_of: date, *, sample: bool) -> dict:
         "today_long": f"{as_of.strftime('%A')}, {as_of.strftime('%B')} {as_of.day}, {as_of.year}",
         "days_to_close": (close - as_of).days,
         "close_date": close.isoformat(),
+        "close_label": day_words(close.isoformat(), as_of),
         "is_sample": sample,
     }
 
@@ -236,6 +238,14 @@ def _say_which_are_held(store: Store, payload: dict) -> None:
             payload[name] = [item for item in rows if item not in held]
             alerts += [item for item in held if str(item.get("id") or "") not in listed]
             listed |= {str(item.get("id") or "") for item in held}
+
+
+def coding_counts(store: Store, settings: Settings) -> dict:
+    """How many invoices each list of AP coding has, and whether they all wait for the first codes in the workbook
+    (``waiting``): then no page counts them as work to do. Not when the workbook couldn't be read, which says so."""
+    counts = store.coding_counts()
+    book = cost_codes.load(settings)
+    return {**counts, "waiting": not book.codes and not book.warnings and not counts["suggested"]}
 
 
 def coding_rows(store: Store, settings: Settings, status: str, q: str = "", *, limit: int = 200, offset: int = 0) -> tuple[str, list[dict], int]:

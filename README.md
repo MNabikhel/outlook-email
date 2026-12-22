@@ -26,7 +26,7 @@ Drag emails out of Outlook into a folder and open **CloseDesk**. You get a ranke
 - **Read an attachment:** on the email page, **Read text** shows every page, sheet, or slide; **Summarize** and **Ask…** send it to the chat.
 - **Fraud check:** a flagged email says why, with points per signal. Answer **Not fraud**, **Trust** the sender or their domain, or **This is fraud**; it learns from that, and everything is logged on the **Fraud check** page.
 - **Later:** puts an email away until a day you pick (tomorrow, next week, after the month closes, the day before it is due, or any date). It leaves Today, its folder and the open tasks, and is back on Today by itself on that day. **Undo**, after **Done** or (in the workspace) after **Later**, puts the email and its tasks back exactly as they were. Mail held as possible payment fraud can't be put away.
-- **Bills to pay:** the invoices vendors sent you, by the week they are due, with what each week adds up to. Another copy of a bill is counted once, currencies are added up separately, and mail held as possible payment fraud is never counted. CloseDesk can't see what has been paid, so mark a bill done once it is. Every invoice of an email has its own row. **Not a bill** takes a receipt, a quote or your own invoice off the list; it can be put back. **Download as a spreadsheet** gives the list as a CSV file.
+- **Bills to pay:** the invoices vendors sent you, by the week they are due, with what each week adds up to. Another copy of a bill is counted once, currencies are added up separately, and mail held as possible payment fraud is never counted. CloseDesk can't see what has been paid, so mark a bill done once it is. Every invoice of an email has its own row. **Not a bill** takes a receipt, a quote or your own invoice off the list; it can be put back. What someone at your own company wrote about paying a bill ("OK to pay", "hold this one") is shown on it, with who, when and a link to the email; a bill on hold leaves the week totals and has a sum of its own. You can put a bill on hold or note an OK yourself. CloseDesk approves nothing. **Download as a spreadsheet** gives the list as a CSV file. A subcontractor's **pay application** (AIA G702 style) is listed for the payment it asks for this month, never its contract sum. Its lines are on the email, added up again and compared with the pay app before it in your mail; one whose figures don't match is on Today. The retainage held is one line at the foot of the page.
 - **Search:** press `/` to search everything.
 - **Draft a reply:** open an email and click **Draft a reply**.
 - **"Where is our payment?":** an email that asks opens with **What you know**: each invoice it names, when it came in, when it is due, and whether it is on your bills or marked done, or that it never came. The reply starts from that, with a blank for the pay day. It never has an amount or a colleague's words, and somebody the invoices aren't from is told nothing.
@@ -82,8 +82,10 @@ A second view of the same mailbox that works like a mail app: nothing reloads as
 - **Tables:** an attachment's **Tables** button shows each table CloseDesk read as a grid, with a badge saying whether its printed totals add up. A total that doesn't is highlighted, with the difference spelled out.
 - **Page view:** a PDF or picture attachment opens on its **Page** tab: the page itself, with a box over every piece of text CloseDesk read there. Point at a box (or tab to it) to see what was read. On a PDF made by a program the text is the file's own, so it is exact. On a scan or photo the box shows OCR's reading and how sure OCR was (for example *99% sure*), and, once the vision model has read the page, what OvisOCR2 read there, how sure it was, and whether the two agree. Green means they agree or the text is exact, amber (a dotted edge) means OCR was less than 80% sure, the vision model was less than 90% sure, or its reading doesn't clearly cover the box, and red (a heavier edge) means the vision model read a different figure. How sure the vision model was comes from the chance it gave each word as it wrote it (a figure is as sure as its least sure digit). CloseDesk asks the model server for those chances (`logprobs`); llama.cpp sends them, and a server that doesn't still reads the page, with agreement with OCR shown instead. Above the page, **Key details** lists the invoice number, dates, PO, vendor, subtotal, tax and total; click one to jump to it on the page. Tables CloseDesk read are outlined; click one to see it as a table, and point at a cell to see where it sits on the page. **Next to check** steps through the amber and red boxes, and the page zooms to fit, 100% or 150%. On a scan, tables are found where the text lines up in columns, or by a small layout model once you download it in Settings (see *Finding tables on a page*), and anything read wrong can be fixed right there (see *Fixing what was read*).
 - **Ask CloseDesk:** the chat docks on the right and shows its sources, steps and checks as it answers; on an email it asks about that email.
-- **Keys:** `j`/`k` move, `Enter` opens, `e` marks done (opens a held message for review in Today and mail lists), `l` puts away until later, `/` filters the list, `c` opens the chat, `Ctrl/Cmd+K` searches mail and jumps anywhere, `?` lists them all.
+- **Keys:** `j`/`k` move, `Enter` opens, `e` marks done (a held message goes to its fraud check instead), `z` undoes the last one, `l` puts away until later, `/` filters the list, `c` opens the chat, `Ctrl/Cmd+K` searches mail and jumps anywhere, `?` lists them all.
 - **Light or dark:** follows the computer, or pick one with the moon/sun button or in Settings.
+- **Times and dates** read one way on every page: "10:30am" and "Sep 22, 10:30am" (24-hour on a computer set to 24 hours), and "Mon Dec 21" for a day. File names, logs and CSV files keep 2026-12-21.
+- **Text size:** Settings → Appearance (Settings → Text size on the classic pages) makes all the text Normal, Large or Larger, in both views. Saved for CloseDesk on this computer. A file is shown as it is.
 - **Colors for color blindness:** Settings → Appearance (Settings → Colors on the classic pages) uses colors people with color blindness can tell apart (Critical and fraud turn crimson, done blue-green, and High and warnings stay amber), and can write Critical, High, Medium or Low on each email in the lists: the workspace's lists and digest, and Today and the digest on the classic pages (whose Inbox and folder lists show it in a column either way). An email held as possible fraud says Held for fraud instead, and says it is held with the box unticked too. With a Windows contrast theme (high contrast) on, Critical, High and held emails keep their edge, the same for all three, and the words tell them apart. Saved for CloseDesk on this computer.
 
 Every address is a link you can keep, such as `/app/mail/<id>` for an email or `/app/mail/<id>/file/1?tab=tables` for its first attachment's tables. Everything is served from this computer; nothing is loaded from the internet.
@@ -112,7 +114,7 @@ Mail is identified by its `Message-ID`, so the same email saved twice — or onc
 
 A picture in the body of an email (a photo of a receipt, a pasted screenshot, a letter sent as a picture) is listed, read and checked for payment fraud like an attached one; logos, signature pictures and tracking pixels are left out. A zip's files are read, and those of zips inside it, three deep. What an email only links to (a file shared from OneDrive) or holds in a form that can't be opened is listed by name with a note that says so. An encrypted email says that it is, and stays with what needs you.
 
-Supported attachments: PDF, Excel (`.xlsx`, `.xlsm`, `.xls`), Word (`.docx`), PowerPoint (`.pptx`), CSV, TSV, TXT, RTF, HTML, and ZIP. Scanned PDF pages and pictures are read with OCR on the laptop: the launchers install the RapidOCR add-on (`pip install -e ".[ocr]"`, Python 3.12 or older), and Tesseract is used instead if that's what is installed. A page fed sideways or saved in strips is read as a viewer shows it, and one with only a line typed on it ("Scanned with CamScanner", a fax's header) is read as the scan it is. A scanned page says so in the text, so figures from it can be checked against the file. **Settings** shows which OCR is in use.
+Supported attachments: PDF, Excel (`.xlsx`, `.xlsm`, `.xls`), Word (`.docx`, with its footnotes and comments), PowerPoint (`.pptx`, `.ppsx`), CSV, TSV, TXT, RTF, HTML, XML, and ZIP. A `.doc` or `.xls` that is really RTF, a web page or a newer Office file, as many programs send, is read as what it is. A Word 97–2003 `.doc`, an `.xlsb`, an OpenDocument file and an iPhone's HEIC photo can't be read: the file's card and its text say which kind it is, that nothing in it was checked, and what to ask the sender for. Scanned PDF pages and pictures are read with OCR on the laptop: the launchers install the RapidOCR add-on (`pip install -e ".[ocr]"`, Python 3.12 or older), and Tesseract is used instead if that's what is installed. A page fed sideways or saved in strips is read as a viewer shows it, and one with only a line typed on it ("Scanned with CamScanner", a fax's header) is read as the scan it is. A scanned page says so in the text, so figures from it can be checked against the file. **Settings** shows which OCR is in use.
 
 ## Scripts extract. The local model decides.
 
@@ -194,9 +196,15 @@ In **Ask CloseDesk**, a question about a scan shows the page reader at work (*Ov
 The comparison:
 
 - A figure both readings have is confirmed. Where they differ, both are kept, and each reading's printed totals are checked against the rows above them.
-- With a document reader (OvisOCR2), the page the chat and the table lookup read is its reading, whenever it read the page (OCR's stays only for a page it found nothing on). A note at the top of the page says so, and what OCR read differently is listed under it for whoever checks; those differences are OCR's misreads almost every time, so they don't flag the answer.
+- With a document reader (OvisOCR2), the page the chat and the table lookup read is its reading, whenever it read the page. OCR's stays for a page it found nothing on, and for one where its reading stops before the page does (the last lines, or the total to pay, are missing). A note at the top of the page says so, and what OCR read differently is listed under it. An answer that uses one of those figures or dates says what OCR read and to check it against the file.
+- Dates are compared like figures: 10/15/2026 and Oct 15, 2026 are the same day, and a different day is a difference, never an agreement.
+- Over a PDF's own text a model's reading is never shown when any figure differs: a printed total that doesn't add up stays as printed, with what the model read listed under it.
 - With a general model (Qwen3.5), the page is the model's reading when its totals hold up at least as well and most of its figures agree with OCR's; otherwise OCR's. A figure in an answer that only that model read (or read differently) gets a check under the answer: *check it against the file*.
 - The file's page (and the workspace's file view) shows both readings side by side, the figures they differ on marked.
+
+What a page says goes through the fraud check as soon as it is read, before it is kept: an email it would have been held for is held then, no more of its pages are read, and Ask CloseDesk is given none of it. Marking it **Not fraud** lifts that, as ever. Then the email's amount, due date, invoice number and tasks are read again from the page as shown. Where OCR read another amount, date or number, the bill and its task say so (*This scan was read two ways, and OCR read $2,678.54 for the total: check it against the file*); a total that the reader's own rows don't come to doesn't replace OCR's; and a scan that only the page reader could read says that too. What you corrected yourself always wins. The search finds the words the page reader read.
+
+When LM Studio stops answering, the read stops, says how many pages are left, and doesn't count it against the page. A page the reader itself couldn't read twice is left out of automatic reads; a question about the file offers it again. A long file is read 20 pages at a time.
 
 Pages read this way: a scanned PDF's pages, a picture, and a PDF page whose table doesn't add up as read. The original is never changed: the first reading stays stored, the model's beside it, and a reading is only used while the file is the same one it was made from.
 
@@ -301,10 +309,10 @@ The Bionic Studio skill in `bionic/closedesk-inbox/` lets the agent do the readi
 CloseDesk makes `AP cost codes/AP cost codes.xlsx` next to the `inbox` folder (`CONTROLLER_INBOX_COST_CODES_DIR` moves it). Fill in two columns, **Description** and **Cost Code** (JDE codes with their periods, such as `1100.6110.100`); more rows, sheets or workbooks in that folder are all read. Every AP invoice is checked against it:
 
 * a code from the workbook written on the invoice or in the email, even where a scan read a period as a comma, an O for a zero, or dropped the business unit's leading zeros;
-* otherwise the code you last confirmed for that vendor. An address many vendors' invoices come from (QuickBooks, Bill.com, a scanner, a colleague passing them on) isn't a vendor: the name on the invoice, or the one it was sent under, has to be the same;
+* otherwise the code you last confirmed for that vendor. An address many vendors' invoices come from (QuickBooks, Bill.com, a scanner, a colleague passing them on) isn't a vendor: the name on the invoice, or the one it was sent under, has to be the same. When the invoice names a job that is a business unit of the workbook (or its PO starts with one), only that job's codes are suggested: the vendor's last one there, else the same account under it. Another job's code is only mentioned, as *last used on 23092*;
 * otherwise a description whose words are on the invoice. Its tax, freight and handling lines say nothing about what was bought: a code that matches only those is offered under *Also possible*, unless that line is most of the bill (a carrier's invoice).
 
-While the workbook can't be opened (Excel has it), the suggestions there are stay as they were, and a confirmed code is never replaced. The email page shows the code with **Confirm**, or **Revise** to pick other codes (several for a split invoice). A code-shaped number on the invoice that isn't in the workbook is pointed out. The **AP coding** page lists invoices waiting for review (one you marked done, or not a bill, is under All only), and *Search all mail* finds an invoice by its code or description.
+Until the workbook has a code, AP coding says to add them first, its invoices say **Waiting for your codes**, and nothing counts them as work to do. While the workbook can't be opened (Excel has it), the suggestions there are stay as they were, and a confirmed code is never replaced. The email page shows the code with **Confirm**, or **Revise** to pick other codes (several for a split invoice). A code-shaped number on the invoice that isn't in the workbook is pointed out. The **AP coding** page lists invoices waiting for review (one you marked done, or not a bill, is under All only), and *Search all mail* finds an invoice by its code or description.
 
 ## Sample mailbox
 
@@ -353,7 +361,7 @@ For invoices, banking, payroll, and close (the finance profile adds the month-en
 - **Payment-instruction / BEC trap.** “Our bank details have changed, please wire today” is treated as critical. The only task is *verify by phone*; any other task the model suggests is removed, and the summary says to phone and not to pay.
 - **Duplicate invoice detection** on invoice number (the classic double-entry from a resent PDF).
 - **Missing attachment** when the body says “please see attached” and nothing arrived.
-- **Month-end countdown** and extra weight on recs, payroll, and workpapers in the last week of the month.
+- **Month-end countdown** and extra weight on recs, payroll, and workpapers in the last week of the month. A bank statement or workpaper that comes in the first ten days of a month is due five working days later: it belongs to the month being closed.
 - **Cash application** vs **AP invoice** vs **outgoing wire**, so remittances and bills are not one pile.
 - **CSV export** of the action list for the spreadsheet workflow you already have.
 - **Local-first.** SQLite on disk. The sample mailbox needs no Azure tenant.
@@ -425,6 +433,8 @@ The digest is the thing to read with coffee. It opens with one sentence — for 
 - **Coming up** in the next 7 days
 - **Invoices & payments** when there are any: invoices to enter and cash to apply (the finance profile adds a month-end countdown and close / bank-rec items)
 
+The printable page has each email once, one line each: a heading says how many it has and how many of them are above. A normal day fits one sheet.
+
 Each day is stored in SQLite (browse it under **Past digests**, or `digest --history`) and written under `data/digests/` as Markdown, HTML (standalone, printable), and JSON. `CONTROLLER_INBOX_DIGEST_LOOKBACK_DAYS` widens the window by working days (2 on a Monday starts Thursday).
 
 ## Categories it knows
@@ -471,7 +481,10 @@ src/controller_inbox/
   pay_accounts.py   The account a sender is paid to, by its last four digits, and whether an email gives another
   cost_codes.py     AP invoice cost coding against your own workbook of JDE codes
   invoices.py       The invoices an email brings: each one's number, amount, day due by its terms, and vendor
+  payapp.py         A subcontractor's pay application: its lines read and added up again, compared with the one before
+                    it, the task to check one that doesn't match, and the retainage held
   bills.py          Bills to pay: the invoices not marked done, by when they are due, added up a week at a time
+  pay_word.py       What colleagues wrote about paying a bill, and the holds and OKs set by hand
   payment_questions.py  "Where is our payment?": what is known about the invoices it names, and the reply that starts from it
   statements.py     A vendor's statement checked against the mail: which of its invoices are here, with the request for the rest
   statement_lines.py  The lines of a vendor's statement, read only when they add up to the total it prints
@@ -482,6 +495,9 @@ src/controller_inbox/
   tables.py         Table rows as text: header-named cells, empty cells written out
   table_lookup.py   The rows a question names, and totals, counts and filters worked out from them
   table_query.py    A file's tables as a read-only database the model writes one query over
+  query_checks.py   What that query does with the columns: running balances, percents, blanks, joins, names not there
+  sql_reading.py    A query taken apart into its SELECTs, their sources and the columns each part uses
+  file_kinds.py     What a file really is by its first bytes, XML as lines, and the note on a kind that isn't read
   sheet_preview.py  A file as it looks, for the Preview tab: sheets, Word, slides, text, zips
   ocr.py            Scanned pages and pictures to text (RapidOCR, else Tesseract)
   vision.py         Scanned pages read again by a model that can see, compared with OCR figure by figure
@@ -509,7 +525,7 @@ src/controller_inbox/
   web.py            Local dashboard
   web_api.py        The workspace page (/app) and the JSON it is built from (/api)
   web_common.py     What both share: notices, which files download, same-page checks, finding an attachment
-  appearance.py     How the pages look: the colors for color blindness and the importance on each email, Settings → Appearance
+  appearance.py     How the pages look: how large the text is, the colors for color blindness and the importance on each email, Settings → Appearance
   services.py       What a button does, the same from the classic pages and the workspace
   doctor.py         The self-check: `controller_inbox doctor`, or `CloseDesk --check`
   trouble.py        A full disk or a database in use, told from a file that can't be read and said in plain words

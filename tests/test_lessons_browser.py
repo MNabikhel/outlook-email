@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 import pytest
+from fastapi.testclient import TestClient
 
 from controller_inbox.folder_mail import ingest_folder
 from controller_inbox.learn import record_correction
+from controller_inbox.web import create_app
+from helpers import PAGE
+from liveserver import serving
 from msgfactory import write_msg
+from pdffactory import Text, build_pdf
 
 pytestmark = pytest.mark.browser
 
@@ -41,3 +46,28 @@ def test_the_classic_pages_take_a_correction_back(site, page, store, settings, m
     page.wait_for_url("**/settings?notice=lesson-forgotten*")
     assert page.query_selector("#teaching li") is None
     assert "user_trained" not in store.get_email(filed).flags
+
+
+def test_a_table_hidden_for_a_fix_on_another_file_can_be_shown(page, store, settings):
+    """Nothing said that a table was left out of a page because of an outline removed on last month's bill."""
+    settings.ensure_data_dir()
+    ids = []
+    for n in (1, 2):
+        text = [Text(54, 740, "Harbor Lines", size=16), Text(54, 640, "Item"), Text(300, 640, "Qty"), Text(500, 640, "Amount")]
+        for row, (item, qty, amount) in enumerate([("Beams", "4", f"25{n}.00"), ("Bolts", "90", "150.00"), ("Delivery", "1", "200.00")]):
+            text += [Text(54, 620 - 18 * row, item), Text(300, 620 - 18 * row, qty), Text(500, 620 - 18 * row, amount)]
+        write_msg(settings.inbox_incoming / f"h{n}.msg", f"Files {n}", "Attached.", sender_name="Harbor Lines", sender_email="ar@harborlines.com",
+                  message_id=f"<h{n}@harborlines.com>", attachments=[(f"bill{n}.pdf", build_pdf([text]), "application/pdf")])
+        ids.append(ingest_folder(store, settings)[0].id)
+    client = TestClient(create_app(settings, store), headers=PAGE)
+    base = "/api/mail/{}/files/1/pages/1"
+    [table] = client.get(base.format(ids[0]) + "/regions").json()["tables"]
+    assert client.post(base.format(ids[0]) + "/fixes", json={"kind": "not_table", "box": table["box"]}).status_code == 200
+    with serving(create_app(settings, store)) as address:
+        page.goto(f"{address}/app/mail/{ids[1]}/file/1?tab=page")
+        note = page.locator(".pv-left-out", has_text="A table is hidden here")
+        note.wait_for()
+        note.locator("button").click()
+        note.wait_for(state="detached")
+        page.locator(".pv-chip").first.wait_for()
+    assert len(client.get(base.format(ids[1]) + "/regions").json()["tables"]) == 1

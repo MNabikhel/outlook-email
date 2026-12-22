@@ -31,14 +31,14 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from controller_inbox import (
-    agent, appearance, backups, bills, calendar_events, cost_codes, documents, fixes, fraud, later, learn, link_judge, links, local_llm, model_choice, model_fit, model_roles, ocr, outlook_desktop, outlook_sync, page_details, page_view, payment_questions,
+    agent, appearance, backups, bills, calendar_events, cost_codes, documents, fixes, fraud, later, learn, link_judge, links, local_llm, model_choice, model_fit, model_roles, ocr, outlook_desktop, outlook_sync, page_details, page_view, pay_word, payapp, payment_questions,
     semantic, senders, services, shortcut, sort_again, statements, table_finder, table_lookup, updates, version, vision,
 )
 from controller_inbox.local_llm import check_model
 from controller_inbox.models import DOCUMENT_LABELS, FOLDER_LABELS, IMPORTANCE_LABELS, ActionStatus, EmailRecord
 from controller_inbox.overnight import GRAPH_NOTE_KEY
 from controller_inbox.profile import active_profile, set_profile
-from controller_inbox.clock import day_words, effective_timezone, format_when, offset_label, on_daylight_time, set_timezone, zone_name
+from controller_inbox.clock import clock_time, day_words, effective_timezone, format_when, now_words, offset_label, on_daylight_time, set_timezone, zone_name
 from controller_inbox.config import PROFILES
 from controller_inbox.services import Invalid, Missing
 from controller_inbox.web_common import (
@@ -124,25 +124,25 @@ def _local(value: str, tz) -> datetime | None:
 
 
 def short_when(value: str, tz, today: date) -> str:
-    """``10:30`` today, ``Sep 22`` this year, ``Sep 22, 2025`` before."""
+    """``10:30am`` today, ``Sep 22`` this year, ``Sep 22, 2025`` before."""
     local = _local(value, tz)
     if local is None:
         return value or ""
     if local.date() == today:
-        return local.strftime("%H:%M")
+        return clock_time(local)
     if local.year == today.year:
         return f"{local.strftime('%b')} {local.day}"
     return f"{local.strftime('%b')} {local.day}, {local.year}"
 
 
 def written_at(value: str, tz) -> str:
-    """When a digest was written: ``Written at 21:54`` today, ``Written Dec 20 at 21:54`` before."""
+    """When a digest was written: ``Written at 9:54pm`` today, ``Written Dec 20 at 9:54pm`` before."""
     local = _local(value, tz)
     if local is None:
         return ""
     now = datetime.now(tz)
     day = "" if local.date() == now.date() else f" {short_when(value, tz, now.date())}"
-    return f"Written{day} at {local:%H:%M}"
+    return f"Written{day} at {clock_time(local)}"
 
 
 def due_label(due: str, today: date, *, done: bool = False) -> str:
@@ -302,7 +302,7 @@ def register_workspace(
         counts = store.counts()
         model = check_model(settings)
         snapshot = job.snapshot()
-        coding = store.coding_counts()
+        coding = services.coding_counts(store, settings)
         last_run = store.get_state("last_overnight_at") or ""
         # A model that fits this computer better than the one answering, offered once on Today.
         tip = model_choice.recommendation(settings, store, model)
@@ -435,10 +435,11 @@ def register_workspace(
     @api.get("/mail")
     def mail(
         folder: str = "", q: str = "", importance: str = "", category: str = "", flag: str = "", done: int = 0, limit: int = 200, offset: int = 0,
-        only: str = "",
+        only: str = "", order: str = "",
     ):
         # ``total`` is how many match; the page asks again with ``offset`` for the next ones. ``only``: one of the
         # page's quick filters, for a list longer than the page has been sent (``filters`` in the reply counts each).
+        # ``order=starts``: what the Ctrl+K box finds, with the words that start as typed first.
         limit = max(1, min(limit, 500))
         offset = max(0, offset)
         today = board_date()
@@ -459,7 +460,7 @@ def register_workspace(
         if q:
             cost_codes.refresh_if_changed(store, settings)
         filters = dict(importance=importance or None, category=category or None, flag=flag or None, q=q[:200] or None, only=only or None)
-        emails = store.list_emails(**filters, limit=limit, offset=offset)
+        emails = store.list_emails(**filters, order="starts" if order == "starts" else None, limit=limit, offset=offset)
         done_ids = store.done_ids() if emails else set()
         away = store.later_days() if emails else {}
         items = [mail_card(email, settings.tz, today, done=email.id in done_ids, back_on=away.get(email.id, "")) for email in emails]
@@ -519,12 +520,13 @@ def register_workspace(
                 **file_type(att),
                 # A held email's file: on it, or passed on by this one, whose other files are shown as usual.
                 "locked": card["locked"],
-                "invoice": att.extracted_fields.invoice_label,
+                "invoice": "" if att.document_type.value == "vendor_statement" else att.extracted_fields.invoice_label,
                 "amount_label": att.extracted_fields.primary_amount_text,
                 "has_text": bool(card["chars"]) and not broken,
                 "sections": 0 if broken else card["sections"],
                 "search": card["search"],
                 "blocked_type": card["blocked_type"],
+                "why_blocked": card["why_blocked"],
             }
             if not card["locked"]:
                 text = att.extracted_text or ""
@@ -540,13 +542,16 @@ def register_workspace(
                 )
             files.append(item)
         coding = store.cost_coding(email.id)
+        paying = bills.paying(store, settings, email, today)
         if coding is not None:
             book = cost_codes.load(settings)
+            coding = cost_codes.with_named(store, book, coding, paying)
             coding = {
                 **coding,
                 "decided_label": format_when(coding.get("decided_at") or "", settings.tz),
                 "choices": cost_codes.choices(book, coding),
                 "codebook_size": len(book.codes),
+                "waiting": not book.codes and not book.warnings,
             }
         check = fraud_view(email)
         sender_domain = fraud.domain_of(email.sender_email)
@@ -566,8 +571,8 @@ def register_workspace(
                 "pos": fields.po_numbers,
                 "amounts": [fields.amount_text(amount) for amount in fields.amounts],
                 "due_dates": fields.due_dates,
+                **bills.read_facts(email, paying),
                 "due_labels": {due: day_words(due, today) for due in fields.due_dates},
-                "vendors": fields.vendor_candidates,
                 "accounts": [f"••{last4}" for last4 in fields.account_last4],
                 "bank_details": fields.mentions_routing_or_account,
                 # Fields shown on a file's page (teach.py): {field: {value, by: "you" | "learnt", label}}.
@@ -591,6 +596,7 @@ def register_workspace(
                 }
                 for action in email.actions
             ],
+            "pay_apps": payapp.view(store, settings, email),
             "attachments": files,
             # Held as possible fraud, or with a held email's files in it: no way to open it in a mail app, where
             # its links and files would work.
@@ -606,6 +612,10 @@ def register_workspace(
                 and "trusted_domain" not in signal_keys,
             },
             "coding": coding,
+            # What was written about paying each bill it brings, and the sentences of a colleague's email read that way.
+            "paying": paying,
+            "board_day": today.isoformat(),
+            "said": pay_word.said_in(store, settings, email),
             # What is known about the invoices it asks to be paid for (payment_questions.py), or null.
             "known": payment_questions.known(store, settings, email, today),
             "statement": statements.check(store, settings, email, today),
@@ -861,7 +871,12 @@ def register_workspace(
             on_page = page_details.page_tables(boxes, found["source"], att.extracted_text or "", p, model_text, seen)
             on_page = fixes.tables(boxes, on_page, own, learnt, hidden=hidden)
             details = page_details.key_details(boxes, found["source"], model_text, extracted)
-            details = page_details.with_taught(details, boxes, [fix for fix in own if fix["kind"] == "field"])
+            app, lines = att.extracted_fields.pay_app, []
+            if app and app.get("page") == p and app["lines"]:
+                # A pay application's lines say what its subtotal and total would only confuse.
+                lines = page_details.pay_app_rows(boxes, app, att.extracted_fields.currency_of(app["lines"].get("due")))
+                details = [row for row in details if row["label"] not in ("Subtotal", "Tax", "Total due")]
+            details = page_details.with_taught(details, boxes, [fix for fix in own if fix["kind"] == "field"]) + lines
         except Exception:
             # Tables and details only help to read the page; the page and its boxes still show without them.
             log.exception("Couldn't find the tables and key details on page %s of %s", p, att.filename)
@@ -923,8 +938,10 @@ def register_workspace(
                 raise HTTPException(status_code=400, detail="Type what the page says there.")
             fix = fixes.text_fix(boxes[index], now, boxes)
             fix_id = store.add_page_fix({**fix, "attachment_id": att.id, "sha256": att.sha256, "page": p, "sender": email.sender_email})
-            if fix_id in fixes.not_placed(vision.shown_text(store.stored_text(att.id) or "", store.page_readings(att.id, att.sha256)), store.page_fixes(att.id, att.sha256)):
-                message = f"Fixed on this page. Where “{fix['was']}” is in the file's text couldn't be told, so its text is as it was."
+            readings = store.page_readings(att.id, att.sha256)
+            if fix_id in fixes.not_placed(vision.shown_text(store.stored_text(att.id) or "", readings), store.page_fixes(att.id, att.sha256)):
+                left = "what you typed is written under the page in it" if p in readings else "its text is as it was"
+                message = f"Fixed on this page. Where “{fix['was']}” is in the file's text couldn't be told, so {left}."
             else:
                 message = "Fixed. The file's text has it now."
             if state["source"] == "ocr" and fixes.learnable(fix["was"], fix["now"]):
@@ -1104,13 +1121,14 @@ def register_workspace(
         status, rows, total = services.coding_rows(store, settings, status, q[:200], limit=limit, offset=offset)
         today = board_date()
         book = cost_codes.load(settings)
+        counts = services.coding_counts(store, settings)
         # Each invoice's importance, and whether it is held as possible payment fraud (a coding confirmed before it was
         # held stays listed): its edge, and its word when Settings → Appearance asks, as in the mail lists.
         emails = store.get_emails([row["email_id"] for row in rows])
         return {
             "status": status,
             "total": total,
-            "counts": store.coding_counts(),
+            "counts": counts,
             "codebook_size": len(book.codes),
             "warnings": book.warnings,
             "items": [
@@ -1122,12 +1140,19 @@ def register_workspace(
                     "invoice": row["extracted"].invoice_label,
                     "amount_label": row["extracted"].primary_amount_text,
                     "codes": [{"code": item.get("code", ""), "description": item.get("description", "")} for item in row["codes"]],
-                    "status": row["status"],
+                    "status": "waiting" if counts["waiting"] and row["status"] == "unmatched" else row["status"],
                     **_importance(emails.get(row["email_id"])),
                 }
                 for row in rows
             ],
         }
+
+    @api.post("/coding/check")
+    def coding_check():
+        """Read the workbook again and look for its codes on every invoice, as "Check invoices again" asks."""
+        cost_codes.ensure_workbook(settings)
+        cost_codes.refresh(store, settings, force=True)
+        return {"ok": True, "message": NOTICES["coding-checked"], "counts": services.coding_counts(store, settings)}
 
     @api.get("/bills")
     def bills_to_pay():
@@ -1150,6 +1175,18 @@ def register_workspace(
             said = services.mark_bill(store, settings, str(data.get("id") or ""), str(data.get("bill") or ""), str(data.get("mark") or ""), board_date())
         return {"ok": True, **said, "counts": store.counts()}
 
+    @api.post("/bills/pay")
+    async def pay_mark(request: Request):
+        """What you say about paying one bill (``services.mark_paying``): ``{"id": its email, "bill": its key, "state":
+        "hold"|"ok"|"lifted"|"not"|"undo", "who", "day", "reason", "note": the colleague's email a hold is taken from}``."""
+        data = await json_body(request)
+        text = {name: str(data.get(name) or "") for name in ("id", "bill", "state", "who", "day", "reason", "note")}
+        with service_errors():
+            notice = services.mark_paying(
+                store, settings, text["id"], text["bill"], text["state"], board_date(), who=text["who"], day=text["day"], reason=text["reason"], note_id=text["note"],
+            )
+        return {"ok": True, "message": NOTICES[notice], "counts": store.counts()}
+
     @api.get("/digest")
     def digest(date: str = ""):
         try:
@@ -1164,6 +1201,8 @@ def register_workspace(
             "history": view["dates"][:12],
             "newer": view["newer"],
             "older": view["older"],
+            # Each of those days as it is said: "Mon Dec 21".
+            "said": {day: day_words(day, board_date()) for day in {current, view["newer"], view["older"], *view["dates"][:12]} if day},
             "printable": f"/digest/{current}.html" if current else "",
             # Only today's can be written again; what was done since it was written is still on it.
             "today": current == board_date().isoformat(),
@@ -1304,7 +1343,7 @@ def register_workspace(
                 "zone_name": zone_name(effective_timezone(settings.timezone)),
                 "offset": offset_label(settings.tz),
                 "daylight": on_daylight_time(settings.tz),
-                "now_local": datetime.now(settings.tz).strftime("%a, %b %d, %Y · %H:%M"),
+                "now_local": now_words(settings.tz),
             },
             "model": {
                 "mode": model.mode,
@@ -1357,7 +1396,7 @@ def register_workspace(
             "corrections": store.correction_count(),
             "corrections_file": str(settings.training_path),
             "lessons": [{**row, "when": format_when(row["created_at"], settings.tz)} for row in learn.lessons_view(store)],
-            "cost_codes": {"workbook": str(cost_codes.workbook_path(settings)), "counts": store.coding_counts()},
+            "cost_codes": {"workbook": str(cost_codes.workbook_path(settings)), "counts": services.coding_counts(store, settings)},
             "sample": {
                 "emails": counts["emails"],
                 "is_sample": bool(counts["emails"]) and not store.real_mail_count(),
@@ -1619,6 +1658,15 @@ def register_workspace(
             raise HTTPException(status_code=400, detail="Choose the standard colors or the colors for color blindness.")
         look = appearance.save(store, colors=colors, importance_words=None if words is None else _yes(words))
         return saved("colors" if colors is not None else "importance-words", appearance=look)
+
+    @api.post("/settings/text-size")
+    def settings_text_size(data: dict = Depends(json_body)):
+        """Settings → Appearance → Text size, saved as it is clicked."""
+        try:
+            look = appearance.save(store, text_size=str(data.get("size") or ""))
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Choose Normal, Large or Larger.") from None
+        return saved("text-size", appearance=look)
 
     @api.post("/settings/outlook/calendar")
     def settings_outlook_calendar(data: dict = Depends(json_body)):

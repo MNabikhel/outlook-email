@@ -24,7 +24,7 @@ import pytest
 from fastapi.testclient import TestClient
 from openpyxl import Workbook
 
-from controller_inbox import assistant, cli, services, web
+from controller_inbox import assistant, cli, fraud, services, web
 from controller_inbox.cli import load_sample
 from controller_inbox.config import Settings
 from controller_inbox.demo import make_pdf
@@ -130,14 +130,19 @@ def test_empty_state_and_reload(store, settings):
 def test_folder_done_and_preview_correction(store, settings, as_of_now):
     ingest_demo(store, settings, now=as_of_now)
     client = TestClient(create_app(settings, store))
-    email = store.list_emails(folder="important", limit=1)[0]
+    rows = store.list_emails(folder="important", limit=-1)
+    email = next(row for row in rows if not fraud.attachments_locked(row))
+    held = next(row for row in rows if fraud.attachments_locked(row))
     before = store.counts()["important"]
 
     page = client.get("/folder/important")
     assert f"/inbox/{email.id}/done?next=" in page.text
+    assert f"/inbox/{held.id}/done?" not in page.text and f'href="/inbox/{held.id}#fraud">Review warning' in page.text
 
     done = client.post(f"/inbox/{email.id}/done", params={"next": "/folder/important"}, follow_redirects=False)
-    assert done.status_code == 303 and done.headers["location"] == "/folder/important"
+    tasks = len(email.actions)
+    said = f"/folder/important?closed={tasks}" if tasks else "/folder/important"  # how many tasks were done with it
+    assert done.status_code == 303 and done.headers["location"] == said
     assert store.is_done(email.id)
     assert f'data-email="{email.id}"' not in client.get("/folder/important").text
     assert "Show 1 done" in client.get("/folder/important").text
@@ -546,7 +551,7 @@ def test_flag_filter_finds_old_mail_past_the_limit(loaded: Store):
     base = loaded.list_emails(limit=1)[0]
     for i in range(210):
         email = copy.deepcopy(base)
-        email.id, email.flags, email.attachments, email.actions = f"new-{i}", [], [], []
+        email.id, email.read_as, email.flags, email.attachments, email.actions = f"new-{i}", b"", [], [], []
         email.received_at = f"2030-01-01T00:{i // 60:02d}:{i % 60:02d}+00:00"
         loaded.upsert_email(email)
     assert {e.id for e in loaded.list_emails(flag="fraud_risk")} == {e.id for e in fraud}
@@ -743,7 +748,7 @@ def test_each_app_formats_times_in_its_own_zone_even_when_another_renders_mid_pa
     app_ny, store_ny = _zoned_app(tmp_path / "ny", "America/New_York")
     app_la, _ = _zoned_app(tmp_path / "la", "America/Los_Angeles")
     client_ny, client_la = TestClient(app_ny), TestClient(app_la)
-    assert "· 09:00" in client_la.get("/").text
+    assert ", 9am" in client_la.get("/").text
 
     real_get_state = store_ny.get_state
     interleaved = []
@@ -756,8 +761,8 @@ def test_each_app_formats_times_in_its_own_zone_even_when_another_renders_mid_pa
     store_ny.get_state = get_state_with_other_render
     page = client_ny.get("/").text
     assert interleaved == [200]
-    assert "· 12:00" in page
-    assert "· 09:00" not in page
+    assert ", 12pm" in page
+    assert ", 9am" not in page
     assert 'data-tz="America/New_York"' in page
 
 
@@ -852,10 +857,13 @@ def test_an_old_notice_isnt_carried_to_the_next_action(client, loaded):
 def test_done_in_a_folder_and_on_the_action_items_goes_back_to_the_same_list(client, loaded):
     """The same rows and tab, at the row beside the one dealt with."""
     rows = loaded.list_emails(folder="important", order="score")
-    first, second = rows[0].id, rows[1].id
+    held = [fraud.attachments_locked(row) for row in rows]
+    n = held.index(False)  # a held one has "Review warning" in place of Done
+    first, second = rows[n].id, rows[n + 1].id
     page = client.get("/folder/important?limit=400&notice=busy").text
     back = f"/folder/important?limit=400#mail-{second}"
     assert f'action="/inbox/{first}/done?next={quote(back)}"' in page and f'id="mail-{second}"' in page
+    assert not held[-1]
     last, before = rows[-1].id, rows[-2].id
     assert f'action="/inbox/{last}/done?next={quote(f"/folder/important?limit=400#mail-{before}")}"' in page
 
@@ -914,7 +922,7 @@ def test_the_fraud_page_lists_every_flagged_email_a_page_at_a_time(settings, loa
     base = loaded.get_email("demo-newsletter")
     for i in range(230):
         email = copy.deepcopy(base)
-        email.id, email.attachments, email.actions, email.subject = f"caution-{i}", [], [], f"Caution {i:03d}"
+        email.id, email.read_as, email.attachments, email.actions, email.subject = f"caution-{i}", b"", [], [], f"Caution {i:03d}"
         loaded.upsert_email(email)
         loaded.save_fraud_check(email.id, level="caution", score=30, signals=[], at="2026-09-22T12:00:00+00:00")
     client = TestClient(create_app(settings, loaded))
@@ -935,7 +943,7 @@ def test_mail_from_an_earlier_year_says_the_year(settings, loaded):
     assert "Sep 22, 2026" not in client.get("/inbox").text  # the sample's day: its own year isn't written
     with loaded.connect() as conn:
         conn.execute("UPDATE emails SET received_at = '2025-12-22T20:09:00+00:00' WHERE id = 'demo-newsletter'")
-    assert "Dec 22, 2025 · 15:09" in client.get("/inbox").text
-    assert "Dec 22, 2025 · 15:09" in client.get("/inbox/demo-newsletter").text
+    assert "Dec 22, 2025, 3:09pm" in client.get("/inbox").text
+    assert "Dec 22, 2025, 3:09pm" in client.get("/inbox/demo-newsletter").text
     detail = client.get("/api/mail/demo-newsletter", headers=PAGE).json()
-    assert detail["when_full"] == "Dec 22, 2025 · 15:09"
+    assert detail["when_full"] == "Dec 22, 2025, 3:09pm"

@@ -4,9 +4,9 @@
 
 import { $, h, icon, replace, toast, plural, isTyping, keepTabIn, reducedMotion, skeletonList, skeletonReader } from "./dom.js";
 import { getJSON, inSentence, postJSON } from "./api.js";
-import { alsoWaiting, hasWords, listSpec, loadList, needsReview, pageOf, rowEl, rowId, typedWords } from "./lists.js";
-import { emailView, fileView, errorView, closeTip, showPosition } from "./reader.js";
-import { todayView, todayBrief, cameIn, fraudCheckLink, getStarted, fraudView, codingView, billsView, billsBrief, digestView, emptyReader } from "./pages.js";
+import { alsoWaiting, hasWords, listSpec, loadList, needsReview, pageOf, rowEl, rowId, toReview, typedWords } from "./lists.js";
+import { emailView, fileView, errorView, closeTip, draftReply, openOriginal, showPosition } from "./reader.js";
+import { todayView, todayBrief, cameIn, fraudCheckLink, getStarted, fraudView, codingView, codingBrief, billsView, billsBrief, digestView, emptyReader } from "./pages.js";
 import { createSettings } from "./settings.js";
 import { createChat } from "./chat.js";
 import { createOverlays } from "./palette.js";
@@ -35,11 +35,16 @@ const S = {
   filter: "all",
   query: "",
   sel: null, // selected row key
+  at: -1, // where that row stood, for the keys to go on from when it has gone
+  gone: "", // the open email whose row has gone from the list, while the row chosen is the one after it
   rows: 500, // how many of the list's rows are drawn (ROWS_DRAWN)
   top: 0, // where a list gone back to was scrolled, until its rows are here
   places: new Map(), // list key -> where it was left, for the browser's Back
-  readAt: new Map(), // email id -> how far down it was read, for the browser's Back
+  readAt: new Map(), // a page of the reading pane (placeOf) -> how far down it was read, for the browser's Back
   back: false, // the browser's Back or Forward is being followed
+  returning: false, // the page gone back to isn't drawn yet
+  busy: new Set(), // the emails whose Done is on its way
+  undo: null, // { said, act, close }: the last thing done that can be undone (z)
   email: null, // the open email's JSON
   shown: "", // what the reading pane shows, so a repeat visit doesn't redraw it
   listToken: 0,
@@ -126,7 +131,7 @@ const NAV = [
   { id: "all", label: "All mail", icon: "all", url: "/app/all", count: (m) => m.counts.emails },
   { heading: "Review" },
   { id: "fraud", label: "Fraud check", icon: "fraud", url: "/app/fraud", count: (m) => m.counts.fraud_alerts, tone: "danger" },
-  { id: "coding", label: "AP coding", icon: "coding", url: "/app/coding", count: (m) => m.coding.review },
+  { id: "coding", label: "AP coding", icon: "coding", url: "/app/coding", count: (m) => (m.coding.waiting ? 0 : m.coding.review) },
   { id: "bills", label: "Bills to pay", icon: "bills", url: "/app/bills" },
   { heading: "" },
   { id: "digest", label: "Daily digest", icon: "digest", url: "/app/digest" },
@@ -172,7 +177,7 @@ function updateRail(active) {
   replace(
     $("#rail-foot"),
     h("a", { class: `rail-chip model ${meta.model.active ? "on" : "off"}`, href: "/app/settings", dataset: { nav: "" }, title: meta.model.describe }, h("span", { class: "dot" }), h("span", { class: "rail-label" }, `Local model ${meta.model.label}`)),
-    meta.finance ? h("div", { class: "rail-chip close", title: `Month-end ${meta.close_date}` }, h("b", null, String(meta.days_to_close)), h("span", { class: "rail-label" }, `day${meta.days_to_close === 1 ? "" : "s"} to month-end`)) : null,
+    meta.finance ? h("div", { class: "rail-chip close", title: `Month-end ${meta.close_label || meta.close_date}` }, h("b", null, String(meta.days_to_close)), h("span", { class: "rail-label" }, `day${meta.days_to_close === 1 ? "" : "s"} to month-end`)) : null,
     h("a", { class: "rail-item rail-classic", href: "/", title: "The classic CloseDesk pages" }, icon("classic", 17), h("span", { class: "rail-label" }, "Classic view")),
     meta.closedesk ? h("span", { class: "rail-version rail-label", title: meta.closedesk.label }, meta.closedesk.label) : null
   );
@@ -342,18 +347,21 @@ function themeButton() {
 
 window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", themeButton);
 
-/** The colors and importance words chosen in Settings (saved on the server, which writes them on <html> as it sends
+/** The colors, importance words and text size chosen in Settings (saved on the server, which writes them on <html> as it sends
     the page): put on <html> again when they change here (``mine``), or in another window or the classic pages. */
 function applyAppearance(look, { mine = false } = {}) {
   if (!look) return;
   if (mine) S.lookSeq += 1;
-  const before = `${root.dataset.colors}|${root.dataset.importanceWords}`;
+  const shown = () => [root.dataset.colors, root.dataset.importanceWords, root.dataset.textSize].join("|");
+  const before = shown();
   if (look.colors === "color-blind") root.dataset.colors = "color-blind";
   else delete root.dataset.colors;
   if (look.importance_words) root.dataset.importanceWords = "on";
   else delete root.dataset.importanceWords;
+  if (look.text_size) root.dataset.textSize = look.text_size;
+  else delete root.dataset.textSize;
   // Changed elsewhere while Settings is open here: its boxes say so.
-  if (!mine && before !== `${root.dataset.colors}|${root.dataset.importanceWords}` && S.route && S.route.view === "settings") settings.redraw();
+  if (!mine && before !== shown() && S.route && S.route.view === "settings") settings.redraw();
 }
 
 async function toggleColors() {
@@ -382,17 +390,37 @@ function visible() {
   return S.list.items.filter((item) => (!filter || !filter.test || filter.test(item.data)) && hasWords(item.text, words));
 }
 
+/** How many emails the filter and the words typed keep: of a list longer than the rows sent so far, as the server
+    counted. */
+function keptCount(shown = visible()) {
+  const data = S.list && S.list.data;
+  return data && data.filters && !S.query.trim() ? data.total || 0 : shown.length;
+}
+
 /** A quick filter chosen. A list longer than the rows sent so far is asked for again with it, so the filter finds
     every email it should, not only those among the first 200. */
 function pickFilter(id) {
   if (S.filter === id) return renderItems();
+  const was = S.filter;
   S.filter = id;
+  S.at = -1;
   const { spec, data } = S.list;
   if (!data || !data.filters) return renderItems();
   S.want.delete(spec.key);
   S.list.loading = true;
+  S.list.was = was;
   renderItems();
   ensureList(spec.key, { force: true, quiet: true });
+}
+
+/** The words typed that a search doesn't have already: what it found is narrowed by these alone, since a row's own text
+    needn't have the others (they can be in the email's text or its files). */
+function added(typed, searched) {
+  const had = typedWords(searched);
+  return typedWords(typed)
+    .filter((word) => !had.some((one) => one.includes(word)))
+    .map((word) => (word.includes(" ") ? `"${word}"` : word))
+    .join(" ");
 }
 
 function listHeader(spec) {
@@ -407,7 +435,8 @@ function listHeader(spec) {
   });
   if (spec.q) S.query = "";
   search.addEventListener("input", () => {
-    S.query = spec.q && search.value === spec.q ? "" : search.value;
+    S.at = -1;
+    S.query = spec.q ? added(search.value, spec.q) : search.value;
     renderItems();
   });
   search.addEventListener("keydown", (event) => {
@@ -439,7 +468,7 @@ function listHeader(spec) {
     { class: "filters", role: "group", "aria-label": "Quick filters" },
     spec.filters.length > 1
       ? spec.filters.map((f) =>
-          h("button", { type: "button", class: `fchip${S.filter === f.id ? " on" : ""}`, "aria-pressed": String(S.filter === f.id), dataset: { filter: f.id }, onclick: () => pickFilter(f.id) }, f.label, h("span", { class: "fcount" }))
+          h("button", { type: "button", class: `fchip${S.filter === f.id ? " on" : ""}${f.tile ? " in-tiles" : ""}`, hidden: true, "aria-pressed": String(S.filter === f.id), dataset: { filter: f.id }, onclick: () => pickFilter(f.id) }, f.label, h("span", { class: "fcount" }))
         )
       : null
   );
@@ -453,7 +482,7 @@ function listHeader(spec) {
       "div",
       { class: "filters status-row", role: "group", "aria-label": "Coding status" },
       Object.entries(labels).map(([status, label]) =>
-        h("a", { class: `fchip${spec.status === status ? " on" : ""}`, href: listSpec(`coding:${status}`).url, dataset: { nav: "" }, "aria-current": spec.status === status ? "true" : null }, label, counts[status] !== undefined ? h("span", { class: "fcount" }, ` ${counts[status]}`) : null)
+        h("a", { class: `fchip${spec.status === status ? " on" : ""}`, href: listSpec(`coding:${status}`).url, dataset: { nav: "" }, "aria-current": spec.status === status ? "true" : null }, label, counts[status] !== undefined && !counts.waiting ? h("span", { class: "fcount" }, ` ${counts[status]}`) : null)
       )
     );
   } else if (spec.folder) {
@@ -553,6 +582,9 @@ function renderItems() {
     replace(body, skeletonList());
     return;
   }
+  // A filter that is only there while it has rows, and has none left: back to all of them.
+  const chosen = spec.filters.find((f) => f.id === S.filter);
+  if (chosen && chosen.spare && !items.some((item) => chosen.test(item.data))) S.filter = "all";
   const shown = visible();
   // A list longer than the rows sent so far: how many there are in all, and of each quick filter, as the server counted.
   const every = (S.list.data && S.list.data.filters) || null;
@@ -566,11 +598,14 @@ function renderItems() {
     chip.classList.toggle("on", chip.dataset.filter === S.filter);
     chip.setAttribute("aria-pressed", String(chip.dataset.filter === S.filter));
     $(".fcount", chip).textContent = n ? ` ${n}` : "";
-    chip.disabled = !n && f.id !== "all";
+    // Only a filter with something in it is offered, and the one chosen.
+    chip.hidden = f.id === "all" || (!n && f.id !== S.filter);
   }
+  const offered = [...listPane.querySelectorAll("button.fchip[data-filter]")];
+  if (S.filter !== "all" || offered.some((chip) => !chip.hidden)) for (const chip of offered) if (chip.dataset.filter === "all") chip.hidden = false;
   const count = $(".list-count", listPane);
   // What the words typed keep is of the rows here; what a quick filter keeps, of them all.
-  const kept = every && !S.query.trim() ? matching : shown.length;
+  const kept = keptCount(shown);
   // The words typed look through the rows here only: a list with more of them says so, and where the others are found.
   const partly = !!S.query.trim() && matching > items.length;
   // Today's line says how many there are; here, only what a filter keeps of them.
@@ -578,7 +613,7 @@ function renderItems() {
   // A phone shows Today's list without the overview beside it: its warnings and meetings come first here. So do
   // what the bills of each week add up to.
   const empty = (spec.kind === "focus" || spec.key === "all") && S.meta && !S.meta.counts.emails;
-  const brief = !S.list.data ? [] : empty ? [getStarted(S.meta, { processMail, loadSample })] : spec.kind === "focus" ? [fraudCheckLink(S.list.data), ...todayBrief(S.list.data, S.meta, todayActions)].filter(Boolean) : spec.kind === "bill" ? billsBrief(S.list.data, { show: showGroup, putBack: putBillBack }) : [];
+  const brief = !S.list.data ? [] : empty ? [getStarted(S.meta, { processMail, loadSample })] : spec.kind === "focus" ? [fraudCheckLink(S.list.data), ...todayBrief(S.list.data, S.meta, todayActions)].filter(Boolean) : spec.kind === "bill" ? billsBrief(S.list.data, { show: showGroup, putBack: putBillBack, pay: payMark }) : spec.kind === "coding" ? codingBrief(S.list.data, { openCodes, check: checkCoding }) : [];
   if (partly && shown.length) brief.push(h("p", { class: "muted small" }, `Only the first ${items.length} of ${matching} are looked through. Press Enter in the box to search all mail.`));
   const top = brief.length ? h("div", { class: "list-brief" }, ...brief) : null;
   const whole = S.filter === "all" && !S.query.trim();
@@ -615,6 +650,7 @@ function renderItems() {
   const openId = S.email && S.route && S.route.emailId ? S.email.id : null;
   const at = shown.findIndex((item) => item.key === S.sel);
   if (at >= S.rows) S.rows = at + ROWS_DRAWN; // the chosen row is always drawn
+  if (at >= 0) S.at = at;
   const undrawn = shown.length - S.rows;
   const ul = h(
     "ul",
@@ -667,6 +703,7 @@ function updateSelection(scroll = true) {
   for (const li of ul.querySelectorAll(".is-open")) if (!open.delete(li.id)) li.classList.remove("is-open");
   for (const id of open) ul.querySelector(`#${CSS.escape(id)}`)?.classList.add("is-open");
   if (!chosen) return ul.removeAttribute("aria-activedescendant");
+  S.at = Array.prototype.indexOf.call(ul.children, chosen);
   ul.setAttribute("aria-activedescendant", chosen.id);
   // At once, not gliding: a key held down would start the glide again each time, and the list never got anywhere.
   if (scroll) chosen.scrollIntoView({ block: "nearest" });
@@ -676,6 +713,23 @@ function focusList() {
   const ul = $(".items", listPane);
   if (ul) ul.focus({ preventScroll: true });
 }
+
+// The mouse button (or a finger) is down on the list: drawn again now, the row under it would be another when it comes up,
+// and the click would open nothing. What has changed is drawn once it is up and the click is done.
+let pressed = null;
+listPane.addEventListener("pointerdown", () => {
+  if (pressed) return;
+  let release;
+  pressed = new Promise((resolve) => (release = resolve));
+  const up = () => {
+    for (const name of ["pointerup", "pointercancel", "blur"]) window.removeEventListener(name, up, true);
+    setTimeout(() => {
+      pressed = null;
+      release();
+    });
+  };
+  for (const name of ["pointerup", "pointercancel", "blur"]) window.addEventListener(name, up, true);
+});
 
 /** Where the list being left stands. */
 function keepPlace() {
@@ -698,6 +752,7 @@ async function ensureList(key, { force = false, quiet = false } = {}) {
     S.filter = place ? place.filter : "all";
     S.query = place ? place.query : "";
     S.sel = place ? place.sel : null;
+    S.at = -1;
     S.rows = Math.max(firstRows(spec), place ? place.rows : 0);
     S.stay.clear();
     S.top = place ? place.top : 0;
@@ -709,8 +764,14 @@ async function ensureList(key, { force = false, quiet = false } = {}) {
   }
   try {
     // The quick filter chosen, for a list whose rows weren't all sent (nothing to ask for on the others).
-    const only = S.list.data && S.list.data.filters && S.filter !== "all" ? S.filter : "";
-    const data = await loadList(spec, undefined, S.want.get(spec.key), only);
+    let only = S.list.data && S.list.data.filters && S.filter !== "all" ? S.filter : "";
+    let data = await loadList(spec, undefined, S.want.get(spec.key), only);
+    // Gone back to with its quick filter on, and it is such a list after all: the filter's own rows.
+    if (token === S.listToken && !only && data.filters && S.filter !== "all") {
+      only = S.filter;
+      data = await loadList(spec, undefined, S.want.get(spec.key), only);
+    }
+    await pressed;
     if (token !== S.listToken) return S.list;
     const items = spec.kind === "focus" ? inPlace(spec.items(data)) : spec.items(data);
     if (only) S.cache.delete(spec.key);
@@ -724,6 +785,11 @@ async function ensureList(key, { force = false, quiet = false } = {}) {
     if (S.route && !S.route.emailId && S.route.list) showOverview();
   } catch (error) {
     if (token !== S.listToken) return S.list;
+    if (S.list.loading) {
+      // The quick filter's rows didn't come: the rows here are the one before's.
+      S.filter = S.list.was;
+      toast(inSentence(error, (why) => `Couldn't filter this list (${why}).`), { tone: "error" });
+    }
     S.list.loading = false;
     if (S.list.items) renderItems();
     else {
@@ -767,16 +833,22 @@ function moreBelow() {
 function move(dir) {
   const shown = visible();
   if (!shown.length) return;
-  let i = shown.findIndex((item) => item.key === S.sel);
-  if (dir > 0 && i === shown.length - 1) moreBelow();
-  if (dir > 0 && i + 1 === S.rows && i + 1 < shown.length) drawMore();
-  if (i < 0 && S.email) i = shown.findIndex((item) => item.emailId === S.email.id);
-  i = i < 0 ? (dir > 0 ? 0 : shown.length - 1) : Math.max(0, Math.min(shown.length - 1, i + dir));
+  const reading = S.route && S.route.emailId && !S.route.file;
+  let from = shown.findIndex((item) => item.key === S.sel);
+  // The row of the email being read has gone (its last task was ticked): the row chosen is the one after it, and next.
+  if (from >= 0 && dir > 0 && reading && !stepTimer && S.gone === S.route.emailId && shown[from].emailId !== S.gone) from -= 1;
+  else if (from < 0 && S.email) from = shown.findIndex((item) => item.emailId === S.email.id);
+  // The row chosen went some other way: on from where it stood.
+  if (from < 0 && S.sel && S.at >= 0) from = dir > 0 ? S.at - 1 : S.at;
+  else if (from < 0 && dir < 0) from = shown.length;
+  if (dir > 0 && from === shown.length - 1) moreBelow();
+  if (dir > 0 && from + 1 === S.rows && from + 1 < shown.length) drawMore();
+  const i = Math.max(0, Math.min(shown.length - 1, from + dir));
   S.sel = shown[i].key;
   updateSelection();
   // Keys act on the list from now on (Enter opens the row, not a link that had focus).
   if (!listPane.contains(document.activeElement)) focusList();
-  if (S.route && S.route.emailId && !S.route.file) {
+  if (reading) {
     // Reading: the next email opens as you move, like a mail app's reading pane.
     clearTimeout(stepTimer);
     const target = shown[i];
@@ -810,6 +882,8 @@ function closeEmail() {
     return navigate(S.list ? S.list.spec.url : "/app");
   }
   if (S.route.emailId) {
+    // Opened from the daily digest: back to it, where it was being read.
+    if (openedFrom().startsWith("/app/digest")) return history.back();
     // Opened from a meeting: back to the calendar, with the meeting open.
     if (openedFrom().startsWith("/app/calendar")) return navigate(openedFrom());
     navigate(S.list ? S.list.spec.url : "/app");
@@ -826,28 +900,63 @@ function focusOpened(id) {
   const view = [...reader.querySelectorAll(".rd[data-email]")].find((el) => el.dataset.email === id);
   if (!view) return;
   const target =
-    (want.at === "matter" && ($('#rd-related a[href^="/app/trace/"]', view) || $("#rd-related", view))) || (want.at === "fraud" && $("#rd-fraud", view)) || $(".rd-subject", view);
+    (want.at === "said" && ($("#said", view) || $(".rd-body", view))) || (want.at === "matter" && ($('#rd-related a[href^="/app/trace/"]', view) || $("#rd-related", view))) || (want.at === "fraud" && $("#rd-fraud", view)) || $(".rd-subject", view);
   if (!target) return;
   if (target.tagName === "DETAILS") target.open = true;
   if (!target.matches("a, button")) target.setAttribute("tabindex", "-1");
   target.focus({ preventScroll: want.at === "heading" });
+  if (want.at === "said") target.scrollIntoView({ block: target.id ? "center" : "start" });
 }
 
 /* ---------- The reading pane ---------- */
 
-function setReader(node, key = "", { animate = true } = {}) {
+function setReader(node, key = "", { animate = true, same = false, keys = same } = {}) {
   // CloseDesk is updating (or another one answers here): its page stays until CloseDesk is back (and this page loads
   // again).
   if (S.updating && key !== "updating" && key !== "another-here") return;
+  const top = reader.scrollTop;
+  const giveBack = keys ? keysIn() : null;
   S.shown = key;
   // A Page tab's card is for a box in what is shown now: with that gone, its box can't close it.
   closeTip();
   replace(reader, node);
-  reader.scrollTop = 0;
-  if (animate && !reducedMotion()) {
+  reader.scrollTop = same ? top : 0;
+  // Gone back to: where it was being read.
+  if (S.returning && placeOf(key)) {
+    S.returning = false;
+    reader.scrollTop = S.readAt.get(placeOf(key)) || 0;
+  }
+  if (giveBack) giveBack();
+  if (animate && !same && !reducedMotion()) {
     node.classList.add("enter");
     node.addEventListener("animationend", () => node.classList.remove("enter"), { once: true });
   }
+}
+
+/** What the reading pane shows, as its place is remembered: an email, the digest of a day, a whole matter, or the page
+    beside a list, whatever has changed on it since. "" for the others. */
+const placeOf = (key) => (/^(email|digest|trace):/.test(key) ? key : (key.match(/^(overview:.*):data:[^:]*$/) || [])[1] || "");
+
+/** The control of the reading pane that has the keys, before what it is on is drawn again; returns how to give them to
+    the one that takes its place: a field with its cursor, a link by its address, a button by its words, and one whose
+    words change by its data-keep. */
+function keysIn() {
+  const at = document.activeElement;
+  if (at === reader || !reader.contains(at)) return null;
+  // An address says which list it was opened from only once the list has come: the same link either way.
+  const address = (el) => (el.getAttribute("href") || "").replace(/([?&])in=[^&#]*&?/, "$1").replace(/[?&]$/, "");
+  const name = (el) => el.dataset.keep || el.id || address(el) || el.getAttribute("aria-label") || el.textContent;
+  const like = () => [...reader.querySelectorAll(at.tagName)].filter((el) => name(el) === wanted);
+  const wanted = name(at);
+  const nth = like().indexOf(at);
+  const cursor = isTyping(at, { text: true }) && typeof at.selectionStart === "number" ? [at.selectionStart, at.selectionEnd] : null;
+  return () => {
+    const found = like();
+    const again = found[nth] || found[0];
+    if (!again) return;
+    again.focus({ preventScroll: true });
+    if (cursor) again.setSelectionRange(...cursor);
+  };
 }
 
 function showOverview() {
@@ -858,20 +967,14 @@ function showOverview() {
   document.title = `${spec.title(data)} · CloseDesk`;
   const key = `overview:${spec.key}:${data ? "data" : "none"}:${S.meta ? S.meta.version : ""}`;
   if (S.shown === key) return;
-  // Today again, after a change made on it: where it was read, and the keys on the line on what came in.
-  const again = spec.kind === "focus" && S.shown.startsWith("overview:today:data");
-  const at = reader.scrollTop;
-  const keys = again && $(".came-in", reader)?.contains(document.activeElement);
   if (!data) return setReader(skeletonReader(), key, { animate: false });
-  if (spec.kind === "focus") {
-    setReader(todayView(data, S.meta, todayActions), key, { animate: !again });
-    if (again) reader.scrollTop = at;
-    if (keys) $(".came-in summary", reader)?.focus({ preventScroll: true });
-  }
-  else if (spec.kind === "fraud") setReader(fraudView(data), key);
-  else if (spec.kind === "coding") setReader(codingView(data), key);
-  else if (spec.kind === "bill") setReader(billsView(data, { clearOld: clearOldBills, show: showGroup, putBack: putBillBack }), key);
-  else setReader(emptyReader(spec.q ? foundSaid(data.filters ? data.filters.all : data.total, spec) : "Choose an email to read it here."), key);
+  // The same page after a change (mail filed beside it, an email marked done): where it was being read, and its keys.
+  const again = { same: S.shown.startsWith(`overview:${spec.key}:data:`) };
+  if (spec.kind === "focus") setReader(todayView(data, S.meta, todayActions), key, again);
+  else if (spec.kind === "fraud") setReader(fraudView(data), key, again);
+  else if (spec.kind === "coding") setReader(codingView(data, { openCodes, check: checkCoding }), key, again);
+  else if (spec.kind === "bill") setReader(billsView(data, { clearOld: clearOldBills, show: showGroup, putBack: putBillBack, pay: payMark }), key, again);
+  else setReader(emptyReader(spec.q ? foundSaid(data.filters ? data.filters.all : data.total, spec) : "Choose an email to read it here."), key, again);
 }
 
 /** What the top bar's button says; a narrow window has room for its icon alone, with this as its name. */
@@ -897,7 +1000,7 @@ function openIndex(shown) {
 const ctx = {
   position() {
     const shown = visible();
-    return { index: openIndex(shown), total: shown.length };
+    return { index: openIndex(shown), total: keptCount(shown) };
   },
   step(dir) {
     const shown = visible();
@@ -909,10 +1012,16 @@ const ctx = {
     const next = shown[i];
     if (next) {
       S.sel = next.key;
+      if (i >= S.rows) renderItems(); // its row is drawn too
       navigate(mailUrl(next.emailId), { replace: true });
+    } else if (dir > 0 && keptCount(shown) > shown.length) {
+      // Past the rows sent so far: the next page of them first.
+      loadMore(S.list.spec).then(() => visible().length > shown.length && ctx.step(1));
     }
   },
+  pay: payMark,
   emailDone: (d, done) => setEmailDone(d.id, done),
+  review: () => showCheck(),
   later: (d, until) => (until === undefined ? askLater(d.id) : setLater(d.id, until)),
   taskStatus: (task, status) => setTask(task.id, status),
   ask: (question, emailId) => chat.ask(question, emailId),
@@ -920,6 +1029,7 @@ const ctx = {
   closeEmail,
   fileUrl: (n, tab) => fileUrl(S.email.id, n, tab),
   emailUrl: () => mailUrl(S.email.id),
+  mailUrl: (id) => mailUrl(id),
   // ``lists``: something the email's row shows changed too (its category, its codes, a fraud verdict).
   reload: (lists) => reloadEmail(lists),
   // A fix saved on the Page tab changes the file's reading: its Text and Tables tabs fetch it again.
@@ -994,21 +1104,11 @@ function visionDone(result) {
 }
 
 function drawEmail({ keepScroll = false } = {}) {
-  const top = reader.scrollTop;
-  // The field being typed in when the email changes under it (a run read it): the cursor goes back where it was.
-  const at = document.activeElement;
-  const field = keepScroll && reader.contains(at) && isTyping(at) ? at.getAttribute("aria-label") : "";
-  const cursor = field && typeof at.selectionStart === "number" ? [at.selectionStart, at.selectionEnd] : null;
-  setReader(emailView(S.email, ctx), `email:${S.email.id}`, { animate: !keepScroll });
-  if (!keepScroll) return;
-  reader.scrollTop = top;
-  const again = field && $(`[aria-label="${CSS.escape(field)}"]`, reader);
-  if (!again) return;
-  again.focus({ preventScroll: true });
-  if (cursor) again.setSelectionRange(...cursor);
+  // Changed under the reader (a task ticked, a run read it): where it was being read, with the cursor where it was.
+  setReader(emailView(S.email, ctx), `email:${S.email.id}`, { same: keepScroll });
 }
 
-async function showEmail(id, file, tab, back = false) {
+async function showEmail(id, file, tab) {
   const token = ++S.emailToken;
   const have = S.email && S.email.id === id && S.staleEmail !== id ? S.email : null;
   if (S.staleEmail === id) S.staleEmail = "";
@@ -1043,11 +1143,7 @@ async function showEmail(id, file, tab, back = false) {
     await showFile(d, file, tab, token);
   } else {
     document.title = `${d.subject} · CloseDesk`;
-    if (S.shown !== `email:${d.id}`) {
-      drawEmail();
-      // Gone back to (from a file, or an email of its conversation): where it was being read.
-      if (back) reader.scrollTop = S.readAt.get(d.id) || 0;
-    }
+    if (S.shown !== `email:${d.id}`) drawEmail();
     focusOpened(d.id);
   }
   return d;
@@ -1076,13 +1172,26 @@ async function showFile(d, n, tab, token) {
   }
   const shownKey = `file:${key}:${tab}`;
   document.title = `${data.file.name} · CloseDesk`;
-  if (S.shown !== shownKey) setReader(fileView(data, tab, ctx), shownKey, { animate: !S.shown.startsWith(`file:${key}`) });
+  const here = S.shown.startsWith(`file:${key}:`); // another of its tabs
+  if (S.shown !== shownKey) setReader(fileView(data, tab, ctx), shownKey, { animate: !here, keys: here });
 }
 
 /** The lists again, after the open email changed in a way its row shows. */
 function refreshLists() {
   for (const key of [...S.cache.keys()]) if (key !== currentKey()) S.cache.delete(key);
   if (S.list) ensureList(S.list.spec.key, { force: true, quiet: true });
+}
+
+/** The open email drawn again with what is known of it now. Held since as possible payment fraud, its file goes from the
+    screen, and the way to the fraud check takes its place. */
+function redrawEmail() {
+  const { id, locked, attachments } = S.email;
+  const file = S.route.file;
+  if (S.shown === `email:${id}`) drawEmail({ keepScroll: true });
+  else if (file && S.shown.startsWith(`file:${id}:`) && (locked || attachments.some((one) => one.n === file && one.locked))) {
+    S.files.delete(`${id}:${file}`);
+    showFile(S.email, file, S.route.tab, S.emailToken);
+  }
 }
 
 /** The open email again, after a run or a change made elsewhere: drawn again only when something in it changed. What was
@@ -1095,7 +1204,7 @@ async function refreshEmail() {
     const d = await getJSON(`/api/mail/${enc(id)}`);
     if (!S.email || S.email.id !== id || JSON.stringify(S.email) !== had || JSON.stringify(d) === had) return;
     S.email = d;
-    if (S.shown === `email:${id}`) drawEmail({ keepScroll: true });
+    redrawEmail();
   } catch (error) {
     /* the next check, or opening it again, shows it */
   }
@@ -1110,7 +1219,7 @@ async function reloadEmail(lists = false) {
     const d = await getJSON(`/api/mail/${enc(id)}`);
     if (!S.email || S.email.id !== id) return;
     S.email = d;
-    if (S.shown === `email:${id}`) drawEmail({ keepScroll: true });
+    redrawEmail();
   } catch (error) {
     /* the next visit shows it */
   }
@@ -1130,6 +1239,32 @@ function showDigest(date) {
     .catch((error) => {
       if (wanted()) setReader(errorView(error.message), "error");
     });
+}
+
+/** AP coding's workbook, opened in Excel. */
+async function openCodes(button) {
+  button.disabled = true;
+  try {
+    const reply = await postJSON("/coding/open");
+    toast(reply.message, { tone: reply.ok ? "ok" : "error", ms: 8000 });
+  } catch (error) {
+    toast(error.message, { tone: "error", ms: 8000 });
+  }
+  button.disabled = false;
+}
+
+/** The workbook read again, and its codes looked for on every invoice. */
+async function checkCoding(button) {
+  button.disabled = true;
+  try {
+    const reply = await postJSON("/api/coding/check");
+    toast(reply.counts.waiting ? "There are no codes in the workbook yet." : reply.message, { ms: 6000 });
+    refreshData();
+    poll();
+  } catch (error) {
+    toast(error.message, { tone: "error", ms: 8000 });
+  }
+  button.disabled = false;
 }
 
 /** Write today's digest again: what was done since it was written comes off it. */
@@ -1155,6 +1290,7 @@ const settings = createSettings({
     railCollapsed: root.dataset.rail === "collapsed",
     colors: root.dataset.colors === "color-blind" ? "color-blind" : "standard",
     importanceWords: root.dataset.importanceWords === "on",
+    textSize: root.dataset.textSize || "normal",
   }),
   setTheme,
   toggleRail,
@@ -1169,7 +1305,7 @@ const settings = createSettings({
     if (keepScroll) reader.scrollTop = top;
   },
   changed(reply) {
-    // New colors or importance words: on <html> at once. Nothing else follows from them.
+    // New colors, importance words or text size: on <html> at once. Nothing else follows from them.
     if (reply.appearance) return applyAppearance(reply.appearance, { mine: true });
     // A new time zone shows in every date the workspace writes; a new profile in the top bar and Today.
     if (reply.tz) document.body.dataset.tz = reply.tz;
@@ -1255,8 +1391,8 @@ async function sync() {
   if (S.updating) return; // the updating page stays (setReader), and nothing is fetched from a CloseDesk that is down
   const route = parse();
   const before = S.route;
-  const back = S.back;
-  if (S.shown.startsWith("email:")) S.readAt.set(S.shown.slice(6), reader.scrollTop);
+  if (placeOf(S.shown)) S.readAt.set(placeOf(S.shown), reader.scrollTop);
+  S.returning = S.back;
   S.route = route;
   // No email in the address now: one still on its way (a slow email, or its file) is dropped when it lands.
   if (!route.emailId) S.emailToken += 1;
@@ -1288,8 +1424,8 @@ async function sync() {
     }
   }
   if (route.emailId) {
-    const d = await showEmail(route.emailId, route.file, route.tab, back);
-    if (d && !key) {
+    const d = await showEmail(route.emailId, route.file, route.tab);
+    if (d && !key && S.route === route) {
       // Opened from a link: show the email's folder beside it.
       const folderKey = d.folder ? `folder:${d.folder}` : "all";
       await ensureList(folderKey);
@@ -1332,50 +1468,99 @@ function countToday() {
 }
 
 /** Take a row out of the current list; returns how to put it back. ``stay``: its email stays open (one of its tasks
-    was ticked, and others are still to do). */
-function leave(item, { stay = false } = {}) {
+    was ticked, and others are still to do). ``whole``: the email's other rows go too (leaveAll); ``place``: where it
+    stood before they did. */
+function leave(item, { stay = false, whole = false, place = -1 } = {}) {
   const list = S.list;
-  const at = list.items.indexOf(item);
-  if (at < 0 || item.leaving) return () => {};
+  if (!list.items.includes(item) || item.leaving) return () => {};
+  const at = place >= 0 ? place : list.items.indexOf(item);
   const shown = visible().filter((x) => x === item || !x.leaving);
   const i = shown.indexOf(item);
-  const next = (stay && shown.find((x) => x !== item && x.emailId === item.emailId)) || shown[i + 1] || shown[i - 1] || null;
-  const wasOpen = S.email && S.route.emailId === item.emailId && !S.route.file;
+  const another = (x) => !whole || x.emailId !== item.emailId;
+  const next =
+    (stay && shown.find((x) => x !== item && x.emailId === item.emailId)) || shown.slice(i + 1).find(another) || shown.slice(0, Math.max(0, i)).reverse().find(another) || null;
+  const reading = S.route.emailId && !S.route.file;
+  // Stepped to with j a moment ago and not open yet: it isn't opened any more, the one after it is.
+  const stepping = Boolean(reading && stepTimer && S.sel === item.key);
+  if (stepping) {
+    clearTimeout(stepTimer);
+    stepTimer = 0;
+  }
+  // Also while it is still loading.
+  const wasOpen = reading && (stepping || S.route.emailId === item.emailId);
   const li = $(`.item[data-key="${CSS.escape(item.key)}"]`, listPane);
   // How many there are in all, for a list whose rows weren't all sent.
-  const counted = (by) => {
-    if (!list.data) return;
-    if (typeof list.data.total === "number") list.data.total += by;
-    if (list.data.filters) list.data.filters.all += by;
+  const counted = (now, by) => {
+    if (!now.data) return;
+    if (typeof now.data.total === "number") now.data.total += by;
+    if (now.data.filters) now.data.filters.all += by;
   };
   let timer = 0;
-  const drop = () => {
+  const drop = async () => {
     timer = 0;
     item.leaving = false;
     const now = list.items.indexOf(item);
     if (now >= 0) list.items.splice(now, 1);
+    if (pressed) await pressed;
     if (S.list === list) renderItems();
   };
   item.leaving = true;
-  counted(-1);
+  counted(list, -1);
   // The keys are on the next row at once: pressed again while this one fades, they act on that.
   // Also when no row was chosen (Done was clicked further down): the first row would be chosen, and scrolled to.
   if (!S.sel || S.sel === item.key) S.sel = next ? next.key : null;
+  if (wasOpen && stay) S.gone = item.emailId;
   if (li && !reducedMotion()) {
     li.classList.add("leaving");
     timer = setTimeout(drop, 170);
     updateSelection(false);
   } else drop();
-  if (wasOpen && !stay && next && next.emailId !== item.emailId) navigate(mailUrl(next.emailId), { replace: true });
+  if (wasOpen && !stay && next && next.emailId !== item.emailId) {
+    // The keys were on the email that goes (its Done button): on the list, not nowhere.
+    if (reader.contains(document.activeElement)) focusList();
+    navigate(mailUrl(next.emailId), { replace: true });
+  }
   return () => {
     // Put back before it had gone (the change was refused at once): it doesn't go after all.
+    const going = item.leaving;
     clearTimeout(timer);
     item.leaving = false;
-    counted(1);
-    if (!list.items.includes(item)) list.items.splice(Math.min(at, list.items.length), 0, item);
+    // Into the list as it is now: it may have been read again since, or be another one that is shown.
+    const now = S.list && S.list.items && S.list.spec.key === list.spec.key ? S.list : list;
+    const there = now.items.some((x) => x.key === item.key);
+    if (going || !there) counted(now, 1);
+    if (!there) now.items.splice(Math.min(at, now.items.length), 0, item);
+    if (S.list !== now) return;
     S.sel = item.key;
-    if (S.list === list) renderItems();
+    renderItems();
   };
+}
+
+/** Every row given out of the list (one email's), and on to the next email; returns how to put them back. */
+function leaveAll(rows) {
+  const at = new Map(rows.map((row) => [row, S.list.items.indexOf(row)]));
+  const first = rows.find((row) => row.key === S.sel) || rows[0];
+  const back = [first, ...rows.filter((row) => row !== first)].map((row) => [at.get(row), leave(row, { whole: true, place: at.get(row) })]);
+  return () => back.sort((a, b) => a[0] - b[0]).forEach(([, putBack]) => putBack());
+}
+
+/** Say what was done, with Undo: the button, or z, also once the message has gone (until something else is done).
+    ``act`` undoes it and gives whether it could. */
+function undoable(said, act, ms = 6500) {
+  const mine = { said };
+  mine.act = () => {
+    if (S.undo === mine) S.undo = null;
+    return act();
+  };
+  mine.close = toast(said, { action: "Undo", ms, onAction: mine.act });
+  S.undo = mine;
+}
+
+async function undoLast() {
+  const last = S.undo;
+  if (!last) return toast("Nothing to undo.");
+  last.close();
+  if (await last.act()) toast(`Undone: ${last.said}`);
 }
 
 async function optimistic({ apply, revert, request, undo, message, item, changed = null }) {
@@ -1394,63 +1579,82 @@ async function optimistic({ apply, revert, request, undo, message, item, changed
   }
   afterChange(result && result.counts);
   if (changed) changed(result);
-  toast(typeof message === "function" ? message(result) : message, {
-    action: "Undo",
-    ms: 6500,
-    onAction: async () => {
-      revert();
-      try {
-        const back = await undo();
-        afterChange(back.counts);
-        if (changed) changed(back);
-        if (back.message) toast(back.message); // back as it was, which isn't in this list (put away until later)
-      } catch (error) {
-        apply();
-        toast(error.message, { tone: "error" });
-      }
-    },
+  undoable(typeof message === "function" ? message(result) : message, async () => {
+    revert();
+    try {
+      const back = await undo();
+      afterChange(back.counts);
+      if (changed) changed(back);
+      if (back.message) toast(back.message); // back as it was, which isn't in this list (put away until later)
+      return !back.message;
+    } catch (error) {
+      apply();
+      toast(error.message, { tone: "error" });
+      return false;
+    }
   });
 }
 
-/** What marking an email done did: its open tasks are done with it. */
-const doneSaid = (result) => (result && result.tasks ? `Marked done, with its ${result.tasks === 1 ? "open task" : `${result.tasks} open tasks`}.` : "Marked done.");
+/** What something is called in a message: its first words, with nothing after them that a sentence would end on twice. */
+const called = (name) => (name.length > 70 ? `${name.slice(0, 69).trimEnd()}…` : name);
+const stop = (said) => (/[.?!…]$/.test(said) ? said : `${said}.`);
+
+/** What marking an email done did, and which it was: its open tasks are done with it, and its bills (``bills``: how many
+    of them were in the list). The classic pages say it the same way (static/app.js). */
+function doneSaid(result, name, bills = 0) {
+  const tasks = result && result.tasks ? (result.tasks === 1 ? "open task" : `${result.tasks} open tasks`) : "";
+  const along = [tasks, bills > 1 ? `${bills} bills` : ""].filter(Boolean).join(" and ");
+  return stop(`Marked done${along ? `, with its ${along}` : ""}: ${called(name)}`);
+}
 
 function setEmailDone(id, done, item = null) {
+  if (S.busy.has(id)) return; // a second key or click while the first is on its way
   const spec = S.list ? S.list.spec : null;
-  item = item || (S.list && S.list.items ? S.list.items.find((x) => x.emailId === id && (x.kind === "mail" || (x.kind === "focus" && !x.data.action_id))) : null);
-  const leaves = Boolean(item && spec && (item.kind === "focus" || (item.kind === "mail" && spec.folder)));
+  const listed = S.list && S.list.items ? S.list.items.filter((x) => x.emailId === id && !x.leaving) : [];
+  item = item || listed.find((x) => x.kind === "mail") || null;
+  // The rows it takes out of the list: its own in a folder or in Later, and on Today, Tasks and Bills each one it has.
+  const going = listed.filter((x) =>
+    x.kind === "mail" ? spec.folder || (spec.later && done) : done && (x.kind === "focus" || x.kind === "bill" || (x.kind === "task" && spec.status === "open"))
+  );
+  const bills = going.filter((x) => x.kind === "bill").length;
+  const name = (S.email && S.email.id === id && S.email.subject) || (listed[0] && listed[0].data.subject) || "the email";
+  const stays = !going.length && item && item.kind === "mail" ? item : null;
   let putBack = () => {};
-  const setOpen = (value) => {
+  const show = (value) => {
     if (S.email && S.email.id === id) {
       S.email.done = value;
       if (S.shown === `email:${id}`) drawEmail({ keepScroll: true });
+    }
+    if (stays) {
+      stays.done = stays.data.done = value;
+      renderItems();
     }
   };
   return optimistic({
     item,
     apply() {
-      setOpen(done);
-      if (!item) return;
-      if (leaves) putBack = leave(item);
-      else {
-        item.done = item.data.done = done;
-        renderItems();
-      }
+      show(done);
+      if (going.length) putBack = leaveAll(going);
     },
     revert() {
-      setOpen(!done);
-      if (!item) return;
-      if (leaves) putBack();
-      else {
-        item.done = item.data.done = !done;
-        renderItems();
+      show(!done);
+      putBack();
+    },
+    request: async () => {
+      S.busy.add(id);
+      try {
+        return await postJSON(`/api/mail/${enc(id)}/done`, { done });
+      } finally {
+        S.busy.delete(id);
       }
     },
-    request: () => postJSON(`/api/mail/${enc(id)}/done`, { done }),
     undo: () => postJSON(`/api/mail/${enc(id)}/done`, { done: !done }),
-    message: (result) => (done ? doneSaid(result) : result.message || "Back in its list."),
+    message: (result) => (done ? doneSaid(result, name, bills) : result.message || "Back in its list."),
     // Its open tasks were done with it, or are open again: the open email shows them.
-    changed: () => S.email && S.email.id === id && refreshEmail(),
+    changed() {
+      if (S.email && S.email.id === id) refreshEmail();
+      if (bills) poll(); // the totals beside the list
+    },
   });
 }
 
@@ -1460,6 +1664,8 @@ function setTask(actionId, status, item = null) {
   // in the list moves on.
   const stay = !item && Boolean(S.email && (S.email.tasks.some((t) => t.id !== actionId && t.status === "open") || $(".draft", reader)));
   item = item || (S.list && S.list.items ? S.list.items.find((x) => (x.kind === "task" && x.key === actionId) || (x.kind === "focus" && x.data.action_id === actionId)) : null);
+  const ticked = S.email && S.email.tasks.find((t) => t.id === actionId);
+  const title = (ticked && ticked.title) || (item && item.data.title) || "";
   // On Today, an email with another task to do stays where it is, and shows that one next.
   const place = item && item.kind === "focus" && status === "done" && item.data.more_tasks > 0 ? S.list.items.indexOf(item) : -1;
   if (place >= 0) S.stay.set(item.emailId, place);
@@ -1497,7 +1703,7 @@ function setTask(actionId, status, item = null) {
     },
     request: () => postJSON(`/api/tasks/${enc(actionId)}`, { status }),
     undo: () => postJSON(`/api/tasks/${enc(actionId)}`, { status: back }),
-    message: (result) => result.message || (status === "done" ? taskSaid(result) : "Task reopened."),
+    message: (result) => result.message || (status === "done" ? taskSaid(result, title) : "Task reopened."),
     changed: () => {
       // Done with its last task, or not after all; or put away until later, and the task waits with it.
       if (S.email && S.email.tasks.some((t) => t.id === actionId)) refreshEmail();
@@ -1506,12 +1712,14 @@ function setTask(actionId, status, item = null) {
   });
 }
 
-/** What ticking a task did: the next one's turn, or that its email is done with its last (static/app.js says the same). */
-function taskSaid({ left, closed, bill, held }) {
-  if (closed) return "Task done. It was the last one, so the email is done too.";
-  if (bill) return "Task done. The bill stays in Bills to pay until you mark it done there.";
-  if (held && !left) return "Task done. The email is still held as possible payment fraud.";
-  return left ? `Task done. ${plural(left, "more task")} on this email.` : "Task done.";
+/** What ticking a task did, and which it was: the next one's turn, or that its email is done with its last (static/app.js
+    says the same). */
+function taskSaid({ left, closed, bill, held }, title) {
+  const said = title ? stop(`Task done: ${called(title)}`) : "Task done.";
+  if (closed) return `${said} It was the last one, so the email is done too.`;
+  if (bill) return `${said} The bill stays in Bills to pay until you mark it done there.`;
+  if (held && !left) return `${said} The email is still held as possible payment fraud.`;
+  return left ? `${said} ${plural(left, "more task")} on this email.` : said;
 }
 
 /* ---------- What came in ---------- */
@@ -1523,18 +1731,16 @@ async function onToday(button, ask, undo, said) {
     const done = await ask();
     afterChange(done.counts);
     poll();
-    toast(said(done), {
-      action: "Undo",
-      ms: 8000,
-      onAction: async () => {
-        try {
-          afterChange((await undo(done)).counts);
-          poll();
-        } catch (error) {
-          toast(error.message, { tone: "error" });
-        }
-      },
-    });
+    undoable(said(done), async () => {
+      try {
+        afterChange((await undo(done)).counts);
+        poll();
+        return true;
+      } catch (error) {
+        toast(error.message, { tone: "error" });
+        return false;
+      }
+    }, 8000);
   } catch (error) {
     button.disabled = false;
     toast(error.message, { tone: "error" });
@@ -1564,6 +1770,7 @@ const todayActions = { processMail, loadSample, loadModel, keepModel, sortAgain,
 
 /** Narrow the list to one of the overview's groups; again, back to all. */
 function showGroup(group) {
+  S.at = -1;
   S.filter = S.filter === group ? "all" : group;
   renderItems();
 }
@@ -1574,17 +1781,15 @@ async function clearOldBills(button) {
   try {
     const done = await postJSON("/api/bills/old/done");
     billsChanged(done.counts);
-    toast(`${plural(done.bills.length, "bill")} marked done.`, {
-      action: "Undo",
-      ms: 8000,
-      onAction: async () => {
-        try {
-          billsChanged((await postJSON("/api/bills/old/done", { undo: done.bills })).counts);
-        } catch (error) {
-          toast(error.message, { tone: "error" });
-        }
-      },
-    });
+    undoable(`${plural(done.bills.length, "bill")} marked done.`, async () => {
+      try {
+        billsChanged((await postJSON("/api/bills/old/done", { undo: done.bills })).counts);
+        return true;
+      } catch (error) {
+        toast(error.message, { tone: "error" });
+        return false;
+      }
+    }, 8000);
   } catch (error) {
     button.disabled = false;
     toast(error.message, { tone: "error" });
@@ -1610,8 +1815,8 @@ function setBill(item, mark) {
     (result) => {
       billsChanged(result.counts);
       const more = result.left ? ` ${plural(result.left, "other bill")} of this email ${result.left === 1 ? "stays" : "stay"} to pay.` : "";
-      const said = mark === "not_bill" ? `${billName(bill)} is taken off: not a bill.${more}` : more ? `${billName(bill)} marked done.${more}` : doneSaid(result);
-      toast(said, { action: "Undo", ms: 6500, onAction: () => putBillBack(bill) });
+      const said = mark === "not_bill" ? `${billName(bill)} is taken off: not a bill.${more}` : more ? `${billName(bill)} marked done.${more}` : doneSaid(result, billName(bill));
+      undoable(said, () => putBillBack(bill));
     },
     (error) => {
       back();
@@ -1626,9 +1831,27 @@ async function putBillBack(bill, button) {
   if (button) button.disabled = true;
   try {
     billsChanged((await postJSON("/api/bills/mark", { id: bill.id, bill: bill.key, mark: "" })).counts);
+    return true;
   } catch (error) {
     if (button) button.disabled = false;
     toast(error.message, { tone: "error" });
+    return false;
+  }
+}
+
+/** What you say about paying a bill (a hold, its end, an OK you were given), with Undo. ``undo``: the bill it was set
+    on, when that isn't the one named. False when it was refused, with why. */
+async function payMark(mark) {
+  try {
+    const result = await postJSON("/api/bills/pay", mark);
+    billsChanged(result.counts);
+    if (S.email) ctx.reload();
+    const undo = { id: mark.id, bill: mark.bill || "", state: "undo" };
+    toast(result.message, mark.state === "undo" ? { tone: "ok" } : { action: "Undo", ms: 6500, onAction: () => payMark(undo) });
+    return true;
+  } catch (error) {
+    toast(error.message, { tone: "error", ms: 6000 });
+    return false;
   }
 }
 
@@ -1651,17 +1874,19 @@ async function setLater(id, until, { undo = false } = {}) {
     result = await postJSON(`/api/mail/${enc(id)}/later`, { until, undo });
   } catch (error) {
     toast(error.message, { tone: "error" });
-    return;
+    return false;
   }
   const spec = S.list && S.list.spec;
   const stays = !spec || spec.key === "all" || spec.q || spec.key === "tasks:all" || spec.kind === "fraud" || spec.kind === "coding" || spec.kind === "bill";
   const goes = !stays && Boolean(until) !== Boolean(spec.later);
-  if (goes && S.list.items) for (const item of S.list.items.filter((x) => x.emailId === id)) leave(item);
+  const rows = goes && S.list.items ? S.list.items.filter((x) => x.emailId === id && !x.leaving) : [];
+  if (rows.length) leaveAll(rows);
   afterChange(result.counts);
   // Undone, or a list it stays in: read again (Today ranks its rows).
   if (!goes && spec) ensureList(spec.key, { force: true });
   if (S.email && S.email.id === id) reloadEmail();
-  toast(result.message, undo ? {} : { action: "Undo", ms: 8000, onAction: () => setLater(id, result.was, { undo: true }) });
+  if (undo) toast(result.message);
+  else undoable(result.message, () => setLater(id, result.was, { undo: true }).then(() => false), 8000); // it says so itself
 }
 
 /** What the keys act on: the email being read (``email``), with its row in the list when it has one there, or else the
@@ -1675,20 +1900,31 @@ function underKeys() {
   return { email: null, item: chosen && chosen.emailId === S.route.emailId ? chosen : null }; // still opening
 }
 
-/** A held email is dealt with in its fraud check: shown there, with why. */
-function showCheck() {
-  toast("Held as possible payment fraud: check it by phone first.");
+/** A held email is dealt with in its fraud check: shown there with the keys on it, and why (``said``). */
+function showCheck(said = "") {
+  if (said) toast(said);
   const box = $("#rd-fraud", reader);
-  if (box) {
-    if (box.tagName === "DETAILS") box.open = true;
-    box.scrollIntoView({ behavior: reducedMotion() ? "auto" : "smooth", block: "start" });
-  }
+  if (!box) return;
+  box.scrollIntoView({ behavior: reducedMotion() ? "auto" : "smooth", block: "start" });
+  takeKeys(box);
 }
+
+/** The keys go on from here: a part of the page that isn't a control itself, or a closed part's line, opened. */
+function takeKeys(target) {
+  if (target.tagName === "DETAILS") {
+    target.open = true;
+    return ($("summary", target) || target).focus({ preventScroll: true });
+  }
+  if (!target.matches("a[href], button, input, select, textarea, [tabindex]")) target.setAttribute("tabindex", "-1");
+  target.focus({ preventScroll: true });
+}
+
+const CHECK_FIRST = "Held as possible payment fraud: check it by phone first.";
 
 function laterSelected() {
   const { email, item } = underKeys();
   if (!email && !item) return;
-  if (email ? email.locked : needsReview(item)) return email ? showCheck() : toast("Held as possible payment fraud: check it by phone first.");
+  if (email ? email.locked : needsReview(item)) return email ? showCheck(CHECK_FIRST) : toast(CHECK_FIRST);
   askLater(email ? email.id : item.emailId);
 }
 
@@ -1706,10 +1942,15 @@ function doneItem(item) {
 
 function doneSelected() {
   const { email, item } = underKeys();
-  if (email && email.locked) return showCheck();
-  // Fraud check and AP coding list mail without a Done of their own: the open email's own is meant.
-  if (item && !(email && (item.kind === "fraud" || item.kind === "coding"))) return doneItem(item);
-  if (email && email.folder) return setEmailDone(email.id, !email.done);
+  if (email) {
+    // An email is open: what its own Done button does, whichever list it was opened from.
+    if (toReview(email)) return showCheck(CHECK_FIRST);
+    return email.folder ? setEmailDone(email.id, !email.done) : undefined;
+  }
+  if (!item || item.leaving || item.busy) return;
+  // Stepping through the emails, or the next one still opening: the same, for the one the key has reached.
+  if (S.route.emailId && !S.route.file && ["focus", "task", "bill"].includes(item.kind) && !needsReview(item)) return setEmailDone(item.emailId, true);
+  return doneItem(item);
 }
 
 /* ---------- Live status ---------- */
@@ -1954,7 +2195,9 @@ function finished(job) {
   const cloud = result.graph_note ? ` ${result.graph_note}` : "";
   // The start loaded a model in LM Studio (or couldn't, and says why).
   const load = result.model_load || null;
-  const loaded = load ? ` ${load.message}` : "";
+  // No model was running: said only to someone whose mail one has read, as the classic page does.
+  const without = !result.model && !load && S.meta && S.meta.counts && S.meta.counts.read_by_bionic;
+  const loaded = load ? ` ${load.message}` : without ? " No local model was running, so your mail was sorted without it." : "";
   // The model stopped reading partway (it ran out of memory, say): why, and what to do, never a toast that says all
   // is well while the mail waits unread.
   const stopped = result.model && result.model_note ? ` ${result.model_note}` : "";
@@ -2102,25 +2345,52 @@ function localMail(words) {
   for (const { items } of S.cache.values()) {
     for (const item of items || []) {
       if (!hasWords(item.text, words)) continue;
-      out.push({ id: item.emailId, subject: item.data.subject || item.data.title, sender: item.data.sender, locked: item.data.locked });
+      const { subject, title, sender, sender_email, locked, amount_label, when } = item.data;
+      out.push({ id: item.emailId, subject: subject || title, sender, sender_email, locked, amount_label, when });
     }
   }
   return out;
 }
 
+/** What can be done with the open email, for Ctrl+K: while it is held as possible payment fraud, only its check. */
+function aboutOpen() {
+  const d = S.route && S.route.emailId ? S.email : null;
+  if (!d) return [];
+  // From one of its files, what is done on the email itself goes back to it first.
+  const onIt = (act) => () => {
+    if (S.route.file) navigate(mailUrl(d.id));
+    act();
+  };
+  if (toReview(d)) return [{ label: "Review warning", icon: "fraud", keywords: "fraud check payment", keys: "e", run: onIt(() => showCheck()) }];
+  return [
+    d.folder ? { label: d.done ? "Undo done" : "Mark done", icon: d.done ? "undo" : "check", keywords: "done finished", keys: "e", run: () => setEmailDone(d.id, !d.done) } : null,
+    d.locked ? null : d.later ? { label: "Bring back", icon: "undo", keywords: "later", run: () => setLater(d.id, "") } : { label: "Later", icon: "later", keywords: "put away snooze", keys: "l", run: () => askLater(d.id) },
+    { label: "Draft a reply", icon: "pen", keywords: "write answer", run: onIt(() => draftReply(d, $(".rd", reader))) },
+    { label: "Ask about it", icon: "chat", keywords: "question this email", run: () => chat.ask("What does this email need from me?", d.id) },
+    d.original_locked ? null : { label: "Open in Outlook", icon: "mail", keywords: "original mail app", run: () => openOriginal(d) },
+  ].filter(Boolean);
+}
+
+/** The keys that go to a page: "g t" for Today. */
+const goKeys = (url) => {
+  const found = Object.entries(GO).find(([, to]) => to === url);
+  return found ? `g ${found[0]}` : "";
+};
+
 const overlays = createOverlays({
   overlay: $("#overlay"),
+  about: aboutOpen,
   localMail,
   ask: (question) => chat.ask(question),
   openMail: (id) => navigate(mailUrl(id)),
   commands: () => [
-    ...NAV.filter((item) => item.id).map((item) => ({ label: item.label, icon: item.icon, keywords: item.id === "today" ? "focus home" : "go", run: () => navigate(item.url) })),
-    { label: "Ask CloseDesk", icon: "chat", keywords: "chat question", run: () => chat.open() },
+    ...NAV.filter((item) => item.id).map((item) => ({ label: item.label, icon: item.icon, keywords: item.id === "today" ? "focus home" : "go", keys: goKeys(item.url), run: () => navigate(item.url) })),
+    { label: "Ask CloseDesk", icon: "chat", keywords: "chat question", keys: "c", run: () => chat.open() },
     { label: "Process new mail", icon: "refresh", keywords: "import run", run: processMail },
     { label: isDark() ? "Switch to light theme" : "Switch to dark theme", icon: isDark() ? "sun" : "moon", keywords: "theme dark light", run: () => setTheme(isDark() ? "light" : "dark") },
     { label: root.dataset.colors === "color-blind" ? "Turn off colors for color blindness" : "Turn on colors for color blindness", icon: "eye", keywords: "color colour blind red orange green", run: toggleColors },
-    { label: root.dataset.rail === "collapsed" ? "Show the side bar labels" : "Collapse the side bar", icon: "sidebar", keywords: "rail sidebar", run: toggleRail },
-    { label: "Keyboard shortcuts", icon: "help", keywords: "keys help", run: () => overlays.help() },
+    { label: root.dataset.rail === "collapsed" ? "Show the side bar labels" : "Collapse the side bar", icon: "sidebar", keywords: "rail sidebar", keys: "[", run: toggleRail },
+    { label: "Keyboard shortcuts", icon: "help", keywords: "keys help", keys: "?", run: () => overlays.help() },
     { label: "Classic view", icon: "classic", keywords: "old dashboard", run: () => (location.href = "/") },
   ],
 });
@@ -2154,8 +2424,7 @@ document.addEventListener("click", (event) => {
       if (target.tagName === "DETAILS") target.open = true;
       target.scrollIntoView({ behavior: reducedMotion() ? "auto" : "smooth", block: "start" });
       // The keys go on from there; on a page of its own (Settings, the digest) there is no list to skip to.
-      const to = target === listPane && !target.offsetParent ? reader : target;
-      if (to.hasAttribute("tabindex")) to.focus({ preventScroll: true });
+      takeKeys(target === listPane && !target.offsetParent ? reader : target);
     }
     return;
   }
@@ -2164,6 +2433,12 @@ document.addEventListener("click", (event) => {
   if (url.origin !== location.origin || !url.pathname.startsWith("/app")) return;
   event.preventDefault();
   if (anchor.dataset.key) S.sel = anchor.dataset.key;
+  // On a bill's row, what a colleague wrote opens their email there; the rest of the row opens the bill.
+  const said = anchor.dataset.key ? event.target.closest("[data-said]") : null;
+  if (said) {
+    S.focus = { emailId: said.dataset.said, at: "said" };
+    return navigate(mailUrl(said.dataset.said));
+  }
   const mail = url.pathname.match(/^\/app\/mail\/([^/]+)$/);
   if (mail && reader.contains(anchor)) {
     const id = decodeURIComponent(mail[1]);
@@ -2224,23 +2499,25 @@ document.addEventListener("keydown", (event) => {
   // A chat button still receives letter keys. Don't let them change mail behind the chat.
   if (chatCovers() || $("#chat").contains(event.target)) return;
   if (isTyping(event.target) || event.metaKey || event.ctrlKey || event.altKey) return;
+  // Caps Lock makes a "J" of the j key: the same key.
+  const key = event.key.length === 1 && !event.shiftKey ? event.key.toLowerCase() : event.key;
   if (goPending) {
     clearTimeout(goPending);
     goPending = 0;
-    if (GO[event.key]) {
+    if (GO[key]) {
       event.preventDefault();
-      navigate(GO[event.key]);
+      navigate(GO[key]);
     }
     return;
   }
   // The calendar's own keys: t today, d / w / m the view, ← / → back and on.
   if (S.route && S.route.view === "calendar" && calendarPage && calendarPage.isConnected && calendarPage.keys(event)) return;
   // On a full page (the digest, Setup), the list behind it is hidden: its keys mustn't act on it.
-  if (ws.classList.contains("doc") && ["j", "k", "ArrowDown", "ArrowUp", "Enter", "o", "e", "l"].includes(event.key)) return;
+  if (ws.classList.contains("doc") && ["j", "k", "ArrowDown", "ArrowUp", "Enter", "o", "e", "l"].includes(key)) return;
   const inList = listPane.contains(document.activeElement) || document.activeElement === document.body;
   // A control or a focusable box in the reader (the Page tab's boxes, a table) takes Enter itself; the list doesn't.
   const onControl = event.target.closest && event.target.closest('a, button, summary, [role=tab], [role=button], [tabindex="0"]:not([role=listbox])');
-  switch (event.key) {
+  switch (key) {
     case "j":
       event.preventDefault();
       return move(1);
@@ -2251,10 +2528,10 @@ document.addEventListener("keydown", (event) => {
     case "ArrowUp":
       if (!inList || onControl) return;
       event.preventDefault();
-      return move(event.key === "ArrowDown" ? 1 : -1);
+      return move(key === "ArrowDown" ? 1 : -1);
     case "Enter":
     case "o":
-      if (event.key === "Enter" && onControl) return;
+      if (key === "Enter" && onControl) return;
       if (!S.sel) return;
       event.preventDefault();
       return openSelected();
@@ -2262,6 +2539,10 @@ document.addEventListener("keydown", (event) => {
       event.preventDefault();
       if (event.repeat) return; // held down: once
       return doneSelected();
+    case "z":
+      event.preventDefault();
+      if (!event.repeat) undoLast();
+      return;
     case "l":
       event.preventDefault();
       return laterSelected();

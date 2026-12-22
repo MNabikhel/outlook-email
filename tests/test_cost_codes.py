@@ -348,3 +348,68 @@ def test_the_invoice_panel_names_the_control_that_is_on_the_page(settings, store
     page = TestClient(web.create_app(settings, store)).get("/inbox/n").text
     assert "Choose a code</summary>" in page and "Choose one with <b>Choose a code</b>" in page
     assert "<b>Revise</b>" not in page
+
+
+# The job an invoice names ------------------------------------------------------------------------------------------
+
+JOBS = [
+    ("Electrical", "23092.03300.100"), ("Concrete", "23092.03100.100"),
+    ("Electrical", "24118.03300.100"), ("Plumbing", "24118.02200.100"),
+    ("Electrical", "24119.02600.100"), ("Office supplies", "1100.6110.100"),
+]
+SUB = "Summit Electrical LLC\nProgress billing\n"
+
+
+def _coded_on(settings, store, first: str, then: str, code: str = "23092.03300.100", rows=JOBS) -> dict:
+    """What the second invoice of a sub is suggested, its first one coded to ``code``."""
+    _write_codes(settings, rows)
+    store.upsert_email(_invoice("j1", text=SUB + first))
+    store.upsert_email(_invoice("j2", text=SUB + then))
+    cost_codes.refresh(store, settings)
+    cost_codes.revise(store, settings, "j1", [code])
+    return store.cost_coding("j2")
+
+
+def _codes_of(items) -> list[str]:
+    return [item["code"] for item in items]
+
+
+@pytest.mark.parametrize("names", ["Job: 24-118 Riverside Medical", "Project no. 24118", "PROJECT: 24-118"])
+def test_a_sub_on_another_job_gets_the_same_account_under_that_job(settings, store, names):
+    coding = _coded_on(settings, store, "Job 23-092", names)
+    assert _codes_of(coding["codes"]) == ["24118.03300.100"]
+    assert coding["codes"][0]["source"] == "the account you used for this vendor on 23092, under this job"
+    [last] = [item for item in coding["others"] if item["code"] == "23092.03300.100"]
+    assert last["source"] == "last used on 23092" and last["named"]
+
+
+def test_the_codes_used_on_the_job_before_come_first(settings, store):
+    _coded_on(settings, store, "Job 24-118", "Job 23-092", code="24118.02200.100")
+    cost_codes.revise(store, settings, "j2", ["23092.03300.100"])
+    store.upsert_email(_invoice("j3", text=SUB + "Job 24-118"))
+    cost_codes.refresh(store, settings)
+    coding = store.cost_coding("j3")
+    assert _codes_of(coding["codes"]) == ["24118.02200.100"] and coding["codes"][0]["source"] == cost_codes.SENDER_HISTORY
+
+
+def test_no_code_of_another_job_is_suggested_when_this_one_has_none_like_it(settings, store):
+    coding = _coded_on(settings, store, "Job 23-092", "Job 24-119", rows=[row for row in JOBS if row[1] != "24119.02600.100"] + [("Roofing", "24119.07500.100")])
+    assert coding["codes"] == [] and coding["status"] == "unmatched"
+    assert _codes_of(coding["others"]) == ["23092.03300.100"]
+
+
+def test_a_job_the_workbook_lacks_doesnt_get_the_last_jobs_code(settings, store):
+    coding = _coded_on(settings, store, "Job 23-092", "Job 25-300")
+    assert coding["codes"] == [] and _codes_of(coding["others"])[-1] == "23092.03300.100"
+
+
+def test_a_vendors_own_job_number_changes_nothing(settings, store):
+    coding = _coded_on(settings, store, "Job 44713", "Job 44790", code="1100.6110.100")
+    assert _codes_of(coding["codes"]) == ["1100.6110.100"] and coding["codes"][0]["source"] == cost_codes.SENDER_HISTORY
+
+
+@pytest.mark.parametrize("po, job", [("24-118-031", True), ("24118-44", True), ("24-1187", False)])
+def test_a_po_names_the_job_only_when_a_whole_part_of_it_does(settings, store, po, job):
+    email = _invoice("po", text=f"Summit\nPO {po}")
+    email.extracted.po_numbers = [po]
+    assert ("24118" in cost_codes.jobs_on(email)) is job

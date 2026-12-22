@@ -1651,8 +1651,8 @@ def _copies_once(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _bill_line(bill: dict[str, Any], numbers: dict, why: str = "") -> str:
-    what = " ".join(part for part in (bill["invoice"], bill["amount_label"]) if part)
-    why = "; ".join(part for part in (bill["due_note"], bill["note"], bills_warned(bill), why) if part)
+    what = " ".join(part for part in (bill["pay_app"], bill["invoice"], bill["amount_label"]) if part)
+    why = "; ".join(part for part in (bill["due_note"], bill["note"], bill["check"], bills_warned(bill), *(said["line"].rstrip(".") for said in (bill["hold"], bill["ok"], bill["credit"]) if said), why) if part)
     ref = f" [{numbers[bill['id']]}]" if bill["id"] in numbers else ""
     day = f"{day_words(bill['due'], date.fromisoformat(bill['due']))} · " if bill["due"] else "No due date · "
     return f"- {day}**{bill['vendor']}**" + (f" · {what}" if what else "") + (f" ({why})" if why else "") + ref
@@ -2363,6 +2363,14 @@ def answer_stream(
     if current is not None and _should_read_files(ws, question, focus if about_today else None):
         outcome: dict[str, Any] = {}
         offer = yield from _vision_first(store, settings, ws, current, question, outcome)
+        held_now = store.get_email(current.id) if outcome.get("ran") else None
+        if held_now is not None and attachments_locked(held_now):
+            # What was just read on its pages has it held as possible payment fraud: the model is given none of it.
+            yield {"type": "reading", "state": "done"}
+            yield {"type": "sources", "sources": source_cards([held_now], settings), "mode": "lookup", "warning": FRAUD_WARNING}
+            yield {"type": "delta", "text": held_answer(store, held_now)}
+            yield {"type": "done"}
+            return
         if outcome.get("ran") and state["loaded"]:
             # LM Studio loaded the page reader: with room for one model only, it may have unloaded this one for it.
             state["loaded"] = loaded_now(check_model(settings, use_cache=False), wait.model)
@@ -2530,7 +2538,7 @@ def _vision_first(
         return None
     files = named or files
     if not files:
-        return None
+        return _given_up(store, settings, current, question, reader, outcome)
     pages = sum(len(todo) for *_rest, todo in files)
     seconds = vision.estimate(store, settings, pages)
     if vision.reads_by_default(settings) and (
@@ -2577,6 +2585,8 @@ def _vision_first(
                     outcome["failed"] = f"{reader} couldn't read {att.filename} page {page} ({why})"
                     yield {"type": "step", "text": f"{reader} couldn't read {att.filename} page {page} ({why}); the answer uses what was read."}
                     break
+                if one.held:
+                    return None
             if stopped:
                 break
         fresh = chats.chat_mail(store, chats.chat_id_of(current.id)) if chats.chat_id_of(current.id) else store.get_email(current.id)
@@ -2602,12 +2612,14 @@ def _vision_first(
             if one.failed:
                 why = re.sub(r"^page \d+: ", "", one.failed[0])
                 outcome["failed"] = f"{reader} couldn't read {att.filename} ({why})"
+            if one.held or one.down:
+                break
         fresh = chats.chat_mail(store, chats.chat_id_of(current.id)) if chats.chat_id_of(current.id) else store.get_email(current.id)
         if fresh is not None:
             ws.sources[:] = [as_model_reads(store, fresh) if email.id == current.id else email for email in ws.sources]
         return None
     position, att, _data, todo = files[0]
-    single = vision.estimate(store, settings, len(todo))
+    single = vision.estimate(store, settings, min(len(todo), vision.MAX_PAGES))
     if settings.vision_mode == "ask":
         how = "waits for you to ask"
     elif single is not None:
@@ -2620,6 +2632,27 @@ def _vision_first(
         "estimate": round(single) if single is not None else None, "question": question,
         "text": f"{att.filename} has {len(todo)} page{'s' if len(todo) != 1 else ''} the vision model could read too, "
         f"beside {'OCR' if vision.looks_scanned(att) else 'the PDF text'}. {vision.offer_text(len(todo), single)}",
+    }
+
+
+def _given_up(store: Store, settings: Settings, current: EmailRecord, question: str, reader: str, outcome: dict) -> dict[str, Any] | None:
+    """The offer to read again the pages the reader failed on more than once, which it no longer tries by itself: said,
+    or the answer would leave them out without a word."""
+    try:
+        files = vision.files_to_read(store, settings, current, doubtful=False, retry_failed=True)
+    except Exception:
+        return None
+    files = [item for item in files if item[1].filename.lower() in question.lower()] or files
+    if not files:
+        return None
+    position, att, _data, todo = files[0]
+    count = f"{len(todo)} page{'s' if len(todo) != 1 else ''}"
+    single = vision.estimate(store, settings, min(len(todo), vision.MAX_PAGES))
+    outcome["offered"] = f"{reader} couldn't read {count} of {att.filename} before, so it no longer tries by itself"
+    return {
+        "type": "vision", "email_id": current.id, "n": position, "file": att.filename, "pages": len(todo),
+        "estimate": round(single) if single is not None else None, "question": question,
+        "text": f"{reader} couldn't read {count} of {att.filename} before. {vision.offer_text(len(todo), single)}",
     }
 
 
@@ -3135,7 +3168,7 @@ _ECHO_RE = re.compile(
         r"\s+".join(re.escape(word) for word in text.split()[:6])
         for text in (
             VERIFY, ANSWER_FROM_READING, TOOLS_GUIDE, SYSTEM,
-            "What you read with tools:", "Your draft answer:", "Your notes:", "Notes from earlier reading",
+            "What you read with tools:", "Your draft answer:", "Notes from earlier reading",
         )
     )
     + r"|(?:^|\n)[^\n]*· \d+ sections? · [\d,]+ characters"
@@ -3144,7 +3177,11 @@ _ECHO_RE = re.compile(
     # copied after the answer. Not an answer that says what day it is ("Today is 2026-10-06, so ...", or
     # "\nToday is 2026-10-08. It is 7 days overdue.").
     + r"|(?:^|\n)Today is \d{4}-\d\d-\d\d\.[ \t]*\n\s*(?:Focus list|Emails:|\[\d+\] \d{4}-\d\d-\d\d · )"
-    + r"|(?:(?<=[.!?]\s)|(?<=\n)|^)(?:[^.!?\n]|[.!?](?!\s))*\bnot asked about\b",
+    # The prompt's own words only: "Your notes:" with the list under it, its line for a file it didn't show, and that
+    # said as a sentence. "Grant has not asked about the lease" is an answer.
+    + r"|\bYour notes:[ \t]*\n\s*- "
+    + r"|(?:^|\n)[^\n]*; not asked about, read it with\b"
+    + r"|(?:(?<=[.!?]\s)|(?<=\n)|^)(?:[^.!?\n]|[.!?](?!\s))*\bis also attached, but (?:it )?is not asked about\b",
     re.IGNORECASE,
 )
 # The header line left on its own at the end of the answer, or just before an echo that was cut off.

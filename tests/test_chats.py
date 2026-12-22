@@ -139,3 +139,21 @@ def test_a_long_file_name_is_shortened_but_keeps_its_extension(client, settings)
     assert not (settings.inbox_extracted / f"chat-{chat_id}" / card["name"]).exists()
     assert chats._kept_name("C:\\Users\\me\\" + "x" * 200 + ".pdf") == "x" * 146 + ".pdf"
     assert chats._kept_name("short name.xlsx") == "short name.xlsx"
+
+
+def test_answers_written_at_the_same_time_are_kept_with_their_own_questions(loaded):
+    """Two conversations answered at once are saved one between the other; an earlier version could save two questions
+    of one conversation before both answers, and which answer is whose can't be told then."""
+    model = {"mode": "model", "sources": []}
+    for chat_id in ("aaaaaaaaaaaa", "bbbbbbbbbbbb", "cccccccccccc"):
+        loaded.create_chat(chat_id)
+    loaded.add_chat_turn("aaaaaaaaaaaa", "user", "What does the insurance cost?")
+    loaded.add_chat_turn("bbbbbbbbbbbb", "user", "What is the lease payment?")
+    loaded.add_chat_turn("aaaaaaaaaaaa", "assistant", "The insurance is $18,400.", model)
+    loaded.add_chat_turn("bbbbbbbbbbbb", "assistant", "The lease is $9,100.", model)
+    for role, text in (("user", "What is the audit fee?"), ("user", "What is the rent?"), ("assistant", "The fee is $700."), ("assistant", "The rent is $800.")):
+        loaded.add_chat_turn("cccccccccccc", role, text, model if role == "assistant" else None)
+    assert {(pair["question"], pair["answer"]) for pair in loaded.past_exchanges()} == {
+        ("What does the insurance cost?", "The insurance is $18,400."),
+        ("What is the lease payment?", "The lease is $9,100."),
+    }

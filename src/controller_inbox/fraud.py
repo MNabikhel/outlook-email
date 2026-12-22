@@ -952,10 +952,72 @@ def dropped_file_body(email_id: str, sender_email: str, body: str, files: list[t
     return "\n\n".join([body, *(text or "" for _name, text in files)])
 
 
-def assess_email(store: "Store", ctx: TrustContext, email: "EmailRecord") -> FraudCheck:
+# How long the pieces are that a scan's readings are looked at in.
+_LOOKED_AT = 60_000
+
+
+def _in_pieces(name: str, texts: "Iterable[str]") -> list[tuple[str, str]]:
+    """The pages of a file, put together in pieces that ``assess`` looks at whole."""
+    out, piece = [], ""
+    for text in texts:
+        if piece and len(piece) + len(text) > _LOOKED_AT:
+            out.append((name, piece))
+            piece = ""
+        piece += f"{text}\n\n"
+    return [*out, (name, piece)] if piece.strip() else out
+
+
+def _every_reading(store: "Store", email: "EmailRecord") -> list[tuple[str, str]]:
+    """The text of the email's files as each reader read it. A page read two ways is shown one way, and what only the
+    other one could make out ("we have changed banks") counts all the same."""
+    from controller_inbox.vision import page_text
+
+    readings = store.file_readings([att.id for att in email.attachments])
+    out = [(att.filename, att.extracted_text) for att in email.attachments]
+    for att in email.attachments:
+        pages = [row for _page, row in sorted(readings.get(att.id, {}).items()) if not att.sha256 or row["sha256"] in ("", att.sha256)]
+        out += _in_pieces(att.filename, [row["first"] or "" for row in pages])
+        out += _in_pieces(att.filename, [page_text(row["model_text"] or "") for row in pages])
+    return out
+
+
+def check_read(store: "Store", settings: "Settings", email: "EmailRecord", read: list[tuple[str, str]], *,
+               ctx: TrustContext | None = None, now: datetime | None = None) -> bool:
+    """New text of a stored email's files (file name, text), checked before it is kept: an email it would have been held
+    for when it came is held now, before anybody or any model reads that text. Never lets one go. Returns whether the
+    email is held."""
+    if attachments_locked(email):
+        return True
+    ctx = ctx or trust_context(store, settings)
+    ctx.renew(store, settings)
+    also = [piece for name, text in read for piece in _in_pieces(name, _cut(text))]
+    if assess_email(store, ctx, email, also=also).level != "high":
+        return False
+    email, _check = _check_and_file(store, settings, email, ctx=ctx, now=now, also=also)
+    if held := attachments_locked(email):
+        recheck_passed_on(store, settings, [email.id], ctx=ctx, now=now)
+    return held
+
+
+def held_now(store: "Store", settings: "Settings", email: "EmailRecord", *, ctx: TrustContext | None = None, now: datetime | None = None) -> None:
+    """An email just held: its meetings go, and the mail that passes it on is checked again."""
+    from controller_inbox import calendar_events
+
+    calendar_events.follow_hold(store, settings, email, now=now)
+    recheck_passed_on(store, settings, [email.id], ctx=ctx, now=now)
+
+
+def _cut(text: str) -> list[str]:
+    """A long text in pieces of what ``assess`` looks at, each beginning a little before the last one ended."""
+    text = text or ""
+    return [text[at : at + _LOOKED_AT - 2] for at in range(0, max(len(text), 1), _LOOKED_AT - 1_000)]
+
+
+def assess_email(store: "Store", ctx: TrustContext, email: "EmailRecord", *, also: "Iterable[tuple[str, str]]" = ()) -> FraudCheck:
     """The check of an email stored, or about to be: what it says itself (``assess``), and whether it passes on one
-    that is held, which nobody should pay from either."""
-    files = [(att.filename, att.extracted_text) for att in email.attachments]
+    that is held, which nobody should pay from either. ``also``: text just read from its files (file name, text), not
+    kept with it yet."""
+    files = [*_every_reading(store, email), *also]
     check = assess(
         ctx,
         subject=email.subject,
@@ -1610,6 +1672,7 @@ def _check_and_file(
     store: "Store", settings: "Settings", email: "EmailRecord", *, ctx: TrustContext | None, now: datetime | None, event: str = "",
     settle: bool = True, when: "Callable[[EmailRecord, FraudCheck], bool] | None" = None,
     change: "Callable[[EmailRecord], object] | None" = None, keep: "Callable[[EmailRecord], None] | None" = None,
+    also: "Iterable[tuple[str, str]]" = (),
 ) -> tuple["EmailRecord", FraudCheck | None]:
     """The one way a stored email is checked and filed again. It and its check are saved together, and only on what they
     were worked out from: when the user gave a verdict on it, corrected it, showed a value on it, or trusted or reported
@@ -1617,7 +1680,7 @@ def _check_and_file(
 
     ``when``: whether it needs filing again under this check; otherwise only its caution follows. ``change``: something
     to change on it first, given the email as it is now each time; nothing is done when it returns False. ``keep``: what
-    is put back on it once it is filed, before it is saved."""
+    is put back on it once it is filed, before it is saved. ``also``: see ``assess_email``."""
     from controller_inbox import calendar_events
     from controller_inbox.pipeline import rescore_stored
 
@@ -1626,7 +1689,7 @@ def _check_and_file(
         ctx.renew(store, settings)
         if change is not None and change(email) is False:
             return email, None
-        check = assess_email(store, ctx, email)
+        check = assess_email(store, ctx, email, also=also)
 
         def save(filed: "EmailRecord", changed: bool = True, check: FraudCheck = check) -> None:
             if keep is not None and changed:

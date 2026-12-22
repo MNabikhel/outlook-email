@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import io
 import time
+from datetime import timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -13,7 +14,8 @@ from openpyxl import Workbook
 
 from controller_inbox import ocr, web
 from controller_inbox.folder_mail import ingest_folder
-from controller_inbox.pipeline import ingest_demo
+from controller_inbox.models import RawMessage
+from controller_inbox.pipeline import ingest_demo, process_message
 from helpers import PAGE
 from msgfactory import XLSX, write_msg
 
@@ -187,6 +189,34 @@ def test_correcting_the_category_and_the_fraud_verdict_use_the_same_learning(cli
     assert reported.status_code == 200 and "fraud" in reported.json()["message"].lower()
     assert "fraud_confirmed" in demo.get_email("demo-bec-wire").flags
     assert demo.fraud_log(limit=5)[0]["note"].endswith("Called the CFO; not from us.")
+
+
+def test_ap_coding_before_there_are_codes_says_what_to_do(client, demo, settings):
+    """It said "3 invoices to review." with every row "No code found", and counted 3 in the side bar, while the workbook
+    had no codes at all: nothing to review, and nothing said to fill the workbook in first."""
+    from controller_inbox import cost_codes
+
+    assert api(client, "/api/state")["coding"]["waiting"] is True
+    found = api(client, "/api/coding", status="review")
+    assert found["counts"]["waiting"] is True and {row["status"] for row in found["items"]} == {"waiting"}
+    assert api(client, f"/api/mail/{found['items'][0]['id']}")["coding"]["waiting"] is True
+    page = client.get("/coding").text
+    assert "Add your cost codes to start" in page and "Waiting for your codes" in page and "No code found" not in page.split("coding-table")[1]
+    assert "Needs review</a>" in page and "AP coding <i>" not in page
+    # The first code: they are counted again.
+    path = cost_codes.ensure_workbook(settings)
+    book = Workbook()
+    book.active.append(["Description", "Cost Code"])
+    book.active.append(["Zeppelin hangar", "1100.6110.100"])
+    book.save(path)
+    reply = post(client, "/api/coding/check", {}).json()
+    assert reply["ok"] and reply["counts"]["waiting"] is False and reply["counts"]["review"]
+    assert {row["status"] for row in api(client, "/api/coding", status="review")["items"]} == {"unmatched"}
+    page = client.get("/coding").text
+    assert "Add your cost codes to start" not in page and "AP coding <i>" in page
+    # A workbook that can't be read isn't an empty one.
+    path.write_bytes(b"not a workbook")
+    assert api(client, "/api/state")["coding"]["waiting"] is False and "couldn&#39;t be read" in client.get("/coding").text
 
 
 def test_coding_confirm_and_revise(client, demo, settings):
@@ -506,3 +536,37 @@ def test_the_whole_matter_shows_each_steps_sender_domain_in_lower_case(store, se
     client = TestClient(web.create_app(settings, store))
     steps = client.get("/api/trace/acme-2", headers=PAGE).json()["steps"]
     assert {(step["sender"], step["domain"]) for step in steps} >= {("Dana Ortiz", "acmesteel-billing.com"), ("Dana Ortiz", "acmesteei-billing.com")}
+
+
+def test_a_search_can_give_first_what_starts_with_the_words_typed(client, demo, settings, as_of_now):
+    """Ctrl+K: "ridge" gives Ridgeline before a newer Stonebridge. Without ``order`` the newest stays first."""
+    for n, subject in enumerate(["Ridgeline retainer 100% billed", "Stonebridge rent"]):
+        process_message(
+            RawMessage(
+                id=f"starts-{n}", subject=subject, sender_name="Pat Lee", sender_email="pat@lee.example", received_at=as_of_now - timedelta(hours=2 - n),
+                body_text="See above.", body_preview="", has_attachments=False, attachments=[], internet_message_id=f"<starts-{n}@x>",
+            ),
+            demo, settings, now=as_of_now,
+        )
+
+    def found(q, **more):
+        return [item["subject"] for item in api(client, "/api/mail", q=q, **more)["items"]]
+
+    assert found("ridge").index("Stonebridge rent") < found("ridge").index("Ridgeline retainer 100% billed")
+    assert found("ridge", order="starts")[0] == "Ridgeline retainer 100% billed"
+    assert set(found("ridge", order="starts")) == set(found("ridge")), "only the order changes"
+    assert found("lee.ex rent", order="starts") == ["Stonebridge rent"]
+    assert found("%", order="starts") == found("%") and found("", order="starts") == found("")
+
+
+def test_a_held_email_is_marked_done_only_after_its_check(client, demo):
+    """The classic pages: Review warning in place of Mark done until the fraud check is answered, as in the workspace."""
+    held = next(email.id for email in demo.list_emails(held=True) if not demo.is_done(email.id))
+    done = f'action="/inbox/{held}/done'
+    for path in (f"/inbox/{held}", "/folder/important"):
+        page = client.get(path).text
+        assert done not in page and f'href="/inbox/{held}#fraud">Review warning' in page, path
+    assert 'id="fraud"' in client.get(f"/inbox/{held}").text
+    client.post(f"/inbox/{held}/fraud", data={"choice": "fraud"})
+    page = client.get(f"/inbox/{held}").text
+    assert done in page and ">Review warning<" not in page

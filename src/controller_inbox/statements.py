@@ -26,6 +26,7 @@ from controller_inbox import bills, fraud, invoices, links, statement_lines
 from controller_inbox.actions import received_day, statement_task
 from controller_inbox.config import Settings
 from controller_inbox.extract import currencies_in, extraction_failed
+from controller_inbox.file_kinds import not_read
 from controller_inbox.later import day_label
 from controller_inbox.models import AttachmentRecord, DocumentType, EmailRecord
 from controller_inbox.money import fmt_money, symbol_for
@@ -153,6 +154,12 @@ def _read(email: EmailRecord) -> _Read | None:
     return _Read(everything, {key for _n, _text, found in read for key in found.named}, currency=marks.pop() if len(marks) == 1 else "")
 
 
+def listed(email: EmailRecord) -> int:
+    """How many invoices the statement an email brings lists; 0 when they couldn't be read."""
+    read = _read(email) if _is_statement(email) else None
+    return len(read.owed) if read else 0
+
+
 def _vendor(mail: _Mail, email: EmailRecord) -> _Vendor:
     """Who the statement is from: its sender, or, when a colleague passed it on or it was dropped in the folder, the
     one who sent it to them, or the name printed on it."""
@@ -242,7 +249,7 @@ class _Finder:
         files = other.attachments
         if theirs:
             self.unread += sum(1 for att in files if _READABLE.search(att.filename or "") and att.document_type != _STATEMENT
-                               and (extraction_failed(att.extracted_text) or not (att.extracted_text or "").strip()))
+                               and (extraction_failed(att.extracted_text) or not_read(att.extracted_text) or not (att.extracted_text or "").strip()))
         # The digits of the numbers it has first: most mail has none of them, and that is quick to tell.
         texts = [other.subject or "", other.body_text or "", *other.extracted.invoice_numbers]
         for att in files:
@@ -516,6 +523,7 @@ def _short(day: date, today: date) -> str:
 
 def _not_on_it(store: Store, settings: Settings, email: EmailRecord, vendor: _Vendor, listed: set[str], today: date) -> tuple[list[dict[str, str]], int]:
     """This vendor's bills to pay, received before the statement, that it doesn't list: the first few, and how many more.
+    One on hold is owed all the same.
     Not those due so long ago that Bills to pay sets them apart as most likely paid."""
     ids = set(vendor.ids)
     if not ids:
@@ -523,7 +531,7 @@ def _not_on_it(store: Store, settings: Settings, email: EmailRecord, vendor: _Ve
     found = [
         {"email_id": bill["id"], "number": bill["invoice"], "amount_label": bill["amount_label"], "due_label": bill["due_label"]}
         for group in bills.board(store, settings, today, only=ids)["groups"] for bill in group["bills"]
-        if bill["id"] in ids and bills.is_owed(bill) and bill["invoice"] and key_of(bill["invoice"]) not in listed
+        if bill["id"] in ids and bill["counted"] and bill["group"] != "old" and bill["invoice"] and key_of(bill["invoice"]) not in listed
         and (bill["received_at"] or "") < (email.received_at or "")
     ]
     return found[:MOST_BILLS], max(0, len(found) - MOST_BILLS)
