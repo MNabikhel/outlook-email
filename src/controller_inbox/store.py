@@ -3725,14 +3725,16 @@ class Store:
             return conn.execute(
                 f"""SELECT 1 FROM emails e WHERE e.received_at < ? AND e.id != ? AND NOT {_held_sql("e")}
                       AND (e.flags NOT LIKE '%"payment_caution"%' OR e.flags LIKE '%"fraud_cleared"%')
-                      AND (e.body_text LIKE ? OR EXISTS (SELECT 1 FROM attachments a WHERE a.email_id = e.id AND a.extracted_text LIKE ?)) LIMIT 1""",
-                (before, exclude, f"%*{last4}%", f"%*{last4}%"),
+                      AND (e.body_text LIKE ? OR EXISTS (SELECT 1 FROM attachments a WHERE a.email_id = e.id AND a.extracted_text LIKE ?)
+                           OR (e.flags LIKE '%"fraud_cleared"%' AND e.body_text || ' ' GLOB ?)) LIMIT 1""",
+                (before, exclude, f"%*{last4}%", f"%*{last4}%", f"*[0-9][0-9][0-9][0-9]{last4}[^0-9]*"),
             ).fetchone() is not None
 
     def number_was_known(self, written: Iterable[str], before: str, *, invoices: bool = False) -> bool:
-        """Whether an email from before then, neither held nor cautioned, has this number (written any of these ways) in
-        its text or a file; with ``invoices``, or such an email of any day has it as an invoice's number."""
-        ordinary = f"NOT {_held_sql('e')} AND e.flags NOT LIKE '%\"payment_caution\"%'"
+        """Whether an email from before then, neither held nor cautioned, or that you marked Not fraud, has this number
+        (written any of these ways) in its text or a file; with ``invoices``, or such an email of any day
+        has it as an invoice's number."""
+        ordinary = f"NOT {_held_sql('e')} AND (e.flags NOT LIKE '%\"payment_caution\"%' OR e.flags LIKE '%\"fraud_cleared\"%')"
         with self.connect() as conn:
             for number in sorted(written):
                 if conn.execute(

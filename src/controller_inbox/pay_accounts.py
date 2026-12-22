@@ -138,7 +138,7 @@ def changed(store: Store, email: EmailRecord, *, ours: Collection[str] = (), lea
 _LONG = re.compile(r"(?<![\w.,$€£/#*-])\d{8,17}(?![\w/-]|[.,]\d)")
 _SENDING = re.compile(r"\b(?:pay(?:ment|ing)?|wir(?:e|es|ing)|money|funds|bank(?:ing)?|acct|accounts?|remit(?:tance|-to)?|routing|deposit|ach|switch(?:ed)?)\b", re.IGNORECASE)
 _NOT_AN_ACCOUNT = re.compile(
-    r"\b(?:invoices?|inv|bill|p\.?o\.?|orders?|job|ticket|tracking|check|cheque|ref(?:erence)?|confirmation|case|tel|phone|call|cell|mobile|fax|text|office|desk|direct\s+(?:line|dial)|routing|aba)"
+    r"\b(?:invoices?|inv|bill|p\.?o\.?|orders?|job|ticket|tracking|permit|parcel|check|cheque|ref(?:erence)?|confirmation|case|tel|phone|call|cell|mobile|fax|text|office|desk|direct\s+(?:line|dial)|routing|aba)"
     r"(?:\s+(?:number|no\.?|at|on|me))*\s*[:#.]?\s*$", re.IGNORECASE)
 _ROUTED = re.compile(r"\brouting\s+\*{4}(\d{4})\b", re.IGNORECASE)
 
@@ -175,37 +175,64 @@ _ANOTHER = re.compile(
     re.IGNORECASE,
 )
 _PAY = r"\b(?:pay|paid|send|sent|wire|transfer|remit|deposit|switch|direct|resend|refund|return)\b"
-_ASKS_TO_PAY = re.compile(_PAY + r"|\b(?:pay(?:roll|check|day)|wages|salary|put|update|change|use|key|set)\b", re.IGNORECASE)
+_ASKS_TO_PAY = re.compile(_PAY + r"|\b(?:pay(?:roll|check|day)|wages|salary|put|update|change|use|key|set|release|process|issue)\b", re.IGNORECASE)
 # "Pay the bill to their new account today, 55512345": no bank words, and still where the money goes.
-_PAY_INTO = re.compile(_PAY + r"[^.\n]{0,100}?\b(?:to|into)\s+(?:(?:[\w'-]+\s+){0,4}?(?:account|acct|bank)\b[^.\n]{0,40})?$", re.IGNORECASE)
+_PAY_INTO = re.compile(_PAY + r"[^.\n]{0,100}?(?<!\d{7} )\b(?:to|into)\s+(?:(?:[\w'-]+\s+){0,4}?(?:account|acct|bank)\b[^.\n]{0,40})?$", re.IGNORECASE)
+# "55512345 is Harlan's new acct, pay them there".
+_IS_NEW = re.compile(r"^\s+is\s+(?:[\w'’]+\s+){1,4}?new\s+(?:bank\s+)?(?:account|acct)\b[^.\n]{0,40}?" + _PAY, re.IGNORECASE)
+# "Did the transfer to 0044120112 go out?" and "We opened the new payroll account" ask for no payment.
+_ASKS_WHETHER = re.compile(r"^\W*(?:did|has|was|were)\s+(?:the|that|this|my|our|your)\b", re.IGNORECASE)
+_OPENED = re.compile(r"\bwe(?:'ve|\s+have)?\s+(?:just\s+|also\s+)?opened\b", re.IGNORECASE)
 _NINE = re.compile(r"(?<!\d)\d{9}(?!\d)")
-_BOOKS = re.compile(r"\b(?:g/?l|ledger|cod(?:e|ed|ing)|post(?:ed|ing)?|book(?:ed)?|expensed?|charged?|reclass\w*|journal|accru\w*|cost\s+code)\b", re.IGNORECASE)
+_BOOKS = re.compile(r"\b(?:g/?l|ledger|cod(?:e|ed|ing)|post(?:ed|ing)?|book(?:ed)?|expensed|expense\s+(?:it|this|them|to|accounts?)|charged?|reclass\w*|journal|accru\w*|cost\s+code)\b", re.IGNORECASE)
 
 
 def _routing_number(digits: str) -> bool:
-    """Nine digits that add up as a US bank's routing number does."""
-    return len(digits) == 9 and digits != "0" * 9 and sum(int(one) * weight for one, weight in zip(digits, (3, 7, 1) * 3)) % 10 == 0
+    """Nine digits that begin and add up as a US bank's routing number does."""
+    return len(digits) == 9 and digits != "0" * 9 and (digits[:2] <= "12" or "21" <= digits[:2] <= "32" or "61" <= digits[:2] <= "72" or digits[:2] == "80") and sum(int(one) * weight for one, weight in zip(digits, (3, 7, 1) * 3)) % 10 == 0
 
 
-def _first_time(store: Store, email: EmailRecord) -> bool:
-    """Its sender sent two bills or more before, and never gave an account."""
+def _heard(store: Store, address: str, email: EmailRecord) -> str:
+    """What an address, or its company, sent before this email: "account" when it gave one, "bills" when it sent two or
+    more and never did, else ""."""
     from controller_inbox.fraud import FREEMAIL, domain_of
 
-    domain = domain_of(email.sender_email)
-    who = {"sender": email.sender_email} if domain in FREEMAIL or not domain else {"domain": domain}
+    if not address:
+        return ""
+    domain = domain_of(address)
+    who = {"sender": address} if domain in FREEMAIL or not domain else {"domain": domain}
     before = email.received_at or ""
-    return bool(email.sender_email) and store.bills_before(before, **who) >= 2 and not store.account_mail_before(before, exclude=email.id, **who, limit=1)
+    if store.account_mail_before(before, exclude=email.id, **who, limit=1):
+        return "account"
+    return "bills" if store.bills_before(before, **who) >= 2 else ""
 
 
 _UNSEEN = "Gives an account ending {} to pay, which no earlier email has."
 
 
-def unseen(store: Store, email: EmailRecord, own: str, everything: str, *, colleague: bool, leave_out: Iterable[str] = ()) -> str:
-    """The email gives an account to pay that no ordinary mail named before it, and says that it isn't the usual one, or a
-    colleague asks to pay it, or a vendor whose earlier bills had none gives one, here or in a file: "Gives an account ending 2345 to pay, which no earlier email has.", else "". No list of
+def unseen(store: Store, email: EmailRecord, own: str, everything: str, *, colleague: bool, ours: Collection[str] = (), leave_out: Iterable[str] = ()) -> str:
+    """"Gives an account ending 2345 to pay, which no earlier email has.", or "". The account is one that no ordinary mail
+    named before this email, and the email says it isn't the usual one, or a colleague asks to pay it or passes on a
+    known vendor's bill with it, or a vendor whose earlier bills had none gives one, here or in a file. No list of
     wordings: a bill's own bank details, with nothing said of another account, stay quiet. ``own``: what the sender
     wrote; ``everything``: the thread below it too, where a colleague's "please key it in" has the vendor's letter."""
-    first = lru_cache(maxsize=1)(lambda: _first_time(store, email))
+    from controller_inbox.fraud import domain_of
+    from controller_inbox.invoices import forwarded_from
+
+    heard = lru_cache(maxsize=1)(lambda: _heard(store, email.sender_email, email))
+
+    def first() -> bool:
+        return heard() == "bills"
+
+    def known(last4: str, whole: str = "") -> bool:
+        came = email.received_at or ""
+        return store.account_was_known(last4, came, exclude=email.id) or bool(whole and store.number_was_known({whole}, came))
+
+    @lru_cache(maxsize=1)
+    def passed_on() -> bool:
+        vendor = forwarded_from(email.body_text or "", {*ours, domain_of(email.sender_email)})[1] if colleague else ""
+        return bool(_heard(store, vendor, email)) and not any(known(last4) for last4 in endings(everything))
+
     for text, asked in ((own, colleague), (everything, False)):
         read = set()
         for match, last4, whole in _places(text, sending=False):
@@ -215,20 +242,27 @@ def unseen(store: Store, email: EmailRecord, own: str, everything: str, *, colle
             before, after = text[max(0, start - 240) : start], text[end : end + 80]
             sentence = re.split(r"[.!?]\s|\n[ \t]*\n", before)[-1]
             # "Ally 124003116, 1103384421": a routing number beside it that nobody called one.
-            beside = [*_NINE.findall(before[-25:]), *_NINE.findall(after[:25])]
+            # Not a PO or a permit number that happens to add up as one.
+            nines = [(start - 25 + one.start(), one.group(0)) for one in _NINE.finditer(before[-25:].rjust(25))] + [(end + one.start(), one.group(0)) for one in _NINE.finditer(after[:25])]
+            beside = [number for at, number in nines if (label := _NOT_AN_ACCOUNT.search(text[max(0, at - 40) : at])) is None or _ROUTING.search(label.group(0))]
             if _routing_number(whole) and any(8 <= len(number) <= 17 for number in re.findall(r"\d+", before[-25:] + " " + after[:25])):
                 continue
-            banked = any(map(_routing_number, beside)) or _PAY_INTO.search(before[-160:]) or _ROUTING.search(before[-_NEAR:] + match.group(0) + after)
-            if not banked or _BOOKS.search(before[-_NEAR:]) or _MOVED.search(sentence + after):
+            routed = any(map(_routing_number, beside))
+            says_new = bool(asked and _IS_NEW.search(after))
+            banked = routed or says_new or _PAY_INTO.search(before[-160:]) or _ROUTING.search(before[-_NEAR:] + match.group(0) + after)
+            if not banked or (_BOOKS.search(before[-_NEAR:]) and not routed) or _MOVED.search(sentence + after) or _ASKS_WHETHER.search(sentence):
                 continue
-            if not (_ANOTHER.search(before + match.group(0)) or _ANOTHER.search(after) or (asked and _ASKS_TO_PAY.search(before + after)) or (text is own and first())):
+            if colleague and _OPENED.search(sentence) and not re.search(_PAY, before + after, re.IGNORECASE):
+                continue
+            # A vendor whose account is known is ``changed``'s, but not a number typed bare, which that doesn't read.
+            if not (says_new or _ANOTHER.search(before + match.group(0)) or _ANOTHER.search(after) or (asked and _ASKS_TO_PAY.search(before + after))
+                    or (text is own and (first() or (whole and routed and heard()))) or (text is not own and passed_on())):
                 continue
             read.add((last4, whole))
-            came = email.received_at or ""
-            if not (store.account_was_known(last4, came, exclude=email.id) or (whole and store.number_was_known({whole}, came))):
+            if not known(last4, whole):
                 return _UNSEEN.format(last4)
     for last4 in {last4 for one in given(email, "", leave_out=leave_out) for last4 in one}:
-        if first() and not store.account_was_known(last4, email.received_at or "", exclude=email.id):
+        if first() and not known(last4):
             return _UNSEEN.format(last4)
     return ""
 

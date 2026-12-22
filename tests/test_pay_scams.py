@@ -64,6 +64,11 @@ GENUINE = [
     "Scan the QR code to view and pay your bill, or mail a check.",
     "We overpaid your invoice 1180 by $400. Could you mail us a check for the difference?",
     "You asked to reset your online banking password. If this wasn't you, call us.",
+    "Your bill is ready, $212.40 due October 5. Scan the QR code to view your invoice online.",
+    "Your bank feed needs attention. Sign in to QuickBooks and update your bank login to keep it working.",
+    "Sorry, we short-paid draw 4 by mistake. We'll send the remaining balance by wire tomorrow.",
+    "We paid Harlan too much on HS-101. They'll wire the difference back this week.",
+    "The overpayment on 9001 was returned to you by wire on Friday. Sorry for the error, it was paid by mistake.",
     "Your password will expire on September 27. To change it, sign in as usual and go to Settings.",
     "First Prairie Bank will never ask for your password by email.",
     "The prepaid card balance on the statement is $212.40.",
@@ -160,6 +165,14 @@ def test_a_known_companys_name_on_someone_elses_address_has_the_caution(store, s
     assert fraud.doubted(put(store, settings, "x", subject="Invoice HS-9", sender=sender, name="Billing", body=body)), _signals(store, "x")
 
 
+def test_a_known_companys_name_with_a_word_added_has_the_caution_when_it_writes_of_a_bill(store, settings):
+    for n in range(3):
+        put(store, settings, f"h{n}", subject=f"Invoice HS-{n}", sender="billing@harborsteel.example", name="Harbor Steel", body=f"Invoice HS-{n}, $100.00.", when=NOW - timedelta(minutes=900 - n))
+    bill = put(store, settings, "x1", subject="HS-1", sender="ar@harborsteel-billing.example", name="Harbor AR", body="HS-1 is overdue, $4,140.00. Please reply for our ACH details.")
+    assert fraud.doubted(bill), _signals(store, "x1")
+    assert not fraud.doubted(put(store, settings, "x2", subject="Open day", sender="hello@harborsteel-museum.example", name="Museum", body="Our open day is on Saturday."))
+
+
 def test_the_same_company_abroad_is_no_copy(store, settings):
     for n in range(3):
         put(store, settings, f"h{n}", subject=f"Invoice HS-{n}", sender="billing@harborsteel.com", name="Harbor Steel", body=f"Invoice HS-{n}, $100.00.", when=NOW - timedelta(minutes=900 - n))
@@ -169,6 +182,7 @@ def test_the_same_company_abroad_is_no_copy(store, settings):
 @pytest.mark.parametrize("body", [
     "The wire instructions for tomorrow's closing have been revised. Use the attached instructions and ignore the earlier ones.",
     "Please post all future checks to our new lockbox: PO Box 88123, Reno NV 89510.",
+    "New W-9 attached, our legal name and bank have changed. Please update your records before paying 774.",
     "Your business will be dissolved. Pay the $295.00 filing fee by gift card today.",
 ])
 def test_revised_wire_instructions_a_new_lockbox_and_a_fee_in_gift_cards_are_held(store, settings, body):

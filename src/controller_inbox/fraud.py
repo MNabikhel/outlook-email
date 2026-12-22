@@ -832,12 +832,15 @@ def assess(
     )
     known = history > 0 or bool(trusted_domain) or ctx.senders.get(sender) == "safe"
 
+    reply_domain = domain_of(reply_to)
+    elsewhere = bool(reply_domain and domain and not same_or_under(reply_domain, domain) and not same_or_under(domain, reply_domain))
+
     def change_in(words: str) -> re.Match[str] | None:
         """The bank change the words ask for. That a new account was opened, with nothing to pay there, is only
         news from someone the user hears from. That someone else's new details were checked by phone, with nothing
         to pay, asks for nothing."""
         found = PAYMENT_CHANGE_RE.finditer(words)
-        if trusted_domain and not pays_there(words):  # "How do I change my direct deposit? Is there a form?"
+        if trusted_domain and not elsewhere and not pays_there(words):  # "How do I change my direct deposit? Is there a form?"
             found = (item for item in found if not _HOW_TO_RE.search(words, max(0, item.start() - 40), item.start()))
         return next((item for item in found if not (known and account_only_opened(words, item)) and not told_of_a_call(words, item)), None)
 
@@ -900,12 +903,8 @@ def assess(
     if history == 0 and (keys & (CORE | {"bank_change_attachment"}) or secret_ask) and sender:
         add("first_contact", sender)
 
-    reply_domain = domain_of(reply_to)
     if (
-        reply_domain
-        and domain
-        and not same_or_under(reply_domain, domain)
-        and not same_or_under(domain, reply_domain)
+        elsewhere
         and not domain_matches(reply_domain, ctx.domains)
         and (sender, reply_to.lower()) not in ctx.answers
     ):
@@ -918,6 +917,8 @@ def assess(
         # email from a real amazon.co.uk asks for nothing.
         money = bool(keys & (CORE | SOFT_BANK | {"payment_request", "account_numbers"}))
         look = _lookalike(domain, ctx, established=domain_history > 0, money=money)
+        if not look and domain_history == 0 and _BILLS_RE.search(own):
+            look = _with_a_word(domain, ctx)
         if look:
             add("lookalike_domain", f"{domain} looks like {look}")
     # Answers go to the Reply-To, so it is checked as a sender would be. A domain you already get mail from
@@ -1106,7 +1107,7 @@ def assess_email(store: "Store", ctx: TrustContext, email: "EmailRecord", *, als
         key = "account_changed" if another else "account_unseen"
         if not another and not {"bank_change", "held_account"} & {item.key for item in check.signals} and not told:
             whole = strip_notices(normalize_text(email.body_text or ""))
-            another = pay_accounts.unseen(store, email, strip_notices(own_words(normalize_text(own))), whole, colleague=company.colleague(email, ctx.ours) is not False, leave_out=carried.files)
+            another = pay_accounts.unseen(store, email, strip_notices(own_words(normalize_text(own))), whole, colleague=company.likely(email, ctx.ours), ours=ctx.ours, leave_out=carried.files)
         if another:
             check.signals.append(Signal(key, POINTS[key], another))
             check.score += POINTS[key]
@@ -2141,6 +2142,13 @@ def _lookalike(domain: str, ctx: TrustContext, *, established: bool = False, mon
         if (shown == theirs or close or same_name or _stands_before(domain, other)) and not same_or_under(domain, other) and not same_or_under(other, domain):
             return other
     return ""
+
+
+def _with_a_word(domain: str, ctx: TrustContext) -> str:
+    """A domain you hear from often, whose whole name has a word put to it: "harborsteel-billing.com"."""
+    words = re.split(r"[.-]", canonical_domain(domain).rsplit(".", 1)[0])
+    return next((other for other, count in ctx.known.items() if count > 1 and other not in FREEMAIL and len(name := _name_and_ending(other)[0]) >= 8 and name in map(_skeleton, words)
+                 and not same_or_under(domain, other) and not same_or_under(other, domain)), "") if len(words) > 1 else ""
 
 
 def _stands_before(domain: str, other: str) -> bool:

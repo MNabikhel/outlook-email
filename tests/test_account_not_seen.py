@@ -8,6 +8,8 @@ import pytest
 from test_caution_everywhere import _open, _signals, put
 
 from controller_inbox import fraud, services
+from controller_inbox.models import RawMessage
+from controller_inbox.pipeline import process_message
 from test_fraud import NOW
 
 OWN = "ridgelinebuild.example"
@@ -121,3 +123,84 @@ def test_a_long_email_of_numbers_is_read_quickly(office):
     began = time.perf_counter()
     assert fraud.assess_email(office[0], ctx, email).level == "caution"
     assert time.perf_counter() - began < 5
+
+
+# --- What a colleague asks in other words, and passes on ---------------------------------------------------------------
+
+@pytest.mark.parametrize("body", [
+    "Please release $8,900 to Orion Freight LLC\nBeneficiary: Orion Freight LLC\nAcct #: 5519920034\nABA #: 021000021\nThanks",
+    "Please process a payment to Orion Freight. Beneficiary bank: Chase. Account number 5519920034, ABA 021000021.",
+    "55512345 is Harlan's new acct, pay them there",
+    "Can you send my expense reimbursement to my new bank? 121000358 / 440198223",
+    "Update payroll with my new checking account ending 4431. I'll text you the rest.",
+])
+def test_a_colleagues_other_words_for_the_same_are_called_first(office, body):
+    assert "payment_caution" in _colleague(*office, body).flags, _signals(office[0], "c1")
+
+
+def _fwd(sender, body, own="Please pay this today."):
+    return f"{own}\n\n-----Original Message-----\nFrom: Billing <{sender}>\nSubject: Statement\n\n{body}"
+
+
+def test_a_known_vendors_bill_with_another_account_passed_on_is_called_first(office):
+    """The vendor's mailbox was broken into, and the bill came to a colleague."""
+    store, settings = office
+    put(store, settings, "h1", subject="Invoice HS-1", sender="billing@harlan.example", name="Harlan", body=f"Invoice HS-1, $4,100.00. {FOOT}", when=NOW - timedelta(minutes=600))
+    other = "Balance $8,300.00. ACH to Metro CU, routing 256074974, account 90018823."
+    assert "payment_caution" in _colleague(store, settings, _fwd("billing@harlan.example", other)).flags
+    assert "payment_caution" in _colleague(store, settings, _fwd(KEYSTONE, other), "c2").flags, "its bills never gave one"
+    assert "payment_caution" not in _colleague(store, settings, _fwd("billing@harlan.example", f"Balance $8,300.00. {FOOT}"), "c3").flags
+    assert "payment_caution" not in _colleague(store, settings, _fwd("ar@kitesupply.example", "Invoice 4410, $310.00. ACH: routing 021000021, account 9087711220."), "c4").flags, "a new vendor's first bill"
+
+
+def test_a_vendor_whose_account_is_known_gives_a_bare_one_beside_a_routing_number(office):
+    store, settings = office
+    put(store, settings, "h1", subject="Invoice HS-1", sender="billing@harlan.example", name="Harlan", body=f"Invoice HS-1, $4,100.00. {FOOT}", when=NOW - timedelta(minutes=600))
+    body = "Our auditors froze the First National account. For HS-2 only, please use Metro CU 256074974 / 90018823."
+    assert "payment_caution" in put(store, settings, "h2", subject="Re: HS-2", sender="billing@harlan.example", name="Harlan", body=body).flags
+
+
+@pytest.mark.parametrize("body", [
+    "Please upload the positive pay file: account 0044120098, checks 10045512 to 10045533, today.",
+    "Please pay the county permit fee today, permit 2026004412, parcel 071000013.",
+    "Did the transfer to 0044120112 go out?",
+    "We opened the new payroll account at First Citizens, routing 053100300, account 0044120112. Please add it to the bank rec list.",
+    "The bank details for Pinnacle have been updated in the system and I called Marcy to confirm.",
+    "Forward the payment question to their new account manager, Joan.",
+])
+def test_more_ordinary_words_of_a_colleague_stay_quiet(office, body):
+    assert "payment_caution" not in _colleague(*office, body).flags, _signals(office[0], "c1")
+
+
+def test_a_known_vendors_po_number_is_no_routing_number(office):
+    store, settings = office
+    put(store, settings, "h1", subject="Invoice HS-1", sender="billing@harlan.example", name="Harlan", body=f"Invoice HS-1, $4,100.00. {FOOT}", when=NOW - timedelta(minutes=600))
+    body = "HS-2, $4,150.00. PO 256074974, heat numbers 90018823 and 90018824."
+    assert "payment_caution" not in put(store, settings, "h2", subject="HS-2", sender="billing@harlan.example", name="Harlan", body=body).flags, _signals(store, "h2")
+
+
+def test_a_new_vendor_who_copies_its_own_people_is_no_colleague(store, settings):
+    """Whose company it is isn't known yet: a bill's own bank details stay quiet."""
+    raw = RawMessage(id="v1", subject="Invoice 7", sender_name="Dunmore", sender_email="ar@dunmore.example", received_at=NOW,
+                     body_text="Invoice 7, $90.00. Please pay by ACH: routing 021000021, account 5510098871.", internet_message_id="<v1@x>", source="folder", body_preview="", has_attachments=False,
+                     threading={"to": ["dana@ridgelinebuild.example", "rep@dunmore.example"]})
+    assert "payment_caution" not in process_message(raw, store, settings, now=NOW).flags, _signals(store, "v1")
+
+
+@pytest.mark.parametrize("again", [
+    "Pay HS-104 to the same Harlan account, 55512345, today",
+    "Pay Harlan to account 55512345 today please",
+])
+def test_an_account_typed_bare_and_cleared_is_known_however_it_is_typed_next(office, again):
+    store, settings = office
+    first = put(store, settings, "b1", subject="Harlan", sender=f"tom@{OWN}", name="Tom", body="Pay the Harlan bill to their new account today, 55512345", when=NOW - timedelta(minutes=30))
+    assert "payment_caution" in first.flags
+    services.fraud_verdict(store, settings, "b1", "safe", now=NOW)
+    assert "payment_caution" not in _colleague(store, settings, again).flags, _signals(store, "c1")
+    assert "payment_caution" in _colleague(store, settings, "Pay Harlan to account 55512399 today please", "c2").flags
+
+
+def test_how_to_change_a_deposit_with_answers_going_elsewhere_is_no_question(office):
+    store, settings = office
+    email = put(store, settings, "d1", subject="Deposit", sender=f"sam@{OWN}", name="Sam", reply_to="sam.field@mailbox-hr.example", body="How can I change my direct deposit before Friday?")
+    assert {"payment_caution", "fraud_risk"} & set(email.flags), _signals(store, "d1")
