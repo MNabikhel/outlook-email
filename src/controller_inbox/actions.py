@@ -28,7 +28,7 @@ if TYPE_CHECKING:
 
 
 ACTION_RE = re.compile(
-    r"(please\s+(?:approve|review|sign(?!\s*(?:in|up|out|into)\b)|send|confirm|process|pay|code|post|reconcile|"
+    r"(please\s+(?:approve|review|sign(?!\s*(?:in|up|out|into)\b)|send|confirm|process|pay(?!\s+(?:only\s+)?(?:from|off)\b)|code|post|reconcile|"
     r"respond|provide|complete|enter|forward|flag|verify)|"
     r"kindly\s+(?:approve|review|sign(?!\s*(?:in|up|out|into)\b)|send|confirm|process|provide)|"
     r"(?:need|needs|needed)\s+you\s+to|"

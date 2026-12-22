@@ -843,6 +843,8 @@ def _classify(
         readers=_readers(me, ours),
         filenames=tuple(att.filename for att in getattr(record, "attachments", None) or []),
         owed=owed,
+        me=_my_address(me, store, settings),
+        went_to=_went_to(me),
     )
     passed_over: list[dict] = []
 
@@ -878,7 +880,7 @@ def _worth_a_look(classified: Classification, me, record, *, fraud: str, **said)
         return False
     email = _weighed(classified, me, record, **said)
     return worth_a_look.brings_up(**email) and not worth_a_look.settled(
-        subject=email["subject"], own=email["own"], files=email["files"], flags=classified.flags
+        subject=email["subject"], own=email["own"], files=email["files"], flags=classified.flags, colleague=email["colleague"]
     )
 
 
@@ -907,6 +909,22 @@ def _replying(record) -> bool:
     """A reply or forward: it answers another email, or says so in its subject."""
     info = getattr(record, "threading", None) or {}
     return bool(info.get("in_reply_to") or info.get("references")) or bool(_REPLY_SUBJECT.match(getattr(record, "subject", "") or ""))
+
+
+def _went_to(record) -> tuple[str, ...]:
+    return tuple(address.lower() for address in (getattr(record, "threading", None) or {}).get("to") or [])
+
+
+def _my_address(record, store: Store, settings: Settings) -> str:
+    """The reader's own address among several the email went to: the mailbox of the settings, or the one open in Outlook.
+    "" when it isn't one of them (a mailing list) or isn't known."""
+    from controller_inbox.outlook_sync import ACCOUNT_KEY
+
+    went_to = _went_to(record)
+    if len(went_to) < 2:
+        return ""
+    mine = (settings.mailbox or store.get_state(ACCOUNT_KEY) or "").strip().lower()
+    return mine if mine in went_to else ""
 
 
 def _readers(record, ours: Collection[str]) -> frozenset[str]:

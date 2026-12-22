@@ -52,6 +52,44 @@ def ends_at_zero(text: str) -> bool:
     return zero
 
 
+_BUCKET = re.compile(r"\bcurrent\b|\b\d{1,3}\s?-\s?\d{2,3}\b|\b(?:over|past)\s?\d{2,3}\b|\b\d{2,3}\s?\+", re.IGNORECASE)
+_AGED_SUM = re.compile(r"(?P<minus>[-(\u2212]\s?)?\$?\s?(?P<sum>\d[\d,]{0,14}(?:\.\d{1,2})?)(?P<after>\s?(?:-|CR\b))?", re.IGNORECASE)
+
+
+def nothing_open_by_age(text: str) -> bool:
+    """Whether the ages at the foot of a statement ("Current | 1-30 | 31-60 | Over 60 | Total") are all zero or a credit:
+    there is nothing to pay on it. Only when a figure stands under every one of them."""
+    lines = [line for line in (text or "")[:60_000].split("\n") if line.strip()]
+    nothing = False
+    for head, under in zip(lines, lines[1:]):
+        if len(head) > 600 or len(under) > 600 or not re.search(r"\bcurrent\b", head, re.IGNORECASE):
+            continue
+        ages = len(_BUCKET.findall(re.sub(r"\d{1,2}/\d{1,2}/\d{2,4}", " ", head)))
+        if ages < 3:
+            continue
+        figures = " ".join(cell.rpartition(":")[2] for cell in under.split("|"))
+        found = list(_AGED_SUM.finditer(figures))
+        if len(found) < ages or re.search(r"[a-z]", _AGED_SUM.sub(" ", figures).replace("not listed", " "), re.IGNORECASE):
+            continue
+        if any(float(one.group("sum").replace(",", "")) and not (one.group("minus") or one.group("after")) for one in found):
+            return False
+        nothing = True
+    return nothing
+
+
+# "I already ticked it to AP", "checked against the ledger, all three are in".
+_CHECKED = re.compile(
+    r"\b(?:already|i(?:'ve|\s+have)?|we(?:'ve|\s+have)?|been|is|are|it's|and)\s+(?:(?:already|just|all)\s+)?(?:ticked|checked|reconciled|matched|tied|agreed|compared|went\s+through|gone\s+through)\b" + _REST
+    + r"{0,60}?\b(?:a/?p|ledger|books|system|quickbooks|invoices|statement|ours?|out|off|in)\b|\balready\s+(?:ticked|checked|reconciled|matched|tied)\b|\b(?:ties|agrees|matches)\s+(?:out\b|to\s+(?:a/?p|the\s+ledger|our)|with\s+(?:a/?p|the\s+ledger|our))", re.IGNORECASE)
+_NOT_CHECKED = re.compile(r"\b(?:not|never|but|except|until|if|once|when|before|only|missing|short|off\s+by|some|half|most|can\s+you|please|still|need\w*)\b|n't\b|\?", re.IGNORECASE)
+
+
+def checked_by_a_colleague(own: str) -> bool:
+    """Whether a colleague who passes on a statement has checked it already, and found nothing."""
+    parts = _parts("", own)
+    return any(_CHECKED.search(part) for part in parts) and not any(_NOT_CHECKED.search(part) for part in parts)
+
+
 def _parts(subject: str, own: str) -> list[str]:
     return [part for part in sentences(f"{_straight(subject)}\n{_straight(unwrap(own))}")[:80] if len(part) <= 500]
 
