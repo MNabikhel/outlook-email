@@ -183,10 +183,27 @@ def shown_turns(store: Store, chat_id: str) -> list[dict[str, Any]]:
     """The conversation's turns for the chat pages. Each answer's checks are marked as a warning or not, as a new
     answer's are: one saved before checks were marked has them as plain words (``answer_check.check_items``)."""
     turns = store.chat_turns(chat_id)
-    for turn in turns:
+    for place, turn in enumerate(turns):
+        if turn["role"] == "assistant" and _held_since(store, turn):
+            turns[place] = {"role": "assistant", "text": HELD_SINCE, "at": turn["at"], "mode": "safety", "sources": []}
+            continue
         if turn.get("checks"):
             turn["checks"] = answer_check.check_items(turn["checks"])
     return turns
+
+
+HELD_SINCE = "This answer drew on an email now held as possible payment fraud, so it isn't shown. Check that email by phone first."
+
+
+def _held_since(store: Store, turn: dict[str, Any]) -> bool:
+    """Whether an email this answer was written from has been held since. Not one that was held already when it was
+    asked: what was answered then is the warning itself."""
+    from controller_inbox.fraud import attachments_locked, drew_on_held
+
+    cards = [card for card in turn.get("sources") or [] if isinstance(card, dict) and card.get("id") and not card.get("fraud")]
+    if any(attachments_locked(email) for email in store.get_emails([card["id"] for card in cards if card.get("held_left_out")]).values()):
+        return True
+    return drew_on_held(store, [*(card["id"] for card in cards if not card.get("held_left_out")), *(turn.get("drew_on") or [])])
 
 
 def file_cards(store: Store, chat_id: str) -> list[dict[str, Any]]:
