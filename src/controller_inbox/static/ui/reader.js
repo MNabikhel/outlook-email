@@ -1938,7 +1938,7 @@ function pageView(data, ctx) {
         h("div", { class: "pv-chips pv-left-out" }, h("span", { class: "pv-chips-h" }, "A table is hidden here: you said one like it isn't a table on another file."), btn("Show it", { class: "btn-sm btn-quiet", onclick: () => send({ kind: "table", box: table.box }) }))
       )
     );
-    tools.hidden = !view.regions.length;
+    tools.hidden = !view.regions.length && !(view.hidden_tables || []).length;
     // Kept in view under the file's own bar, so "Next to check" stays at hand while the page scrolls.
     tools.style.top = `${barHeight()}px`;
 
