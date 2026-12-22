@@ -99,8 +99,10 @@ def first_line(
     """Today's first line, and the sentences after it."""
     if left:
         lead = f"New since you finished: {left}." if new else f"{left} left today."
-        said = [f"{overdue} {_are(overdue)} overdue." if overdue else "", f"{held} {_are(held)} held as possible payment fraud." if held else "",
-                f"{held_off} more {_are(held_off)} held as possible payment fraud." if held_off else ""]
+        # One sentence for all that is held, on the list or off it (its task ticked, the question not answered).
+        kept = held + held_off
+        said = [f"{overdue} {_are(overdue)} overdue." if overdue else "",
+                f"{kept}{' more' if not held else ''} {_are(kept)} held as possible payment fraud." if kept else ""]
     else:
         still = [
             f"{_count(held_off, 'email')} {_are(held_off)} still held as possible payment fraud" if held_off else "",
