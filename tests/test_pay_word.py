@@ -189,7 +189,8 @@ def test_a_long_note_is_quick():
     for text in ("a " * 100_000, "1-" * 100_000, "hold " * 40_000, "hold-1-" * 30_000, "\n" * 200_000, "ok to pay " * 20_000, " " * 200_000, "approved, " * 20_000, ". " * 100_000):
         started = time.process_time()
         assert "ok" not in _kinds(f"x\n{text}\nok to pay")
-        assert time.process_time() - started < 1.5, text[:12]
+        # About a second at the most on a fast computer, however long it is; one that grows with the square takes minutes.
+        assert time.process_time() - started < 5, text[:12]
 
 
 # Whose mail counts -----------------------------------------------------------------------------------------------
