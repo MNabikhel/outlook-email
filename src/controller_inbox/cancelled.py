@@ -37,8 +37,8 @@ _STILL_OWED = when_used(
     r"|(?:attached|new|corrected)\s+copy\s+(?:below\s+)?replaces|still\s+(?:due|owed|payable|valid))\b")
 
 
-# "PO number: 4410", "Quote - 4410": another paper's number, which only has the same digits as the invoice's.
-_ANOTHER_PAPERS = when_used(r"(?i)\b(?:order|p\.?o\.?|quote|quotation|estimate)(?:\s*(?:number\b|no\b\.?))?[\s:#.,\u2013\u2014-]{0,5}§(?!§)")
+# "PO number: 4410", "Booking: 4410": the number of something else, which only has the same digits as the invoice's.
+_ANOTHER_PAPERS = when_used(r"(?i)\b(?:order|p\.?o\.?|quote|quotation|estimate|booking|reservation|appointment|job|ticket|membership|subscription|account|policy)(?:\s*(?:number\b|no\b\.?))?[\s:#.,\u2013\u2014-]{0,5}§(?!§)")
 
 
 def _marked(number: re.Pattern[str], text: str) -> str:

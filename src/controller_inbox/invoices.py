@@ -173,6 +173,13 @@ def _headed_credit(text: str) -> bool:
     return False
 
 
+def _asked_further_on(text: str, found: re.Match[str]) -> bool:
+    """Whether the line gives the same figure again after it, not as a credit ("Total  -900.00  900.00")."""
+    rest = text[found.end() : (text + "\n").find("\n", found.end())]
+    value = float(found["figure"].replace(",", ""))
+    return bool(re.search(rf"(?<![\d.,(\u2212-])(?<![(\u2212-]\$){re.escape(f'{value:,.2f}')}(?![\d)-])(?![ \t]*CR\b)", rest, re.I))
+
+
 def reads_as_credit_total(text: str, amount: float | None) -> bool:
     """Whether what an invoice comes to is written as a credit ("Total -$450.00", "(450.00)", "450.00 CR", "Total
     credit"): money taken off, not money to pay. Not where a total line gives the same figure as owed: an invoice that
@@ -186,7 +193,10 @@ def reads_as_credit_total(text: str, amount: float | None) -> bool:
             continue
         bracket = "(" in (found["sign"], found["sign2"]) and _CLOSED.match(text, found.end("figure"))
         minus = any(sign and sign != "(" for sign in (found["sign"], found["sign2"]))
-        if found["credit"] or bracket or minus or (found["tail"] or "").strip(" \t)"):
+        taken_off = bracket or minus or (found["tail"] or "").strip(" \t)")
+        if taken_off and _asked_further_on(text, found):
+            return False  # a row of columns: what was taken off, and then the same figure to pay
+        if found["credit"] or taken_off:
             credit = True
         else:
             return False
