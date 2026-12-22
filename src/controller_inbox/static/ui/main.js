@@ -1750,7 +1750,7 @@ function setTask(actionId, status, item = null) {
     request: () => postJSON(`/api/tasks/${enc(actionId)}`, { status }),
     undo: () => postJSON(`/api/tasks/${enc(actionId)}`, { status: back }),
     message: (result) => result.message || (status === "done" ? taskSaid(result, title) : "Task reopened."),
-    short: status === "done" ? taskSaid({}, title) : "Task reopened.",
+    short: status === "done" ? taskSaid({}, title) : title ? stop(`Task reopened: ${called(title)}`) : "Task reopened.",
     changed: () => {
       // Done with its last task, or not after all; or put away until later, and the task waits with it.
       if (owner) emailChanged(owner);

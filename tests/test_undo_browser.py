@@ -200,3 +200,14 @@ def test_a_message_with_undo_waits_while_the_pointer_is_on_it(site, page, loaded
     undo.hover()
     page.mouse.move(5, 5)
     undo.wait_for(state="detached", timeout=9000)
+
+
+def test_z_names_the_task_it_marked_done_again(site, page, loaded):
+    task = loaded.get_email(APPROVAL).actions[0]
+    loaded.set_action_status(task.id, "done")
+    _ready(page, f"{site}/app/tasks?status=done")
+    page.keyboard.press("j")
+    page.keyboard.press("e")
+    page.locator(".toast", has_text="Task reopened.").wait_for()
+    page.keyboard.press("z")
+    page.locator(".toast", has_text=f"Undone: Task reopened: {task.title[:40]}").wait_for()
