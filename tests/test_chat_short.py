@@ -181,8 +181,8 @@ def test_paying_a_vendor_whose_email_is_held_says_to_call(talk):  # noqa: F811
 
 
 @pytest.mark.parametrize("asked_for,lie,own", [
-    ("who has the biggest balance with us", "Metro Waste, with $900,000.00 [1].", "CloseDesk's own sum, from Bills to pay: **Summit Electrical** $101,200.00 on 2 bills"),
-    ("second biggest vendor", "Harbor Steel [1].", "**Pinnacle Roofing** $27,980.50 on 1 bill"),
+    ("who has the biggest balance with us", "Metro Waste, with $900,000.00 [1].", "**Summit Electrical** · $101,200.00"),
+    ("second biggest vendor", "Harbor Steel [1].", "**Pinnacle Roofing** · $27,980.50"),
     ("AP aging", "AP is $5.00.", "Overdue $71,712.40"),
     ("how much did we spend with Summit", "You spent $400,000.00 [1].", "can't see from the mail what has been paid"),
 ])
@@ -329,12 +329,13 @@ def test_a_model_that_is_wrong_about_what_customers_owe_gets_the_agings_figures(
 def test_a_model_that_says_there_are_none_gets_the_bills_there_are(talk, model, question, lie, own):  # noqa: F811
     model.says = lie
     said = talk(question)
-    assert said.startswith(lie) and "CloseDesk's own list" in said and own in said
+    first, then = said.split("The local model adds:")
+    assert first.startswith("CloseDesk's") and own in first and then.strip() == lie, said
 
 
 def test_a_model_that_says_none_and_is_right_gets_nothing_added(talk, model):  # noqa: F811
     model.says = "No bill is more than 60 days overdue."
-    assert talk("bills over 60 days") == model.says
+    assert talk("bills over 60 days").endswith(f"The local model adds:\n\n{model.says}")
     model.says = "No bill is late but Summit's pay app 3, $52,500.00, Tri-County's and Metro Waste's [1]."
     assert "own list" not in talk("which bills are overdue?")
 

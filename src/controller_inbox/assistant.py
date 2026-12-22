@@ -30,7 +30,7 @@ from urllib.parse import quote
 
 import httpx
 
-from controller_inbox import agent, answer_check, asked, bills_asked, chats, documents, later, memo, model_fit, on_hold, pay_accounts, payment_questions, semantic, table_lookup, vision, trick_shapes
+from controller_inbox import agent, answer_check, asked, bills_asked, chats, documents, later, memo, model_fit, on_hold, pay_accounts, payment_questions, semantic, table_lookup, trick_shapes, vision, wordings
 from controller_inbox.asked import MONTH as _MONTH
 from controller_inbox.asked import WEEKDAY as _WEEKDAY
 from controller_inbox.asked import named_day as _named_day
@@ -38,7 +38,7 @@ from controller_inbox.classify import DATA_FILE_EXTENSIONS, own_words
 from controller_inbox.clock import day_words, parse_stamp
 from controller_inbox.config import Settings
 from controller_inbox.extract import extraction_failed
-from controller_inbox.fraud import as_model_reads, attachments_locked, caution_for_model, doubted, held_among, left_out_held, rows_as_model_reads
+from controller_inbox.fraud import as_model_reads, attachments_locked, caution_for_model, doubted, held_among, held_subject, left_out_held, rows_as_model_reads
 from controller_inbox.local_llm import (
     AskedAgain,
     ContextOverflow,
@@ -958,6 +958,22 @@ def locked_files_answer(email: EmailRecord) -> str:
     )
 
 
+def _unworded(email: EmailRecord) -> EmailRecord:
+    """A held email as the chat may name it (``held_subject``)."""
+    return replace(email, subject=held_subject(email.subject)) if attachments_locked(email) else email
+
+
+def _unworded_rows(store: Store, rows: list[dict]) -> list[dict]:
+    """The focus list's rows the same way."""
+    out = []
+    for row in rows:
+        email = store.get_email(str(row.get("email_id") or row.get("id") or ""))
+        if email is not None and attachments_locked(email):
+            row = row | {key: held_subject(email.subject) for key in ("subject", "title") if row.get(key) and (key == "subject" or row[key] == email.subject)}
+        out.append(row)
+    return out
+
+
 def held_answer(store: Store, email: EmailRecord) -> str:
     """The answer about an email held as possible payment fraud, whatever was asked: why it is held (the check's own
     reasons, nothing the email says) and what to do. Neither the email nor its files are read to answer it."""
@@ -1492,7 +1508,7 @@ def source_cards(sources: list[EmailRecord], settings: Settings | None = None, s
             "n": index,
             "id": email.id,
             **({"vendor": {"key": key, "where": vendors.where(key)}} if (key := page_of(email.id)) and not attachments_locked(email) else {}),
-            "subject": email.subject,
+            "subject": _unworded(email).subject,
             "sender": email.sender_name or email.sender_email,
             "fraud": is_fraud(email),
             "caution": doubted(email),
@@ -1662,6 +1678,11 @@ def _and_then(last: str, question: str, today: date) -> str:
     return whole if asked.came(whole, today) is not None else ""
 
 
+_DUE_AT_END = when_used(
+    r"\bdue\s+(?:at\s+)?(?:(?:the\s+)?(?:very\s+)?end\s+of\s+(?:(?:the|this)\s+)?(?P<unit>month|quarter|year)\b|(?P<short>month|quarter|year)[\s-]?end\b|eom\b)", re.I
+)
+
+
 def _with_due(question: str) -> str:
     """"What's our biggest bill this month?" and "What do we owe Harbor this week?" as "… due this month?"; "what did I
     miss?" with its day (``asked.missed``), shorthand written out (``asked.spelled_out``), and "how much cash do I need by
@@ -1673,6 +1694,8 @@ def _with_due(question: str) -> str:
         question = re.sub(r"\s*\bas\s+(?:of|at)\s+(?:today|now|this\s+(?:morning|afternoon|evening))\b", "", question, flags=re.I)
     question = re.sub(r"\bcan\s+wait\s+(?=(?:until|till?|before)\b)", "is not due ", question, flags=re.I)
     question = re.sub(r"\bcan(?:['’]?t|\s*not)\s+wait\s+(?:until|till?|before)\b", "is due before", question, flags=re.I)
+    if not re.search(r"\b(?:was|were|did)\b", question, re.I):  # "due at month end": all of it up to then, not that day's alone
+        question = _DUE_AT_END.sub(lambda match: f"due by the end of the {match['unit'] or match['short'] or 'month'}", question)
     question = _PAYING_OUT.sub("how much do we have to pay", question)
     question = _CASH_NEEDED.sub("how much do we have to pay by", question)
     if not (bill_order(question)[0] or re.search(r"\b(?:do|will)\s+we\s+(?:still\s+)?(?:owe|have\s+to\s+pay|need\s+to\s+pay)\b", question, re.I)) or asked.names_due(question):
@@ -1694,7 +1717,8 @@ def _due_dates(email: EmailRecord, window: asked.Due | None = None) -> list[date
     asks for sooner goes by its own day."""
     late = window is not None and window.said.endswith("overdue")
     found = []
-    for value in [email.due_day, *((late and a.own_day) or a.due_date for a in email.actions if a.status in _TO_DO)]:
+    # A held email's printed day is its sender's word, not a day anything is due: only its tasks' days count.
+    for value in [None if attachments_locked(email) else email.due_day, *((late and a.own_day) or a.due_date for a in email.actions if a.status in _TO_DO)]:
         try:
             found.append(date.fromisoformat(str(value)[:10]))
         except ValueError:
@@ -2080,7 +2104,8 @@ def _copies_once(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def _bill_line(bill: dict[str, Any], numbers: dict, why: str = "") -> str:
     what = " ".join(part for part in (bill["pay_app"], bill["invoice"], bill["amount_label"]) if part)
-    why = "; ".join(part for part in (bill["due_note"], bill["note"], bill["check"], bills_warned(bill), *(said["line"].rstrip(".") for said in (bill["hold"], bill["ok"], bill["credit"]) if said), why) if part)
+    away = f"put away until {bill['later']}" if bill.get("later") else ""
+    why = "; ".join(part for part in (away, bill["due_note"], bill["note"], bill["check"], bills_warned(bill), *(said["line"].rstrip(".") for said in (bill["hold"], bill["ok"], bill["credit"]) if said), why) if part)
     ref = f" [{numbers[bill['id']]}]" if bill["id"] in numbers else ""
     day = f"{day_words(bill['due'], date.fromisoformat(bill['due']))} · " if bill["due"] else "No due date · "
     return f"- {day}**{bill['vendor']}**" + (f" · {what}" if what else "") + (f" ({why})" if why else "") + ref
@@ -2696,15 +2721,37 @@ _GREETING = when_used(r"^(?:(?:hi|hello|hey|dear|greetings|good (?:morning|after
 _SENTENCE_END = when_used(r"(?<=[.!?])\s+(?=[A-Z0-9$])")
 
 
-def _sentences(email: EmailRecord) -> list[str]:
-    """The email's own text as sentences, without quoted replies (lines starting ">"), greetings or empty lines."""
-    out = []
+# "Thanks," or "Best regards" on a line of its own, and the "--" some mail programs put over a signature.
+_SIGN_OFF = when_used(r"^(?:--|(?:thanks(?: so much| again)?|thank you|many thanks|best(?: regards| wishes)?|kind regards|warm regards|regards|cheers|sincerely|respectfully)\s*[,!.]?)$", re.I)
+_PS = when_used(r"^p\.?\s?s\b", re.I)
+# "What did Maya say (about it)?": her words are asked for, whatever they are about.
+_SAID_ASKED = when_used(r"^\W*(?:(?:and|so|ok|okay)\W+)*what\s+(?:did|does|has)\s+(?P<who>[\w'’. ]{1,30}?)\s+(?:say|said|write|written|wrote)(?:\s+(?:to\s+(?:me|us)))?(?:\s+about\s+(?:it|that|this))?\W*$", re.I)
+
+
+def _unsigned(email: EmailRecord) -> list[str]:
+    """The lines the sender wrote: without quoted ones, the email replied to, and the signature under them (a P.S. stays)."""
+    lines = []
     for line in (email.body_text or "").splitlines():
         line = " ".join(line.split())
         if not line or line.startswith(">"):
             continue
         if re.match(r"^(?:On .{4,80} wrote:|-{2,} ?Original Message ?-{2,}|From: .+)$", line, re.I):
             break  # the email it replies to, quoted below: it has its own place in the conversation
+        lines.append(line)
+    name = (email.sender_name or "").casefold()
+    for at, line in enumerate(lines):
+        after = lines[at + 1] if at + 1 < len(lines) else ""
+        # A name is short and ends no sentence: "Thank you." with more to say after it is no sign-off.
+        signed = _SIGN_OFF.match(line) and (line == "--" or not after or (len(after.split()) <= 5 and not after.endswith((".", "?", "!"))))
+        if at and (signed or (name and line.casefold() == name)):
+            return lines[:at] + [later for later in lines[at:] if _PS.match(later)]
+    return lines
+
+
+def _sentences(email: EmailRecord) -> list[str]:
+    """The email's own text as sentences, without quoted replies (lines starting ">"), greetings or empty lines."""
+    out = []
+    for line in _unsigned(email):
         if _GREETING.match(line):
             continue
         out += [piece for piece in _SENTENCE_END.split(line) if piece]
@@ -2723,8 +2770,15 @@ def first_line(email: EmailRecord, width: int = 160) -> str:
 def body_lines(email: EmailRecord, question: str, *, limit: int = 2, width: int = 240) -> list[str]:
     """The sentences of the email's own text with the question's words, the ones with most of them first, in the
     email's order: "Payment schedule: 50% on December 1, 50% on December 15." None from held mail."""
+    if attachments_locked(email):
+        return []
+    if (asked_said := _SAID_ASKED.match(question)) is not None:
+        words = set(re.findall(r"\w+", asked_said["who"].lower()))
+        if words <= {"she", "he", "they", *re.findall(r"\w+", (email.sender_name or "").lower())}:
+            said = _sentences(email)[: max(limit, 3) if limit > 1 else 1]
+            return [sentence if len(sentence) <= width else sentence[:width].rsplit(" ", 1)[0] + " …" for sentence in said]
     terms = keywords(question)
-    if not terms or attachments_locked(email):
+    if not terms:
         return []
     scored = []
     for index, sentence in enumerate(_sentences(email)):
@@ -2840,59 +2894,60 @@ def warned_when_cited(stream):
 
 
 _ASKS_SUM = when_used(r"\b(?:how\s+much|totals?|sum|add\b[^?.!]{0,30}\bup)\b", re.I)
+_ONE_BILL = when_used(r"\b(?:due|owed?|owing|overdue|payable|how\s+much|amount|total)\b", re.I)
 
 
-def _sum_left_out(question: str, answer: str, listed: Listed | None, owed: bills_asked.Owed | None) -> str:
-    """The sum of the bills a question asks the total of, when the model's answer hasn't got it; or ""."""
-    from controller_inbox import bills
+def _one_bill(store: Store, settings: Settings, question: str, current: EmailRecord | None, today: str) -> list[dict[str, Any]]:
+    """The bills in Bills to pay a question asks the day or the sum of: by invoice number ("is TC-20418 due Friday?"),
+    or the open email's ("when is this due?", "when does the discount end?")."""
+    discount = current is not None and re.search(r"\bdiscounts?\b", question, re.I)
+    keys = {key for one in re.findall(r"[\w/-]*\d{3,}[\w/-]*", question) if (key := invoice_key(one.strip("-/")))}
+    if not (discount or (_ONE_BILL.search(question) and (keys or (current is not None and (_WHEN_DUE.search(question) or _HOW_MUCH_DUE.match(question)))))):
+        return []
+    if not discount and re.search(r"\b(?:draft|reply|write|who|why)\b", question, re.I):
+        return []
+    rows = _bills_listed(store, settings, None, None, [], today).bills or []
+    if keys and not discount:
+        named = [row for row in rows if row["invoice"] and invoice_key(row["invoice"]) in keys][:MAX_DUE]
+        if named:
+            return named
+    if current is None or not (discount or _WHEN_DUE.search(question) or _HOW_MUCH_DUE.match(question)):
+        return []
+    return [row for row in rows if row["id"] == current.id and (row["discount"] or not discount)][:MAX_DUE]
 
+
+def _known(store: Store, settings: Settings, question: str, sources: list[EmailRecord], numbers: dict, current: EmailRecord | None,
+           listed: Listed | None, owed: bills_asked.Owed | None, stands: bills_asked.Stands | None, away: dict[str, str], today: str) -> str:
+    """What CloseDesk says itself of a day or a sum it has: what is due, overdue or owed, retainage, or one bill's day.
+    It stands first, and the model's words after it: a model gets days and sums wrong. "" for any other question."""
+    head = "CloseDesk's Bills to pay page:"
     if owed is not None:
-        groups = [("", [bill for theirs in [*owed.vendors, owed.unread] for bill in theirs])] if owed.whole else [(f"**{theirs[0]['vendor']}** ", theirs) for theirs in owed.vendors[: min(asked.order(question)[1], 3) or 1]]  # who is owed the most
-    elif listed is not None and listed.bills and (listed.owes or (_ASKS_SUM.search(question) and not listed.order)):  # not "how much is the largest?"
-        rows = [bill for bill in listed.bills if bills.is_owed(bill)]
-        every = bills.by_vendor(rows)
-        groups = [(f"**{bills.vendor_said(theirs, every)}** ", theirs) for theirs in every] if listed.owes else [("", rows)]
-    else:
+        return bills_asked.owed_answer(head, owed, numbers)
+    if listed is not None:
+        return _listed_answer(head if listed.bills is not None else "CloseDesk's own list:", listed, sources, numbers, away=away)
+    if stands is not None:
+        return bills_asked.answer(head, stands, numbers) if stands.kind == "retainage" else ""
+    if not today or not (rows := _one_bill(store, settings, question, current, today)):
         return ""
-    said = [(name, sums, len(rows)) for name, rows in groups if (sums := bills.totals(rows))]
-
-    def has(total: str) -> bool:
-        figure = re.sub(r"[^\d.]", "", total).removesuffix(".00")
-        return re.search(rf"(?<![\d.]){re.escape(figure)}(?:\.00)?(?!\d|\.\d)", re.sub(r"(?<=\d),(?=\d{3})", "", answer)) is not None
-
-    if not said or all(has(total) for _name, sums, _count in said for total in sums):
-        return ""
-    each = "; ".join(f"{name}{' and '.join(sums)} on {count} bill{'' if count == 1 else 's'}" for name, sums, count in said)
-    late = f" Already overdue besides: {listed.overdue_sums}." if listed is not None and listed.overdue_sums else ""
-    return f"\n\nCloseDesk's own sum, from Bills to pay: {each}." + late
+    lines = [head]
+    for row in rows:
+        off = f" {row['discount']['line']}" if row["discount"] else ""
+        lines.append(_bill_line(row, numbers) + off)
+    return "\n".join(lines)
 
 
-_SAYS_NONE = when_used(
-    r"\W*(?:(?:there\s+(?:are|is)|you\s+(?:have|owe)|we\s+(?:have|owe))\s+)?(?:no|none|nothing)\b"
-    r"|\W*(?:you|we)\s+(?:do\s+not|don['’]?t)\s+(?:currently\s+)?(?:owe|have)\s+any", re.I)
-
-
-def _none_said(answer: str, listed: Listed | None, sources: list[EmailRecord], numbers: dict) -> str:
-    """CloseDesk's own list for a question, when a model's answer names nothing on it and either starts by saying there
-    is nothing or was asked what falls due in some days (an invented vendor, nonsense); or ""."""
-    from controller_inbox import bills
-
-    if listed is None or not (_SAYS_NONE.match(answer) or listed.window is not None):
-        return ""
-    if listed.bills is not None:
-        named = [(row["vendor"], row["invoice"], row["amount_label"]) for row in listed.bills if bills.is_owed(row)]
-        head = "CloseDesk's own list, from Bills to pay:"
-        named += [("", total) for total in bills.totals([row for row in listed.bills if bills.is_owed(row)])]
-    else:
-        named = [(email.sender_name, email.extracted.primary_invoice, email.extracted.primary_amount_text, email.subject) for email in listed.emails if email.id in numbers]
-        head = "CloseDesk's own list:"
-    said = answer.casefold()
-    # A vendor by its first word, an amount with or without its cents.
-    words = {word for row in named for word in (str(row[0] or "").split()[:1] + [str(one) for one in row[1:] if one])}
-    words |= {word.removesuffix(".00") for word in words}
-    if not named or any(word.casefold() in said for word in words):
-        return ""
-    return "\n\n" + _listed_answer(head, listed, sources, numbers, for_model=True)
+def _own_first(events: Iterator[dict[str, Any]], state: dict) -> Iterator[dict[str, Any]]:
+    """The model's events with CloseDesk's own words (``state["own"]``) ahead of its first ones, and kept ahead when the
+    answer is written over (``revise``)."""
+    for event in events:
+        if state.get("own") and (event["type"] == "revise" or (event["type"] == "delta" and event.get("text"))):
+            lead = f"{state['own']}\n\nThe local model adds:\n\n"
+            if event["type"] == "revise":
+                event = event | {"text": lead + event["text"]}
+            elif not state.get("led"):
+                yield {"type": "delta", "text": lead}
+            state["led"] = True
+        yield event
 
 
 _A_NUMBER = when_used(r"(?<![\w-])[A-Za-z]{1,6}\d{3,}(?![\w-])")
@@ -2912,6 +2967,16 @@ def _numbers_as_written(store: Store, question: str) -> str:
         if len(forms) == 1 and one.lower() != (form := next(iter(forms))).lower():
             question = re.sub(rf"(?<![\w-]){re.escape(one)}(?![\w-])", lambda _match, form=form: form, question)
     return question
+
+
+def _plain_wording(store: Store, settings: Settings, question: str, today: date) -> str:
+    """An everyday question in the chat's own words (``wordings.plain``), with the names Bills to pay and the mail have."""
+    from controller_inbox import bills
+
+    board = bills.board(store, settings, today)
+    vendors = {bill["vendor"] for group in board["groups"] for bill in group["bills"]}
+    people = {email.sender_name for email in store.list_emails(held=False, limit=500, brief=True) if email.sender_name}
+    return wordings.plain(question, sorted(name for name in vendors if not name.startswith("Vendor not read")), sorted(people - vendors))
 
 
 @warned_when_cited
@@ -2949,9 +3014,12 @@ def answer_stream(
         yield {"type": "step", "text": f"The question is too long: read its first and last {half:,} characters of {len(question):,}"}
         question = f"{question[:half]}\n[… left out …]\n{question[-half:]}"
     typed = question
+    day = date.fromisoformat(today) if today else None
+    if day and not email_id and uploads is None and (plain := _plain_wording(store, settings, question, day)) != question:
+        question = plain
+        yield {"type": "step", "text": f"Read as: {question}"}
     question = _with_due(question)
     question = _numbers_as_written(store, question)
-    day = date.fromisoformat(today) if today else None
     opened = store.get_email(email_id) if email_id else None
 
     def whole(text: str) -> str:
@@ -2969,7 +3037,14 @@ def answer_stream(
     elif asked_whole != question:
         question = asked_whole
         yield {"type": "step", "text": f"Read as: {question}"}
-    focus = focus or []
+    focus = _unworded_rows(store, focus or [])
+    if day and uploads is None and (sent := bills_asked.did_they_send(store, settings, question, day)) is not None:
+        # "Did Cobalt send their invoice?": their invoices alone, whatever was asked before.
+        brought = store.get_emails(sent[1])
+        yield {"type": "sources", "sources": source_cards([brought[one] for one in sent[1]], settings), "mode": "lookup"}
+        yield {"type": "delta", "text": sent[0]}
+        yield {"type": "done"}
+        return
     searched: dict[str, Any] = {}
     asked_about = email_id  # as the page sent it: the offer of more time asks again about the same email
     meeting = asked_meeting(store, settings, question, today, email_id)
@@ -3067,7 +3142,9 @@ def answer_stream(
             found = found | {uploads.id}
     # A task to enter a bill says it is on hold, or replaced by a corrected one, here as on Today and in Tasks.
     on_hold.refresh(store, settings, day)
-    sources = [replace(email, actions=on_hold.titled(store, email.actions)) if email.actions else email for email in sources]
+    sources = [_unworded(replace(email, actions=on_hold.titled(store, email.actions)) if email.actions else email) for email in sources]
+    if came is not None:
+        came.emails = [_unworded(email) for email in came.emails]
     # Mail held as possible payment fraud: its text and files never reach the model. Asked about while it is open,
     # the answer is a fixed one (why it is held, and what to do); among other mail, the model is told only that it
     # is there (who sent it, when, its subject) and that it is held (``_source_block``).
@@ -3233,6 +3310,9 @@ def answer_stream(
         "wrote": False, "text": "", "store": store, "wait": wait, "call": ws.call,
         "loaded": loaded_now(check_model(settings, use_cache=False), wait.model),
     }
+    state["own"] = _known(store, settings, question, sources, numbers, current, searched.get("listed"), owed, stands, lookup["away"], today) if uploads is None else ""
+    if state["own"]:
+        own.append(state["own"])  # read too, so the figures in it are no surprise to the answer check
     ws.call["loading"] = not state["loaded"]
     offer = None
     if current is not None and _should_read_files(ws, question, focus if about_today else None):
@@ -3298,7 +3378,7 @@ def answer_stream(
             if reloaded := ensure_context(settings):
                 yield {"type": "step", "text": reloaded}
                 _wait_again(store, settings, ws, state)  # for the longer prompt the longer context takes
-        yield from _model_answer(ws, question, state, history=history, focus=focus if about_today else None, today=today)
+        yield from _own_first(_model_answer(ws, question, state, history=history, focus=focus if about_today else None, today=today), state)
     except Exception as exc:  # any model failure falls back to the lookup answer
         if hung_up():  # the user stopped the answer: the call failed for that, and nobody reads what would follow
             return
@@ -3330,12 +3410,16 @@ def answer_stream(
                     "shorter question, answers sooner."
                 )
             yield {"type": "mode", "mode": "lookup", "note": note}
+            if state.get("led"):
+                yield {"type": "revise", "text": ""}  # the lookup answer says CloseDesk's words itself
             yield {"type": "delta", "text": offline_answer(question, sources, model_failed=True, **lookup)}
         if more_time:
             yield more_time
     else:
         if not state["wrote"]:
             yield {"type": "mode", "mode": "lookup", "note": "The local model sent an empty answer."}
+            if state.get("led"):
+                yield {"type": "revise", "text": ""}
             yield {"type": "delta", "text": offline_answer(question, sources, model_failed=True, **lookup)}
         else:
             if ws.shown and (missing := agent.missing_points(ws.points, state["text"], exact=ws.exact)):
@@ -3353,20 +3437,13 @@ def answer_stream(
                 added = f"\n\nCloseDesk's own count: {count.said}."
                 state["text"] += added
                 yield {"type": "delta", "text": added}
-            if own_sum := _sum_left_out(question, state["text"], searched.get("listed"), owed):
-                # Asked how much, a small model adds up wrong or gives one bill's amount: the page's own sum is added.
-                state["text"] += own_sum
-                yield {"type": "delta", "text": own_sum}
-            elif none := _none_said(state["text"], searched.get("listed"), shown, numbers):
-                state["text"] += none
-                yield {"type": "delta", "text": none}
             if owes_us := _aging_left_out(question, state["text"], [email for email in sources if email.id in found]):
                 state["text"] += owes_us
                 yield {"type": "delta", "text": owes_us}
             if against := bills_asked.against_paying(question, state["text"], stands, standing):
                 state["text"] += against
                 yield {"type": "delta", "text": against}
-            yield from _checked(ws, state["text"], history=history, today=today, focus=state.get("focus"))
+            yield from _own_first(_checked(ws, state["text"], history=history, today=today, focus=state.get("focus")), state)
             if beside_said and (beside_said == bills_asked.NO_BANK_DETAILS or not re.search(r"\b(?:Bills to pay|accounting system)\b", state["text"], re.I)):
                 yield {"type": "delta", "text": f"\n\n{beside_said}"}
     advice = agent.context_advice(context_length(settings), ws.left_out, model_server(settings), _cut_emails(ws, state["text"]) if state["wrote"] else [])
