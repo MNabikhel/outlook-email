@@ -799,6 +799,7 @@ _CAME_IN = re.compile(
     re.I,
 )
 # "What did Lakeside send last week?", not what we sent.
+THEY = re.compile(r"\b(?:did|have|has)\s+(?:they|he|she)\b", re.I)  # whoever sent the open email
 THEY_SENT = re.compile(r"\bdid\s+(?!(?:i|we|you)\b)[^?.!]{1,60}?\s(?:send|e-?mail|write|forward)\b|(?<!\bi\s)(?<!\bwe\s)(?<!\byou\s)(?<!['\u2019]ve\s)(?<!\bi\shave\s)(?<!\bwe\shave\s)\b(?:sent|e-?mailed)(?:\s+(?:me|us|in|over))?\b", re.I)
 _THE_MAIL = r"(?:e-?mails?|mail|messages?)"
 _THE_BILLS = r"(?:invoices?|bills)"
@@ -808,8 +809,8 @@ _NOT_MAIL = re.compile(r"\b(?:how\s+much|payments?|money|cash|deposits?|checks?|
 # "The November aging", "the December 13 invoice", "the pay app for November", "mail from April Jones": a month or a day
 # that says which paper or who is meant, not when mail came. After the day mail came there is nothing, or one of these.
 _AFTER_THE_DAY = re.compile(
-    rf"\s*(?:$|[^\w\s]|(?:from|about|with|without|that|which|who|and|or|in|on|over|under|above|below|more|less|by|regarding|concerning|is|are|was|were|do|does|did|has|have|had|not|but|so|please|"
-    rf"sent|early|late|morning|afternoon|evening|night|we|i|you|they|it|still|yet|then|at|as|only|any|all|{_THE_MAIL})\b)",
+    r"\s*(?:$|[^\w\s]|(?:from|about|with|without|that|which|who|and|or|in|on|over|under|above|below|more|less|by|regarding|concerning|is|are|was|were|do|does|did|has|have|had|not|but|so|please|"
+    r"sent|early|late|morning|afternoon|evening|night|we|i|you|they|it|still|yet|then|at|as|only|any|all|e-?mails|messages|mail)\b)",
     re.I,
 )
 _A_MONTH_OR_DAY = re.compile(rf"\b(?:{_A_MONTH}|{WEEKDAY}s?|q[1-4]|quarter)|\d[/.-]\d", re.I)
@@ -839,6 +840,9 @@ def _names_a_paper(text: str, start: int, end: int, *, of_day: bool) -> bool:
         return False
     before = text[:start].rstrip()
     if re.match(r"for\b", text[start:end], re.I) or (re.search(r"\bdated$", before, re.I) and not re.search(rf"\b{_THE_MAIL}\s+dated$", before, re.I)):
+        return True
+    # "The AR aging November": a month alone is when mail came only beside the mail or its coming ("emails November").
+    if re.fullmatch(_A_MONTH + r"(?:\s+20\d\d)?", text[start:end].strip(), re.I) and not re.search(rf"\b(?:{_THE_MAIL}|c[ao]me(?:\s+in)?|arrived|received)$", before, re.I):
         return True
     return not _AFTER_THE_DAY.match(text, end)
 

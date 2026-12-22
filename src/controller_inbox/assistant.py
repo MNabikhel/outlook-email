@@ -1683,9 +1683,10 @@ class CameIn:
         return "\n".join(lines)
 
 
-def _came_in(store: Store, settings: Settings, question: str, today: str, among: list[EmailRecord] | None = None) -> CameIn | None:
+def _came_in(store: Store, settings: Settings, question: str, today: str, among: list[EmailRecord] | None = None, opened: EmailRecord | None = None) -> CameIn | None:
     """The mail that came in on the days a question asks about ("what bills came in last week?"), of the kind and with
-    the names it has, newest first; None when it asks for no such mail. ``among``: of these emails alone."""
+    the names it has, newest first; None when it asks for no such mail. ``among``: of these emails alone. ``opened``:
+    the open email, whose sender "did they send anything last week?" asks about."""
     if not today or _NOT_JUST_CAME.search(question) or asks_about_meetings(question) or _HELP.search(question):
         return None
     when = asked.came(question, date.fromisoformat(today))
@@ -1706,6 +1707,7 @@ def _came_in(store: Store, settings: Settings, question: str, today: str, among:
         return dict(zip(("received_from", "received_before"), (end.astimezone(timezone.utc).isoformat() for end in ends)))
 
     windows = [stamps(*span) for span in when.spans]
+    they = opened.sender_email.lower() if opened is not None and sent and not terms and asked.THEY.search(question) else ""
     found: dict[str, EmailRecord] = {}
     total = None
     if among is not None:
@@ -1719,13 +1721,15 @@ def _came_in(store: Store, settings: Settings, question: str, today: str, among:
         if sent and (theirs := {one: email for one, email in found.items()
                                 if all(_has_term(_spaced(f"{email.sender_name} {email.sender_email}"), term) for term in terms)}):
             found = theirs
-    elif kinds or limit is not None or order or len(windows) > 1:
+    elif they or kinds or limit is not None or order or len(windows) > 1:
         for window in windows:
             found |= {email.id: email for email in store.list_emails(limit=-1, brief=True, **window)}
     else:
         total = sum(store.count_emails(**window) for window in windows)
         for window in windows:
             found |= {email.id: email for email in store.list_emails(limit=MAX_DUE, **window)}
+    if they:
+        found = {one: email for one, email in found.items() if (email.sender_email or "").lower() == they}
     if kinds:
         bills = store.bringing_invoices(list(found)) if DocumentType.AP_INVOICE in kinds else set()
         found = {one: email for one, email in found.items() if email.category in kinds or one in bills}
@@ -1736,6 +1740,8 @@ def _came_in(store: Store, settings: Settings, question: str, today: str, among:
         rows.sort(key=lambda email: (email.extracted.primary_amount is None, (email.extracted.primary_amount or 0) * (1 if order == "smallest" else -1)))
     by_id = store.get_emails([email.id for email in rows[:MAX_DUE]])
     what = f" with {_joined([_NAMED_KINDS[kind][0] if kind in _NAMED_KINDS else f'the label “{DOCUMENT_LABELS[kind]}”' for kind in kinds], 'or')}" if kinds else ""
+    if they:
+        what += f" from {opened.sender_name or opened.sender_email}"
     if terms:
         words = " ".join(_as_typed(term, question) for term in terms)
         what += f" from {words}" if sent and (theirs or (not found and _distinctive(terms[0], question))) else f"{' and' if what else ' with'} “{words}”"
@@ -2526,7 +2532,7 @@ def answer_stream(
         )
     came = None
     if meeting is None and stands is None and not (email_id and on_screen_question(question)):
-        came = _came_in(store, settings, question, today, follows or None)
+        came = _came_in(store, settings, question, today, follows or None, store.get_email(email_id) if email_id else None)
     if came is not None:
         # "What bills came in last week?": the mail of those days, not mail with the word "week" in it.
         sources, about_today, found, follows = list(came.emails), False, {email.id for email in came.emails}, []
@@ -2585,6 +2591,9 @@ def answer_stream(
     # the answer is a fixed one (why it is held, and what to do); among other mail, the model is told only that it
     # is there (who sent it, when, its subject) and that it is held (``_source_block``).
     held_open = next((email for email in sources if email.id == email_id and attachments_locked(email)), None)
+    if held_open is not None and not on_screen_question(question) and (came is not None or searched.get("listed") is not None):
+        # "What came in last week?", "bills over $5,000": of all mail. The open email is in the list by its header, or not at all.
+        sources, email_id, held_open = [email for email in sources if email.id in found], None, None
     if follows and all(attachments_locked(email) for email in follows):
         held_open = follows[0]
     # Only a question about the held email itself gets the fixed answer: one about the calendar, today or other mail

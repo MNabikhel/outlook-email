@@ -96,7 +96,8 @@ def kind_of(question: str) -> str:
     if _RETAINAGE.search(question):
         return "retainage"
     if _NOT_HOLD.search(question):
-        return "not_hold"
+        rest = _NOT_HOLD.sub(" ", question)  # "approved but not on hold": what is approved
+        return "no_ok" if _NO_OK.search(rest) else "ok" if _OK.search(rest) and not _APPROVE_NEXT.search(rest) else "not_hold"
     if _HOLD.search(question):
         return "hold"
     if _PAY_APP.search(question) and _DONT_MATCH.search(question):
@@ -183,7 +184,7 @@ def look(store: Store, settings: Settings, question: str, today: date, *, about:
         "hold": lambda row: bool(row["hold"]), "ok": lambda row: bool(row["ok"]), "check": lambda row: bool(row["check"]),
         "no_ok": lambda row: bills.is_owed(row) and not row["ok"] and not row["hold"], "not_hold": lambda row: bills.is_owed(row) and not row["hold"],
     }[kind]
-    wanted = [row for row in rows if fits(row)]
+    wanted = [row for row in rows if fits(row) and not (kind == "ok" and row["hold"] and _NOT_HOLD.search(question))]
     if asks_which and (wanted or not named):
         rows, named = wanted, False
     out = Stands(kind, sorted(rows, key=lambda row: row["due"] or "9999"), named, board)

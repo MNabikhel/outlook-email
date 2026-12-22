@@ -529,3 +529,50 @@ def test_the_order_asked_for_last_is_the_one_read(talk):
 def test_a_weekend_and_a_run_of_days(today, question, said):
     came = asked.came(question, today)
     assert came.said == said and (came.spans[0][1] - came.spans[0][0]).days in (1, 9)
+
+
+@pytest.mark.parametrize("question", ["who sent the AR aging November email?", "did we get the AR aging November?"])
+def test_a_month_after_the_paper_it_names_is_not_when_mail_came(talk, question):
+    assert "No email" not in talk(question) and "AGING" in talk.ids
+
+
+def test_what_they_sent_with_an_email_open_is_what_its_sender_sent(talk):
+    assert "1 email from Lakeside Tooling arrived last week:" in talk("did they send anything last week?", "ASK") and talk.ids == ["LT"]
+    assert "No email from Harbor Steel arrived yesterday." in talk("what did they send yesterday?", "HS")
+
+
+@pytest.mark.parametrize("question, listed", [
+    ("bills that are approved but not on hold", {"TC"}), ("which bills have an OK and are not on hold?", {"TC"}), ("which bills have no OK and are not on hold?", OWED - {"TC"}),
+])
+def test_an_ok_asked_for_beside_no_hold_is_not_dropped(talk, question, listed):
+    talk(question)
+    assert set(talk.ids) == listed
+
+
+def test_a_question_about_all_mail_is_answered_with_a_held_email_open(talk):
+    said = talk("what came in last week?", "HELD")
+    assert "8 emails arrived last week:" in said and "held as possible payment fraud: verify by phone" in said
+    said = talk("what's our biggest bill?", "HELD")
+    assert "the largest first:" in said and "HELD" not in talk.ids
+    assert "I won't answer questions about what it says" in talk("how much is due?", "HELD")
+    assert "I won't answer questions about what it says" in talk("is this due by Friday?", "HELD")
+
+
+def test_the_model_never_has_the_held_email_that_is_open_as_the_one_on_screen(filled, monkeypatch):
+    settings, store = filled
+    seen = {}
+
+    class Told(Exception):
+        pass
+
+    def workspace(_store, _settings, emails, **kwargs):
+        seen.update(kwargs, emails=emails)
+        raise Told
+
+    monkeypatch.setattr(assistant, "llm_active", lambda _settings: True)
+    monkeypatch.setattr(assistant.agent, "Workspace", workspace)
+    for question in ("what came in last week?", "what's our biggest bill?", "bills over $5,000"):
+        with pytest.raises(Told):
+            list(assistant.answer_stream(store, settings, question, today=TODAY.isoformat(), email_id="HELD"))
+        sent = str(assistant.build_messages(question, seen["emails"], notes=seen["past"], budget=60_000, current_id=seen["current_id"]))
+        assert seen["current_id"] is None and "88812345" not in sent and "keep this confidential" not in sent
