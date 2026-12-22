@@ -151,3 +151,15 @@ def test_an_email_that_oks_some_and_holds_another_gets_a_task_that_goes_with_the
     assert not [title for title in _tasks(store, settings) if "please hold" in title.lower()]
     services.mark_paying(store, settings, "bill-GS-102", "", "lifted", TODAY)
     assert _hold_task(store, settings) == []
+
+
+def test_the_task_of_another_copy_of_a_bill_says_so(store, settings):
+    # A bill with no number and its reminder: Bills to pay counts it once, and each got a task to enter it.
+    _mail(store, settings, "rent", "Invoice RC-4471", "Invoice number: RC-4471\nAmount due: $8,450.00\nDue date: December 25, 2026", sender=CONCRETE, days=5.0)
+    _mail(store, settings, "again", "Re: rent", "Hi, a reminder that rent RC-4471, $8,450.00, is due Friday. We are closed that day, so please send it by Thursday.", sender=CONCRETE, days=1.0)
+    titles = sorted(_tasks(store, settings))
+    assert len(titles) == 2 and titles[0].startswith("Another copy: Code and enter ") and titles[1].startswith("Code and enter "), titles
+    # Also once the first is paid and marked done: what is left is no second bill to enter.
+    services.mark_done(store, "rent", True)
+    (left, detail), = _tasks(store, settings).items()
+    assert left.startswith("Another copy: ") and detail.startswith("Another copy of one you marked done"), (left, detail)
