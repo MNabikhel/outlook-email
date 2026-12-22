@@ -110,8 +110,8 @@ def settled(*, subject: str, own: str, files: Iterable[str], flags: list[str], c
         return True
     own = own[:BODY_CHARS]
     return "for_information" in flags or bool(_THEIRS_TO_DO.search(own.replace("\u2019", "'"))) or any(
-        says(subject, own) for says in (mail_words.only_thanks, mail_words.ends_the_thread, mail_words.paid_already, mail_words.tells_only, mail_words.says_it_is_over, mail_words.not_here_yet, mail_words.pays_you, lambda _subject, said: mail_words.paid_and_told(said))
-    ) or mail_words.pays_itself(own) or any(mail_words.is_a_lien_waiver(name, text) for name, _line, text in (file[:FILE_CHARS].partition("\n") for file in files))
+        says(subject, own) for says in (mail_words.only_thanks, mail_words.ends_the_thread, mail_words.paid_already, mail_words.tells_only, mail_words.says_it_is_over, mail_words.not_here_yet, mail_words.pays_you)
+    ) or mail_words.paid_and_told(own) or mail_words.pays_itself(own) or any(mail_words.is_a_lien_waiver(name, text) for name, _line, text in (file[:FILE_CHARS].partition("\n") for file in files))
 
 
 @lru_cache(maxsize=1)

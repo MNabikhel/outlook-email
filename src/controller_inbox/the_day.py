@@ -108,7 +108,7 @@ def days_said(own: str, *, as_of: date) -> list[Said]:
                 continue  # "October 19 to 23": what it is about
             if re.search(r"\d\s*(?:-|to|through|thru)\s*(?:" + _WEEKDAY + r"\.?,?\s+)?$", before, re.IGNORECASE):
                 continue  # the second half of "Oct 12 - Oct 14"
-            if re.search(r"\b(?:drove|went|came|stopped|swung|walked|passed|ran)\s+by\s+$", before, re.IGNORECASE):
+            if re.search(r"\b(?:i|we|he|she|they)\s+(?:just\s+)?(?:drove|went|came|stopped|swung|walked)\s+by\s+$", before, re.IGNORECASE):
                 continue  # "I drove by Saturday"
             if re.search(r"\bbefore\s+you\s+(?:leave|go|head\s+out)\s*$", before, re.IGNORECASE):
                 continue  # "before you leave today": as they go, no deadline
