@@ -36,6 +36,7 @@ from controller_inbox import (
 )
 from controller_inbox.local_llm import check_model
 from controller_inbox.models import DOCUMENT_LABELS, FOLDER_LABELS, IMPORTANCE_LABELS, ActionStatus, EmailRecord
+from controller_inbox.overnight import GRAPH_NOTE_KEY
 from controller_inbox.profile import active_profile, set_profile
 from controller_inbox.clock import day_words, effective_timezone, format_when, offset_label, on_daylight_time, set_timezone, zone_name
 from controller_inbox.config import PROFILES
@@ -306,6 +307,7 @@ def register_workspace(
         update = updates.status(store, settings)
         # Whether to sort the mail an older version read again, asked once after an update.
         sorting = services.sort_offer(store, snapshot)
+        not_read = services.not_read(store, settings)
         return {
             **services.today_fields(today, sample=sample),
             "finance": active_profile(settings, store) == "finance",
@@ -320,6 +322,7 @@ def register_workspace(
             "models": model_roles.models_in_use(settings, status=model),
             "model_tip": tip,
             "sort_again": sorting,
+            "not_read": not_read,
             "job": {**snapshot, "stage_label": STAGES.get(snapshot["stage"], snapshot["stage"])},
             # This copy's version, and whether a newer one is ready (the top bar's "Update ready").
             "closedesk": {key: update[key] for key in ("label", "newer", "message")},
@@ -339,7 +342,7 @@ def register_workspace(
             # Changes whenever a count, what is in a list or the day does ("Due today" is overdue after midnight, and
             # another time zone moves every time), so the page knows when its lists are out of date.
             "version": hashlib.sha256(
-                json.dumps([today.isoformat(), settings.tz.key, counts, coding, store.marker(), last_run, snapshot["finished_at"], tip and [tip["current"], tip["suggested"]], sorting], sort_keys=True).encode()
+                json.dumps([today.isoformat(), settings.tz.key, counts, coding, store.marker(), last_run, snapshot["finished_at"], tip and [tip["current"], tip["suggested"]], sorting, not_read], sort_keys=True).encode()
             ).hexdigest()[:12],
         }
 
@@ -1321,6 +1324,7 @@ def register_workspace(
             },
             "runs": {name: format_when(store.get_state(key) or "", settings.tz) for name, key in RUN_STATES.items()},
             "graph_configured": settings.graph_configured,
+            "graph_note": (store.get_state(GRAPH_NOTE_KEY) or "") if settings.graph_configured else "",
             "outlook": outlook_state(),
             "corrections": store.correction_count(),
             "corrections_file": str(settings.training_path),

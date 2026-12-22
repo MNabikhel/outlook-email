@@ -67,6 +67,34 @@ def today_fields(as_of: date, *, sample: bool) -> dict:
     }
 
 
+def not_read(store: Store, settings: Settings) -> list[dict]:
+    """Mail CloseDesk knows it couldn't read, for Today in both views: the messages in Outlook that couldn't be copied,
+    each named so it can be opened there, and why Microsoft 365 couldn't be read. Each goes once it is read."""
+    from controller_inbox import outlook_sync
+    from controller_inbox.overnight import GRAPH_NOTE_KEY
+
+    found = []
+    rows = outlook_sync.missing(store)
+    if rows:
+        one = len(rows) == 1
+        items = [{"title": outlook_sync.missing_name(row, settings), "text": row["error"]} for row in rows[:MOST_NOT_READ]]
+        more = f" The first {MOST_NOT_READ} of {len(rows)} are listed." if len(rows) > MOST_NOT_READ else ""
+        found.append(
+            {
+                "title": "An email in Outlook couldn't be read" if one else f"{len(rows)} emails in Outlook couldn't be read",
+                "text": f"{'It isn' if one else 'They aren'}'t in CloseDesk: open {'it' if one else 'them'} in Outlook. Each sync tries again.{more}",
+                "items": items,
+            }
+        )
+    note = store.get_state(GRAPH_NOTE_KEY) if settings.graph_configured else ""
+    if note:
+        found.append({"title": "Microsoft 365 mail wasn't read", "text": note, "items": []})
+    return found
+
+
+MOST_NOT_READ = 10
+
+
 def digest_now(store: Store, settings: Settings, as_of: date) -> dict:
     """Today's digest as of ``as_of``, built fresh and not saved: the Today page, the focus list and the chat's."""
     return build_digest(
@@ -362,7 +390,7 @@ def start_processing(store: Store, settings: Settings, job) -> str:
 
     started = job.start(
         lambda progress: run_overnight(
-            store, settings, sync_graph=False, on_progress=progress, vision_minutes=vision.process_minutes(settings),
+            store, settings, on_progress=progress, vision_minutes=vision.process_minutes(settings),
             should_stop=lambda: job.stopping,
         )
     )

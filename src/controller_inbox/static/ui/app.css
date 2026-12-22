@@ -1106,6 +1106,7 @@ a.kpi:hover { border-color: var(--border-strong); text-decoration: none; }
 .plain-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
 .plain-list li { padding: 6px 0; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 1px; min-width: 0; }
 .plain-list li:first-child { border-top: 0; padding-top: 0; }
+.not-read li { overflow-wrap: anywhere; }
 .plain-list small { color: var(--muted); font-size: 12px; }
 .plain-list .tag { align-self: flex-start; }
 .plain-list.folders li { flex-direction: row; justify-content: space-between; }

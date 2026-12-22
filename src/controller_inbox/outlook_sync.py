@@ -24,8 +24,10 @@ from collections.abc import Callable
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
+from controller_inbox.clock import format_when
 from controller_inbox.config import Settings
-from controller_inbox.mail_identity import content_id, find_existing, same_time
+from controller_inbox.extract import redact_financial_secrets
+from controller_inbox.mail_identity import content_id, find_existing, same_time, tidy
 from controller_inbox.outlook_desktop import FolderInfo, NotInOutlook, OutlookError, Seen, trouble
 from controller_inbox.store import Store
 
@@ -42,6 +44,8 @@ LAST_SYNC_KEY = "outlook_last_sync"
 LAST_RESULT_KEY = "outlook_last_result"
 # The last sync that didn't work ({"at", "error"}), shown on Settings → Sync inbox until a sync works again.
 LAST_ERROR_KEY = "outlook_last_error"
+# The messages Outlook wouldn't hand over when last tried: named on Today and in Settings until they come in.
+MISSING_KEY = "outlook_missing"
 # Settings → Sync inbox: when the user agreed that CloseDesk reads Outlook (and the calendar, a separate yes).
 CONSENT_KEY = "outlook_consent"
 CALENDAR_KEY = "outlook_calendar"
@@ -126,7 +130,7 @@ def disconnect(store: Store) -> None:
     """Stop reading Outlook. The mail copied stays; the meetings read from its calendar go (they would only go
     stale); connecting again asks again."""
     store.set_state(CONSENT_KEY, "revoked")
-    for key in (CALENDAR_KEY, CALENDAR_LAST_KEY, LAST_SYNC_KEY, LAST_ERROR_KEY):
+    for key in (CALENDAR_KEY, CALENDAR_LAST_KEY, LAST_SYNC_KEY, LAST_ERROR_KEY, MISSING_KEY):
         store.set_state(key, "")
     store.set_state(AUTO_KEY, "0")
     store.forget_meetings("outlook")
@@ -145,6 +149,15 @@ def last_failure(store: Store) -> dict:
     except ValueError:
         return {}
     return said if isinstance(said, dict) and said.get("error") else {}
+
+
+def missing(store: Store) -> list[dict]:
+    """The messages in Outlook's synced folders that couldn't be copied when last tried, each its ``entry_id``,
+    ``folder``, ``subject``, ``received`` and why (``error``). Each is tried again with every sync."""
+    try:
+        return list(json.loads(store.get_state(MISSING_KEY) or "[]"))
+    except ValueError:
+        return []
 
 
 def set_calendar(store: Store, on: bool) -> None:
@@ -268,7 +281,7 @@ def sync(store: Store, settings: Settings, session, *, now: datetime | None = No
     paths = chosen_paths(cfg, infos)
     known = {f.path for f in infos}
     since = now - timedelta(days=cfg["days"])
-    report: dict = {"new": 0, "updated": 0, "moved": 0, "removed": 0, "already": 0, "failed": [], "folders": paths, "new_ids": []}
+    report: dict = {"new": 0, "updated": 0, "moved": 0, "removed": 0, "already": 0, "failed": [], "missing": [], "folders": paths, "new_ids": []}
     away = {row["path"]: row["mailbox"] for row in folder_list(store) if row.get("away")}
     for path in cfg["folders"]:
         if path not in known:
@@ -331,10 +344,15 @@ def sync(store: Store, settings: Settings, session, *, now: datetime | None = No
             on_progress("outlook", index, len(fresh), f"Copying from {item.folder}")
         try:
             email_id, owned, added = _copy_in(store, settings, session, item, now=now, report=report)
+        except NotInOutlook:
+            continue  # deleted since its folder was read
         except Exception as exc:
             log.warning("Couldn't copy an Outlook message from %s", item.folder, exc_info=True)
-            said = str(exc) if isinstance(exc, OutlookError) else f"A message in {item.folder} couldn't be copied ({str(exc)[:200]})."
-            report["failed"].append({"folder": item.folder, "error": said[:300]})
+            why = str(exc)[:300] if isinstance(exc, OutlookError) else f"It couldn't be read ({str(exc)[:200]})."
+            subject = redact_financial_secrets(tidy(item.subject))[:150] or "(no subject)"
+            row = {"entry_id": item.entry_id, "folder": item.folder, "subject": subject, "received": item.received.astimezone(timezone.utc).isoformat(), "error": why}
+            report["missing"].append(row)
+            report["failed"].append({"folder": item.folder, "entry_id": item.entry_id, "error": f"{missing_name(row, settings)}: {why}"})
             continue
         store.save_outlook_item(
             {
@@ -349,11 +367,9 @@ def sync(store: Store, settings: Settings, session, *, now: datetime | None = No
                 "owned": owned,
             }
         )
-        if added:
-            report["new"] += 1
+        report[added] += 1
+        if added == "new":
             report["new_ids"].append(email_id)
-        else:
-            report["already"] += 1
 
     # Outlook says "not found" for a message of a mailbox that isn't open (a shared mailbox gone from the profile, an
     # archive closed or offline) as it does for a deleted one, so nothing is asked about such mail: it stays as it is.
@@ -420,6 +436,9 @@ def sync(store: Store, settings: Settings, session, *, now: datetime | None = No
             # Shown on Settings → Sync inbox until a sync works; the last one that worked stays as it was.
             note_failure(store, report["note"], now, conn=conn)
             return report
+        # Those of a folder that wasn't read this time are still missing, as far as anyone knows.
+        still = [row for row in missing(store) if row["folder"] in paths and row["folder"] not in read]
+        store.set_state(MISSING_KEY, json.dumps([*report["missing"], *still]), conn=conn)
         store.set_state(LAST_SYNC_KEY, stamp, conn=conn)
         store.set_state(LAST_ERROR_KEY, "", conn=conn)
         # What couldn't be read is kept as a count and the first reason, for the card's "Last sync" line.
@@ -430,6 +449,11 @@ def sync(store: Store, settings: Settings, session, *, now: datetime | None = No
             conn=conn,
         )
     return report
+
+
+def missing_name(row: dict, settings: Settings) -> str:
+    """A message that couldn't be copied, as the user can find it in Outlook."""
+    return f"\"{row['subject']}\" ({row['folder']}, received {format_when(row['received'], settings.tz)})"
 
 
 def _why_not_there(path: str, mailbox: str, offline: bool) -> str:
@@ -534,10 +558,11 @@ def describe(report: dict) -> str:
     return said
 
 
-def _copy_in(store: Store, settings: Settings, session, item: Seen, *, now: datetime, report: dict) -> tuple[str, bool, bool]:
+def _copy_in(store: Store, settings: Settings, session, item: Seen, *, now: datetime, report: dict) -> tuple[str, bool, str]:
     """Save a copy of the message, read it, and file it. Returns its email id, whether CloseDesk filed it from
-    Outlook (``owned``: a deletion in Outlook removes it) and whether it is new here."""
-    from controller_inbox.folder_mail import parse_msg, restore_sample, unique_attachments, write_extracted
+    Outlook (``owned``: a deletion in Outlook removes it) and whether it is "new" here, "updated" (another copy of a
+    message, with a file that wasn't here) or "already" here."""
+    from controller_inbox.folder_mail import _new_files, parse_msg, restore_sample, unique_attachments, without_quoted, write_extracted
     from controller_inbox.pipeline import process_message
 
     key = hashlib.sha256(f"{item.store_id}:{item.entry_id}".encode()).hexdigest()[:24]
@@ -552,6 +577,10 @@ def _copy_in(store: Store, settings: Settings, session, item: Seen, *, now: date
             # No subject of its own: the staging copy's name stands in for one, and that name is no subject (nor
             # the same for two copies), so it is left empty, as the drop folder leaves such a subject out of its ids.
             raw.subject = ""
+        if "sent" in raw.from_file:
+            # No sent time of its own: the time Outlook shows for it, not the time of this copy.
+            raw.received_at = item.received
+            raw.from_file = tuple(part for part in raw.from_file if part != "sent")
         if not raw.internet_message_id:
             # No Message-ID: named by what it says, so a copy of it in another synced folder (or the same message
             # under a new Outlook id) is the same email, and two different messages are two.
@@ -560,13 +589,20 @@ def _copy_in(store: Store, settings: Settings, session, item: Seen, *, now: date
         # Found as the drop folder finds it: under its id, the id a reused Message-ID gives it, or read from
         # Microsoft 365 under Microsoft's id.
         existing = find_existing(store, raw)
+        raw.attachments = without_quoted(store, existing.id if existing is not None else raw.id, raw.attachments)
         if existing is not None:
             # Already here: dropped in by hand, read from Microsoft 365, or the same message in two synced folders.
             # A previous sync can have stored the email but failed to file the original or record its path.
             # Finish just that step on retry so the tasks and corrections on it stay.
             if existing.source == "outlook" and not existing.source_path:
                 _file_copy(store, settings, staging, existing.id, retry=True)
-            return existing.id, existing.source == "outlook", False
+            # A scanner can give every scan the same Message-ID: one sent a minute later brings its own file.
+            raw.attachments = _new_files(settings, raw, existing)
+            if raw.attachments:
+                raw.id, raw.source = existing.id, existing.source
+                write_extracted(settings, raw)
+                process_message(raw, store, settings, now=now)
+            return existing.id, existing.source == "outlook", "updated" if raw.attachments else "already"
         cleared = 0
         if not store.real_mail_count():
             cleared = store.clear_sample()
@@ -581,7 +617,7 @@ def _copy_in(store: Store, settings: Settings, session, item: Seen, *, now: date
                 restore_sample(store, settings, report, now)  # a message that couldn't be read never empties the board
             raise
         _file_copy(store, settings, staging, record.id)
-        return record.id, True, True
+        return record.id, True, "new"
     finally:
         staging.unlink(missing_ok=True)
 
@@ -607,6 +643,8 @@ def copy_path(settings: Settings, email_id: str) -> Path:
 def _remove(store: Store, settings: Settings, row: dict) -> bool:
     """Stop following a message deleted in Outlook, and remove CloseDesk's copy. Returns whether the copy went: one
     the user dropped in by hand stays, and so does one still in another synced folder."""
+    from controller_inbox.folder_mail import kept_folder
+
     # Forgotten and removed together: a removal that fails leaves the message followed, so the next sync tries again.
     with store.transaction() as conn:
         store.forget_outlook_item(row["entry_id"], conn=conn)
@@ -616,7 +654,7 @@ def _remove(store: Store, settings: Settings, row: dict) -> bool:
             return False  # the same message is still in another synced folder
         store.delete_emails([row["email_id"]], conn=conn)
     copy_path(settings, row["email_id"]).unlink(missing_ok=True)
-    shutil.rmtree(settings.inbox_extracted / row["email_id"], ignore_errors=True)
+    shutil.rmtree(kept_folder(settings, row["email_id"]), ignore_errors=True)
     return True
 
 
