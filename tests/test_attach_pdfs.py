@@ -51,3 +51,11 @@ def test_a_total_marked_cr_is_not_money_to_pay(store, settings, sums):
 def test_a_credit_taken_off_before_the_total_leaves_the_total_to_pay(store, settings):
     sums = [("Subtotal", "757.00"), ("Previous credit", "57.00 CR"), ("Total due", "700.00")]
     assert _bills(store, settings, _invoice(sums)) == [("INV-20417", 700.0, "2027-01-13")]
+
+
+@pytest.mark.parametrize("sums", [
+    [("Previous balance", "57.00 CR"), ("Total due", "700.00")],
+    [("Total", "57.00 CR"), ("Amount due", "700.00")],
+])
+def test_an_earlier_credit_does_not_hide_what_is_due(store, settings, sums):
+    assert _bills(store, settings, _invoice(sums)) == [("INV-20417", 700.0, "2027-01-13")]

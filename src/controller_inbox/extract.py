@@ -1600,6 +1600,20 @@ def _next_part(text: str, printed: set[float], as_of: date) -> tuple[str, float]
     return bill_lines.next_part(text, printed, day, as_of.isoformat())
 
 
+# A total on a line of its own, and whether it is printed as a credit ("Total due 757.00 CR").
+_TOTAL_LINE = when_used(
+    r"(?im)(?:^|\|)[ \t]*(?:(?:invoice|grand)[ \t]+total|total(?:[ \t]+(?:amount[ \t]+)?due)?|balance(?:[ \t]+due)?|amount[ \t]+due)\b[ \t:|]*[$€£]?[ \t]?[\d,]+\.\d\d([ \t]?CR\b)?"
+)
+
+
+def ends_in_credit(text: str) -> bool:
+    """Whether the last total printed is a credit: there is nothing to pay."""
+    last = None
+    for last in _TOTAL_LINE.finditer(text):
+        pass
+    return last is not None and last.group(1) is not None
+
+
 def _owed(text: str, figures: list[tuple[int, float]], as_of: date) -> tuple[float | None, list[float]]:
     """What the text says is to be paid, and the figures it names as something else. ``figures`` is every amount read,
     with where it starts.
@@ -1634,6 +1648,8 @@ def _owed(text: str, figures: list[tuple[int, float]], as_of: date) -> tuple[flo
             found.append((match.group(1).lower(), parse_amount(match.group(2)) or 0.0))
     if not found and least and not _WHOLE_BALANCE_RE.search(text):
         found = least
+    if ends_in_credit(text):
+        return None, not_owed  # what is owed is owed to you
     if found:
         last = found[-1][0]
         owed = max(amount for label, amount in found if label == last)
