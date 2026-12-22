@@ -1193,6 +1193,34 @@ def test_an_answers_meeting_citation_opens_that_meeting_on_its_day(tmp_path):
     assert 'href="/app/calendar"' in none
 
 
+def test_a_meeting_over_several_days_says_its_last_day(tmp_path):
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node.js isn't installed")
+    script = tmp_path / "times.mjs"
+    script.write_text(
+        f"import {{ meetingTime, meetingWhen }} from {json.dumps((UI / 'format.js').as_uri())};\n"
+        "const m = (start, end) => ({ start, end, all_day: !start.includes('T') });\n"
+        "for (const [a, b] of [['2026-10-05T09:00', '2026-10-05T10:30'], ['2026-10-05T22:00', '2026-10-06T02:00'], ['2026-10-05T09:00', '2026-10-06T00:00'],\n"
+        "  ['2026-10-05T09:00', '2026-10-07T17:00'], ['2026-10-05T17:00', '2026-10-06T09:00'], ['2026-10-05', '2026-10-06'], ['2026-10-05', '2026-10-08'], ['2026-10-30', '2026-11-03']])\n"
+        "  console.log(`${meetingTime(m(a, b))} | ${meetingWhen(m(a, b))}`);\n"
+    )
+    said = subprocess.run([node, str(script)], capture_output=True, text=True, check=True, env={**os.environ, "LC_ALL": "en_US.UTF-8"}).stdout.splitlines()
+    assert said == [
+        "9am–10:30am | Monday, October 5 · 9am–10:30am",
+        "10pm–2am | Monday, October 5 · 10pm–2am",  # one that merely passes midnight stays short
+        "9am–12am | Monday, October 5 · 9am–12am",
+        "Mon, Oct 5, 9am – Wed, Oct 7, 5pm | Monday, October 5, 9am – Wednesday, October 7, 5pm",
+        "Mon, Oct 5, 5pm – Tue, Oct 6, 9am | Monday, October 5, 5pm – Tuesday, October 6, 9am",
+        "All day | Monday, October 5 · all day",
+        "All day, Mon, Oct 5 – Wed, Oct 7 | Monday, October 5 – Wednesday, October 7 · all day",
+        "All day, Fri, Oct 30 – Mon, Nov 2 | Friday, October 30 – Monday, November 2 · all day",
+    ]
+
+
 # The calendar and Settings: what the end-to-end review found ------------------------------------------------
 def test_an_answer_from_the_calendar_says_it_looked_at_your_calendar(tmp_path):
     import shutil

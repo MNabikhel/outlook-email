@@ -1,6 +1,6 @@
 """The days and the figures a question names: "on Friday", "due by September 30", "over $5,000".
 
-``period`` reads the days a question about the calendar names, ``due`` the days something is to fall due in, and
+``days`` reads the days a question about the calendar names, ``due`` the days something is to fall due in, and
 ``amount`` what a figure is to be. ``without_due`` and ``without_amount`` give the question less those words: what is
 left says which mail is meant, and is what gets searched for.
 """
@@ -204,9 +204,19 @@ _UP_TO = (
     r"at\s+the\s+latest\s+by)"
 )
 _PREP = rf"(?:{_UP_TO}|on\s+or\s+after|on|in|within|during|over|for|after|later\s+than|from|starting|since|at)"
+_NTH = r"(?:st|nd|rd|th)?"
+# "Oct 5-9", "between October 5 and 9", "from Oct 5th to 9th", and "5-9 October".
+_MONTH_DAYS = (
+    rf"(?:(?:from\s+)?{_A_MONTH}\s*\d{{1,2}}{_NTH}(?:\s*[-–—]\s*|\s+(?:to|through|thru|until|till)\s+)\d{{1,2}}{_NTH}|"
+    rf"between\s+{_A_MONTH}\s*\d{{1,2}}{_NTH}\s+and\s+\d{{1,2}}{_NTH})(?:,?\s+20\d\d)?\b(?![/\d])"
+)
+_DAYS_MONTH = (
+    rf"(?:(?:from\s+)?(?:the\s+)?\d{{1,2}}{_NTH}(?:\s*[-–—]\s*|\s+(?:to|through|thru|until|till)\s+)(?:the\s+)?|"
+    rf"between\s+(?:the\s+)?\d{{1,2}}{_NTH}\s+and\s+(?:the\s+)?)\d{{1,2}}{_NTH}\s+(?:of\s+)?{_A_MONTH}(?:,?\s+20\d\d\b)?(?!\s*\d)"
+)
 _RANGE = (
     rf"(?:between\s+{_A_PERIOD}\s+and\s+{_A_PERIOD}|(?:from\s+)?{_A_PERIOD}(?:\s+(?:to|through|thru|until|till)\s+|\s*[-–—]\s*){_A_PERIOD}|"
-    rf"(?:from\s+)?{_A_MONTH}\s*\d{{1,2}}(?:\s*[-–—]\s*|\s+(?:to|through)\s+)\d{{1,2}}\b(?![/\d]))"
+    rf"{_MONTH_DAYS}|{_DAYS_MONTH})"
 )
 _ONE = rf"(?:{_RANGE}|(?:{_PREP}\s+)?{_A_PERIOD})"
 _NEXT_ONE = r"\s*(?:,\s*(?:(?:or|and|and/or)\s+)?|\s(?:or|and|and/or|&)\s+)(?:due\s+)?"
@@ -345,12 +355,15 @@ def _part(text: str, today: date, before: str, *, past: bool) -> tuple[date, dat
     return first, last, said, False, prep
 
 
-def _range(text: str, today: date) -> tuple[date, date] | None:
-    """"Between Monday and Friday", "Sep 24 to Oct 2", "Sep 24-30": the first and the last day."""
-    if short := re.fullmatch(rf"(?:from\s+)?({_A_MONTH}\s*\d{{1,2}})\s*(?:[-–—]|to|through)\s*(\d{{1,2}})", text, re.I):
-        first = named_day(short.group(1), today, deadline=True)
+def _range(text: str, today: date, *, past: bool = False) -> tuple[date, date] | None:
+    """"Between Monday and Friday", "Sep 24 to Oct 2", "Sep 24-30": the first and the last day; the last ones gone by
+    when ``past``."""
+    if re.fullmatch(rf"{_MONTH_DAYS}|{_DAYS_MONTH}", text, re.I):
+        month, year = re.search(MONTH, text, re.I), re.search(r"\b20\d\d\b", text)
+        start, end = re.findall(r"\d+", re.sub(r"\b20\d\d\b", " ", text))[:2]
+        first = named_day(f"{'was ' if past else ''}{month.group(1)} {start}{f', {year.group(0)}' if year else ''}", today, deadline=True)
         try:
-            last = first.replace(day=int(short.group(2))) if first else None
+            last = first.replace(day=int(end)) if first else None
         except ValueError:
             return None
         return (first, last) if last and last >= first else None
@@ -359,10 +372,12 @@ def _range(text: str, today: date) -> tuple[date, date] | None:
     )
     if match is None:
         return None
-    start, end = (_days(match.group(n), today, past=False) for n in (1, 2))
+    start, end = (_days(match.group(n), today, past=past) for n in (1, 2))
     if start is None or end is None:
         return None
     first, last = start[0], end[1]
+    if past and last < first and (first - last).days < 7:  # "Monday to Wednesday" of the week gone by
+        first -= timedelta(days=7)
     if last < first and (first - last).days < 7:  # "Monday to Friday" asked on a Tuesday: next week's Friday
         last += timedelta(days=7)
     return (first, last) if first <= last else None
@@ -463,6 +478,118 @@ def _working_days_on(day: date, count: int) -> date:
         day += timedelta(days=1)
         count -= day.weekday() < 5
     return day
+
+
+# The days a question about the calendar names ---------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Days:
+    """The days a question about the calendar names: ``parts``, the earliest first, each as (first day, last day, how
+    it is said: "on Friday September 25", "next week")."""
+
+    parts: tuple[tuple[date, date, str], ...]
+
+
+def said_together(said: list[str], joint: str = "and") -> str:
+    """"on Thursday September 24 and Friday September 25", of what each part says."""
+    words = [part.removeprefix("on ") if index and said[index - 1].startswith("on ") else part for index, part in enumerate(said)]
+    return f"{', '.join(words[:-1])} {joint} {words[-1]}" if len(words) > 1 else "".join(words)
+
+
+_THIS_DAY = re.compile(r"\bthis\s+(?:morning|afternoon|evening)\b", re.I)
+# "Oct 5 and 6": the second one's month is the first one's.
+_AND_THE_DAY = re.compile(rf"\b({_A_MONTH})(\s*\d{{1,2}}{_NTH})(\s+(?:and|or|&)\s+)(?=\d{{1,2}}{_NTH}\s*(?:[?!.;,]|$))", re.I)
+_GONE_BY = re.compile(rf"\b(?:last|past|previous)\s+(?P<count>{_COUNT}\s+(?P<unit>day|week|month)s?)\b", re.I)
+_NAMED_DAYS = re.compile(rf"(?<![\w$€£/.-]){_LIST}(?!\w|-[a-z])", re.I)
+_A_WEEKDAY = re.compile(rf"(?:(?P<which>this|next|last|coming|this coming)\s+)?(?P<day>{WEEKDAY})s?", re.I)
+_THE_WEEK = re.compile(r"(?:this|next|last|the|the coming|this coming|the current|current)\s+week|the\s+week\s+of\s.+", re.I)
+# "Tuesday or Wednesday next week", "next week on Monday": the days of that week.
+_DAY_OF_WEEK = re.compile(rf"\b{WEEKDAY}s?\s+(?:(?:in|of)\s+)?(?:this|next|last|the)\s+week\b|\b(?:this|next|last)\s+week\s+(?:on\s+)?{WEEKDAY}\b", re.I)
+
+
+def days(question: str, today: date) -> Days | None:
+    """The days a question about the calendar names, every one of them: "Thursday or Friday", "today and tomorrow", "Oct
+    5-9", "between Monday and Wednesday", "the next two weeks", "until Friday". One day, week or month on its own is
+    read by ``period``. None when it names none."""
+    text = _THIS_DAY.sub("today", _OR_NEXT.sub(r"\1\2\3\4 \3", " ".join((question or "")[:2000].split())))
+    text = _AND_THE_DAY.sub(r"\1\2\3\1 ", text)
+    past = bool(_PAST.search(text))
+    found: list[tuple[str, date, date, str, bool]] = []  # the words, the days, how they are said, and if they are several
+    if gone := _GONE_BY.search(text):
+        count = " ".join(gone.group("count").lower().split())
+        if ahead := _days(f"next {count}", today, past=False):
+            found.append((count, today - (ahead[1] - today), today, f"in the last {count}", True))
+        text = f"{text[: gone.start()]} {text[gone.end():]}"
+    for match in _NAMED_DAYS.finditer(text):
+        prep, several = "", len(list(_pieces(match.group()))) > 1
+        alone = re.match(r"\s*(?:[?!.;,]|$)", text[match.end():]) is not None  # "before Friday?", not "before Friday's call"
+        for piece in _pieces(match.group()):
+            words = " ".join(piece.lower().split())
+            split = re.fullmatch(rf"(?:(?P<prep>{_PREP})\s+)?(?P<when>.+)", words)
+            prep = split.group("prep") or prep
+            if part := _asked(words, split.group("when"), prep, today, past=past, several=several, alone=alone):
+                found.append((split.group("when"), *part))
+    if _DAY_OF_WEEK.search(text) and (week := next((part for part in found if _THE_WEEK.fullmatch(part[0])), None)):
+        monday = week[2] - timedelta(days=6)
+        of_it = [_A_WEEKDAY.fullmatch(part[0]) for part in found]
+        found = [
+            (part[0], day := monday + timedelta(days=DAY_NAMES.index(named.group("day").lower())), day, f"on {_day(day)}", True)
+            for part, named in zip(found, of_it) if named
+        ] + [part for part, named in zip(found, of_it) if not named and part is not week]
+    # A weekday beside a date it is ("Nov 23 (Monday)") is that date.
+    dated = {first.weekday() for words, first, last, _said, _wide in found if first == last and re.search(r"\d", words)}
+    parts: dict[tuple[date, date], str] = {}
+    for words, first, last, said, _wide in found:
+        weekday = _A_WEEKDAY.fullmatch(words)
+        if weekday and first.weekday() in dated and (first, last) not in parts:
+            continue
+        if weekday and (weekday.group("which") or "").lower() == "next" and (first, last) in parts:  # "this Friday or next Friday"
+            first = last = first + timedelta(days=7)
+            said = f"on {_day(first)}"
+        parts.setdefault((first, last), said)
+    if len(parts) > 1:
+        return Days(tuple((first, last, parts[first, last]) for first, last in sorted(parts)))
+    if any(wide for *_rest, wide in found):
+        return Days(tuple((first, last, said) for (first, last), said in parts.items()))
+    if one := period(question, today):
+        return Days(((one[0][0], one[0][-1], one[1]),))
+    return Days(tuple((first, last, said) for (first, last), said in parts.items())) if parts else None  # "in Q4"
+
+
+def _asked(words: str, when: str, prep: str, today: date, *, past: bool, several: bool, alone: bool) -> tuple[date, date, str, bool] | None:
+    """One period of a calendar question as (first day, last day, how it is said, whether it is several days ``period``
+    wouldn't read); None for words that only look like one ("the 5th meeting", "a month-end call", "the March close", a
+    meeting of "two days")."""
+    if ends := _range(words, today, past=past):
+        first, last = ends
+        return first, last, f"on {_day(first)}" if first == last else f"from {_day(first)} to {_day(last)}", True
+    counted = re.search(rf"{_COUNTED}", when)
+    if counted:
+        if (past or not re.match(r"(?:the )?(?:next|coming|following)\b", when)) and (past or prep not in {"in", "within"}):
+            return None
+    elif re.search(r"\bend\b|-end\b|^(?:eo[wmqy]|eod|cob|close of business)$", when):
+        if not re.fullmatch(_UP_TO, prep):  # "a month-end call"
+            return None
+    elif re.fullmatch(rf"(?:(?:next|this) )?(?:{_A_MONTH}|q[1-4])(?: 20\d\d)?", when):
+        if prep not in {"in", "during", "for", "over", "through", "within"}:
+            return None
+    elif re.fullmatch(rf"\d{{1,2}}(?:st|nd|rd|th)|{_SHORT_DAY}", when) and not (several or prep in {"on", "from", "until", "by"}):
+        return None
+    if (read := _days(when, today, past=past)) is None:
+        return None
+    first, last, said, one_day = read
+    if counted and "week" in when:  # to the end of that week: whichever way "the next two weeks" is meant, all of it
+        last += timedelta(days=6 - last.weekday())
+        said = re.sub(r", through .*", f", through {_day(last)}", said)
+    if prep in {"before", "prior to", "ahead of"}:
+        if alone and first > today and not past:
+            return today, first - timedelta(days=1), f"before {_day(first)}", True
+    elif re.fullmatch(_UP_TO, prep) and last > today and not past:
+        return today, last, f"through {_day(last)}", True
+    elif prep == "after" and alone and not past:  # three weeks of it, as a question that names no day gets
+        return last + timedelta(days=1), last + timedelta(days=21), f"from {_day(last + timedelta(days=1))} to {_day(last + timedelta(days=21))}", True
+    return first, last, said, bool(counted) or when.startswith("the week of")
 
 
 def names_due(question: str) -> str:

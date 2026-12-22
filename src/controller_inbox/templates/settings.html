@@ -402,6 +402,7 @@
     <h4>Microsoft 365 sign-in (optional, needs IT)</h4>
     {% if graph_configured %}
     <p>Microsoft 365 sign-in is set up on this computer and only reads your mail. Last Outlook sync: {{ last_sync | shortdt if last_sync else 'never' }}</p>
+    {% if graph_note %}<p class="warn-box">{{ graph_note }}</p>{% endif %}
     {% else %}
     <p>Microsoft 365 sign-in (for new Outlook or Outlook on the web) isn't set up on this computer: it needs an app your IT team registers for CloseDesk, and it would only read your mail. Ask IT if you need it. The drop folder works without it.</p>
     {% endif %}

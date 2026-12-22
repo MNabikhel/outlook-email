@@ -742,6 +742,35 @@ def test_payment_details_changed_only_when_a_bank_detail_did():
     assert _two_versions("[page 1]\nPay to account no. 12345678", "[page 1]\nPay to account no. 87654321", "Remittance letter.pdf")["payment"]
 
 
+# Guards against: a colleague's bank reconciliation, sent every month, said "Payment details changed between these
+# versions: check them by phone before paying" for its "Balance per bank 9/30" and that row's new amount.
+def test_a_monthly_bank_reconciliation_changes_no_payment_details():
+    rec = lambda day, bank, checks, fee: [  # noqa: E731
+        ["Item", "Amount"], [f"Balance per bank {day}", bank], ["Outstanding checks", checks], [f"Bank statement date {day}", day],
+        ["Bank fees", fee], ["Adjusted bank balance", bank - checks], ["Per bank", bank], ["Bank balance", bank], ["Balance per books", bank - checks]]
+    old, new = rec("8/31", 120500.10, 4200, 35), rec("9/30", 98200.55, 1810, 40)
+    assert not _two_versions(_book("Bank Rec", old), _book("Bank Rec", new), "Operating Acct Rec.xlsx")["payment"]
+    text = lambda rows: "[page 1]\n" + "\n".join(f"{label}: {value}" for label, value in rows)  # noqa: E731
+    assert not _two_versions(text(old), text(new), "Operating Acct Rec.pdf")["payment"]
+    # The amount and the date beside a bank's name are no bank detail either.
+    wires = lambda day, amount: [["Bank", "Wire date", "Wire amount"], ["Chase", day, amount]]  # noqa: E731
+    assert not _two_versions(_book("Wires", wires("8/31/2026", "$1,200.00")), _book("Wires", wires("9/30/2026", "$1,450.00")), "Wires.xlsx")["payment"]
+
+
+@pytest.mark.parametrize("old, new", [
+    ([["Bank", "Chase"]], [["Bank", "First Horizon"]]),
+    ([["Bank name", "Chase"]], [["Bank name", "First Horizon"]]),
+    ([["Bank account", 12345678]], [["Bank account", 87654321]]),
+    ([["Routing", 21000021]], [["Routing", 21000089]]),
+    ([["Our new bank is Chase"]], [["Our new bank is First Horizon"]]),
+    ([["Account number", "12345678"], ["Balance per bank", 5]], [["Account number", "12345679"], ["Balance per bank", 5]]),
+])
+def test_a_changed_bank_detail_is_still_flagged(old, new):
+    assert _two_versions(_book("Vendor", [["Field", "Value"], *old]), _book("Vendor", [["Field", "Value"], *new]), "Vendor.xlsx")["payment"]
+    text = lambda rows: "[page 1]\n" + "\n".join(": ".join(map(str, row)) for row in rows)  # noqa: E731
+    assert _two_versions(text(old), text(new), "Remittance.pdf")["payment"]
+
+
 def _groups(store, email_id: str) -> list[tuple[str, list[str]]]:
     return [(g["label"], [e.id for e in g["emails"]]) for g in links.related(store, store.get_email(email_id), ai=False)["groups"]]
 

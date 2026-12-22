@@ -37,6 +37,22 @@ finish() {
   exit "${1:-1}"
 }
 
+# This file alone (opened inside the downloaded ZIP, or moved out of its folder): said, with what to do. An older
+# CloseDesk's update, stopped half way, can have left no scripts here either: they go back from .previous, with the word
+# on which version this is, so that the update isn't taken for done.
+if [ ! -f scripts/launch.py ] && [ -f .previous/scripts/launch.py ]; then
+  mkdir -p scripts && cp -R .previous/scripts/. scripts/
+  if [ -f .previous/.git_archival.txt ]; then cp .previous/.git_archival.txt .git_archival.txt; fi
+fi
+if [ ! -f scripts/launch.py ]; then
+  echo
+  echo "CloseDesk's other files aren't beside this one."
+  echo "If you opened it inside the ZIP it was downloaded in: extract the ZIP first (on a Mac, double-click it), then open"
+  echo "CloseDesk from the extracted folder. If you moved this file, put it back in CloseDesk's folder."
+  echo
+  finish 1
+fi
+
 python_ok() {
   "$1" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)' >/dev/null 2>&1
 }

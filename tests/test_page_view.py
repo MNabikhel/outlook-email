@@ -406,7 +406,7 @@ def test_a_box_fixed_shows_at_once_and_reaches_the_files_text(client, store, fil
     store.set_attachment_text(att.id, "Harb0r Steel LLC\nDescription Amount\nSteel beams 1,250.00\nBolts M12 310.50")
     view = _regions(client, email, "delivery note.png")
     reply = _post(client, _fixes_path(email, "delivery note.png"), {"kind": "text", "region": _index(view, "Harb0r Steel LLC"), "now": "Harbor Steel LLC"})
-    assert "later files" in reply["message"]
+    assert "later scans" in reply["message"]
     view = _regions(client, email, "delivery note.png")
     fixed = view["regions"][0]
     assert fixed["text"] == "Harbor Steel LLC" and fixed["fixed"] == {"id": reply["id"], "was": "Harb0r Steel LLC", "by": "you"}
@@ -417,7 +417,7 @@ def test_a_box_fixed_shows_at_once_and_reaches_the_files_text(client, store, fil
 
     # A figure fixed is put right on this file only.
     reply = _post(client, _fixes_path(email, "delivery note.png"), {"kind": "text", "region": _index(view, "310.50"), "now": "301.50"})
-    assert "later files" not in reply["message"]
+    assert "later scans" not in reply["message"]
     assert "Bolts M12 301.50" in store.get_email(email.id).attachments[_n(email, "delivery note.png") - 1].extracted_text
 
     # Taken back, the page and the text are as read.

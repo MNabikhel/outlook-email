@@ -474,9 +474,9 @@ def original_file(settings: Settings, email: EmailRecord, att: AttachmentRecord)
     """The attachment as it arrived, from inbox/extracted/<email id>/ (never outside it). Only when the file there
     holds its bytes: a file that came in a zip ("budget.xlsx" in "older.zip") isn't kept on its own, and the
     file with its name is another attachment ("budget.xlsx" beside the zip)."""
-    from controller_inbox.folder_mail import safe_filename
+    from controller_inbox.folder_mail import kept_folder, safe_filename
 
-    root = settings.inbox_extracted.resolve()
+    root = kept_folder(settings).resolve()
     path = (root / email.id / safe_filename(att.filename)).resolve()
     if not path.is_relative_to(root) or not path.is_file() or path.stat().st_size > MAX_FILE_BYTES:
         return None
@@ -512,7 +512,9 @@ _UNZIPPED = memo.LRU(4)
 
 def _kept_zips(settings: Settings, email: EmailRecord, att: AttachmentRecord) -> tuple:
     """The zips kept for the email, as (path, size, modification time), for a file that may have come in one."""
-    root = settings.inbox_extracted.resolve()
+    from controller_inbox.folder_mail import kept_folder
+
+    root = kept_folder(settings).resolve()
     folder = (root / email.id).resolve()
     if not att.sha256 or not folder.is_relative_to(root) or not folder.is_dir():
         return ()
