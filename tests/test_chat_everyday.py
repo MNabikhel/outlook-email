@@ -317,3 +317,79 @@ def test_what_is_due_is_still_about_all_mail_with_an_invoice_open(talk):
     assert "GR" in [talk("how much is due this week?", "HS"), *talk.ids]
     assert "Your focus list" in talk("how much is due?", "NEWS"), "a newsletter has no amount and no day"
     assert "held as possible payment fraud" in talk("how much is due?", "HELD") and talk.ids == ["HELD"]
+
+
+# "Which of those", and "and Friday?" -------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("then, listed", [
+    ("which of those are overdue?", ["TC", "APP3"]),
+    ("are any of these late?", ["TC", "APP3"]),
+    ("which ones are overdue?", ["TC", "APP3"]),
+    ("which of the bills are overdue?", ["TC", "APP3"]),
+    ("which of these are due this month?", ["TC", "APP3", "HS"]),
+    ("which of those are due next month?", ["PR", "APP4"]),
+    ("which of those are over $20,000?", ["APP3", "PR", "APP4"]),
+    ("which of those is the biggest?", ["APP3", "APP4", "PR", "TC", "HS"]),
+])
+def test_which_of_those_looks_only_at_the_bills_just_listed(talk, then, listed):
+    talk("bills over $10,000")
+    said = talk(then)
+    assert talk.ids == listed, said
+    assert "in the last answer" in said
+
+
+def test_none_of_those_says_so(talk):
+    talk("which bills are due next month?")
+    assert "None of the 2 bills in the last answer is overdue." in talk("are any of those overdue?")
+
+
+@pytest.mark.parametrize("first, then, whole", [
+    ("bills over $5,000", "and under $5,000?", "bills under $5,000"),
+    ("bills over $5,000", "what about the ones under $1,000?", "bills under $1,000"),
+    ("bills over $5,000", "only the overdue ones", "overdue bills over $5,000"),
+    ("bills over $5,000", "and due by Friday?", "bills over $5,000 due by Friday"),
+    ("which bills are due tomorrow?", "and Friday?", "which bills are due Friday?"),
+    ("which bills are due tomorrow?", "what about next month", "which bills are due next month?"),
+    ("bills due by Friday", "and Monday?", "bills due by Monday"),
+    ("what's due tomorrow?", "and next week?", "what's due next week?"),
+    ("what is due today?", "tomorrow?", "what is due tomorrow?"),
+    ("which bills are overdue?", "and next week?", "which bills are due next week?"),
+    ("which bills are due next week?", "and overdue?", "which bills are overdue?"),
+    ("which bills are due this month?", "only over $4,000", "which bills over $4,000 are due this month?"),
+    ("which bills are due this month?", "and the biggest?", "what is our biggest bill due this month?"),
+])
+def test_a_new_day_or_amount_asks_the_last_question_again(new_talk, first, then, whole):
+    went_on, at_once = new_talk(), new_talk()
+    went_on(first)
+    said, wanted = went_on(then), at_once(whole)
+    assert (said, went_on.ids) == (wanted, at_once.ids)
+
+
+def test_one_goes_on_from_the_other(talk):
+    talk("which bills are due tomorrow?")
+    assert talk("and next week?") and talk.ids == ["LT"]
+    assert talk("and next month?") and talk.ids == ["PR", "APP4"]
+    talk("bills over $10,000")
+    talk("which of those are overdue?")
+    talk("and next month?")
+    assert talk.ids == ["PR", "APP4"], "still of the bills over $10,000, not of the two overdue ones"
+
+
+def test_how_a_short_question_was_read_is_shown(talk):
+    talk("which bills are due tomorrow?")
+    events = ndjson_events(talk.client.post("/chat", headers=PAGE, json={"message": "and Friday?", "chat_id": talk.chat}))
+    assert {"type": "step", "text": "Read as: which bills are due Friday?"} in events
+
+
+@pytest.mark.parametrize("first, then", [
+    ("which bills are due tomorrow?", "who is Mike Reyes?"),
+    ("which bills are due tomorrow?", "what does Priya need by Wednesday?"),
+    ("bills over $5,000", "what is due tomorrow?"),
+    ("who is Mike Reyes?", "and Friday?"),
+    ("bills over $5,000", "invoices from Lakeside"),
+])
+def test_a_question_of_its_own_is_answered_as_it_is(new_talk, first, then):
+    went_on, alone = new_talk(), new_talk()
+    went_on(first)
+    assert went_on(then) == alone(then)

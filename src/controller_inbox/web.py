@@ -1136,6 +1136,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
                 uploads=uploads,
                 past=past,
                 before=before,
+                earlier=[(turn["text"], chats.last_cited(saved[:place])) for place, turn in enumerate(saved) if turn["role"] == "user"],
                 drew_on=drew_on,
             )
 

@@ -779,3 +779,55 @@ def without_order(question: str) -> str:
     for _which, pattern in _ORDER:
         question = pattern.sub(" ", question or "")
     return question
+
+
+# A short question that goes on from the one before -----------------------------------------------------------------
+
+# What may stand beside the new day or amount of "and Friday?", "what about the ones under $1,000?", "only over $4,000".
+_GOING_ON = re.compile(
+    r"\W*(?:(?:and|or|so|but|ok|okay|then|now|only|just|also|instead|please|again|what\s+about|how\s+about|what\s+if|the\s+ones?|ones?|the|"
+    r"(?:that|which|they)(?:\s+are|['\u2019]re)|due|payable|for|which(?:\s+one)?\s+is(?:\s+the)?(?=\W*$))\b\W*)*",
+    re.I,
+)
+_A_LONGER_TIME = re.compile(r"\b(?:week|month|quarter|year|q[1-4])|" + _A_MONTH + r"\s*(?:20\d\d)?$", re.I)
+
+
+def goes_on(last: str, question: str, *, listing: bool = False) -> str:
+    """A question that only names other days, another amount, or the largest ("and Friday?", "what about under $5,000?",
+    "only the overdue ones"), as the whole of it: ``last``, the question before it, with its day or amount replaced, or
+    the new one added. "" when it says anything more, or when ``last`` asked for nothing by its day or amount.
+    ``listing``: ``last`` asked for bills, or for what is on days of its own (a calendar's)."""
+    text = " ".join((question or "").split())
+    last = " ".join((last or "").split()).rstrip("?.! ")
+    if not text or not last or len(text) > 100 or len(last) > 400 or on_a_document(last):
+        return ""
+    limits = [match for _kind, match, _figures in _limits(f"{text} amount")]  # "and under 5000?": of an amount, too
+    amounts = " and ".join(match.group(0) for match in sorted(limits, key=re.Match.start))
+    rest = _cut(text, [match.span() for match in limits])
+    wanted, _few = order(rest)
+    rest = without_order(rest) if wanted else rest
+    when = _LATE.search(rest) or _NAMED_DAYS.search(rest)
+    rest = _cut(rest, [when.span()]) if when else rest
+    if not (amounts or wanted or when) or not _GOING_ON.fullmatch(rest):
+        return ""
+    before = " and ".join(match.group(0) for _kind, match, _figures in sorted(_limits(last), key=lambda limit: limit[1].start()))
+    if not (listing or before or names_due(last) or order(last)[0]):
+        return ""
+    whole = _plain(last)
+    if when is not None:
+        named, late = _due_found(whole)
+        day = when.group(0).strip()
+        if when.re is _LATE:
+            whole = f"{_cut(whole, [named.span('anchor'), named.span('when')] if named else [late.span('late')] if late else [])} {day}"
+        elif named is not None:
+            up_to = re.match(_UP_TO, named.group("when"), re.I)
+            if up_to and not re.match(_PREP + r"\b", day, re.I) and not _A_LONGER_TIME.search(day):
+                day = f"{up_to.group(0)} {day}"  # "bills due by Friday", "and Monday?"
+            whole = f"{whole[:named.start('when')]}{day}{whole[named.end('when'):]}"
+        elif late is not None or before or order(last)[0] or not (days_of := _NAMED_DAYS.search(whole)):
+            whole = f"{_cut(whole, [late.span('late')] if late else [])} due {day}"
+        else:
+            whole = f"{whole[:days_of.start()]}{day}{whole[days_of.end():]}"
+    if wanted:
+        whole = f"{without_order(whole)}, the {wanted} first"
+    return " ".join(f"{whole} {amounts or before}".split()) + "?"
