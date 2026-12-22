@@ -308,12 +308,12 @@ _LIMIT_RE = when_used(
 _COVER_RE = when_used(
     r"\b(?:each\s+(?:occurrence|accident|claim)|per\s+occurrence|general\s+aggregate|comp/op\s+agg|policy\s+limit|(?:coverage|liability)\s+limit|limits?\s+of\s+(?:liability|insurance)|"
     r"combined\s+single\s+limit|med(?:ical)?\s+exp(?:ense)?|damage\s+to\s+rented\s+premises|personal\s*(?:&|and)\s*adv(?:ertising)?\s+injury|sum\s+insured|credit\s+(?:limit|line))"
-    r"(?!\s*(?:fee|charge|premium))\b[^\d\n]{0,40}?(?=" + _MARK + r"?\s*\d)|(?<!tax )(?<!tax-)\bdeductible\s*[:|]\s*(?=" + _MARK + r"?\s*\d)",
+    r"\b(?:\s*\([^)\n]{0,30}\))?(?:\s*(?:limit|amount|of|is|[:|=\u2013-]))*\s*(?=" + _MARK + r"?\s*\d)|(?<!tax )(?<!tax-)\bdeductible\s*[:|]\s*(?=" + _MARK + r"?\s*\d)",
     re.IGNORECASE,
 )
 _COVER_AFTER_RE = when_used(r"(?P<figure>" + _FIGURE + r")\s*(?:each|per)\s+(?:occurrence|accident)\b", re.IGNORECASE)
 # A certificate of insurance shows a contractor's cover and asks for nothing.
-_CERTIFICATE_RE = when_used(r"^\W{0,9}certificate\s+of\s+(?:(?:liability|property)\s+)?insurance\W*(?:\||$|date\b)", re.IGNORECASE | re.MULTILINE)
+_CERTIFICATE_RE = when_used(r"^\W{0,9}(?:acord\W{1,4})?certificate\s+of\s+(?:(?:liability|property)\s+)?insurance\W*(?:\||$|date\b)", re.IGNORECASE | re.MULTILINE)
 _BILLS_RE = when_used(r"\b(?:invoice|premium\s+due|amount\s+due|balance\s+due|total\s+due)\b", re.IGNORECASE)
 # Figures that are not what is owed, however large, by what they are called.
 _NOT_OWED_RE = when_used(
