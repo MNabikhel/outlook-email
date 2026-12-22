@@ -205,7 +205,7 @@ def test_an_invoice_that_also_says_so_is_one(drop, bills, body):  # noqa: F811
         (COLLEAGUE, "RE: nov accruals", "Never mind on this one, I found it. The prepaid schedule is right as is. No change needed."),
         (COLLEAGUE, "RE: flux", "Scratch that, the flux analysis ties after all."),
         (COLLEAGUE, "RE: bank rec", "False alarm, the outstanding checks cleared on the bank rec this morning."),
-        ("Alison Greer <agreer@whitlockgreer.com>", "RE: Q3 review", "Thank you for the rollforward, it ties. That was the last open item on our list, so we're finished with Q3. The report goes to Marcus early next week."),
+        ("Alison Greer <agreer@whitlockgreer.com>", "RE: Q3 review", "Thank you for the rollforward, it ties. That was the last open item on our list, so we're finished with Q3. The report should go to Marcus early next week."),
         ("Alison Greer <agreer@whitlockgreer.com>", "RE: Review", "The rollforward ties. We have everything we need for the quarter."),
     ],
 )

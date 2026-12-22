@@ -1531,7 +1531,7 @@ def _who_acts(
         return DocumentType.MEETING, []
     if machine and not colleague and category in _SAY_NOTHING_OF_IT | {DocumentType.NOTIFICATION} and mail_words.leaves_open(subject, own):
         return DocumentType.NOTIFICATION, ["act_by"]
-    if category in _SAY_NOTHING_OF_IT | _ABOUT_A_PAPER and not (to_another or machine or bulk) and not who_owes.settled(subject, own) and mail_words.leans_on_you(subject, own):
+    if category in _SAY_NOTHING_OF_IT | _ABOUT_A_PAPER and not (to_another or machine or bulk) and not (who_owes.settled(subject, own) or who_owes.is_over(subject, own)) and mail_words.leans_on_you(subject, own):
         return category if category in _ABOUT_A_PAPER else DocumentType.REPLY_NEEDED, ["asks_you"]
     if machine and category in {DocumentType.OTHER, DocumentType.INTERNAL_FYI}:
         category = DocumentType.NOTIFICATION

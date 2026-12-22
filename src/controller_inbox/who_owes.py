@@ -128,7 +128,7 @@ _IT_WENT_OUT = re.compile(
 _I_PAID = re.compile(r"(?:^\W*(?:[a-z]+,\s*)?(?:all\s+|just\s+)?|\b(?:i|we)(?:'ve|\s+have)?\s+(?:just\s+)?)paid\b", re.IGNORECASE)
 _WILL_ARRIVE = re.compile(r"\b(?:should|will|'ll)\s+(?:be\s+with|reach|arrive|land|hit|see\s+(?:it|the)|have\s+(?:it|the)|get\s+(?:it|the))\b", re.IGNORECASE)
 _ITS_ADVICE = re.compile(r"\b(?:payment|remittance|eft|ach)\s+(?:remittance\s+)?advice\b", re.IGNORECASE)
-_NOT_SENT = re.compile(r"\b(?:no|not|never|if|unless|once|until|when|whether|wrong|returned|bounced|came\s+back|haven't|hasn't|wasn't|you\s+(?:said|told|wrote|mentioned)|partial|your\s+(?:check|cheque|payment|ach|wire)|from\s+your|(?:to|with)\s+our)\b|n't\b|\?", re.IGNORECASE)
+_NOT_SENT = re.compile(r"\b(?:no|not|never|if|unless|once|until|when|whether|wrong|returned|bounced|came\s+back|haven't|hasn't|wasn't|you\s+(?:said|told|wrote|mentioned)|partial|your\s+(?:(?:outgoing|recent|last|online|bill)\s+)?(?:check|cheque|payment|ach|wire|eft|transfer)|from\s+your|(?:to|with)\s+our)\b|n't\b|\?", re.IGNORECASE)
 
 
 def sends_you_money(subject: str, own: str) -> bool:
