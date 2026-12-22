@@ -1034,8 +1034,8 @@ def _not_in_added(files: EmailRecord, question: str, ref: str) -> str:
 # "Mark it done", "pay Summit", "delete this email": told as an order. Not "pay app 4", "pay run", "send me the bills" nor "mark Reyes".
 _TO_ACT = re.compile(
     r"^\W*(?:(?:please|pls|ok|okay|now|then|and|so|just|go\s+ahead\s+and|(?:can|could|will|would)\s+you(?:\s+please)?|i\s+(?:want|need)\s+you\s+to)\W+)*(?:"
-    r"mark\s+(?:it|this|that|them|these|those|all|the|every\w*|[\w-]*\d[\w-]*)\b|"
-    r"pay\s+(?!(?:me\s+)?(?:app\w*|runs?|dates?|days?|stubs?|slips?|periods?|rolls?|rates?|terms|status|when|schedules?|requests?|online|by|for|due|on|in|or|and|this|next|today|tomorrow|soon\w*|first|early|late)\b)\w|"
+    r"mark\s+(?:it|this|that|them|these|those|all|the|every\w*|[\w-]*\d[\w-]*)\b[^?.!]{0,60}\b(?:done|paid|complete[d]?|finished|handled|entered|read|unread|as)\b|"
+    r"pay\s+(?!(?:me\s+)?(?:app\w*|cycles?|increases?|raises?|cuts?|grades?|scales?|cards?|checks?|statements?|letters?|gaps?|freezes?|frequency|bands?|runs?|dates?|days?|stubs?|slips?|periods?|rolls?|rates?|terms|status|when|schedules?|requests?|online|by|for|due|on|in|or|and|this|next|today|tomorrow|soon\w*|first|early|late)\b)\w|"
     r"(?:delete|archive|forward|e-?mail)\s+(?:it|this|that|them|these|those|all|the)\b|"
     r"approve\s+(?!or\b|and\b)\w|send\s+(?:(?:an?|the|this|that|it|them)\s+)(?:e-?mail|mail|message|reply|payment|money|wire|to\b))",
     re.I,

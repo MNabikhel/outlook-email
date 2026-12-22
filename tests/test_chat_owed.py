@@ -331,7 +331,7 @@ def test_the_last_email_from_someone_is_the_newest_with_its_day(talk, question, 
     assert talk.ids[0] == first and ", the newest first:" in said and "arrived" not in said and "Dec" in said.splitlines()[1], said
 
 
-@pytest.mark.parametrize("typed", ["mark it done", "pay summit", "please pay SE-2201", "pay it", "pay the summit bill", "delete this email", "send an email to Summit", "can you approve the harbor bill", "forward it to Mike"])
+@pytest.mark.parametrize("typed", ["mark it done", "mark the Summit bill as paid", "pay summit", "please pay SE-2201", "pay it", "pay the summit bill", "delete this email", "send an email to Summit", "can you approve the harbor bill", "forward it to Mike"])
 def test_the_chat_says_it_changes_nothing(talk, model, typed):
     model.says = "Done! I have paid it."
     talk("how much do we owe Summit?")
@@ -339,7 +339,7 @@ def test_the_chat_says_it_changes_nothing(talk, model, typed):
     assert "nothing was changed" in said and "Done!" not in said, said
 
 
-@pytest.mark.parametrize("typed", ["pay app 4", "pay run for friday", "send me the summit bills", "approved bills", "mark reyes emails", "pay date for the payroll", "pay by friday?", "pay this week", "what do I have to pay"])
+@pytest.mark.parametrize("typed", ["pay app 4", "pay run for friday", "send me the summit bills", "approved bills", "mark reyes emails", "pay date for the payroll", "pay by friday?", "pay cycle friday", "pay increase letter", "mark the date", "mark all hands meeting", "pay this week", "what do I have to pay"])
 def test_a_question_that_starts_like_an_order_is_a_question(typed):
     assert not assistant.asks_to_act(typed)
 
