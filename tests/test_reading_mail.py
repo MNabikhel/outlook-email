@@ -17,6 +17,7 @@ from controller_inbox.actions import extract_actions
 from controller_inbox.classify import classify_document
 from controller_inbox.extract import extract_fields, redact_financial_secrets
 from controller_inbox.folder_mail import ingest_folder
+from controller_inbox.invoices import Invoice
 from controller_inbox.models import DocumentType, Importance
 from controller_inbox.overnight import run_overnight
 from pdffactory import Text, build_pdf
@@ -453,20 +454,37 @@ def test_a_bare_please_process_adds_no_second_task(drop, ask):
     """The bill had "Code and enter invoice INV-7781 ($1,980.00)", and a task that said "Please process."."""
     # (An ask that speaks of an attachment, with none there, has the task to ask for it, as before.)
     titles = [action.title for action in drop("Invoice INV-7781", f"{BILL} {ask}").actions if action.source != "missing_attachment"]
-    if ask == "Please review and pay.":  # asks for something else too
-        assert len(titles) == 2
-    else:
-        assert titles == ["Code and enter invoice INV-7781 ($1,980.00)"]
+    assert titles == ["Code and enter invoice INV-7781 ($1,980.00)"]
 
 
 @pytest.mark.parametrize(
     "ask",
-    ["Please process by December 22.", "Please code it to 6100.", "Please pay the Dayton entity's share only.", "Please approve the attached invoice."],
+    ["Please code it to 6100.", "Please pay the Dayton entity's share only.", "Please pay half now.", "Please process this after January 1.",
+     "Please approve the attached invoice."],
 )
 def test_an_ask_that_says_more_stays_a_task(drop, ask):
     # (An ask that speaks of an attachment, with none there, has the task to ask for it, as before.)
     titles = [action.title for action in drop("Invoice INV-7781", f"{BILL} {ask}").actions if action.source != "missing_attachment"]
     assert len(titles) == 2 and ask in titles
+
+
+@pytest.mark.parametrize("ask, due", [("Please process by December 22.", "2026-12-22"), ("Please process by January 20.", "2027-01-08")])
+def test_a_day_to_process_a_bill_by_is_the_day_of_its_one_task(drop, ask, due):
+    """The sooner of the day asked for and the day the bill is due."""
+    actions = [action for action in drop("Invoice INV-7781", f"{BILL} {ask}").actions if action.source != "missing_attachment"]
+    assert [(action.title, action.due_date) for action in actions] == [("Code and enter invoice INV-7781 ($1,980.00)", due)]
+
+
+def test_a_day_asked_for_beside_several_bills_stays_a_task():
+    """It was on none of them: the ask doesn't say which one it is for."""
+    fields = read("Invoice A-1")
+    bills = [Invoice(key=n, file=None, fields=fields, text="", number=n, amount=100.0, due="2027-01-08") for n in ("A-1", "A-2")]
+    made = extract_actions(
+        email_id="x", subject="Two invoices", body="Two invoices. Please process by December 22.", category=DocumentType.AP_INVOICE,
+        importance=Importance.HIGH, fields=fields, flags=[], as_of=AS_OF, bills=bills, now=NOW, sender="ar@pioneer.com",
+    )
+    assert [a.due_date for a in made if a.source == "invoice"] == ["2027-01-08"] * 2
+    assert [(a.title, a.due_date) for a in made if a.source == "body"] == [("Please process by December 22.", "2026-12-22")]
 
 
 def test_please_process_is_a_task_where_nothing_else_says_what_to_do(drop):

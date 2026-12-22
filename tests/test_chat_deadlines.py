@@ -15,6 +15,7 @@ DAY = date(2026, 9, 22)
 
 HEADCOUNT, OFFER, PBC, CLOSE = "demo-question", "demo-approval", "demo-pbc", "demo-close"
 STATEMENT, HARBOR, NORTHWIND, IRS = "demo-chase-stmt", "demo-missing-att", "demo-inv-10482", "demo-tax"
+WIRE = "demo-wire-legit"  # to be approved or rejected today
 
 
 def _events(store, settings, question, email_id=None):
@@ -42,22 +43,22 @@ def test_by_friday_is_everything_from_today_through_friday(loaded, settings, que
     events = _events(loaded, settings, question)
     listed = _listed(events)
     assert {HEADCOUNT, OFFER, PBC} <= set(listed), (question, _said(events))
-    assert "demo-payroll" in listed, "what is due today is due by Friday"
+    assert WIRE in listed, "what is due today is due by Friday"
     assert not {CLOSE, STATEMENT, NORTHWIND, IRS, "demo-newsletter", "demo-fyi"} & set(listed), (question, _said(events))
     assert "Parking garage" not in _said(events)
 
 
 @pytest.mark.parametrize("question, due, not_due", [
-    ("anything due Monday?", {CLOSE}, {STATEMENT, OFFER, "demo-payroll"}),
+    ("anything due Monday?", {CLOSE}, {STATEMENT, OFFER, WIRE}),
     ("what is due next month?", {HARBOR, NORTHWIND, IRS}, {CLOSE, STATEMENT, PBC}),
     ("what is due in October?", {HARBOR, NORTHWIND, IRS}, {CLOSE, STATEMENT, PBC}),
-    ("what is due in the next 7 days?", {OFFER, HEADCOUNT, PBC, CLOSE, "demo-payroll"}, {STATEMENT, NORTHWIND, "demo-notification"}),
+    ("what is due in the next 7 days?", {OFFER, HEADCOUNT, PBC, CLOSE, WIRE}, {STATEMENT, NORTHWIND, "demo-notification"}),
     ("what's due within ten days?", {OFFER, PBC, CLOSE, STATEMENT, HARBOR}, {NORTHWIND, IRS}),
     ("what is due by September 30?", {OFFER, PBC, CLOSE, STATEMENT}, {NORTHWIND, IRS}),
     ("what is due by the end of the month?", {OFFER, PBC, CLOSE, STATEMENT}, {NORTHWIND, IRS}),
-    ("is anything due tomorrow or Thursday?", {OFFER, HEADCOUNT}, {PBC, CLOSE, "demo-payroll"}),
-    ("What falls due between Thursday and Monday?", {OFFER, HEADCOUNT, PBC, CLOSE}, {STATEMENT, "demo-payroll"}),
-    ("what's due Sep 24-28?", {OFFER, HEADCOUNT, PBC, CLOSE}, {STATEMENT, "demo-payroll"}),
+    ("is anything due tomorrow or Thursday?", {OFFER, HEADCOUNT}, {PBC, CLOSE, WIRE}),
+    ("What falls due between Thursday and Monday?", {OFFER, HEADCOUNT, PBC, CLOSE}, {STATEMENT, WIRE}),
+    ("what's due Sep 24-28?", {OFFER, HEADCOUNT, PBC, CLOSE}, {STATEMENT, WIRE}),
     ("anything due after October 1?", {NORTHWIND, IRS}, {STATEMENT, CLOSE, OFFER}),
     ("what deadlines do I have this week?", {OFFER, HEADCOUNT, PBC}, {CLOSE, STATEMENT}),
 ])
@@ -77,7 +78,7 @@ def test_an_answer_says_the_days_it_covers(loaded, settings):
 
 def test_what_is_overdue_already_is_said_beside_what_is_due_by_a_day(loaded, settings):
     with loaded.connect() as conn:
-        conn.execute("UPDATE action_items SET due_date = '2026-09-18' WHERE email_id = 'demo-payroll'")
+        conn.execute("UPDATE action_items SET due_date = '2026-09-18' WHERE email_id = ?", (WIRE,))
     said = _said(_events(loaded, settings, "what's due by Friday?"))
     assert "1 more is already overdue" in said, said
     assert "overdue" not in _said(_events(loaded, settings, "what's due Friday?")), "asked about that day alone"

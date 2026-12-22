@@ -217,11 +217,12 @@ def _loose(was: str) -> re.Pattern:
 _AROUND = 2000
 
 
-def apply_to_text(text: str, fixes: list[dict]) -> str:
+def apply_to_text(text: str, fixes: list[dict], *, note: bool = True) -> str:
     """The file's text with each box fixed by the user put right on its page, where what was read there (OCR's
     reading, or the vision model's) is written on the same row. A fix whose place can't be told is left out
-    (``not_placed``)."""
-    return _put_right(text, fixes)[0]
+    (``not_placed``); on a page read two ways it is written under the page (``note``), so what you said the page says
+    is there beside a reading that has it otherwise."""
+    return _put_right(text, fixes, note=note)[0]
 
 
 def not_placed(text: str, fixes: list[dict]) -> set[str]:
@@ -229,16 +230,23 @@ def not_placed(text: str, fixes: list[dict]) -> set[str]:
     return _put_right(text, fixes)[1]
 
 
-def _put_right(text: str, fixes: list[dict]) -> tuple[str, set[str]]:
+def _put_right(text: str, fixes: list[dict], *, note: bool = True) -> tuple[str, set[str]]:
     text, lost = text or "", set()
     for fix in fixes:
         if fix["kind"] != "text" or not fix["now"]:
             continue
-        spots = _places(text, fix)
-        for start, end in reversed(spots):
-            text = text[:start] + fix["now"] + text[end:]
-        if not spots:
+        start, end = _page_span(text, int(fix["page"]))
+        two_ways = text[start:end].lstrip().startswith(vision.NOTE)
+        spots = [(*spot, fix["now"]) for spot in _places(text, fix)]
+        settled = bool(spots)
+        if not spots and two_ways:
+            settled, spots = _changed_places(text, fix, start, end)
+        for first, last, now in sorted(spots, reverse=True):
+            text = text[:first] + now + text[last:]
+        if not settled:
             lost.add(str(fix.get("id") or ""))
+        if two_ways:
+            text = _note_settled(text, fix, said=note and not settled)
     return text, lost
 
 
@@ -247,15 +255,73 @@ def _places(text: str, fix: dict) -> list[tuple[int, int]]:
     anchor = fix.get("anchor") or {}
     start, end = _page_span(text, int(fix["page"]))
     for old in [fix["was"], *(anchor.get("also") or [])]:
-        if not old.strip():
-            continue
-        spots = [found.span() for found in _loose(old).finditer(text, start, end)]
-        if len(spots) > 1:
-            # Fixes kept before a box's row was kept with it go where they always went: the first place.
-            spots = _on_its_row(text, spots, anchor) if anchor.get("row") else spots[:1]
-        if spots:
+        if spots := _written(text, old, anchor, start, end):
             return spots
     return []
+
+
+def _written(text: str, old: str, anchor: dict, start: int, end: int) -> list[tuple[int, int]]:
+    """Where ``old`` is written on the page, on the box's own row; not in the notes under a page read two ways."""
+    if not old.strip():
+        return []
+    spots = [found.span() for found in _loose(old).finditer(text, start, end)]
+    if text.startswith(vision.NOTE, start + len(text[start:end]) - len(text[start:end].lstrip())):
+        spots = [spot for spot in spots if text[text.rfind("\n", 0, spot[0]) + 1 :][:1] != "["]
+    if len(spots) > 1:
+        # Fixes kept before a box's row was kept with it go where they always went: the first place.
+        spots = _on_its_row(text, spots, anchor) if anchor.get("row") else spots[:1]
+    return spots
+
+
+def _changed(was: str, now: str) -> list[tuple[str, str]]:
+    """What a fix changed, as (read, right): its figure or its date, else the words that differ; [] when words were added
+    or taken out."""
+    before, after = vision.figures(was), vision.figures(now)
+    pairs = [(theirs, mine) for mine, theirs in vision.dates_differ(now, was)]
+    if len(before) == len(after) == 1 and set(before) != set(after):
+        pairs.append((next(iter(before.values()))[0], next(iter(after.values()))[0]))
+    if pairs:
+        return pairs
+    old, new = was.split(), now.split()
+    if len(old) != len(new):
+        return []
+    return [(a, b) for a, b in zip(old, new, strict=True) if a != b and len(a) >= 4]
+
+
+def _changed_places(text: str, fix: dict, start: int, end: int) -> tuple[bool, list[tuple[int, int, str]]]:
+    """On a page the vision model wrote its own way (a total in a table row, where the box is one line), where what the
+    fix changed is written, with what it says instead. And whether the page says it now: it may have been read right."""
+    pairs = _changed(fix["was"], fix["now"])
+    out = []
+    for old, new in pairs:
+        spots = [spot for spot in (found.span() for found in _loose(old).finditer(text, start, end)) if text[text.rfind("\n", 0, spot[0]) + 1] != "["]
+        if len(spots) > 1:
+            spots = _on_its_row(text, spots, fix["anchor"]) if (fix.get("anchor") or {}).get("row") else []
+        if spots:
+            out += [(*spot, new) for spot in spots]
+        elif not any(text[text.rfind("\n", 0, found.start()) + 1] != "[" for found in _loose(new).finditer(text, start, end)):
+            return False, []
+    return bool(pairs), out
+
+
+_PAIR = re.compile(r"^(\[(?:[^\]:\n]+ read differently|Where the two readings differ \([^)\n]*\)): )(.+)\]$", re.M)
+
+
+def _note_settled(text: str, fix: dict, *, said: bool) -> str:
+    """The notes under a page read two ways without a difference you settled; and, when your fix has no place on the page
+    (``said``), a line that gives it."""
+    start, end = _page_span(text, int(fix["page"]))
+    page = text[start:end]
+    settled = {written for pair in _changed(fix["was"], fix["now"]) for written in pair}
+    if settled:
+        def left(match: re.Match[str]) -> str:
+            pairs = [pair for pair in match[2].split("; ") if not settled & set(re.split(r" / | where the reader read ", pair))]
+            return f"{match[1]}{'; '.join(pairs)}]" if pairs else ""
+
+        page = _PAIR.sub(left, page)
+    if said:
+        page = f"{page.rstrip()}\n[You put this right on the page: “{fix['now']}”, where “{fix['was']}” was read]" + page[len(page.rstrip()):]
+    return text[:start] + page + text[end:]
 
 
 def _on_its_row(text: str, spots: list[tuple[int, int]], anchor: dict) -> list[tuple[int, int]]:
