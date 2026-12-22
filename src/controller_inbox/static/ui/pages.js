@@ -406,7 +406,8 @@ function billWeeks(data, show) {
     "div",
     { class: "bill-weeks" },
     data.groups
-      .filter((group) => group.key !== "old" && (group.key !== "hold" || group.count))
+      // Held back and no due date are shown only when a bill is in them.
+      .filter((group) => group.key !== "old" && (!["hold", "undated"].includes(group.key) || group.count))
       .map((group) =>
         h(
           "button",

@@ -33,7 +33,7 @@
   {% if found.count or found.old or found.on_hold.count %}<a href="/bills.csv" download>Download as a spreadsheet (CSV)</a>{% endif %}
 </p>
 <section class="bill-totals" aria-label="What each week adds up to">
-  {% for group in found.groups if group.key != 'old' and (group.key != 'hold' or group.count) %}
+  {% for group in found.groups if group.key != 'old' and (group.key not in ('hold', 'undated') or group.count) %}
   <a class="{{ 'late' if group.key == 'overdue' and group.count else 'hold' if group.key == 'hold' }}" href="#bills-{{ group.key }}"><span>{{ group.label }}</span>{% for total in group.totals %}<b>{{ total }}</b>{% else %}<b>—</b>{% endfor %}<small>{{ group.owed }} bill{{ '' if group.owed == 1 else 's' }}</small></a>
   {% endfor %}
 </section>
