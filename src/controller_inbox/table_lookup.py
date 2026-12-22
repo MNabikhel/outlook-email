@@ -35,6 +35,8 @@ FOUND_HEAD = "Rows that match the question, copied from the table (the file is a
 WORKED_HEAD = "Worked out from the table, exactly (check it is what was asked; the file is above):"
 # The same two, over a table that wasn't read to its end (``Table.missing``): what is worked out covers only the rows
 # that were read, and more rows may match.
+# Over sheets with the same columns, when the question names none of them.
+SHEETS_HEAD = "Worked out from the table on each of the sheets with these columns (say which sheets a figure covers; the file is above):"
 PARTIAL_HEAD = (
     "Worked out from the first {read} rows of the table only: {missing}, "
     "so a total or count here is not the whole table's; say so (the file is above):"
@@ -250,6 +252,8 @@ class Table:
     day_first: set[str] = field(default_factory=set)
     # The columns headed as a balance that were looked at, and which way each runs (see ``_running``).
     running: dict[str, str] = field(default_factory=dict)
+    # What the table is when it is several sheets' rows read as one list ("all 12 sheets").
+    title: str = ""
     # The last row's name when its figures are what the rows above it add up to, and nothing says whether it is a total.
     maybe_total: str = ""
 
@@ -270,7 +274,7 @@ class Table:
 
     @property
     def where(self) -> str:
-        return next((row.page for row in self.rows if row.page), "")
+        return self.title or next((row.page for row in self.rows if row.page), "")
 
 
 @dataclass
@@ -332,6 +336,7 @@ def answer(text: str, question: str) -> Answer | None:
         return None
     best: Answer | None = None
     best_named = -1
+    every: list[tuple[Table, Answer, int, float]] = []
     found_in = asked_tables(text, tables_in(text), question)
     by_title = asked.op in {"sum", "average"} or (asked.op in {"max", "min"} and _ONE_RECORD.search(asked.text))
     lines = text.splitlines() if by_title and found_in else []
@@ -341,6 +346,8 @@ def answer(text: str, question: str) -> Answer | None:
         found = _answer(table, asked, titled=bool(lines) and bool(_title_words(lines, table) & title))
         if not found:
             continue
+        named = _rows_named(table, asked.words)
+        every.append((table, Answer(found.weight, found.head, found.lines), named, found.weight))
         if table.missing:
             found.read, found.left = len(table.body), table.left_out
             if found.head == WORKED_HEAD:
@@ -352,10 +359,75 @@ def answer(text: str, question: str) -> Answer | None:
             found.exact = False
         # The table whose rows the question names more of wins ("Sales" and "travel" on a detail tab over "Sales"
         # alone on the summary); the better match breaks a tie.
-        named = _rows_named(table, asked.words)
         if best is None or (named, found.weight) > (best_named, best.weight):
-            best, best_named = found, named
-    return best
+            best, best_named, chosen = found, named, table
+    if best is None:
+        return None
+    # The sheets like the one chosen that answer as well: "the total for the year" isn't January's.
+    group = next((group for group in like_headed(found_in) if any(table is chosen for table in group)), [])
+    alike = [(table, found) for table, found, named, weight in every if any(table is own for own in group) and named == best_named and abs(weight - best.weight) < 0.5]
+    return _over_sheets(asked, alike) if len(alike) > 1 else best
+
+
+# A sheet named for what the others add up to.
+_ALL_SHEETS = re.compile(r"\b(?:all|totals?|summary|consolidated|consolidation|combined|ytd|year\s*to\s*date|overview|rollup)\b", re.I)
+
+
+def sheet_name(table: Table) -> str:
+    """The name of the workbook sheet a table is on, "" for one that isn't on a sheet."""
+    return table.where.split('"')[1] if table.where.startswith('sheet "') and table.where.count('"') > 1 else ""
+
+
+def like_headed(found: list[Table]) -> list[list[Table]]:
+    """The tables on different sheets with the same columns (a sheet for each month or entity), in groups of two or
+    more. A sheet that adds up the others ("All", or by its own figures) isn't one of them: with it they count twice."""
+    groups: dict[tuple[str, ...], list[Table]] = {}
+    for table in found:
+        name = sheet_name(table)
+        if name and len(table.body) >= 1 and not _ALL_SHEETS.search(name):
+            groups.setdefault(table.labels, []).append(table)
+    out = []
+    for labels, group in groups.items():
+        if len({sheet_name(table) for table in group}) < len(group):
+            continue  # two lists on one sheet: which of them a question means isn't by the sheet
+        if len(group) > 2:
+            sums = [[sum((_number(row.value(label)) or Decimal(0) for row in table.body), Decimal(0)) for label in labels if group[0].kinds.get(label) == "figure"] for table in group]
+            whole = [sum(column, Decimal(0)) for column in zip(*sums)]
+            group = [table for table, own in zip(group, sums) if not (any(own) and all(2 * mine == every for mine, every in zip(own, whole)))]
+        if len(group) > 1:
+            out.append(group)
+    return out
+
+
+def as_one(group: list[Table]) -> Table:
+    """The rows of several sheets with the same columns as one list."""
+    table = Table(group[0].labels, [row for part in group for row in part.rows], title=f"all {len(group)} sheets, \"{sheet_name(group[0])}\" to \"{sheet_name(group[-1])}\"")
+    table.kinds = _kinds(table)
+    return table
+
+
+def _over_sheets(asked: Question, alike: list[tuple[Table, Answer]]) -> Answer:
+    """What each of several sheets with the same columns says, and all of them together: the question named none, and only
+    the reader knows whether they hold different records or the same list at different dates."""
+    worked = all(found.head == WORKED_HEAD for _table, found in alike)
+    lines: list[str] = []
+    if worked:
+        tables_ = [table for table, _found in alike]
+        whole = as_one(tables_)
+        together = _answer(whole, asked) if not any(row.hidden for row in whole.rows) else None
+        told = [line for line in together.lines if line.startswith("- ")] if together and together.head == WORKED_HEAD else []
+        if told and not any("running balance" in line for line in told):
+            lines += [*told[:MAX_LISTED], "  (together only if the sheets hold different records, not the same list at different dates)"]
+    for table, found in alike:
+        said = [line for line in found.lines if not worked or line.startswith("- ")]
+        lines += said[:MAX_LISTED] or found.lines[:1]
+        if table.missing:
+            lines.append(f"  over the first {len(table.body)} rows only: {table.missing}")
+    left = [table for table, _found in alike if table.missing]
+    return Answer(
+        max(found.weight for _table, found in alike), SHEETS_HEAD if worked else FOUND_HEAD, lines,
+        read=sum(len(table.body) for table, _found in alike) if left else 0, left=sum(table.left_out for table in left),
+    )
 
 
 def _rows_named(table: Table, words: list[str]) -> int:

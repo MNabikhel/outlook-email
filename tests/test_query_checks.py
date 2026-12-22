@@ -291,7 +291,7 @@ def test_a_name_left_out_of_a_list_stays_blank_and_is_said():
     listed = _sheet("Open", "Vendor | Invoice | Amount", "Alpha | I1 | 500", "Alpha | I2 | 300", "| I3 | 250", "Beta | I4 | 100", "Core | I5 | 40")
     given, _told = _ask(_tables(listed), "SELECT SUM(amount) AS owed FROM t1 WHERE vendor LIKE '%alpha%'")
     assert given.endswith("owed: 800") and 'Caution: "Vendor" is blank on 1 of the 5 rows, which may belong to the name above them' in given
-    assert "blank on 1 rows" in _tables(listed).schema()
+    assert "blank on 1 of its rows" in _tables(listed).schema()
 
 
 @pytest.mark.parametrize("label", ["Sum", "Sum:", "TTL", "G/T", "All vendors", "Gesamt"])
@@ -323,3 +323,52 @@ def test_percents_are_listed_not_totalled(question):
     assert "exactly" not in shown and not found.points
     shares = _sheet("Mix", "Region | Sales | Share", "East | 250 | 25.0%", "West | 500 | 50.0%", "North | 250 | 25.0%")
     assert "100.0%" in table_lookup.lookup(shares, "What is the total share?")
+
+
+# A sheet for each month --------------------------------------------------------------------------------
+
+
+def _months(*names: str) -> list[str]:
+    return [_sheet(name, "Vendor | Invoice | Amount", *[f"V{n} | {name}-{n} | 100" for n in range(5)]) for name in names]
+
+
+YEAR = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
+
+
+def test_a_workbook_with_a_sheet_for_each_month_is_queried_as_one_list():
+    tables = _tables(*_months(*YEAR), question="What is the total amount for the year?")
+    assert tables.run("SELECT SUM(amount) FROM t1")[1] == [(6000.0,)]
+    assert tables.run("SELECT SUM(amount) FROM t1 WHERE sheet = 'Mar'")[1] == [(500.0,)]
+    given, _told = _ask(tables, "SELECT SUM(amount) AS year_total FROM t1")
+    assert given.endswith("year_total: 6,000") and "this is over all 12 sheets together" in given
+
+
+def test_a_sheet_that_adds_up_the_others_is_not_one_of_them():
+    every = _sheet("Year", "Vendor | Invoice | Amount", *[f"V{n} | {name}-{n} | 100" for name in YEAR for n in range(5)])
+    tables = _tables(every, *_months(*YEAR))
+    assert sorted(tables.run(f"SELECT SUM(amount) FROM {name}")[1][0][0] for name in ("t1", "t2")) == [6000.0, 6000.0]
+
+
+def test_a_total_of_some_sheets_says_which_and_names_the_others():
+    tables = _tables(*_months("Jan", "Feb", "Mar"))
+    given, _told = _ask(tables, "SELECT SUM(amount) AS total FROM t2")
+    assert 'Caution: this covers only the sheet "Feb", not "Jan", "Mar", which have the same columns; say so.' in given
+    every = "SELECT SUM(a) AS total FROM (SELECT amount AS a FROM t1 UNION ALL SELECT amount FROM t2 UNION ALL SELECT amount FROM t3)"
+    assert "covers only" not in _ask(tables, every)[0]
+
+
+def test_tables_past_the_ones_loaded_are_named_beside_the_result():
+    sheets = [_sheet(f"Part {n}", f"Vendor | Item {n} | Amount", f"A | x{n} | 1", f"B | y{n} | 2") for n in range(8)]
+    given, _told = _ask(_tables(*sheets), "SELECT SUM(amount) AS total FROM t1")
+    assert 'Caution: the file has more tables than were read for this: book.xlsx / sheet "Part 6"; book.xlsx / sheet "Part 7" are not in it; say so.' in given
+
+
+def test_the_total_over_the_months_is_given_with_each_sheets_own():
+    text = "\n".join(_months(*YEAR))
+    found = table_lookup.answer(text, "What is the total amount for the year?")
+    shown = table_lookup.render(found)
+    assert 'Total of "Amount" (all 12 sheets, "Jan" to "Dec") over 60 rows: 6,000' in shown and '(sheet "Dec" A1:C6) over 5 rows: 500' in shown
+    assert "exactly" not in shown and not found.points and not found.exact
+    # A question that names the sheet, or a name only one has, is answered from that one.
+    assert "exactly" in table_lookup.lookup(text, "What is the total amount on the Mar sheet?")
+    assert "Mar-3" in table_lookup.lookup(text, "What is the amount of invoice Mar-3?") and "Feb-3" not in table_lookup.lookup(text, "What is the amount of invoice Mar-3?")

@@ -242,6 +242,10 @@ class Tables:
         self.facts: list[tuple[str, str, str]] = []
         # Tables of rows past the ones loaded: named in the schema, so an answer over the whole file says it is partial.
         self.not_loaded: list[str] = []
+        # The sheet each loaded table is on, and every sheet of its workbook with the same columns.
+        self._on_sheet: dict[str, str] = {}
+        self._alike: dict[str, list[str]] = {}
+        self._gathered: dict[str, int] = {}  # how many sheets a table's rows are from, when several are one list
         count = small = 0
         # The tables the question names by their title (an entity, a sheet), else all but a hidden sheet's.
         read = [
@@ -249,21 +253,37 @@ class Tables:
             for source, text in files
         ]
         loaded: set[str] = set()
+        gathered: set[int] = set()
+        many = sum(len(table.body) >= 2 for _source, _lines, found in read for table in found) > MAX_TABLES
         for source, lines, found in read:
+            alike = table_lookup.like_headed(found)
             for table in found:
-                if len(table.body) >= 2 and count < MAX_TABLES:
+                group = next((group for group in alike if any(table is own for own in group)), [])
+                if group and many:
+                    # A sheet for each month: more of them than are loaded, so they are one list with each row's sheet.
+                    if table is not group[0]:
+                        gathered.add(id(table))
+                        continue
+                    table = table_lookup.as_one(group)
+                    gathered.add(id(group[0]))
+                if len(table.body) < 2:
+                    continue
+                if count < MAX_TABLES:
                     count += 1
-                    self._load(f"t{count}", table, lines, source)
+                    self._load(f"t{count}", table, lines, source, group if group and many else [])
+                    names = [table_lookup.sheet_name(own) for own in group]
+                    self._alike[f"t{count}"] = names if not many else []
+                    self._gathered[f"t{count}"] = len(group) if many else 0
+                    self._on_sheet[f"t{count}"] = table_lookup.sheet_name(table)
                     loaded.add(source)
-                elif len(table.body) >= 2:
-                    where = table.where
-                    self.not_loaded.append(f"{source} / " + (f'sheet "{where.split(chr(34))[1]}"' if where.startswith('sheet "') else where))
+                else:
+                    self.not_loaded += [f"{source} / " + (f'sheet "{name}"' if (name := table_lookup.sheet_name(part)) else part.where) for part in (group if group and many else [table])]
         # A table of one row is a table too (an aging's buckets, an invoice's box of number, dates and terms), in a
         # few places of its own, so it never takes the place of a table of rows.
         asked = [word for word in table_lookup.read_question(question).words if len(word) >= 3 or table_lookup._numeric(word)]
         for source, lines, found in read:
             for table in found:
-                if len(table.body) == 1 and small < MAX_ONE_ROW_TABLES and (not question or _names_a_column(table, asked)):
+                if len(table.body) == 1 and id(table) not in gathered and small < MAX_ONE_ROW_TABLES and (not question or _names_a_column(table, asked)):
                     small += 1
                     self._load(f"t{count + small}", table, lines, source)
                     loaded.add(source)
@@ -306,12 +326,15 @@ class Tables:
     def close(self) -> None:
         self._db.close()
 
-    def _load(self, name: str, table: Table, lines: list[str], source: str) -> None:
+    def _load(self, name: str, table: Table, lines: list[str], source: str, sheets: list[Table] = []) -> None:  # noqa: B006 - never changed
+        """``sheets``: the workbook's sheets the table's rows are from, when it is several of them as one list."""
         taken: set[str] = set()
         section = any(row.group for row in table.body)
-        columns = [Column("Section", _ident("section", taken), "text")] if section else []
-        columns += [Column(label, _ident(label, taken), table.kinds.get(label, "text")) for label in table.labels]
-        for index, column in enumerate(columns[1 if section else 0 :]):
+        front = [Column("Section", _ident("section", taken), "text")] if section else []
+        front += [Column("Sheet", _ident("sheet", taken), "text")] if sheets else []
+        own = [Column(label, _ident(label, taken), table.kinds.get(label, "text")) for label in table.labels]
+        columns = front + own
+        for index, column in enumerate(own):
             cells = [row.cells[index][1] for row in table.body if index < len(row.cells)]
             if column.kind == "figure" and _codes(column.label, cells):
                 column.kind = "text"
@@ -322,11 +345,14 @@ class Tables:
                 column.kind = "month"
         values: list[list] = []
         # Rows a filter hides are not in the list the person sees.
-        body, _left_out, unseen = table_lookup._in_sight(table, table.body)
+        seen = [(table_lookup.sheet_name(part), *table_lookup._in_sight(part, part.body)) for part in sheets or [table]]
+        body = [row for _name, rows, _left, _said in seen for row in rows]
+        on_sheet = {id(row): sheet for sheet, rows, _left, _said in seen for row in rows}
+        unseen = "; ".join(dict.fromkeys((f"{sheet}: " if sheets else "") + said.strip(", ") for sheet, _rows, _left, said in seen if said))
         for row in body:
-            cells = [row.group or None] if section else []
+            cells = ([row.group or None] if section else []) + ([on_sheet[id(row)]] if sheets else [])
             # By position: a sheet can head two columns alike ("Date | Amount | Date | Amount").
-            for column, (label, raw) in zip(columns[1 if section else 0 :], row.cells):
+            for column, (label, raw) in zip(own, row.cells):
                 raw = row.named(label) if raw == tables.BLANK or not raw else raw
                 if raw:
                     column.samples.append(raw)
@@ -339,7 +365,9 @@ class Tables:
             values.append(cells)
         if section:
             columns[0].samples = [row.group for row in body if row.group]
-        _currencies(table, columns[1 if section else 0 :], body, columns, values, taken)
+        if sheets:
+            front[-1].samples = [on_sheet[id(row)] for row in body]
+        _currencies(table, own, body, columns, values, taken)
         _formulas(columns, values)
         _running_balances(columns, values)
         for index, column in enumerate(columns):
@@ -353,18 +381,20 @@ class Tables:
         )
         self._db.executemany(f"INSERT INTO {name} VALUES ({', '.join('?' * len(columns))})", values)
         # A workbook's sheets are told apart by name ("Aug 2026", "Sep 2026"), a PDF's tables by their headings.
-        sheet = table.where if table.where.startswith("sheet") else ""
+        sheet = f'{len(sheets)} sheets as one list, each row with its sheet' if sheets else table.where if table.where.startswith("sheet") else ""
         headings = _headings_above(lines, table.rows[0].at)
         title = " / ".join(part for part in (source, sheet, " / ".join(headings[:3])) if part)
-        verdict = table_lookup.verify(table)
-        caution = f"{len(verdict.mismatched)} of its {verdict.checked} printed totals don't match its rows as read" if verdict.mismatched else ""
+        verdicts = [table_lookup.verify(part) for part in sheets or [table]]
+        mismatched = sum(len(verdict.mismatched) for verdict in verdicts)
+        caution = f"{mismatched} of its {sum(verdict.checked for verdict in verdicts)} printed totals don't match its rows as read" if mismatched else ""
         unworked = [column.label for column in columns if column.samples and all(sample.startswith("=") for sample in column.samples)]
         if unworked:
             # A workbook saved without its formulas' results: those columns hold formulas, not figures.
             caution = "; ".join(
                 part for part in (caution, f"its formulas were saved without their results, so {', '.join(unworked)} holds no figures") if part
             )
-        self._register(Sheet(name, title, _notes(lines), columns, len(values), caution=caution, left_out=table.left_out, cut=table.cut, unseen=unseen.strip(", "), maybe_total=table.maybe_total))
+        self._register(Sheet(name, title, _notes(lines), columns, len(values), caution=caution, unseen=unseen, maybe_total=table.maybe_total,
+                             left_out=sum(part.left_out for part in sheets or [table]), cut=any(part.cut for part in sheets or [table])))
         family = _family(columns)
         if family:
             self._load_cells(self.sheets[-1], family, values, _over(headings, columns, family))
@@ -535,12 +565,27 @@ class Tables:
                 lines.append(f"Caution: {sheet.name} {_partial(sheet)}; say so if you use them.")
             if sheet.name in used and sheet.unseen and not sheet.of:
                 lines.append(f"Note: worked out {sheet.unseen}; say so.")
-        lines += [f"Caution: {note}; say so." for note in found.notes]
+        lines += [f"Caution: {note}; say so." for note in [*self._not_covered(used, found.sql), *found.notes]]
         lines.append(f"Result ({len(found.rows)} row{'s' if len(found.rows) != 1 else ''}{', more not shown' if found.more else ''}):")
         for row in found.rows:
             cells = [f"{self._heading(name)}: {self._shown(name, value, found.checked)}" for name, value in zip(found.names, row)]
             lines.append(" | ".join(cells))
         return "\n".join(lines)
+
+    def _not_covered(self, used: set[str], sql: str) -> list[str]:
+        """What a result over the tables ``used`` leaves out of the file: sheets like theirs, and tables not loaded."""
+        notes = []
+        read = {self._on_sheet.get(name, "") for name in used}
+        for name in sorted(used):
+            others = [sheet for sheet in self._alike.get(name, []) if sheet not in read]
+            if others:
+                covered = " and ".join(f'"{sheet}"' for sheet in self._alike[name] if sheet in read)
+                notes.append(f"this covers only the sheet{'s' if ' and ' in covered else ''} {covered}, not {_named(others)}, which {'have' if len(others) > 1 else 'has'} the same columns")
+            if (count := self._gathered.get(name, 0)) and not re.search(r"(?i)\bsheet\b", sql):
+                notes.append(f"this is over all {count} sheets together, one total only if they hold different records, not the same list at different dates")
+        if self.not_loaded and used:
+            notes.append(f"the file has more tables than were read for this: {'; '.join(dict.fromkeys(self.not_loaded))[:300]} {'is' if len(self.not_loaded) == 1 else 'are'} not in it")
+        return list(dict.fromkeys(notes))
 
     def _heading(self, name: str) -> str:
         column = self._labels.get(name.lower())
@@ -746,6 +791,10 @@ def _currencies(table: Table, own: list[Column], body: list, columns: list[Colum
         column.by = by.name if column.currencies else ""
 
 
+def _named(names: list[str], most: int = 12) -> str:
+    return ", ".join(f'"{name}"' for name in names[:most]) + (f" and {len(names) - most} more" if len(names) > most else "")
+
+
 def _names_left_blank(table: Table, body: list, columns: list[Column]) -> None:
     """Notes on the first column of names that some rows leave blank: read down from the name above where the sheet plainly
     prints it once for each group (``table_lookup._carry_names``), else said to be blank."""
@@ -920,7 +969,7 @@ def _describe(column: Column, names: int = MAX_NAMES) -> str:
         return f'"{column.label}" date as text {shape}' + (f", e.g. {stored}" if stored else "")
     listed = list(dict.fromkeys(column.samples))
     shown = ", ".join(name[:48] for name in listed[:names]) + (", …" if len(listed) > names else "")
-    return f'"{column.label}": {shown}' + (f"; blank on {column.blanks} rows, which may belong to the name above" if column.names and column.blanks else "")
+    return f'"{column.label}": {shown}' + (f"; blank on {column.blanks} of its rows, which may belong to the name above" if column.names and column.blanks else "")
 
 
 def _formulas(columns: list[Column], values: list[list]) -> None:
