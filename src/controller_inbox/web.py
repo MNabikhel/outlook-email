@@ -518,6 +518,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             "finance": profile == "finance",
             "graph_sign_in": app.state.graph_sign_in.view(store, settings),
             "coding_counts": services.coding_counts(store, settings),
+            "mail_mark": lambda: services.mail_mark(store, settings),
             "closedesk": updates.status(store, settings),
             "appearance": appearance.current(store),
             # Update waits for mail the person asked to be processed, not for what CloseDesk reads by itself.

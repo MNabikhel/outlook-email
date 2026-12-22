@@ -2132,13 +2132,21 @@ class Store:
 
     def reopen_task(self, action_id: str) -> bool:
         """Put a task back. Its email isn't done any more, or the task would be open where nobody sees it; the tasks
-        ticked before stay ticked."""
+        ticked before stay ticked. The call to make before paying, ticked after its email was done, is only itself open
+        again, as it was."""
         with self.transaction() as conn:
-            row = conn.execute("SELECT email_id FROM action_items WHERE id = ?", (action_id,)).fetchone()
+            row = conn.execute(f"SELECT email_id, {_GOES_WITH_DONE} AS goes FROM action_items WHERE id = ?", (action_id,)).fetchone()
             if row is None:
                 return False
             self.set_action_status(action_id, "open", conn=conn)
-            conn.execute("UPDATE emails SET done_at = '', done_tasks = '', done_later = '' WHERE id = ? AND COALESCE(done_at, '') != ''", (row["email_id"],))
+            if not row["goes"] and action_id not in self._closed_with(conn, row["email_id"]):
+                return True
+            # One that had come back from Later says so again, and is on Today however old it is.
+            back = self._put_by(conn, row["email_id"])["done_later"][1]
+            conn.execute(
+                "UPDATE emails SET done_at = '', done_tasks = '', done_later = '', later_back = COALESCE(NULLIF(?, ''), later_back)"
+                " WHERE id = ? AND COALESCE(done_at, '') != ''", (back, row["email_id"]),
+            )
         return True
 
     def bill_marks(self, email_ids: list[str]) -> dict[str, dict[str, dict[str, str]]]:
@@ -3127,10 +3135,15 @@ class Store:
     def set_later(self, email_id: str, until: str, *, back: str = "") -> None:
         """Put the email away until the day ``until`` (later.py), or bring it back ("", with the day it came back).
         Put away, it isn't done any more: it comes back to be dealt with. How it was before is kept for
-        ``undo_later``."""
+        ``undo_later``, with how it was before that (``before``)."""
         with self.transaction() as conn:
             was = self._put_by(conn, email_id)
-            conn.execute("UPDATE emails SET later_was = ? WHERE id = ?", (json.dumps({"to": until, **was}), email_id))
+            if was["until"] == until and not was["done_at"]:
+                return  # as wanted already: nothing to do, nor to undo
+            row = conn.execute("SELECT later_was FROM emails WHERE id = ?", (email_id,)).fetchone()
+            last = (_loads(row["later_was"], None) if row else None) or {}
+            before = [last, *last.pop("before", [])][:20] if last else []
+            conn.execute("UPDATE emails SET later_was = ? WHERE id = ?", (json.dumps({"to": until, **was, "before": before}), email_id))
             if until:
                 self._not_done(conn, email_id)
                 conn.execute("UPDATE emails SET later_until = ?, later_back = '' WHERE id = ?", (until, email_id))
@@ -3146,8 +3159,9 @@ class Store:
 
     def undo_later(self, email_id: str) -> bool:
         """Put an email back as it was before it was last put away or brought back: done, with the same tasks closed,
-        put away until another day, or neither, saying again that it came back when it did. False, and nothing done,
-        when it has been marked done, put away or brought back in another way since."""
+        put away until another day, or neither, saying again that it came back when it did. Called again, as it was before
+        the time before that. False, and nothing done, when it has been marked done, put away or brought back in another
+        way since."""
         with self.transaction() as conn:
             row = conn.execute("SELECT later_was FROM emails WHERE id = ?", (email_id,)).fetchone()
             was = _loads(row["later_was"], None) if row else None
@@ -3155,19 +3169,20 @@ class Store:
             if not was or now["done_at"] or now["until"] != was["to"]:
                 return False
             self._not_later(conn, [email_id], back="")
+            before = was.get("before") or []
             tasks = []
             if was["done_at"]:
                 # Those closed with it, also under the new names a reading gave them meanwhile; one that was open stays.
                 tasks = [
                     task["id"] for task in conn.execute(
-                        f"SELECT id FROM action_items WHERE email_id = ? AND status = 'open' AND {_GOES_WITH_DONE}", (email_id,)
-                    ) if task["id"] not in was["open"]
+                        f"SELECT id, {_GOES_WITH_DONE} AS goes FROM action_items WHERE email_id = ? AND status = 'open'", (email_id,)
+                    ) if task["id"] in was["tasks"] or task["goes"] and task["id"] not in was["open"]
                 ]
                 conn.executemany("UPDATE action_items SET status = 'done' WHERE id = ?", [(task,) for task in tasks])
             conn.execute(
-                "UPDATE emails SET done_at = ?, done_tasks = ?, done_later = ?, later_until = ?, later_back = ?, later_was = '' WHERE id = ?",
+                "UPDATE emails SET done_at = ?, done_tasks = ?, done_later = ?, later_until = ?, later_back = ?, later_was = ? WHERE id = ?",
                 (was["done_at"], json.dumps(tasks) if was["done_at"] else "", json.dumps(was["done_later"]) if any(was["done_later"]) else "",
-                 was["until"], was["back"], email_id),
+                 was["until"], was["back"], json.dumps({**before[0], "before": before[1:]}) if before else "", email_id),
             )
             self._quiet(conn, email_id)
             return True
