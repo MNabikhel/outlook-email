@@ -1075,7 +1075,7 @@ KEYWORD_BONUS = 5
 
 
 # File names with another kind's word in them: a bill of lading is no bill, and prepaid expenses no expense report.
-_NAMED_OTHERWISE = re.compile(r"(?<![a-z])bill[\W_]*of[\W_]*(?:lading|materials?|sale)|(?<![a-z])billing[\W_]*(?:contact|address|code)|prepaid[\W_]*expense|expense[\W_]*(?:account|accrual)")
+_NAMED_OTHERWISE = re.compile(r"(?<![a-z])bill[\W_]*of[\W_]*(?:lading|materials?|sale)|(?<![a-z])billing[\W_]*(?:contact|address|code)|(?<![a-z])wireless|prepaid[\W_]*expense|expense[\W_]*(?:account|accrual)")
 
 
 def _name_hit(filename: str, keyword: str) -> bool:
@@ -1437,7 +1437,7 @@ def _settle_mail(scores: dict, subject: str, own: str, attachments: list[Classif
                 scores.pop(kind)  # what it writes about, not what it is
     if not attachments and DocumentType.AP_INVOICE in scores and scores[DocumentType.AP_INVOICE][1][0].startswith("keyword:net") and re.search(r"\b(?:limit|account\s+is\s+open)\b", own, re.IGNORECASE):
         scores.pop(DocumentType.AP_INVOICE)  # "net 30" alone: the terms of an account
-    if mail_words.invoice_to_come(own) or (not attachments and plain_bills.nobody_owes(subject, own)) or (not attachments and who_owes.tells_how_invoices_come(own)):
+    if mail_words.invoice_to_come(own) or plain_bills.no_bill_yet(own) or (not attachments and plain_bills.nobody_owes(subject, own)) or (not attachments and who_owes.tells_how_invoices_come(own)):
         scores.pop(DocumentType.AP_INVOICE, None)
     if not colleague and mail_words.pitches(own) and not mail_words.requests(own):
         scores.pop(DocumentType.REPLY_NEEDED, None)  # "Do you have 15 minutes for a quick demo?"
@@ -1449,6 +1449,9 @@ def _settle_mail(scores: dict, subject: str, own: str, attachments: list[Classif
         scores.pop(DocumentType.AP_INVOICE)  # an invoice is one of the papers it asks for
     if not attachments and not colleague and mail_words.asks_what_a_payment_was_for(subject, own) and not mail_words.states_a_bill(own):
         return only(DocumentType.REPLY_NEEDED, "About a payment they got, not a bill to pay")
+    if not attachments and DocumentType.AP_INVOICE in scores and who_owes.lists_papers(subject, own):
+        scores.pop(DocumentType.AP_INVOICE)
+        scores.setdefault(DocumentType.REPLY_NEEDED, (45, ["It says what a request to them has to come with"], []))
     asks = DocumentType.REPLY_NEEDED in scores or bool(mail_words.requests(own))
     if not colleague and mail_words.about_our_invoice(subject, own) and scores.keys() & {DocumentType.AP_INVOICE, DocumentType.CREDIT_MEMO}:
         if asks or mail_words.disputes_our_invoice(subject, own):
@@ -1578,6 +1581,15 @@ def is_data_file(filename: str, content_type: str = "") -> bool:
 
 
 _HEADED_INVOICE = re.compile(r"(?im)^[^\S\n]*invoice\b[\s:#]*(?:no\.?|number)?[\s:#]*[\w-]*\d")
+# An invoice whose waiver is behind it: "Invoice 311-R ... Due: 1,820.00, Net 30", and only then the waiver's own heading.
+_INVOICE_FIRST = re.compile(r"\A[^\n]{0,80}\binvoice\b[\s:#]*(?:no\.?|number)?[\s:#]*[\w-]*\d[\s\S]{0,1500}?\b(?:due|total|net\s+\d\d)\b", re.IGNORECASE)
+
+
+def _waiver_behind(text: str) -> bool:
+    first = _INVOICE_FIRST.match(re.sub(r"(?m)^\[[^\]\n]*\]\s*", "", text[:4000]).lstrip())  # without the marks of its pages and parts
+    return first is not None and not mail_words.is_a_lien_waiver("", first.group(0)[:300])
+
+
 _NO_PLAIN_PAPER = _NO_VENDORS_BILL - {DocumentType.APPROVAL_REQUEST, DocumentType.NEWSLETTER, DocumentType.AUDIT_REQUEST} | {DocumentType.AP_INVOICE, DocumentType.PACKING_SLIP}
 
 
@@ -1612,7 +1624,7 @@ def classify_document(
         if payapp.is_ours(app, own_domains):
             return Classification(DocumentType.AR_INVOICE, 0.9, ["your own pay application"])
         return Classification(DocumentType.AP_INVOICE, 0.9, ["a pay application"])
-    if DocumentType.AP_INVOICE in scores and (only_mentions_an_invoice(subject, body, own_file=True) or mail_words.invoice_to_come(body)):
+    if DocumentType.AP_INVOICE in scores and (only_mentions_an_invoice(subject, body, own_file=True) or mail_words.invoice_to_come(body) or plain_bills.no_bill_yet(own_words(normalize_text(body)))):
         # A logo on an out-of-office reply, a newsletter's PDF: "invoice" is only in the email's words.
         if DocumentType.AP_INVOICE not in score_rules(subject="", body="", filename=filename, extracted_text=extracted_text, payment_rule=False):
             scores.pop(DocumentType.AP_INVOICE)
@@ -1623,13 +1635,13 @@ def classify_document(
             scores.pop(DocumentType.AP_INVOICE)
     # What the email asks is not what its file is.
     scores.pop(DocumentType.REPLY_NEEDED, None)
-    if scores.keys() >= {DocumentType.AP_INVOICE, DocumentType.TAX_DOCUMENT} and (headed := _HEADED_INVOICE.search(extracted_text[:600])) and not mail_words.is_a_w9(filename, extracted_text[: headed.end()]) and re.search(r"\bw-?9\b", extracted_text, re.IGNORECASE):
+    if scores.keys() >= {DocumentType.AP_INVOICE, DocumentType.TAX_DOCUMENT} and (headed := _HEADED_INVOICE.search(extracted_text[:600])) and not mail_words.is_a_w9("", extracted_text[: headed.end()]) and re.search(r"\bw-?9\b", extracted_text, re.IGNORECASE):
         scores.pop(DocumentType.TAX_DOCUMENT)  # an invoice whose second page is the vendor's W-9
-    if (not scores.keys() & _NO_PLAIN_PAPER or scores.keys() == {DocumentType.AP_INVOICE, DocumentType.VENDOR_STATEMENT}) and not is_data_file(filename, content_type) and not _is_our_invoice(extracted_text, own_domains):
+    if (not scores.keys() & _NO_PLAIN_PAPER or scores.keys() in ({DocumentType.AP_INVOICE, DocumentType.VENDOR_STATEMENT}, {DocumentType.AP_INVOICE, DocumentType.BANK_STATEMENT})) and not is_data_file(filename, content_type) and not _is_our_invoice(extracted_text, own_domains):
         if plain_bills.of_paper(normalize_text(subject), own_words(normalize_text(body)), filename, extracted_text):
             return Classification(DocumentType.AP_INVOICE, 0.8, [plain_bills.REASON])
     if DocumentType.PAYMENT_INSTRUCTION_CHANGE not in scores:
-        if mail_words.is_a_lien_waiver(filename, extracted_text):
+        if mail_words.is_a_lien_waiver(filename, extracted_text) and not (DocumentType.AP_INVOICE in scores and _waiver_behind(extracted_text)):
             return Classification(DocumentType.CONTRACT, 0.8, [A_WAIVER], importance=Importance.LOW, importance_score=30)
         if DocumentType.AP_INVOICE in scores and _is_our_invoice(extracted_text, own_domains):
             return Classification(DocumentType.AR_INVOICE, 0.8, ["your own invoice, not a bill"], importance=Importance.LOW, importance_score=30)
@@ -1751,7 +1763,8 @@ def classify_email(
         email_scores.setdefault(DocumentType.REPLY_NEEDED, (45, ["It gives you something to do"], []))
     if not attachments and mail_asks.passes_on_a_bill(normalize_text(subject), normalize_text(body), own):
         email_scores[DocumentType.AP_INVOICE] = (84, ["It passes on a bill and asks to have it paid"], [])
-    if owed and not to_another and set(attachment_types) <= _NO_KIND and not (_NO_VENDORS_BILL & {max(email_scores, key=lambda kind: email_scores[kind][0])} if email_scores else ()):
+    blocks = _NO_VENDORS_BILL if colleague else _NO_VENDORS_BILL - {DocumentType.EXPENSE_REPORT}  # an outsider's "mileage" is on their bill
+    if owed and not to_another and set(attachment_types) <= _NO_KIND and not (blocks & {max(email_scores, key=lambda kind: email_scores[kind][0])} if email_scores else ()):
         email_scores[DocumentType.AP_INVOICE] = (max([90, *(score[0] + 1 for score in email_scores.values())]), [plain_bills.REASON], [])
     else:
         owed = None

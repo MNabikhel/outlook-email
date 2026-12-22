@@ -545,7 +545,7 @@ def test_the_chat_and_the_spreadsheet_have_it(store, settings):
 # --- Long mail ------------------------------------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("piece", ["total ", "$1 ", "balance due by ", "1,000 ", "a b, ", "please send the ", " ", "not enrolled ", "due (", "price ", "9/9 5.00\n", "\n", "the tenant of a b ", "Finished "])
+@pytest.mark.parametrize("piece", ["total ", "$1 ", "balance due by ", "1,000 ", "a b, ", "please send the ", " ", "not enrolled ", "due (", "price ", "9/9 5.00\n", "\n", "the tenant of a b ", "Finished ", "please ", "we need a 40% deposit ", "1 (", "requests should include ", "statement of ", "attached our a "])
 def test_a_long_email_is_read_quickly(piece):
     text = piece * (200_000 // len(piece))
     start = time.perf_counter()
@@ -553,3 +553,124 @@ def test_a_long_email_is_read_quickly(piece):
     plain_bills.of_paper("x", "bill attached", "a.pdf", text)
     plain_bills.day_to_pay(text, as_of=date(2026, 9, 22))
     assert time.perf_counter() - start < 3  # under a second when nothing else runs
+
+
+# --- What was still missed, and what was still made up -------------------------------------------------------------------------
+
+MORE_BILLS = [
+    ("Reminder from Varga Lifts", "REMINDER\n\nYou have 1 unpaid invoice. Your invoice is ready to pay.\n\nVL-2210044\nTrench plate, 1 week\n$310.00\nDue 14 Oct 2026 (in 22 days)", 310),
+    ("Phone bill", "New charges: $212.40\nPrevious balance: $0.00\nTotal due by Oct 9: $212.40\n\nAutoPay is turned off. Turn it on and save $5.\n\nUnsubscribe from marketing", 212.4),
+    ("Hood cleaning complete", "Thanks for choosing us!\n\nCharge: $290.00\nPaid: $0.00\nBalance: $290.00\n\nPlease remit within 30 days of service.\n\nLeave us a review and win a mug.", 290),
+    ("stair draw", "pat the stairs are in at birch, dan walked it\n\ndraw 1 of 2 = $4,200\n\ncan it go w the regular sub checks\n\nlou", 4200),
+    ("Runs in August", "Statement of deliveries, August 2026\n\n8/05  Shop > Birch   31.00\n8/11  Shop > Depot   31.00\n8/19  Shop > Birch   31.00\n\nThree runs. $93.00. Payable by 10/2, please.", 93),
+    ("Soil report", "The report is filed with the county. Would you kindly arrange payment of my fee of $390.00 by the end of the month? For your records, that's six hours at $65.00.", 390),
+    ("Hours, two weeks", "Wk 1: 9 (Birch takeoff, Depot bid)\nWk 2: 11 (re-do of the Depot bid)\n\n20 hrs @ $50 = $1,000\n\nIf it can go out with the Oct 2 check run that'd be great.", 1000),
+    ("Pay app 4, revised", "Pat, I took the change order out.\n\nPrevious version: $18,200.00\nThis version: $16,950.00\n\nPlease confirm this will make it into the October 9 payment run.", 16950),
+    ("Second ask", "I advanced the filing fee and billed it with my time on 8/27:\n\n  Filing fee (receipt attached)   $240\n  My time, 3 hrs @ $80            $240\n  Total                           $480\n\nCould you please cut that check this week?", 480),
+    ("Retainage on Birch", "We're owed the 10% held on Birch, which passed final in August. That's $1,820.00, our invoice 311-R dated Sept 1, terms 30 days.\n\nAlso attaching our final lien waiver, needs your countersignature for our file.", 1820),
+    ("Windows, balance due", "All 9 windows are in. You paid $2,000 up front so there's $2,150 left on the $4,150. Net 10 if you can, we finished yesterday.", 2150),
+    ("Deposit for order SO-118", "The shop drawings came back approved. To put your order on the schedule we need the 40% deposit:\n\nOrder total: $12,000.00\nDeposit (40%): $4,800.00\n\nIf we have it by Wed 9/30 we can hold the November delivery.\n\nPro forma attached.", 4800),
+    ("Birch slopes", "We've got you penciled in for the 8th. As a new account we need 50% to start: $1,450.00 of the $2,900.00 quote. I'd need it by the 1st to order the mulch. Invoice 88 is attached.", 1450),
+]
+
+
+@pytest.mark.parametrize("subject, body, amount", MORE_BILLS, ids=[one[0] for one in MORE_BILLS])
+def test_more_ways_a_bill_is_said(subject, body, amount):
+    assert plain_bills.in_mail(subject, body, colleague=False) == plain_bills.PlainBill(amount, plain_bills.reminds(subject, body))
+
+
+# Beside each of them, the one that sounds like it and is none.
+MORE_NO_BILLS = [
+    ("Your autopay is on", "Total due by Oct 9: $212.40\n\nAutoPay is on. You can turn it off in your account."),
+    ("AutoPay reminder", "Total due by Oct 9: $212.40\n\nAutoPay is off for card 2, and your bank account will be debited automatically on Oct 9."),
+    ("Your receipt", "Charge: $290.00\nPaid: $290.00\nBalance: $0.00\n\nPlease remit nothing. Leave us a review."),
+    ("Rewards", "Your rewards balance: $25.00. Shop now, they expire on October 9. Unsubscribe"),
+    ("Your order", "Pat, I have put your $4,200 on the list, it goes out with the regular sub checks on Friday.\n\nMoss Homes"),
+    ("Payment run", "Pat, invoice 2201 for $4,200.00 will go in the October 9 payment run.\n\nMoss Homes AP"),
+    ("For payment", "Hi Pat, I will arrange payment of your fee of $390.00 by the end of the month.\n\nMoss Homes"),
+    ("Receipt attached", "Paid the filing fee for you, receipt attached. $240 total. Nothing else needed, could you please confirm this week?"),
+    ("Waiver", "Attached is our final lien waiver for the $1,820.00 payment, needs your countersignature. Thank you for the check."),
+    ("Your deposit", "We need to return your deposit of $500.00 by October 9. Where should we mail it for order 118?"),
+    ("Save the date", "To hold a date we need a deposit of $500.00. If you want October 9, have it to us by the 1st."),
+    ("Fence quote", "Quote attached: $4,150.00 for the fence. To get on the schedule we need a 50% deposit, $2,075.00, by October 1."),
+    ("What's left", "There's $2,150 left on your deposit with us after the last draw. Do you want it applied to the next one?"),
+    ("Hadley bid", "Our bid of $12,000 is in. If it can go to Dan before the Friday check run review that'd be great."),
+    ("Unclaimed property report due 11/1", "Unclaimed property report\nDue: November 1, 2026\n\nOur review found 6 payroll checks uncashed for longer than the holding period, $944.13 in all. Letters should be mailed by October 1."),
+    ("Use tax audit", "The proposed additional tax is $8,316.44 before interest. Payment is due after the final notice.\n\nThis is not an assessment yet. You have until October 15, 2026 to give us other proof."),
+    ("Hours", "Total for the week 30.00 (paid with the job card). Payment was needed on Friday."),
+    ("Permit fee talk", "Sam told me the permit came to $640, and that he put it on the job. Did you see his note about the payment run?", ),
+]
+
+
+@pytest.mark.parametrize("subject, body", MORE_NO_BILLS, ids=[one[0] for one in MORE_NO_BILLS])
+def test_what_sounds_like_one_of_them_is_none(subject, body):
+    assert plain_bills.in_mail(subject, body, colleague=False) is None
+
+
+def test_none_of_those_is_on_the_page(store, settings):
+    drop(store, settings, *(eml(subject, body, n=n, sender=f"Lou Varga <lou@varga{n}.example>") for n, (subject, body) in enumerate(MORE_NO_BILLS) if "invoice" not in body))
+    assert [bill["subject"] for bill in rows(store, settings)] == []
+
+
+LEGAL = "ORRIN & BELL LLP\nPRIVILEGED AND CONFIDENTIAL\nSeptember 17, 2026\nInvoice No. 40118\nClient: Quarrybend\n\nReview lease   1.8   $684.00\nTOTAL THIS INVOICE   $684.00\n\nPayment is due within thirty (30) days of the invoice date. Trust account balance: $0.00."
+
+
+def test_an_empty_trust_account_does_not_make_an_invoice_a_receipt(store, settings):
+    said = "Dear Pat:\n\nEnclosed please find our invoice for professional services through August 31, 2026.\n\nThis communication may be protected by attorney-client privilege."
+    (email, paid) = drop(
+        store, settings, eml("Statement for Professional Services", said, files=[("OB_Aug2026.pdf", LEGAL)]),
+        eml("Statement for Professional Services", said, sender="Bell <bell@orrinbell.example>", files=[("OB_Jul2026.pdf", LEGAL.replace("40118", "40002").replace("Trust account balance: $0.00.", "\nBalance due: $0.00"))]))
+    assert email.folder == "important"
+    assert [(bill["invoice"], bill["amount"]) for bill in rows(store, settings)] == [("40118", 684)]
+
+
+def test_a_premiums_minimum_due_is_the_sum_and_a_cards_is_not(store, settings):
+    notice = "TALLGRASS MUTUAL\nPREMIUM INSTALLMENT NOTICE\nPolicy: WC 20118\n\nInstallment 3 of 10   $1,180.00\nInstallment fee   $7.00\nMINIMUM DUE 10/05/2026   $1,187.00\nRemaining policy balance after payment   $8,260.00\n\nEstimated premium is subject to audit at expiration.\nMail to: PO Box 9"
+    drop(store, settings, eml("Premium Installment Notice", "Installment 3 of 10 is now billed. Payment must reach us by the due date shown on the attached notice.", files=[("installment3.pdf", notice)]))
+    assert [(bill["amount"], bill["due"]) for bill in rows(store, settings)] == [(1187, "2026-10-05")]
+    assert plain_bills.amount_owed("New balance $4,310.00\nMinimum due 10/05/2026 $40.00") != 40
+
+
+def test_a_wireless_bill_is_no_wire_request(store, settings):
+    paper = "Tamsin Wireless\nStatement date Sep 19, 2026\n\nPrevious balance   $188.10\nPayments, thank you   -$188.10\nMonthly plans   $212.40\nTotal due Oct 9, 2026   $212.40"
+    (email,) = drop(store, settings, eml("Cell phone statement", "Your monthly statement is attached.\n\nTotal due by Oct 9: $212.40\n\nAutoPay is off.", files=[("TamsinWireless_Sep.pdf", paper)]))
+    assert email.category == DocumentType.AP_INVOICE
+    assert [(bill["amount"], bill["due"]) for bill in rows(store, settings)] == [(212.4, "2026-10-09")]
+
+
+def test_a_statement_that_lists_one_invoice_is_to_pay(store, settings):
+    head = "ORRIN GRAVEL\nSTATEMENT   September 21, 2026\nQuarrybend   Acct 204\n\nInvoice  Date  Due  Material  Open\n61185   08/31/2026  09/30/2026  crushed stone  486.40\n"
+    drop(store, settings, eml("Statement", "Dear customer, your statement is attached.", files=[("Statement_Sep.pdf", head + "\nAmount due by September 30: $486.40")]),
+         eml("Statement", "Dear customer, your statement is attached.", sender="AR <ar@tamsinlab.example>", files=[("Statement_Sep.pdf", head + "61201   09/04/2026  10/04/2026  sand  120.00\n\nAmount due by September 30: $606.40")]))
+    assert [bill["amount"] for bill in rows(store, settings)] == [486.4]
+
+
+def test_an_invoice_with_a_waiver_or_a_w9_behind_it_is_an_invoice(store, settings):
+    waiver = "Orrin Roofing Invoice 311-R   09/01/2026\nRetainage 10%\nDue: 1,820.00   Net 30\n\nFINAL WAIVER AND RELEASE\nClaimant: Orrin Roofing"
+    only = "FINAL WAIVER AND RELEASE\nClaimant: Orrin Roofing\nInvoice 298   Due: 1,820.00   Net 30"
+    tax = "ORRIN MULCH\nInvoice 8804   9/21/2026\nMulch   900.00\nTotal due   900.00\n---\nForm W-9: Orrin Mulch LLC"
+    drop(store, settings, eml("Retainage", "Our invoice for $1,820.00 and the waiver are attached.", files=[("311-R and final waiver.pdf", waiver)]), eml("Waiver", "Our waiver is attached.", sender="A <a@tamsinlab.example>", files=[("waiver.pdf", only)]),
+         eml("Mulch", "Invoice 8804 is attached with our W-9.", sender="B <b@orrinmulch.example>", files=[("8804 + W9.pdf", tax)]))
+    assert sorted((bill["invoice"], bill["amount"]) for bill in rows(store, settings)) == [("311-R", 1820), ("8804", 900)]
+
+
+def test_a_list_of_papers_to_send_and_a_notice_that_is_no_bill_yet_stay_out_of_bills(store, settings):
+    lender = "Draw requests are due by the 25th of each month to fund by the 10th. September's request should include (1) the G702, (2) invoices over $5,000, and (3) lien waivers for the August draw."
+    audit = "The proposed additional tax is $8,316.44 before interest.\n\nThis is not an assessment yet. You have until October 15, 2026 to give us invoices or other proof for any of the items."
+    got = drop(store, settings, eml("Draw schedule", lender), eml("Use tax audit", audit, sender="Tax <tax@tamsincity.example>", files=[("Schedule_A.pdf", "SCHEDULE A: PURCHASES\n02/14/2023  Orrin Millwork   18,220.00   703.29")]))
+    assert rows(store, settings) == []
+    assert [email.folder for email in got] == ["important", "important"]
+    assert not any("invoice" in item.title.lower() for item in got[0].actions)
+
+
+@pytest.mark.parametrize("name", ["Hours, two weeks", "Pay app 4, revised"])
+def test_the_check_run_it_asks_for_is_its_day_and_no_second_task(store, settings, name):
+    subject, body, _amount = next(one for one in MORE_BILLS if one[0] == name)
+    (email,) = drop(store, settings, eml(subject, body))
+    assert [(item.source, item.due_date) for item in email.actions] == [("invoice", "2026-10-02" if "Oct 2" in body else "2026-10-09")]
+
+
+def test_a_deposit_to_a_new_account_is_held(store, settings):
+    subject, body, _amount = MORE_BILLS[-2]
+    (email,) = drop(store, settings, eml(subject, body + "\n\nPlease note our bank account has changed. Wire the deposit to the new account: routing 021000021, account 99120331."))
+    assert "fraud_risk" in email.flags and rows(store, settings) == []
