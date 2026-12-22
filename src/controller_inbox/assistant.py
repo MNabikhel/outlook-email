@@ -2640,6 +2640,32 @@ def warned_when_cited(stream):
     return warned
 
 
+_ASKS_SUM = re.compile(r"\b(?:how\s+much|totals?|sum|add\b[^?.!]{0,30}\bup)\b", re.I)
+
+
+def _sum_left_out(question: str, answer: str, listed: Listed | None, owed: bills_asked.Owed | None) -> str:
+    """The sum of the bills a question asks the total of, when the model's answer hasn't got it; or ""."""
+    from controller_inbox import bills
+
+    if owed is not None:
+        groups = [("", [bill for theirs in [*owed.vendors, owed.unread] for bill in theirs])] if owed.whole else []
+    elif listed is not None and listed.bills and (listed.owes or _ASKS_SUM.search(question)):
+        rows = [bill for bill in listed.bills if bills.is_owed(bill)]
+        groups = [(f"**{theirs[0]['vendor']}** ", theirs) for theirs in bills.by_vendor(rows)] if listed.owes else [("", rows)]
+    else:
+        return ""
+    said = [(name, sums, len(rows)) for name, rows in groups if (sums := bills.totals(rows))]
+
+    def has(total: str) -> bool:
+        figure = re.sub(r"[^\d.]", "", total).removesuffix(".00")
+        return re.search(rf"(?<![\d.]){re.escape(figure)}(?:\.00)?(?!\d|\.\d)", re.sub(r"(?<=\d),(?=\d{3})", "", answer)) is not None
+
+    if not said or all(has(total) for _name, sums, _count in said for total in sums):
+        return ""
+    each = "; ".join(f"{name}{' and '.join(sums)} on {count} bill{'' if count == 1 else 's'}" for name, sums, count in said)
+    return f"\n\nCloseDesk's own sum, from Bills to pay: {each}."
+
+
 _A_NUMBER = re.compile(r"(?<![\w-])[A-Za-z]{1,6}\d{3,}(?![\w-])")
 
 
@@ -3049,6 +3075,10 @@ def answer_stream(
                 added = f"\n\nCloseDesk's own count: {count.said}."
                 state["text"] += added
                 yield {"type": "delta", "text": added}
+            if own_sum := _sum_left_out(question, state["text"], searched.get("listed"), owed):
+                # Asked how much, a small model adds up wrong or gives one bill's amount: the page's own sum is added.
+                state["text"] += own_sum
+                yield {"type": "delta", "text": own_sum}
             yield from _checked(ws, state["text"], history=history, today=today, focus=state.get("focus"))
     advice = agent.context_advice(context_length(settings), ws.left_out, model_server(settings), _cut_emails(ws, state["text"]) if state["wrote"] else [])
     if advice:

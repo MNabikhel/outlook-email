@@ -243,3 +243,51 @@ def test_the_emails_with_files_are_the_ones_that_have_them(talk):
 
 def test_help_alone_is_help(talk):
     assert talk("help").startswith("Quick help") and talk("Help me").startswith("Quick help")
+
+
+# With a model ------------------------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def model(monkeypatch):
+    """A model that answers with ``model.says``, and keeps what it was sent."""
+
+    class Says:
+        says = ""
+        prompts: list[str] = []
+
+    def stream(_settings, messages, **_kwargs):
+        Says.prompts.append("\n".join(str(message["content"]) for message in messages))
+        yield Says.says
+
+    Says.prompts = []
+    monkeypatch.setattr(assistant, "llm_active", lambda _s: True)
+    monkeypatch.setattr(assistant, "stream_text", stream)
+    monkeypatch.setattr(assistant, "needs_more_context", lambda _s: False)
+    monkeypatch.setattr(assistant, "complete_text", lambda *_a, **_k: "SQL: NONE")
+    monkeypatch.setattr(assistant, "chat_with_tools", lambda *_a, **_k: (_ for _ in ()).throw(assistant.ToolsUnsupported("no tools")))
+    return Says
+
+
+@pytest.mark.parametrize("question, own", [
+    ("how much do we owe Summit?", "**Summit Electrical** $101,200.00 on 2 bills"),
+    ("how much do we owe in total?", "$122,320.00 on 5 bills"),
+    ("how much do we owe this week?", "$20,710.00 on 2 bills"),
+])
+def test_a_model_that_gives_another_sum_has_the_right_one_under_it(talk, model, question, own):
+    model.says = "You owe $52,500.00 [1]."
+    said = talk(question)
+    assert said.startswith(model.says) and f"CloseDesk's own sum, from Bills to pay: {own}." in said, said
+    assert own.split(" on ")[0] in model.prompts[-1], "it was told"
+    assert "88812345" not in "".join(model.prompts), "nothing a held email says"
+
+
+@pytest.mark.parametrize("says", ["You owe Summit $101,200.00 [1] [2].", "That is $101,200 in all [1].", "101200.00 USD [1]"])
+def test_a_model_that_gives_the_right_sum_is_left_alone(talk, model, says):
+    model.says = says
+    assert "own sum" not in talk("how much do we owe Summit?")
+
+
+def test_the_sum_is_not_added_where_none_was_asked(talk, model):
+    model.says = "Two bills are due [1] [2]."
+    assert "own sum" not in talk("which bills are due tomorrow?")
