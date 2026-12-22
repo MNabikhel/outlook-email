@@ -1089,19 +1089,27 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         require_page(request)
         known_chat(chat_id)
         problems = []
+        together: set[str] = set()
+        replaced: list[str] = []
         for upload in files[: chats.MAX_FILES]:
             data = await upload.read(chats.MAX_UPLOAD_BYTES + 1)
             # A browser sends a quote or a line break in a file's name as %22, %0D or %0A.
             name = re.sub("%(22|0D|0A)", lambda sent: chr(int(sent[1], 16)), upload.filename or "file")
             try:
-                await run_in_threadpool(chats.add_file, store, settings, chat_id, name, upload.content_type or "", data)
+                row = await run_in_threadpool(
+                    chats.add_file, store, settings, chat_id, name, upload.content_type or "", data, together=together
+                )
+                together.add(row["filename"])
+                if row["replaced"]:
+                    replaced.append(row["filename"])
             except ValueError as exc:
                 problems.append(str(exc))
             except Exception as exc:  # a damaged file is reported, the others still go in
                 problems.append(f"{name}: couldn't be read ({type(exc).__name__}).")
         for upload in files[chats.MAX_FILES :]:
             problems.append(f"{upload.filename or 'file'} wasn't added: up to {chats.MAX_FILES} files can be added at once.")
-        return JSONResponse({"files": chats.file_cards(store, chat_id), "problems": problems})
+        notes = [f"{name} replaced the file of that name you added before. To keep both, add it again under another name." for name in replaced]
+        return JSONResponse({"files": chats.file_cards(store, chat_id), "problems": problems, "notes": notes})
 
     @app.post("/chats/{chat_id}/files/{n}/delete")
     def chat_remove_file(request: Request, chat_id: str, n: int):

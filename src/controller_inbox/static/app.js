@@ -1378,7 +1378,8 @@
       if (live && live.turns === turns) live.files = chatFiles;
       chatNews(id);
       // Said in the chat, above the box: a message over the page lay on the box it asks to type in.
-      chatHint.textContent = result.problems && result.problems.length ? result.problems.join(" ") : `Added ${files.length === 1 ? files[0].name : `${files.length} files`}. Ask away.`;
+      const said = [...(result.problems || []), ...(result.notes || [])];
+      chatHint.textContent = said.length ? said.join(" ") : `Added ${files.length === 1 ? files[0].name : `${files.length} files`}. Ask away.`;
     } catch (error) {
       chatHint.textContent = `The files weren't added (${error.message}).`;
     }
