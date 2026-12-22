@@ -812,8 +812,8 @@ def test_badges_and_buttons_keep_their_contrast_in_dark_mode(browser, serve, sto
     seen = {}
     for path, selectors in checks.items():
         page.goto(f"{base}{path}")
-        page.wait_for_selector(selectors[-1])
         for selector in selectors:
+            page.wait_for_selector(selector, state="attached")  # the list and the reader are drawn one after the other
             seen[selector] = page.evaluate(CONTRAST, selector)
     # Light mode too: the High pill's white words on its amber were 2.83:1.
     assert all(ratio >= 4.5 for ratio in seen.values()), seen
