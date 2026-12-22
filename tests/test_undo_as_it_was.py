@@ -151,8 +151,12 @@ def test_an_email_done_or_away_when_it_was_held_has_its_tasks_once_it_is_cleared
         later.put_away(store, "a", "2026-10-19", TODAY)
     services.fraud_verdict(store, settings, "a", "fraud", now=NOW)
     if not away:
+        assert _open(store, "a") == ["Don't pay or reply: you marked this email as fraud"]
         services.mark_done(store, "a", True)
-        assert _open(store, "a") == ["Don't pay or reply: you marked this email as fraud"], "done doesn't deal with it"
+        assert _open(store, "a") == [], "the check was answered: done deals with it"
+        services.mark_done(store, "a", False)
+        assert _open(store, "a") == ["Don't pay or reply: you marked this email as fraud"], "and Undo brings it back"
+        services.mark_done(store, "a", True)
     services.fraud_verdict(store, settings, "a", "safe", now=NOW)
     if away:
         store.wake_later("2026-10-19")

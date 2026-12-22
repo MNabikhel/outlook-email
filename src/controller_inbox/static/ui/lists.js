@@ -442,7 +442,7 @@ export const toReview = (d) => Boolean(d.locked && !d.done && !(d.flags || []).i
 export function needsReview(item) {
   if (item.kind === "mail") return toReview(item.data);
   if (item.kind === "bill") return item.data.locked && !item.done;
-  return item.kind === "focus" && (item.data.locked || item.data.kind === "fraud");
+  return item.kind === "focus" && !item.data.said_fraud && (item.data.locked || item.data.kind === "fraud");
 }
 
 function doneLabel(item, spec) {

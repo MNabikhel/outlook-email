@@ -128,6 +128,30 @@ def test_the_last_tick_leaves_held_and_snoozed_mail_open(loaded, settings, tick)
     assert not tick(email.actions[0].id)["closed"]
 
 
+@pytest.mark.parametrize("how", ["done", "tick"])
+def test_an_email_you_said_is_fraud_leaves_today_with_done(loaded, settings, tick, how):
+    """It said "Marked done" and stayed the first row, with a Review warning that had been answered."""
+    services.fraud_verdict(loaded, settings, "demo-bec-wire", "fraud")
+    row = rows(loaded, settings)["demo-bec-wire"]
+    assert row["locked"] and row["said_fraud"]
+    if how == "done":
+        services.mark_done(loaded, "demo-bec-wire", True)
+    else:
+        assert tick(row["action_id"])["closed"]
+    assert "demo-bec-wire" not in rows(loaded, settings) and not _open(loaded, "demo-bec-wire") and loaded.is_done("demo-bec-wire")
+    assert fraud.attachments_locked(loaded.get_email("demo-bec-wire")), "still held"
+    services.mark_done(loaded, "demo-bec-wire", False)
+    assert "demo-bec-wire" in rows(loaded, settings)
+
+
+def test_the_classic_row_you_said_is_fraud_has_done(client, loaded, settings):
+    assert 'href="/inbox/demo-bec-wire#fraud" class="review-warning"' in client.get("/").text
+    services.fraud_verdict(loaded, settings, "demo-bec-wire", "fraud")
+    task = _open(loaded, "demo-bec-wire")[0].id
+    page = client.get("/").text
+    assert 'href="/inbox/demo-bec-wire#fraud" class="review-warning"' not in page and f'action="/actions/{task}/complete?next=/"' in page
+
+
 def test_ticking_the_tasks_of_a_bill_leaves_it_on_bills_to_pay(loaded, settings, tick):
     owed = bills.board(loaded, settings, DAY)["totals"]
     for action in _open(loaded, "demo-inv-10482"):

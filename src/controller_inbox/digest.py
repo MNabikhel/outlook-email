@@ -129,7 +129,7 @@ def build_digest(
             emails_by_id[email_id] = found
         return emails_by_id[email_id]
 
-    # A payment-change warning stays at the top until its verify task is done.
+    # A payment-change warning stays at the top until its verify task is done (with the email, once you said it is fraud).
     critical_alerts = [e for e in window_emails if _is_fraud(e)]
     alert_ids = {e.id for e in critical_alerts}
     for _action, stub in open_actions:
@@ -414,6 +414,7 @@ def _focus_row(email: EmailRecord, kind: str, label: str, score: int, *, action=
         "importance": email.importance.value,
         "importance_label": IMPORTANCE_LABELS.get(email.importance, email.importance.value),
         "locked": attachments_locked(email),
+        "said_fraud": "fraud_confirmed" in email.flags,  # its check is answered: it can be marked done
         "action_id": action.id if action else "",
         # "Task 2 of 3": which of the email's tasks this is, the ticked ones counted.
         "tasks_done": sum(1 for task in email.actions if task.status == ActionStatus.DONE),

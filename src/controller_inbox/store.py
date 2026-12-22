@@ -845,7 +845,7 @@ class Store:
             was_done = with_it - {row["id"] for row in rows}
             let_go = _waits_for_a_check(_loads(filed["flags"], []), filed["category"]) and not waits and not was_done
             new = [] if let_go else [
-                row["id"] for row in now if row["status"] == "open" and row["id"] not in status and row["source"] not in _PHONE_SOURCES
+                row["id"] for row in now if row["status"] == "open" and row["id"] not in status and _goes_with_done(row["source"], email.flags)
             ]
             conn.executemany("UPDATE action_items SET status = 'done' WHERE id = ?", [(task,) for task in new])
             kept = sorted(with_it) if waits else [row["id"] for row in now if row["id"] in with_it]
@@ -1996,11 +1996,11 @@ class Store:
 
     def close_ticked(self, email_id: str, action_id: str, *, conn: sqlite3.Connection | None = None) -> bool:
         """The last task of an email was ticked: the email is done too, and its Undo opens that task again. Not one held
-        as possible payment fraud, put away until later or marked done already, nor one with a task still to do."""
+        as possible payment fraud that you haven't said is fraud, put away until later or marked done already, nor one with a task still to do."""
         with self._use(conn) as conn:
             stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
             return conn.execute(
-                f"UPDATE emails SET done_at = ?, done_tasks = ? WHERE id = ? AND {_TO_DO_SQL} AND NOT {_HELD_SQL}"
+                f"UPDATE emails SET done_at = ?, done_tasks = ? WHERE id = ? AND {_TO_DO_SQL} AND (NOT {_HELD_SQL} OR {_SAID_FRAUD})"
                 " AND NOT EXISTS (SELECT 1 FROM action_items a WHERE a.email_id = emails.id AND a.status != 'done')",
                 (stamp, json.dumps([action_id]), email_id),
             ).rowcount > 0
@@ -2902,7 +2902,7 @@ class Store:
     def set_done(self, email_id: str, done: bool) -> int:
         """Done: handled, so it leaves its folder's list (it stays in All mail and search), and its open tasks are done
         with it, or Today and Tasks would go on calling them overdue. A call to make about a payment stays open: marking
-        an email done doesn't verify it. Not done after all: the tasks closed with it are open again, and no others, and
+        an email done doesn't verify it (one you said is fraud has nothing left to verify). Not done after all: the tasks closed with it are open again, and no others, and
         an email that was put away until later is again. How many tasks that was."""
         stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
         with self.transaction() as conn:
@@ -2919,8 +2919,7 @@ class Store:
             later = was["done_later"] if was["done_at"] else [was["until"], was["back"]]
             self._not_later(conn, [email_id], back="")
             tasks = [row["id"] for row in conn.execute(
-                f"SELECT id FROM action_items WHERE email_id = ? AND status = 'open' AND COALESCE(source, '') NOT IN {_PHONE_CHECKS}",
-                (email_id,),
+                f"SELECT id FROM action_items WHERE email_id = ? AND status = 'open' AND {_GOES_WITH_DONE}", (email_id,)
             )]
             conn.executemany("UPDATE action_items SET status = 'done' WHERE id = ?", [(task,) for task in tasks])
             tasks = list(dict.fromkeys(self._closed_with(conn, email_id) + tasks))
@@ -2991,7 +2990,7 @@ class Store:
                 # Those closed with it, also under the new names a reading gave them meanwhile; one that was open stays.
                 tasks = [
                     task["id"] for task in conn.execute(
-                        f"SELECT id FROM action_items WHERE email_id = ? AND status = 'open' AND COALESCE(source, '') NOT IN {_PHONE_CHECKS}", (email_id,)
+                        f"SELECT id FROM action_items WHERE email_id = ? AND status = 'open' AND {_GOES_WITH_DONE}", (email_id,)
                     ) if task["id"] not in was["open"]
                 ]
                 conn.executemany("UPDATE action_items SET status = 'done' WHERE id = ?", [(task,) for task in tasks])
@@ -3957,9 +3956,20 @@ _TO_CODE_SQL = (
     "(COALESCE(e.done_at, '') = '' AND (SELECT COUNT(*) FROM bill_marks b WHERE b.email_id = e.id) < "
     "MAX(1, CASE WHEN json_valid(e.extracted) THEN COALESCE(json_extract(e.extracted, '$.several'), 0) ELSE 0 END))"
 )
-# The tasks that ask for a phone call before a payment (actions.py): done only when the user ticks them.
+# The tasks that ask for a phone call before a payment (actions.py): done only when the user ticks them or answers the check.
 _PHONE_SOURCES = ("fraud_rule", "caution_rule")
 _PHONE_CHECKS = f"({', '.join(repr(source) for source in _PHONE_SOURCES)})"
+# An email you said is fraud: its check is answered, so "Don't pay or reply" is done with it as any other task is.
+_SAID_FRAUD = "flags LIKE '%\"fraud_confirmed\"%'"
+_GOES_WITH_DONE = (
+    f"(COALESCE(source, '') NOT IN {_PHONE_CHECKS} OR "
+    f"(source = 'fraud_rule' AND EXISTS (SELECT 1 FROM emails e WHERE e.id = action_items.email_id AND e.{_SAID_FRAUD})))"
+)
+
+
+def _goes_with_done(source: str, flags: list[str]) -> bool:
+    """``_GOES_WITH_DONE`` for a task in hand."""
+    return source not in _PHONE_SOURCES or (source == "fraud_rule" and "fraud_confirmed" in flags)
 
 
 def _held_sql(alias: str) -> str:

@@ -203,6 +203,7 @@ def _give_focus_rows_their_importance(store: Store, payload: dict) -> None:
             row["importance"] = email.importance.value
             row["importance_label"] = IMPORTANCE_LABELS.get(email.importance, email.importance.value)
         row["locked"] = fraud.attachments_locked(email)
+        row["said_fraud"] = "fraud_confirmed" in email.flags
         if row["locked"] and row.get("kind") != "fraud":  # held since: what it asked for then is not to be done
             words = held_words(email.flags)
             row.update(kind="fraud", label="Verify by phone", title=words.title, summary=words.summary)
@@ -431,7 +432,7 @@ def restore_bills(store: Store, settings: Settings, marked: list, today: date) -
 
 def set_task_status(store: Store, settings: Settings, action_id: str, status: str, today: date) -> dict:
     """Tick a task off ("done") or put it back ("open"). The email is marked done with its last task, unless it is held
-    as possible payment fraud or brings a bill that is still to pay; putting the task back puts the email back. What
+    as possible payment fraud (and you haven't said it is) or brings a bill that is still to pay; putting the task back puts the email back. What
     ticking it did: how many of the email's tasks are ``left``, whether the email was ``closed``, and why not when it was
     the last (``held``, or ``bill``: it stays in Bills to pay). ``waits``: the day a task put back is open again (a date)
     when its email is put away until later; until then it waits with it, in neither list."""

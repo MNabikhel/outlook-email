@@ -1946,7 +1946,7 @@ const CHECK_FIRST = "Held as possible payment fraud: check it by phone first.";
 function laterSelected() {
   const { email, item } = underKeys();
   if (!email && !item) return;
-  if (email ? email.locked : needsReview(item)) return email ? showCheck(CHECK_FIRST) : toast(CHECK_FIRST);
+  if (email ? email.locked : item.data.locked || needsReview(item)) return email ? showCheck(CHECK_FIRST) : toast(CHECK_FIRST);
   askLater(email ? email.id : item.emailId);
 }
 
