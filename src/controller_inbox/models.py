@@ -446,8 +446,8 @@ class EmailRecord:
         days = sorted(task.own_day or task.due_date for task in self.actions if task.source == "invoice" and task.due_date)
         if self.extracted.several and days:
             return days[0]
-        if not days and any(task.source == "invoice" and task.title.startswith(CHECK_CREDIT) for task in self.actions):
-            return ""  # its total is a credit: no day to pay by
+        if not days and any(task.source == "invoice" and task.title.startswith((CHECK_CREDIT, CHECK_CANCELLED)) for task in self.actions):
+            return ""  # its total is a credit, or it is cancelled: no day to pay by
         printed = self.extracted.primary_due
         # The day the email asks for a bill by isn't the day on the bill.
         return next((task.own_day for task in self.actions if task.own_day and task.due_date == printed), printed) or (days[0] if days else "")
@@ -484,6 +484,8 @@ class EmailRecord:
 
 # How the task for an invoice whose total is a credit starts.
 CHECK_CREDIT = "Check credit"
+# And the task for an email that only says an invoice is cancelled.
+CHECK_CANCELLED = "Check cancelled"
 
 EVERYDAY_CATEGORIES = frozenset(
     {

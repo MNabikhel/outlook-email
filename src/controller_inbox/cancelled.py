@@ -5,6 +5,7 @@ isn't sure is no cancellation, so the invoice is still asked for and still to pa
 from __future__ import annotations
 
 import re
+from types import SimpleNamespace
 
 from controller_inbox import pay_sentences
 from controller_inbox.models import EmailRecord
@@ -46,6 +47,13 @@ def pattern(number: str) -> re.Pattern[str]:
     """The number standing alone in a text: not part of a longer number, a date or a price."""
     body = r"[\s_-]{0,3}".join(re.escape(part) for part in re.split(r"[\s_-]+", core(number)) if part)
     return re.compile(rf"(?<![\w.,$/-])(?:inv(?:oice)?[\s#.:_-]{{0,3}})?0{{0,8}}{body}(?:-in\b)?(?![\w/-]|[.,]\d)", re.I)
+
+
+def takes_back(number: str, subject: str, body: str, flags: list[str]) -> bool:
+    """Whether an email that brings no file is itself the word that the invoice of this number is cancelled."""
+    if len(number) < 3:
+        return False
+    return bool(says(pattern(number), SimpleNamespace(subject=subject, body_text=body, flags=flags)))
 
 
 def says(number: re.Pattern[str], email: EmailRecord) -> bool | None:

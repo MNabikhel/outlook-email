@@ -8,7 +8,7 @@ from datetime import date, datetime, timedelta, timezone, tzinfo
 from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
-from controller_inbox import for_whom, mail_asks, mail_words, payapp, plain_bills, trick_shapes, who_owes
+from controller_inbox import cancelled, for_whom, mail_asks, mail_words, payapp, plain_bills, trick_shapes, who_owes
 from controller_inbox.classify import POSITIVE_PAY_RE, own_words
 from controller_inbox.clock import aware_utc, day_words, parse_stamp
 from controller_inbox.extract import asked_by, due_days_listed, on_show, within_days, written_on
@@ -367,6 +367,13 @@ def extract_actions(
         for bill in bills or [None]:
             number, figure, day, note, key = (bill.number, bill.amount_text, bill.due, bill.due_note, bill.key) if bill else (invoice, fields.primary_amount_text, due, "", "")
             app = payapp.label(bill.pay_app) if bill else ""
+            if not app and (bill is None or bill.file is None) and cancelled.takes_back(number or "", subject or "", body, flags):
+                add(
+                    _named("Check", "cancelled invoice", number, subject),
+                    "This email says the invoice is cancelled. Check it, and don't pay it if it is.",
+                    None, Importance.MEDIUM, "invoice", key,
+                )
+                continue
             if bill and not app and reads_as_credit_total(on_show(bill.text), bill.amount):
                 add(
                     _named("Check", "credit", number, bill.file_name if len(bills) > 1 else subject) + (f" ({figure})" if figure else ""),

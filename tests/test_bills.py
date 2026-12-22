@@ -821,3 +821,25 @@ def test_a_second_copy_taken_back_is_not_a_cancelled_bill(body):
 )
 def test_a_bill_taken_back_is_still_cancelled(body):
     assert cancelled.says(cancelled.pattern("BC-2611"), _from_them(body))
+
+
+@pytest.mark.parametrize(
+    "subject, body",
+    [
+        ("Please disregard invoice INV-2611", "Please disregard invoice INV-2611, it was issued in error."),
+        ("Invoice INV-2611 cancelled", "Invoice INV-2611 for $450.00 has been cancelled."),
+    ],
+)
+def test_an_email_that_only_cancels_an_invoice_is_not_a_bill_to_pay(store, settings, subject, body):
+    raw = RawMessage(id="void", subject=subject, sender_name="Harbor Packaging", sender_email="ap@harbor.example", received_at=NOW - timedelta(days=1),
+                     body_text=body, body_preview="", has_attachments=False, attachments=[], internet_message_id="<void@x>")
+    email = process_message(raw, store, settings, now=NOW)
+    found = bills.board(store, settings, TODAY)
+    assert found["totals"] == [] and all(not bill["counted"] and "cancelled" in bill["note"] for group in found["groups"] for bill in group["bills"])
+    assert not [task for task in email.actions if task.title.startswith("Code and enter")]
+
+
+def test_a_bill_that_takes_back_another_number_is_still_to_pay(store, settings):
+    _bill(store, settings, "INV-2612", "Please disregard invoice INV-2611, it was issued in error.\nAmount due: $450.00\nDue date: October 5, 2026")
+    found, _ = _groups(store, settings)
+    assert [(bill["invoice"], bill["counted"]) for group in found["groups"] for bill in group["bills"]] == [("INV-2612", True)]
