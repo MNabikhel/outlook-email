@@ -30,6 +30,16 @@ _PLAIN = re.compile(r"\d*(?:[.,](\d+))?")
 _POINT_CURRENCY = re.compile(r"(?i)\$|USD|CAD|CDN|MXN|AUD|NZD|CHF|£|GBP")
 # Thousands apart by a space, as in France and the Nordics: "3 480,00". Only with its cents, so "2 500 pcs" isn't one.
 _SPACED = re.compile(r"(?<![\d.,])\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?=,\d{2}(?!\d))")
+# Thousands apart by an apostrophe, as in Switzerland: "12'480.00", "CHF 12'480", "12'480.-". Only with its cents or its
+# currency, so feet and inches are none.
+_APOSTROPHES = re.compile(
+    r"(?<![\w.,'\u2019])\d{1,3}(?:['\u2019]\d{3})+(?=\.(?:\d{2}(?!\d)|[-\u2013\u2014])|\s?CHF\b)|(?:(?<=CHF)|(?<=CHF[ \u00a0])|(?<=Fr\.\s))\d{1,3}(?:['\u2019]\d{3})+(?![\d'\u2019])"
+)
+
+
+def with_commas(text: str) -> str:
+    """The text with a Swiss figure's apostrophes written as commas: "12'480.00" is 12,480.00, not 480.00."""
+    return _APOSTROPHES.sub(lambda figure: re.sub(r"['\u2019]", ",", figure.group(0)), text)
 
 
 def parse_amount(text: str | None, *, decimal: str | None = None) -> Decimal | None:
@@ -37,7 +47,7 @@ def parse_amount(text: str | None, *, decimal: str | None = None) -> Decimal | N
 
     ``decimal`` is the decimal mark when the caller knows it ("." for figures read as US style): the other mark
     then only groups the figures, wherever it stands ("1,23,456" is 123456), and "1.234" is one and a bit."""
-    text = _SPACED.sub(lambda spaced: re.sub(r"\s", "", spaced.group(0)), text or "")
+    text = _SPACED.sub(lambda spaced: re.sub(r"\s", "", spaced.group(0)), with_commas(text or ""))
     shape = _SHAPE.match(text)
     if not shape:
         return None

@@ -805,9 +805,14 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         taught = f"{fraud.TAUGHT_HOLD}, so this email is held." if fraud.taught_hold(email) else ""
         return {**saved, "verdict": verdict, "held": fraud.attachments_locked(email), "held_reason": taught}
 
-    def drawn(att) -> bool:
-        """Whether its page shows the file as it looks, as in the workspace (static/ui/preview.js)."""
-        return sheet_preview.kind(att.filename) in ("sheet", "doc", "slides", "zip") and not why_unreadable(att)
+    def drawn(att) -> str:
+        """How its page shows the file as it looks, as in the workspace (static/ui/preview.js): "pages" for a TIFF or
+        another picture the browser can't show, "sheet" for a workbook, document, deck or zip; "" for none."""
+        if why_unreadable(att):
+            return ""
+        if vision.readable_file(att.filename) and Path(att.filename).suffix.lower() not in agent.VIEWABLE:
+            return "pages" if vision.can_render() else ""
+        return "sheet" if sheet_preview.kind(att.filename) in ("sheet", "doc", "slides", "zip") else ""
 
     def file_cards(email) -> list[dict]:
         cards = []
@@ -857,7 +862,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             request,
             "file.html",
             # Finding in a file and an answer's source go by its text, so the page shows that instead then.
-            look=not locked and kept and email.source != "chat" and drawn(att),
+            look=drawn(att) if not locked and kept and email.source != "chat" else "",
             page="inbox",
             email=email,
             att=att,

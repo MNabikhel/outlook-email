@@ -1735,21 +1735,26 @@ def _joined_headers(sections: list[tuple[str, list[list[str]]]]) -> list[tuple[s
     return out
 
 
-def csv_text(data: bytes, filename: str) -> str:
-    text = decode_text(data).replace("\x00", "")
+def csv_dialect(text: str, filename: str):
+    """What parts a CSV's cells, with its text without Excel's own line for it. Its preview asks here too, so both cut alike."""
     # Excel's own line naming the delimiter ("sep=;"), written first so Excel opens the file right.
     named = re.match(r"sep=(.)[ \t]*(?:\r\n|\n|\r|$)", text)
     if named:
-        text = text[named.end():]
-        dialect = type("Named", (csv.excel,), {"delimiter": named.group(1)})
-    else:
-        try:
-            dialect = csv.Sniffer().sniff(text[:4096], delimiters=",;\t|")
-            # The sniffer turns doubled quotes off when its sample has none, and a quote written twice further down
-            # ('"Pipe 3"" PVC, schedule 40"') would then end the cell at its comma. Every spreadsheet writes them.
-            dialect.doublequote = True
-        except csv.Error:
-            dialect = csv.excel_tab if filename.lower().endswith(".tsv") else csv.excel
+        return text[named.end():], type("Named", (csv.excel,), {"delimiter": named.group(1)})
+    if filename.lower().endswith(".tsv") and "\t" in text[:4096]:
+        return text, csv.excel_tab  # named for its tabs: the commas are its names' and amounts' own
+    try:
+        dialect = csv.Sniffer().sniff(text[:4096], delimiters=",;\t|")
+        # The sniffer turns doubled quotes off when its sample has none, and a quote written twice further down
+        # ('"Pipe 3"" PVC, schedule 40"') would then end the cell at its comma. Every spreadsheet writes them.
+        dialect.doublequote = True
+    except csv.Error:
+        dialect = csv.excel_tab if filename.lower().endswith(".tsv") else csv.excel
+    return text, dialect
+
+
+def csv_text(data: bytes, filename: str) -> str:
+    text, dialect = csv_dialect(decode_text(data).replace("\x00", ""), filename)
     quote = getattr(dialect, "quotechar", None) or '"'
     try:
         rows = list(csv.reader(io.StringIO(text), dialect))

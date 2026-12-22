@@ -22,6 +22,7 @@ from controller_inbox.extract import (
     extract_text_from_bytes,
     redact_financial_secrets,
     sha256_bytes,
+    without_long_blanks,
 )
 from controller_inbox.models import AttachmentRecord, Changed, DocumentType, EmailRecord, ExtractedFields, Importance, RawMessage
 from controller_inbox.calendar_events import all_over, invitation_method
@@ -103,6 +104,7 @@ def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Ma
         said, files = unsealed(raw.body_text, files)
         if said != raw.body_text:
             raw = replace(raw, body_text=said, body_preview=said[:240])
+    raw = replace(raw, body_text=without_long_blanks(raw.body_text))
     # The raw text is kept for field extraction (it needs the account digits to see that a bank
     # change is asked for); everything stored or shown is built from the masked text.
     clean = replace(
@@ -451,7 +453,7 @@ def _vendor_hint(raw: RawMessage) -> str:
 def _file_record(raw: RawMessage, raw_att, anchor, ours: Collection[str]) -> tuple[AttachmentRecord, Classification]:
     """One attachment read, classified and its fields pulled, as stored."""
     long_scans.next_file()
-    unmasked = extract_text_from_bytes(raw_att.filename, raw_att.content_type, raw_att.content)
+    unmasked = without_long_blanks(extract_text_from_bytes(raw_att.filename, raw_att.content_type, raw_att.content))
     text = cap(redact_financial_secrets(unmasked))
     fields = extract_fields(f"{raw_att.filename}\n{text}", as_of=anchor, extra_vendor=_vendor_hint(raw))
     # The masked text holds no bank number to read, so a bank letter's account is read before masking. Only its
