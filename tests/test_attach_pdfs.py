@@ -16,14 +16,14 @@ ITEMS = [("Item", "Description", "Qty", "Unit price", "Amount"), ("A-100", "Stee
 ENDS = ((54, False), (112, False), (370, True), (450, True), (540, True))
 
 
-def _invoice(sums: list[tuple[str, str]], foot: list[str] = ()) -> bytes:
+def _invoice(sums: list[tuple[str, str]], foot: list[str] = (), more: list[list[Text]] = ()) -> bytes:
     page = [Text(54, 740, "Harbor Steel LLC", size=16, bold=True), Text(540, 740, "INVOICE", size=16, bold=True, right=True), Text(54, 722, "1200 Harbor Way, Suite 4")]
     for n, (name, value) in enumerate([("Invoice number:", "INV-20417"), ("Invoice date:", "12/14/2026"), ("Due date:", "01/13/2027")]):
         page += [Text(360, 690 - 14 * n, name), Text(540, 690 - 14 * n, value, right=True)]
     page += [Text(x, 600 - 16 * r, cell, right=right, bold=r == 0) for r, row in enumerate(ITEMS) for (x, right), cell in zip(ENDS, row)]
     page += [Text(x, 520 - 16 * n, cell, right=True) for n, pair in enumerate(sums) for x, cell in zip((450, 540), pair)]
     page += [Text(54, 200 - 14 * n, line) for n, line in enumerate(foot)]
-    return build_pdf([page])
+    return build_pdf([page, *more])
 
 
 def _bills(store, settings, pdf: bytes) -> list[tuple]:
@@ -59,3 +59,12 @@ def test_a_credit_taken_off_before_the_total_leaves_the_total_to_pay(store, sett
 ])
 def test_an_earlier_credit_does_not_hide_what_is_due(store, settings, sums):
     assert _bills(store, settings, _invoice(sums)) == [("INV-20417", 700.0, "2027-01-13")]
+
+
+def _page(lines: list[str], top: float = 740) -> list[Text]:
+    return [Text(54, top - 16 * n, line) for n, line in enumerate(lines)]
+
+
+def test_a_statement_behind_the_invoice_does_not_give_its_balance_as_the_total(store, settings):
+    statement = _page(["STATEMENT OF ACCOUNT", "Invoice INV-20000  11/01/2026  300.00", "Invoice INV-20417  12/14/2026  856.35", "Balance due: 1,156.35"])
+    assert _bills(store, settings, _invoice([("Total due", "856.35")], more=[statement])) == [("INV-20417", 856.35, "2027-01-13")]

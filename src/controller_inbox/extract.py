@@ -1614,6 +1614,19 @@ def ends_in_credit(text: str) -> bool:
     return last is not None and last.group(1) is not None
 
 
+# A later page headed as a statement of the account, sent along in the same PDF.
+_STATEMENT_PAGE = when_used(r"(?m)^\[page (?:[2-9]|\d\d+)\]\n(?:.*\n){0,3}?[ \t]*(?i:(?:account[ \t]+statement|statement(?:[ \t]+of[ \t]+account)?))[ \t]*$")
+
+
+def _before_statement(text: str) -> str:
+    """An invoice's own pages, when a statement follows them that would give its balance as this invoice's total."""
+    page = _STATEMENT_PAGE.search(text)
+    if page is None:
+        return text
+    own = text[: page.start()]
+    return own if re.search(r"(?i)\binvoice\b", own) and (OWED_RE.search(own) or _TOTAL_RE.search(own)) else text
+
+
 def _owed(text: str, figures: list[tuple[int, float]], as_of: date) -> tuple[float | None, list[float]]:
     """What the text says is to be paid, and the figures it names as something else. ``figures`` is every amount read,
     with where it starts.
@@ -1622,6 +1635,7 @@ def _owed(text: str, figures: list[tuple[int, float]], as_of: date) -> tuple[flo
     a balance is struck after the deposit is taken off. A column headed "Amount due" with a figure on each row says
     what each row's is, so it isn't one. With no such label, it is the total printed under a subtotal, or the one figure
     named as the invoice's ("Invoice Total"), or as "Total"."""
+    text = _before_statement(text)
     named = {m.end() for pattern in (_NOT_OWED_RE, _LIMIT_RE) for m in pattern.finditer(text)}
     other = {amount for at, amount in figures if at in named}
     not_owed = [amount for amount in _unique(amount for _at, amount in figures) if amount in other and all(at in named for at, value in figures if value == amount)]
