@@ -38,6 +38,7 @@ from controller_inbox.local_llm import (
     EmptyReply,
     check_model,
     forget_reader_failures,
+    hung_up,
     load_for_reading,
     reader_load_problem,
     stream_text,
@@ -1638,8 +1639,12 @@ def _read_pages(store, settings, email, att, data, pages, *, on_progress=None, s
     bodies = dict(page_bodies(raw)) if kind != "unmarked" else {}
     stored = store.page_readings(att.id, att.sha256)
     todo = pages[:MAX_PAGES]
+
+    def stopping() -> bool:
+        return bool(should_stop and should_stop()) or hung_up()
+
     for index, page in enumerate(todo, start=1):
-        if should_stop and should_stop():
+        if stopping():
             result.stopped = True
             break
         first = bodies.get(page, "")
@@ -1660,6 +1665,9 @@ def _read_pages(store, settings, email, att, data, pages, *, on_progress=None, s
         except Blank:
             markdown = ""  # a blank page (the back of a sheet): nothing on it to read
         except Exception as exc:  # one page failing doesn't lose the others
+            if stopping():  # CloseDesk hung up on the model as asked: the page didn't fail, and can be read later
+                result.stopped = True
+                break
             log.warning("Vision reading of %s page %s failed: %s", att.filename, page, exc)
             store.note_page_failure(att.id, page, sha256=att.sha256, error=str(exc), model=model)
             result.failed.append(f"page {page}: {str(exc)[:160]}")
@@ -1809,11 +1817,14 @@ def read_waiting(
                     return total
                 if on_progress:
                     on_progress(total.pages, 0, f"{att.filename}, page {page}")
-                one = read_pages(store, settings, email, att, data, [page])
+                one = read_pages(store, settings, email, att, data, [page], should_stop=should_stop)
                 total.pages += one.pages
                 total.seconds += one.seconds
                 total.shown_model += one.shown_model
                 total.failed += one.failed
+                if one.stopped:
+                    total.stopped = True
+                    return total
                 if one.failed:
                     break  # the rest of this file waits for another night (a page failing twice is left out)
             else:

@@ -14,6 +14,7 @@ from controller_inbox import bills, invoices
 from controller_inbox.extract import extract_fields, extract_text_from_bytes
 from controller_inbox.models import RawAttachment, RawMessage
 from controller_inbox.pipeline import process_message
+from helpers import PAGE
 from pdffactory import Text, build_pdf, grid
 
 TODAY = date(2026, 12, 20)
@@ -174,3 +175,66 @@ def test_an_invoices_labels_are_read_in_any_layout(make, block):
 def test_a_web_pages_headings_are_read_with_a_customer_po_among_them(text):
     fields = extract_fields(text, as_of=TODAY)
     assert (fields.invoice_numbers, fields.due_dates) == (["LS-88214"], ["2027-01-17"])
+
+
+# Whose bill it is, and what is to be paid ------------------------------------------------------------------------------
+
+
+def _from_file(store, settings, number, *, sender, name, printed="Summit Electrical LLC", more=()):
+    lines = [printed, "1200 Harbor Way, Tacoma, WA 98402", "INVOICE", f"Invoice number: {number}", "Contract price: $96,000.00", "Labor: $3,000.00", *more, "Total due: $4,310.00", "Due date: January 17, 2027"]
+    data = build_pdf([[Text(54, 740 - 18 * n, line) for n, line in enumerate(lines)]])
+    file = RawAttachment(id=number, filename=f"{number}.pdf", content_type="application/pdf", size_bytes=len(data), content=data)
+    return _drop(store, settings, number, "Our invoice is attached.", sender=sender, name=name, files=[file])
+
+
+@pytest.mark.parametrize(
+    "sender, name, vendor, who",
+    [
+        ("rosa@summitelectric.com", "Rosa Summit", "Summit Electrical LLC", "from Rosa Summit"),
+        ("ar@summitelectric.com", "Summit Electrical", "Summit Electrical", ""),  # it is the sender's own name
+        ("rosa@acct-payments.net", "Rosa Summit", "Rosa Summit", "the invoice says Summit Electrical LLC"),
+        ("rosa@summitpay.net", "Rosa Summit", "Rosa Summit", "the invoice says Summit Electrical LLC"),  # one word alike
+        ("rosa@gmail.com", "Rosa Summit", "Rosa Summit", "the invoice says Summit Electrical LLC"),
+    ],
+)
+def test_a_bill_names_the_company_on_it_when_it_goes_with_who_sent_it(store, settings, sender, name, vendor, who):
+    _from_file(store, settings, "SE-2201", sender=sender, name=name)
+    bill = _bills(store, settings)["SE-2201"]
+    assert (bill["vendor"], bill["who"], bill["vendor_email"]) == (vendor, who, sender)
+    row = bills.as_csv(bills.board(store, settings, TODAY)).splitlines()[1]
+    assert vendor in row and (not who or who in row) and sender in row
+
+
+def _facts(settings, email):
+    from fastapi.testclient import TestClient
+
+    from controller_inbox.web import create_app
+
+    client = TestClient(create_app(settings))
+    return client.get(f"/api/mail/{email.id}", headers=PAGE).json()["fields"], client.get(f"/inbox/{email.id}").text
+
+
+def test_the_amount_to_pay_comes_first_and_the_others_are_only_on_it(store, settings):
+    fields, page = _facts(settings, _from_file(store, settings, "SE-2202", sender="rosa@summitelectric.com", name="Rosa Summit"))
+    assert fields["to_pay"] and fields["amount"] == "$4,310.00" and "$96,000.00" in fields["also"] and "$4,310.00" not in fields["also"]
+    assert fields["vendors"] == ["Summit Electrical LLC"]
+    assert "<span>To pay</span><b>$4,310.00</b>" in page and "<span>Vendor</span><b>Summit Electrical LLC</b>" in page
+
+
+def test_a_colleague_who_asks_something_is_no_vendor(store, settings):
+    settings.trusted_domains = "taz.com"
+    email = _drop(store, settings, "ask", "Can you send me the accrual support by Friday?", subject="Accruals", sender="maya@taz.com", name="Maya Chen")
+    fields, page = _facts(settings, email)
+    assert fields["vendors"] == [] and not fields["to_pay"] and "<span>Vendor</span>" not in page
+
+
+def test_mail_held_as_fraud_names_no_vendor_and_nothing_to_pay(store, settings):
+    email = _drop(store, settings, "held", "Our bank details have changed. Please wire $48,000.00 for invoice NW-77 to account 5566778899 today.",
+                  subject="Updated bank details", sender="cfo@taz-office.net", name="CFO Office")
+    fields, page = _facts(settings, email)
+    assert "fraud_risk" in email.flags and fields["vendors"] == [] and not fields["to_pay"] and "<span>Vendor</span>" not in page
+
+
+def test_an_open_email_says_how_its_day_was_worked_out(store, settings):
+    fields, page = _facts(settings, _drop(store, settings, "TX-1", "Invoice TX-1\nInvoice date: December 15, 2026\nTerms: Net 30\nTotal: $980.00"))
+    assert fields["due_note"] == "Net 30 from Dec 15" and "<small>Net 30 from Dec 15</small>" in page

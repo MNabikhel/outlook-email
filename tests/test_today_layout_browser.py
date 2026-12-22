@@ -102,7 +102,7 @@ def test_today_shows_seven_rows_and_the_rest_when_asked(site, page):
 
 def test_a_ticked_row_keeps_its_place_and_the_last_tick_can_be_undone(site, page, loaded):
     _today(page, site)
-    row = page.locator(ROWS, has_text="Review payroll register")
+    row = page.locator(ROWS, has_text="Please provide by September 25")
     row.wait_for()
     key = row.get_attribute("data-key")
     row = page.locator(f'{ROWS}[data-key="{key}"]')
@@ -110,7 +110,7 @@ def test_a_ticked_row_keeps_its_place_and_the_last_tick_can_be_undone(site, page
     assert "Task 1 of 2" in row.inner_text()
     row.hover()
     row.locator(".item-done").click()
-    page.locator(".toast", has_text="Task done. 1 more task on this email.").wait_for()
+    page.locator(".toast", has_text="1 more task on this email.").wait_for()
     row.get_by_text("Task 2 of 2").wait_for()
     assert page.locator(ROWS).evaluate_all("(rows, key) => rows.findIndex((r) => r.dataset.key === key)", key) == place
     assert not loaded.is_done(key)

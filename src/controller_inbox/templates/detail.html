@@ -33,8 +33,10 @@
       <div><span>Folder</span><b>{{ email.folder|capitalize if email.folder else '—' }}</b></div>
       <div><span>Category</span><b>{{ email.category.value | label_doc }}</b> <a class="tiny-link" href="#correct">Wrong?</a></div>
       <div><span>Invoice</span><b>{{ email.extracted.invoice_label or '—' }}</b></div>
-      <div><span>Amount</span><b>{{ email.extracted.primary_amount_text or '—' }}</b></div>
-      <div><span>Due</span><b>{{ email.due_day | shortday or '—' }}</b></div>
+      {% if email.extracted.po_numbers %}<div><span>PO</span><b>{{ email.extracted.po_numbers | join(', ') }}</b></div>{% endif %}
+      <div><span>{{ 'To pay' if read.to_pay else 'Amount' }}</span><b>{{ read.amount or '—' }}</b>{% if read.also %}<details class="also"><summary>{{ read.also | length }} more on it</summary>{{ read.also | join(', ') }}</details>{% endif %}</div>
+      <div><span>Due</span><b>{{ email.due_day | shortday or '—' }}</b>{% if read.due_note %} <small>{{ read.due_note }}</small>{% endif %}</div>
+      {% if read.vendors %}<div><span>Vendor</span><b>{{ read.vendors | join(', ') }}</b></div>{% endif %}
       {% if coding %}
       <div><span>Cost code</span><b>{{ coding.codes | map(attribute='code') | join(', ') or '—' }}</b> <a class="tiny-link" href="#coding">{{ 'Confirmed' if coding.status == 'confirmed' else 'Review' }}</a></div>
       {% endif %}
@@ -44,7 +46,8 @@
   {% include "_mail_tools.html" %}
   {% with back="/inbox/" ~ email.id %}{% include "_done.html" %}{% endwith %}
 
-  {% set flags = email.flags | reject('equalto', 'needs_model') | list %}
+  {# The reasons below say who waits for an answer, in words. #}
+  {% set flags = email.flags | reject('in', ['needs_model', 'asks_you', 'act_by', 'for_information']) | list %}
   {% if flags %}
   <div class="flags big">
     {% for flag in flags %}

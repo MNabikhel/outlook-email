@@ -122,12 +122,12 @@ def test_one_scam_in_a_colleagues_name_does_not_hold_all_their_mail(store, mail,
     assert fraud.attachments_locked(warned)
 
 
-def test_a_vendors_own_bills_are_still_held_after_you_taught_it(store, mail, correct):
+def test_a_vendors_own_mail_is_still_held_after_you_taught_it(store, mail, correct):
     mail("h", "Statement", "ar@vendor-x.com", "Please see the statement.")
     correct("h", "payment_instruction_change", "they always try a bank switch")
     bill = mail("b", "Invoice 552", "ar@vendor-x.com", "Invoice 552, due December 30.", files=invoice("552"))
     assert fraud.attachments_locked(bill)
-    assert not fraud.attachments_locked(mail("l", "Holiday hours", "ar@vendor-x.com", "We are closed on Friday."))
+    assert fraud.attachments_locked(mail("l", "Holiday hours", "ar@vendor-x.com", "We are closed on Friday."))
 
 
 def test_only_your_latest_word_on_an_email_teaches(store, mail, correct):

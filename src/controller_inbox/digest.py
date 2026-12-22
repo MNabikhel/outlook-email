@@ -546,7 +546,7 @@ def render_markdown(payload: dict[str, Any]) -> str:
     ]
     if any(rows for _, rows in finance):
         if payload.get("finance"):
-            lines += [f"## Month-end ({payload['days_to_close']} day(s) to {payload['close_date']})", ""]
+            lines += [f"## Month-end ({_days(payload)} to {_short_day(payload['close_date'])})", ""]
         else:
             lines += ["## Invoices & payments", ""]
         for heading, rows in finance:
@@ -655,13 +655,13 @@ def render_html(payload: dict[str, Any]) -> str:
             money += f"<h3>{heading} <small>{len(items)}</small></h3>" + rows(items, "", summary=False)
     if money:
         title = (
-            f"Month-end · {payload['days_to_close']} days to {payload['close_date']}"
+            f"Month-end · {_days(payload)} to {_short_day(payload['close_date'])}"
             if payload.get("finance")
             else "Invoices &amp; payments"
         )
         money = f"<h2>{title}</h2>" + money
     close_note = (
-        f" · month-end {payload['close_date']} ({payload['days_to_close']} days)" if payload.get("finance") else ""
+        f" · month-end {_short_day(payload['close_date'])} ({_days(payload)})" if payload.get("finance") else ""
     )
     new_mail = "".join(
         f"<h3>{heading} <small>{len(payload['new_mail'].get(folder, []))}</small></h3>"
@@ -749,6 +749,11 @@ def _long_date(value: date, *, short: bool = False) -> str:
     if short:
         return f"{value.strftime('%a')} {value.strftime('%b')} {value.day}"
     return f"{value.strftime('%A')}, {value.strftime('%B')} {value.day}, {value.year}"
+
+
+def _days(payload: dict[str, Any]) -> str:
+    """"1 day", "9 days": how far month-end is."""
+    return f"{payload['days_to_close']} day{'' if payload['days_to_close'] == 1 else 's'}"
 
 
 def _short_day(iso: str, today: date | None = None) -> str:

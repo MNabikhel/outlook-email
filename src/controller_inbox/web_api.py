@@ -38,7 +38,7 @@ from controller_inbox.local_llm import check_model
 from controller_inbox.models import DOCUMENT_LABELS, FOLDER_LABELS, IMPORTANCE_LABELS, ActionStatus, EmailRecord
 from controller_inbox.overnight import GRAPH_NOTE_KEY
 from controller_inbox.profile import active_profile, set_profile
-from controller_inbox.clock import day_words, effective_timezone, format_when, offset_label, on_daylight_time, set_timezone, zone_name
+from controller_inbox.clock import clock_time, day_words, effective_timezone, format_when, now_words, offset_label, on_daylight_time, set_timezone, zone_name
 from controller_inbox.config import PROFILES
 from controller_inbox.services import Invalid, Missing
 from controller_inbox.web_common import (
@@ -124,25 +124,25 @@ def _local(value: str, tz) -> datetime | None:
 
 
 def short_when(value: str, tz, today: date) -> str:
-    """``10:30`` today, ``Sep 22`` this year, ``Sep 22, 2025`` before."""
+    """``10:30am`` today, ``Sep 22`` this year, ``Sep 22, 2025`` before."""
     local = _local(value, tz)
     if local is None:
         return value or ""
     if local.date() == today:
-        return local.strftime("%H:%M")
+        return clock_time(local)
     if local.year == today.year:
         return f"{local.strftime('%b')} {local.day}"
     return f"{local.strftime('%b')} {local.day}, {local.year}"
 
 
 def written_at(value: str, tz) -> str:
-    """When a digest was written: ``Written at 21:54`` today, ``Written Dec 20 at 21:54`` before."""
+    """When a digest was written: ``Written at 9:54pm`` today, ``Written Dec 20 at 9:54pm`` before."""
     local = _local(value, tz)
     if local is None:
         return ""
     now = datetime.now(tz)
     day = "" if local.date() == now.date() else f" {short_when(value, tz, now.date())}"
-    return f"Written{day} at {local:%H:%M}"
+    return f"Written{day} at {clock_time(local)}"
 
 
 def due_label(due: str, today: date, *, done: bool = False) -> str:
@@ -581,8 +581,8 @@ def register_workspace(
                 "pos": fields.po_numbers,
                 "amounts": [fields.amount_text(amount) for amount in fields.amounts],
                 "due_dates": fields.due_dates,
+                **bills.read_facts(email, paying),
                 "due_labels": {due: day_words(due, today) for due in fields.due_dates},
-                "vendors": fields.vendor_candidates,
                 "accounts": [f"••{last4}" for last4 in fields.account_last4],
                 "bank_details": fields.mentions_routing_or_account,
                 # Fields shown on a file's page (teach.py): {field: {value, by: "you" | "learnt", label}}.
@@ -1201,6 +1201,8 @@ def register_workspace(
             "history": view["dates"][:12],
             "newer": view["newer"],
             "older": view["older"],
+            # Each of those days as it is said: "Mon Dec 21".
+            "said": {day: day_words(day, board_date()) for day in {current, view["newer"], view["older"], *view["dates"][:12]} if day},
             "printable": f"/digest/{current}.html" if current else "",
             # Only today's can be written again; what was done since it was written is still on it.
             "today": current == board_date().isoformat(),
@@ -1341,7 +1343,7 @@ def register_workspace(
                 "zone_name": zone_name(effective_timezone(settings.timezone)),
                 "offset": offset_label(settings.tz),
                 "daylight": on_daylight_time(settings.tz),
-                "now_local": datetime.now(settings.tz).strftime("%a, %b %d, %Y · %H:%M"),
+                "now_local": now_words(settings.tz),
             },
             "model": {
                 "mode": model.mode,
@@ -1656,6 +1658,15 @@ def register_workspace(
             raise HTTPException(status_code=400, detail="Choose the standard colors or the colors for color blindness.")
         look = appearance.save(store, colors=colors, importance_words=None if words is None else _yes(words))
         return saved("colors" if colors is not None else "importance-words", appearance=look)
+
+    @api.post("/settings/text-size")
+    def settings_text_size(data: dict = Depends(json_body)):
+        """Settings → Appearance → Text size, saved as it is clicked."""
+        try:
+            look = appearance.save(store, text_size=str(data.get("size") or ""))
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Choose Normal, Large or Larger.") from None
+        return saved("text-size", appearance=look)
 
     @api.post("/settings/outlook/calendar")
     def settings_outlook_calendar(data: dict = Depends(json_body)):

@@ -548,6 +548,23 @@ def _same_name(one: str, other: str) -> bool:
     return len(a) >= 3 and b.startswith(a)
 
 
+def same_name(one: str, other: str) -> bool:
+    return bool(one and other) and _same_name(one, other)
+
+
+def goes_with(name: str, domain: str) -> bool:
+    """Whether a company's name and the domain its mail comes from are one: "Summit Electrical LLC" and
+    summitelectric.com. A domain that only shares a word with it doesn't count: that is how a lookalike is made."""
+    from controller_inbox import fraud
+
+    if not domain or domain in fraud.FREEMAIL:
+        return False
+    ending = fraud._ENDING_RE.search(domain)
+    stem = _plain((domain[: ending.start()] if ending else domain).rsplit(".", 1)[-1])
+    full = re.sub(r"[^a-z0-9]", "", name.lower())
+    return len(stem) >= 4 and len(_plain(name)) >= 4 and (full.startswith(stem) or stem.startswith(_plain(name)))
+
+
 def forwarded_from(body: str, own: set[str]) -> tuple[str, str]:
     """Who sent the email that a forward or reply quotes, from outside the domains ``own``: (name, address). Empty
     when it quotes nobody from outside, or mail from two places."""
