@@ -12,7 +12,6 @@ from fastapi.testclient import TestClient
 
 from controller_inbox import fraud, mail_identity, services
 from controller_inbox.models import RawMessage
-from controller_inbox.pipeline import ingest_demo
 from controller_inbox.web import create_app
 from controller_inbox.web_common import NOTICES, attachment_or_404
 from helpers import PAGE
@@ -21,9 +20,9 @@ NOW = datetime(2026, 9, 22, 12, 0, tzinfo=timezone.utc)
 
 
 @pytest.fixture
-def demo(store, settings):
-    ingest_demo(store, settings, now=NOW)
-    return store
+def demo(loaded):
+    """The sample mailbox as of NOW, copied from the one reading of it (see `loaded`)."""
+    return loaded
 
 
 # Classic routes that changed something that wasn't there now say so, as the workspace's do -------------------

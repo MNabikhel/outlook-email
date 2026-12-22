@@ -135,7 +135,7 @@ def _draft(page, words: str) -> str:
 
 def test_next_leaves_an_email_with_two_tasks_in_the_task_list(site, page, loaded):
     # Next looked for the email's first row, so on an email with two tasks in a row it came back to itself.
-    # The sample's email with two tasks in a row is the last of the list: a less important task follows it here.
+    # The sample's email with several tasks in a row is the last of the list: a less important task follows it here.
     from controller_inbox.models import ActionItem, Importance
 
     after = loaded.get_email("demo-newsletter")
@@ -150,7 +150,8 @@ def test_next_leaves_an_email_with_two_tasks_in_the_task_list(site, page, loaded
     page.wait_for_selector(f'.rd[data-email="{email}"]')
     page.click('button[aria-label="Next email"]')
     page.wait_for_function("id => document.querySelector('.rd') && document.querySelector('.rd').dataset.email !== id", arg=email)
-    assert page.get_attribute(".rd", "data-email") == rows[twice + 2].rsplit("/", 1)[-1]
+    after_it = next(row for row in rows[twice:] if row != rows[twice])
+    assert page.get_attribute(".rd", "data-email") == after_it.rsplit("/", 1)[-1]
 
 
 def test_the_search_box_shows_the_filter_still_on_after_settings(site, page):

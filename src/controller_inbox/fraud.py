@@ -1488,6 +1488,12 @@ def carries_held_mail(store: "Store", email: "EmailRecord") -> bool:
     return held.quotes or bool(held.files)
 
 
+def says_held_words(store: "Store", email: "EmailRecord") -> bool:
+    """Whether the email is held as possible payment fraud or passes one on that is: a note made from reading it may
+    say what the held one says."""
+    return attachments_locked(email) or carries_held_mail(store, email)
+
+
 def drew_on_held(store: "Store", email_ids: "Iterable[str]") -> bool:
     """Whether any of the emails something was written from (an earlier answer, a note) is ``held_among`` them: what was
     written may say what it says."""
