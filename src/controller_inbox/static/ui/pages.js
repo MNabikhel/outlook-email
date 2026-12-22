@@ -73,7 +73,7 @@ export function getStarted(meta, actions) {
         h("button", { type: "button", class: "btn btn-primary", disabled: running, onclick: actions.processMail }, icon("play", 14), running ? "Processing…" : "Process new mail"),
         h("button", { type: "button", class: "btn", onclick: actions.loadSample }, "Load sample mailbox")
       ),
-      h("p", { class: "muted small" }, "The sample mailbox lets you try it first; it is removed the first time you process your own mail. ", h("a", { href: "/app/settings", dataset: { nav: "" } }, "More on getting mail in"), ".")
+      h("p", { class: "muted small" }, "The sample mailbox lets you try it first; it is removed the first time you process your own mail. ", h("a", { href: "/app/settings#set-mail-in", dataset: { nav: "" } }, "More on getting mail in"), ".")
     )
   );
 }
@@ -517,6 +517,7 @@ export function billsView(data, { clearOld, show, putBack, pay }) {
 
 export function digestView(data, { rebuild } = {}) {
   const p = data.payload;
+  const said = (day) => (data.said || {})[day] || day;
   // The latest days are listed here; the classic page has every day with its numbers.
   const history = data.history || [];
   const past = history.length
@@ -524,16 +525,16 @@ export function digestView(data, { rebuild } = {}) {
         "section",
         { class: "card", id: "past-digests" },
         h("h2", { class: "rd-h" }, "Past digests"),
-        h("ul", { class: "plain-list" }, history.map((day) => h("li", null, day === data.date ? h("b", null, day) : h("a", { href: `/app/digest?date=${enc(day)}`, dataset: { nav: "" } }, day)))),
+        h("ul", { class: "plain-list" }, history.map((day) => h("li", null, day === data.date ? h("b", null, said(day)) : h("a", { href: `/app/digest?date=${enc(day)}`, dataset: { nav: "" } }, said(day))))),
         h("p", { class: "muted small" }, h("a", { href: "/digests" }, "Every past digest"), " (classic view).")
       )
     : null;
   const nav = h(
     "div",
     { class: "doc-nav" },
-    data.older ? h("a", { class: "btn btn-sm", href: `/app/digest?date=${enc(data.older)}`, dataset: { nav: "" } }, "← ", data.older) : null,
-    data.date ? h("span", { class: "doc-date" }, data.date) : null,
-    data.newer ? h("a", { class: "btn btn-sm", href: `/app/digest?date=${enc(data.newer)}`, dataset: { nav: "" } }, data.newer, " →") : null,
+    data.older ? h("a", { class: "btn btn-sm", href: `/app/digest?date=${enc(data.older)}`, dataset: { nav: "" } }, "← ", said(data.older)) : null,
+    data.date ? h("span", { class: "doc-date" }, said(data.date)) : null,
+    data.newer ? h("a", { class: "btn btn-sm", href: `/app/digest?date=${enc(data.newer)}`, dataset: { nav: "" } }, said(data.newer), " →") : null,
     h("span", { class: "rd-bar-gap" }),
     data.printable ? h("a", { class: "btn btn-sm", href: data.printable, target: "_blank", rel: "noopener" }, icon("external", 14), "Printable page") : null,
     past ? h("a", { class: "btn btn-sm", href: "#past-digests" }, "Past digests") : h("a", { class: "btn btn-sm", href: "/digests" }, "All past digests")

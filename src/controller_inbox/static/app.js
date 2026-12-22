@@ -1346,7 +1346,8 @@
       .map((item) => {
         const label = dayLabel(item.updated_at);
         const heading = label !== group ? `<li class="chat-history-day">${escapeHtml((group = label))}</li>` : "";
-        const time = new Date(item.updated_at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit", timeZone: displayZone });
+        const parts = zoneParts(new Date(item.updated_at));
+        const time = shared().clockTime ? shared().clockTime(`2000-01-01T${parts.hour}:${parts.minute}`) : "";
         const bits = [`${item.questions} question${item.questions === 1 ? "" : "s"}`];
         if (item.files) bits.push(`${item.files} file${item.files === 1 ? "" : "s"}`);
         return (
@@ -1806,6 +1807,8 @@
       else delete html.dataset.colors;
       if (look.importance_words) html.dataset.importanceWords = "on";
       else delete html.dataset.importanceWords;
+      if (look.text_size) html.dataset.textSize = look.text_size;
+      else delete html.dataset.textSize;
       // Setup → Colors: its boxes show the change too, and what they show is what Save compares with (the form's
       // _was fields). A box ticked or unticked here and not saved yet stays as it is.
       const form = $("#colors form");
@@ -1874,7 +1877,7 @@
       const name = option.textContent.replace(/^This computer: /, "").replace(/^\([^)]*\)\s*/, "");
       const daylight = option.dataset.daylight ? " (daylight saving time)" : "";
       tzPreview.innerHTML =
-        `Time there now: <b>${escapeHtml(`${p.weekday}, ${p.month} ${p.day}, ${p.year} · ${p.hour}:${p.minute}`)}</b>` +
+        `Time there now: <b>${escapeHtml(`${p.weekday} ${p.month} ${Number(p.day)}, ${p.year}, ${shared().clockTime ? shared().clockTime(`2000-01-01T${p.hour}:${p.minute}`) : `${p.hour}:${p.minute}`}`)}</b>` +
         ` · ${escapeHtml(name)} is ${escapeHtml(option.dataset.now)} right now${daylight}.`;
     };
     tzSelect.addEventListener("change", showZone);

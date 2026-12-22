@@ -200,7 +200,7 @@ def test_the_workspace_digest_says_when_it_was_written_and_is_written_again(load
 def test_written_on_an_earlier_day_says_which(settings):
     from controller_inbox.web_api import written_at
 
-    assert written_at("2025-12-20T21:54:00+00:00", timezone.utc) == "Written Dec 20, 2025 at 21:54"
+    assert written_at("2025-12-20T21:54:00+00:00", timezone.utc) == "Written Dec 20, 2025 at 9:54pm"
     assert written_at("", timezone.utc) == ""
 
 

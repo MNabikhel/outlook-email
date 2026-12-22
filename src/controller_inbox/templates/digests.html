@@ -19,7 +19,7 @@
     <tbody>
       {% for row in rows %}
       <tr>
-        <td class="nowrap"><a class="subj" href="/digest?date={{ row.period_date }}">{{ row.period_date }}</a></td>
+        <td class="nowrap"><a class="subj" href="/digest?date={{ row.period_date }}">{{ row.period_date | shortday }}</a></td>
         <td class="words long">{{ row.headline or '—' }}</td>
         <td data-label="New mail">{{ row.kpis.emails if row.kpis.emails is defined else '—' }}</td>
         <td data-label="Needed you">{{ row.kpis.need_you if row.kpis.need_you is defined else '—' }}</td>
