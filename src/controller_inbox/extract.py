@@ -15,7 +15,7 @@ from dateutil import parser as date_parser
 from controller_inbox import money
 from controller_inbox.classify import reads_as_credit, strip_html_comments
 from controller_inbox import bill_lines, file_kinds, long_scans, ocr, tables
-from controller_inbox.documents import TRACKED, cap, decode_text, extract_document, markup_table_text, without_deletions
+from controller_inbox.documents import TRACKED, cap, decode_text, extract_document, markup_table_text, pdf_text, without_deletions
 from controller_inbox.models import ExtractedFields
 from controller_inbox.ocr import MAX_PIXELS, image_text
 from controller_inbox.patterns import when_used
@@ -659,6 +659,9 @@ def extract_text_from_bytes(filename: str, content_type: str, data: bytes) -> st
     if not data:
         return ""
     try:
+        # A PDF under another kind's name is read as the PDF it is.
+        if re.match(rb"%PDF-\d\.\d\s", data) and b" obj" in data[:4096] and not name.endswith(".pdf"):
+            return cap(pdf_text(data))
         structured = extract_document(filename, content_type, data)
         if structured:
             return structured
