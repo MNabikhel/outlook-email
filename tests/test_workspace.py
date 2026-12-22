@@ -741,7 +741,7 @@ def test_the_top_bar_shows_the_date_and_the_progress_whole_at_1280(browser, serv
         route.fulfill(response=reply, body=_json.dumps(state))
 
     page.route("**/api/state", running)
-    page.evaluate("dispatchEvent(new Event('visibilitychange'))")
+    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
     page.wait_for_selector(".top-job .job")
     page.wait_for_timeout(300)
     assert page.evaluate(CUT, ".top-job .job") is False

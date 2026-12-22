@@ -298,9 +298,9 @@ def extract_actions(
                 title = _named("Code and enter", "invoice", number, bill.file_name if bill and len(bills) > 1 else subject)
             if figure:
                 title += f" ({figure})"
-            said = f"{day_words(day) or 'unspecified'}{f' ({note})' if note else ''}"
+            said = f"Due {day_words(day)}{f' ({note})' if note else ''}." if day else "No due date on it."
             what = "Pay application ready for AP" if app else f"It came with {bill.came_with}: its backup, or a bill of its own" if bill and bill.came_with else "Vendor invoice ready for AP"
-            add(title, f"{what}. Due {said}.", day or None, _due_priority(day, as_of, importance), "invoice", key)
+            add(title, f"{what}. {said}", day or None, _due_priority(day, as_of, importance), "invoice", key)
     elif category == DocumentType.CREDIT_MEMO:
         add(
             _named("Enter", "credit memo", fields.credit_number or (f"for invoice {invoice}" if invoice else None), subject),

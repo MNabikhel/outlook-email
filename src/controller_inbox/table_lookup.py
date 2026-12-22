@@ -35,6 +35,8 @@ FOUND_HEAD = "Rows that match the question, copied from the table (the file is a
 WORKED_HEAD = "Worked out from the table, exactly (check it is what was asked; the file is above):"
 # The same two, over a table that wasn't read to its end (``Table.missing``): what is worked out covers only the rows
 # that were read, and more rows may match.
+# Over sheets with the same columns, when the question names none of them.
+SHEETS_HEAD = "Worked out from the table on each of the sheets with these columns (say which sheets a figure covers; the file is above):"
 PARTIAL_HEAD = (
     "Worked out from the first {read} rows of the table only: {missing}, "
     "so a total or count here is not the whole table's; say so (the file is above):"
@@ -216,6 +218,12 @@ class Row:
     at: int = 0
     # Hidden in the sheet, by a filter or by hand.
     hidden: bool = False
+    # A name printed once for a group of rows, for the rows under it that leave it blank: (column, name).
+    carried: tuple[str, str] = ("", "")
+
+    def named(self, label: str) -> str:
+        """``value``, with the name a report prints only on the first line of its group."""
+        return self.value(label) or (self.carried[1] if self.carried[0] == label else "")
 
     def value(self, label: str) -> str:
         for name, value in self.cells:
@@ -244,6 +252,10 @@ class Table:
     day_first: set[str] = field(default_factory=set)
     # The columns headed as a balance that were looked at, and which way each runs (see ``_running``).
     running: dict[str, str] = field(default_factory=dict)
+    # What the table is when it is several sheets' rows read as one list ("all 12 sheets").
+    title: str = ""
+    # The last row's name when its figures are what the rows above it add up to, and nothing says whether it is a total.
+    maybe_total: str = ""
 
     def date(self, label: str, value: str) -> When | None:
         """The date in a cell of column ``label``, read the way that column writes its dates."""
@@ -262,7 +274,7 @@ class Table:
 
     @property
     def where(self) -> str:
-        return next((row.page for row in self.rows if row.page), "")
+        return self.title or next((row.page for row in self.rows if row.page), "")
 
 
 @dataclass
@@ -324,6 +336,7 @@ def answer(text: str, question: str) -> Answer | None:
         return None
     best: Answer | None = None
     best_named = -1
+    every: list[tuple[Table, Answer, int, float]] = []
     found_in = asked_tables(text, tables_in(text), question)
     by_title = asked.op in {"sum", "average"} or (asked.op in {"max", "min"} and _ONE_RECORD.search(asked.text))
     lines = text.splitlines() if by_title and found_in else []
@@ -333,6 +346,8 @@ def answer(text: str, question: str) -> Answer | None:
         found = _answer(table, asked, titled=bool(lines) and bool(_title_words(lines, table) & title))
         if not found:
             continue
+        named = _rows_named(table, asked.words)
+        every.append((table, Answer(found.weight, found.head, found.lines), named, found.weight))
         if table.missing:
             found.read, found.left = len(table.body), table.left_out
             if found.head == WORKED_HEAD:
@@ -344,10 +359,75 @@ def answer(text: str, question: str) -> Answer | None:
             found.exact = False
         # The table whose rows the question names more of wins ("Sales" and "travel" on a detail tab over "Sales"
         # alone on the summary); the better match breaks a tie.
-        named = _rows_named(table, asked.words)
         if best is None or (named, found.weight) > (best_named, best.weight):
-            best, best_named = found, named
-    return best
+            best, best_named, chosen = found, named, table
+    if best is None:
+        return None
+    # The sheets like the one chosen that answer as well: "the total for the year" isn't January's.
+    group = next((group for group in like_headed(found_in) if any(table is chosen for table in group)), [])
+    alike = [(table, found) for table, found, named, weight in every if any(table is own for own in group) and named == best_named and abs(weight - best.weight) < 0.5]
+    return _over_sheets(asked, alike) if len(alike) > 1 else best
+
+
+# A sheet named for what the others add up to.
+_ALL_SHEETS = re.compile(r"\b(?:all|totals?|summary|consolidated|consolidation|combined|ytd|year\s*to\s*date|overview|rollup)\b", re.I)
+
+
+def sheet_name(table: Table) -> str:
+    """The name of the workbook sheet a table is on, "" for one that isn't on a sheet."""
+    return table.where.split('"')[1] if table.where.startswith('sheet "') and table.where.count('"') > 1 else ""
+
+
+def like_headed(found: list[Table]) -> list[list[Table]]:
+    """The tables on different sheets with the same columns (a sheet for each month or entity), in groups of two or
+    more. A sheet that adds up the others ("All", or by its own figures) isn't one of them: with it they count twice."""
+    groups: dict[tuple[str, ...], list[Table]] = {}
+    for table in found:
+        name = sheet_name(table)
+        if name and len(table.body) >= 1 and not _ALL_SHEETS.search(name):
+            groups.setdefault(table.labels, []).append(table)
+    out = []
+    for labels, group in groups.items():
+        if len({sheet_name(table) for table in group}) < len(group):
+            continue  # two lists on one sheet: which of them a question means isn't by the sheet
+        if len(group) > 2:
+            sums = [[sum((_number(row.value(label)) or Decimal(0) for row in table.body), Decimal(0)) for label in labels if group[0].kinds.get(label) == "figure"] for table in group]
+            whole = [sum(column, Decimal(0)) for column in zip(*sums)]
+            group = [table for table, own in zip(group, sums) if not (any(own) and all(2 * mine == every for mine, every in zip(own, whole)))]
+        if len(group) > 1:
+            out.append(group)
+    return out
+
+
+def as_one(group: list[Table]) -> Table:
+    """The rows of several sheets with the same columns as one list."""
+    table = Table(group[0].labels, [row for part in group for row in part.rows], title=f"all {len(group)} sheets, \"{sheet_name(group[0])}\" to \"{sheet_name(group[-1])}\"")
+    table.kinds = _kinds(table)
+    return table
+
+
+def _over_sheets(asked: Question, alike: list[tuple[Table, Answer]]) -> Answer:
+    """What each of several sheets with the same columns says, and all of them together: the question named none, and only
+    the reader knows whether they hold different records or the same list at different dates."""
+    worked = all(found.head == WORKED_HEAD for _table, found in alike)
+    lines: list[str] = []
+    if worked:
+        tables_ = [table for table, _found in alike]
+        whole = as_one(tables_)
+        together = _answer(whole, asked) if not any(row.hidden for row in whole.rows) else None
+        told = [line for line in together.lines if line.startswith("- ")] if together and together.head == WORKED_HEAD else []
+        if told and not any("running balance" in line for line in told):
+            lines += [*told[:MAX_LISTED], "  (together only if the sheets hold different records, not the same list at different dates)"]
+    for table, found in alike:
+        said = [line for line in found.lines if not worked or line.startswith("- ")]
+        lines += said[:MAX_LISTED] or found.lines[:1]
+        if table.missing:
+            lines.append(f"  over the first {len(table.body)} rows only: {table.missing}")
+    left = [table for table, _found in alike if table.missing]
+    return Answer(
+        max(found.weight for _table, found in alike), SHEETS_HEAD if worked else FOUND_HEAD, lines,
+        read=sum(len(table.body) for table, _found in alike) if left else 0, left=sum(table.left_out for table in left),
+    )
 
 
 def _rows_named(table: Table, words: list[str]) -> int:
@@ -499,7 +579,31 @@ def _tables_in(text: str) -> list[Table]:
         table.kinds = _kinds(table)
         if _settle_totals(table):
             table.kinds = _kinds(table)
+        _carry_names(table)
     return found
+
+
+def _carry_names(table: Table) -> None:
+    """A report that prints a vendor's name on the first line of its group leaves it blank on the others: those rows are
+    that vendor's. Only where that is plainly how the list is written: no name is printed again on the row under it, a
+    quarter of the rows or more are blank, and each of those has a date or a code of its own. One blank in a list of names
+    is a name left out, and stays blank."""
+    label = next((label for label in table.labels[:3] if table.kinds.get(label) == "text"), "")
+    body = table.body
+    blank = [row for row in body if not row.value(label)]
+    if not label or len(blank) < 2 or 4 * len(blank) < len(body) or not body[0].value(label):
+        return
+    if any(above.value(label) and above.value(label) == row.value(label) for above, row in zip(body, body[1:])):
+        return
+    others = [other for other in table.labels if other != label and table.kinds.get(other) in {"text", "date"}]
+    if not all(any(row.value(other) for other in others) for row in blank):
+        return
+    name = ""
+    for row in table.rows:
+        # A group ends at its own total.
+        name = "" if row.total else row.value(label) or name
+        if name and not row.value(label):
+            row.carried = (label, name)
 
 
 def total_rows(rows: list[tuple[list[str], list[float | None]]]) -> list[bool]:
@@ -775,6 +879,18 @@ def _settle_totals(table: Table) -> bool:
         ):
             row.total, changed = True, True
             row.name = row.name if row.name and row.name != tables.BLANK else "Total"
+        if (
+            not row.total and index == len(rows) - 1 and seen >= 3 and any(filled.values()) and not _is_result(row)
+            and all(running[label].started() and running[label].holds(value, tail=False) for label, value in filled.items())
+            and not _record_details(row, table, figures)
+        ):
+            # "All vendors 900" under rows that add up to 900: a total when it leaves blank what every row above it has
+            # (its invoice, its date). With no such column it may be a vendor too, and that is said.
+            words = [label for label in table.labels if label not in figures]
+            if any(not row.value(label) and all(above.value(label) for above in rows[:index] if not above.total) for label in words):
+                row.total, changed = True, True
+            else:
+                table.maybe_total = row.name
         for label in figures:
             raw = row.value(label)
             if row.total:
@@ -1147,7 +1263,7 @@ def _answer(table: Table, asked: Question, *, titled: bool = False) -> Answer | 
     by_column: dict[str, list[str]] = {}
     for word in list(words):
         for label in columns:
-            if table.kinds.get(label) == "text" and any(word in _cell_words(row.value(label)) for row in table.rows):
+            if table.kinds.get(label) == "text" and any(word in _cell_words(row.named(label)) for row in table.rows):
                 by_column.setdefault(label, []).append(word)
                 words.remove(word)
                 break
@@ -1156,7 +1272,7 @@ def _answer(table: Table, asked: Question, *, titled: bool = False) -> Answer | 
     rows = [
         row for row in table.rows
         if all(_meets(row, condition, table) for condition in conditions)
-        and all(all(word in _cell_words(row.value(label)) for word in found) for label, found in by_column.items())
+        and all(all(word in _cell_words(row.named(label)) for word in found) for label, found in by_column.items())
         and (budget is None or _over_under(row, budget, asked.budget))
     ]
     scores = {id(row): _row_score(row, words, asked.text) for row in rows}
@@ -1222,7 +1338,7 @@ def _answer(table: Table, asked: Question, *, titled: bool = False) -> Answer | 
         if section:
             # "How much is personnel" over the lines under that heading.
             op, figures, chosen, about = "sum", amounts, body, section
-        elif name and len({row.value(name) for row in body}) == 1:
+        elif name and len({row.named(name) for row in body}) == 1:
             op, figures, chosen = "sum", amounts, body
             about = _about(table, body, scores)
         elif name and (found := _per_name(table, name, amounts, *_in_sight(table, body)[:1], "sum", reading)):
@@ -1399,8 +1515,8 @@ def _about(table: Table, rows: list[Row], scores: dict) -> str:
     """What rows that all name the same things are about: "Acme Supply", or "Sales, Travel"."""
     hits = {word for row in rows for word in scores.get(id(row), (0, []))[1]}
     names = [
-        rows[0].value(label) for label in table.labels
-        if table.kinds.get(label) == "text" and len({row.value(label) for row in rows}) == 1 and _cell_words(rows[0].value(label)) & hits
+        rows[0].named(label) for label in table.labels
+        if table.kinds.get(label) == "text" and len({row.named(label) for row in rows}) == 1 and _cell_words(rows[0].named(label)) & hits
     ]
     return ", ".join(dict.fromkeys(names))
 
@@ -1426,7 +1542,7 @@ def _shared_name(table: Table, rows: list[Row], scores: dict) -> str:
     for label in table.labels:
         if table.kinds.get(label) != "text":
             continue
-        values = [row.value(label) for row in rows]
+        values = [row.named(label) for row in rows]
         if len(set(values)) < len(values) and all(
             value and _cell_words(value) & set(scores.get(id(row), (0, []))[1]) for row, value in zip(rows, values)
         ):
@@ -1752,6 +1868,10 @@ def _worked(
         values = [(row, value) for row, value in values if value is not None]
         if not values:
             continue
+        if op == "sum" and _rates([row.value(label) for row, _value in values]):
+            lines.append(f'- "{label}"{where} is a percent of something else on each row, so its rows are not added up{reading}: '
+                         + "; ".join(f"{_short(row)}: {row.value(label)}" for row, _value in values[:MAX_LISTED]))
+            continue
         if op in {"sum", "average"} and (way := _running(table, label)):
             last = values[-1 if way == "down" else 0][0]
             lines.append(f'- "{label}"{where} is a running balance, so its rows are not {"added up" if op == "sum" else "averaged"}{reading}. The latest one: {_short(last)} — {last.value(label)}')
@@ -1787,12 +1907,17 @@ def _worked(
             if op == "sum" and more and len(parts) == 1:
                 every = sum((value for _row, value in values), Decimal(0)) + sum(more, Decimal(0))
                 lines.append(f"  with the {len(more)} hidden row{'s' if len(more) != 1 else ''} too: {_format(every, [row.value(label) for row in [*body, *left_out]])}")
+            if op == "sum" and len(parts) == 1 and table.maybe_total and len(body) > 1 and body[-1].name == table.maybe_total and len(body) == len(table.body):
+                lines.append(f'  the last row, "{table.maybe_total}", is exactly what the rows above it add up to: if it is a total, this counts them twice')
+                points = []
             # The printed line with the same figure first: it is this total's own.
             for row in sorted((row for row in totals if row.value(label)), key=lambda row: _number(row.value(label)) != total)[:2]:
                 lines.append(f'  the table\'s own "{row.name}" row says {label}: {row.value(label)}')
     if not lines:
         return None
-    if len(figures) > 1 and op == "sum" and len(body) and not mixed and (_all_ranged(figures, columns) or _one_heading(figures, columns)):
+    if op == "sum" and not points and all("are not added up" in line for line in lines):
+        return Answer(4 + len(figures), FOUND_HEAD, lines)
+    if len(figures) > 1 and op == "sum" and len(body) and not mixed and not any(_rates([row.value(label) for row in body]) for label in figures) and (_all_ranged(figures, columns) or _one_heading(figures, columns)):
         grand = sum((_number(row.value(label)) or Decimal(0) for row in body for label in figures), Decimal(0))
         samples = [row.value(label) for row in body for label in figures if row.value(label)]
         every = f"{figures[0]} {'and' if len(figures) == 2 else 'through'} {figures[-1]}"
@@ -1844,6 +1969,15 @@ def _by_currency(table: Table, label: str, values: list[tuple[Row, Decimal]]) ->
     if len(set(parts) - {""}) < 2:
         return [("", values)]
     return [(name or "no currency shown", held) for name, held in parts.items()]
+
+
+def _rates(cells: list[str]) -> bool:
+    """The cells are percents of different things ("Margin": 25%, 50%), which don't add up; shares of one whole (all of
+    them 100%) do."""
+    shown = [cell for cell in cells if cell]
+    if len(shown) < 2 or not all("%" in tables.without_formula(cell) for cell in shown):
+        return False
+    return abs(sum((_number(cell) or Decimal(0) for cell in shown), Decimal(0)) - 100) > Decimal("0.5")
 
 
 def _one_heading(figures: list[str], columns: dict[str, set[str]]) -> bool:
@@ -1909,6 +2043,10 @@ def _added(table: Table, figure: str, groups: dict[str, list[Row]]) -> dict[str,
 
 def _per_name(table: Table, label: str, figures: list[str], rows: list[Row], op: str, reading: str) -> Answer | None:
     """A total, average or count for each name in column ``label``."""
+    if op == "sum":
+        figures = [figure for figure in figures if not _rates([row.value(figure) for row in rows])]
+        if not figures:
+            return None
     groups = _grouped(label, rows)
     # "Per vendor" over one row per vendor is not a grouping: the question wants the rows themselves.
     if len(groups) < 2 or all(len(members) == 1 for members in groups.values()):
@@ -2238,6 +2376,7 @@ def _row_score(row: Row, words: list[str], question: str) -> tuple[float, list[s
             own.update(_words(value))
         own.update(date_keys(value))
     own.update(_words(row.group))
+    own.update(_words(row.carried[1]))
     score = 0.0
     hits = []
     for word in words:

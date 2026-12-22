@@ -483,6 +483,8 @@ src/controller_inbox/
   tables.py         Table rows as text: header-named cells, empty cells written out
   table_lookup.py   The rows a question names, and totals, counts and filters worked out from them
   table_query.py    A file's tables as a read-only database the model writes one query over
+  query_checks.py   What that query does with the columns: running balances, percents, blanks, joins, names not there
+  sql_reading.py    A query taken apart into its SELECTs, their sources and the columns each part uses
   file_kinds.py     What a file really is by its first bytes, XML as lines, and the note on a kind that isn't read
   sheet_preview.py  A file as it looks, for the Preview tab: sheets, Word, slides, text, zips
   ocr.py            Scanned pages and pictures to text (RapidOCR, else Tesseract)
