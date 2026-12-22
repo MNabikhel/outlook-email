@@ -137,9 +137,9 @@ def test_the_words_are_a_piece_of_the_email():
 
 def test_a_long_note_is_quick():
     for text in ("a " * 100_000, "1-" * 100_000, "hold " * 40_000, "hold-1-" * 30_000, "\n" * 200_000, "ok to pay " * 20_000, " " * 200_000, "approved, " * 20_000, ". " * 100_000):
-        started = time.perf_counter()
+        started = time.process_time()
         assert "ok" not in _kinds(f"x\n{text}\nok to pay")
-        assert time.perf_counter() - started < 1.5, text[:12]
+        assert time.process_time() - started < 1.5, text[:12]
 
 
 # Whose mail counts -----------------------------------------------------------------------------------------------
