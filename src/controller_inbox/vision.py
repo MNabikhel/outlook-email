@@ -371,11 +371,65 @@ _DOUBTFUL = memo.LRU(64)
 
 
 def scanned_pages(data: bytes, *, sha256: str = "") -> list[int]:
-    """The PDF's pages with no text layer to speak of: pictures of pages. ``sha256``: the bytes' SHA-256, when the
+    """The PDF's pages with no text layer to speak of: pictures of pages (``is_scan``). ``sha256``: the bytes' SHA-256, when the
     caller knows it is theirs (``original_bytes``): the answer is then kept for the file."""
     if not sha256:
         return _scanned_pages(data)
     return list(_SCANNED.get_or((sha256, len(data)), lambda: _scanned_pages(data)))
+
+
+# A page with fewer words than this can still be a scan, with a line typed on it: a fax's header, an envelope's ID.
+TYPED_WORDS = 30
+# How OCR is given a scanned PDF page that has to be drawn: 200 DPI, which it reads best at (it shrinks anything
+# larger itself).
+OCR_VIEW = Reader("OCR", dpi=200, max_side=2400)
+
+
+def is_scan(sheet, text: str) -> bool:
+    """Whether a PDF page (pypdfium2's) whose own text is ``text`` is a picture of a page: fewer than five words, or
+    one or two typed lines on a picture that covers the page. A few lines typed over a background are read as text."""
+    words = len(text.split())
+    if words < 5:
+        return True
+    if words >= TYPED_WORDS or len([line for line in text.splitlines() if line.strip()]) > 2:
+        return False
+    import pypdfium2.raw as pdfium_c
+
+    left, bottom, right, top = sheet.get_mediabox()
+    covered = 0.0
+    for picture in sheet.get_objects(filter=[pdfium_c.FPDF_PAGEOBJ_IMAGE], max_depth=2):
+        x0, y0, x1, y1 = (getattr(picture, "get_bounds", None) or picture.get_pos)()  # pypdfium2 5, or 4
+        covered += max(0.0, min(x1, right) - max(x0, left)) * max(0.0, min(y1, top) - max(y0, bottom))
+    return covered >= 0.7 * (right - left) * (top - bottom)
+
+
+def picture_turn(data: bytes, page: int) -> int | None:
+    """For a PDF page that is one picture: how far the picture is turned when the page is shown, in degrees
+    counter-clockwise (0, 90, 180 or 270). None for any other page (a scan saved in strips), or a picture that is
+    tilted or mirrored."""
+    try:
+        import pypdfium2 as pdfium
+        import pypdfium2.raw as pdfium_c
+
+        with PDFIUM_LOCK:
+            pdf = pdfium.PdfDocument(data)
+            try:
+                sheet = pdf[page - 1]
+                pictures = list(sheet.get_objects(filter=[pdfium_c.FPDF_PAGEOBJ_IMAGE], max_depth=2))
+                if len(pictures) != 1 or pictures[0].level:
+                    return None
+                a, b, c, d = pictures[0].get_matrix().get()[:4]
+                shown = sheet.get_rotation()
+            finally:
+                pdf.close()
+    except Exception:
+        return None
+    slack = 0.01 * max(abs(value) for value in (a, b, c, d))
+    if abs(b) <= slack and abs(c) <= slack and a * d > 0:
+        return ((0 if a > 0 else 180) - shown) % 360
+    if abs(a) <= slack and abs(d) <= slack and b * c < 0:
+        return ((90 if b > 0 else 270) - shown) % 360
+    return None
 
 
 def _scanned_pages(data: bytes) -> list[int]:
@@ -394,13 +448,14 @@ def _scanned_pages(data: bytes) -> list[int]:
                 page = pdf[index]
                 try:
                     textpage = page.get_textpage()
-                    words = len(textpage.get_text_range().split())
+                    text = textpage.get_text_range()
                     textpage.close()
+                    scan = is_scan(page, text)
                 except Exception:
-                    words = 0
+                    scan = True
                 finally:
                     page.close()
-                if words < 5:
+                if scan:
                     found.append(index + 1)
         finally:
             pdf.close()

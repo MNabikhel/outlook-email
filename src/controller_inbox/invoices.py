@@ -294,6 +294,11 @@ def _in_files(files: Files, received: date) -> tuple[list[Invoice], tuple[str, .
     return found, tuple(dict.fromkeys(unread))
 
 
+def in_file(att: AttachmentRecord, received: date) -> list[Invoice]:
+    """The invoices in one file filed as an invoice, whatever else its email brings."""
+    return _parts(att, received)
+
+
 def _parts(att: AttachmentRecord, received: date) -> list[Invoice]:
     """The invoices in one file: one, or one for each when its pages are several invoices."""
     fields, text = att.extracted_fields, att.extracted_text or ""

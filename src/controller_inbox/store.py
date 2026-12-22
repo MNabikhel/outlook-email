@@ -6,6 +6,7 @@ import re
 import sqlite3
 import unicodedata
 import uuid
+from collections import Counter
 from types import SimpleNamespace
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -103,6 +104,24 @@ CREATE TABLE IF NOT EXISTS bill_marks (
     at TEXT DEFAULT '',
     PRIMARY KEY (email_id, bill)
 );
+
+-- What the user set about paying a bill (pay_word.py), each kept: 'hold', 'ok' (who gave it, and when), 'lifted', or
+-- 'not' for a colleague's hold about none of the bills. ``bill`` is as in ``bill_marks``; ``note_id`` the colleague's
+-- email a hold was taken from, with who wrote it.
+CREATE TABLE IF NOT EXISTS pay_marks (
+    n INTEGER PRIMARY KEY AUTOINCREMENT,
+    email_id TEXT NOT NULL,
+    bill TEXT DEFAULT '',
+    state TEXT NOT NULL,
+    who TEXT DEFAULT '',
+    address TEXT DEFAULT '',
+    said_on TEXT DEFAULT '',
+    reason TEXT DEFAULT '',
+    note_id TEXT DEFAULT '',
+    at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_pay_marks_email ON pay_marks(email_id);
 
 CREATE TABLE IF NOT EXISTS digests (
     period_date TEXT PRIMARY KEY,
@@ -229,6 +248,15 @@ CREATE TABLE IF NOT EXISTS cost_codings (
 
 CREATE INDEX IF NOT EXISTS idx_cost_codings_status ON cost_codings(status);
 
+-- "We have it" on a statement check (statements.py): an invoice the user has though it isn't in the mail, by the
+-- vendor's domain or address, so next month's statement remembers it. Stays when the mail is cleared, as trust does.
+CREATE TABLE IF NOT EXISTS statement_have (
+    vendor TEXT NOT NULL,
+    invoice TEXT NOT NULL,
+    at TEXT NOT NULL,
+    PRIMARY KEY (vendor, invoice)
+);
+
 -- A page the vision model read, beside the reading CloseDesk had of it (OCR's, or the PDF's own text): both are
 -- kept, and the page is shown as whichever holds up best (see vision.py).
 CREATE TABLE IF NOT EXISTS page_readings (
@@ -346,6 +374,11 @@ CREATE INDEX IF NOT EXISTS idx_meetings_email ON meetings(email_id);
 CREATE TABLE IF NOT EXISTS outlook_dropped (
     uid TEXT PRIMARY KEY
 );
+-- The emails deleted in Outlook that had invited to a meeting: answered there (or thrown away), so whether the meeting is
+-- on is what Outlook's calendar says.
+CREATE TABLE IF NOT EXISTS requests_gone (
+    email_id TEXT PRIMARY KEY
+);
 
 CREATE TABLE IF NOT EXISTS outlook_items (
     entry_id TEXT PRIMARY KEY,
@@ -438,11 +471,13 @@ EMAIL_ROWS = (
     ("ai_links", "b"),
     ("ai_link_checks", "email_id"),
     ("meetings", "email_id"),
+    ("requests_gone", "email_id"),
     ("findings", "email_id"),
     ("action_items", "email_id"),
     ("fraud_checks", "email_id"),
     ("cost_codings", "email_id"),
     ("bill_marks", "email_id"),
+    ("pay_marks", "email_id"),
     ("outlook_items", "email_id"),
     ("corrections", "email_id"),
     ("fraud_log", "email_id"),
@@ -452,7 +487,7 @@ EMAIL_ROWS = (
 # stays the record of what was flagged.
 # Kept when an email is deleted in Outlook: what the user taught, the fraud log, and the meetings its invitation
 # named (Outlook deletes a meeting request once it is answered; the meeting is still on).
-HISTORY_TABLES = frozenset({"corrections", "fraud_log", "meetings"})
+HISTORY_TABLES = frozenset({"corrections", "fraud_log", "meetings", "requests_gone"})
 # The calendar's meetings for a window (meetings_between): those starting from ``LONGEST_MEETING`` before it, read by
 # their start; and the few begun before that which end in the window, read by their end.
 LONGEST_MEETING = timedelta(days=31)
@@ -557,6 +592,7 @@ class Store:
             conn.execute("DELETE FROM digests")
             conn.execute("DELETE FROM outlook_items")
             conn.execute("DELETE FROM meetings")  # Outlook's calendar comes back on its next sync
+            conn.execute("DELETE FROM requests_gone")
             keep = ", ".join("?" for _ in SETTING_KEYS)
             conn.execute(f"DELETE FROM sync_state WHERE key NOT IN ({keep})", sorted(SETTING_KEYS))
         return removed
@@ -936,6 +972,16 @@ class Store:
             # A meeting Outlook had in the window and has no more was declined or deleted there: its invitation
             # (kept when Outlook deletes the request it answered) doesn't bring it back.
             now_on = sorted({meeting.uid for meeting in meetings})
+            # Nor does the invitation of one declined before Outlook's calendar was next read, so never read from it: its
+            # request is deleted in Outlook, as declining does, and the calendar doesn't have it. (One accepted has its
+            # request deleted too, and is on the calendar.)
+            conn.execute(
+                """INSERT OR IGNORE INTO outlook_dropped (uid)
+                   SELECT DISTINCT m.uid FROM meetings m JOIN requests_gone gone ON gone.email_id = m.email_id
+                   WHERE m.source = 'invite' AND m.start >= ? AND m.start <= ? AND NOT EXISTS (
+                       SELECT 1 FROM meetings other JOIN emails e ON e.id = other.email_id WHERE other.uid = m.uid AND other.source = 'invite')""",
+                (start, end),
+            )
             conn.executemany("INSERT OR IGNORE INTO outlook_dropped (uid) VALUES (?)", [(uid,) for uid in before - set(now_on)])
             conn.executemany("DELETE FROM outlook_dropped WHERE uid = ?", [(uid,) for uid in now_on])
         return len(meetings)
@@ -1001,6 +1047,25 @@ class Store:
             if row is None or not _shown_meetings(conn, [row], outlook=outlook):
                 return None
         return _meeting_row(row)
+
+    def all_day_as_hours(self) -> list[str]:
+        """The emails with an invitation kept as a meeting of whole days by the hour (midnight to midnight, a day with
+        a clock change an hour less): an all-day event Outlook wrote, as a version before read it."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                """SELECT DISTINCT email_id FROM meetings WHERE source = 'invite' AND all_day = 0 AND email_id != ''
+                   AND julianday("end") - julianday(start) > 0.95"""
+            ).fetchall()
+        return [row[0] for row in rows]
+
+    def senders_between(self, start: str, end: str, *, limit: int = 2000) -> list[tuple[str, str, str]]:
+        """Who wrote between two moments (ISO, UTC), the latest first: (email id, sender's address, sender's name)."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT id, sender_email, sender_name FROM emails WHERE received_at >= ? AND received_at < ? ORDER BY received_at DESC LIMIT ?",
+                (start, end, limit),
+            ).fetchall()
+        return [(row[0], row[1] or "", row[2] or "") for row in rows]
 
     def forget_meetings(self, source: str) -> None:
         with self.connect() as conn:
@@ -1303,7 +1368,8 @@ class Store:
             ).fetchone()
             tasks = conn.execute("SELECT status, COUNT(*), total(rowid) FROM action_items GROUP BY status ORDER BY status").fetchall()
             bills = conn.execute("SELECT COUNT(*), total(rowid * length(mark)) FROM bill_marks").fetchone()
-        return repr([tuple(mail), [tuple(row) for row in tasks], tuple(bills)])
+            paying = conn.execute("SELECT COUNT(*), total(n) FROM pay_marks").fetchone()
+        return repr([tuple(mail), [tuple(row) for row in tasks], tuple(bills), tuple(paying)])
 
     def search_ranked(self, terms: list[str], *, limit: int = 6, received_from: str = "", received_before: str = "") -> list[EmailRecord]:
         """Emails that mention the most of ``terms``; subject and sender hits count more. ``received_from`` /
@@ -1544,6 +1610,69 @@ class Store:
                     rows += conn.execute(f"SELECT DISTINCT email_id, number FROM ({held}) WHERE COALESCE(number, '') != ''", [*chunk, *chunk]).fetchall()
         return [(row["email_id"], row["number"]) for row in rows]
 
+    # What a vendor's statement is checked against (statements.py) --------------------------------------------
+
+    def invoice_files(self) -> list[tuple[str, str]]:
+        """Every invoice number read in a file filed as an AP invoice: (the email's id, the number as written)."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                """SELECT DISTINCT a.email_id, n.value AS number FROM (
+                       SELECT email_id, CASE WHEN json_valid(extracted_fields) THEN extracted_fields ELSE '{}' END AS fields
+                       FROM attachments WHERE document_type = 'ap_invoice'
+                   ) a, json_each(a.fields, '$.invoice_numbers') n"""
+            ).fetchall()
+        return [(row["email_id"], str(row["number"] or "")) for row in rows]
+
+    def received_days(self) -> list[tuple[str, str]]:
+        """The days (UTC) mail came on, with the time of the first that day, the latest day first."""
+        with self.connect() as conn:
+            return [tuple(row) for row in conn.execute(
+                "SELECT substr(received_at, 1, 10) AS day, MIN(received_at) FROM emails WHERE COALESCE(received_at, '') != '' GROUP BY day ORDER BY day DESC"
+            )]
+
+    def done_times(self, email_ids: list[str]) -> dict[str, str]:
+        """When each of these emails was marked done, by id; none for one that isn't."""
+        with self.connect() as conn:
+            rows = _in_chunks(conn, "SELECT id, done_at FROM emails WHERE COALESCE(done_at, '') != '' AND id IN ({})", email_ids)
+        return {row["id"]: row["done_at"] for row in rows}
+
+    def statement_haves(self, vendor: str) -> dict[str, str]:
+        """The invoices of this vendor the user said they have: the day they said so, by its key."""
+        with self.connect() as conn:
+            return dict(conn.execute("SELECT invoice, at FROM statement_have WHERE vendor = ?", (vendor,)).fetchall())
+
+    def set_statement_have(self, vendor: str, invoice: str, at: str) -> None:
+        """Remember that the user has this invoice since the day ``at``; "" forgets it."""
+        with self.connect() as conn:
+            conn.execute("DELETE FROM statement_have WHERE vendor = ? AND invoice = ?", (vendor, invoice))
+            if at:
+                conn.execute("INSERT INTO statement_have (vendor, invoice, at) VALUES (?, ?, ?)", (vendor, invoice, at))
+
+    def statement_tasks(self) -> list[sqlite3.Row]:
+        """The tasks to check a vendor's statement that aren't done: id, email_id, title, detail."""
+        with self.connect() as conn:
+            return conn.execute(
+                "SELECT id, email_id, title, detail FROM action_items WHERE source = 'vendor_statement' AND status != 'done' ORDER BY id"
+            ).fetchall()
+
+    def retitle_task(self, action_id: str, title: str, detail: str) -> None:
+        with self.connect() as conn:
+            conn.execute("UPDATE action_items SET title = ?, detail = ? WHERE id = ?", (title, detail, action_id))
+
+    def invoices_marker(self) -> str:
+        """Changes when mail comes or goes, is held or filed as something else, or when what was read in a file does:
+        whatever can change what a statement check finds. Ticking a task or marking an email done doesn't."""
+        with self.connect() as conn:
+            return repr([tuple(conn.execute(sql).fetchone()) for sql in (
+                "SELECT COUNT(*), total(rowid), MAX(received_at), total(rowid * (length(COALESCE(flags, '')) + length(COALESCE(category, '')))),"
+                " total(rowid * length(COALESCE(extracted, ''))) FROM emails",
+                "SELECT COUNT(*), total(rowid), total(rowid * (length(COALESCE(document_type, '')) + length(COALESCE(extracted_fields, '')))) FROM attachments",
+                "SELECT COUNT(*), MAX(created_at) FROM page_fixes",
+                "SELECT COUNT(*), total(rowid), MAX(created_at) FROM page_readings",
+                "SELECT COUNT(*), total(rowid), MAX(at) FROM statement_have",
+                "SELECT COUNT(*), total(rowid), MAX(at) FROM bill_marks",
+            )])
+
     def stored_order(self) -> dict[str, int]:
         """The order the emails were stored in, by id."""
         with self.connect() as conn:
@@ -1609,6 +1738,63 @@ class Store:
             if again:
                 conn.executemany("UPDATE action_items SET status = 'done' WHERE id = ?", [(task,) for task in again])
                 conn.execute("UPDATE bill_marks SET tasks = ? WHERE email_id = ? AND bill = ?", (json.dumps(_ids(row["tasks"]) + again), email_id, row["bill"]))
+
+    # What was written about paying them (pay_word.py) ----------------------------------------------------------
+
+    def pay_marks(self) -> list[dict[str, Any]]:
+        """The holds and OKs the user set, the oldest first."""
+        with self.connect() as conn:
+            return [dict(row) for row in conn.execute("SELECT * FROM pay_marks ORDER BY n")]
+
+    def add_pay_mark(self, email_id: str, bill: str, state: str, *, who: str = "", address: str = "", said_on: str = "", reason: str = "", note_id: str = "") -> None:
+        with self.connect() as conn:
+            conn.execute(
+                "INSERT INTO pay_marks (email_id, bill, state, who, address, said_on, reason, note_id, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (email_id, bill, state, who, address, said_on, reason, note_id, datetime.now(timezone.utc).isoformat(timespec="microseconds")),
+            )
+
+    def drop_pay_mark(self, bills: Iterable[tuple[str, str]]) -> bool:
+        """Take back the last hold or OK set on any of these bills (an email's id and which of its bills)."""
+        with self.transaction() as conn:
+            rows = [row for email_id, bill in bills for row in conn.execute("SELECT n FROM pay_marks WHERE email_id = ? AND bill = ?", (email_id, bill))]
+            if rows:
+                conn.execute("DELETE FROM pay_marks WHERE n = ?", (max(row["n"] for row in rows),))
+        return bool(rows)
+
+    def recipient_domains(self, *, limit: int = 5000) -> tuple[list[tuple[str, int]], int]:
+        """The domains the latest mail is addressed to, the most frequent first, each counted once an email; and how many
+        of those emails say whom they went to."""
+        with self.connect() as conn:
+            rows = conn.execute("SELECT threading FROM emails WHERE COALESCE(threading, '') LIKE '%\"to\"%' ORDER BY received_at DESC LIMIT ?", (limit,)).fetchall()
+        counted: Counter[str] = Counter()
+        for row in rows:
+            to = (_loads(row["threading"], {}) or {}).get("to") or []
+            counted.update({str(address).rpartition("@")[2].strip().lower() for address in to} - {""})
+        return counted.most_common(), len(rows)
+
+    def mail_from_domain(self, domain: str, since: str, limit: int) -> list[dict[str, Any]]:
+        """The latest emails from a domain received since then, without their files: what was written, and by whom. Not
+        mail held as possible payment fraud."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                f"""SELECT id, subject, sender_name, sender_email, reply_to, received_at, created_at, body_text, flags, COALESCE(done_at, '') != '' AS done FROM emails
+                    WHERE lower(substr(sender_email, instr(sender_email, '@') + 1)) = ? AND received_at >= ? AND NOT {_HELD_SQL} ORDER BY received_at DESC LIMIT ?""",
+                (domain, since, limit),
+            ).fetchall()
+        texts = ("subject", "sender_name", "sender_email", "reply_to", "received_at", "created_at", "body_text")
+        return [{**{key: row[key] or "" for key in texts}, "id": row["id"], "flags": _loads(row["flags"], []) or [], "done": bool(row["done"])} for row in rows]
+
+    def credit_memo_ids(self, since: str) -> list[str]:
+        """The credit memos received since then, not held as possible payment fraud."""
+        with self.connect() as conn:
+            rows = conn.execute(f"SELECT id FROM emails WHERE category = 'credit_memo' AND received_at >= ? AND NOT {_HELD_SQL} ORDER BY received_at DESC LIMIT 300", (since,)).fetchall()
+        return [row["id"] for row in rows]
+
+    def done_invoice_numbers(self) -> set[str]:
+        """The invoice numbers of all mail marked done."""
+        with self.connect() as conn:
+            rows = conn.execute("SELECT extracted FROM emails WHERE COALESCE(done_at, '') != '' AND extracted LIKE '%\"invoice_numbers\": [\"%'").fetchall()
+        return {str(number) for row in rows for number in (_loads(row["extracted"], {}) or {}).get("invoice_numbers") or []}
 
     def counts(self) -> dict[str, int]:
         # One pass over the emails; each sum counts what a COUNT(*) ... WHERE <condition> would.
@@ -1745,18 +1931,33 @@ class Store:
         signature: str = "",
         decided_at: str = "",
     ) -> None:
+        self.save_cost_codings([
+            dict(email_id=email_id, status=status, codes=codes, others=others, unlisted=unlisted, signature=signature, decided_at=decided_at)
+        ])
+
+    def save_cost_codings(self, codings: list[dict]) -> None:
+        """Several at once (``save_cost_coding``'s fields). A suggestion never replaces codes that are confirmed, also
+        not ones confirmed while it was worked out; an email deleted meanwhile gets none."""
+        if not codings:
+            return
         with self.connect() as conn:
-            conn.execute(
+            conn.executemany(
                 """
                 INSERT INTO cost_codings(email_id, status, codes, others, unlisted, signature, decided_at, checked_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM emails WHERE id = ?)
                 ON CONFLICT(email_id) DO UPDATE SET status=excluded.status, codes=excluded.codes,
                     others=excluded.others, unlisted=excluded.unlisted, signature=excluded.signature,
                     decided_at=excluded.decided_at, checked_at=excluded.checked_at
                 -- Confirmed while a suggestion was being worked out: your word stays.
                 WHERE cost_codings.status != 'confirmed' OR excluded.status = 'confirmed'
                 """,
-                (email_id, status, _dumps(codes), _dumps(others or []), _dumps(unlisted or []), signature, decided_at, _now()),
+                [
+                    (
+                        row["email_id"], row["status"], _dumps(row["codes"]), _dumps(row.get("others") or []), _dumps(row.get("unlisted") or []),
+                        row.get("signature") or "", row.get("decided_at") or "", _now(), row["email_id"],
+                    )
+                    for row in codings
+                ],
             )
 
     def delete_cost_coding(self, email_id: str) -> None:
@@ -1830,20 +2031,18 @@ class Store:
         counts["all"] = sum(row["n"] for row in rows)
         return counts
 
-    def last_confirmed_codes(self, sender_email: str, *, exclude: str = "") -> list[dict]:
-        """The codes most recently confirmed for another invoice from this sender."""
-        if not sender_email:
-            return []
+    def confirmed_codes(self, sender_email: str, *, limit: int = 60) -> list[tuple[str, list[dict]]]:
+        """The codes confirmed for the invoices from this address, by email, the last confirmed first."""
         with self.connect() as conn:
-            row = conn.execute(
+            rows = conn.execute(
                 """
-                SELECT c.codes FROM cost_codings c JOIN emails e ON e.id = c.email_id
-                WHERE c.status = 'confirmed' AND lower(e.sender_email) = ? AND c.email_id != ?
-                ORDER BY c.decided_at DESC LIMIT 1
+                SELECT c.email_id, c.codes FROM cost_codings c JOIN emails e ON e.id = c.email_id
+                WHERE c.status = 'confirmed' AND lower(e.sender_email) = ?
+                ORDER BY c.decided_at DESC LIMIT ?
                 """,
-                (sender_email.lower(), exclude),
-            ).fetchone()
-        return _loads(row["codes"], []) if row else []
+                (sender_email.lower(), limit),
+            ).fetchall()
+        return [(row["email_id"], _loads(row["codes"], [])) for row in rows]
 
     def attachment_type_counts(self) -> dict[str, int]:
         with self.connect() as conn:
@@ -1989,6 +2188,7 @@ class Store:
             ]
             for email_id in held:
                 self.hold_invites(email_id, conn=conn)
+            conn.execute(f"INSERT OR IGNORE INTO requests_gone (email_id) SELECT DISTINCT email_id FROM meetings WHERE source = 'invite' AND email_id IN ({marks})", ids)
             _delete_email_rows(conn, marks, ids, keep=HISTORY_TABLES)
             return conn.execute(f"DELETE FROM emails WHERE id IN ({marks})", ids).rowcount
 
@@ -2859,11 +3059,14 @@ class Store:
             rows = conn.execute(f"SELECT DISTINCT a.sha256 FROM attachments a JOIN emails e ON e.id = a.email_id WHERE {_held_sql('e')}")
             return {row["sha256"] for row in rows if row["sha256"]}
 
-    def email_ids_from(self, *, sender: str = "", domain: str = "") -> list[str]:
-        """Emails from one address, or from a domain and its subdomains."""
+    def email_ids_from(self, *, sender: str = "", domain: str = "", name: str | None = None) -> list[str]:
+        """Emails from one address (under one sender's ``name``, when given), or from a domain and its subdomains."""
         with self.connect() as conn:
             if sender:
-                rows = conn.execute("SELECT id FROM emails WHERE lower(sender_email) = ?", (sender.lower(),)).fetchall()
+                rows = conn.execute(
+                    "SELECT id FROM emails WHERE lower(sender_email) = ? AND (? IS NULL OR COALESCE(sender_name, '') = ? COLLATE NOCASE)",
+                    (sender.lower(), name, name),
+                ).fetchall()
             elif domain:
                 domain = domain.lower()
                 rows = conn.execute(

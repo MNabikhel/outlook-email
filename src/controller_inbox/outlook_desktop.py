@@ -42,7 +42,7 @@ _SAVE_AS_MSG_UNICODE = 9  # olMSGUnicode
 MAIL_CLASSES = ("IPM.Note", "IPM.Schedule.Meeting")
 _MESSAGE_ID = "http://schemas.microsoft.com/mapi/proptag/0x1035001F"  # PR_INTERNET_MESSAGE_ID
 _FLAG_STATUS = "http://schemas.microsoft.com/mapi/proptag/0x10900003"  # PR_FLAG_STATUS: 2 is flagged
-_COLUMNS = ("EntryID", "ReceivedTime", "UnRead", "MessageClass", "Importance", _MESSAGE_ID, _FLAG_STATUS)
+_COLUMNS = ("EntryID", "ReceivedTime", "UnRead", "MessageClass", "Importance", _MESSAGE_ID, _FLAG_STATUS, "Subject")
 # MAPI_E_NOT_FOUND: the message is gone from Outlook (deleted for good, or Deleted Items emptied).
 _NOT_FOUND = (-2147221233, 0x8004010F)
 _IMPORTANCE = {0: "low", 1: "normal", 2: "high"}
@@ -87,6 +87,7 @@ class Seen:
     flagged: bool
     importance: str
     message_id: str
+    subject: str = ""
 
 
 class CalendarRead(list):
@@ -255,10 +256,10 @@ class OutlookSession:
                 for column in _COLUMNS:
                     table.Columns.Add(column)
                 while not table.EndOfTable:
-                    entry_id, received, unread, _cls, importance, mid, flag = table.GetNextRow().GetValues()
+                    entry_id, received, unread, _cls, importance, mid, flag, subject = table.GetNextRow().GetValues()
                     found.append(
                         Seen(str(entry_id), info.store_id, info.path, local_time(received) or datetime.now(timezone.utc),
-                             bool(unread), flag == 2, _IMPORTANCE.get(importance, "normal"), str(mid or "").strip())
+                             bool(unread), flag == 2, _IMPORTANCE.get(importance, "normal"), str(mid or "").strip(), str(subject or "")[:300])
                     )
             except Exception:  # a folder Outlook won't open: the others are still looked in
                 missed = True
@@ -288,7 +289,7 @@ class OutlookSession:
         cutoff = aware_utc(since)
         seen: list[Seen] = []
         while not table.EndOfTable:
-            entry_id, received, unread, message_class, importance, message_id, flag = table.GetNextRow().GetValues()
+            entry_id, received, unread, message_class, importance, message_id, flag, subject = table.GetNextRow().GetValues()
             when = local_time(received)
             if when is not None and when < cutoff:
                 break  # newest first: the rest are older
@@ -304,6 +305,7 @@ class OutlookSession:
                     flagged=flag == 2,
                     importance=_IMPORTANCE.get(importance, "normal"),
                     message_id=str(message_id or "").strip(),
+                    subject=str(subject or "")[:300],
                 )
             )
         return seen
@@ -363,10 +365,11 @@ class OutlookSession:
         try:
             item.SaveAs(str(dest), _SAVE_AS_MSG_UNICODE)
         except Exception as exc:
-            raise OutlookError(
+            refused = (
                 "Outlook wouldn't let CloseDesk copy this message. If Outlook asked whether to allow access, choose "
-                f"Allow; IT may also block programs from reading Outlook ({_said(exc)})."
-            ) from None
+                "Allow; IT may also block programs from reading Outlook"
+            )
+            raise OutlookError(trouble(refused, exc)) from None
 
     def locate(self, entry_id: str, store_id: str) -> str:
         """The folder the message is in now. Raises ``NotInOutlook`` when it's gone."""
@@ -385,7 +388,7 @@ class OutlookSession:
         except Exception as exc:
             if _not_found(exc):
                 raise NotInOutlook(entry_id) from None
-            raise OutlookError(f"Outlook couldn't find a message just now ({_said(exc)}).") from None
+            raise OutlookError(trouble("Outlook couldn't find a message just now", exc)) from None
 
 
 def _walk(folder, path: str, depth: int):

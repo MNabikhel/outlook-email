@@ -8,6 +8,7 @@ this file for any other request.
 from __future__ import annotations
 
 import base64
+import zlib
 from datetime import datetime, timezone
 from email import policy
 from email.parser import BytesParser
@@ -36,6 +37,12 @@ class GraphError(RuntimeError):
     pass
 
 
+SIGN_IN = (
+    "Microsoft 365 needs you to sign in again before CloseDesk can read your mail there. Ask whoever set it up on this "
+    "computer (IT, say) to run the sign-in: \"python -m controller_inbox auth\" in the CloseDesk folder."
+)
+
+
 class GraphClient:
     def __init__(
         self,
@@ -46,7 +53,9 @@ class GraphClient:
         mailbox: str = "",
         cache_path: Path | None = None,
         timeout: float = 30.0,
+        interactive: bool = False,
     ):
+        self.interactive = interactive  # someone is at the terminal to sign in (``auth``)
         self.client_id = client_id
         self.tenant_id = tenant_id or "common"
         self.client_secret = client_secret
@@ -76,7 +85,9 @@ class GraphClient:
             self.cache_path.parent.mkdir(parents=True, exist_ok=True)
             self.cache_path.write_text(self._cache.serialize(), encoding="utf-8")
 
-    def acquire_token(self, *, device_code_printer=print) -> str:
+    def acquire_token(self, *, device_code_printer=None) -> str:
+        """The token to read mail with. A sign-in that has run out asks for a new one only where someone is there to
+        give it: a run in the background says so at once (``SIGN_IN``) rather than wait for a code nobody sees."""
         if self.client_secret:
             result = self.app.acquire_token_for_client(scopes=APP_SCOPES)
         else:
@@ -84,11 +95,13 @@ class GraphClient:
             result = None
             if accounts:
                 result = self.app.acquire_token_silent(DELEGATED_SCOPES, account=accounts[0])
+            if not result and not self.interactive and device_code_printer is None:
+                raise GraphError(SIGN_IN)
             if not result:
                 flow = self.app.initiate_device_flow(scopes=DELEGATED_SCOPES)
                 if "user_code" not in flow:
                     raise GraphError(f"Could not start device login: {flow}")
-                device_code_printer(flow["message"])
+                (device_code_printer or print)(flow["message"])
                 result = self.app.acquire_token_by_device_flow(flow)
         if not result or "access_token" not in result:
             raise GraphError(result.get("error_description") if result else "No token returned")
@@ -131,6 +144,7 @@ class GraphMailbox:
         self.client = client
         self._own_addresses: set[str] | None = None
         self._meeting_messages: set[str] = set()  # meeting requests, updates and cancellations (eventMessage)
+        self._bodies: dict[str, tuple[bytes, str]] = {}  # the HTML (packed) and sender of the mail whose body shows pictures
 
     def list_messages(self, received_after: datetime | None = None) -> Iterable[RawMessage]:
         # Graph rejects a sort on a property unless the filter names it first ("InefficientFilter"),
@@ -172,9 +186,12 @@ class GraphMailbox:
         return raw.sender_email.lower() in self._own_addresses
 
     def get_attachments(self, message_id: str) -> list[RawAttachment]:
-        from controller_inbox.folder_mail import inline_picture, not_read_note
+        from controller_inbox.body_pictures import BodyPictures, is_picture
+        from controller_inbox.folder_mail import not_read_note
 
         payload = self.client.get_json(f"{self.client._user_root()}/messages/{message_id}/attachments")
+        packed, sender = self._bodies.pop(message_id, (b"", ""))
+        pictures = BodyPictures(zlib.decompress(packed).decode("utf-8", "replace") if packed else "", sender)
         attachments: list[RawAttachment] = []
         for item in payload.get("value", []):
             odata_type = item.get("@odata.type", "")
@@ -182,8 +199,10 @@ class GraphMailbox:
                 content = base64.b64decode(item.get("contentBytes") or "")
                 name = item.get("name") or ""
                 ctype = item.get("contentType") or ""
-                if inline_picture(ctype, name, len(content), bool(item.get("isInline"))):
-                    # A signature logo or pasted picture, dropped as the .msg/.eml readers drop it.
+                cid = str(item.get("contentId") or "")
+                shown = bool(item.get("isInline")) and is_picture(ctype, name)
+                if shown and not pictures.keeps(name, content, cid):
+                    # A signature's logo, left out as the .msg/.eml readers leave it out.
                     continue
                 attachments.append(
                     RawAttachment(
@@ -192,6 +211,7 @@ class GraphMailbox:
                         content_type=item.get("contentType") or "application/octet-stream",
                         size_bytes=int(item.get("size") or len(content)),
                         content=content,
+                        quoted=shown and pictures.quotes(cid),
                     )
                 )
             elif odata_type.endswith("itemAttachment"):
@@ -241,10 +261,14 @@ class GraphMailbox:
             self._meeting_messages.add(item["id"])
         body = item.get("body") or {}
         content = body.get("content") or ""
+        shows_pictures = False
         if (body.get("contentType") or "").lower() == "html":
             text = html_to_text(content)
+            shows_pictures = "cid:" in content.lower()
         else:
             text = content
+        if shows_pictures:
+            self._bodies[item["id"]] = (zlib.compress(content.encode("utf-8", "replace")), sender.get("name") or "")
         received_dt = parse_stamp(item.get("receivedDateTime")) or datetime.now(timezone.utc)
         return RawMessage(
             id=item["id"],
@@ -265,6 +289,7 @@ class GraphMailbox:
             # Who it went to: Microsoft 365 gives no reply headers here, so who took part in a conversation is
             # told from its senders and recipients (links.new_domains).
             threading=links.threading(to=_recipients(item)),
+            has_pictures=shows_pictures,
         )
 
 

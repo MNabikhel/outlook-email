@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import io
 import re
+import time
 from pathlib import Path
 
 import pytest
@@ -267,3 +268,16 @@ def test_a_question_for_a_figure_is_no_request_for_a_summary():
         assert not agent.asks_summary(question), question
     for question in ("Summarize the totals", "What does the journal say?", "Give me an overview of the journal", "What is this about?"):
         assert agent.asks_summary(question), question
+
+
+def test_the_rows_of_a_long_sheet_that_are_totals_are_told_in_seconds():
+    """A vendor called "Total ..." is tried against the whole sheet: with hundreds of them that took minutes."""
+    many = [([f"Total dept {n // 10}" if n % 10 == 0 else f"Vendor {n}"], [n * 3 + 1, n * 7 + 2]) for n in range(8000)]
+    started = time.perf_counter()
+    found = table_lookup.total_rows(many)
+    assert sum(found) == 800 and time.perf_counter() - started < 20
+    # The figures of a workbook add up although their last digits don't, and the biggest vendor can be on the first row.
+    vendors = [(["Total Wine"], [1250.1]), (["Fuel"], [700.2]), (["Lease"], [90.3])]
+    assert table_lookup.total_rows([*vendors, (["Total"], [1250.1 + 700.2 + 90.3])]) == [False, False, False, True]
+    # A total on top of its rows is one.
+    assert table_lookup.total_rows([(["Total spend"], [790.5]), *vendors[1:]]) == [True, False, False]
