@@ -1683,13 +1683,20 @@
   }
 
   /* The conversation files are added to: the one shown, or a new one. Another shown meanwhile stays on screen. */
+  // A request the chat couldn't make, in CloseDesk's own words when it sent some (the database is busy, the disk full).
+  async function notTaken(response) {
+    const data = await response.json().catch(() => ({}));
+    const why = typeof data.detail === "string" ? data.detail : "";
+    return Object.assign(new Error(why || `CloseDesk had error ${response.status}`), { said: Boolean(why) });
+  }
+
   function ensureChat() {
     if (chatId) return Promise.resolve(chatId);
     const round = chatRound;
     if (making && making.round === round) return making.id;
     const made = (async () => {
       const response = await fetch("/chats", { method: "POST", headers: JSON_HEADERS });
-      if (!response.ok) throw new Error(`CloseDesk had error ${response.status}`);
+      if (!response.ok) throw await notTaken(response);
       const { id } = await response.json();
       for (const upload of adding) if (!upload.id && upload.round === round) upload.id = id;
       if (!chatId && round === chatRound) rememberChat(id);
@@ -1719,7 +1726,7 @@
       const form = new FormData();
       files.forEach((file) => form.append("files", file, file.name));
       const response = await fetch(`/chats/${encodeURIComponent(id)}/files`, { method: "POST", headers: { "X-CloseDesk": "1" }, body: form });
-      if (!response.ok) throw new Error(`CloseDesk had error ${response.status}`);
+      if (!response.ok) throw await notTaken(response);
       const result = await response.json();
       added = result.files || [];
       if (live && live.id === id) live.files = added;
@@ -1729,7 +1736,9 @@
       said = told.length ? told.join(" ") : `Added ${what}. Ask away.`;
     } catch (error) {
       trouble = true;
-      said = `The files weren't added (${error.message}).`;
+      // A fetch that got no answer at all fails with a TypeError in the browser's own words.
+      const why = error instanceof TypeError ? NOT_ANSWERING : error.said ? error.message : "";
+      said = why ? `The files weren't added. ${why}` : `The files weren't added (${error.message}).`;
     }
     const here = isHere(upload);
     adding = adding.filter((other) => other !== upload);

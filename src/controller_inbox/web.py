@@ -1360,6 +1360,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
                     problems.append(str(exc))
                 except Exception as exc:  # a damaged file is reported, the others still go in
                     why = trouble.said(exc, settings.data_dir)
+                    if not why and isinstance(exc, PermissionError):
+                        why = "CloseDesk isn't allowed to save it in its data folder. Check that the folder isn't read-only, then add it again."
                     problems.append(f"{name} wasn't added. {why}" if why else f"{name}: couldn't be read ({type(exc).__name__}).")
         for upload in files[chats.MAX_FILES :]:
             problems.append(f"{upload.filename or 'file'} wasn't added: up to {chats.MAX_FILES} files can be added at once.")

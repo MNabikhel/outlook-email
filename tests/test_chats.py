@@ -157,3 +157,13 @@ def test_answers_written_at_the_same_time_are_kept_with_their_own_questions(load
         ("What does the insurance cost?", "The insurance is $18,400."),
         ("What is the lease payment?", "The lease is $9,100."),
     }
+
+
+def test_a_file_the_data_folder_refuses_is_not_called_unreadable(client, monkeypatch):
+    def refused(*_args, **_kwargs):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(chats, "add_file", refused)
+    chat_id = client.post("/chats", headers=PAGE).json()["id"]
+    added = client.post(f"/chats/{chat_id}/files", headers=PAGE, files=[("files", ("memo.txt", b"Made up.", "text/plain"))]).json()
+    assert "isn't allowed to save it" in added["problems"][0] and "PermissionError" not in added["problems"][0]
