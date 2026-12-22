@@ -48,5 +48,5 @@ rmdir "$DEST" 2>/dev/null
 mkdir -p "$(dirname "$DEST")" && mv "$src" "$DEST" || { rm -rf "$tmp"; echo "Couldn't put CloseDesk in $DEST."; exit 1; }
 rm -rf "$tmp"
 chmod +x "$DEST/CloseDesk.command" "$DEST/CloseDesk-Update.command" "$DEST/scripts/"*.sh 2>/dev/null
-echo "CloseDesk is in $DEST. From now on, double-click CloseDesk.command there."
+echo "CloseDesk is in $DEST. From now on, open CloseDesk from Applications in your home folder (Spotlight finds it)."
 start "$@"

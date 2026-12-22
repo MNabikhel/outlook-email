@@ -369,9 +369,12 @@ def test_a_total_shown_on_a_file_changes_the_title(store: Store, settings):
     email = _mail(store, settings, "one", _invoice("RC-2219", "6,000.00"))
     _sent(store, settings, _statement(LINES[3:]))
     assert _task(store, settings).title.endswith("1 invoice for a different amount")
-    for fields in (email.extracted, email.attachments[0].extracted_fields):
-        fields.amounts, fields.payable = [6120.0], 6120.0
-    teach.refile(store, settings, email)
+
+    def shown(email):
+        for fields in (email.extracted, email.attachments[0].extracted_fields):
+            fields.amounts, fields.payable = [6120.0], 6120.0
+
+    teach.refile(store, settings, email, shown)
     assert _task(store, settings).title.endswith("its 1 invoice agrees")
 
 

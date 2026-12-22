@@ -110,6 +110,8 @@ table.mail tr:hover td { background: #fbf8f1; }
 .correct label { display: block; font-size: 13px; margin: 10px 0; }
 .note { background: #f3ecda; border-left: 3px solid var(--gold); padding: 8px 10px; margin: 8px 0 0; }
 .panel h2, .panel h3 { font-family: var(--serif); margin: 0 0 10px; font-size: 18px; font-weight: 600; }
+.panel .day-h { margin: 14px 0 2px; font-size: 14px; font-weight: 650; }
+.panel h3 + .day-h { margin-top: 0; }
 .panel.not-read { margin: 16px 0; }
 .panel.alert { background: var(--danger); color: #fff; border-color: var(--danger-deep); }
 .panel.alert a { color: #fff; }
@@ -181,7 +183,7 @@ table.mail tr.high { box-shadow: inset 3px 0 0 var(--imp-high); }
 .flag.fraud_risk, .flag.do_not_process, .flag.reported_sender, .flag.gift_card_request { background: var(--danger); color: #fff; }
 /* A payment to check before it is made ("Payment Caution", "Bank Change Caution") is a warning, as the workspace's
    amber "Check before paying" and the fraud check's Caution are; not a plain label. */
-.flag.duplicate_invoice, .flag.missing_attachment, .flag.payment_caution, .flag.bank_change_caution, .flag.carries_held_mail { background: var(--warn); color: #fff; }
+.flag.duplicate_invoice, .flag.missing_attachment, .flag.not_read, .flag.payment_caution, .flag.bank_change_caution, .flag.carries_held_mail { background: var(--warn); color: #fff; }
 .flag.month_end, .flag.audit, .flag.tax { background: var(--navy); color: #fff; }
 /* Waiting for the local model: a dashed outline, apart from the High pill's amber on the same row. */
 .flag.needs_model { background: var(--card); border: 1px dashed var(--muted); padding: 1px 5px; }
@@ -533,6 +535,7 @@ body.chat-window .msg { max-width: min(88%, 760px); }
 .chat-form textarea { flex: 1; resize: none; font: 14px/1.4 var(--sans); padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; }
 .chat-hint { flex: none; margin: 0; padding: 0 14px 8px; max-height: 84px; overflow-y: auto; font-size: 12px; color: var(--muted); }
 .chat-hint:empty { padding: 0; }
+.chat-hint.over { color: var(--danger); }
 .toast { position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%); background: var(--navy-2); color: #fff; padding: 10px 16px; border-radius: 10px; z-index: 70; box-shadow: 0 8px 24px rgba(18, 36, 63, 0.3); width: max-content; max-width: min(90vw, 640px); }
 .toast:not([hidden]) { display: flex; align-items: center; gap: 12px; }
 .toast span { min-width: 0; overflow-wrap: anywhere; }

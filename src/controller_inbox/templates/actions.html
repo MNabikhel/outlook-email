@@ -46,7 +46,7 @@
           <strong>{{ action.title }}</strong>
           <small class="why">{{ action.detail }}</small>
         </td>
-        <td class="words"><a href="/inbox/{{ email.id }}">{{ email.subject }}</a><br/><small>{{ email.sender_name }}</small></td>
+        <td class="words"><a href="/inbox/{{ email.id }}">{{ email.titled }}</a><br/><small>{{ email.sender_name }}</small></td>
         <td>{{ email.category.value | label_doc }}</td>
       </tr>
       {% else %}

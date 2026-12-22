@@ -1,0 +1,24 @@
+{# Shown when the computer itself is in the way (a full disk, the database in use: web.computer_trouble). Nothing here
+   is read from the database, which may not open: no menu, no counts. #}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CloseDesk can't show this now</title>
+  <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/app.css?v={{ static_version }}">
+</head>
+<body>
+<main class="content">
+  <h1>CloseDesk can't show this now</h1>
+  <section class="panel refused">
+    <p>{{ said }}</p>
+    <p class="refused-links">
+      {% if back %}<a class="ghost" href="{{ back }}">Go back</a>{% endif %}
+      <a class="ghost" href="{{ again }}">Try again</a>
+    </p>
+  </section>
+</main>
+</body>
+</html>

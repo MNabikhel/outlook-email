@@ -12,8 +12,8 @@ from controller_inbox import agent, chats, fraud
 from controller_inbox.extract import extraction_failed
 
 NOTICES = {
-    "sample-blocked": "The sample mailbox was not loaded: it would erase your own mail. "
-    "Run the sample from a separate data folder instead (see README).",
+    "sample-blocked": "The sample mailbox was not loaded: your own mail is here, and the sample would replace it. "
+    "Nothing was changed.",
     "sample-busy": "The sample mailbox was not loaded: mail is being processed right now. Try again when it finishes.",
     "processing": "Processing started. This page updates as it goes.",
     "sorting": "Sorting your mail again. This page updates as it goes, and you can go on working.",
@@ -24,6 +24,7 @@ NOTICES = {
     "busy-vision": "The vision model is reading pages of a scan. Stop it from the bar at the top, or try again when it's done.",
     "stopping": "Stopping after the page being read now.",
     # Stop while a file's summary or a related-mail question was being written: the model is hung up on at once.
+    "stopping-files": "Stopping after this file. The rest of the run carries on, and the next one reads the files that are left.",
     "stopping-model": "Stopped the local model. The rest of the run carries on; what it didn't get to is done next run.",
     "profile": "Saved. The digest and Today page now use this profile; new mail is sorted with it.",
     "timezone": "Saved. Times and “today” now use this time zone.",
@@ -33,7 +34,13 @@ NOTICES = {
     "context": "Saved. If the model in LM Studio is loaded with less, the next question reloads it with this context.",
     "context-off": "Saved. CloseDesk now uses the model as LM Studio loaded it.",
     "context-reloaded": "Saved.",
-    "fraud-safe": "Saved as not fraud. Mail it covers was checked again, and the fraud check learns from it.",
+    # The same verdicts when there is much mail to check again: it goes on in the background.
+    "fraud-safe-going": "Saved as not fraud. The other mail it covers is being checked again now; you can carry on meanwhile.",
+    "fraud-reported-going": "Reported as fraud. The other mail it covers is held already and is being filed again now; you can carry on meanwhile.",
+    "trust-added-going": "Domain saved. Its mail is being checked again now; you can carry on meanwhile.",
+    "trust-reported-going": "Domain reported. Its mail is held already and is being filed again now; you can carry on meanwhile.",
+    "trust-removed-going": "Removed. Its mail is being checked again now; you can carry on meanwhile.",
+    "fraud-safe": "Saved as not fraud. Mail it covers was checked again.",
     "fraud-reported": "Reported as fraud. Its files stay locked, and the fraud check learns from it.",
     "fraud-freemail": "That is a free email service anyone can sign up for, so it can't be trusted as a whole. "
     "Trust the sender's address instead.",
@@ -49,6 +56,7 @@ NOTICES = {
     "later-away": "Put away until the day you picked. Until then it is under Later; on that day it is back on Today.",
     "later-past-due": "Put away until the day you picked, which is after it is due. It is under Later until then.",
     "later-back": "It is back: on Today, and in its folder.",
+    "later-again": "Not done after all, so it is put away again until the day you had picked. It is under Later until then.",
     "later-day": "Pick a day after today, within a year.",
     "later-held": "This email is held as possible payment fraud, so it stays in sight. Check it by phone first.",
     "bill-done": "Marked done.",
@@ -65,8 +73,9 @@ NOTICES = {
     "bill-day": "Nothing was saved: pick the day the OK was given, today or before.",
     "bill-asked": "Nothing was saved: that email isn't asked about any more. The bills are as they are now.",
     "bill-changed": "This email was read again since the page was opened. Its bills are as they are now: try again.",
-    "bills-cleared": "Marked done: the bills due more than 30 days ago. They are in their folder under Done.",
-    "corrected": "Category corrected. Mail from this sender follows it, and the example is saved for the local model.",
+    "bills-cleared": "Marked done: the bills due more than 30 days ago. They are in their folder under Done. Any you put away until later stay.",
+    "corrected": "Category corrected. Mail like it from this sender follows it, and the example is saved for the local model.",
+    "lesson-forgotten": "Forgotten. The email you corrected stays as you filed it; the others it had filed were filed again.",
     "findings-cleared": "Notes cleared. Ask CloseDesk reads the files fresh next time.",
     "indexing": "Indexing started. This page updates as it goes.",
     "indexed": "Indexed for search. Ask CloseDesk can now find these files by meaning.",
@@ -101,6 +110,7 @@ NOTICES = {
     "coding-nothing": "Nothing was confirmed: that invoice has no cost code yet. Choose one on it first.",
     "correct-why": "The category wasn't changed: say in a few words why it was wrong, so the next message can learn from it.",
     "task-gone": "That task is no longer there. Its email was removed, or read again, since this page was opened.",
+    "task-later": "Its email is put away until later, so the task is too: it comes back with its email, on the day shown under Later.",
     "mail-gone": "That email is no longer in CloseDesk, so nothing was changed.",
     "coding-checked": "Every AP invoice was checked against the workbook again. Confirmed codes were left as they are.",
 }

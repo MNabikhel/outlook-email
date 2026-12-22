@@ -45,6 +45,29 @@ def test_the_help_names_the_page_both_views_have(settings, loaded):
     assert "Setup" not in assistant.HELP_TEXT and "Settings" in assistant.HELP_TEXT
 
 
+@pytest.mark.parametrize(
+    "question",
+    [
+        "how do I connect Outlook?",
+        "How do I connect CloseDesk to Outlook?",
+        "can CloseDesk sync with my Outlook?",
+        "how do I back up closedesk",
+        "how do I update closedesk",
+    ],
+)
+def test_connecting_backing_up_and_updating_get_the_help(client, question):
+    """"I couldn't find emails about that", a help that named none of them, or a list of unrelated emails."""
+    reply = client.post("/chat", headers=PAGE, json={"message": question}).text
+    said = _text(json.loads(line) for line in reply.splitlines())
+    assert said.startswith("Quick help:")
+    assert "Connect to Outlook" in said and "Back up now" in said and "**Update:**" in said
+
+
+def test_a_question_that_only_mentions_outlook_still_searches_the_mail(client):
+    reply = client.post("/chat", headers=PAGE, json={"message": "did Maya connect the invoice to Outlook?"}).text
+    assert "Quick help:" not in _text(json.loads(line) for line in reply.splitlines())
+
+
 @pytest.mark.parametrize("question", ["What about the Zanzibar lighthouse?", "Hello"])
 def test_a_model_that_failed_isnt_told_to_be_started(settings, question):
     """After a timeout the lookup's answer said "Start LM Studio's server", with the server running."""

@@ -42,6 +42,7 @@
     {% if coding.status != 'confirmed' and coding.codes %}
     <form method="post" action="/inbox/{{ email.id }}/coding/confirm">
       <input type="hidden" name="next" value="{{ back }}"/>
+      {% for item in coding.codes %}<input type="hidden" name="shown" value="{{ item.code }}"/>{% endfor %}
       <button type="submit">Confirm {{ 'codes' if coding.codes | length > 1 else 'code' }}</button>
     </form>
     {% endif %}

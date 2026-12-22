@@ -10,7 +10,7 @@
     <li{{ edge_class(item) }}>
       <div>
         {{ level(item) }}
-        <a href="/inbox/{{ item.email_id or item.id }}">{{ item.title or item.subject }}</a>
+        <a href="/inbox/{{ item.email_id or item.id }}">{{ item.title or item.subject or '(no subject)' }}</a>
         <small>
           {{ item.sender or item.priority or '' }}
           {% if item.due_label or item.due_date or item.due %} · due {{ item.due_label or (item.due_date or item.due) | shortday }}{% endif %}
@@ -103,7 +103,7 @@
     <h3>Due today</h3>
     {{ item_list(payload.due_today, 'Nothing due today.', False) }}
     <h3>Coming up in the next 7 days</h3>
-    {{ item_list(payload.due_this_week, 'Nothing else dated this week.', False) }}
+    {% include "_coming_up.html" %}
   </article>
   {% if payload.finance or payload.invoices_to_enter or payload.cash_to_apply %}
   <article class="panel">

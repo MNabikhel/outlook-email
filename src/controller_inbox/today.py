@@ -12,6 +12,7 @@ fraud, or past due in Bills to pay, in the same sentence. Nothing here changes a
 from __future__ import annotations
 
 import json
+import sqlite3
 from datetime import date, timedelta
 from typing import Any
 
@@ -37,10 +38,10 @@ def board(store: Store, settings: Settings, as_of: date, payload: dict[str, Any]
     left = [row for row in rows if row["for_today"]]
     ids = [row["email_id"] for row in left]
     record = _seen(store, as_of, ids)
-    put_away, dealt = _dealt_with(store, [one for one in record["seen"] if one not in set(ids)])
+    held_off = store.undecided_ids() - {row["email_id"] for row in rows}  # its task ticked, and still held: not dealt with
+    put_away, dealt = _dealt_with(store, [one for one in record["seen"] if one not in set(ids) and one not in held_off])
     finished = not left and bool(put_away or dealt)
     late_bills, following = _what_next(store, settings, as_of) if not left else (0, [])
-    held_off = len(store.undecided_ids() - {row["email_id"] for row in rows}) if not left else 0
     lead, rest = first_line(
         len(left),
         new=record["finished"] is not None and bool(put_away or dealt),
@@ -48,7 +49,7 @@ def board(store: Store, settings: Settings, as_of: date, payload: dict[str, Any]
         held=sum(1 for row in left if row["kind"] == "fraud"),
         due=sum(1 for row in rows if not row["for_today"] and row["kind"] != "waiting"),
         waiting=sum(1 for row in rows if not row["for_today"] and row["kind"] == "waiting"),
-        dealt=dealt, put_away=put_away, held_off=held_off, late_bills=late_bills,
+        dealt=dealt, put_away=put_away, held_off=len(held_off), late_bills=late_bills,
     )
     return {
         "lead": lead,
@@ -58,7 +59,7 @@ def board(store: Store, settings: Settings, as_of: date, payload: dict[str, Any]
         "total": len(left) + dealt + put_away,
         "dealt_with": dealt + put_away,
         "finished": finished,
-        "held_off": held_off,
+        "held_off": len(held_off),
         "next": following if finished else [],
         "came_in": came_in(store, payload),
         "undo": len(store.done_ids() & set(record["filed"])) if record["filed"] else 0,
@@ -72,7 +73,8 @@ def first_line(
     """Today's first line, and the sentences after it."""
     if left:
         lead = f"New since you finished: {left}." if new else f"{left} left today."
-        said = [f"{overdue} {_are(overdue)} overdue." if overdue else "", f"{held} {_are(held)} held as possible payment fraud." if held else ""]
+        said = [f"{overdue} {_are(overdue)} overdue." if overdue else "", f"{held} {_are(held)} held as possible payment fraud." if held else "",
+                f"{held_off} more {_are(held_off)} held as possible payment fraud." if held_off else ""]
     else:
         still = [
             f"{_count(held_off, 'email')} {_are(held_off)} still held as possible payment fraud" if held_off else "",
@@ -198,7 +200,12 @@ def _seen(store: Store, day: date, left: list[str]) -> dict[str, Any]:
         elif record["finished"] is not None and set(left) & set(record["finished"]):
             record["finished"] = None  # one of those is back (Undo): the day goes on, and it isn't new
 
-    return _change(store, day, change)
+    try:
+        return _change(store, day, change)
+    except sqlite3.OperationalError:  # the disk is full, say: Today is shown all the same, and this is kept next time
+        record = _record(store, day)
+        change(record)
+        return record
 
 
 def _dealt_with(store: Store, gone: list[str]) -> tuple[int, int]:

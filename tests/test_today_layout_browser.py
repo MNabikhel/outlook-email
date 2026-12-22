@@ -29,7 +29,7 @@ def test_ask_never_covers_a_today_action(site, page):
     page.set_viewport_size({"width": 1280, "height": 800})
     page.goto(site)
     ask = page.locator("#chat-toggle")
-    assert ask.bounding_box()["y"] < page.locator(".focus-list").bounding_box()["y"]
+    assert ask.bounding_box()["y"] < page.locator(".focus-list").first.bounding_box()["y"]
     ask.click()
     assert page.locator("#chat").is_visible()
 
@@ -131,7 +131,7 @@ def test_the_day_done_is_said_in_both_views(site, page, loaded, settings):
 
     _today(page, site)
     fraud.record_fraud_verdict(loaded, settings, "demo-bec-wire", verdict="safe", scope="email")
-    for email in loaded.list_emails(limit=100, folder="important"):
+    for email in loaded.list_emails(limit=100):
         loaded.set_done(email.id, True)
     page.reload()
     page.wait_for_selector(".today-overview .page-title")

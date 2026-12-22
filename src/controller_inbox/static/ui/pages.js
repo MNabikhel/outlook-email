@@ -151,10 +151,7 @@ export function todayView(data, meta, actions) {
       h(
         "div",
         { class: "cards2" },
-        card(
-          "Coming up in the next 7 days",
-          itemList(data.due_this_week, "Nothing else is dated this week.", (item) => [mailLink(item.email_id, item.title, "today"), h("small", null, `Due ${item.due_label} · ${item.subject}`)])
-        ),
+        data.coming_up.length ? comingUp(data.coming_up, "today") : null,
         card(
           `What came in since ${data.since_label}`,
           cameIn(data, actions),
@@ -163,6 +160,19 @@ export function todayView(data, meta, actions) {
       ),
       h("p", { class: "muted small keys" }, "Work down the focus list: ", h("kbd", null, "j"), "/", h("kbd", null, "k"), " to move, ", h("kbd", null, "Enter"), " to open, ", h("kbd", null, "e"), " to mark done or review a payment warning.")
     )
+  );
+}
+
+/** What is due in the next 7 days, under each day: one row for each email, and none the list beside it says already. */
+function comingUp(days, listKey) {
+  return card(
+    "Coming up in the next 7 days",
+    days.length
+      ? days.map((day) => [
+          h("h3", { class: "day-h" }, day.label),
+          itemList(day.items, "", (item) => [mailLink(item.email_id, item.title, listKey), h("small", null, `${item.subject}${item.more ? ` · +${item.more} more` : ""}`)]),
+        ])
+      : h("p", { class: "muted" }, "Nothing else is dated in the next 7 days.")
   );
 }
 
@@ -288,7 +298,7 @@ export function fraudView(data) {
       h(
         "p",
         { class: "lede" },
-        `An email is blocked as possible payment fraud when its sender asks, in their own words, to change bank details or to buy gift cards and you haven't said you trust them, when such a request in a file or a quoted email comes with other warning signs, or when you report it. Nothing on it is processed and its files are locked. Other signs add up to a score: from ${data.caution_at}, and for any other word of changed bank details, an email gets a “double-check before paying” note that doesn't block work.`
+        `An email is blocked as possible payment fraud when its sender asks, in their own words, to change bank details or to buy gift cards and you haven't said you trust them, when such a request in a file or a quoted email comes with other warning signs, or when you report it or have taught its sender's mail as a payment-instruction change. Nothing on it is processed and its files are locked. Other signs add up to a score: from ${data.caution_at}, and for any other word of changed bank details, an email gets a “double-check before paying” note that doesn't block work.`
       ),
       h(
         "div",
@@ -424,8 +434,11 @@ export function billsView(data, { clearOld, show, putBack }) {
               "div",
               { class: "row-actions" },
               h("button", { type: "button", class: "btn btn-sm", onclick: () => show("old") }, "Show them"),
-              h("button", { type: "button", class: "btn btn-sm", onclick: (event) => clearOld(event.currentTarget) }, icon("check", 14), old.count === 1 ? "Mark it done" : `Mark all ${old.count} done`)
-            )
+              data.old_to_clear
+                ? h("button", { type: "button", class: "btn btn-sm", onclick: (event) => clearOld(event.currentTarget) }, icon("check", 14), old.count === 1 ? "Mark it done" : data.old_to_clear === old.count ? `Mark all ${old.count} done` : `Mark the other ${data.old_to_clear} done`)
+                : null
+            ),
+            data.old_to_clear < old.count ? h("p", { class: "muted small" }, `${old.count - data.old_to_clear} put away until later ${old.count - data.old_to_clear === 1 ? "stays" : "stay"} here.`) : null
           )
         : null,
       takenOff(data, putBack),
@@ -520,7 +533,7 @@ export function digestView(data, { rebuild } = {}) {
         { class: "cards2" },
         card("Overdue", list(p.overdue_actions, "Nothing overdue.")),
         card("Due today", list(p.due_today, "Nothing due today.")),
-        card("Coming up in the next 7 days", list(p.due_this_week, "Nothing else dated this week.")),
+        comingUp(p.coming_up || []),
         p.finance || (p.invoices_to_enter || []).length || (p.cash_to_apply || []).length
           ? card("Invoices to enter", list(p.invoices_to_enter, "No new vendor invoices."), h("h2", { class: "rd-h" }, "Cash to apply"), list(p.cash_to_apply, "No remittances."))
           : card("Open tasks with no due date", list((p.undated_actions || []).slice(0, 8), "Nothing undated is open."))

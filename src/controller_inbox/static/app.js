@@ -487,8 +487,10 @@
       }).catch(() => null);
       if (!response) throw new Error(NOT_ANSWERING);
       if (!response.ok) {
-        const why = button.dataset.about ? await response.json().catch(() => null) : null;
-        throw new Error((why && why.detail) || `Couldn't write a draft: the server said ${response.status}.`);
+        const why = await response.json().catch(() => null);
+        const said = why && typeof why.detail === "string" ? why.detail : "";
+        // A letter asked for (a statement's, say) says why in whole sentences of its own.
+        throw new Error(said && button.dataset.about ? said : `Couldn't write a draft: ${said || `the server said ${response.status}.`}`);
       }
       const data = await response.json();
       fillReply(box, {
@@ -587,6 +589,7 @@
     chatSend.disabled = reloading;
     chatSend.textContent = value && !reloading ? "Stop" : "Send";
     chatHint.textContent = "";
+    sayTooLong();
   }
 
   const isHere = (upload) => (upload.id ? upload.id === chatId : upload.round === chatRound);
@@ -602,6 +605,14 @@
     }
     const why = chatSend.disabled ? "the model is being reloaded" : live && live.turns !== turns ? "an answer in another conversation is still being written" : "the answer above is still being written";
     chatHint.textContent = `Not sent yet: ${why}. Press Enter again once it is done${chatSend.disabled ? "" : ", or Stop to end it"}.`;
+  }
+
+  /* Said above the box while the question is too long to be sent, until it isn't. */
+  function sayTooLong() {
+    const why = shared().tooLong(chatInput.value);
+    if (why || chatHint.classList.contains("over")) chatHint.textContent = why;
+    chatHint.classList.toggle("over", Boolean(why));
+    return Boolean(why);
   }
 
   /* End the answer being written: leaving the page doesn't, it is finished and waiting in the conversation. */
@@ -633,6 +644,7 @@
     asked: { get: () => null, set() {} },
     questionId: () => "",
     stopWriting: async () => null,
+    tooLong: () => "",
     watchAnswer: () => ({ event() {}, end() {} }),
   };
   const shared = () => window.CloseDeskShared || WITHOUT;
@@ -741,7 +753,7 @@
         const warned = turn.checks.some((item) => item.warning);
         html += `<ul class="msg-check${warned ? " warn" : ""}">${turn.checks.map((item) => `<li class="${item.warning ? "warn" : "ok"}">${escapeHtml(item.text)}</li>`).join("")}</ul>`;
       }
-      if (turn.context) html += `<p class="msg-context">${escapeHtml(turn.context)} <a href="/settings">Setup</a></p>`;
+      if (turn.context) html += `<p class="msg-context">${escapeHtml(turn.context)} <a href="/settings">Settings</a></p>`;
       if (turn.vision && !turn.pending) html += visionOffer(turn.vision);
       if (turn.more_time) html += moreTimeOffer(turn.more_time);
       // Closed: answered before (reloaded, or kept as is), and saved so with the conversation.
@@ -1282,7 +1294,7 @@
         return;
       }
     } catch (error) {
-      say(`Couldn't follow the read (${error.message}). It may still be running; see Setup.`);
+      say(`Couldn't follow the read (${error.message}). It may still be running; see Settings.`);
       button.disabled = false;
     }
   }
@@ -1447,7 +1459,8 @@
       if (live && live.id === id) live.files = added;
       chatNews(id);
       trouble = Boolean(result.problems && result.problems.length);
-      said = trouble ? result.problems.join(" ") : `Added ${what}. Ask away.`;
+      const told = [...(result.problems || []), ...(result.notes || [])];
+      said = told.length ? told.join(" ") : `Added ${what}. Ask away.`;
     } catch (error) {
       trouble = true;
       said = `The files weren't added (${error.message}).`;
@@ -1565,12 +1578,14 @@
       // Only a click on Stop stops an answer: Enter on the next question keeps the question, and the answer.
       if (busy) return event.submitter === chatSend ? stopAnswer() : chatInput.value.trim() ? notYet() : undefined;
       if (addingHere().length) return chatInput.value.trim() ? notYet() : undefined;
+      if (sayTooLong()) return;
       const question = chatInput.value;
       const emailId = aboutBox();
       chatInput.value = "";
       about = null;
       ask(question, emailId);
     });
+    chatInput.addEventListener("input", sayTooLong);
     // Send is Stop once it is pressed: the second click of a double-click doesn't end the answer.
     chatSend.addEventListener("click", (event) => event.detail > 1 && event.preventDefault());
     // Emptied, or begun with other words: about the email open again.
