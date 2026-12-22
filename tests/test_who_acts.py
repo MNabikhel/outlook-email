@@ -106,7 +106,7 @@ def test_what_a_person_asks_is_important_whatever_it_is_about(drop, bills, sende
 
 def test_a_colleagues_dont_pay_is_no_credit_memo(drop, bills):  # noqa: F811
     email = drop("RC-2207", "Don't pay RC-2207 in full. I've asked for a corrected invoice or a credit memo.", sender=COLLEAGUE)
-    assert email.category != DocumentType.CREDIT_MEMO and email.folder == "important" and "RC-2207" in tasks(email)[0]
+    assert email.category != DocumentType.CREDIT_MEMO and email.folder == "important" and tasks(email) == ["Hold invoice RC-2207: Priya Rao asked"]
     assert email.id not in bills()
 
 

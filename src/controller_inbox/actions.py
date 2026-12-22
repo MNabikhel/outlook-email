@@ -442,6 +442,8 @@ def extract_actions(
     elif chaser and not body_tasks:
         about = f"when will invoice {invoice} be paid" if invoice else subject
         add(f"Reply to {who}: {about}", "They asked when it will be paid.", None, _due_priority(None, as_of, importance), "reply")
+    elif any(item.source == "pay_hold" for item in items) and "?" not in own:
+        pass  # to hold it is what was asked
     elif (category == DocumentType.REPLY_NEEDED and not body_tasks) or ("asks_you" in flags and not held and not told and category != DocumentType.MEETING and not items):
         add(f"Reply to {who}: {subject}", "They asked you something and are waiting on an answer.", due, _due_priority(due, as_of, importance), "reply")
     elif category == DocumentType.MEETING and not meeting_over and (
