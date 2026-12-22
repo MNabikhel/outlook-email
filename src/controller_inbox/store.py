@@ -26,6 +26,7 @@ from controller_inbox.models import (
     ExtractedFields,
     Importance,
     plain_reasons,
+    plain_summary,
 )
 
 # Python 3.12 deprecated sqlite3's built-in datetime adapter; this is the same format it wrote.
@@ -4073,7 +4074,7 @@ def _email_from_rows(
         writeback_status=row["writeback_status"] or "skipped",
         created_at=row["created_at"] or datetime.now(timezone.utc).replace(tzinfo=None).isoformat(),
         folder=_col(row, "folder", ""),
-        summary=_col(row, "summary", ""),
+        summary=plain_summary(_col(row, "summary", "") or "", any(item["status"] == "open" for item in action_rows)),
         model_status=_col(row, "model_status", "script_draft") or "script_draft",
         source_path=_col(row, "source_path", ""),
         reply_to=_col(row, "reply_to", "") or "",

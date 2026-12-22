@@ -264,10 +264,14 @@ def test_a_name_search_prefers_whole_words(settings: Settings, store: Store):
     assert [store.get_email(i).subject for i in found] == ["Lunch Thursday?"]
 
 
-def test_header_says_local_ai_is_off_instead_of_waiting(settings: Settings, loaded: Store, monkeypatch):
+def test_header_shows_what_is_due_today_when_no_model_runs(settings: Settings, loaded: Store, monkeypatch):
     client = TestClient(create_app(settings, loaded))
     page = client.get("/").text
-    assert "Local AI" in page and "Waiting on model" not in page
+    assert "<span>Due today</span><b>5</b>" in page and "Waiting on model" not in page
+    # Nor does Today say anything of a model to someone without one.
+    main = page[page.index('class="today-head"') : page.index("</section>", page.index('class="today-head"'))]
+    assert "model" not in main.lower() and "LM Studio" not in main and "Work down the list" in main, main
+    assert "Everything has been read" not in main
     monkeypatch.setattr(web, "check_model", lambda *_a, **_k: local_llm.ModelStatus(mode="auto", reachable=True, model="llama-3.2-3b"))
     assert "Waiting on model" in client.get("/").text
 
