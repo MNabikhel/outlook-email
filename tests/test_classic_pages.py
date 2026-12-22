@@ -42,13 +42,24 @@ def test_done_goes_back_saying_how_many_tasks_were_closed_with_the_email(client,
     tasks = _statuses(loaded, "demo-inv-10482-dup").count("open")
     assert tasks > 1
     done = client.post("/inbox/demo-inv-10482-dup/done?next=/folder/important%3Flimit%3D400%23mail-demo-pbc")
-    assert done.headers["location"] == f"/folder/important?limit=400&closed={tasks}#mail-demo-pbc"
+    assert done.headers["location"] == f"/folder/important?limit=400&closed={tasks}&bills=1#mail-demo-pbc"
     # Said once: a form on the page that says it doesn't carry it on, and undoing it says nothing of the kind.
     page = client.get(f"/folder/important?closed={tasks}").text
     assert "closed=" not in page
     undone = client.post(f"/inbox/demo-inv-10482-dup/done?undo=1&next=/folder/important%3Fclosed%3D{tasks}")
     assert undone.headers["location"] == "/folder/important"
-    assert client.post("/inbox/demo-newsletter/done?next=/").headers["location"] == "/", "it had no open task"
+    assert client.post("/inbox/demo-newsletter/done?next=/").headers["location"] == "/?closed=0", "it had no open task, and brings no bill"
+
+
+def test_done_on_an_email_says_when_its_bill_leaves_bills_to_pay(client, loaded):
+    """An unpaid bill went from the total and the message named only a task."""
+    owed = lambda: client.get("/api/bills", headers={"X-CloseDesk": "1"}).json()["count"]  # noqa: E731
+    done = lambda **said: client.post("/api/mail/demo-inv-10482/done", json=said, headers={"X-CloseDesk": "1"}).json()  # noqa: E731
+    before = owed()
+    assert done(done=True)["bills"] == 1 and owed() == before - 1
+    assert done(done=False)["bills"] == 0 and owed() == before
+    assert "its bill goes off Bills to pay" in client.get("/inbox/demo-inv-10482").text
+    assert "its bill goes off Bills to pay" not in client.get("/inbox/demo-tax").text
 
 
 def test_undo_puts_an_email_back_where_done_took_it_from(client, loaded):

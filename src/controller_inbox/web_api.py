@@ -1234,10 +1234,11 @@ def register_workspace(
     def mail_done(email_id: str, data: dict = Depends(json_body)):
         done = bool(data.get("done", True))
         with service_errors():
+            bills_off = services.bills_to_pay(store, settings, email_id, board_date()) if done else 0
             tasks = services.mark_done(store, email_id, done)
         # Put away until later before it was done: away again, until that day.
         until = "" if done else later.shown(store, email_id, board_date())
-        return {"ok": True, "done": done, "tasks": tasks, "counts": store.counts(), **({"message": f"Put away until {until} again."} if until else {})}
+        return {"ok": True, "done": done, "tasks": tasks, "bills": bills_off, "counts": store.counts(), **({"message": f"Put away until {until} again."} if until else {})}
 
     @api.post("/tasks/{action_id}")
     def task_status(action_id: str, data: dict = Depends(json_body)):

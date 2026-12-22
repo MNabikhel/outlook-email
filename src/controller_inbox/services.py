@@ -265,6 +265,15 @@ def coding_rows(store: Store, settings: Settings, status: str, q: str = "", *, l
 # Changes ---------------------------------------------------------------------------------------------------
 
 
+def bills_to_pay(store: Store, settings: Settings, email_id: str, today: date) -> int:
+    """How many bills of this email Bills to pay lists: marking the email done takes them off, which is said."""
+    from controller_inbox import bills
+
+    if not store.bringing_invoices([email_id]):
+        return 0
+    return sum(1 for group in bills.board(store, settings, today, only={email_id})["groups"] for bill in group["bills"] if bill["id"] == email_id)
+
+
 def mark_done(store: Store, email_id: str, done: bool) -> int:
     """Mark an email done, or not done after all: one that was put away until later is again (``later.shown`` says until
     when). How many of its tasks that closed or opened with it."""
@@ -445,16 +454,10 @@ def set_task_status(store: Store, settings: Settings, action_id: str, status: st
     did = store.finish_task(action_id)
     if did is None:
         raise Missing(action_id)
-    if did["bill"] and (did["left"] or did["held"] or not _on_bills(store, settings, did["email_id"], today)):
+    if did["bill"] and (did["left"] or did["held"] or not bills_to_pay(store, settings, did["email_id"], today)):
         did["bill"] = False
         did["closed"] = store.close_ticked(did["email_id"], action_id)  # a reply about an invoice, say: no bill itself
     return did
-
-
-def _on_bills(store: Store, settings: Settings, email_id: str, today: date) -> bool:
-    from controller_inbox import bills
-
-    return any(bill["id"] == email_id for group in bills.board(store, settings, today)["groups"] for bill in group["bills"])
 
 
 def _recheck_behind(store: Store, settings: Settings, job, now) -> str:

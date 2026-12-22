@@ -478,6 +478,9 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             "notice": NOTICES.get(request.query_params.get("notice", ""), ""),
             # Which notice it is: a page can say it in the section the change goes back to (notices_in_place).
             "notice_key": request.query_params.get("notice", ""),
+            "done_said": _done_said(request.query_params),
+            # Whether marking this email done takes a bill off Bills to pay.
+            "brings_bill": lambda email_id: bool(services.bills_to_pay(store, settings, email_id, date.fromisoformat(base["today"]))),
             # This page's own address, for a form on it to come back to: as it is now, without that notice.
             "here": _local_path(f"{request.url.path}?{request.url.query}", "/"),
             "profile": profile,
@@ -631,9 +634,11 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     @app.post("/inbox/{email_id}/done")
     def mark_done(email_id: str, undo: int = 0, next: str = Query("/")):
         with service_errors(back=lambda why: _with_notice(next, "/", why)):
+            bills_off = 0 if undo else services.bills_to_pay(store, settings, email_id, board_date())
             tasks = services.mark_done(store, email_id, not undo)
-        # How many of its tasks were closed with it goes along, for the page to say (app.js).
-        back = _with_notice(next, "/", str(tasks), said="closed") if tasks and not undo else _local_path(next, "/")
+        # How many of its tasks were closed with it, and of its bills are off Bills to pay, goes along for the page to say
+        # (app.js, and ``_done_said`` without scripts).
+        back = _local_path(next, "/") if undo else _with_notice(next, "/", f"{tasks}&bills={bills_off}" if bills_off else str(tasks), said="closed")
         if undo and later.shown(store, email_id, board_date()):  # as it was before it was done
             back = _with_notice(next, "/", "later-again")
         return RedirectResponse(back, status_code=303)
@@ -1453,8 +1458,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         with service_errors(missing="Task not found", gone="task-gone", back=lambda why: _with_notice(next, "/actions", why)):
             did = services.set_task_status(store, settings, action_id, "done", board_date())
         # That its email was done with it, or why not, goes along for the page to say (app.js).
-        too = "email" if did["closed"] else "held" if did["held"] and not did["left"] else "bill" if did["bill"] else ""
-        return RedirectResponse(_with_notice(next, "/actions", too, said="last") if too else _local_path(next, "/actions"), status_code=303)
+        too = "email" if did["closed"] else "held" if did["held"] and not did["left"] else "bill" if did["bill"] else "task"
+        return RedirectResponse(_with_notice(next, "/actions", too, said="last"), status_code=303)
 
     @app.post("/actions/{action_id}/reopen")
     def reopen_action(action_id: str, next: str = Query("/actions?status=done")):
@@ -1960,9 +1965,29 @@ def _from_header(name: str, sender: str) -> str:
         return sender
 
 
-# What an address says of the action just done: a notice's name, how many tasks were closed with an email, and what
-# ticking the last task of an email did.
-_SAID = ("notice", "closed", "last")
+# What an address says of the action just done: a notice's name, how many tasks were closed with an email and how many
+# bills went off Bills to pay with it, and what ticking a task did.
+_SAID = ("notice", "closed", "bills", "last")
+_TICKED = {
+    "task": "",
+    "email": " It was the last task, so the email is done too.",
+    "bill": " The bill stays in Bills to pay until you mark it done there.",
+    "held": " The email is still held as possible payment fraud.",
+}
+
+
+def _done_said(params) -> str:
+    """What Done did, from the address it goes back to, for a browser without scripts (app.js says it with an Undo)."""
+    if "notice" in params:
+        return ""
+    if params.get("last") in _TICKED:
+        return f"Task done.{_TICKED[params['last']]} It is under Action items, Done, if you want it back."
+    if not params.get("closed", "").isdigit():
+        return ""
+    tasks, bills = int(params["closed"]), params.get("bills", "")
+    along = f", with its {'open task' if tasks == 1 else f'{tasks} open tasks'}" if tasks else ""
+    off = " Its bill is off Bills to pay too." if bills == "1" else f" Its {int(bills)} bills are off Bills to pay too." if bills.isdigit() and int(bills) else ""
+    return f"Marked done{along}.{off} It is in All mail, where Undo done puts it back."
 
 
 def _with_notice(next_path: str, fallback: str, notice: str, anchor: str = "", *, said: str = "notice") -> str:

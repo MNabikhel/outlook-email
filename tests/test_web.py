@@ -141,7 +141,7 @@ def test_folder_done_and_preview_correction(store, settings, as_of_now):
 
     done = client.post(f"/inbox/{email.id}/done", params={"next": "/folder/important"}, follow_redirects=False)
     tasks = len(email.actions)
-    said = f"/folder/important?closed={tasks}" if tasks else "/folder/important"  # how many tasks were done with it
+    said = f"/folder/important?closed={tasks}" + ("&bills=1" if store.bringing_invoices([email.id]) else "")  # what was done with it
     assert done.status_code == 303 and done.headers["location"] == said
     assert store.is_done(email.id)
     assert f'data-email="{email.id}"' not in client.get("/folder/important").text
@@ -844,7 +844,7 @@ def test_an_old_notice_isnt_carried_to_the_next_action(client, loaded):
     # The held email's only task: what the page now says of it, and not the notice from before.
     assert gone.headers["location"] == "/actions?status=all&last=held"
     done = client.post("/inbox/demo-newsletter/done", params={"next": "/?notice=corrected"}, follow_redirects=False)
-    assert done.headers["location"] == "/"
+    assert done.headers["location"] == "/?closed=0"
     fixed = client.post(
         "/inbox/demo-newsletter/correct",
         data={"category": "internal_fyi", "reason": "Internal weekly note.", "next": "/inbox?q=notice&notice=busy"},

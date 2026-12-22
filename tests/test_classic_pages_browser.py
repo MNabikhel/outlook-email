@@ -333,10 +333,29 @@ def test_done_far_down_a_list_comes_back_beside_the_row_without_scripts(browser,
     page = context.new_page()
     page.goto(f"{desk.url}/folder/important?limit=400")
     page.locator("#mail-row-230 button").click()
-    page.wait_for_url("**/folder/important?limit=400#mail-row-231")
+    page.wait_for_url("**/folder/important?limit=400&closed=0#mail-row-231")
     assert not page.locator("#mail-row-230").count()
     box = page.locator("#mail-row-231").bounding_box()
     assert 0 <= box["y"] < 700
+    context.close()
+
+
+def test_without_scripts_done_says_what_it_did_and_no_button_does_nothing(browser, desk):
+    """Done on Today only loaded the page again, and Draft a reply, Ask and Open in Outlook did nothing at all."""
+    context = browser.new_context(java_script_enabled=False, viewport={"width": 1280, "height": 800})
+    page = context.new_page()
+    page.goto(desk.url)
+    page.locator("#focus-rest > summary").click()
+    page.locator("li[data-email=demo-inv-10482] form[action*='/complete'] button").click()
+    page.wait_for_url("**/?last=*")
+    assert page.locator("noscript .notice").all_inner_texts() == ["Task done. The bill stays in Bills to pay until you mark it done there. It is under Action items, Done, if you want it back."]
+    page.goto(f"{desk.url}/inbox/demo-inv-10482")
+    assert "off Bills to pay" in page.locator(".preview-done").first.inner_text()
+    shown = [button.inner_text() for button in page.locator("button[type=button]").all() if button.is_visible()]
+    assert shown == [] and page.get_by_text("Download").first.is_visible()
+    page.get_by_role("button", name="Mark done").first.click()
+    page.wait_for_url("**bills=1*")
+    assert "Its bill is off Bills to pay too." in page.locator("noscript .notice").inner_text()
     context.close()
 
 
@@ -552,7 +571,7 @@ def test_a_double_click_opens_the_preview_and_leaves_it_open(desk, page):
 
 
 @pytest.mark.parametrize("width", [1280, 390])
-@pytest.mark.parametrize("path, row", [("/folder/important", "tr#mail-demo-tax"), ("/bills", "tr[data-email='demo-inv-10482']")])
+@pytest.mark.parametrize("path, row", [("/folder/important", "tr#mail-demo-tax"), ("/folder/important", "tr#mail-demo-inv-10482"), ("/bills", "tr[data-email='demo-inv-10482']")])
 def test_done_on_an_email_says_which_with_an_undo(desk, page, path, row, width):
     page.set_viewport_size({"width": width, "height": 800})
     page.goto(desk.url + path)
@@ -564,7 +583,8 @@ def test_done_on_an_email_says_which_with_an_undo(desk, page, path, row, width):
         page.locator(f"{row} button:has-text('Done')").click()
     page.wait_for_selector("#toast button")
     closed = "open task" if len(open_before) == 1 else f"{len(open_before)} open tasks"
-    assert _toast(page) == f"Marked done, with its {closed}: {subject}"
+    bill = ". Its bill is off Bills to pay too" if "folder" in path and "inv" in id else ""
+    assert _toast(page) == f"Marked done, with its {closed}: {subject}{bill}"
     assert page.url == desk.url + path and desk.store.is_done(id)
     with page.expect_navigation():
         page.click("#toast button:has-text('Undo')")

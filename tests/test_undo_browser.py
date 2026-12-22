@@ -127,3 +127,9 @@ def test_z_says_what_it_undid_without_what_is_no_longer_true(site, page, loaded)
     undone = page.locator(".toast", has_text="Undone").locator(".toast-text")
     undone.wait_for()
     assert undone.inner_text().startswith(f"Undone: Task done: {title[:40]}") and "Bills to pay" not in undone.inner_text()
+
+
+def test_done_on_an_email_says_its_bill_is_off_bills_to_pay(site, page, loaded):
+    _ready(page, f"{site}/app/mail/demo-inv-10482")
+    page.locator(".rd-bar").get_by_role("button", name="Done", exact=True).click()
+    page.locator(".toast", has_text="Its bill is off Bills to pay too.").wait_for()

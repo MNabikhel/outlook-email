@@ -1624,7 +1624,9 @@ const stop = (said) => (/[.?!…]$/.test(said) ? said : `${said}.`);
 function doneSaid(result, name, bills = 0) {
   const tasks = result && result.tasks ? (result.tasks === 1 ? "open task" : `${result.tasks} open tasks`) : "";
   const along = [tasks, bills > 1 ? `${bills} bills` : ""].filter(Boolean).join(" and ");
-  return stop(`Marked done${along ? `, with its ${along}` : ""}: ${called(name)}`);
+  // Marked done elsewhere, its bill goes from a list that isn't in sight.
+  const off = !bills && result && result.bills ? ` Its ${result.bills === 1 ? "bill is" : `${result.bills} bills are`} off Bills to pay too.` : "";
+  return stop(`Marked done${along ? `, with its ${along}` : ""}: ${called(name)}`) + off;
 }
 
 function setEmailDone(id, done, item = null) {
