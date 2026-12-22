@@ -64,6 +64,10 @@ _PAY_THIS = when_used(
 _PAY_IF = when_used(r"\bamount\s+(?:due\s+)?if\s+paid\s+(?:on\s+or\s+before|by|before)\s+[^:|\n]{3,30}[:|]\s*" + _sum_of("early"), re.I)
 _PAYS = when_used(r"\b(?:pay\w*|paid|remit\w*|settle\w*|received)\b", re.I)
 _OFF = when_used(r"\b" + _OFF_WORDS + r"\b", re.I)
+# A sentence of its own saying when the offer above ends: "Offer expires 12/20", "This discount is valid until Dec 20".
+_ENDS = when_used(
+    r"^(?:(?:this|the|our)\s+)?(?:early[- ]pay(?:ment)?\s+)?(?:discount(?:\s+offer)?|offer)\s+"
+    r"(?:expires(?:\s+on)?|(?:is\s+)?(?:valid|good)\s+(?:until|through))\s+(?:the\s+)?" + _DAY, re.I)
 # What has a percentage, a day and "pay" in it and is no offer to you.
 _NOT_AN_OFFER = when_used(
     r"\b(?:late\b|interest|finance\s+charge|penalt\w*|surcharge|per\s+(?:month|annum|year)|retain\w*|sales\s+tax|vat\b|"
@@ -265,6 +269,10 @@ def read(text: str, *, received: date, dated: date | None, total: float | None) 
         return None
     if pct is not None and not 0 < pct <= 10:
         return None
+    last = printed or counted
+    ends = [date.fromisoformat(said) for clause in _clauses(text) if (match := _ENDS.search(clause)) and (said := parse_due_date(match["day"], as_of=received, day_first=day_first))]
+    if ends and (last is None or min(ends) < last) and -31 <= (min(ends) - received).days <= 92:
+        printed = min(ends)
     how = "the last day is the one the bill prints" if printed else next((one.how for one in found if one.how), "no last day is printed")
     quote = next((one.quote for one in found if one.pct is not None), found[0].quote)
     return Offer(

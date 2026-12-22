@@ -439,3 +439,20 @@ def test_another_vendors_done_number_takes_no_offer_off(store, settings):
     services.mark_done(store, other.id, True)
     _bill(store, settings, "1001", days=-2)
     assert _by_email(store, settings)["b-1001--2"]["discount"]
+
+
+def test_an_earlier_day_the_offer_expires_is_the_last_day():
+    offer = read("Pay within 10 days and save 2%. Offer expires 12/17/2026.")
+    assert offer and offer.day == date(2026, 12, 17) and offer.printed
+    for text in ("2% 10, net 30. This discount offer is valid until December 17, 2026.", "Pay within 10 days and save 2%. The discount expires on 12/17/2026."):
+        assert read(text).day == date(2026, 12, 17), text
+
+
+@pytest.mark.parametrize("more", [
+    "This quote expires 12/17/2026.",
+    "Our holiday offer on new pallets ends 12/17/2026.",
+    "Offer expires 12/30/2026.",
+])
+def test_another_days_end_does_not_move_the_last_day(more):
+    plain = read("Pay within 10 days and save 2%.")
+    assert read(f"Pay within 10 days and save 2%. {more}").day == plain.day
