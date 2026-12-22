@@ -95,3 +95,15 @@ def test_enter_pressed_twice_on_connect_to_outlook_does_not_agree_to_it(settings
         page.keyboard.press("Enter")
         page.wait_for_timeout(500)
         assert posted == [] and not page.locator("dialog.consent").count()
+
+
+@pytest.mark.parametrize("path", ["bills", "app/bills"])
+def test_a_bill_that_came_twice_has_buttons_that_say_which(site, page, loaded, path):
+    page.goto(f"{site}/{path}")
+    page.wait_for_selector("text=INV-10482")
+    for label in ("Done" if path == "bills" else "Mark done", "Not a bill"):
+        names = page.eval_on_selector_all(
+            "button[aria-label]", "(buttons) => buttons.map((b) => b.getAttribute('aria-label')).filter((n) => n.includes('INV-10482'))"
+        )
+        mine = [name for name in names if name.startswith(label)]
+        assert len(mine) == 2 and len(set(mine)) == 2, names

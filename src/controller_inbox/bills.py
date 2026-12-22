@@ -34,6 +34,7 @@ from typing import Any
 
 from controller_inbox import company, discounts, fraud, invoices, links, memo, pay_sentences, pay_word, payapp, plain_bills, vendors
 from controller_inbox.classify import own_words
+from controller_inbox.clock import clock_time
 from controller_inbox.config import Settings
 from controller_inbox.extract import on_show
 from controller_inbox.later import day_label
@@ -203,6 +204,7 @@ def _board(store: Store, settings: Settings, today: date, also: EmailRecord | No
     for bill in [*bills, *dealt, *aside, *held, *extra]:
         for name in [name for name in bill if name.startswith("_")]:
             bill.pop(name)  # only to tell copies by, and what is written about it
+    _say_which([*bills, *dealt, *aside], settings, today)
     scams = [*warnings, *put_aside, *locked]
     doubted = {invoice_key(number) for email in scams for number in ([email.extracted.primary_invoice] + (email.extracted.invoice_numbers if email.extracted.several else [])) if number}
     for bill in bills:
@@ -770,6 +772,31 @@ def _say_copies(bills: list[dict[str, Any]]) -> None:
             continue
         if other != bill["id"]:
             bill["copy"] = {"words": words, "id": other}
+
+
+def _say_which(bills: list[dict[str, Any]], settings: Settings, today: date) -> None:
+    """``which``: for rows that show the same vendor and number (a bill that came twice), what its buttons add to their
+    names to say which row they are on: the subject when that tells them apart, else when its email came. Never of held
+    mail, which isn't among them."""
+    from controller_inbox.actions import aware_utc, parse_stamp
+
+    alike: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    for bill in bills:
+        bill["which"] = ""
+        alike[bill["vendor"].lower(), (bill["pay_app"] or bill["invoice"] or bill["file"] or bill["subject"]).lower()].append(bill)
+    for same in alike.values():
+        if len(same) < 2:
+            continue
+        for bill in same:
+            came = parse_stamp(bill["received_at"])
+            came = aware_utc(came).astimezone(settings.tz) if came else None
+            when = f"email of {day_label(came.date(), today)} {clock_time(came)}" if came else "email with no date"
+            alone = sum(other["subject"] == bill["subject"] for other in same) == 1
+            bill["which"] = bill["subject"] if alone else when
+        said = [bill["which"] for bill in same]
+        for n, bill in enumerate(sorted(same, key=lambda one: (one["received_at"] or "", one["id"], one["key"])), 1):
+            if said.count(bill["which"]) > 1:
+                bill["which"] += f", {n} of {len(same)}"
 
 
 def copies(store: Store, settings: Settings, today: date, actions: Collection[ActionItem]) -> dict[str, dict[str, str]]:

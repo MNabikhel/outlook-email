@@ -502,7 +502,7 @@ function takenOff(data, putBack) {
     itemList(data.off, "", (bill) => [
       mailLink(bill.id, bill.vendor, "bills"),
       h("small", null, [bill.mark === "done" ? "Done" : "Not a bill", bill.invoice || bill.file || bill.subject, bill.amount_label].filter(Boolean).join(" · ")),
-      h("button", { type: "button", class: "btn btn-sm", "aria-label": `Put back ${bill.vendor} ${bill.invoice || bill.file || bill.subject}`, onclick: (event) => putBack(bill, event.currentTarget) }, "Put back"),
+      h("button", { type: "button", class: "btn btn-sm", "aria-label": `Put back ${bill.vendor} ${bill.invoice || bill.file || bill.subject}${bill.which ? `, ${bill.which}` : ""}`, onclick: (event) => putBack(bill, event.currentTarget) }, "Put back"),
     ])
   );
 }
