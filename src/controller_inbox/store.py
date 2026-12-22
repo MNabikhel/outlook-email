@@ -6,6 +6,7 @@ import re
 import sqlite3
 import unicodedata
 import uuid
+from collections import Counter
 from types import SimpleNamespace
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -103,6 +104,24 @@ CREATE TABLE IF NOT EXISTS bill_marks (
     at TEXT DEFAULT '',
     PRIMARY KEY (email_id, bill)
 );
+
+-- What the user set about paying a bill (pay_word.py), each kept: 'hold', 'ok' (who gave it, and when), 'lifted', or
+-- 'not' for a colleague's hold about none of the bills. ``bill`` is as in ``bill_marks``; ``note_id`` the colleague's
+-- email a hold was taken from, with who wrote it.
+CREATE TABLE IF NOT EXISTS pay_marks (
+    n INTEGER PRIMARY KEY AUTOINCREMENT,
+    email_id TEXT NOT NULL,
+    bill TEXT DEFAULT '',
+    state TEXT NOT NULL,
+    who TEXT DEFAULT '',
+    address TEXT DEFAULT '',
+    said_on TEXT DEFAULT '',
+    reason TEXT DEFAULT '',
+    note_id TEXT DEFAULT '',
+    at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_pay_marks_email ON pay_marks(email_id);
 
 CREATE TABLE IF NOT EXISTS digests (
     period_date TEXT PRIMARY KEY,
@@ -443,6 +462,7 @@ EMAIL_ROWS = (
     ("fraud_checks", "email_id"),
     ("cost_codings", "email_id"),
     ("bill_marks", "email_id"),
+    ("pay_marks", "email_id"),
     ("outlook_items", "email_id"),
     ("corrections", "email_id"),
     ("fraud_log", "email_id"),
@@ -1303,7 +1323,8 @@ class Store:
             ).fetchone()
             tasks = conn.execute("SELECT status, COUNT(*), total(rowid) FROM action_items GROUP BY status ORDER BY status").fetchall()
             bills = conn.execute("SELECT COUNT(*), total(rowid * length(mark)) FROM bill_marks").fetchone()
-        return repr([tuple(mail), [tuple(row) for row in tasks], tuple(bills)])
+            paying = conn.execute("SELECT COUNT(*), total(n) FROM pay_marks").fetchone()
+        return repr([tuple(mail), [tuple(row) for row in tasks], tuple(bills), tuple(paying)])
 
     def search_ranked(self, terms: list[str], *, limit: int = 6, received_from: str = "", received_before: str = "") -> list[EmailRecord]:
         """Emails that mention the most of ``terms``; subject and sender hits count more. ``received_from`` /
@@ -1609,6 +1630,63 @@ class Store:
             if again:
                 conn.executemany("UPDATE action_items SET status = 'done' WHERE id = ?", [(task,) for task in again])
                 conn.execute("UPDATE bill_marks SET tasks = ? WHERE email_id = ? AND bill = ?", (json.dumps(_ids(row["tasks"]) + again), email_id, row["bill"]))
+
+    # What was written about paying them (pay_word.py) ----------------------------------------------------------
+
+    def pay_marks(self) -> list[dict[str, Any]]:
+        """The holds and OKs the user set, the oldest first."""
+        with self.connect() as conn:
+            return [dict(row) for row in conn.execute("SELECT * FROM pay_marks ORDER BY n")]
+
+    def add_pay_mark(self, email_id: str, bill: str, state: str, *, who: str = "", address: str = "", said_on: str = "", reason: str = "", note_id: str = "") -> None:
+        with self.connect() as conn:
+            conn.execute(
+                "INSERT INTO pay_marks (email_id, bill, state, who, address, said_on, reason, note_id, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (email_id, bill, state, who, address, said_on, reason, note_id, datetime.now(timezone.utc).isoformat(timespec="microseconds")),
+            )
+
+    def drop_pay_mark(self, bills: Iterable[tuple[str, str]]) -> bool:
+        """Take back the last hold or OK set on any of these bills (an email's id and which of its bills)."""
+        with self.transaction() as conn:
+            rows = [row for email_id, bill in bills for row in conn.execute("SELECT n FROM pay_marks WHERE email_id = ? AND bill = ?", (email_id, bill))]
+            if rows:
+                conn.execute("DELETE FROM pay_marks WHERE n = ?", (max(row["n"] for row in rows),))
+        return bool(rows)
+
+    def recipient_domains(self, *, limit: int = 5000) -> tuple[list[tuple[str, int]], int]:
+        """The domains the latest mail is addressed to, the most frequent first, each counted once an email; and how many
+        of those emails say whom they went to."""
+        with self.connect() as conn:
+            rows = conn.execute("SELECT threading FROM emails WHERE COALESCE(threading, '') LIKE '%\"to\"%' ORDER BY received_at DESC LIMIT ?", (limit,)).fetchall()
+        counted: Counter[str] = Counter()
+        for row in rows:
+            to = (_loads(row["threading"], {}) or {}).get("to") or []
+            counted.update({str(address).rpartition("@")[2].strip().lower() for address in to} - {""})
+        return counted.most_common(), len(rows)
+
+    def mail_from_domain(self, domain: str, since: str, limit: int) -> list[dict[str, Any]]:
+        """The latest emails from a domain received since then, without their files: what was written, and by whom. Not
+        mail held as possible payment fraud."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                f"""SELECT id, subject, sender_name, sender_email, reply_to, received_at, created_at, body_text, flags, COALESCE(done_at, '') != '' AS done FROM emails
+                    WHERE lower(substr(sender_email, instr(sender_email, '@') + 1)) = ? AND received_at >= ? AND NOT {_HELD_SQL} ORDER BY received_at DESC LIMIT ?""",
+                (domain, since, limit),
+            ).fetchall()
+        texts = ("subject", "sender_name", "sender_email", "reply_to", "received_at", "created_at", "body_text")
+        return [{**{key: row[key] or "" for key in texts}, "id": row["id"], "flags": _loads(row["flags"], []) or [], "done": bool(row["done"])} for row in rows]
+
+    def credit_memo_ids(self, since: str) -> list[str]:
+        """The credit memos received since then, not held as possible payment fraud."""
+        with self.connect() as conn:
+            rows = conn.execute(f"SELECT id FROM emails WHERE category = 'credit_memo' AND received_at >= ? AND NOT {_HELD_SQL} ORDER BY received_at DESC LIMIT 300", (since,)).fetchall()
+        return [row["id"] for row in rows]
+
+    def done_invoice_numbers(self) -> set[str]:
+        """The invoice numbers of all mail marked done."""
+        with self.connect() as conn:
+            rows = conn.execute("SELECT extracted FROM emails WHERE COALESCE(done_at, '') != '' AND extracted LIKE '%\"invoice_numbers\": [\"%'").fetchall()
+        return {str(number) for row in rows for number in (_loads(row["extracted"], {}) or {}).get("invoice_numbers") or []}
 
     def counts(self) -> dict[str, int]:
         # One pass over the emails; each sum counts what a COUNT(*) ... WHERE <condition> would.
