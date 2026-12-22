@@ -154,7 +154,11 @@ _TOTAL_LINE = when_used(
 
 # A paper headed "CREDIT MEMO" or "CREDIT NOTE CM-3", and one that gives a sum as due.
 _CREDIT_HEADING = when_used(r"[ \t]*credit[ \t]+(?:memo(?:randum)?|note)(?:[ \t]*(?:no\.?|number|#)?[ \t]*:?[ \t]*[\w-]{0,12}\d[\w-]{0,12})?[ \t]*", re.I)
-_SOMETHING_DUE = when_used(r"\b(?:amount|balance|total)[ \t]+(?:now[ \t]+)?due\b", re.I)
+_SOMETHING_DUE = when_used(
+    r"\b(?:amount|balance|total)[ \t]+(?:now[ \t]+)?due\b"
+    r"|\b(?:please[ \t]+(?:pay|remit)|(?:amount|balance|total)[ \t]+payable|amount[ \t]+to[ \t]+pay)[ \t]*[:|]?[ \t]*(?:US\$|CA\$|[$\u20ac\u00a3])?[ \t]?\d",
+    re.I,
+)
 # A paper's own title as an invoice: "INVOICE", "Invoice no. 88".
 _INVOICE_HEADING = when_used(r"[ \t]*(?:(?:tax|sales)[ \t]+)?invoice(?:[ \t]*(?:no\.?|number|#)?[ \t]*:?[ \t]*[\w-]{0,12}\d[\w-]{0,12})?[ \t]*", re.I)
 # What closes "(450.00" where it is a figure written as a credit, and not the start of an aside ("(450.00 hours)").
