@@ -30,9 +30,9 @@ _DISCOUNT = set("discount discounts early pay paying payment payments expire exp
 _OVERDUE = set("overdue pastdue past due late behind bill bills invoice invoices payment payments pay paying".split())
 _CAME = set("came come comes arrive arrived landed new mail mails email emails inbox received receive rundown recap catch up summary stuff far morning this am today "
             "yesterday".split())
-_SENT = set("sent send in yet received come came arrived their bill bills billed invoice invoices this month dec december".split())
+_SENT = set("sent send in yet received come came arrived their bill bills billed invoice invoices this month dec december there thru through".split())
 _OWE = set("how much owe owed owing balance outstanding payable payables total amount everybody everyone vendor vendors altogether".split())
-_DUE = set("due bill bills invoice invoices need needs gotta hasta paid pay paying something smth by before this next tomorrow today week month end deadline deadlines".split())
+_DUE = set("due bill bills invoice invoices need needs gotta hasta paid pay paying something smth by before this next tomorrow today week month end deadline deadlines payables".split())
 _SAID = set("say said says note notes message wrote hear heard anything".split())
 
 
@@ -121,7 +121,7 @@ def plain(question: str, vendors: list[str], people: list[str]) -> str:
         return f"did {vendor} send their invoice?"
     if (has(r"\b(?:owe|owed|owing|balance|payables?)\b") or vendor and has(r"\boutstanding\b")) and _only(rest, _OWE):
         return f"what do we owe {vendor}?" if vendor else "what do we owe?"
-    if not vendor and has(r"\bdue\b|\b(?:need|needs|gotta|hasta)\b.*\b(?:pay|paid)\b|\bget paid\b") and not has(r"\bby\b") and (when := _when(text)) and _only(rest, _DUE) \
+    if not vendor and has(r"\bdue\b|\bpayables\b|\b(?:need|needs|gotta|hasta)\b.*\b(?:pay|paid)\b|\bget paid\b") and not has(r"\bby\b") and (when := _when(text)) and _only(rest, _DUE) \
             and (has(r"\bdue\b") or not has(r"\b(?:did|was|were)\b") and (not has(r"\bpaid\b") or has(r"\b(?:get|be) paid\b"))):
         start = "which bills are" if has(r"\b(?:bills?|invoices?)\b") else "what is"
         return f"{start} due {'at ' if when == 'month end' else ''}{when}?"

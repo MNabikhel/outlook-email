@@ -22,6 +22,8 @@ PEOPLE = ["Maya Chen", "Mike Dorsey"]
     ("acme past due??", "which Acme Freight bills are overdue?"),
     ("whos bill aint in yet this mo", "who hasn't sent a bill this month?"),
     ("acme inv in yet?", "did Acme Freight send their invoice?"),
+    ("month end payables??", "what is due at month end?"),
+    ("acme invoice come thru?", "did Acme Freight send their invoice?"),
     ("wich disc r expiring", "which discounts end soon?"),
     ("list holds pls w reasons", "what is on hold and why?"),
     ("whatd mike say", "whatd mike say"),
