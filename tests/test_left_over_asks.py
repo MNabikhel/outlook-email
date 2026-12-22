@@ -36,3 +36,8 @@ def test_a_chaser_gives_the_new_day_to_pay_by(store, settings):
                 "payment by Wednesday, or let us know today if there is a dispute.\n\nColin", subject="Overdue: invoice PW-5016",
                 sender=("Colin Peake", "credit@peakewaste.example"))
     assert [day for _, day in got] == ["2026-12-16"], got
+
+
+def test_christmas_eve_is_a_day(store, settings):
+    got = tasks(store, settings, "Dana, please send us the updated certificate before Christmas Eve.")
+    assert [day for _, day in got] == ["2026-12-23"], got

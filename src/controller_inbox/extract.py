@@ -1199,6 +1199,9 @@ def written_on(text: str, *, as_of: date) -> date | None:
     return day if day and 0 <= (as_of - day).days <= 60 else None
 
 
+_NAMED_EVE = when_used(r"(?i)\b(by|before)\s+(christmas|new\s+year['\u2019]?s)\s+eve\b")
+
+
 def asked_by(sentence: str, *, as_of: date, alone: bool = True) -> str | None:
     """The day a sentence asks for something by ("can you send it by EOD Wednesday"), or None. ``alone``: also "today" or
     "tomorrow" with no "by" ("please reply today")."""
@@ -1211,6 +1214,11 @@ def asked_by(sentence: str, *, as_of: date, alone: bool = True) -> str | None:
             return day
     if day := within_days(sentence or "", as_of=as_of):
         return day
+    if eve := _NAMED_EVE.search(sentence or ""):  # "with us before Christmas Eve"
+        named = date(as_of.year, 12, 24 if eve[2].lower().startswith("christmas") else 31)
+        named -= timedelta(days=eve[1].lower() == "before")
+        if named >= as_of:
+            return named.isoformat()
     return _today_or_tomorrow((sentence or "")[:600], as_of) if alone else None
 
 
