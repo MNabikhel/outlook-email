@@ -5,7 +5,9 @@ from __future__ import annotations
 
 from datetime import date
 
-from controller_inbox import assistant, later, services
+import pytest
+
+from controller_inbox import asked, assistant, later, services
 from controller_inbox.models import ActionStatus, Importance
 
 TODAY = "2026-09-22"
@@ -84,3 +86,53 @@ def test_an_email_put_away_that_matches_by_name_says_so(loaded, settings):
     later.put_away(loaded, pbc.id, "2026-09-29", date.fromisoformat(TODAY))
     text = _ask(loaded, settings, "Anything from Tina?")
     assert _lines(text, "PBC list") and "put away until Tue Sep 29" in _lines(text, "PBC list")[0], text
+
+
+def test_next_typed_short_is_next_week_and_a_name_stays(loaded, settings):
+    assert "due next week" in _ask(loaded, settings, "whats due nxt wk")
+    assert asked.spelled_out("anything from NXT Logistics?") == "anything from NXT Logistics?"
+
+
+@pytest.mark.parametrize("question", ["due eow", "what's due end of week?", "what is due at the end of this week?"])
+def test_due_by_the_end_of_the_week_is_everything_up_to_it(loaded, settings, question):
+    text = _ask(loaded, settings, question)
+    assert "PBC list" in text and "Approval needed" in text and "Close calendar" not in text, text
+
+
+def test_the_end_of_other_times_reads_as_before(loaded, settings):
+    day = date.fromisoformat(TODAY)
+    assert asked.due("what is due at month end?", day).spans == ((date(2026, 9, 30), date(2026, 9, 30)),)
+    assert asked.due("what is due next week end of day friday?", day) is not None
+    assert asked.due("what was due at the end of the week?", day).spans[0][0] == asked.due("what was due at the end of the week?", day).spans[0][1]
+
+
+@pytest.mark.parametrize("question", ["what are my tasks for thursday", "any to-dos on thursday?", "what's on my plate thursday"])
+def test_tasks_for_a_day_are_all_that_is_due_then(loaded, settings, question):
+    text = _ask(loaded, settings, question)
+    assert "Approval needed" in text and "Q4 headcount" in text and "PBC list" not in text, text
+
+
+def test_a_task_that_only_names_mail_is_still_searched(loaded, settings):
+    assert asked.due("what are my tasks from the close calendar?", date.fromisoformat(TODAY)) is None
+
+
+def test_upcoming_deadlines_are_the_next_seven_days(loaded, settings):
+    for question in ("what deadlines are coming up", "any upcoming deadlines?"):
+        text = _ask(loaded, settings, question)
+        assert "PBC list" in text and "Close calendar" in text, (question, text)
+
+
+def test_and_yesterday_goes_on_from_who_it_was_from(loaded, settings):
+    first = _ask(loaded, settings, "anything from Jordan?")
+    assert "Expense report" in first
+    said = _ask(loaded, settings, "and yesterday?", earlier=[("anything from Jordan?", [])])
+    assert "from Jordan arrived yesterday" in said and "Expense report" in said, said
+    said = _ask(loaded, settings, "and today?", earlier=[("anything from Maya?", [])])
+    assert "from Maya arrived today" in said and "headcount" in said, said
+    said = _ask(loaded, settings, "and yesterday?", earlier=[("anything from Maya?", [])])
+    assert "No email from Maya arrived yesterday" in said, said
+
+
+def test_a_day_after_another_question_is_not_read_as_mail_from_someone(loaded, settings):
+    said = _ask(loaded, settings, "and tomorrow?", earlier=[("anything from Maya?", [])])
+    assert "arrived" not in said, said

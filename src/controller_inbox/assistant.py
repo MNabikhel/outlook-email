@@ -1628,11 +1628,38 @@ _PAYING_OUT = when_used(r"\bhow\s+much\s+(?:(?:are|am)\s+(?:i|we)\s+(?:paying|se
 _CASH_NEEDED = when_used(r"\bhow\s+much\s+(?:cash|money)\s+(?:do|will|would)\s+(?:i|we)\s+need\s+(?:to\s+have\s+)?(?:for|by|on)\b(?=\s+(?:the\s+)?(?:end|next|this|tomorrow|today|bills|\d|mon|tue|wed|thu|fri|sat|sun|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec))", re.I)
 
 
+_COMING_UP = when_used(
+    r"^\W*(?:(?:what|any|are\s+there(?:\s+any)?)\s+(?:are\s+)?(?:the\s+|my\s+|our\s+)?)?"
+    r"(?:upcoming\s+deadlines|deadlines\s+(?:are\s+)?(?:coming\s+up|upcoming))\W*$",
+    re.I,
+)
+# "Anything from Maya?", "did Maya send anything?": mail from someone, with no day said.
+_MAIL_FROM = when_used(
+    r"^\W*(?:(?:is\s+there\s+|do\s+(?:i|we)\s+have\s+)?(?:anything|something|any\s+(?:e-?mails?|mail|messages?|news))\s+(?:new\s+)?from\b|"
+    r"(?:e-?mails?|mail|messages?)\s+from\b|did\s+[\w'’. ]{1,40}?\s+(?:send|e-?mail)\b|has\s+[\w'’. ]{1,40}?\s+(?:sent|e-?mailed)\b)",
+    re.I,
+)
+_JUST_A_DAY = when_used(
+    r"^\W*(?:(?:and|what\s+about|how\s+about)\s+)?(?P<day>today|yesterday|this\s+week|last\s+week|(?:since|on|last)\s+[a-z]+day)\W*$", re.I
+)
+
+
+def _and_then(last: str, question: str, today: date) -> str:
+    """"And yesterday?" after "anything from Maya?": the same mail, of that day; "" when it isn't that."""
+    day = _JUST_A_DAY.match(question)
+    if day is None or not _MAIL_FROM.match(last) or asked.names_due(last):
+        return ""
+    whole = f"{last.rstrip('?.! ')} {day.group('day')}?"
+    return whole if asked.came(whole, today) is not None else ""
+
+
 def _with_due(question: str) -> str:
     """"What's our biggest bill this month?" and "What do we owe Harbor this week?" as "… due this month?"; "what did I
     miss?" with its day (``asked.missed``), shorthand written out (``asked.spelled_out``), and "how much cash do I need by
     Friday?" as what is to be paid by then."""
     question = asked.missed(asked.spelled_out(question))
+    if _COMING_UP.match(question):  # no days named: the week ahead, and the answer says that is what it read
+        return "what is due in the next 7 days?"
     if re.search(r"\b(?:owe[ds]?|outstanding)\b", question, re.I):  # "what do we owe them as of today?": now, not what falls due today
         question = re.sub(r"\s*\bas\s+(?:of|at)\s+(?:today|now|this\s+(?:morning|afternoon|evening))\b", "", question, flags=re.I)
     question = re.sub(r"\bcan\s+wait\s+(?=(?:until|till?|before)\b)", "is not due ", question, flags=re.I)
@@ -2902,7 +2929,7 @@ def answer_stream(
         return bills_asked.in_full(store, settings, text, day)
 
     asked_whole = whole(question)
-    if earlier and (read := _read_on(question, earlier, lambda last, text: bills_asked.and_them(last, text, store, settings, day) if day else "", whole))[1] is not None:
+    if earlier and (read := _read_on(question, earlier, lambda last, text: (bills_asked.and_them(last, text, store, settings, day) or _and_then(last, text, day)) if day else "", whole))[1] is not None:
         question, before = read
         yield {"type": "step", "text": f"Read as: {question}"}
     elif asked_whole != question:
