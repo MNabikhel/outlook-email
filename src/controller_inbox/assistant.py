@@ -1428,7 +1428,7 @@ def _source_block(
     if open_tasks and not brief:
         bits.append(
             "Open tasks: "
-            + "; ".join(a.title + (f" (due {day_words(a.due_date)})" if a.due_date else "") for a in open_tasks)
+            + "; ".join(a.title + (f" (due {day_words(a.own_day)}, asked for by {day_words(a.due_date)})" if a.own_day else f" (due {day_words(a.due_date)})" if a.due_date else "") for a in open_tasks)
         )
     if is_fraud(email):
         bits.append("Warning: payment-detail change — verify by phone.")
