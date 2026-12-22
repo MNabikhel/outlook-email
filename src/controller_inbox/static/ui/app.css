@@ -448,7 +448,7 @@ a.rail-chip:hover { background: var(--surface-3); text-decoration: none; }
 .cost-code { font: 600 12px var(--mono); padding: 1px 5px; border-radius: 4px; background: var(--surface-3); color: var(--text); }
 .flag { display: inline-block; padding: 1px 6px; border-radius: 4px; font-size: 11.5px; background: var(--surface-3); color: var(--text-2); text-transform: capitalize; }
 .flag-fraud_risk, .flag-do_not_process, .flag-reported_sender, .flag-gift_card_request { background: var(--danger-soft); color: var(--danger); }
-.flag-payment_caution, .flag-bank_change_caution, .flag-carries_held_mail, .flag-duplicate_invoice, .flag-missing_attachment { background: var(--warn-soft); color: var(--warn); }
+.flag-payment_caution, .flag-bank_change_caution, .flag-carries_held_mail, .flag-duplicate_invoice, .flag-missing_attachment, .flag-not_read { background: var(--warn-soft); color: var(--warn); }
 .note { padding: 8px 10px; border-radius: var(--radius-sm); background: var(--warn-soft); border: 1px solid var(--warn-line); color: var(--text); font-size: 13px; }
 .warn-text { color: var(--warn); }
 .ok-text { color: var(--ok); }
@@ -475,6 +475,12 @@ a.rail-chip:hover { background: var(--surface-3); text-decoration: none; }
 .list-count { color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; margin-right: auto; }
 .list-title .status-row { flex-basis: 100%; margin-top: 2px; }
 .list-sub { margin: 4px 0 0; font-size: 12.5px; color: var(--muted); }
+.list-sub p { margin: 0; }
+/* How much of the day is dealt with, under Today's line. */
+.day-bar { display: block; width: 100%; height: 5px; margin-top: 8px; border: 0; border-radius: 3px; overflow: hidden; appearance: none; -webkit-appearance: none; background: var(--border); }
+.day-bar::-webkit-progress-bar { background: var(--border); }
+.day-bar::-webkit-progress-value { background: var(--accent); }
+.day-bar::-moz-progress-bar { background: var(--accent); }
 .list-search-wrap {
   margin-top: 10px;
   display: flex; align-items: center; gap: 6px;
@@ -1151,7 +1157,6 @@ a.kpi:hover { border-color: var(--border-strong); text-decoration: none; }
 .not-read li { overflow-wrap: anywhere; }
 .plain-list small { color: var(--muted); font-size: 12px; }
 .plain-list .tag { align-self: flex-start; }
-.plain-list.folders li { flex-direction: row; justify-content: space-between; }
 .plain-list.ranked li { display: block; }
 .plain-list.ranked small { display: block; }
 /* An email in the daily digest, or in Today's box of emails to verify by phone, has the edge it has in the lists: a
@@ -1456,6 +1461,7 @@ a.kpi:hover { border-color: var(--border-strong); text-decoration: none; }
 .chat-send:hover { background: var(--accent-hover); }
 .chat-send.stop { background: var(--text); color: var(--surface); }
 .chat-hint { margin: 0; font-size: 11px; color: var(--faint); }
+.chat-hint.over { font-size: 12px; color: var(--danger); }
 
 /* ---------- Toasts and overlays ---------- */
 
@@ -1511,6 +1517,7 @@ a.kpi:hover { border-color: var(--border-strong); text-decoration: none; }
 .help-head { display: flex; align-items: center; justify-content: space-between; padding: 12px 14px 12px 18px; border-bottom: 1px solid var(--border); }
 .help-head h2 { margin: 0; font-size: 15px; }
 .help-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 6px 22px; padding: 14px 18px 18px; overflow-y: auto; }
+.help-cols:focus-visible { outline-offset: -2px; }
 .help h3 { margin: 6px 0; font-size: 11.5px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--faint); }
 /* The keys take one width in every column, so the descriptions line up (one under the other on a phone). */
 .help dl { display: grid; grid-template-columns: 6.5em minmax(0, 1fr); gap: 5px 12px; margin: 0; font-size: 13px; align-items: center; }
@@ -1574,8 +1581,10 @@ a.kpi:hover { border-color: var(--border-strong); text-decoration: none; }
   #process-btn { width: 32px; padding: 0; justify-content: center; flex: none; }
 }
 
+/* No transition at all, not a short one: a duration alone makes every property of everything change a moment late, and
+   what is measured meanwhile (the top bar, main.js fitTop) is the old size. */
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
+  *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition: none !important; scroll-behavior: auto !important; }
   .sk { animation: none; }
 }
 
@@ -1683,7 +1692,7 @@ a.kpi:hover { border-color: var(--border-strong); text-decoration: none; }
 /* CloseDesk is updating: what can't be used until it is back is dimmed (and inert). */
 .ws[data-updating] > :is(.rail, .list-pane, .top, .chat) { opacity: 0.55; }
 /* Later: the days an email can be put away until. */
-.later-panel { width: min(420px, 100%); }
+.later-panel { width: min(420px, 100%); overflow-y: auto; }
 .later-panel .help-head { align-items: flex-start; }
 .later-subject { margin: 2px 0 0; font-size: 13px; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 .later-choices { padding: 6px 10px; display: grid; gap: 2px; }
@@ -1804,8 +1813,22 @@ dialog.update-ask progress { width: 100%; }
 }
 .plain-list.meetings li.cancelled a { text-decoration: line-through; color: var(--muted); }
 /* Today's warnings and meetings above its list, on a phone only (wider screens show them beside it). */
-.list-brief { display: none; }
+.list-brief, .list-foot { display: none; }
+/* One closed line on what came in, and in it the filed emails to look over. */
+.came-in { margin: 0; overflow-wrap: anywhere; }
+.came-in summary { cursor: pointer; line-height: 1.5; }
+.came-in .look { color: var(--accent); white-space: nowrap; }
+.came-in summary:hover .look { text-decoration: underline; }
+.came-in .plain-list { margin: 8px 0; }
+.came-in .plain-list li, .today-overview .came-in .plain-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px 12px; padding-block: 8px; }
+.came-words p { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; margin: 0; font-size: 13px; }
+.came-words p b { font-weight: 600; }
+.came-words a, .today-overview .came-in .plain-list a { font-size: 13px; font-weight: 400; }
+.came-fact { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.came-in > p { margin: 8px 0 0; }
+.day-next { margin: 4px 0 0; }
 @media (max-width: 900px) {
+  .list-foot { display: block; padding: 4px 16px 24px; }
   .list-brief { display: flex; flex-direction: column; gap: 10px; padding: 12px 12px 4px; }
   .list-brief .card { margin: 0; }
   /* No mail yet: the way to begin stands here, in place of "Nothing needs you right now." */
@@ -1893,7 +1916,7 @@ dialog.update-ask progress { width: 100%; }
   html, body { height: auto; overflow: visible; background: #fff; }
   .rail, .top, .chat, .toasts, .overlay, .skip,
   .list-search, .list-search-wrap, .segs, .fchip, .item-done, .item-off, .rd-bar, .keys, .btn, .icon-btn { display: none !important; }
-  .ws:not(.reading) .list-brief { display: none; } /* a narrow window's copy of the overview, which is printed too */
+  .ws:not(.reading) :is(.list-brief, .list-foot) { display: none; } /* a narrow window's copy of the overview, which is printed too */
   /* Paper has no filled labels (browsers leave backgrounds out), so white words on one would be gone. */
   .tag, .chip, .pill, .pill.imp-high, .pill.imp-low, .rail-count { background: none; color: var(--text); box-shadow: inset 0 0 0 1px var(--border-strong); }
   .tag-fraud, .tag-held, .tag-overdue, .tag-prio-critical, .pill.imp-critical { color: var(--danger); box-shadow: inset 0 0 0 1px var(--danger); }

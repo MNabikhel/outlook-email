@@ -187,7 +187,7 @@ class GraphMailbox:
 
     def get_attachments(self, message_id: str) -> list[RawAttachment]:
         from controller_inbox.body_pictures import BodyPictures, is_picture
-        from controller_inbox.folder_mail import not_read_note
+        from controller_inbox.folder_mail import mail_file_attachments, not_read_note, typed_name
 
         payload = self.client.get_json(f"{self.client._user_root()}/messages/{message_id}/attachments")
         packed, sender = self._bodies.pop(message_id, (b"", ""))
@@ -204,11 +204,18 @@ class GraphMailbox:
                 if shown and not pictures.keeps(name, content, cid):
                     # A signature's logo, left out as the .msg/.eml readers leave it out.
                     continue
+                name = typed_name(name or "untitled", ctype, content)
+                mail = mail_file_attachments(name, ctype, content)
+                if mail is not None:  # an email attached as a file, or the files Outlook packed in a winmail.dat
+                    for att in mail:
+                        att.id = f"{item.get('id') or name}:{att.filename}"
+                    attachments.extend(mail)
+                    continue
                 attachments.append(
                     RawAttachment(
-                        id=item.get("id") or item.get("name") or "attachment",
-                        filename=item.get("name") or "untitled",
-                        content_type=item.get("contentType") or "application/octet-stream",
+                        id=item.get("id") or name,
+                        filename=name,
+                        content_type=ctype or "application/octet-stream",
                         size_bytes=int(item.get("size") or len(content)),
                         content=content,
                         quoted=shown and pictures.quotes(cid),

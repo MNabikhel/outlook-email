@@ -18,7 +18,7 @@ from __future__ import annotations
 import hashlib
 import re
 import threading
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from functools import cached_property
 from pathlib import Path
@@ -572,13 +572,18 @@ def _same_vendor(one: _Vendor, other: _Vendor) -> bool:
     return names_the_address(one) or names_the_address(other)  # the address is the vendor's own
 
 
+def _mailbox(settings) -> str:
+    """The domain of the mailbox read, when it is known."""
+    return settings.mailbox.rpartition("@")[2].strip().lower() if settings is not None else ""
+
+
 class _Past:
     """The codes confirmed before for the same address, each with whose invoice it was; read once for a check of many."""
 
     def __init__(self, store, settings=None) -> None:
         self.store = store
-        self.mailbox = settings.mailbox.rpartition("@")[2].strip().lower() if settings is not None else ""
-        self._known: dict[str, list[tuple[str, list[dict], _Vendor]]] = {}
+        self.mailbox = _mailbox(settings)
+        self._known: dict[str, list[tuple[str, list[dict], _Vendor | None]]] = {}
 
     def codes(self, email: EmailRecord) -> tuple[list[dict], list[dict]]:
         """The codes last confirmed for this email's vendor, and, when there are none, the last confirmed for another
@@ -588,13 +593,17 @@ class _Past:
             return [], []
         if address not in self._known:
             rows = self.store.confirmed_codes(address)
-            emails = self.store.get_emails([email_id for email_id, _codes in rows])
-            self._known[address] = [(email_id, codes, _vendor_of(emails[email_id], self.mailbox)) for email_id, codes in rows if email_id in emails]
+            emails = self.store.get_emails([email_id for email_id, _codes, _kept in rows])
+            # Of an email deleted in Outlook since, the vendor kept with its codes; none kept matches no vendor for sure.
+            self._known[address] = [
+                (email_id, codes, _vendor_of(emails[email_id], self.mailbox) if email_id in emails else _Vendor(**kept) if kept else None)
+                for email_id, codes, kept in rows
+            ]
         rows = [row for row in self._known[address] if row[0] != email.id and row[1]]
         if not rows:
             return [], []
         vendor = _vendor_of(email, self.mailbox)
-        same = next((codes for _id, codes, theirs in rows if _same_vendor(vendor, theirs)), None)
+        same = next((codes for _id, codes, theirs in rows if theirs and _same_vendor(vendor, theirs)), None)
         return (same, []) if same else ([], rows[0][1])
 
 
@@ -696,6 +705,7 @@ def refresh(store, settings, *, email_ids: list[str] | None = None, force: bool 
     # A confirmed coding is never touched below, so a full check doesn't read those invoices at all.
     ids = store.ap_invoice_ids(unconfirmed=True) if email_ids is None else list(email_ids)
     checked = 0
+    again: list[str] = []
     for start in range(0, len(ids), _BATCH):
         batch = ids[start : start + _BATCH]
         # Read a batch at a time; ``codings`` follows what is saved and deleted here, so an id listed twice is
@@ -729,10 +739,17 @@ def refresh(store, settings, *, email_ids: list[str] | None = None, force: bool 
                 "others": suggestion.others,
                 "unlisted": suggestion.unlisted,
                 "signature": stamp,
+                "read_as": email.read_as,
             })
             codings[email_id] = {"status": suggestion.status, "signature": stamp}
             checked += 1
-        store.save_cost_codings(found)  # in one write: a write for each took most of a long check's time
+        # In one write: a write for each took most of a long check's time. What it leaves out was confirmed meanwhile,
+        # which stays, or was filed otherwise, and is checked as it is now.
+        left = store.save_cost_codings(found)
+        checked -= len(left)
+        again += left
+    if again:
+        checked += refresh(store, settings, email_ids=again, force=force)
     if book.unread:
         if checked:  # worked out without the codes of the workbook that couldn't be opened
             store.set_state(SIGNATURE_KEY, "")
@@ -748,8 +765,12 @@ def refresh_if_changed(store, settings) -> None:
         refresh(store, settings)
 
 
-def confirm(store, settings, email_id: str) -> None:
+def confirm(store, settings, email_id: str, shown: list[str] | None = None) -> None:
+    """Confirm the suggested codes. ``shown``: the codes the page had when Confirm was pressed. When the invoice was
+    checked again since and other codes are suggested now, the ones you saw are what you agreed to."""
     current = store.cost_coding(email_id)
+    if shown and [code_key(code) for code in shown] != [code_key(item["code"]) for item in (current or {}).get("codes", [])]:
+        return revise(store, settings, email_id, shown)
     if not current or not current["codes"]:
         raise ValueError("There is no code to confirm yet. Choose one first.")
     store.save_cost_coding(
@@ -760,6 +781,7 @@ def confirm(store, settings, email_id: str) -> None:
         unlisted=current["unlisted"],
         signature=current["signature"],
         decided_at=_now(),
+        vendor=_vendor_kept(store, settings, email_id),
     )
     _recheck_sender(store, settings, email_id)
 
@@ -784,8 +806,16 @@ def revise(store, settings, email_id: str, codes: list[str]) -> None:
         unlisted=current.get("unlisted", []),
         signature=current.get("signature", ""),
         decided_at=_now(),
+        vendor=_vendor_kept(store, settings, email_id),
     )
     _recheck_sender(store, settings, email_id)
+
+
+def _vendor_kept(store, settings, email_id: str) -> dict:
+    """Whose invoice it is, kept with the codes you confirm: it is still told apart from the address's other vendors
+    once its email is deleted in Outlook."""
+    email = store.get_email(email_id)
+    return asdict(_vendor_of(email, _mailbox(settings))) if email else {}
 
 
 def _recheck_sender(store, settings, email_id: str) -> None:

@@ -10,7 +10,7 @@
     <li{{ edge_class(item) }}>
       <div>
         {{ level(item) }}
-        <a href="/inbox/{{ item.email_id or item.id }}">{{ item.title or item.subject }}</a>
+        <a href="/inbox/{{ item.email_id or item.id }}">{{ item.title or item.subject or '(no subject)' }}</a>
         <small>
           {{ item.sender or item.priority or '' }}
           {% if item.due_label or item.due_date or item.due %} · due {{ item.due_label or (item.due_date or item.due) | shortday }}{% endif %}

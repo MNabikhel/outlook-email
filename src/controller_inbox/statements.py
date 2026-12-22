@@ -527,7 +527,7 @@ def _not_on_it(store: Store, settings: Settings, email: EmailRecord, vendor: _Ve
         return [], 0
     found = [
         {"email_id": bill["id"], "number": bill["invoice"], "amount_label": bill["amount_label"], "due_label": bill["due_label"]}
-        for group in bills.board(store, settings, today)["groups"] for bill in group["bills"]
+        for group in bills.board(store, settings, today, only=ids)["groups"] for bill in group["bills"]
         if bill["id"] in ids and bill["counted"] and bill["group"] != "old" and bill["invoice"] and key_of(bill["invoice"]) not in listed
         and (bill["received_at"] or "") < (email.received_at or "")
     ]

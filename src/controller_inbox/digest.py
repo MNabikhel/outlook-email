@@ -40,6 +40,8 @@ AWAY_DAYS = 31
 LISTED = 25
 # Mail put away until today (later.py): the person asked to see it today, so it is on the list however much is overdue.
 BACK_TODAY = 900
+# Mail the person put on the list with "Needs me" (today.py): just after that.
+ASKED = 890
 
 FOLDER_HEADINGS = {
     "important": "Needs you",
@@ -82,8 +84,10 @@ def build_digest(
     lookback_days: int = 1,
     save: bool = True,
     finance: bool = False,
+    whole: bool = False,
 ) -> dict[str, Any]:
-    """``finance`` adds month-end and close sections; invoices and cash show whenever there are any."""
+    """``finance`` adds month-end and close sections; invoices and cash show whenever there are any. ``whole``, for the
+    Today pages: every row of the focus list, not the first ``FOCUS_LIMIT``, and where each email that came in went."""
     tz = tz or generated_at.tzinfo or timezone.utc
     store.wake_later(as_of.isoformat())  # what was put away until today is back
     start, end = digest_window(as_of, tz, lookback_days)
@@ -132,7 +136,8 @@ def build_digest(
     # Mail marked done is handled: it leaves the focus list, the lists of what came in and the count of what needs you,
     # except a payment-change warning whose phone check is still open, which stays in them.
     # Mail put away until later (later.py) leaves them the same way, and is back on its day.
-    done = store.done_ids() | set(store.later_days())
+    away = set(store.later_days())
+    done = store.done_ids() | away
     to_do = [e for e in window_emails if _needs_you(e, done)]
     other_critical = [e for e in to_do if e.importance == Importance.CRITICAL and e.id not in alert_ids]
     high = [e for e in window_emails if e.importance in {Importance.CRITICAL, Importance.HIGH}]
@@ -149,7 +154,9 @@ def build_digest(
         )
     ]
 
-    focus = _focus(as_of, window_emails, open_actions, full, done, store.back_days(), start=start)
+    focus = _focus(as_of, window_emails, open_actions, full, done, store.back_days(), store.asked_ids(), start=start)
+    came = _came_in(window_emails, {row["email_id"] for row in focus}, away, done, as_of) if whole else None
+    focus = focus if whole else focus[:FOCUS_LIMIT]
     more = _more(focus, open_actions, today, store.unlooked_ids())
     by_folder = {name: [e for e in to_do if (e.folder or "informational") == name] for name in FOLDER_LABELS}
     newsletters = sum(1 for e in by_folder["informational"] if e.category == DocumentType.NEWSLETTER)
@@ -204,6 +211,8 @@ def build_digest(
         "cash_to_apply": [_email_card(e, as_of) for e in cash],
         "close_items": [_email_card(e, as_of) for e in close_items],
     }
+    if came is not None:
+        payload["came"] = came
     if not save:
         return payload
     markdown = render_markdown(payload)
@@ -214,13 +223,16 @@ def build_digest(
 
 def _focus(
     as_of: date, window_emails, open_actions, full, done: set[str] | frozenset[str] = frozenset(),
-    back: dict[str, str] | None = None, *, start: datetime,
+    back: dict[str, str] | None = None, asked: set[str] | frozenset[str] = frozenset(), *, start: datetime,
 ) -> list[dict[str, Any]]:
     """Rank what the manager should do first. One row per email, best reason wins.
 
     Mail marked done is left out, except a payment-change warning: it stays until its phone check is done. ``back``:
     mail put away until a day that has come (the day, by email): on the list until it is dealt with, however old it is.
+    ``asked``: mail the person put on the list ("Needs me"), there until it is dealt with too.
     ``start``: where the window of new mail starts; a request from before it that is still open says since when it waits.
+    ``for_today`` says whether a row is among those left for today: not one from before the window that is only due in the
+    days ahead, or waits with no date, or one request would keep the day open all week.
     """
     back = back or {}
     today = as_of.isoformat()
@@ -228,6 +240,7 @@ def _focus(
     window_ids = {e.id for e in window_emails}
     best: dict[str, dict[str, Any]] = {}
     task_counts: Counter[str] = Counter()
+    late: set[str] = set()
 
     for action, stub in open_actions:
         email = full(stub.id)
@@ -238,10 +251,14 @@ def _focus(
             continue
         task_counts[email.id] += 1
         due = action.due_date
+        if due and due < today and not fraud:
+            late.add(email.id)
         if fraud:
             score, kind, label = 1000, "fraud", "Verify by phone"
         elif back.get(email.id, "") >= today:
             score, kind, label = BACK_TODAY, "back", "Back today"
+        elif email.id in asked:
+            score, kind, label = ASKED, "back", "You asked for it"
         elif due and due < today:
             days = (as_of - date.fromisoformat(due)).days
             score, kind, label = 500 + min(days, 30), "overdue", f"Overdue {days} day{'s' if days != 1 else ''}"
@@ -266,7 +283,7 @@ def _focus(
             best[email.id] = row
 
     for email in window_emails:
-        if email.id in best or email.id in back or email.folder != "important" or (email.id in done and not _is_fraud(email)):
+        if email.id in best or email.id in back or email.id in asked or email.folder != "important" or (email.id in done and not _is_fraud(email)):
             continue
         if _tasks_done(email):
             continue
@@ -281,11 +298,39 @@ def _focus(
         score = BACK_TODAY if day >= today else 350
         best[email.id] = _focus_row(email, "back", _back_label(day, today), score + email.importance_score // 10)
 
+    for email_id in asked:
+        email = full(email_id) if email_id not in best and email_id not in done else None
+        if email is None or _tasks_done(email):
+            continue
+        best[email.id] = _focus_row(email, "back", "You asked for it", ASKED + email.importance_score // 10)
+
     ranked = sorted(best.values(), key=lambda row: (-row["score"], row.get("due") or "9999", row["subject"]))
-    for index, row in enumerate(ranked[:FOCUS_LIMIT], start=1):
+    for index, row in enumerate(ranked, start=1):
         row["rank"] = index
+        row["for_today"] = row["email_id"] in window_ids or row["kind"] not in ("due_soon", "due_week", "waiting")
+        row["overdue"] = row["email_id"] in late
         row["more_tasks"] = max(0, task_counts.get(row["email_id"], 0) - (1 if row.get("action_id") else 0))
-    return ranked[:FOCUS_LIMIT]
+    return ranked
+
+
+def _came_in(window_emails, listed: set[str], away: set[str], done: set[str] | frozenset[str], as_of: date) -> dict[str, Any]:
+    """Where every email that came in went, each in the first of these that fits, so the parts add up: on the list, held
+    as possible payment fraud, put away, done (marked, or its last task ticked), and the rest, filed: those as cards."""
+    counts = dict.fromkeys(("need_you", "held", "away", "done"), 0)
+    filed = []
+    for email in window_emails:
+        if email.id in listed:
+            counts["need_you"] += 1
+        elif _is_fraud(email):
+            counts["held"] += 1
+        elif email.id in away:
+            counts["away"] += 1
+        elif email.id in done or _tasks_done(email):
+            counts["done"] += 1
+        else:
+            tasks = sum(1 for action in email.actions if action.status == ActionStatus.OPEN)
+            filed.append({**_email_card(email, as_of), "tasks": tasks})
+    return {"total": len(window_emails), **counts, "filed": filed}
 
 
 def _more(focus: list[dict[str, Any]], open_actions, today: str, unlooked: set[str]) -> dict[str, Any]:
@@ -327,9 +372,9 @@ def _focus_row(email: EmailRecord, kind: str, label: str, score: int, *, action=
         "kind": kind,
         "label": label,
         "score": score,
-        "title": action.title if action else email.subject,
+        "title": action.title if action else email.titled,
         "summary": email.summary,
-        "subject": email.subject,
+        "subject": email.titled,
         "sender": email.sender_name or email.sender_email,
         "email_id": email.id,
         # The email's importance, written on it on Today and the digest when Setup → Colors asks for it; an email held
@@ -338,6 +383,9 @@ def _focus_row(email: EmailRecord, kind: str, label: str, score: int, *, action=
         "importance_label": IMPORTANCE_LABELS.get(email.importance, email.importance.value),
         "locked": attachments_locked(email),
         "action_id": action.id if action else "",
+        # "Task 2 of 3": which of the email's tasks this is, the ticked ones counted.
+        "tasks_done": sum(1 for task in email.actions if task.status == ActionStatus.DONE),
+        "tasks_total": len(email.actions),
         "due": action.due_date if action else email.due_day,
         "amount": email.extracted.primary_amount,
         "amount_label": email.extracted.primary_amount_text,
@@ -384,7 +432,7 @@ def _is_fraud(email: EmailRecord) -> bool:
 def _email_card(email: EmailRecord, as_of: date | None = None) -> dict[str, Any]:
     return {
         "id": email.id,
-        "subject": email.subject,
+        "subject": email.titled,
         "sender": email.sender_name or email.sender_email,
         "sender_email": email.sender_email,
         "received_at": email.received_at,
@@ -418,7 +466,7 @@ def _action_card(action, email, as_of: date | None = None) -> dict[str, Any]:
         "due_label": _short_day(action.due_date, as_of) if action.due_date else "",
         "priority": action.priority.value,
         "source": action.source,
-        "subject": email.subject,
+        "subject": email.titled,
         "sender": email.sender_name or email.sender_email,
         "category": email.category.value,
     }
@@ -651,6 +699,15 @@ def page_to_show(row: dict[str, Any]) -> str:
         return render_html(json.loads(payload) if isinstance(payload, str) else payload)
     except (KeyError, TypeError, ValueError, AttributeError):
         return row["html"].replace("</head>", f"  <style>\n{COLORS_CSS}\n  </style>\n</head>", 1)
+
+
+def markdown_to_show(row: dict[str, Any], payload: dict[str, Any] | None) -> str:
+    """A saved digest's Markdown copy, from ``payload`` as the page shows it now: an email held or cleared since says so
+    here too. One this version can't write again (saved in another shape) is as it was saved."""
+    try:
+        return render_markdown(payload)
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return row.get("markdown") or ""
 
 
 def _utc_stamp(value: datetime) -> str:

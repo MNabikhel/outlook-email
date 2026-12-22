@@ -141,6 +141,33 @@ def test_opening_the_conversation_being_answered_again_keeps_its_answer(settings
 
 
 @both
+def test_deleting_another_conversation_leaves_the_answer_being_written_alone(settings, store, page, scripted, where):
+    """In the workspace, deleting the conversation on screen stopped the answer being written in another, unsaid."""
+    rest = threading.Event()
+    scripted([_says("Two invoices")], [_says("The first words"), rest, _says(" to the end.")])
+    page.on("dialog", lambda dialog: dialog.accept())
+    with serving(web.create_app(settings, store)) as base:
+        _open(page, base, where)
+        _ask(page, "Older question")
+        _said(page, "Two invoices")
+        page.click("#chat [aria-label='New conversation']")
+        _ask(page, "What is due?")
+        _said(page, "The first words")
+        _history(page, "Older question")
+        _said(page, "Two invoices")
+        page.click("#chat [aria-label='Past conversations']")
+        page.locator("#chat .chat-history-item", has_text="Older question").locator("[aria-label='Delete this conversation']").click()
+        assert _until(page, lambda: page.locator("#chat .msg", has_text="Two invoices").count() == 0)
+        if page.locator("#chat .chat-history-open").first.is_hidden():
+            page.click("#chat [aria-label='Past conversations']")
+        page.locator("#chat .chat-history-open", has_text="What is due?").click()
+        _said(page, "The first words")
+        assert _stopping(page)
+        rest.set()
+        _said(page, "The first words to the end.")
+
+
+@both
 def test_enter_on_the_next_question_keeps_the_answer_and_the_question(settings, store, page, scripted, where):
     """Enter on a follow-up stopped the answer being written in the workspace, and didn't send the follow-up either; the
     classic chat did nothing and didn't say why."""

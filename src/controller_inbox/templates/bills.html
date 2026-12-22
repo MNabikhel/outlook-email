@@ -73,7 +73,8 @@
   <details id="bills-old-list">
     <summary><h3>{{ group.label }} <small>{{ group.count }}{% if group.totals %} · {{ group.totals | join(' + ') }}{% endif %}</small></h3></summary>
     <p class="muted">Most likely paid already, so not in the totals above.</p>
-    <form method="post" action="/bills/old/done"><button type="submit" class="ghost">Mark {{ 'it' if group.count == 1 else 'all ' ~ group.count }} done</button></form>
+    {% if found.old_to_clear %}<form method="post" action="/bills/old/done"><button type="submit" class="ghost">Mark {{ 'it' if group.count == 1 else 'all ' ~ group.count if found.old_to_clear == group.count else 'the other ' ~ found.old_to_clear }} done</button></form>{% endif %}
+    {% if found.old_to_clear < group.count %}<p class="muted small">{{ group.count - found.old_to_clear }} put away until later stay{{ 's' if group.count - found.old_to_clear == 1 }} here.</p>{% endif %}
     {{ bill_table(group.bills) }}
   </details>
   {% else %}

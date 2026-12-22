@@ -12,8 +12,8 @@ from controller_inbox import agent, chats, fraud
 from controller_inbox.extract import extraction_failed
 
 NOTICES = {
-    "sample-blocked": "The sample mailbox was not loaded: it would erase your own mail. "
-    "Run the sample from a separate data folder instead (see README).",
+    "sample-blocked": "The sample mailbox was not loaded: your own mail is here, and the sample would replace it. "
+    "Nothing was changed.",
     "sample-busy": "The sample mailbox was not loaded: mail is being processed right now. Try again when it finishes.",
     "processing": "Processing started. This page updates as it goes.",
     "sorting": "Sorting your mail again. This page updates as it goes, and you can go on working.",
@@ -33,6 +33,12 @@ NOTICES = {
     "context": "Saved. If the model in LM Studio is loaded with less, the next question reloads it with this context.",
     "context-off": "Saved. CloseDesk now uses the model as LM Studio loaded it.",
     "context-reloaded": "Saved.",
+    # The same verdicts when there is much mail to check again: it goes on in the background.
+    "fraud-safe-going": "Saved as not fraud. The other mail it covers is being checked again now; you can carry on meanwhile.",
+    "fraud-reported-going": "Reported as fraud. The other mail it covers is held already and is being filed again now; you can carry on meanwhile.",
+    "trust-added-going": "Domain saved. Its mail is being checked again now; you can carry on meanwhile.",
+    "trust-reported-going": "Domain reported. Its mail is held already and is being filed again now; you can carry on meanwhile.",
+    "trust-removed-going": "Removed. Its mail is being checked again now; you can carry on meanwhile.",
     "fraud-safe": "Saved as not fraud. Mail it covers was checked again, and the fraud check learns from it.",
     "fraud-reported": "Reported as fraud. Its files stay locked, and the fraud check learns from it.",
     "fraud-freemail": "That is a free email service anyone can sign up for, so it can't be trusted as a whole. "
@@ -42,9 +48,14 @@ NOTICES = {
     "trust-added": "Domain saved. Its mail was checked again.",
     "trust-reported": "Domain reported. Its mail was checked again.",
     "trust-removed": "Removed. Its mail was checked again.",
+    "needs-me": "It is on Today until you mark it done.",
+    "filed-done": "Marked done: the filed emails you looked over. Undo is on the line they came from, until tomorrow.",
+    "filed-none": "Nothing was marked done: those emails changed since the page was opened. They are as they are now.",
+    "filed-back": "Put back: the filed emails you had marked done.",
     "later-away": "Put away until the day you picked. Until then it is under Later; on that day it is back on Today.",
     "later-past-due": "Put away until the day you picked, which is after it is due. It is under Later until then.",
     "later-back": "It is back: on Today, and in its folder.",
+    "later-again": "Not done after all, so it is put away again until the day you had picked. It is under Later until then.",
     "later-day": "Pick a day after today, within a year.",
     "later-held": "This email is held as possible payment fraud, so it stays in sight. Check it by phone first.",
     "bill-done": "Marked done.",
@@ -61,12 +72,19 @@ NOTICES = {
     "bill-day": "Nothing was saved: pick the day the OK was given, today or before.",
     "bill-asked": "Nothing was saved: that email isn't asked about any more. The bills are as they are now.",
     "bill-changed": "This email was read again since the page was opened. Its bills are as they are now: try again.",
-    "bills-cleared": "Marked done: the bills due more than 30 days ago. They are in their folder under Done.",
+    "bills-cleared": "Marked done: the bills due more than 30 days ago. They are in their folder under Done. Any you put away until later stay.",
     "corrected": "Category corrected. Mail from this sender follows it, and the example is saved for the local model.",
     "findings-cleared": "Notes cleared. Ask CloseDesk reads the files fresh next time.",
     "indexing": "Indexing started. This page updates as it goes.",
     "indexed": "Indexed for search. Ask CloseDesk can now find these files by meaning.",
     "vision-saved": "Saved. Scans are read the way you chose.",
+    "table-finder-on": "The table finder is on this computer now. It looks at each scan's page the next time you open it.",
+    "table-finder-off": "The table finder was removed from this computer. Tables on scans are found where the text lines up in columns.",
+    "table-finder-failed": "The table finder couldn't be downloaded, so nothing changed. Check that this computer is online and that "
+    "your network allows modelscope.cn, then try again.",
+    "table-finder-wrong": "What came from modelscope.cn isn't the file CloseDesk expects, so it was thrown away. Nothing changed.",
+    "table-finder-no-ocr": "The table finder needs the scan reader (OCR), which isn't installed. Open CloseDesk again (double-click it) to add it.",
+    "table-finder-kept": "The table finder's file is in use, so it wasn't removed. Close CloseDesk, open it again, and try once more.",
     "chat-model": "Loaded in LM Studio. It answers your questions now.",
     "chat-model-failed": "The model that answers wasn't changed.",
     "chat-model-busy": "Mail is being processed or a scan read with the model right now. Change the model when it finishes.",
@@ -90,6 +108,7 @@ NOTICES = {
     "coding-nothing": "Nothing was confirmed: that invoice has no cost code yet. Choose one on it first.",
     "correct-why": "The category wasn't changed: say in a few words why it was wrong, so the next message can learn from it.",
     "task-gone": "That task is no longer there. Its email was removed, or read again, since this page was opened.",
+    "task-later": "Its email is put away until later, so the task is too: it comes back with its email, on the day shown under Later.",
     "mail-gone": "That email is no longer in CloseDesk, so nothing was changed.",
     "coding-checked": "Every AP invoice was checked against the workbook again. Confirmed codes were left as they are.",
 }

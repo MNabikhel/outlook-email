@@ -9,12 +9,13 @@
   "context-line": ["step-back", "step-back-refused"] if context_line.shown else [],
   "search": ["indexing", "busy", "busy-vision", "index-off"],
   "vision": ["vision-saved"],
+  "table-finder": ["table-finder-on", "table-finder-off", "table-finder-failed", "table-finder-wrong", "table-finder-no-ocr", "table-finder-kept"],
   "context": ["context", "context-off", "context-reloaded"],
 } %}
 {% set notices_in_place = said_in.values() | sum(start=[]) %}
 {% macro say(section) %}{% if notice and notice_key in said_in[section] %}<p class="notice">{{ notice }}</p>{% endif %}{% endmacro %}
-{% block title %}Setup · CloseDesk{% endblock %}
-{% block heading %}Setup{% endblock %}
+{% block title %}Settings · CloseDesk{% endblock %}
+{% block heading %}Settings{% endblock %}
 {% block body %}
 <section class="panel profile-card">
   <h3>What kind of inbox is this?</h3>
@@ -293,6 +294,21 @@
         {% if vision_setup.pages_read %}<span class="muted small">{{ vision_setup.pages_read }} page{{ '' if vision_setup.pages_read == 1 else 's' }} read both ways so far.</span>{% endif %}
       </form>
     </div>
+    <div class="search-box" id="table-finder">
+      <h4>Finding tables on scans</h4>
+      {{ say("table-finder") }}
+      {% if table_finder.here %}
+      <p class="muted small">On: the table finder is on this computer. It looks at the picture of a scanned page and marks its tables on the <b>Page</b> tab, also when their columns don't line up. It works without the internet.</p>
+      <form method="post" action="/settings/table-finder" class="inline"><input type="hidden" name="on" value="0"><button type="submit" class="ghost">Remove it from this computer</button></form>
+      {% else %}
+      <p class="muted small">Off: a table on a scan is found only where its text lines up in columns. The table finder is an extra file that also finds the others, from the picture of the page. It is not part of CloseDesk: it is <b>one download of {{ table_finder.size }} from {{ table_finder.site }}</b>, a download site in China, made only when you click here. None of your mail is sent; the site sees this computer's internet address, as any website does. Afterwards it works without the internet.</p>
+      {% if table_finder.can_run %}
+      <form method="post" action="/settings/table-finder" class="inline"><input type="hidden" name="on" value="1"><button type="submit" data-loading="Downloading…">Download it ({{ table_finder.size }} from {{ table_finder.site }})</button></form>
+      {% else %}
+      <p class="muted small">It needs the scan reader (OCR), which isn't installed. Open CloseDesk again (double-click it) to add it.</p>
+      {% endif %}
+      {% endif %}
+    </div>
     {% set chosen = context_steps[context_step] %}
     <form method="post" action="/settings/context" class="context-form" id="context">
       {{ say("context") }}
@@ -376,7 +392,7 @@
   </article>
   <article class="panel">
     <h3>Running it every morning</h3>
-    <p>Double-click <code>CloseDesk.bat</code> (Windows) or <code>CloseDesk.command</code> (Mac) in the project folder. It reads the drop folder, lets the model read, writes today's digest, and opens this dashboard.</p>
+    <p>Open <b>CloseDesk</b> with its shortcut: on the Desktop or in the Start menu (Windows), in Applications or the Dock (Mac). Double-clicking <code>CloseDesk.bat</code> or <code>CloseDesk.command</code> in CloseDesk's folder works too. It reads the drop folder, lets the model read, writes today's digest, and opens this dashboard.</p>
     <p class="muted">To have it done by itself before you start: see “Run it before you wake up” in the setup guide (<code>docs/SETUP.md</code> in the CloseDesk folder). Last run: {{ last_run | shortdt if last_run else 'never' }} · drop folder last read: {{ last_folder | shortdt if last_folder else 'never' }}.</p>
   </article>
 </section>
@@ -396,8 +412,10 @@
 </section>
 {% endif %}
 <section class="split">
-  <article class="panel">
-    <h3>Outlook direct connection (optional, needs IT)</h3>
+  <article class="panel" id="outlook">
+    <h3>Sync inbox</h3>
+    <p><b>Classic Outlook (Windows):</b> CloseDesk can copy your mail from it by itself, and your calendar if you like. It only reads: nothing in Outlook is changed. <a href="/app/settings#set-outlook">Connect it, or change how it syncs, in the workspace →</a></p>
+    <h4>Microsoft 365 sign-in (optional, needs IT)</h4>
     {% if graph_configured %}
     <p>Microsoft 365 sign-in is set up on this computer and only reads your mail. Last Outlook sync: {{ last_sync | shortdt if last_sync else 'never' }}</p>
     {% if graph_note %}<p class="warn-box">{{ graph_note }}</p>{% endif %}

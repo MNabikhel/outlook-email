@@ -136,7 +136,8 @@ def test_asking_about_a_meeting_reads_the_mail_about_it(loaded, settings):
     sources, text = _events(loaded, settings, question)
     ids = [card["id"] for card in sources["sources"] if not card["calendar"]]
     assert "demo-meeting" not in ids, "another meeting's invitation is not mail about this one"
-    assert ids and set(ids) <= {"demo-inv-10482", "demo-inv-10482-dup", "demo-po"}, ids
+    # What names it, and what Maya, who called it, wrote just before.
+    assert ids and set(ids) <= {"demo-inv-10482", "demo-inv-10482-dup", "demo-po", "demo-question"}, ids
     assert "BEGIN:VCALENDAR" not in text and "DTSTART" not in text
     assert "Northwind invoice INV-10482 review" in text and "Tuesday" in text and "2:00 PM" in text
 
