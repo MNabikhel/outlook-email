@@ -6,12 +6,17 @@ from datetime import date
 
 import pytest
 
-from controller_inbox import asked, mail_asks, mail_words, plain_bills, who_owes
+from fastapi.testclient import TestClient
+
+from controller_inbox import asked, mail_asks, mail_words, plain_bills, services, who_owes
 from controller_inbox.bills import board
+from controller_inbox.services import digest_now
 from controller_inbox.extract import asked_by, extract_fields, parse_due_date, within_days, written_on
 from controller_inbox.invoices import invoice_date, terms_due
 from controller_inbox.models import DocumentType
 from controller_inbox.pay_word import holds_asked
+from controller_inbox.web import create_app
+from controller_inbox.web_api import task_day
 from test_mail_kinds import COLLEAGUE, NOW, drop  # noqa: F401
 
 AS_OF = date(2026, 9, 22)  # a Tuesday
@@ -476,3 +481,21 @@ def test_each_piece_of_work_told_is_a_task(drop, body, titles):  # noqa: F811
 )
 def test_a_month_still_to_come_is_not_the_one_gone_by(question, day, first, last):
     assert asked.due(question, day).spans == ((first, last),)
+
+
+def test_a_late_bill_with_a_last_day_is_overdue_on_today_and_tasks_as_on_bills(drop, store, settings, monkeypatch):  # noqa: F811
+    """Bills to pay and the chat said overdue; Today and Tasks counted nothing overdue until the last day had gone by."""
+    drop("Invoice ICS-9174", "Invoice ICS-9174\nDue December 1, 2026\nAmount $549.00\n\nService will be interrupted on December 28, 2026 if the invoice remains unpaid.")
+    today = date(2026, 12, 22)
+    now = digest_now(store, settings, today, whole=True)
+    (row,) = now["focus"]
+    assert (row["overdue"], row["label"], now["kpis"]["overdue_actions"], now["kpis"]["due_today"]) == (True, "Asked for by Mon Dec 28", 1, 0)
+    assert [card["due_date"] for card in now["overdue_actions"]] == ["2026-12-01"]
+    ((action, _email),) = store.list_actions(status="open")
+    assert task_day(action, today) == ("2026-12-28", "Overdue · asked for by Mon Dec 28", True)
+    assert task_day(action, date(2026, 12, 28))[1:] == ("Overdue · asked for today", True)
+    monkeypatch.setattr(services, "board_day", lambda *_args, **_said: today)
+    assert "1 overdue ·" in TestClient(create_app(settings, store)).get("/actions").text
+    # Weeks before the last day it is still on Today, as overdue as the figure above says.
+    (row,) = digest_now(store, settings, date(2026, 12, 8), whole=True)["focus"]
+    assert (row["overdue"], row["label"]) == (True, "Overdue 7 days")
