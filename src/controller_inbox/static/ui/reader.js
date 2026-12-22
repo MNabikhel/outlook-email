@@ -259,7 +259,7 @@ function facts(d, ctx) {
   return h(
     "div",
     { class: "rd-grid2" },
-    section("Why it was flagged", {}, reasons, lesson, flags.length ? h("div", { class: "rd-flags" }, flags.map((flag) => h("span", { class: `flag flag-${flag}` }, flag.replace(/_/g, " ")))) : null),
+    section(d.locked || d.caution ? "Why it was flagged" : "Why it is here", {}, reasons, lesson, flags.length ? h("div", { class: "rd-flags" }, flags.map((flag) => h("span", { class: `flag flag-${flag}` }, flag.replace(/_/g, " ")))) : null),
     rows.length
       ? section(
           "What was read from it",
@@ -2194,7 +2194,7 @@ export function fileView(data, tab, ctx) {
     { class: "tabs", role: "tablist" },
     file.show ? h("a", { class: `tab${tab === "preview" ? " on" : ""}`, role: "tab", "aria-selected": String(tab === "preview"), href: ctx.fileUrl(file.n, "preview"), dataset: { nav: "", replace: "" } }, icon("file", 14), "Preview") : null,
     file.preview ? h("a", { class: `tab${tab === "page" ? " on" : ""}`, role: "tab", "aria-selected": String(tab === "page"), href: ctx.fileUrl(file.n, "page"), dataset: { nav: "", replace: "" } }, icon("eye", 14), "Page") : null,
-    h("a", { class: `tab${tab === "tables" ? " on" : ""}`, role: "tab", "aria-selected": String(tab === "tables"), href: ctx.fileUrl(file.n, "tables"), dataset: { nav: "", replace: "" } }, icon("table", 14), `Tables (${data.tables.length})`),
+    data.tables.length ? h("a", { class: `tab${tab === "tables" ? " on" : ""}`, role: "tab", "aria-selected": String(tab === "tables"), href: ctx.fileUrl(file.n, "tables"), dataset: { nav: "", replace: "" } }, icon("table", 14), `Tables (${data.tables.length})`) : null,
     h("a", { class: `tab${tab === "text" ? " on" : ""}`, role: "tab", "aria-selected": String(tab === "text"), href: ctx.fileUrl(file.n, "text"), dataset: { nav: "", replace: "" } }, icon("text", 14), `Text (${data.parts.length})`)
   );
   let content;

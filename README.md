@@ -156,7 +156,7 @@ A question can take a few minutes on a laptop without a graphics card, because t
 | Treating a bank change as routine | Fraud stays in Important as critical; "update the vendor's bank account" tasks are removed and the summary becomes a verify-by-phone warning. |
 | Slow or crashed server | The model is resolved once per run and its reply read as it is written, so a slow model isn't cut off. If the server stops answering, is still loading the model after 10 minutes, or the model sends nothing for twice the wait worked out for it (at least 5 minutes), the run stops asking, says which, and the mail stays filed. |
 
-Every correction a guard makes is shown on the message under **Why this was flagged**.
+Every correction a guard makes is shown on the message under **Why it is here** (**Why this was flagged** on mail that is held or to be checked first).
 
 ### Attachments and Ask CloseDesk
 

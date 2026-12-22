@@ -1185,6 +1185,8 @@ a.kpi:hover { border-color: var(--border-strong); text-decoration: none; }
   .today-overview .meetings .cal-caution-note { grid-column: 1 / -1; justify-self: start; }
 }
 .cards3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; }
+/* The digest's cards are each as tall as what is in them. */
+.cards3, .cards3 ~ .cards2 { align-items: start; }
 .plain-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
 .plain-list li { padding: 6px 0; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 1px; min-width: 0; }
 .plain-list li:first-child { border-top: 0; padding-top: 0; }
@@ -1761,6 +1763,9 @@ dialog.update-ask progress { width: 100%; }
 .cal-block .cal-subj { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: var(--cal-lines, 2); line-clamp: var(--cal-lines, 2); overflow: hidden; }
 .cal-block.short { flex-direction: row; align-items: center; gap: 5px; padding: 0 6px; }
 .cal-block.short .cal-subj { display: block; white-space: nowrap; }
+/* A one-line block too narrow for both shows the name: its place in the grid says the time. */
+.cal-slot { container-type: inline-size; }
+@container (max-width: 160px) { .cal-block.short .cal-time { display: none; } }
 .cal-wd-1 { display: none; }
 
 /* A phone: the month fits the screen (one-letter weekdays, a dot for each meeting) and the week scrolls sideways

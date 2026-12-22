@@ -767,7 +767,7 @@ def register_workspace(
                 "pages": page_count(email, att) if show == "pages" else 0,
                 "unreadable": unreadable,
             },
-            "parts": [{"label": part.label, "text": part.text} for part in documents.split_parts(text)] if text.strip() else [],
+            "parts": documents.shown_parts(text) if text.strip() else [],
             "in_part": documents.read_in_part(text),
             "tables": [table_json(table, number) for number, table in enumerate(found[:MAX_TABLES], start=1)],
             "more_tables": max(0, len(found) - MAX_TABLES),

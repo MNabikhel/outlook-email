@@ -122,7 +122,7 @@
 
   <div class="split">
     <section class="panel">
-      <h3>Why this was flagged</h3>
+      <h3>{{ 'Why this was flagged' if locked or 'payment_caution' in email.flags else 'Why it is here' }}</h3>
       {% if email.importance_reasons %}
       <ul class="plain">
         {% for reason in email.importance_reasons %}

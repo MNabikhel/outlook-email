@@ -211,6 +211,7 @@ table.mail tr.high { box-shadow: inset 3px 0 0 var(--imp-high); }
 .facts .also summary { cursor: pointer; }
 /* Columns as wide as their share whatever is in them: a long link or file name breaks onto the next line. */
 .split { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 12px 0; }
+.split.own-height { align-items: start; } /* the digest's: no tall empty box beside a long list */
 .detail-head > div, .file-parts, .trust-list li > span, .file-list li > span, .actions li > div, .stack li > div, .signals li > span { min-width: 0; }
 .detail-head, .crumb, .facts b, .panel li, .panel p, .preview, .file-parts, .file-nav, .trust-list, .search-stats, .models-table td { overflow-wrap: anywhere; }
 .panel button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }

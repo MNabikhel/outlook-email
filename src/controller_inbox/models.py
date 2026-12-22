@@ -360,7 +360,7 @@ class ActionItem:
         return self.due_date if self.own_day and (self.due_date >= today or self.own_day > today) else ""
 
 
-# How "Why it was flagged" starts a reason the local model gave, and what CloseDesk's own check of its reading changed.
+# How "Why it is here" (or "Why it was flagged") starts a reason the local model gave, and what CloseDesk's own check of its reading changed.
 MODEL_SAID = "Local model: "
 CHECK_SAID = "Checked: "
 # As these were written before: mail read then shows today's words (``plain_reasons``).

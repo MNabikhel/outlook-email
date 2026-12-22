@@ -1520,3 +1520,26 @@ def test_a_two_row_heading_whose_merged_heading_comes_last():
     buf = io.BytesIO()
     book.save(buf)
     assert "A3 (Department): Marketing | B3 (Budget): 100 | C3 (Actual Jul): 10 | D3 (Actual Aug): 20 | E3 (Actual Sep): 30" in xlsx_text(buf.getvalue())
+
+
+def test_what_a_person_is_shown_has_no_labels_meant_for_the_program():
+    """A file's card and its Text tab: page layout labels are left out, and a sheet is said by its name, with "hidden"
+    kept. What the model and search read stays as it is."""
+    text = (
+        '[sheet "Budget" A1:B2]\nA1: date | B1: amount\n\n'
+        '[sheet "Old rates" A1:B1 hidden]\nA1: rate\n\n'
+        "[page 3]\n[notes]\nPay within 30 days.\n[facts]\nTotal: 5.00"
+    )
+    parts = documents.shown_parts(text)
+    assert [p["label"] for p in parts] == ["Sheet: Budget", "Sheet: Old rates (hidden)", "page 3"]
+    assert parts[2]["text"] == "Pay within 30 days.\nTotal: 5.00"
+    assert documents.opening(text, 280).startswith("Sheet: Budget\nA1: date | B1: amount")
+    assert "Sheet: Old rates (hidden)" in documents.opening(text, 280)
+    assert "[" not in documents.opening(text, 280).replace("[page 3]", "")
+    assert [p.label for p in documents.split_parts(text)][:1] == ['sheet "Budget" A1:B2']
+
+
+def test_a_long_hidden_sheet_is_said_to_be_hidden_on_every_part_of_it():
+    rows = "\n".join(f"A{n}: line {n}" for n in range(1, 900))
+    labels = [p["label"] for p in documents.shown_parts(f'[sheet "Old" A1:A899 hidden]\n{rows}')]
+    assert len(labels) > 1 and all(label.startswith("Sheet: Old rows ") and label.endswith("(hidden)") for label in labels), labels

@@ -87,7 +87,7 @@
 
 {% if payload.new_mail is defined %}
 <h2 class="section-title">What came in since {{ payload.window.since_label }} <small>{{ payload.kpis.emails }} email{{ '' if payload.kpis.emails == 1 else 's' }}{% if payload.kpis.dealt_with %}, {{ payload.kpis.dealt_with }} done or put away{% endif %}</small></h2>
-<section class="split three">
+<section class="split three own-height">
   {% for folder, heading in [('important', 'Needs you'), ('informational', 'Worth knowing'), ('reference', 'Filed for reference')] %}
   <article class="panel">
     <h3>{{ heading }} <small class="muted">{{ payload.new_mail[folder] | length }}</small></h3>
@@ -97,7 +97,7 @@
 </section>
 {% endif %}
 
-<section class="split">
+<section class="split own-height">
   <article class="panel">
     <h3>Overdue</h3>
     {{ item_list(payload.overdue_actions, 'Nothing overdue.', False) }}

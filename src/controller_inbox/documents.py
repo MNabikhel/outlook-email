@@ -2113,7 +2113,32 @@ def opening(text: str, limit: int) -> str:
     lines = [line for line in text[: limit * 3].splitlines() if not LAYOUT_MARK_RE.match(line)]
     if lines and lines[0].strip() == "[page 1]":
         lines = lines[1:]
+    lines = [_SHEET_MARK_RE.sub(lambda m: _sheet_said(m[1], m[2].endswith(" hidden")), line) for line in lines]
     return "\n".join(lines).strip()[:limit]
+
+
+# A workbook sheet's marker line, and the same words as the label of one of its sections.
+_SHEET_MARK_RE = re.compile(r'^\[sheet "([^"\n]*)"([^\]\n]*)\]\s*$')
+_SHEET_LABEL_RE = re.compile(r'^sheet "([^"]*)"(.*)$')
+
+
+def _sheet_said(name: str, hidden: bool, more: str = "") -> str:
+    return f"Sheet: {name}{more}{' (hidden)' if hidden else ''}"
+
+
+def shown_parts(text: str) -> list[dict[str, str]]:
+    """The sections as a person reads them (the file page's Text tab): no layout labels, and a sheet by its name."""
+    hidden = {m[1] for m in (_SHEET_MARK_RE.match(line) for line in text.splitlines()) if m and m[2].endswith(" hidden")}
+    shown = []
+    for part in split_parts(text):
+        label = part.label
+        sheet = _SHEET_LABEL_RE.match(label)
+        if sheet:
+            more = re.search(r" (?:rows \d+–\d+|\(cont\. \d+\))$", sheet[2])
+            label = _sheet_said(sheet[1], sheet[1] in hidden, more[0] if more else "")
+        body = "\n".join(line for line in part.text.split("\n") if not LAYOUT_MARK_RE.match(line))
+        shown.append({"label": label, "text": body})
+    return shown
 
 
 def outline(text: str, *, limit: int = 40) -> list[str]:
