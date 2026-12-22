@@ -1066,9 +1066,10 @@ def docx_blocks(data: bytes) -> list[dict]:
     last, each once; the footnotes and endnotes are under them all."""
     from docx.text.paragraph import Paragraph
 
-    from controller_inbox.documents import docx_margins, docx_notes, open_docx
+    from controller_inbox.documents import docx_margins, docx_notes, mark_hidden, open_docx
 
     document = open_docx(data)
+    hidden = mark_hidden(document)  # left out, as Word leaves it
     numbers = _Numbering(document)
     blocks: list[dict] = []
     top, bottom = docx_margins(document)
@@ -1099,6 +1100,8 @@ def docx_blocks(data: bytes) -> list[dict]:
             if grid:
                 blocks.append({"t": "table", "rows": grid})
     for title, notes in docx_notes(document):
+        for _number, note in notes:
+            hidden(note)
         blocks.append({"t": "h4", "text": title})
         blocks += [{"t": "li", "text": text, "num": f"{number}."} for number, note in notes[:MAX_DOC_BLOCKS] if (text := _cell_text(note))]
     return blocks
@@ -1184,7 +1187,8 @@ def _paragraph_text(p) -> str:
             if not tag or tag in _UNREAD:
                 continue
             if tag == "t":
-                parts.append(child.text or "")
+                if not (child.text or "").startswith("\ue000"):  # hidden (documents.mark_hidden)
+                    parts.append(child.text or "")
             elif tag in ("tab", "ptab"):
                 parts.append("\t")
             elif tag == "noBreakHyphen":

@@ -32,11 +32,11 @@ from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
 
-from controller_inbox import cancelled, company, discounts, fraud, invoices, links, memo, pay_sentences, pay_word, payapp, plain_bills, vendors, who_owes
+from controller_inbox import cancelled, company, discounts, fraud, invoices, links, mail_words, memo, pay_sentences, pay_word, payapp, plain_bills, vendors, who_owes
 from controller_inbox.classify import own_words
 from controller_inbox.clock import clock_time
 from controller_inbox.config import Settings
-from controller_inbox.extract import on_show
+from controller_inbox.extract import on_show, paid_off
 from controller_inbox.later import day_label
 from controller_inbox.models import ActionItem, ActionStatus, DocumentType, EmailRecord
 from controller_inbox.money import fmt_money, symbol_for
@@ -390,7 +390,7 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
     voided = invoice.file is None and not app and cancelled.takes_back(invoice.number, email.subject or "", email.body_text or "", email.flags)
     if credited or voided:
         day = None  # nothing is to be paid by it
-    settled = invoice.amount is not None and invoice.amount <= 0 if app else _nothing_due(invoice.text) or overpaid or (not credited and invoices.nothing_left(on_show(invoice.text)))
+    settled = invoice.amount is not None and invoice.amount <= 0 if app else _nothing_due(invoice.text) or mail_words.stamped_paid(invoice.text) or paid_off(invoice.text, today) or overpaid or (not credited and invoices.nothing_left(on_show(invoice.text)))
     locked = fraud.attachments_locked(email)
     sender = email.sender_name or email.sender_email or "(unknown sender)"
     vendor, via, source, vendor_key = (sender, "", "", "") if locked else _vendor(email, invoice, ours, sent)
