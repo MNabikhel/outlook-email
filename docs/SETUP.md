@@ -204,8 +204,9 @@ On a scan's **Page** tab, CloseDesk marks a table where its text lines up in col
 also finds the tables whose columns don't line up, from the picture of the page. CloseDesk doesn't have it and never
 downloads it by itself. To add it: **Settings → Reading scans → Finding tables on scans → Download it** (in the classic
 pages, **Setup → Finding tables on scans**). It is one download of 12 MB from modelscope.cn, a download site in China.
-Nothing about you or your mail is sent, CloseDesk checks that the file is the one it expects, and afterwards it works
-without the internet. **Remove it from this computer**, in the same place, takes it off again.
+None of your mail is sent; the site sees your computer's internet address, as any website does. CloseDesk checks that
+the file is the one it expects, and afterwards it works without the internet. **Remove it from this computer**, in the
+same place, takes it off again.
 
 ## Try it first with sample mail
 
