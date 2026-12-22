@@ -518,6 +518,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             "finance": profile == "finance",
             "graph_sign_in": app.state.graph_sign_in.view(store, settings),
             "coding_counts": services.coding_counts(store, settings),
+            "mail_mark": lambda: services.mail_mark(store, settings),
             "closedesk": updates.status(store, settings),
             "appearance": appearance.current(store),
             # Update waits for mail the person asked to be processed, not for what CloseDesk reads by itself.
@@ -566,15 +567,26 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             raise exc
         backups.note_damage(settings, exc)
         logging.getLogger(__name__).warning("Couldn't answer %s: %s", request.url.path, exc)
+        return cant_show(request, said, 503)
+
+    async def own_fault(request: Request, exc: Exception):
+        """A fault of CloseDesk's own, or CloseDesk-Update put another version's files under this one: said in words, not
+        as "Internal Server Error" alone on a page. (The error itself is raised again after this, and logged.)"""
+        if trouble.said(exc, settings.data_dir):  # met while a page saying what was refused was made
+            return await computer_trouble(request, exc)
+        return cant_show(request, trouble.UPDATED_UNDER if version.replaced() else trouble.OWN_FAULT, 500)
+
+    def cant_show(request: Request, said: str, status: int):
         if not _wants_page(request):
-            return JSONResponse({"detail": said}, status_code=503)
+            return JSONResponse({"detail": said}, status_code=status)
         # The page itself reads nothing from the database. A form isn't sent again by "Try again".
         here = _local_path(f"{request.url.path}?{request.url.query}", "/") if request.method == "GET" else "/"
         html = templates.env.get_template("trouble.html").render(said=said, back=_came_from(request), again=here, pressed=request.method != "GET")
-        return HTMLResponse(html, status_code=503, headers={"Cache-Control": "no-store"})
+        return HTMLResponse(html, status_code=status, headers={"Cache-Control": "no-store"})
 
     app.add_exception_handler(sqlite3.DatabaseError, computer_trouble)
     app.add_exception_handler(OSError, computer_trouble)
+    app.add_exception_handler(Exception, own_fault)
 
     def refused_page(request: Request, status: int, said: str):
         return render(request, "error.html", page="", status_code=status, status=status, said=said, back=_came_from(request))
@@ -805,9 +817,14 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         taught = f"{fraud.TAUGHT_HOLD}, so this email is held." if fraud.taught_hold(email) else ""
         return {**saved, "verdict": verdict, "held": fraud.attachments_locked(email), "held_reason": taught}
 
-    def drawn(att) -> bool:
-        """Whether its page shows the file as it looks, as in the workspace (static/ui/preview.js)."""
-        return sheet_preview.kind(att.filename) in ("sheet", "doc", "slides", "zip") and not why_unreadable(att)
+    def drawn(att) -> str:
+        """How its page shows the file as it looks, as in the workspace (static/ui/preview.js): "pages" for a TIFF or
+        another picture the browser can't show, "sheet" for a workbook, document, deck or zip; "" for none."""
+        if why_unreadable(att):
+            return ""
+        if vision.readable_file(att.filename) and Path(att.filename).suffix.lower() not in agent.VIEWABLE:
+            return "pages" if vision.can_render() else ""
+        return "sheet" if sheet_preview.kind(att.filename) in ("sheet", "doc", "slides", "zip") else ""
 
     def file_cards(email) -> list[dict]:
         cards = []
@@ -857,7 +874,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             request,
             "file.html",
             # Finding in a file and an answer's source go by its text, so the page shows that instead then.
-            look=not locked and kept and email.source != "chat" and drawn(att),
+            look=drawn(att) if not locked and kept and email.source != "chat" else "",
             page="inbox",
             email=email,
             att=att,
@@ -1911,7 +1928,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         model = check_model(settings)
         try:
             emails = store.counts()["emails"]
-        except sqlite3.OperationalError:  # the disk is full, say: CloseDesk is open all the same, and says it is this one
+        except sqlite3.Error:  # the disk is full, or the database damaged: CloseDesk is open all the same, and says it is this one
             emails = None
         return {
             "ok": True,

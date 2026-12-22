@@ -259,7 +259,7 @@ _BANK_DETAILS = (
     r"|routing\s+(?:and\s+account\s+)?numbers?|account\s+and\s+routing\s+numbers?"
     r"|(?:payment|remittance)\s+instructions|our\s+payment\s+(?:details|information|info))"
 )
-_CHANGED = r"(?:changed|changing|updated|amended|modified|replaced|moved|switched)"
+_CHANGED = r"(?:changed|changing|updated|amended|revised|modified|replaced|moved|switched)"
 # Up to 25 characters inside one sentence, but not across a "no", "not", "nicht", "pas"...: "datos bancarios no han
 # cambiado" says the details have NOT changed.
 _GAP = r"(?:(?!\b(?:no|not|nunca|jamas|pas|jamais|nicht|nie|kein\w*|nao|sin|sem)\b)[^.\n]){0,25}?"
@@ -385,7 +385,7 @@ _ELSEWHERE = (
     # ship: "our new address" on its own is no place to pay.
     r"(?:our|the)\s+(?:(?:mailing|postal|remit\w*)\s+)?address\s+for\s+" + _CHECKS + r"\s+(?:" + _HAS_CHANGED + r"|is\s+(?:now|changing|different))\b|"
     r"(?:send|mail|post|remit|make|address)\b[^.\n]{0,40}?\b(?:checks?|cheques?|payments?|remittances?)\b[^.\n]{0,40}?\bto\s+(?:our|this)\s+new\s+"
-    r"(?:(?:mailing|postal)\s+)?(?:address|p\.?\s?o\.?\s+box)\b|"
+    r"(?:(?:mailing|postal)\s+)?(?:address|lock\s?box|p\.?\s?o\.?\s+box)\b|"
     r"(?<!your )\bnew\s+(?:(?:mailing|postal)\s+)?address\s+for\s+" + _CHECKS + r"\b|"
     # "Our factoring company has changed", "payments should go to Apex Factors from now on". Not "payments should now go
     # to Jamie for approval".
@@ -404,10 +404,11 @@ _DEPOSIT_DETAILS = r"(?:information|info|details|accounts?)"
 _CHANGE_IT = r"(?:chang(?:e|ing)|updat(?:e|ing)|switch(?:ing)?|mov(?:e|ing)|amend(?:ing)?)"
 _PAYROLL = (
     r"" + _CHANGE_IT + r"\s+my\s+(?:payroll\s+)?" + _DEPOSIT + r"\b(?!\s+(?:slips?|stubs?|receipts?|reports?|statements?)\b)|"
-    r"" + _CHANGE_IT + r"\s+(?:the\s+(?:payroll\s+)?|payroll\s+)" + _DEPOSIT + r"\s+(?:" + _DEPOSIT_DETAILS + r"|to\s+the\s+following)\b"
+    r"" + _CHANGE_IT + r"\s+(?:the\s+(?:payroll\s+)?|payroll\s+)" + _DEPOSIT + r"\s+(?:" + _DEPOSIT_DETAILS + r"|to\s+the\s+following|for\s+me)\b"
     r"(?![^.\n]{0,40}\b(?:portal|website|self[- ]service|online)\b)|"
     r"my\s+(?:new|updated)\s+(?:payroll\s+)?" + _DEPOSIT + r"\s+" + _DEPOSIT_DETAILS + r"\b|"
     r"my\s+(?:payroll\s+)?" + _DEPOSIT + r"\s+" + _DEPOSIT_DETAILS + r"\s+" + _HAS_CHANGED + r"\b|"
+    r"payroll\b[^.\n]{0,40}?\bmy\s+new\s+(?:(?:checking|savings|bank)\s+)?account\b|"
     # "Please change the account my paycheck goes to", "can you update where my salary is paid".
     r"" + _CHANGE_IT + r"\s+(?:(?:the|my)\s+)?(?:(?:bank\s+)?(?:account|bank)\s+(?:(?:that|which|where)\s+)?|where\s+)"
     r"my\s+(?:pay|salary|wages?|pay\s?(?:checks?|cheques?)|payroll|" + _DEPOSIT + r")\s+(?:goes|is|gets|should)\b|"
@@ -442,7 +443,8 @@ PAYMENT_CHANGE_RE = when_used(
     r"(?<!not a )(?<!not )\bchange[ds]?\s+(?:in|of|to)\s+(?:(?:our|the|my|its|their)\s+)?"
     r"(?:" + _BANK_DETAILS + r"|bank(?:ing|s)?(?=\s*(?:[.,;:!?)]|\n|$)))|"
     # "Our bank account has changed", "bank details were updated", "our bank is changing".
-    r"(?:" + _BANK_DETAILS + r"|our\s+bank(?:ing|s)?)\s+(?:has|have|had|was|were|is|are)\s+"
+    # "The wire instructions for tomorrow's closing have been revised".
+    r"(?:" + _BANK_DETAILS + r"|our\s+(?:(?:legal\s+|company\s+)?(?:name|address)\s+and\s+)?bank(?:ing|s)?)\s+(?:for\s+(?:[\w']+\s+){1,3}?(?:closings?|settlements?|escrow|transactions?|purchase|sale|deal|payments?|wires?|transfers?|invoices?|orders?)\s+)?(?:has|have|had|was|were|is|are)\s+"
     r"(?:(?:now|just|recently|also|all|since)\s+)?(?:been\s+)?" + _CHANGED + r"\b|"
     # "Our bank account change", "their bank details changed" (not "have your bank details changed?" or an
     # auditor's "the log of bank account changes": the details must be the writer's or the payee's own).
@@ -472,7 +474,7 @@ PAYMENT_CHANGE_RE = when_used(
     # "Please pay invoice 5521 to the new account", "send this payment to a different account" (not "send the W-9 to
     # the new account manager").
     r"(?:pay|paid|paying|payments?|remit\w*|wire[ds]?|wiring|transfer\w*|deposit\w*|funds)\b[^.\n]{0,60}?"
-    r"\b(?:to|into)\s+(?:the|our|this|a|an)\s+(?:new|different|updated|alternate|alternative)\s+(?:bank\s+|beneficiary\s+)?account\b|"
+    r"\b(?:to|into)\s+(?:the|our|this|a|an|their|his|her|its)\s+(?:new|different|updated|alternate|alternative)\s+(?:bank\s+|beneficiary\s+)?account\b(?!\s+(?:managers?|reps?|representatives?|executives?|team)\b)|"
     # "Our usual bank account is on hold", "our previous account can no longer receive payments". Not a credit
     # notice's "the current account is on hold until the balance is paid": that account is the customer's.
     r"(?:our|the)\s+(?:usual|previous|old|current|existing)\s+(?:bank|beneficiary)\s+account\s+is\s+(?:now\s+)?(?:on\s+hold|closed|"
@@ -1229,11 +1231,17 @@ _OPENS_WITH = when_used(r"\b(?:beginning|opening)\s+balance\b", re.IGNORECASE)
 _CLOSES_WITH = when_used(r"\b(?:ending|closing)\s+balance\b", re.IGNORECASE)
 
 
+# A vendor's opens and closes with a balance too, but a bank never asks for its own.
+_WANTS_IT_PAID = when_used(r"\b(?:please|kindly)\s+(?:remit|pay)\b|\bremit(?:tance)?\s+(?:to|by|payment)\b", re.IGNORECASE)
+_A_BANK_ACCOUNT = when_used(r"\b(?:checking|savings|loan|mortgage)\b|\b(?:card|account)\s+ending\b|\bcard\s+statement\b|\bbank\s+(?:account\s+)?statements?\b|\bdeposits\s+and\s+(?:withdrawals|credits)\b", re.IGNORECASE)
+
+
 def _settle_statements(scores: dict, *, subject: str, own: str, name: str, text: str, sender: str) -> None:
     """A statement is the bank's or a vendor's, or a report that is only called one ("Income_Statement_Nov.xlsx")."""
     named = re.sub(r"[_\-.]+", " ", name)
     head = f"{subject}\n{named}\n{(text or '')[:300]}"
     everything = f"{own}\n{named}\n{text}"
+    banks_own = bool(_BANKS_OWN.search(everything)) and not (_ACCOUNT_STATEMENT.search(everything) and _WANTS_IT_PAID.search(everything) and not _A_BANK_ACCOUNT.search(everything))
     if DocumentType.BANK_STATEMENT in scores and not _STATEMENT.search(head) and not (
         _STATEMENT_HERE.search(everything) or (_OPENS_WITH.search(everything) and _CLOSES_WITH.search(everything))
     ):
@@ -1245,7 +1253,7 @@ def _settle_statements(scores: dict, *, subject: str, own: str, name: str, text:
             scores.setdefault(DocumentType.NOTIFICATION, (36, ["A notice from the bank"], []))
     if not _STATEMENT.search(head) and not _ACCOUNT_STATEMENT.search(own):
         return
-    if DocumentType.BANK_STATEMENT in scores and mail_words.owes_by_a_day(text or own) and not _BANKS_OWN.search(everything) and not (
+    if DocumentType.BANK_STATEMENT in scores and mail_words.owes_by_a_day(text or own) and not banks_own and not (
         (_ACCOUNT_STATEMENT.search(everything) and _LISTS_BILLS.search(everything)) or re.search(r"\b(?:open|outstanding|unpaid)\s+invoices?\b", everything, re.IGNORECASE)
     ):
         # A card's, a tax office's or a store's: what is owed, and by when. There is nothing to reconcile it with. One that
@@ -1257,7 +1265,7 @@ def _settle_statements(scores: dict, *, subject: str, own: str, name: str, text:
     if DocumentType.BANK_STATEMENT in scores and _REPORT_STATEMENT.search(head) and not _BANKS_OWN.search(f"{own}\n{text}"):
         scores.pop(DocumentType.BANK_STATEMENT)
         return
-    if _BANKS_OWN.search(everything):
+    if banks_own:
         return
     from controller_inbox.extract import INVOICE_RE
 
@@ -1806,8 +1814,9 @@ def classify_email(
         category = email_type
         confidence = min(0.9, 0.3 + weight / 180) if weight else 0.25
 
+    to_act = ours if _asks_in(ours) else mail_words.NOT_BEGUN.sub("", own) if for_whom.is_anothers(own, readers) else own
     kind, told = _who_acts(
-        category, email_type, normalize_text(subject), ours if _asks_in(ours) else own, sender=sender, colleague=colleague, has_files=bool(attachments), as_of=as_of, to_another=to_another
+        category, email_type, normalize_text(subject), to_act, sender=sender, colleague=colleague, has_files=bool(attachments), as_of=as_of, to_another=to_another
     )
     if given and not told and not to_another:
         told = ["asks_you"]

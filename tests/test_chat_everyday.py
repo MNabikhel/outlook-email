@@ -316,7 +316,7 @@ def test_what_is_due_is_still_about_all_mail_with_an_invoice_open(talk):
     assert "Your focus list" in talk("what's due?", "HS")
     assert "Nothing is due today" in talk("what's due today?", "HS")
     assert "GR" in [talk("how much is due this week?", "HS"), *talk.ids]
-    assert "Your focus list" in talk("how much is due?", "NEWS"), "a newsletter has no amount and no day"
+    assert "$155,702.90 in all" in talk("how much is due?", "NEWS"), "a newsletter has no amount and no day"
     assert "held as possible payment fraud" in talk("how much is due?", "HELD") and talk.ids == ["HELD"]
 
 

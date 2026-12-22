@@ -150,7 +150,7 @@ def _preview(data: bytes, filename: str, *, rows: int, cols: int) -> dict:
         note = "This .xls file is really a web page or XML file saved by another program, so it isn't drawn here. Download it to open it in Excel, or see its text."
         return {"kind": "sheet", "sheets": [], "note": note}
     else:
-        sheets = [_csv(data, filename, rows, cols, tab=suffix == ".tsv")]
+        sheets = [_csv(data, filename, rows, cols)]
     return {"kind": "sheet", "sheets": sheets}
 
 
@@ -593,17 +593,10 @@ def _plain(name: str, rows: list[dict], ncols: int, more_rows: int, more_cols: i
 # CSV --------------------------------------------------------------------------------------------------
 
 
-def _csv(data: bytes, filename: str, max_rows: int, max_cols: int, *, tab: bool = False) -> dict:
-    from controller_inbox.documents import decode_text
+def _csv(data: bytes, filename: str, max_rows: int, max_cols: int) -> dict:
+    from controller_inbox.documents import csv_dialect, decode_text
 
-    text = decode_text(data)
-    if tab:
-        dialect: type[csv.Dialect] | csv.Dialect = csv.excel_tab
-    else:
-        try:
-            dialect = csv.Sniffer().sniff(text[:20000], delimiters=",;\t|")
-        except csv.Error:
-            dialect = csv.excel
+    text, dialect = csv_dialect(decode_text(data), filename)
     # Excel's CSV import quotes only with '"' and keeps the spaces after a comma; the sniffer can guess "'" (any
     # text with apostrophes) and merge fields that way.
     reader = csv.reader(io.StringIO(text), dialect, quotechar='"', doublequote=True, skipinitialspace=False)

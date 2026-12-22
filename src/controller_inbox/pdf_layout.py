@@ -146,11 +146,11 @@ def glyphs_of(layout) -> list[Glyph]:
                 font = (item.fontname or "").lower()
                 bold = any(mark in font for mark in ("bold", "black", "heavy", "semibold", "demi"))
                 if not turn:
-                    x0, x1, y0, y1, upright, upward, size = item.x0, item.x1, item.y0, item.y1, item.upright, item.matrix[1] > 0, item.size
+                    x0, x1, y0, y1, upright, upward, size = item.x0, item.x1, item.y0, item.y1, _upright(*item.matrix[:4]), item.matrix[1] > 0, item.size
                 else:
                     x0, y0, x1, y1 = _turn_box(layout, turn, item.x0, item.y0, item.x1, item.y1)
                     a, b, c, d = _turn_matrix(turn, *item.matrix[:4])
-                    upright, upward, size = a * d > 0 and b * c <= 0, b > 0, y1 - y0 if a * d > 0 and b * c <= 0 else x1 - x0
+                    upright, upward, size = _upright(a, b, c, d), b > 0, y1 - y0 if _upright(a, b, c, d) else x1 - x0
                 if upright:
                     out.append(Glyph(text, x0, x1, (y0 + y1) / 2, max(size, 1.0), bold))
                 else:
@@ -166,6 +166,12 @@ def glyphs_of(layout) -> list[Glyph]:
     walk(layout)
     out.extend(_turned_words(turned))
     return out
+
+
+def _upright(a: float, b: float, c: float, d: float) -> bool:
+    """Whether a character's text matrix sets it level. Turned a quarter by a program, ``a`` and ``d`` can be a rounding
+    error and not 0."""
+    return a * d > abs(b * c)
 
 
 def _page_turn(layout) -> int:
@@ -184,7 +190,7 @@ def _page_turn(layout) -> int:
         if isinstance(item, LTChar):
             if item.get_text().strip():
                 a, b, c, d = item.matrix[:4]
-                level = a * d > 0 and b * c <= 0
+                level = _upright(a, b, c, d)
                 counts[(180 if a < 0 else 0) if level else 90 if b > 0 else -90] += 1
             return
         try:

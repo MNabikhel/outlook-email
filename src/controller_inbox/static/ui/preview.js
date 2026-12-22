@@ -37,9 +37,11 @@ export function previewPane(data, ctx) {
 
 /* ---------- Pages drawn as pictures (TIFF, HEIC, BMP) ---------- */
 
-function pagesPane(emailId, file) {
+/** ``unshown``: as sheetPane's. ``rest``: where the pages past those drawn here are. */
+export function pagesPane(emailId, file, unshown = () => {}, rest = "see the Page tab") {
   const holder = h("div", { class: "pvw-pages" }, h("p", { class: "muted" }, "Drawing the pages…"));
   (async () => {
+    let drawn = 0;
     try {
       // Counted with the file (file.pages), not from page 1's regions: those wait for its OCR.
       const first = file.pages ? { pages: file.pages } : await getJSON(`${apiFile(emailId, file.n)}/pages/1/regions`);
@@ -47,14 +49,20 @@ function pagesPane(emailId, file) {
       replace(holder);
       for (let p = 1; p <= count; p += 1) {
         const img = h("img", { alt: `Page ${p} of ${file.name}`, class: "pvw-page" });
-        holder.append(h("figure", null, img, h("figcaption", { class: "muted small" }, `Page ${p} of ${first.pages}`)));
-        const blob = await getBlob(`${apiFile(emailId, file.n)}/pages/${p}.png`);
+        const page = h("figure", null, img, h("figcaption", { class: "muted small" }, `Page ${p} of ${first.pages}`));
+        holder.append(page);
+        const blob = await getBlob(`${apiFile(emailId, file.n)}/pages/${p}.png`).catch((error) => { page.remove(); throw error; });
         if (!holder.isConnected) return;
         showBlob(img, blob);
+        drawn = p;
       }
-      if (first.pages > count) holder.append(h("p", { class: "muted small" }, `${plural(first.pages - count, "more page")} not drawn here: see the Page tab.`));
+      if (first.pages > count) holder.append(h("p", { class: "muted small" }, `${plural(first.pages - count, "more page")} not drawn here: ${rest}.`));
     } catch (error) {
-      replace(holder, h("p", { class: "muted" }, inSentence(error, (why) => `Couldn't draw the pages (${why}).`)));
+      // A fax cut short: the pages before the damage stay.
+      const said = h("p", { class: "muted" }, inSentence(error, (why) => (drawn ? `Couldn't draw the pages after page ${drawn} (${why}).` : `Couldn't draw the pages (${why}).`)));
+      if (drawn) holder.append(said);
+      else replace(holder, said);
+      unshown();
     }
   })();
   return h("div", { class: "pvw" }, holder);

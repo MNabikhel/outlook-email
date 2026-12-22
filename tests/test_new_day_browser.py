@@ -64,7 +64,8 @@ def test_the_version_changes_with_the_day_and_the_time_zone(office):
     office.day = WEDNESDAY
     wednesday = client.get("/api/state").json()
     assert wednesday["counts"] == tuesday["counts"] and wednesday["version"] != tuesday["version"]
-    assert client.get("/api/day").json() == {"today": "2026-09-23", "today_long": "Wednesday, September 23, 2026"}
+    day = client.get("/api/day").json()
+    assert (day["today"], day["today_long"]) == ("2026-09-23", "Wednesday, September 23, 2026")
     client.post("/api/settings/timezone", json={"timezone": "America/Los_Angeles"})
     assert client.get("/api/state").json()["version"] != wednesday["version"]
 
@@ -148,6 +149,82 @@ def test_a_classic_page_left_open_moves_too_but_not_under_what_is_typed(desk, pa
     with page.expect_navigation():
         page.click("#new-day a")
     assert page.locator("#new-day").count() == 0 and "Overdue 2 days" in page.inner_text(".focus-list")
+
+
+def test_a_classic_list_left_open_shows_what_changed_meanwhile(desk, page):
+    """New mail, or an email marked done in another tab, wasn't in a classic page left open until it was loaded again."""
+    page.goto(f"{desk.url}/")
+    assert "accrual support" in page.inner_text(".focus-list")
+    page.wait_for_timeout(300)
+    services.mark_done(desk.store, "accrual", True)
+    page.focus(".top-search input")
+    awake(page)
+    page.wait_for_timeout(600)
+    assert "accrual support" in page.inner_text(".focus-list"), "not under someone typing"
+    page.evaluate("document.activeElement.blur()")
+    page.wait_for_timeout(5000)  # asked at most every five seconds
+    with page.expect_navigation():
+        awake(page)
+    assert "accrual support" not in page.inner_text(".focus-list")
+    page.wait_for_timeout(5300)
+    page.evaluate("window.same = true")
+    awake(page)
+    page.wait_for_timeout(600)
+    assert page.evaluate("window.same"), "nothing changed: it stays as it is"
+    services.mark_done(desk.store, "accrual", False)
+    page.wait_for_timeout(4700)
+    page.mouse.move(300, 300)
+    page.evaluate("window.dispatchEvent(new Event('focus'))")
+    page.wait_for_timeout(600)
+    assert page.evaluate("window.same"), "in use a moment ago: it doesn't move under the pointer"
+
+
+def test_a_classic_list_opened_in_a_tab_behind_shows_what_changed_before_it_was_looked_at(desk, page):
+    """What had changed since was asked first when the tab was shown, so a change before that never showed."""
+    page.add_init_script("let behind = true; Object.defineProperty(document, 'hidden', { get: () => behind, set: (value) => (behind = value) })")
+    page.goto(f"{desk.url}/")
+    services.mark_done(desk.store, "accrual", True)
+    with page.expect_navigation():
+        page.evaluate("document.hidden = false")
+        awake(page)
+    assert "accrual support" not in page.inner_text(".focus-list")
+
+
+def test_a_classic_list_come_back_to_twice_in_a_moment_shows_the_second_change_too(desk, page):
+    """Asked at most every five seconds, a quick look at the other tab and back left it as it was for a minute or more."""
+    page.goto(f"{desk.url}/actions")
+    page.wait_for_timeout(300)
+    awake(page)
+    page.wait_for_timeout(300)
+    services.mark_done(desk.store, "accrual", True)
+    with page.expect_navigation():
+        awake(page)
+    assert "accrual support" not in page.inner_text(".main")
+
+
+def test_a_classic_list_is_not_loaded_again_under_a_form_on_its_way_or_words_picked_out(desk, page):
+    """Loaded again then, the answer to a slow Done was lost with its Undo, and words about to be copied were let go."""
+    page.goto(f"{desk.url}/")
+    page.wait_for_timeout(300)
+    page.evaluate("window.same = true; getSelection().selectAllChildren(document.querySelector('.focus-list'))")
+    services.mark_done(desk.store, "accrual", True)
+    awake(page)
+    page.wait_for_timeout(600)
+    assert page.evaluate("window.same")
+    page.evaluate("getSelection().removeAllRanges()")
+    waiting, asked = [], []
+    page.route("**/later*", lambda route: waiting.append(route))
+    page.on("request", lambda request: request.is_navigation_request() and asked.append(request.method))
+    page.evaluate("""() => {
+        const form = Object.assign(document.createElement("form"), { method: "post" });
+        form.setAttribute("action", "/inbox/lease/later");
+        document.body.append(form);
+        setTimeout(() => form.requestSubmit());
+        setTimeout(() => document.dispatchEvent(new Event("visibilitychange")), 300);
+    }""")
+    page.wait_for_timeout(1200)
+    assert waiting and asked == ["POST"]
+    waiting[0].abort()
 
 
 def test_a_meetings_panel_says_its_last_day_and_that_outlook_does_not_have_it(office, desk, page):

@@ -75,6 +75,13 @@ def running_at() -> str:
     return found.get("date", "") if found.get("commit") else ""
 
 
+def replaced() -> bool:
+    """Whether another version is in the folder than the one running: CloseDesk-Update ran while CloseDesk was open, and
+    what this one hasn't read yet (a page's layout, say) is the other version's."""
+    here, mine = installed()[0], running()[0]
+    return bool(here and mine and here != mine)
+
+
 def moment(date: str) -> datetime | None:
     """The moment a date with its time and offset says ("2026-11-12T22:12:03-06:00", "2026-11-13T04:12:03Z"); None
     for a day alone, or what isn't a date."""

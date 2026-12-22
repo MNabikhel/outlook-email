@@ -60,6 +60,9 @@ POINTS = {
     "card_details": 15,
     "new_portal": 15,
     "mail_password": 15,
+    "bank_login": 15,
+    "scan_to_sign": 15,
+    "sent_too_much": 15,
     "gift_cards": 35,
     "account_numbers": 12,
     "payment_request": 5,
@@ -74,6 +77,7 @@ POINTS = {
     "follows_held": 20,
     "held_account": 20,
     "account_changed": 20,
+    "account_unseen": 20,
     "reported": 60,
     "automated_sender": -20,
     "trusted_domain": -30,
@@ -90,6 +94,9 @@ LABELS = {
     "card_details": "Asks for a card number with its security code",
     "new_portal": "Says to pay on a new site from now on",
     "mail_password": "Asks you to sign in with the password of your email",
+    "bank_login": "Asks for the sign-in to your bank",
+    "scan_to_sign": "Asks you to scan a code to see or sign a paper",
+    "sent_too_much": "Says you were sent too much, and to pay some of it back",
     "gift_cards": "Asks for gift cards",
     "account_numbers": "Gives account or routing numbers",
     "payment_request": "Asks for a payment or wire",
@@ -104,6 +111,7 @@ LABELS = {
     "follows_held": "From the sender of an email held as possible payment fraud, in the same conversation",
     "held_account": "Gives the bank account of an email held as possible payment fraud",
     "account_changed": "Gives another account to pay than this sender did before",
+    "account_unseen": "Asks to pay an account not seen before",
     "reported": "You reported this sender as fraud",
     "automated_sender": "Automated sender",
     "trusted_domain": "Trusted domain",
@@ -117,7 +125,7 @@ SOFT_BANK = {"bank_change_quoted", "bank_change_attachment", "model_said_bank_ch
 # Worth a phone call before paying, from anyone and whatever the score: never enough to hold an email.
 CALL_FIRST = {"bank_change_told", "payment_route"}
 # And so is one that shows a common scam, though it is about no bank details (pay_scams).
-SCAMS = {"odd_payment", "card_details", "new_portal", "mail_password"}
+SCAMS = {"odd_payment", "card_details", "new_portal", "mail_password", "bank_login", "scan_to_sign", "sent_too_much"}
 CONTEXT = CORE | SOFT_BANK | CALL_FIRST | SCAMS | {"account_numbers", "payment_request", "lookalike_domain", "display_name_spoof", "reported"}
 # What a caution about something else than bank details or gift cards is worth a phone call for.
 ASKS = SCAMS | {"account_numbers", "payment_request", "lookalike_domain"}
@@ -125,7 +133,7 @@ ASKS = SCAMS | {"account_numbers", "payment_request", "lookalike_domain"}
 # today, as every vendor's ordinary invoice does.
 LEARNABLE = {
     key for key, points in POINTS.items()
-    if points > 0 and key not in {"reported", "carries_held", "follows_held", "held_account", "account_changed", "account_numbers", "payment_request", "pressure", "first_contact"}
+    if points > 0 and key not in {"reported", "carries_held", "follows_held", "held_account", "account_changed", "account_unseen", "account_numbers", "payment_request", "pressure", "first_contact"}
 }
 
 # What a check puts on an email besides the hold itself: all of it goes when the check comes out otherwise.
@@ -337,6 +345,7 @@ ACCOUNT_RE = when_used(
 PAYMENT_ASK_RE = when_used(
     r"\b(?:process|send|release|make|initiate|pay|wire|transfer|remit|expedite)\b(?:[^.\n]|\.(?=\d)){0,60}"
     r"(?:\b(?:wire|payment|invoice|funds|transfer|ach|balance)|[$£€]\s?\d)|"
+    r"[$£€]\s?\d[^\n]{0,80}?\b(?:must|needs?\s+to|has\s+to|have\s+to)\s+be\s+(?:wired|transferred|paid|sent)\b|"
     r"\b(?:wire|transfer)\s+(?:it|this|that)\b[^.\n]{0,40}?(?:(?<!\d)\d{7}|\*{4}\d{4})",  # "wire it today to 5566778812"
     re.I,
 )
@@ -363,6 +372,8 @@ SECRECY_RE = when_used(
     r"in\s+(?:a\s+)?meetings?|can'?t\s+(?:talk|take\s+calls?))\b",
     re.I,
 )
+_HOW_TO_RE = when_used(r"\bhow\s+(?:do|can|would|should|does)\s+(?:i|we|one|someone)\s+(?:\w+\s+)?$", re.I)
+_BILLS_RE = when_used(r"\b(?:invoices?|payments?|pay|ach|bank(?:ing)?|remit\w*|wire|checks?|deposit)\b", re.I)
 REPLY_PREFIX_RE = when_used(r"^\s*(?:(?:re|fw|fwd|aw|wg|tr)\s*:\s*)+", re.I)
 EMBEDDED_ADDRESS_RE = when_used(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 _HOMOGLYPHS = (("rn", "m"), ("vv", "w"), ("cl", "d"), ("0", "o"), ("1", "l"), ("5", "s"))
@@ -405,7 +416,7 @@ class FraudCheck:
             return ["fraud_risk", "do_not_process", *([why] if why else [])]
         if self.level == "caution":
             # "bank_change_caution" says the caution is about changed bank details, so the summary and tasks say so.
-            bank = {item.key for item in self.signals} & ({"bank_change", "account_changed", "held_account"} | SOFT_BANK | CALL_FIRST)
+            bank = {item.key for item in self.signals} & ({"bank_change", "account_changed", "account_unseen", "held_account"} | SOFT_BANK | CALL_FIRST)
             gifts = any(item.key == "gift_cards" for item in self.signals)
             # Neither, and still about money, or from a copy of an address you know: a call before anything is paid or
             # sent. Not a borrowed name alone, on an email that asks for nothing.
@@ -699,7 +710,7 @@ def _gift_asks(text: str) -> tuple[re.Match[str], ...]:
     mentions = list(GIFT_RE.finditer(text))
     if not mentions:
         return tuple(cards)
-    stops = [stop.start() for stop in re.finditer(r"[.\n]", text)]
+    stops = [stop.start() for stop in re.finditer(r"\.(?!\d)|\n", text)]
     buying = [ask.start() for ask in GIFT_THEN_BUY_RE.finditer(text)]
     pays, taken = bool(CARD_PAYS_RE.search(text)), bool(CARD_TAKEN_RE.search(text))
     read: dict[tuple[int, int], tuple[bool, bool]] = {}
@@ -803,7 +814,7 @@ def assess(
     read: dict[str, bool] = {}
     mine = strip_notices(own_words(body), read)
     own = mine if is_reply else f"{subject or ''}. {mine}"
-    everything = strip_notices(f"{subject or ''}\n{body or ''}", read)
+    everything = strip_notices(f"{subject or ''}.\n{body or ''}", read)
     # The sender's words with legal-footer paragraphs kept: a request tucked into a
     # "this email is confidential" paragraph is still the sender's request.
     mine_full = strip_notices(own_words(body, keep_disclaimers=True), read)
@@ -822,11 +833,16 @@ def assess(
     )
     known = history > 0 or bool(trusted_domain) or ctx.senders.get(sender) == "safe"
 
+    reply_domain = domain_of(reply_to)
+    elsewhere = bool(reply_domain and domain and not same_or_under(reply_domain, domain) and not same_or_under(domain, reply_domain))
+
     def change_in(words: str) -> re.Match[str] | None:
         """The bank change the words ask for. That a new account was opened, with nothing to pay there, is only
         news from someone the user hears from. That someone else's new details were checked by phone, with nothing
         to pay, asks for nothing."""
         found = PAYMENT_CHANGE_RE.finditer(words)
+        if trusted_domain and not elsewhere and not pays_there(words):  # "How do I change my direct deposit? Is there a form?"
+            found = (item for item in found if not _HOW_TO_RE.search(words, max(0, item.start() - 40), item.start()))
         return next((item for item in found if not (known and account_only_opened(words, item)) and not told_of_a_call(words, item)), None)
 
     text = own
@@ -888,12 +904,8 @@ def assess(
     if history == 0 and (keys & (CORE | {"bank_change_attachment"}) or secret_ask) and sender:
         add("first_contact", sender)
 
-    reply_domain = domain_of(reply_to)
     if (
-        reply_domain
-        and domain
-        and not same_or_under(reply_domain, domain)
-        and not same_or_under(domain, reply_domain)
+        elsewhere
         and not domain_matches(reply_domain, ctx.domains)
         and (sender, reply_to.lower()) not in ctx.answers
     ):
@@ -906,6 +918,8 @@ def assess(
         # email from a real amazon.co.uk asks for nothing.
         money = bool(keys & (CORE | SOFT_BANK | {"payment_request", "account_numbers"}))
         look = _lookalike(domain, ctx, established=domain_history > 0, money=money)
+        if not look and domain_history == 0 and _BILLS_RE.search(own):
+            look = _with_a_word(domain, ctx)
         if look:
             add("lookalike_domain", f"{domain} looks like {look}")
     # Answers go to the Reply-To, so it is checked as a sender would be. A domain you already get mail from
@@ -915,7 +929,7 @@ def assess(
         look = _lookalike(reply_domain, ctx)
         if look:
             add("lookalike_domain", f"{reply_domain} looks like {look}")
-    spoof = _display_name_spoof(sender_name, sender, domain, trusted_domain, ctx, shown=shown_name)
+    spoof = _display_name_spoof(sender_name, sender, domain, trusted_domain, ctx, shown=shown_name, money=history == 0 and bool(_BILLS_RE.search(own)))
     if spoof:
         add("display_name_spoof", spoof)
 
@@ -1091,9 +1105,13 @@ def assess_email(store: "Store", ctx: TrustContext, email: "EmailRecord", *, als
         # Not one the wording gives away: a vendor's invoice that looks as it always did, with another account on it.
         another = pay_accounts.changed(store, email, ours=ctx.ours, leave_out=carried.files,
                                        own=dropped_file_body(email.id, email.sender_email, own_words(own), files))
+        key = "account_changed" if another else "account_unseen"
+        if not another and not {"bank_change", "held_account"} & {item.key for item in check.signals} and not told:
+            whole = strip_notices(normalize_text(email.body_text or ""))
+            another = pay_accounts.unseen(store, email, strip_notices(own_words(normalize_text(own))), whole, colleague=company.likely(email, ctx.ours), ours=ctx.ours, leave_out=carried.files)
         if another:
-            check.signals.append(Signal("account_changed", POINTS["account_changed"], another))
-            check.score += POINTS["account_changed"]
+            check.signals.append(Signal(key, POINTS[key], another))
+            check.score += POINTS[key]
             if check.level == "none":
                 check.level = "caution"
     return check
@@ -2099,6 +2117,8 @@ def _lookalike(domain: str, ctx: TrustContext, *, established: bool = False, mon
     for other in ctx.domains:
         if same_or_under(domain, other) or same_or_under(other, domain):
             continue
+        if _stands_before(domain, other):
+            return other
         theirs = _skeleton(other)
         if shown == theirs:
             return other
@@ -2120,9 +2140,21 @@ def _lookalike(domain: str, ctx: TrustContext, *, established: bool = False, mon
         close = not established and label >= (4 if place < OFTEN else 6) and (letters ^ their_letters).bit_count() <= 2 * limit
         close = close and _distance(shown, theirs, limit) <= limit
         same_name = money and not established and _other_ending(name, ending, their_name, their_ending, other)
-        if (shown == theirs or close or same_name) and not same_or_under(domain, other) and not same_or_under(other, domain):
+        if (shown == theirs or close or same_name or _stands_before(domain, other)) and not same_or_under(domain, other) and not same_or_under(other, domain):
             return other
     return ""
+
+
+def _with_a_word(domain: str, ctx: TrustContext) -> str:
+    """A domain you hear from often, whose whole name has a word put to it: "harborsteel-billing.com"."""
+    words = re.split(r"[.-]", canonical_domain(domain).rsplit(".", 1)[0])
+    return next((other for other, count in ctx.known.items() if count > 1 and other not in FREEMAIL and len(name := _name_and_ending(other)[0]) >= 8 and name in map(_skeleton, words)
+                 and not same_or_under(domain, other) and not same_or_under(other, domain)), "") if len(words) > 1 else ""
+
+
+def _stands_before(domain: str, other: str) -> bool:
+    """A name you know, with somebody else's after it: "harborsteel.com.pay-portal.net". Not "amazon.com.au"."""
+    return domain.startswith(other + ".") and "." in domain[len(other) + 1 :]
 
 
 def passes_for(domain: str, other: str) -> bool:
@@ -2162,8 +2194,9 @@ def _other_ending(name: str, ending: str, their_name: str, their_ending: str, ot
 
 
 def _display_name_spoof(name: str, sender: str, domain: str, trusted_domain: str, ctx: TrustContext, *,
-                        shown: str = "") -> str:
-    """``name`` is the display name as the rules read it, ``shown`` as written (for the message)."""
+                        shown: str = "", money: bool = False) -> str:
+    """``name`` is the display name as the rules read it, ``shown`` as written (for the message). ``money``: it is a
+    new address, and writes of a bill or a payment."""
     name = (name or "").strip()
     shown = (shown or name).strip()
     embedded = EMBEDDED_ADDRESS_RE.search(name)
@@ -2172,10 +2205,19 @@ def _display_name_spoof(name: str, sender: str, domain: str, trusted_domain: str
         return f"name shows {(written or embedded).group(0).lower()}"
     if trusted_domain or not domain:
         return ""
+    if domain in FREEMAIL and money and (theirs := _company_in(sender, ctx)):
+        return f"{sender} has the name of {theirs}, which writes from its own address"
     seen = ctx.names.get(name_key(name))
     if seen and not same_or_under(domain_of(seen), domain) and len(name) >= 5:
         return f"“{shown}” usually writes from {seen}"
     return ""
+
+
+def _company_in(sender: str, ctx: TrustContext) -> str:
+    """The domain you hear from whose name a free-mail address has in it: "harborsteel.billing@gmail.com"."""
+    mailbox = re.sub(r"[^a-z0-9]", "", sender.rsplit("@", 1)[0])
+    names = ((other, re.sub(r"[^a-z0-9]", "", canonical_domain(other).split(".")[0])) for other in [*ctx.domains, *ctx.known] if other not in FREEMAIL)
+    return next((other for other, name in names if len(name) >= 8 and name in mailbox), "")
 
 
 def _skeleton(domain: str) -> str:

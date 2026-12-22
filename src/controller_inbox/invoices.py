@@ -25,7 +25,7 @@ from itertools import islice
 
 from controller_inbox import memo, plain_bills, who_owes
 from controller_inbox.clock import day_words
-from controller_inbox.extract import _ANY_DATE, _MONTH, _one_row_tables, due_days_listed, extract_fields, parse_due_date, reads_day_first
+from controller_inbox.extract import _ANY_DATE, _MONTH, _one_row_tables, due_days_listed, extract_fields, on_show, parse_due_date, reads_day_first
 from controller_inbox.models import AttachmentRecord, DocumentType, EmailRecord, ExtractedFields
 from controller_inbox.patterns import when_used
 from controller_inbox.store import invoice_key
@@ -104,12 +104,17 @@ def own_amount(fields: ExtractedFields, text: str, *, plain: bool = False) -> fl
     return plain_bills.amount_owed(text) if plain else plain_bills.column_total(text) if fields.invoice_numbers else None
 
 
-def of_words(fields: ExtractedFields, subject: str, said: str) -> ExtractedFields:
+def of_words(fields: ExtractedFields, subject: str, said: str, received: date | None = None) -> ExtractedFields:
     """The fields of an invoice that is only an email's words, with several sums in them: the one it calls owed, or its total.
     When it can't be told which one it is, none is given, and not the largest."""
     from controller_inbox import mail_asks
     from controller_inbox.classify import own_words
 
+    if not fields.taught and not fields.payable_in_file and (apart := said_apart(said if mail_asks.handed_on(subject, said) else own_words(said), received or date.today())):
+        # Several, each with its own sum: they are told apart again from the same words (``_of``).
+        days = sorted(day for _number, _amount, day in apart if day)
+        return replace(fields, several=len(apart), payable=round(sum(amount for _number, amount, _day in apart), 2), amount_unsure=False,
+                       invoice_numbers=[number for number, _amount, _day in apart], due_dates=days or fields.due_dates)
     if fields.payable is not None or fields.several or fields.taught.get("total") or len({amount for amount in fields.amounts if amount not in fields.not_owed}) < 2:
         return fields
     text = said if mail_asks.handed_on(subject, said) else own_words(said)
@@ -268,7 +273,7 @@ def _work_day(text: str, received: date) -> date | None:
     found = [match for said in (_WORK_DONE, _FINISHED_THEN) for match in said.finditer(text)]
     if any(_AND_ANOTHER_DAY.match(text, match.end()) for match in found):
         return None  # "delivered 9/10 and 9/15"
-    days = {_gone_day(match.group("day"), received, reads_day_first(text)) for match in found} - {None}
+    days = {_gone_day(match.group("day"), received, reads_day_first(text, received)) for match in found} - {None}
     return days.pop() if len(days) == 1 else None
 
 
@@ -311,7 +316,7 @@ def invoice_date(text: str, received: date, number: str = "") -> date | None:
     """The date an invoice prints as its own: the one labelled so, or written with its number ("9003318821 /
     12/15/2026"), or its only "Date", or the one that stands alone near its top as on a letter."""
     text = _one_row_tables(text)
-    day_first = reads_day_first(text)
+    day_first = reads_day_first(text, received)
 
     def read(raw: str) -> date | None:
         day = parse_due_date(raw, as_of=received, day_first=day_first, past=True)
@@ -385,6 +390,67 @@ def invoice_date(text: str, received: date, number: str = "") -> date | None:
     return None
 
 
+# --- Several, in one sentence --------------------------------------------------------------------------------------
+
+_INVOICE_NO = r"(?P<number>(?=[\w/-]*\d)[A-Za-z]{0,6}[-/]?\d[\w/-]*)"
+# "Invoice 3301", then "and 3309 ($2,275.00)": another only where its sum follows at once.
+_NAMES_ONE = when_used(r"\b(?:invoices?|inv)\b\.?\s*(?:(?:no|number|num)\b\.?|#)?\s*:?\s*#?" + _INVOICE_NO + r"|(?:,|&|\band)\s*#?" + _INVOICE_NO.replace("number", "next") + r"(?=\s*(?:\(|for\b|at\b|[-\u2013:])\s*[$\u20ac\u00a3])", re.I)
+_SAID_SUM = when_used(r"[$\u20ac\u00a3]\s?(\d{1,3}(?:,\d{3})+(?:\.\d\d)?|\d+(?:\.\d\d)?)(?![\d%])")
+# A sentence of these says more than what is open: which one is paid, or stands in for another.
+_NOT_TO_ADD_UP = when_used(r"\b(?:paid|credit\w*|void\w*|replac\w*|instead|cancel\w*|correct\w*|duplicate|revised|short|applied|settled|received|not\s+due|cleared|on\s+hold|(?:do\s+not|don['\u2019]t)\s+pay|disput\w*|taken\s+care|got\s+your|for\s+sending)\b", re.I)
+_NOT_PAID_YET = when_used(r"(?:\bnot|n['\u2019]t|\bnever)\s+(?:\w+\s+){0,2}?(?:paid|received|settled|applied)\b", re.I)
+_DAYS_IN = when_used(_A_DAY_SAID, re.I)
+_SAID_DUE = when_used(r"\b(?:due|pay(?:able|ment)?|by)\b", re.I)
+# What makes one open: "is due", "net 30", "still outstanding", "attached for payment". Without it, nothing more may be told of it.
+_SAID_OPEN = when_used(r"\b(?:due|payable|net\s+\d\d|owed?|open|outstanding|unpaid|overdue|attached|enclosed|please|(?:not|never|n['\u2019]t)\s+(?:yet\s+)?(?:been\s+)?(?:paid|received))\b", re.I)
+_TELLS_MORE = when_used(r"\b(?:was|were|went|has|have|had|been|sent|got|it|you|we|i|they|he|she|cover\w*|will|follow\w*|with|against|toward\w*|on\s+top)\b", re.I)
+
+
+def _is_open(piece: str) -> bool:
+    """Whether the words after an invoice's name say it is open, or tell nothing else of it, as "was sent to Owen" does."""
+    return bool(_SAID_OPEN.search(piece)) or not _TELLS_MORE.search(piece)
+
+
+def said_apart(text: str, received: date) -> list[tuple[str, float, str]]:
+    """The invoices an email names one after another, each with its own sum and day due: "Invoice 3301 ($4,480.00) is due 9/30
+    and invoice 3309 ($2,275.00) is due 10/15", or a line each. Empty unless each has one sum, so none is ever given another's."""
+    from controller_inbox.mail_words import sentences
+
+    day_first = reads_day_first(text)
+    runs = [""]
+    for part in sentences(text)[:80]:
+        names, sums = _NAMES_ONE.search(part), _SAID_SUM.search(part)
+        if len(part) > 600 or _NOT_TO_ADD_UP.search(_NOT_PAID_YET.sub("", part)) or bool(names) != bool(sums) or not (names or (runs[-1] and _SAID_DUE.search(part))):
+            runs.append("")
+        else:
+            runs[-1] += f"{part}\n"
+    for part in runs:
+        named = list(_NAMES_ONE.finditer(part))
+        if len(named) < 2 or _SAID_SUM.search(part, 0, named[0].start()):
+            continue
+        ends = [*(match.start() for match in named[1:]), len(part)]
+        pieces = [part[match.end() : end] for match, end in zip(named, ends, strict=True)]
+        numbers = [match.group("number") or match.group("next") for match in named]
+        lines = [line for line in part.split("\n") if _NAMES_ONE.search(line)]
+        if not all(map(_is_open, pieces)) or not all(map(_is_open, lines)):
+            continue  # "It covers what was left over from invoice 3301": named, not billed
+        sums = [_SAID_SUM.findall(piece) for piece in pieces]
+        if len(sums[-1]) == 2 and abs(sum(float(one[0].replace(",", "")) for one in sums if one) - float(sums[-1][1].replace(",", ""))) < 0.005:
+            sums[-1].pop()  # "..., total $6,755.00": what they come to
+        if len({invoice_key(number) for number in numbers}) < len(numbers) or any(len(one) != 1 for one in sums):
+            continue
+        days = [[day for raw in _DAYS_IN.findall(piece[due.start() :]) or _DAYS_IN.findall(piece) if (day := parse_due_date(raw, as_of=received, day_first=day_first, past=True))] if (due := _SAID_DUE.search(piece)) else [] for piece in pieces]
+        if not any(days[:-1]) and len(days[-1]) in (1, len(numbers)):  # "are due September 28 and October 12", "both due October 1"
+            days = [[day] for day in (days[-1] if len(days[-1]) > 1 else days[-1] * len(numbers))]
+        if any(len(one) > 1 for one in days):
+            days = [[] for _ in numbers]
+        for n, piece in enumerate(pieces):
+            if not days[n] and (net := terms_due(piece, received)[0]):  # "net 30", "due upon receipt"
+                days[n] = [net.isoformat()]
+        return [(number, float(one[0].replace(",", "")), day[0] if day else "") for number, one, day in zip(numbers, sums, days, strict=True)]
+    return []
+
+
 # --- Which invoices an email brings ------------------------------------------------------------------------------
 
 
@@ -410,9 +476,16 @@ def _of(files: Files, fields: ExtractedFields, body: str, received: date) -> lis
     """The invoices an email brings: one for each of its invoice files with a number of its own, one for each without
     a number that comes to another amount, and one for each invoice inside a file that holds several. ``fields`` are the
     email's. An email whose files are no invoices, or that has none, is one invoice itself."""
+    from controller_inbox.classify import own_words
+
     found, unread = _in_files(files, received)
     if not found:
-        text = "\n".join([body, *(att.extracted_text or "" for att, _kind in files)])
+        text = "\n".join([body, *(on_show(att.extracted_text or "") for att, _kind in files)])
+        if fields.several and not (fields.payable_in_file or fields.taught.get("total")) and (apart := said_apart(own_words(body), received) or said_apart(body, received)):
+            return [
+                Invoice(f"{WHOLE_EMAIL}#{invoice_key(number)}", None, replace(fields, several=0, invoice_numbers=[number], payable=amount, amounts=[amount], due_dates=[day] if day else []), text, number, amount, day)
+                for number, amount, day in apart
+            ]
         number = fields.primary_invoice or ""
         return [_dated(Invoice(WHOLE_EMAIL, None, fields, text, number, fields.primary_amount), [fields.primary_due], [text], received)]
     # The days the email's own text names, which are for all it brings.
@@ -566,7 +639,7 @@ def _with_pay_apps(every: list[Invoice]) -> tuple[list[Invoice], tuple[str, ...]
 
 def _parts(att: AttachmentRecord, received: date) -> list[Invoice]:
     """The invoices in one file: one, or one for each when its pages are several invoices."""
-    fields, text = att.extracted_fields, att.extracted_text or ""
+    fields, text = att.extracted_fields, on_show(att.extracted_text or "")
     key = att.sha256 or att.id
     if len(set(fields.invoice_numbers)) > 1 and "\n[page 2]" in text and not fields.pay_app:
         pages = _by_page(text, received)
@@ -644,6 +717,8 @@ def sum_up(fields: ExtractedFields, files: Files, received: date | None = None) 
         currency = found[0].fields.currency_of(amounts[0])
         marks = {**fields.currencies, f"{total:.2f}": currency} if total is not None and currency else fields.currencies
         return replace(fields, several=len(found), payable=total, payable_in_file=True, amount_unsure=total is None, currencies=marks)
+    if fields.several and not found and not fields.payable_in_file:
+        return fields  # told apart in the email's own words
     if fields.several:  # one of them is left (the others were taken out)
         fields = replace(fields, payable=None, payable_in_file=False)
     fields = replace(fields, several=0, amount_unsure=False)

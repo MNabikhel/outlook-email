@@ -219,3 +219,11 @@ def test_reading_again_keeps_account_numbers_masked(store, settings, mail):
     reread_attachments(store, settings)
     text = store.get_email(scam.id).attachments[0].extracted_text
     assert "****8899" in text and "5566778899" not in text
+
+
+def test_after_version_22_only_a_file_of_tabs_is_read_again():
+    from controller_inbox.folder_mail import _reads_the_same
+
+    assert not _reads_the_same("22", "remittance.tsv", "A1: Harlan, Inc | B1: 250.00")  # it was 1,250.00, cut at its comma
+    assert all(_reads_the_same("22", name, "Total $1,250.00") for name in ("invoice.pdf", "budget.xlsx", "list.csv", "letter.docx"))
+    assert not _reads_the_same("18", "invoice.pdf", "Total $1,250.00")
