@@ -44,6 +44,26 @@ _ENDS = re.compile(r"\bfinal\s+(?:bill|invoice|statement|payment\s+app\w*|pay\s+
 _INSTALLMENT = re.compile(r"\b(?:instal?lment|payment)\s+(?:no\.?\s*|#\s*)?(\d{1,2})\s+of\s+(\d{1,2})\b", re.I)
 _ABOUT_A_BILL = re.compile(r"\b(?:inv|invoices?|e?bill|billing|statement|receipt|payment|autopay|amount\s+due|balance)\b", re.I)
 
+# A vendor's own words that the next bill may not come the usual way, or at all. Not a footer that only offers autopay.
+_THING = r"(?:service|account|subscription|contract|plan|agreement|policy)"
+_PAPERS = r"(?:invoices?|bills?|statements?)"
+_CHANGE = re.compile("|".join((
+    rf"\bwe\s+(?:have\s+)?(?:cancell?ed|closed|terminated)\s+(?:your|the|this)\s+(?:\w+\s+){{0,2}}{_THING}\b",
+    rf"\b(?:your|the|this|our)\s+(?:\w+\s+){{0,2}}{_THING}\s+(?:has\s+been|have\s+been|is\s+now|was|will\s+be)\s+(?:cancell?ed|closed|terminated|ended|discontinued)\b",
+    r"\bcancell?ation\s+(?:confirmation|confirmed|of\s+your\s+(?:service|account|subscription))\b",
+    r"\b(?:(?:now|been)\s+(?:enrolled|set\s+up|switched|moved|placed)\s+(?:in|on|to|for)|(?:you\s+are|you're|your\s+account\s+is)\s+(?:now\s+)?on)\s+(?:our\s+)?auto[\s-]?(?:pay|billing)\b",
+    rf"\b(?:no\s+longer|will\s+not|won't|stop(?:ping)?)\s+(?:be\s+)?(?:e-?mail|send|mail|issu|post)\w*\s+(?:you\s+)?(?:(?:any|paper|monthly|our)\s+)*{_PAPERS}\b",
+    rf"\bno\s+(?:more\s+)?{_PAPERS}\s+will\s+be\s+(?:e-?mailed|sent|mailed|issued)\b|\b{_PAPERS}\s+will\s+no\s+longer\b",
+    rf"\b{_PAPERS}\s+(?:are|is|will)\s+(?:now\s+)?(?:be\s+)?(?:(?:available|posted|found|viewed|moved|moving)\s+)?(?:only\s+)?(?:on|in|through|via|to)\s+(?:our\s+|the\s+)?(?:(?:new|customer|online|billing)\s+)*portal\b",
+    r"\b(?:will|going\s+to|now)\s+(?:be\s+)?(?:bill(?:ed|ing)?|invoic(?:e|ed|ing))\s+(?:you\s+)?(?:quarterly|annually|yearly)\b",
+    r"\b(?:this\s+(?:is|was|will\s+be)|that\s+was)\s+(?:our|the|your)\s+(?:last|final)\s+(?:invoice|bill)\b",
+    rf"\b{_PAPERS}\s+(?:is|are|will|may|might)\s+(?:be\s+)?(?:going\s+to\s+be\s+)?(?:running\s+)?(?:late|delayed)\b",
+)), re.I)
+_CANCEL_OR_MOVE = re.compile(r"\b(?:cancell?(?:ed|ing|ation)?|portal|auto[\s-]?pay)\b", re.I)
+_MONEY = re.compile(r"[$\u20ac\u00a3]\s?\d")
+_RECEIVED = re.compile(r"\b(?:received\s+your\s+payment|thank\s+you\s+for\s+(?:your\s+)?(?:\w+\s+)?payment|payment\s+(?:was\s+)?received|receipt\s+for\s+your\s+payment)\b", re.I)
+_CALENDAR = re.compile(r"\b(?:january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec|mon|tue|wed|thu|fri|sat|sun|(?:mon|tues|wednes|thurs|fri|satur|sun)day|re|fwd?|week\s+of)\b|[\W\d_]+", re.I)
+
 
 @dataclass(frozen=True)
 class Bill:
@@ -366,6 +386,7 @@ class Mail:
     every: list[Bill]  # the bills of everyone
     known: set[str]  # what the vendors with an earlier bill go by
     loose: list[tuple[date, str, str]] = field(default_factory=list)  # bills passed on beside a file that couldn't be read: day, when, id
+    sent: list[dict] = field(default_factory=list)  # all the mail, a bill's too: goes_by, day, subject, body
 
 
 @dataclass
@@ -413,7 +434,7 @@ def expected(vendor: Vendor, month: date, today: date, mail: Mail, *, statement:
     late = beat.due + timedelta(days=max(GRACE, beat.late + NEAR))
     read_to = min(today, mail.days[-1]) if mail.days else today
     make = lambda state, why="": Expected(vendor.shown, vendor.names, beat.due, state, why, beat.bills, statement)  # noqa: E731
-    if why := _doubt(vendor, last, until, history, mail, statement):
+    if why := _doubt(vendor, month, last, until, history, mail, statement):
         return make("unsure", why)
     if read_to <= late:
         return make("waiting")
@@ -448,7 +469,32 @@ def printed_as(history: Iterable[Bill]) -> set[str]:
     return {name for name in words if len(name) >= 6}
 
 
-def _doubt(vendor: Vendor, last: Bill, until: date, history: list[Bill], mail: Mail, statement: bool) -> str:
+def _sort_of(subject: str) -> str:
+    """A subject without its dates and numbers: what the same sort of mail is called each time."""
+    return " ".join(_CALENDAR.sub(" ", subject.lower()).split())
+
+
+def _routine(vendor: Vendor, last: Bill, mail: Mail) -> set[str]:
+    """The sorts of mail with a file that is no bill (a job report, a photo) that they sent in two earlier months, beside
+    their bills."""
+    months: dict[str, set[tuple[int, int]]] = defaultdict(set)
+    for other in mail.others:
+        if (other["unread"] or other.get("unknown")) and other["day"] < last.day and _same(other["goes_by"], vendor.names):
+            months[_sort_of(other["subject"])].add((other["day"].year, other["day"].month))
+    return {sort for sort, when in months.items() if sort and len(when) >= 2}
+
+
+def _change_said(vendor: Vendor, since: date, until: date, mail: Mail) -> str:
+    """Their notice, from the bill before last on, that they cancelled, moved how they bill, or will be late."""
+    for one in mail.sent:
+        if since <= one["day"] <= until and _same(one["goes_by"], vendor.names):
+            said = f"{one['subject']}\n{one['body']}".replace("\u2019", "'")
+            if _CHANGE.search(said) and _CHANGE.search(f"{one['subject']}\n{own_words(one['body'])}".replace("\u2019", "'")):
+                return f"They wrote on {_short(one['day'])} that their billing may have changed: \u201c{one['subject'][:80]}\u201d"
+    return ""
+
+
+def _doubt(vendor: Vendor, month: date, last: Bill, until: date, history: list[Bill], mail: Mail, statement: bool) -> str:
     """Why the bill may be here all the same, in words; "" when nothing says so."""
     numbers = [invoice_key(one.number) for one in history if one.number]
     own_bill = [number for number in numbers if numbers.count(number) == 1]  # one on every bill is the account's
@@ -459,24 +505,34 @@ def _doubt(vendor: Vendor, last: Bill, until: date, history: list[Bill], mail: M
     for one in vendor.bills:
         if one.asks and not statement and one.number and last.day <= one.day <= until and one.received_at > last.received_at and invoice_key(one.number) not in numbers:
             return f"They wrote about {one.number}"
+    if why := _change_said(vendor, history[-2].day, until, mail):
+        return why
+    for one in mail.sent:
+        if statement or not (last.day <= one["day"] <= until and one["received_at"] > last.received_at and _same(one["goes_by"], vendor.names)):
+            continue
+        said = own_words(one["body"])
+        if f"{month:%B}" in said and _MONEY.search(said) and not _RECEIVED.search(said):
+            return f"They wrote on {_short(one['day'])} with an amount for {month:%B}"
     usual_statement = any(one.day <= last.day for one in vendor.statements)
+    routine = _routine(vendor, last, mail)
     for other in mail.others:
         if not last.day <= other["day"] <= until or other["received_at"] <= last.received_at:
             continue
         when = _short(other["day"])
         if other.get("ours") and not statement:
             said = other["text"]
-            if _ABOUT_A_BILL.search(said) and any(name in said for name in words):
+            if (_ABOUT_A_BILL.search(said) or _CANCEL_OR_MOVE.search(said)) and any(name in said for name in words):
                 return f"{other['from']} wrote on {when} and names them"
         if not _same(other["goes_by"], vendor.names):
             continue
-        if other["unread"]:
+        usual = _sort_of(other["subject"]) in routine and not _ABOUT_A_BILL.search(other["subject"])
+        if other["unread"] and not usual:
             return f"A file they sent on {when} couldn't be read"
         if other["statement"]:
             if statement or not usual_statement:
                 return f"They sent a statement on {when}"
             continue
-        if other.get("unknown"):
+        if other.get("unknown") and not usual:
             return f"A file they sent on {when} wasn't read as a bill"
         plain = re.sub(r"[^a-z0-9]", "", other["subject"].lower())
         if _ABOUT_A_BILL.search(other["subject"]) and not any(number and re.sub(r"[^a-z0-9]", "", number) in plain for number in own_bill):

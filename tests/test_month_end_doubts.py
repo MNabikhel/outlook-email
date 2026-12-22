@@ -159,3 +159,66 @@ def test_held_mail_from_a_look_alike_address_is_said_beside_the_vendor(box):
     assert "A held email names them" in said
     for words in ("555123456", "021000021", "c1eaning", "confidential", held.id):
         assert words not in said
+
+
+@pytest.mark.parametrize("day,subject,body", [
+    ("2026-10-28", "Your service", "As requested, we have cancelled your cleaning service effective October 31."),
+    ("2026-11-03", "Change to your account", "Your subscription has been cancelled. You will not be charged again."),
+    ("2026-11-02", "An update", "Your account is now enrolled in AutoPay. We will draft your bank on the 15th. No invoices will be emailed."),
+    ("2026-10-05", "Important change", "Starting November we will no longer email invoices. Please log in to our customer portal to view them."),
+    ("2026-11-02", "New system", "From this month your invoices are available only on our new customer portal."),
+    ("2026-10-31", "Thank you", "This was our last invoice to you. We are closing at the end of the month."),
+])
+def test_their_notice_that_the_bill_may_not_come(box, day, subject, body):
+    box.history()
+    box.add(day, subject, f"Hello,\n\n{body}\n\nBrightline")
+    assert "billing may have changed" in box.why()
+
+
+def test_a_notice_in_the_last_bills_own_email(box):
+    for month in (8, 9):
+        box.pdf(f"BC-26{month:02}", f"2026-{month:02}-15", 1210)
+    box.add("2026-10-15", "Invoice BC-2610", "Attached. Starting next month we will no longer email invoices.", files=[("BC-2610.pdf", box.paper("BC-2610", "2026-10-15", 1210))])
+    assert "billing may have changed" in box.why()
+
+
+def test_a_colleague_says_it_was_cancelled(box):
+    box.history()
+    box.add("2026-11-02", "Cleaning", "We cancelled Brightline Cleaning last week.", MIKE)
+    assert box.why() == "Mike Reyes wrote on Nov 2 and names them"
+
+
+@pytest.mark.parametrize("body", [
+    "All 4 visits done.\n\nView past invoices and pay online at our customer portal. Sign up for autopay or paperless billing today!",
+    "Thank you, we received your payment of $1,240.00 on November 3.",
+    "You may cancel your appointment up to a day before.",
+])
+def test_their_ordinary_mail_says_nothing(box, body):
+    box.history()
+    box.add("2026-11-09", "Visit update", body)
+    assert box.named("expected") == [NAME]
+
+
+def test_the_months_charge_written_in_an_old_thread(box):
+    box.history()
+    box.add("2026-11-16", "RE: Invoice BC-2610", "Hi Dana, November's cleaning comes to $1,240.00. Please send it when you can.")
+    assert box.why() == "They wrote on Nov 16 with an amount for November"
+
+
+def test_weekly_reports_they_always_send_dont_hide_a_missing_bill(box):
+    box.history()
+    for day in ("08-03", "08-24", "09-07", "09-28", "10-05", "10-26", "11-02", "11-09"):
+        box.add(f"2026-{day}", "Weekly job report", "Report attached.", files=[("report.pdf", ["Weekly job report", "Dover site: 4 visits done"]), ("site.jpg", PNG)])
+    assert box.named("expected") == [NAME]
+
+
+def test_a_report_sent_for_the_first_time_is_still_said(box):
+    box.history()
+    box.add("2026-11-09", "Weekly job report", "Report attached.", files=[("site.jpg", PNG)])
+    assert "Nov 9" in box.why()
+
+
+def test_their_word_that_the_bill_is_late_never_calls_it_missing(box):
+    box.history()
+    box.add("2026-11-16", "Running behind", "Our November invoice is going to be late this month, sorry.\n\nBrightline")
+    assert box.named("expected") == []
