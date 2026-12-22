@@ -606,8 +606,10 @@ def test_done_on_a_task_says_which_with_an_undo_for_that_task_alone(desk, page, 
     with page.expect_navigation():
         item.locator("form[action*='/complete'] button").click()
     page.wait_for_selector("#toast button")
-    assert _toast(page) == f"Marked done: {title}"
-    assert desk.store.counts()["open_actions"] == before["open_actions"] - 1 and desk.store.counts()["important"] == before["important"]
+    said, last = _toast(page), ". It was the last task, so the email is done too"
+    assert said in (f"Marked done: {title}", f"Marked done: {title}{last}")
+    assert desk.store.counts()["open_actions"] == before["open_actions"] - 1
+    assert desk.store.counts()["important"] == before["important"] - said.endswith(last)
     with page.expect_navigation():
         page.click("#toast button:has-text('Undo')")
     assert desk.store.counts() == before

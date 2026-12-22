@@ -1004,4 +1004,4 @@ pre.body { max-height: none; }
 /* The other email with the same invoice number, and what differs. */
 .same-bill p { margin: 0 0 8px; }
 .same-bill-answers { display: flex; flex-wrap: wrap; gap: 8px; }
-.differs { background: var(--warn-soft); color: var(--warn); font-weight: 600; padding: 1px 5px; border-radius: 4px; }
+.not-same { background: var(--warn-soft); color: var(--warn); font-weight: 600; padding: 1px 5px; border-radius: 4px; }

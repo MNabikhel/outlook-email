@@ -5,7 +5,7 @@
   {% for other in copy.others %}
   <p><b>Same number as <a data-full href="/inbox/{{ other.id }}">{{ other.sender }}'s email of {{ other.when }}</a>.</b>
     {% if other.same_file %}Same file, sent twice.{% endif %}{% if other.done %} You marked that one done.{% endif %}
-    {% if other.differs %}<mark class="differs">{{ other.differs }}.</mark>{% elif not other.same_file %}Same amount.{% endif %}</p>
+    {% if other.differs %}<mark class="not-same">{{ other.differs }}.</mark>{% elif not other.same_file %}Same amount.{% endif %}</p>
   {% endfor %}
   {% if copy.more %}<p>{{ copy.more }} more email{{ '' if copy.more == 1 else 's' }} with this number.</p>{% endif %}
   {% if copy.closed %}<p class="muted">You closed this one as another copy.</p>

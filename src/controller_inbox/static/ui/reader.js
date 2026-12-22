@@ -160,7 +160,7 @@ function copyBox(d, ctx) {
           h("b", null, "Same number as ", h("a", { href: `/app/mail/${enc(other.id)}`, dataset: { nav: "" } }, `${other.sender}'s email of ${other.when}`), "."),
           other.same_file ? " Same file, sent twice." : "",
           other.done ? " You marked that one done." : "",
-          other.differs ? [" ", h("mark", { class: "differs" }, `${other.differs}.`)] : other.same_file ? "" : " Same amount."
+          other.differs ? [" ", h("mark", { class: "not-same" }, `${other.differs}.`)] : other.same_file ? "" : " Same amount."
         )
       ),
       c.more ? h("p", null, `${plural(c.more, "more email")} with this number.`) : null,
