@@ -162,6 +162,8 @@ def test_asking_for_a_python_without_the_internet_leaves_the_set_up_as_it_was(tm
     windows = sys.platform == "win32"
     launcher = "CloseDesk.bat" if windows else "CloseDesk.command"
     shutil.copy(ROOT / launcher, folder / launcher)
+    (folder / "scripts").mkdir()
+    (folder / "scripts" / "launch.py").write_text("raise SystemExit('nothing to start')\n", encoding="utf-8")
     without_uv = [d for d in os.environ["PATH"].split(os.pathsep) if d and not any((Path(d) / n).exists() for n in ("uv", "uv.exe"))]
     env = {**os.environ, **NO_INTERNET, "PATH": os.pathsep.join(without_uv), "CLOSEDESK_UV_URL": "http://127.0.0.1:9/none",
            "HOME": str(tmp_path / "home"), "XDG_DATA_HOME": str(tmp_path / "home"), "LOCALAPPDATA": str(tmp_path / "home")}
